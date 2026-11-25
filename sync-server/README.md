@@ -34,3 +34,5 @@ journalctl -u voicex-sync -f
 ```
 
 Use `admin list-devices --account <account-id>` to inspect devices and `admin revoke-device --account <account-id> --device <device-id>` to revoke a device token.
+
+Disconnecting in Settings stops sync on that device. Its membership stays visible on other paired devices. To retire an offline device, use **Settings → Sync → Paired devices → Remove device** on another paired device after upgrading the relay and client. Removal invalidates the old token and preserves historical records and usage totals. The removed device needs a new pairing code to rejoin.

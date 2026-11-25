@@ -31,8 +31,8 @@ pub enum TransportError {
     DeviceIdConflict(String),
     #[error("payload too large: {0}")]
     PayloadTooLarge(String),
-    #[error("rate limited: {0}")]
-    RateLimited(String),
+    #[error("rate limited, retry in {retry_after:?}")]
+    RateLimited { retry_after: Duration },
     #[error("storage quota exceeded: {0}")]
     QuotaExceeded(String),
     #[error("bad request: {0}")]
@@ -122,6 +122,26 @@ impl SelfHostTransport {
         })
     }
 
+    pub async fn remove_device(&self, token: &str, device_id: &str) -> Result<(), TransportError> {
+        let url = format!(
+            "{}/v2/devices/{}/revoke",
+            self.base_url,
+            urlencoding::encode(device_id)
+        );
+        let resp = self
+            .client
+            .post(url)
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|e| TransportError::Network(e.to_string()))?;
+        if resp.status() == StatusCode::NO_CONTENT {
+            Ok(())
+        } else {
+            Err(parse_error_response(resp).await)
+        }
+    }
+
     pub async fn subscribe_sse(
         &self,
         device_token: &str,
@@ -155,6 +175,19 @@ async fn parse_json_or_error<T: serde::de::DeserializeOwned>(
 
 async fn parse_error_response(resp: reqwest::Response) -> TransportError {
     let status = resp.status();
+    let retry_after = resp
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(60)
+        .clamp(1, 86400);
+    let rate_limited = TransportError::RateLimited {
+        retry_after: Duration::from_secs(retry_after),
+    };
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        return rate_limited;
+    }
     let body = resp.text().await.unwrap_or_default();
     if let Ok(parsed) = serde_json::from_str::<ApiErrorBody>(&body) {
         return match parsed.code.as_str() {
@@ -166,7 +199,7 @@ async fn parse_error_response(resp: reqwest::Response) -> TransportError {
             }
             error_codes::DEVICE_ID_CONFLICT => TransportError::DeviceIdConflict(parsed.message),
             error_codes::PAYLOAD_TOO_LARGE => TransportError::PayloadTooLarge(parsed.message),
-            error_codes::RATE_LIMITED => TransportError::RateLimited(parsed.message),
+            error_codes::RATE_LIMITED => rate_limited,
             error_codes::QUOTA_EXCEEDED => TransportError::QuotaExceeded(parsed.message),
             error_codes::BAD_REQUEST => TransportError::BadRequest(parsed.message),
             _ => TransportError::HttpStatus {
@@ -186,7 +219,6 @@ async fn parse_error_response(resp: reqwest::Response) -> TransportError {
         StatusCode::FORBIDDEN => TransportError::ScopeForbidden(message),
         StatusCode::CONFLICT => TransportError::PairingInvalidOrExpired(message),
         StatusCode::PAYLOAD_TOO_LARGE => TransportError::PayloadTooLarge(message),
-        StatusCode::TOO_MANY_REQUESTS => TransportError::RateLimited(message),
         StatusCode::INSUFFICIENT_STORAGE => TransportError::QuotaExceeded(message),
         StatusCode::BAD_REQUEST => TransportError::BadRequest(message),
         _ => TransportError::HttpStatus {

@@ -455,6 +455,7 @@ pub fn run() {
             commands::sync_v2::sync_v2_update_scope,
             commands::sync_v2::sync_v2_import_existing_edits,
             commands::sync_v2::sync_v2_sync_now,
+            commands::sync_v2::sync_v2_remove_device,
             commands::sync_v2::sync_v2_disconnect,
             commands::sync_v2::sync_v2_list_edit_conflicts,
             commands::sync_v2::sync_v2_resolve_edit_conflict,

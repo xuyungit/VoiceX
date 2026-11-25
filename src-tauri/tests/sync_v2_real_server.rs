@@ -415,6 +415,51 @@ async fn real_tcp_two_clients_sse_e2ee_conflict_delete_and_cli_revoke() {
         Err(SyncEngineError::Transport(TransportError::DeviceRevoked(_)))
     ));
     assert!(sync_once(|f| mac.with_db(f), &mac.creds, &transport, 0).await.is_ok());
+    // A repeated removal is safe, and a remaining device retains history and usage.
+    let mac_token = mac
+        .creds
+        .get(&mac_pair.space_id)
+        .unwrap()
+        .unwrap()
+        .device_token;
+    transport
+        .remove_device(&mac_token, &win.device_id)
+        .await
+        .unwrap();
+    sync_once(|f| mac.with_db(f), &mac.creds, &transport, 0)
+        .await
+        .unwrap();
+    let conn = mac.conn.lock().unwrap();
+    let status = || {
+        voicex_lib::sync_v2::engine::get_status_snapshot_in(
+            &conn,
+            &mac.creds,
+            &mac.device_id,
+            "Mac",
+        )
+        .unwrap()
+    };
+    assert!(status()
+        .devices
+        .iter()
+        .all(|d| d.device_id != win.device_id));
+    let retained: String = conn
+        .query_row(
+            "SELECT text FROM history_record WHERE id='real-rec-2'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(retained, "Hello from Win");
+    assert_eq!(
+        get_overview_usage_stats_in(&conn, &mac.device_id, OverviewScope::All)
+            .unwrap()
+            .total_recording_count,
+        2
+    );
+    conn.execute("UPDATE sync_spaces SET is_active=0, status='disabled'", [])
+        .unwrap();
+    assert!(status().devices.is_empty());
 }
 
 #[tokio::test]

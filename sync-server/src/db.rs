@@ -58,6 +58,7 @@ impl DbApiError {
 
 #[derive(Debug, Clone)]
 pub struct AuthedDevice {
+    token_hash: String,
     pub knowledge_scopes: u8,
     pub account_id: String,
     pub device_id: String,
@@ -392,18 +393,49 @@ pub async fn revoke_device(
     account_id: &str,
     device_id: &str,
 ) -> Result<bool, DbApiError> {
-    let now = Utc::now().to_rfc3339();
-    let res = sqlx::query(
-        "UPDATE devices
-         SET revoked_at = COALESCE(revoked_at, ?3)
-         WHERE account_id = ?1 AND device_id = ?2",
+    revoke_in_account(db, account_id, device_id, None).await
+}
+
+pub async fn revoke_peer(
+    db: &SqlitePool,
+    actor: &AuthedDevice,
+    target: &str,
+) -> Result<(), DbApiError> {
+    if target == actor.device_id {
+        return Err(DbApiError::BadRequest(
+            "Use disconnect on this device".into(),
+        ));
+    }
+    if !revoke_in_account(db, &actor.account_id, target, Some(&actor.token_hash)).await? {
+        return Err(DbApiError::ScopeForbidden(
+            "Device is not available in this sync space".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn revoke_in_account(
+    db: &SqlitePool,
+    account_id: &str,
+    device_id: &str,
+    actor_token_hash: Option<&str>,
+) -> Result<bool, DbApiError> {
+    // The same credential must still be active when the removal is committed.
+    let result = sqlx::query(
+        "UPDATE devices SET revoked_at = COALESCE(revoked_at, ?3)
+         WHERE account_id = ?1 AND device_id = ?2
+           AND (?4 IS NULL OR EXISTS (SELECT 1 FROM devices caller
+                JOIN accounts a ON a.account_id = caller.account_id
+                WHERE caller.account_id = ?1 AND caller.token_hash = ?4
+                  AND caller.revoked_at IS NULL AND a.disabled_at IS NULL))",
     )
     .bind(account_id)
     .bind(device_id)
-    .bind(&now)
+    .bind(Utc::now().to_rfc3339())
+    .bind(actor_token_hash)
     .execute(db)
     .await?;
-    Ok(res.rows_affected() > 0)
+    Ok(result.rows_affected() > 0)
 }
 
 pub async fn redeem_pairing_code(
@@ -627,6 +659,7 @@ pub async fn authenticate_token(
     }
 
     Ok(AuthedDevice {
+        token_hash,
         knowledge_scopes: row.get::<i64, _>(7) as u8,
         account_id: row.get(0),
         device_id: row.get(1),

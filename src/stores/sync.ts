@@ -190,6 +190,10 @@ export const useSyncStore = defineStore('sync', () => {
         v2Status.value = await invoke<SyncV2StatusSnapshot>('sync_v2_sync_now')
     }
 
+    async function removeV2Device(spaceId: string, deviceId: string) {
+        v2Status.value = await invoke<SyncV2StatusSnapshot>('sync_v2_remove_device', { spaceId, deviceId })
+    }
+
     async function disconnectV2(clearCredentials = false) {
         v2Status.value = await invoke<SyncV2StatusSnapshot>('sync_v2_disconnect', {
             clearCredentials,
@@ -214,5 +218,6 @@ export const useSyncStore = defineStore('sync', () => {
         importV2ExistingEdits,
         syncV2Now,
         disconnectV2,
+        removeV2Device,
     }
 })

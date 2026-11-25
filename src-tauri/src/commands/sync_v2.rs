@@ -13,7 +13,7 @@ use crate::sync_v2::store::{
     ack_sync_scope_version_tx, active_space_in, list_edit_conflict_alternatives_in,
     update_sync_scope_tx, EditConflictAlternative,
 };
-use crate::sync_v2::transport::{SelfHostTransport, SyncTransport};
+use crate::sync_v2::transport::{SelfHostTransport, SyncTransport, TransportError};
 use tauri::{AppHandle, Emitter, State};
 use voicex_sync_protocol::DeviceUpdateRequest;
 
@@ -305,6 +305,21 @@ pub async fn sync_v2_sync_now(
     if generation != KNOWLEDGE_GENERATION.load(Ordering::Relaxed) {
         crate::commands::settings::knowledge_changed(&app);
     }
+    if matches!(
+        result,
+        Err(crate::sync_v2::engine::SyncEngineError::Transport(
+            TransportError::RateLimited { .. }
+        ))
+    ) {
+        // Earlier pages in this cycle may already be visible in SQLite.
+        let _ = app.emit(
+            "history:updated",
+            serde_json::json!({ "source": "sync_v2" }),
+        );
+        sync_v2.emit_status();
+        sync_v2.notify_local_change();
+        return sync_v2_get_status(sync_v2).await;
+    }
     let summary = result.map_err(|e| e.to_string())?;
     if summary.stats_pulled > 0 || summary.history_pulled > 0 || summary.edits_pulled > 0 {
         let _ = app.emit(
@@ -312,6 +327,52 @@ pub async fn sync_v2_sync_now(
             serde_json::json!({ "source": "sync_v2" }),
         );
     }
+    sync_v2.emit_status();
+    sync_v2_get_status(sync_v2).await
+}
+
+#[tauri::command]
+pub async fn sync_v2_remove_device(
+    space_id: String,
+    device_id: String,
+    sync_v2: State<'_, SyncV2Service>,
+) -> Result<SyncV2StatusSnapshot, String> {
+    let lock = sync_v2.sync_lock();
+    let _guard = lock.lock().await;
+    let space = storage::with_db(active_space_in)
+        .map_err(|e| e.to_string())?
+        .filter(|s| s.space_id == space_id && s.scope_config().enabled)
+        .ok_or_else(|| "Active sync space changed".to_string())?;
+    if device_id == space.device_id {
+        return Err("Use disconnect on this device".into());
+    }
+
+    let creds = sync_v2
+        .credential_store()?
+        .get(&space_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Missing local sync credentials".to_string())?;
+    let transport = SelfHostTransport::new(&space.server_url).map_err(|e| e.to_string())?;
+    transport
+        .remove_device(&creds.device_token, &device_id)
+        .await
+        .map_err(|e| match e {
+            TransportError::HttpStatus {
+                status: 404 | 405, ..
+            } => "remove_device_unsupported".to_string(),
+            _ => e.to_string(),
+        })?;
+    // Cache the acknowledged removal even if the next full sync is rate limited.
+    storage::with_db(|conn| {
+        conn.execute(
+            "UPDATE sync_devices SET revoked_at=COALESCE(revoked_at, ?3), updated_at=?3
+                      WHERE space_id=?1 AND device_id=?2",
+            rusqlite::params![space_id, device_id, chrono::Utc::now().to_rfc3339()],
+        )
+        .map_err(|e| storage::StorageError::QueryFailed(e.to_string()))?;
+        Ok(())
+    })
+    .map_err(|e| e.to_string())?;
     sync_v2.emit_status();
     sync_v2_get_status(sync_v2).await
 }

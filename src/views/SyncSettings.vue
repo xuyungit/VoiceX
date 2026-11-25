@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { NInput, NSwitch, NButton, useMessage } from 'naive-ui'
+import { NInput, NSwitch, NButton, useDialog, useMessage } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
 import { useSettingsStore } from '../stores/settings'
 import { useSyncStore, type DeviceInviteResult } from '../stores/sync'
@@ -13,6 +13,8 @@ type SetupMode = 'join' | 'setup'
 const settingsStore = useSettingsStore()
 const syncStore = useSyncStore()
 const message = useMessage()
+const dialog = useDialog()
+const removing = ref<string | null>(null)
 const { t, locale } = useI18n()
 
 const setupMode = ref<SetupMode>('join')
@@ -41,6 +43,7 @@ const statusLabel = computed(() => {
   if (!v2.value.configured || v2.value.status === 'disabled') return t('sync.statusOff')
   if (v2.value.status === 'revoked') return t('sync.statusRevoked')
   if (v2.value.status === 'error') return t('sync.statusError')
+  if (v2.value.status === 'waiting') return t('sync.waitingForRetry')
   if (v2.value.status === 'syncing') return t('sync.statusSyncing')
   if (pendingTotal.value > 0) return t('sync.statusPending', { count: pendingTotal.value })
   return t('sync.statusSynced')
@@ -49,7 +52,7 @@ const statusLabel = computed(() => {
 const statusClass = computed(() => {
   if (!v2.value.configured || v2.value.status === 'disabled') return 'pill'
   if (v2.value.status === 'revoked' || v2.value.status === 'error') return 'pill error'
-  if (v2.value.status === 'syncing' || pendingTotal.value > 0) return 'pill accent'
+  if (v2.value.status === 'syncing' || v2.value.status === 'waiting' || pendingTotal.value > 0) return 'pill accent'
   return 'pill success'
 })
 
@@ -101,7 +104,7 @@ async function handleJoinWithInvite() {
       scopeEdits: initialScopeHistory.value && initialScopeEdits.value,
     })
     inviteCodeInput.value = ''
-    message.success(t('sync.statusSynced'))
+    message.success(t('sync.devicePaired'))
   } catch (err) {
     pairError.value = String(err)
   } finally {
@@ -134,7 +137,7 @@ async function handleFirstSetupPair() {
     if (res.generatedNewRecoveryKey) {
       generatedRecoveryKeyBanner.value = res.recoveryKey
     }
-    message.success(t('sync.statusSynced'))
+    message.success(t('sync.devicePaired'))
   } catch (err) {
     pairError.value = String(err)
   } finally {
@@ -210,6 +213,29 @@ async function handleSyncNow() {
   } finally {
     syncBusy.value = false
   }
+}
+
+function confirmRemoveDevice(deviceId: string, deviceName: string) {
+  const spaceId = v2.value.spaceId
+  if (!spaceId) return
+  dialog.warning({
+    title: t('sync.removeDeviceTitle', { name: deviceName }),
+    content: t('sync.removeDeviceHint', { id: deviceId }),
+    positiveText: t('sync.removeDevice'),
+    negativeText: t('common.cancel'),
+    onPositiveClick: async () => {
+      removing.value = deviceId
+      try {
+        await syncStore.removeV2Device(spaceId, deviceId)
+      } catch (err) {
+        const reason = String(err)
+        message.error(reason === 'remove_device_unsupported' ? t('sync.removeDeviceUpgrade') : reason)
+        return false
+      } finally {
+        removing.value = null
+      }
+    },
+  })
 }
 
 async function handleDisconnect() {
@@ -424,7 +450,7 @@ onMounted(async () => {
           </div>
         </SettingRow>
 
-        <SettingRow label="">
+        <SettingRow :label="t('sync.thisDeviceConnection')" :help="t('sync.disconnectHint')">
           <NButton size="small" quaternary type="error" @click="handleDisconnect">
             {{ t('sync.disconnect') }}
           </NButton>
@@ -440,6 +466,7 @@ onMounted(async () => {
           size="small"
           quaternary
           :loading="syncBusy"
+          :disabled="v2.status === 'waiting'"
           @click="handleSyncNow"
         >
           {{ t('sync.retrySync') }}
@@ -464,11 +491,22 @@ onMounted(async () => {
         <div class="field-value monospace">{{ v2.deviceId || syncStore.deviceId || '—' }}</div>
       </SettingRow>
 
-      <SettingRow v-if="v2.devices.length > 0" :label="t('sync.pairedDevices')">
+      <SettingRow v-if="v2.configured && v2.status !== 'revoked' && v2.devices.length > 0" :label="t('sync.pairedDevices')">
         <div class="device-list">
           <div v-for="d in v2.devices" :key="d.deviceId" class="device-item">
-            <span>{{ d.deviceName }}</span>
+            <span>{{ d.deviceName }}{{ d.isLocal ? ' · ' + t('common.thisDevice') : '' }}</span>
             <span class="device-meta">{{ formatTime(d.lastSyncedAt) }}</span>
+            <NButton
+              v-if="!d.isLocal"
+              size="tiny"
+              quaternary
+              type="error"
+              :disabled="removing !== null || v2.status === 'waiting'"
+              :loading="removing === d.deviceId"
+              @click="confirmRemoveDevice(d.deviceId, d.deviceName)"
+            >
+              {{ t('sync.removeDevice') }}
+            </NButton>
           </div>
         </div>
       </SettingRow>

@@ -467,6 +467,15 @@ where
         return Ok(SyncCycleSummary::default());
     }
 
+    if let Some(deadline) = space.retry_at_ms {
+        let remaining = deadline.saturating_sub(Utc::now().timestamp_millis());
+        if remaining > 0 {
+            return Err(TransportError::RateLimited {
+                retry_after: Duration::from_millis(remaining as u64),
+            }
+            .into());
+        }
+    }
     transport.check_server_url(&space.server_url)?;
     let Some(space_creds) = creds.get(&space.space_id)? else {
         let msg = "Missing local sync credentials; please pair this device again.".to_string();
@@ -494,6 +503,19 @@ where
             mark_space_status(&with_conn, &space.space_id, "live", None, true)?;
             Ok(summary)
         }
+        Err(err @ SyncEngineError::Transport(TransportError::RateLimited { retry_after })) => {
+            let deadline = Utc::now().timestamp_millis() + retry_after.as_millis() as i64;
+            with_conn(&|conn| {
+                conn.execute(
+                    "UPDATE sync_spaces SET status='waiting', last_error=NULL, retry_at_ms=?2,
+                              updated_at=?3 WHERE space_id=?1",
+                    params![space.space_id, deadline, Utc::now().to_rfc3339()],
+                )
+                .map_err(sql_err)?;
+                Ok(())
+            })?;
+            Err(err)
+        }
         Err(err) => {
             let new_status = match &err {
                 SyncEngineError::Transport(TransportError::DeviceRevoked(_)) => "revoked",
@@ -520,13 +542,13 @@ where
     with_conn(&|conn| {
         if touch_last_sync {
             conn.execute(
-                "UPDATE sync_spaces SET status = ?2, last_error = ?3, last_sync_at = ?4, updated_at = ?4 WHERE space_id = ?1",
+                "UPDATE sync_spaces SET status = ?2, retry_at_ms = NULL, last_error = ?3, last_sync_at = ?4, updated_at = ?4 WHERE space_id = ?1",
                 params![space_id, status, last_error, now],
             )
             .map_err(sql_err)?;
         } else {
             conn.execute(
-                "UPDATE sync_spaces SET status = ?2, last_error = ?3, updated_at = ?4 WHERE space_id = ?1",
+                "UPDATE sync_spaces SET status = ?2, retry_at_ms = NULL, last_error = ?3, updated_at = ?4 WHERE space_id = ?1",
                 params![space_id, status, last_error, now],
             )
             .map_err(sql_err)?;
@@ -1229,9 +1251,14 @@ where
             _ => "",
         };
 
+        let limit = if domain == SyncDomain::History {
+            voicex_sync_protocol::MAX_PULL_LIMIT
+        } else {
+            DEFAULT_PULL_LIMIT
+        };
         loop {
             let page = transport
-                .pull_envelopes(device_token, domain, cursor, DEFAULT_PULL_LIMIT)
+                .pull_envelopes(device_token, domain, cursor, limit)
                 .await?;
 
             // Decrypt the entire page before opening the SQLite write transaction.
@@ -1457,7 +1484,6 @@ pub fn get_status_snapshot_in(
     default_device_name: &str,
 ) -> Result<SyncV2StatusSnapshot, StorageError> {
     let space = active_space_in(conn)?;
-    let devices = get_overview_devices_in(conn, device_id)?;
     let Some(space) = space else {
         return Ok(SyncV2StatusSnapshot {
             configured: false,
@@ -1475,7 +1501,7 @@ pub fn get_status_snapshot_in(
             pending_ops_count: 0,
             pending_stats_count: 0,
             has_credentials: false,
-            devices,
+            devices: vec![],
         });
     };
 
@@ -1497,6 +1523,11 @@ pub fn get_status_snapshot_in(
         )
         .map_err(sql_err)?;
 
+    let devices = if space.scope_config().enabled {
+        get_overview_devices_in(conn, device_id)?
+    } else {
+        vec![]
+    };
     let device_name = devices
         .iter()
         .find(|d| d.is_local)
@@ -1895,6 +1926,17 @@ async fn run_background_loop(
                         );
                     }
                 }
+                Err(SyncEngineError::Transport(TransportError::RateLimited { retry_after })) => {
+                    drop(guard);
+                    let _ = app.emit(
+                        "history:updated",
+                        serde_json::json!({ "source": "sync_v2" }),
+                    );
+                    tokio::select! {
+                        _ = cancel.cancelled() => break,
+                        _ = tokio::time::sleep(retry_after) => continue,
+                    }
+                }
                 Err(SyncEngineError::Transport(TransportError::DeviceRevoked(_))) => {
                     cancel.cancel();
                     break;
@@ -1955,6 +1997,7 @@ mod tests {
         account_id: String,
         key_check_tag: Option<String>,
         next_seq: i64,
+        limit_next_history_continuation: bool,
         pairing_codes: HashSet<String>,
         tokens: HashMap<String, (String, bool)>, // token -> (device_id, revoked)
         devices: HashMap<String, DeviceInfo>,
@@ -2220,7 +2263,13 @@ mod tests {
         ) -> BoxFuture<'a, Result<PullEnvelopesResponse, TransportError>> {
             Box::pin(async move {
                 let _ = self.auth_device(device_token)?;
-                let g = self.state.lock().unwrap();
+                let mut g = self.state.lock().unwrap();
+                if domain == SyncDomain::History && since > 0 && g.limit_next_history_continuation {
+                    g.limit_next_history_continuation = false;
+                    return Err(TransportError::RateLimited {
+                        retry_after: Duration::from_secs(60),
+                    });
+                }
                 let matching: Vec<EnvelopeItem> = g
                     .envelopes
                     .iter()
@@ -2410,6 +2459,75 @@ mod tests {
         )
         .unwrap();
         assert_eq!(revisions(), (2, 2));
+    }
+
+    #[tokio::test]
+    async fn history_catchup_respects_cooldown_and_resumes_from_committed_page() {
+        let server = MockV2Server::new();
+        let source = TestClient::new("source");
+        let peer = TestClient::new("peer");
+        let mut recovery = None;
+        for client in [&source, &peer] {
+            server.issue_code(&client.device_id);
+            let paired = pair_space(
+                |f| client.with_db(f),
+                &client.creds,
+                &server,
+                "http://mock",
+                &client.device_id,
+                &client.device_id,
+                &client.device_id,
+                recovery.as_deref(),
+                true,
+                false,
+            )
+            .await
+            .unwrap();
+            recovery = Some(paired.recovery_key);
+        }
+        let timestamp = Utc::now().to_rfc3339();
+        for i in 0..=voicex_sync_protocol::MAX_PULL_LIMIT {
+            source.dictate(&format!("r{i}"), "text", &timestamp, &timestamp[..10]);
+        }
+        sync_once(|f| source.with_db(f), &source.creds, &server, 0)
+            .await
+            .unwrap();
+        server.state.lock().unwrap().limit_next_history_continuation = true;
+        let sync = || sync_once(|f| peer.with_db(f), &peer.creds, &server, 0);
+        assert!(matches!(
+            sync().await,
+            Err(SyncEngineError::Transport(
+                TransportError::RateLimited { .. }
+            ))
+        ));
+        {
+            let db = peer.conn.lock().unwrap();
+            let space = active_space_in(&db).unwrap().unwrap();
+            assert_eq!(space.status, "waiting");
+            assert!(space.last_error.is_none() && space.history_cursor > 0);
+            let count: usize = db
+                .query_row("SELECT count(*) FROM history_record", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(count, voicex_sync_protocol::MAX_PULL_LIMIT);
+        }
+        // The mock now permits the request. Manual and background cycles share this persisted gate.
+        assert!(matches!(
+            sync().await,
+            Err(SyncEngineError::Transport(
+                TransportError::RateLimited { .. }
+            ))
+        ));
+        peer.conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE sync_spaces SET retry_at_ms=0", [])
+            .unwrap();
+        let resumed = sync().await.unwrap();
+        assert_eq!(resumed.history_pulled, 1);
+        let db = peer.conn.lock().unwrap();
+        let space = active_space_in(&db).unwrap().unwrap();
+        assert_eq!(space.status, "live");
+        assert!(space.retry_at_ms.is_none());
     }
 
     #[tokio::test]

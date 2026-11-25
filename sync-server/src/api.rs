@@ -121,6 +121,20 @@ impl RateLimiter {
         true
     }
 
+    fn limited_response(&self, message: &'static str) -> Response {
+        // Let a full window replenish so catch-up can fetch several pages on retry.
+        let seconds = self.window.as_secs() + u64::from(self.window.subsec_nanos() != 0);
+        let mut response = json_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            error_codes::RATE_LIMITED,
+            message,
+        );
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, seconds.max(1).into());
+        response
+    }
+
     pub fn prune_expired(&self, now: Instant) {
         self.buckets.retain(|_, q| {
             while let Some(&front) = q.front() {
@@ -182,6 +196,7 @@ pub fn build_app(state: AppState) -> Router {
         .route("/account", get(get_account))
         .route("/devices/pairing-code", post(post_device_pairing_code))
         .route("/devices/:device_id", put(put_device))
+        .route("/devices/:device_id/revoke", post(remove_device))
         .route("/envelopes", post(post_envelopes).get(get_envelopes))
         .route("/subscribe", get(subscribe))
         .layer(from_fn_with_state(state.clone(), auth_and_rate_limit_middleware));
@@ -264,11 +279,7 @@ async fn auth_and_rate_limit_middleware(
     if req.uri().path() != "/subscribe" {
         let rl_key = format!("dev:{}:{}", auth.account_id, auth.device_id);
         if !state.rate_limiter.check(&rl_key) {
-            return json_error(
-                StatusCode::TOO_MANY_REQUESTS,
-                error_codes::RATE_LIMITED,
-                "rate limit exceeded",
-            );
+            return state.rate_limiter.limited_response("rate limit exceeded");
         }
     }
 
@@ -317,11 +328,9 @@ async fn post_pair_redeem(
         state.trust_proxy_headers,
     );
     if !state.rate_limiter.check(&format!("pair:{ip_key}")) {
-        return Err(json_error(
-            StatusCode::TOO_MANY_REQUESTS,
-            error_codes::RATE_LIMITED,
-            "pairing rate limit exceeded",
-        ));
+        return Err(state
+            .rate_limiter
+            .limited_response("pairing rate limit exceeded"));
     }
 
     db::redeem_pairing_code(&state.db, &state.server_id, &payload)
@@ -366,6 +375,20 @@ async fn put_device(
         .map(Json)
 }
 
+async fn remove_device(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthedDevice>,
+    Path(device_id): Path<String>,
+) -> Result<StatusCode, DbApiError> {
+    db::revoke_peer(&state.db, &auth, &device_id).await?;
+    // A zero sequence signals a metadata refresh to existing and new clients.
+    let _ = state.bus_for(&auth.account_id).send(NotifyEvent {
+        domain: SyncDomain::History,
+        seq: 0,
+    });
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn post_envelopes(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthedDevice>,
@@ -407,26 +430,31 @@ async fn get_envelopes(
 }
 
 async fn subscribe(
+    headers: HeaderMap,
     State(state): State<AppState>,
     Extension(auth): Extension<AuthedDevice>,
 ) -> Response {
     let mut rx = state.bus_for(&auth.account_id).subscribe();
+    let Some(token) = extract_bearer(&headers) else {
+        return DbApiError::Unauthorized.into_response();
+    };
+    // Subscribe first so a revocation racing the handshake is observed.
+    if let Err(err) = db::authenticate_token(&state.db, &token).await {
+        return err.into_response();
+    }
     let event_stream = stream! {
         loop {
-            match rx.recv().await {
-                Ok(note) => {
-                    if let Ok(json) = serde_json::to_string(&note) {
-                        yield Ok::<Event, Infallible>(Event::default().event("notify").data(json));
-                    }
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    // Tell client to catch up via GET /v2/envelopes across domains.
-                    let note = NotifyEvent { domain: SyncDomain::History, seq: 0 };
-                    if let Ok(json) = serde_json::to_string(&note) {
-                        yield Ok::<Event, Infallible>(Event::default().event("notify").data(json));
-                    }
-                }
+            let note = match rx.recv().await {
+                Ok(note) => note,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) =>
+                    NotifyEvent { domain: SyncDomain::History, seq: 0 },
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            };
+            if note.seq == 0 && db::authenticate_token(&state.db, &token).await.is_err() {
+                break;
+            }
+            if let Ok(json) = serde_json::to_string(&note) {
+                yield Ok::<Event, Infallible>(Event::default().event("notify").data(json));
             }
         }
     };

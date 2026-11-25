@@ -151,9 +151,60 @@ async fn pairing_is_single_use_and_revocation_only_blocks_revoked_device() {
 
     // 3. Pair second device, revoke first -> first gets 401 device_revoked, second keeps working
     let win = pair_device(&srv, &client, &acc.account_id, "win-1", "Yoga", "windows").await;
-    assert!(db::revoke_device(&srv.pool, &acc.account_id, "mac-1")
+    let remove = |id: &str, token: &str| {
+        client
+            .post(format!("{}/v2/devices/{id}/revoke", srv.base_url))
+            .bearer_auth(token)
+    };
+    let other = db::create_account(&srv.pool, "other", db::DEFAULT_STORAGE_QUOTA_BYTES)
         .await
-        .unwrap());
+        .unwrap();
+    let external = pair_device(
+        &srv,
+        &client,
+        &other.account_id,
+        "other-device",
+        "Other",
+        "windows",
+    )
+    .await;
+    assert_eq!(
+        remove("mac-1", &external.device_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        remove("win-1", &win.device_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let stream = client
+        .get(format!("{}/v2/subscribe", srv.base_url))
+        .bearer_auth(&mac.device_token)
+        .send()
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            remove("mac-1", &win.device_token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+    // A removed peer's existing stream ends. The bound is for failure diagnostics.
+    tokio::time::timeout(Duration::from_secs(10), stream.bytes())
+        .await
+        .unwrap()
+        .unwrap();
 
     let mac_acc = client
         .get(format!("{}/v2/account", srv.base_url))
@@ -174,6 +225,10 @@ async fn pairing_is_single_use_and_revocation_only_blocks_revoked_device() {
     assert_eq!(win_acc.status(), StatusCode::OK);
     let info: AccountInfoResponse = win_acc.json().await.unwrap();
     assert_eq!(info.devices.len(), 2);
+    assert!(info
+        .devices
+        .iter()
+        .any(|d| d.device_id == "mac-1" && d.revoked_at.is_some()));
 }
 
 #[tokio::test]
@@ -600,6 +655,7 @@ async fn rate_limiting_returns_429_json_error() {
         .await
         .unwrap();
     assert_eq!(r3.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(r3.headers()["retry-after"], "60");
     let err: ApiErrorBody = r3.json().await.unwrap();
     assert_eq!(err.code, error_codes::RATE_LIMITED);
 }
@@ -753,6 +809,7 @@ async fn c4_pairing_rate_limit_ignores_spoofed_xff_when_direct_and_respects_trus
             assert_eq!(resp.status(), StatusCode::CONFLICT);
         } else {
             assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+            assert_eq!(resp.headers()["retry-after"], "60");
         }
     }
 
@@ -783,7 +840,6 @@ async fn c4_pairing_rate_limit_ignores_spoofed_xff_when_direct_and_respects_trus
     assert!(rl.check("k1"));
     assert!(rl.check("k2"));
     assert_eq!(rl.bucket_count(), 2);
-    tokio::time::sleep(Duration::from_millis(25)).await;
-    rl.prune_expired(std::time::Instant::now());
+    rl.prune_expired(std::time::Instant::now() + Duration::from_millis(25));
     assert_eq!(rl.bucket_count(), 0);
 }

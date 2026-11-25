@@ -60,6 +60,7 @@ pub struct SyncSpaceRecord {
     pub last_sync_at: Option<String>,
     pub scope_version: i64,
     pub acked_scope_version: i64,
+    pub retry_at_ms: Option<i64>,
 }
 
 impl SyncSpaceRecord {
@@ -316,6 +317,8 @@ pub fn init_schema(conn: &Connection) -> Result<(), StorageError> {
         "INTEGER NOT NULL DEFAULT 1",
     )?;
 
+    ensure_column_in(conn, "sync_spaces", "retry_at_ms", "INTEGER")?;
+
     backfill_daily_model_usage_and_corrections(conn)
 }
 
@@ -517,7 +520,7 @@ pub fn active_space_in(conn: &Connection) -> Result<Option<SyncSpaceRecord>, Sto
         "SELECT space_id, backend_kind, server_url, server_id, account_id, device_id,
                 is_active, scope_history, scope_edits, key_check_tag, last_hlc,
                 stats_cursor, history_cursor, edits_cursor, status, last_error, last_sync_at,
-                scope_version, acked_scope_version
+                scope_version, acked_scope_version, retry_at_ms
          FROM sync_spaces
          WHERE is_active = 1
          LIMIT 1",
@@ -543,6 +546,7 @@ pub fn active_space_in(conn: &Connection) -> Result<Option<SyncSpaceRecord>, Sto
                 last_sync_at: row.get(16)?,
                 scope_version: row.get(17)?,
                 acked_scope_version: row.get(18)?,
+                retry_at_ms: row.get(19)?,
             })
         },
     )
@@ -591,6 +595,7 @@ pub fn upsert_sync_space_tx(
             key_check_tag = COALESCE(excluded.key_check_tag, sync_spaces.key_check_tag),
             status = CASE WHEN excluded.is_active = 1 THEN 'idle' ELSE sync_spaces.status END,
             last_error = CASE WHEN excluded.is_active = 1 THEN NULL ELSE sync_spaces.last_error END,
+            retry_at_ms = NULL,
             acked_scope_version = sync_spaces.scope_version,
             updated_at = excluded.updated_at",
         params![
