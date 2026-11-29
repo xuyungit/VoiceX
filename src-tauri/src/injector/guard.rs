@@ -4,12 +4,32 @@ use std::sync::Arc;
 #[cfg(any(target_os = "macos", test))]
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+use core_graphics::event::{CGEventFlags, CGKeyCode, KeyCode};
+#[cfg(target_os = "macos")]
+use core_graphics::event_source::CGEventSourceStateID;
+
 use super::InjectorError;
 
 #[cfg(any(target_os = "macos", test))]
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 #[cfg(target_os = "macos")]
 const MODIFIER_RELEASE_TIMEOUT: Duration = Duration::from_secs(3);
+
+// Caps Lock is a toggle and does not block injection.
+#[cfg(target_os = "macos")]
+const INJECTION_MODIFIERS: CGEventFlags = CGEventFlags::CGEventFlagCommand
+    .union(CGEventFlags::CGEventFlagControl)
+    .union(CGEventFlags::CGEventFlagAlternate)
+    .union(CGEventFlags::CGEventFlagShift)
+    .union(CGEventFlags::CGEventFlagSecondaryFn);
+
+#[cfg(target_os = "macos")]
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGEventSourceFlagsState(state_id: u32) -> u64;
+    fn CGEventSourceKeyState(state_id: CGEventSourceStateID, key: CGKeyCode) -> bool;
+}
 
 /// A cancellation predicate belongs to one attempt. Session callers include
 /// their generation in it, so resetting a shared cancel flag cannot revive an
@@ -46,7 +66,7 @@ impl InjectionGuard {
         self.check_cancelled()?;
         // The user chooses the destination by placing focus. A focus change
         // must not cancel input or bind it back to the recording's original app.
-        if modifiers_held() {
+        if modifier_flags(CGEventSourceStateID::HIDSystemState).intersects(INJECTION_MODIFIERS) {
             return Err(InjectorError::ModifiersHeld);
         }
         Ok(())
@@ -56,7 +76,15 @@ impl InjectionGuard {
         self.check_cancelled()?;
         #[cfg(target_os = "macos")]
         {
-            self.wait_for_release(MODIFIER_RELEASE_TIMEOUT, modifiers_held)?;
+            let mut hid_flags = CGEventFlags::empty();
+            let result = self.wait_for_release(MODIFIER_RELEASE_TIMEOUT, || {
+                hid_flags = modifier_flags(CGEventSourceStateID::HIDSystemState);
+                hid_flags.intersects(INJECTION_MODIFIERS)
+            });
+            if matches!(result, Err(InjectorError::ModifiersHeld)) {
+                log_modifier_timeout(hid_flags);
+            }
+            result?;
         }
         Ok(())
     }
@@ -98,16 +126,35 @@ impl InjectionGuard {
 }
 
 #[cfg(target_os = "macos")]
-fn modifiers_held() -> bool {
-    #[link(name = "CoreGraphics", kind = "framework")]
-    extern "C" {
-        fn CGEventSourceFlagsState(state_id: u32) -> u64;
-    }
-    // HIDSystemState is the physical state, independent of our posted events.
-    const HID_SYSTEM_STATE: u32 = 1;
-    // Command, Control, Option, Shift and Fn. Caps Lock is a toggle, not a chord.
-    const MODIFIERS: u64 = 0x0010_0000 | 0x0004_0000 | 0x0008_0000 | 0x0002_0000 | 0x0080_0000;
-    unsafe { CGEventSourceFlagsState(HID_SYSTEM_STATE) & MODIFIERS != 0 }
+fn modifier_flags(state_id: CGEventSourceStateID) -> CGEventFlags {
+    CGEventFlags::from_bits_retain(unsafe { CGEventSourceFlagsState(state_id as u32) })
+}
+
+#[cfg(target_os = "macos")]
+fn log_modifier_timeout(hid_flags: CGEventFlags) {
+    use CGEventSourceStateID::{CombinedSessionState, HIDSystemState};
+
+    // Use the HID flags that triggered the timeout. The other reads are taken
+    // immediately afterwards and may already reflect a change in key state.
+    let session_flags = modifier_flags(CombinedSessionState);
+    let shift_keys = |state_id| unsafe {
+        (
+            CGEventSourceKeyState(state_id, KeyCode::SHIFT),
+            CGEventSourceKeyState(state_id, KeyCode::RIGHT_SHIFT),
+        )
+    };
+    let (hid_left_shift, hid_right_shift) = shift_keys(HIDSystemState);
+    let (session_left_shift, session_right_shift) = shift_keys(CombinedSessionState);
+    log::warn!(
+        "Injection modifier wait timed out: hid_flags={:#010x} hid_modifiers={:?} \
+         hid_left_shift={hid_left_shift} hid_right_shift={hid_right_shift} \
+         session_flags={:#010x} session_modifiers={:?} \
+         session_left_shift={session_left_shift} session_right_shift={session_right_shift}",
+        hid_flags.bits(),
+        hid_flags & INJECTION_MODIFIERS,
+        session_flags.bits(),
+        session_flags & INJECTION_MODIFIERS,
+    );
 }
 
 /// Bound the lifetime of queued main-thread work. A rendezvous cannot leave
