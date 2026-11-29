@@ -218,6 +218,7 @@ pub struct AsrConfig {
     pub qwen_vocabulary_id: String,
     pub qwen_hotword_weight: u32,
     pub qwen_semantic_punctuation_enabled: bool,
+    pub qwen_native_polish: bool,
     pub qwen_max_sentence_silence_ms: u32,
     pub qwen_heartbeat: bool,
 
@@ -343,6 +344,7 @@ impl Default for AsrConfig {
             qwen_vocabulary_id: String::new(),
             qwen_hotword_weight: 4,
             qwen_semantic_punctuation_enabled: false,
+            qwen_native_polish: false,
             qwen_max_sentence_silence_ms: 1300,
             qwen_heartbeat: false,
             gemini_api_key: String::new(),
@@ -466,6 +468,7 @@ impl From<&crate::commands::settings::AppSettings> for AsrConfig {
             },
             qwen_hotword_weight: settings.qwen_asr_hotword_weight,
             qwen_semantic_punctuation_enabled: settings.qwen_asr_semantic_punctuation_enabled,
+            qwen_native_polish: settings.qwen_asr_native_polish,
             qwen_max_sentence_silence_ms: settings.qwen_asr_max_sentence_silence_ms,
             qwen_heartbeat: settings.qwen_asr_heartbeat,
             gemini_api_key: settings.gemini_api_key.clone(),

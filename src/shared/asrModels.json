@@ -213,6 +213,13 @@
     },
     {
       "provider": "qwen",
+      "id": "qwen-audio-3.1-asr-flash-message",
+      "modes": [
+        "realtime"
+      ]
+    },
+    {
+      "provider": "qwen",
       "id": "qwen-audio-3.0-asr-flash-streaming",
       "modes": [
         "realtime"

@@ -83,6 +83,7 @@ export interface AppSettings {
     qwenAsrVocabularyId: string
     qwenAsrHotwordWeight: number
     qwenAsrSemanticPunctuationEnabled: boolean
+    qwenAsrNativePolish: boolean
     qwenAsrMaxSentenceSilenceMs: number
     qwenAsrHeartbeat: boolean
     geminiApiKey: string
@@ -409,6 +410,7 @@ const defaultSettings: AppSettings = {
     qwenAsrVocabularyId: '',
     qwenAsrHotwordWeight: 4,
     qwenAsrSemanticPunctuationEnabled: false,
+    qwenAsrNativePolish: false,
     qwenAsrMaxSentenceSilenceMs: 1300,
     qwenAsrHeartbeat: false,
     geminiApiKey: '',

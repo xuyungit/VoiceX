@@ -1,6 +1,7 @@
 //! DashScope `/inference` realtime ASR client shared by Fun-ASR and Qwen-Audio ASR.
 
 use crate::network::connect_async;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use futures_util::{SinkExt, StreamExt};
@@ -118,7 +119,7 @@ impl FunAsrRealtimeClient {
         let (mut ws_write, mut ws_read) = ws_stream.split();
 
         // 上下文增强：把 VoiceX 用户词典与最近识别历史组装成 input.context。
-        // Qwen-Audio 3.x Streaming 与两个 Fun-ASR 主版本支持该能力。
+        // Qwen-Audio 实时模型与两个 Fun-ASR 主版本支持该能力。
         // 不支持的模型若开了上下文，显式 warn 而非静默吞（遵守 AGENTS.md 防静默失败规则）。
         let context_payload = build_context_payload(
             &model,
@@ -179,13 +180,7 @@ impl FunAsrRealtimeClient {
             })?;
         wait_for_task_started(&mut ws_read, &task_id).await?;
 
-        let on_event = Arc::new(on_event);
-        let reader_cancel = cancel.clone();
-        let on_event_reader = on_event.clone();
-        let reader_handle =
-            tokio::spawn(async move { read_events(ws_read, reader_cancel, on_event_reader).await });
-
-        write_audio_and_finish(
+        let writer = write_audio_and_finish(
             &model,
             sample_rate,
             channels,
@@ -194,31 +189,39 @@ impl FunAsrRealtimeClient {
             cancel.clone(),
             &mut ws_write,
             &task_id,
-        )
-        .await?;
-
-        reader_handle.await.map_err(|e| {
-            AsrError::ConnectionFailed(format!(
-                "DashScope inference reader task join failed: {}",
-                e
-            ))
-            .in_phase(AsrPhase::Finalizing)
-        })?
+        );
+        let reader = read_events(
+            ws_read,
+            cancel,
+            qwen_is_message_model(&model),
+            Arc::new(on_event),
+        );
+        tokio::try_join!(writer, reader)?;
+        Ok(())
     }
 }
 
-/// Qwen-Audio streaming models, which speak the `/api-ws/v1/inference`
+/// Qwen-Audio realtime models, which speak the `/api-ws/v1/inference`
 /// run-task protocol rather than the Qwen3-ASR `/realtime` one.
 const QWEN_AUDIO_STREAMING_MODELS: [&str; 2] = [
     "qwen-audio-3.1-asr-flash-streaming",
     "qwen-audio-3.0-asr-flash-streaming",
 ];
+const QWEN_AUDIO_MESSAGE_MODEL: &str = "qwen-audio-3.1-asr-flash-message";
+
+fn qwen_is_message_model(model: &str) -> bool {
+    model
+        .trim()
+        .strip_prefix(QWEN_AUDIO_MESSAGE_MODEL)
+        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('-'))
+}
 
 pub fn qwen_uses_inference_protocol(model: &str) -> bool {
     let model = model.trim();
-    QWEN_AUDIO_STREAMING_MODELS
-        .iter()
-        .any(|id| model.starts_with(id))
+    qwen_is_message_model(model)
+        || QWEN_AUDIO_STREAMING_MODELS
+            .iter()
+            .any(|id| model.starts_with(id))
 }
 
 async fn wait_for_task_started(
@@ -289,10 +292,12 @@ async fn wait_for_task_started(
 async fn read_events(
     mut ws_read: futures_util::stream::SplitStream<crate::network::WsStream>,
     cancel: tokio_util::sync::CancellationToken,
+    is_message: bool,
     on_event: Arc<dyn Fn(AsrEvent) + Send + Sync>,
 ) -> Result<(), AsrError> {
     let mut committed_text = String::new();
     let mut pending_partial = String::new();
+    let mut message_transcript = is_message.then(MessageTranscript::default);
     let mut result_events = 0u64;
 
     while let Some(message) = tokio::select! {
@@ -337,13 +342,32 @@ async fn read_events(
                                 .get("text")
                                 .and_then(Value::as_str)
                                 .unwrap_or_default();
-                            if text.is_empty() {
-                                continue;
-                            }
                             let sentence_end = sentence
                                 .get("sentence_end")
                                 .and_then(Value::as_bool)
                                 .unwrap_or(false);
+
+                            if let Some(transcript) = &mut message_transcript {
+                                if text.is_empty() && !sentence_end {
+                                    continue;
+                                }
+                                let id = sentence
+                                    .get("sentence_id")
+                                    .and_then(Value::as_u64)
+                                    .ok_or_else(|| {
+                                        AsrError::ProtocolError(
+                                            "Qwen-Audio Message result missing sentence_id".into(),
+                                        )
+                                        .in_phase(AsrPhase::Streaming)
+                                    })?;
+                                if let Some(event) = transcript.update(id, text, sentence_end) {
+                                    on_event(event);
+                                }
+                                continue;
+                            }
+                            if text.is_empty() {
+                                continue;
+                            }
 
                             if sentence_end {
                                 committed_text.push_str(text);
@@ -359,7 +383,10 @@ async fn read_events(
                         }
                     }
                     "task-finished" => {
-                        if !pending_partial.is_empty() {
+                        if let Some(transcript) = &message_transcript {
+                            committed_text = transcript.committed_text();
+                            on_event(AsrEvent::committed(committed_text.clone()));
+                        } else if !pending_partial.is_empty() {
                             committed_text.push_str(&pending_partial);
                             pending_partial.clear();
                             on_event(AsrEvent::committed(committed_text.clone()));
@@ -415,6 +442,38 @@ async fn read_events(
     )
 }
 
+#[derive(Default)]
+struct MessageTranscript {
+    confirmed_sentences: BTreeMap<u64, String>,
+}
+
+impl MessageTranscript {
+    fn committed_text(&self) -> String {
+        self.confirmed_sentences
+            .values()
+            .map(String::as_str)
+            .collect()
+    }
+
+    fn update(&mut self, id: u64, text: &str, sentence_end: bool) -> Option<AsrEvent> {
+        if sentence_end {
+            self.confirmed_sentences.insert(id, text.to_string());
+        } else if self.confirmed_sentences.contains_key(&id) {
+            return None;
+        }
+
+        // A confirmed sentence colors the HUD immediately. Deliver the final
+        // dictation to the session only when task-finished has arrived.
+        let confirmed = self.committed_text();
+        if sentence_end {
+            let len = confirmed.len();
+            Some(AsrEvent::interim(confirmed, len))
+        } else {
+            Some(AsrEvent::interim_from_parts(&confirmed, text))
+        }
+    }
+}
+
 async fn write_audio_and_finish(
     model: &str,
     sample_rate: u32,
@@ -452,7 +511,8 @@ async fn write_audio_and_finish(
     let finish_message = json!({
         "header": {
             "action": "finish-task",
-            "task_id": task_id
+            "task_id": task_id,
+            "streaming": "duplex"
         },
         "payload": {
             "input": {}
@@ -494,8 +554,13 @@ fn build_run_task_message(
     }
 
     if let Some(config) = qwen_config {
-        parameters["semantic_punctuation_enabled"] =
-            json!(config.qwen_semantic_punctuation_enabled);
+        if qwen_is_message_model(model) {
+            parameters["intermediate_result_enabled"] = json!(true);
+            parameters["disfluency_removal_enabled"] = json!(config.qwen_native_polish);
+        } else {
+            parameters["semantic_punctuation_enabled"] =
+                json!(config.qwen_semantic_punctuation_enabled);
+        }
         parameters["max_sentence_silence"] =
             json!(config.qwen_max_sentence_silence_ms.clamp(200, 6000));
         parameters["heartbeat"] = json!(config.qwen_heartbeat);
@@ -546,13 +611,14 @@ fn build_run_task_message(
 /// 注意 fun-asr-realtime-2026-02-28 不支持，开了会被服务端静默忽略。
 fn model_supports_context(model: &str) -> bool {
     let trimmed = model.trim();
-    matches!(
-        trimmed,
-        "fun-asr-realtime"
-            | "fun-asr-realtime-2025-11-07"
-            | "qwen-audio-3.0-asr-flash-streaming"
-            | "qwen-audio-3.1-asr-flash-streaming"
-    )
+    qwen_is_message_model(trimmed)
+        || matches!(
+            trimmed,
+            "fun-asr-realtime"
+                | "fun-asr-realtime-2025-11-07"
+                | "qwen-audio-3.0-asr-flash-streaming"
+                | "qwen-audio-3.1-asr-flash-streaming"
+        )
 }
 
 /// 组装上下文增强的 input.context 载荷。
@@ -831,8 +897,8 @@ mod tests {
     use super::{
         build_context_payload, build_instant_vocabulary, build_run_task_message, context_text_for,
         context_text_len, inference_ws_url, language_hints, model_supports_context,
-        qwen_inference_ws_url, qwen_uses_inference_protocol, qwen_workspace_host,
-        target_sample_rate,
+        qwen_inference_ws_url, qwen_uses_inference_protocol, qwen_workspace_host, read_events,
+        target_sample_rate, QWEN_AUDIO_MESSAGE_MODEL,
     };
     use crate::asr::AsrConfig;
 
@@ -947,6 +1013,102 @@ mod tests {
         assert_eq!(parameters["semantic_punctuation_enabled"], true);
         assert_eq!(parameters["max_sentence_silence"], 900);
         assert_eq!(parameters["heartbeat"], true);
+    }
+
+    #[test]
+    fn qwen_message_uses_workspace_protocol_and_native_polish() {
+        let config = AsrConfig {
+            qwen_semantic_punctuation_enabled: true,
+            qwen_native_polish: true,
+            ..AsrConfig::default()
+        };
+        assert!(qwen_uses_inference_protocol(QWEN_AUDIO_MESSAGE_MODEL));
+        assert!(model_supports_context(QWEN_AUDIO_MESSAGE_MODEL));
+        assert_eq!(target_sample_rate(QWEN_AUDIO_MESSAGE_MODEL), 16_000);
+        let request = build_run_task_message(
+            "task-message",
+            16_000,
+            QWEN_AUDIO_MESSAGE_MODEL,
+            "zh",
+            None,
+            Some(&config),
+        )
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&request).unwrap();
+        let params = &value["payload"]["parameters"];
+        assert_eq!(params["intermediate_result_enabled"], true);
+        assert_eq!(params["disfluency_removal_enabled"], true);
+        assert_eq!(params["language_hints"], serde_json::json!(["zh"]));
+        assert!(params.get("semantic_punctuation_enabled").is_none());
+    }
+
+    #[tokio::test]
+    async fn qwen_message_commits_only_confirmed_text_when_task_finishes() {
+        use futures_util::{SinkExt, StreamExt};
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let server = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+            for (id, text, sentence_end) in [
+                (1, "原始预览", false),
+                (1, "第一句。", true),
+                (1, "第一句。", true),
+                (2, "错误的预览。", false),
+                (2, "第二句。", true),
+                (3, "未确认", false),
+            ] {
+                let result = json!({
+                    "header": {"event": "result-generated"},
+                    "payload": {"output": {"sentence": {
+                        "sentence_id": id, "text": text, "sentence_end": sentence_end,
+                    }}},
+                });
+                ws.send(Message::Text(result.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+            let finished = json!({"header": {"event": "task-finished"}});
+            ws.send(Message::Text(finished.to_string().into()))
+                .await
+                .unwrap();
+        };
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let received = events.clone();
+        let client = async {
+            let (ws, _) = crate::network::connect_async(url).await.unwrap();
+            let (_writer, reader) = ws.split();
+            read_events(
+                reader,
+                tokio_util::sync::CancellationToken::new(),
+                true,
+                Arc::new(move |event| received.lock().unwrap().push(event)),
+            )
+            .await
+            .unwrap();
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(server, client);
+        })
+        .await
+        .unwrap();
+
+        let events = events.lock().unwrap();
+        assert!(events[..events.len() - 1]
+            .iter()
+            .all(|event| !event.is_final));
+        assert_eq!(events[1].committed_len, "第一句。".len());
+        assert_eq!(events[3].text, "第一句。错误的预览。");
+        assert_eq!(events[3].committed_len, "第一句。".len());
+        let final_event = events.last().unwrap();
+        assert!(final_event.is_final);
+        assert_eq!(final_event.text, "第一句。第二句。");
     }
 
     #[test]

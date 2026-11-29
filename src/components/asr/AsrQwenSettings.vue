@@ -7,7 +7,8 @@ import { useI18n } from 'vue-i18n'
 import { useSettingsStore } from '../../stores/settings'
 import {
   QWEN_ASR_REGIONS,
-  isQwenAudioStreamingModel,
+  isQwenAudioMessageModel,
+  isQwenAudioRealtimeModel,
   qwenAsrPresetEndpoint,
   qwenAsrRegionFromEndpoint,
   resolveQwenAsrConnection,
@@ -107,6 +108,11 @@ const qwenAsrSemanticPunctuationEnabled = computed({
   set: (v: boolean) => settingsStore.updateSetting('qwenAsrSemanticPunctuationEnabled', v)
 })
 
+const qwenAsrNativePolish = computed({
+  get: () => settingsStore.settings.qwenAsrNativePolish,
+  set: (v: boolean) => settingsStore.updateSetting('qwenAsrNativePolish', v)
+})
+
 const qwenAsrMaxSentenceSilenceMs = computed({
   get: () => settingsStore.settings.qwenAsrMaxSentenceSilenceMs,
   set: (v: number | null) => settingsStore.updateSetting('qwenAsrMaxSentenceSilenceMs', v ?? 1300)
@@ -163,8 +169,11 @@ const hotwordWeightOptions = computed(() => [1, 2, 3, 4, 5, 50].map(value => ({
   value
 })))
 
-const usesActiveQwenAudioStreaming = computed(() =>
-  qwenAsrRecognitionMode.value === 'realtime' && isQwenAudioStreamingModel(qwenAsrModel.value)
+const usesActiveQwenAudioRealtime = computed(() =>
+  qwenAsrRecognitionMode.value === 'realtime' && isQwenAudioRealtimeModel(qwenAsrModel.value)
+)
+const usesMessage = computed(() =>
+  usesActiveQwenAudioRealtime.value && isQwenAudioMessageModel(qwenAsrModel.value)
 )
 const usesQwenAudioFeatures = computed(() => connection.value.needsWorkspace)
 const hasDictionary = computed(() => isAsrDictionaryEnabled(settingsStore.settings) && settingsStore.settings.dictionaryText.trim().length > 0)
@@ -200,6 +209,9 @@ const showQwenRecordingLimitNotice = computed(() =>
     </SettingRow>
     <SettingRow v-if="qwenAsrRecognitionMode === 'realtime'" :label="t('asr.qwenRealtimeModel')" :help="t('asr.modelNote')">
       <AsrModelSelect v-model:value="qwenAsrModel" provider="qwen" mode="realtime" />
+    </SettingRow>
+    <SettingRow v-if="usesMessage" :label="t('asr.qwenNativePolish')" :help="t('asr.qwenNativePolishNote')">
+      <NSwitch v-model:value="qwenAsrNativePolish" />
     </SettingRow>
     <SettingRow v-if="qwenAsrRecognitionMode === 'realtime'" :label="t('asr.postRecordingRefine')" :help="t('asr.qwenPostRecordingRefineNote')">
       <NSelect
@@ -267,7 +279,7 @@ const showQwenRecordingLimitNotice = computed(() =>
         :placeholder="t('asr.qwenLanguagePlaceholder')"
       />
     </SettingRow>
-    <SettingRow v-if="usesActiveQwenAudioStreaming" :label="t('asr.qwenContextHistory')" :help="t('asr.qwenContextHistoryNote')">
+    <SettingRow v-if="usesActiveQwenAudioRealtime" :label="t('asr.qwenContextHistory')" :help="t('asr.qwenContextHistoryNote')">
       <NSwitch v-model:value="enableAsrContext" />
     </SettingRow>
     <SettingRow v-if="usesQwenAudioFeatures" :label="t('asr.qwenHotwordWeight')" :help="t('asr.qwenHotwordWeightNote')">
@@ -291,10 +303,10 @@ const showQwenRecordingLimitNotice = computed(() =>
     >
       {{ t('asr.qwenVocabularyOverrideBody') }}
     </NAlert>
-    <SettingRow v-if="usesActiveQwenAudioStreaming" :label="t('asr.qwenSemanticPunctuation')" :help="t('asr.qwenSemanticPunctuationNote')">
+    <SettingRow v-if="usesActiveQwenAudioRealtime && !usesMessage" :label="t('asr.qwenSemanticPunctuation')" :help="t('asr.qwenSemanticPunctuationNote')">
       <NSwitch v-model:value="qwenAsrSemanticPunctuationEnabled" />
     </SettingRow>
-    <SettingRow v-if="usesActiveQwenAudioStreaming" :label="t('asr.qwenSentenceSilence')" :help="t('asr.qwenSentenceSilenceNote')">
+    <SettingRow v-if="usesActiveQwenAudioRealtime" :label="t('asr.qwenSentenceSilence')" :help="t(usesMessage ? 'asr.qwenMessageSentenceSilenceNote' : 'asr.qwenSentenceSilenceNote')">
       <NInputNumber
         v-model:value="qwenAsrMaxSentenceSilenceMs"
         :min="200"
@@ -303,7 +315,7 @@ const showQwenRecordingLimitNotice = computed(() =>
         size="small"
       />
     </SettingRow>
-    <SettingRow v-if="usesActiveQwenAudioStreaming" :label="t('asr.qwenHeartbeat')" :help="t('asr.qwenHeartbeatNote')">
+    <SettingRow v-if="usesActiveQwenAudioRealtime" :label="t('asr.qwenHeartbeat')" :help="t('asr.qwenHeartbeatNote')">
       <NSwitch v-model:value="qwenAsrHeartbeat" />
     </SettingRow>
   </SettingsSection>

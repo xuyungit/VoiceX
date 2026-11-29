@@ -1,4 +1,4 @@
-import { ASR_MODELS, type ModelMode } from './asrModels'
+import { ASR_MODELS, findAsrModel, type ModelMode } from './asrModels'
 
 export const QWEN_ASR_REGIONS = [
   { value: 'beijing', labelKey: 'asr.qwenEndpointBeijing', host: 'dashscope.aliyuncs.com' },
@@ -16,7 +16,9 @@ function isQwenAudioModel(model: string, mode: ModelMode) {
     && id.startsWith(entry.id))
 }
 
-export const isQwenAudioStreamingModel = (model: string) => isQwenAudioModel(model, 'realtime')
+export const isQwenAudioRealtimeModel = (model: string) => isQwenAudioModel(model, 'realtime')
+export const isQwenAudioMessageModel = (model: string) =>
+  findAsrModel('qwen', model)?.id.endsWith('-message') ?? false
 export const isQwenAudioBatchModel = (model: string) =>
   isQwenAudioModel(model, 'batch') && !/streaming|filetrans|message/.test(model.trim())
 
@@ -28,7 +30,7 @@ export function qwenAsrRegionFromEndpoint(endpoint: string): QwenAsrRegion | 'cu
 
 export function qwenAsrPresetEndpoint(region: QwenAsrRegion, model: string) {
   const host = QWEN_ASR_REGIONS.find(entry => entry.value === region)!.host
-  const path = isQwenAudioStreamingModel(model) ? 'inference' : 'realtime'
+  const path = isQwenAudioRealtimeModel(model) ? 'inference' : 'realtime'
   return `wss://${host}/api-ws/v1/${path}`
 }
 
@@ -44,9 +46,9 @@ interface QwenAsrConnectionSettings {
 export function resolveQwenAsrConnection(settings: QwenAsrConnectionSettings) {
   const realtime = settings.recognitionMode === 'realtime'
   const batch = settings.recognitionMode === 'batch' || (realtime && settings.postRecordingRefine)
-  const audioStreaming = realtime && isQwenAudioStreamingModel(settings.model)
+  const audioRealtime = realtime && isQwenAudioRealtimeModel(settings.model)
   const audioBatch = batch && isQwenAudioBatchModel(settings.batchModel)
-  const needsWorkspace = audioStreaming || audioBatch
+  const needsWorkspace = audioRealtime || audioBatch
   const endpoints: { mode: ModelMode; url: string }[] = []
   let parsed: URL
   try {
@@ -68,9 +70,9 @@ export function resolveQwenAsrConnection(settings: QwenAsrConnectionSettings) {
   const workspaceHost = workspaceEmbedded ? parsed.host : error ? null
     : `${workspaceId}.${parsed.host === 'dashscope-intl.aliyuncs.com' || parsed.host.includes('ap-southeast-1')
       ? 'ap-southeast-1' : 'cn-beijing'}.maas.aliyuncs.com`
-  if (realtime && (!audioStreaming || workspaceHost)) {
+  if (realtime && (!audioRealtime || workspaceHost)) {
     const base = settings.endpoint.trim().replace('/api-ws/v1/inference', '/api-ws/v1/realtime')
-    endpoints.push({ mode: 'realtime', url: audioStreaming
+    endpoints.push({ mode: 'realtime', url: audioRealtime
       ? `${parsed.protocol}//${workspaceHost}/api-ws/v1/inference`
       : `${base}${base.includes('?') ? '&' : '?'}model=${encodeURIComponent(settings.model)}` })
   }

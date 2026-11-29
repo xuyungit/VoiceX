@@ -1,4 +1,5 @@
 import { ASR_MODEL_DEFAULTS, buildModelOptions, findAsrModel, findRetiredAsrModel, modelSelectionError, openAiModelForMode } from './asrModels'
+import { isQwenAudioMessageModel, resolveQwenAsrConnection } from './qwenAsrSettings'
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
@@ -35,6 +36,23 @@ export function checkAsrModelPresets() {
   }
   const gemini31 = buildModelOptions('gemini', 'batch', '', t).find(option => option.value === 'gemini-3.1-flash-lite')
   assert(gemini31 && !gemini31.disabled && gemini31.label.includes('asr.modelGemini31EarliestShutdown'), 'Gemini 3.1 Flash-Lite remains usable with its future shutdown notice')
+}
+
+export function checkQwenMessageRealtimePreset() {
+  const model = 'qwen-audio-3.1-asr-flash-message'
+  const option = buildModelOptions('qwen', 'realtime', '', t).find(option => option.value === model)
+  assert(option && !option.disabled && option.label === model, 'Message must be selectable and display only its model ID')
+  assert(modelSelectionError('qwen', model, 'batch'), 'Message is not a batch model')
+  assert(isQwenAudioMessageModel(model), 'Message has its own recognition settings')
+  const connection = resolveQwenAsrConnection({
+    recognitionMode: 'realtime',
+    model,
+    batchModel: '',
+    postRecordingRefine: false,
+    endpoint: 'wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime',
+    workspaceId: 'llm-test',
+  })
+  assert(connection.error === null && connection.endpoints[0]?.url === 'wss://llm-test.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/inference', 'Message uses the workspace inference endpoint')
 }
 
 export function checkSavedAsrModels() {
