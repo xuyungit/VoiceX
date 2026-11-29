@@ -4,7 +4,7 @@ use crate::network::connect_async;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{SinkExt, Stream, StreamExt};
 use serde_json::{json, Value};
 use tokio::sync::mpsc::Receiver;
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::HeaderValue, Message};
@@ -290,7 +290,7 @@ async fn wait_for_task_started(
 }
 
 async fn read_events(
-    mut ws_read: futures_util::stream::SplitStream<crate::network::WsStream>,
+    mut ws_read: impl Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
     cancel: tokio_util::sync::CancellationToken,
     is_message: bool,
     on_event: Arc<dyn Fn(AsrEvent) + Send + Sync>,
@@ -1044,58 +1044,41 @@ mod tests {
 
     #[tokio::test]
     async fn qwen_message_commits_only_confirmed_text_when_task_finishes() {
-        use futures_util::{SinkExt, StreamExt};
+        use futures_util::stream;
         use serde_json::json;
         use std::sync::{Arc, Mutex};
-        use tokio::net::TcpListener;
         use tokio_tungstenite::tungstenite::Message;
 
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}", listener.local_addr().unwrap());
-        let server = async {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
-            for (id, text, sentence_end) in [
-                (1, "原始预览", false),
-                (1, "第一句。", true),
-                (1, "第一句。", true),
-                (2, "错误的预览。", false),
-                (2, "第二句。", true),
-                (3, "未确认", false),
-            ] {
-                let result = json!({
-                    "header": {"event": "result-generated"},
-                    "payload": {"output": {"sentence": {
-                        "sentence_id": id, "text": text, "sentence_end": sentence_end,
-                    }}},
-                });
-                ws.send(Message::Text(result.to_string().into()))
-                    .await
-                    .unwrap();
-            }
-            let finished = json!({"header": {"event": "task-finished"}});
-            ws.send(Message::Text(finished.to_string().into()))
-                .await
-                .unwrap();
-        };
+        let frames = [
+            (1, "原始预览", false),
+            (1, "第一句。", true),
+            (1, "第一句。", true),
+            (2, "错误的预览。", false),
+            (2, "第二句。", true),
+            (3, "未确认", false),
+        ]
+        .into_iter()
+        .map(|(id, text, sentence_end)| {
+            json!({
+                "header": {"event": "result-generated"},
+                "payload": {"output": {"sentence": {
+                    "sentence_id": id, "text": text, "sentence_end": sentence_end,
+                }}},
+            })
+        })
+        .chain(std::iter::once(
+            json!({"header": {"event": "task-finished"}}),
+        ))
+        .map(|frame| Ok(Message::Text(frame.to_string().into())));
 
         let events = Arc::new(Mutex::new(Vec::new()));
         let received = events.clone();
-        let client = async {
-            let (ws, _) = crate::network::connect_async(url).await.unwrap();
-            let (_writer, reader) = ws.split();
-            read_events(
-                reader,
-                tokio_util::sync::CancellationToken::new(),
-                true,
-                Arc::new(move |event| received.lock().unwrap().push(event)),
-            )
-            .await
-            .unwrap();
-        };
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            tokio::join!(server, client);
-        })
+        read_events(
+            stream::iter(frames),
+            tokio_util::sync::CancellationToken::new(),
+            true,
+            Arc::new(move |event| received.lock().unwrap().push(event)),
+        )
         .await
         .unwrap();
 

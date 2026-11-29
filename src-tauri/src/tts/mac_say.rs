@@ -348,6 +348,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "uses the installed macOS speech engine"]
     fn say_accepts_stdin_without_a_voice_flag() {
         // Pins the command shape against a real binary: stdin, no `-v`, write
         // to a file so this does not play through the speakers.

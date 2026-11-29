@@ -43,6 +43,7 @@ jobs:
   rust:
     name: Rust checks & tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     env:
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
     strategy:
@@ -100,7 +101,13 @@ jobs:
           "CMAKE=$wrapper" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Cargo check all targets
-        run: pnpm check:rust
+        run: pnpm check:rust --locked
 
-      - name: Cargo test lib and bins
-        run: pnpm test:rust
+      - name: Compile Rust unit test binaries
+        shell: bash
+        run: pnpm --silent test:rust --locked --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/voicex-rust-tests.jsonl"
+
+      - name: Run Rust unit tests
+        timeout-minutes: 3
+        shell: bash
+        run: node scripts/run-rust-unit-tests.mjs "$RUNNER_TEMP/voicex-rust-tests.jsonl"
