@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.20.1] - 2026-11-29
+
+### Added
+
+- Select Qwen Audio 3.1 Message alongside Streaming in Qwen realtime ASR. Message is designed for short dictation and offers optional built-in cleanup for filler words and repetitions.
+- Remove another paired device from Sync settings. This revokes its sync access and preserves shared history. Self-hosted accounts need an updated v2 relay to use device removal.
+
+### Fixed
+
+- Resume synchronization from the last saved position after a rate limit instead of restarting the sync.
+
+### Changed
+
+- Separate Rust test compilation from offline test execution in CI. Reuse build caches, run the unit suites that contain tests, and make the macOS system speech smoke test opt-in.
+- Log modifier-key state when macOS paste times out waiting for keys to be released.
+
 ## [0.20.0] - 2026-11-25
 
 ### Added
