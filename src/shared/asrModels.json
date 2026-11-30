@@ -13,9 +13,15 @@
     "elevenlabsRealtime": "scribe_v3_live",
     "elevenlabsBatch": "scribe_v3",
     "stepaudio": "stepaudio-3-asr-max",
-    "mimo": "mimo-v2.5-asr"
+    "mimo": "mimo-v2.5-asr",
+    "baidu": "qianfan-asr-v1"
   },
   "models": [
+    {
+      "provider": "baidu",
+      "id": "qianfan-asr-v1",
+      "modes": ["realtime"]
+    },
     {
       "provider": "openai",
       "id": "gpt-live-transcribe",

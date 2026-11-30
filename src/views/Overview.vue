@@ -61,7 +61,8 @@ const LLM_DISPLAY_NAMES: Record<string, string> = {
 }
 
 const asrDisplay = computed(() => {
-  return ASR_DISPLAY_NAMES[settingsStore.settings.asrProviderType] || settingsStore.settings.asrProviderType
+  const provider = settingsStore.settings.asrProviderType
+  return provider === 'baidu' ? t('asr.providerBaidu') : ASR_DISPLAY_NAMES[provider] || provider
 })
 
 const llmDisplay = computed(() => {

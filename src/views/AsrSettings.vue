@@ -15,6 +15,7 @@ import AsrQwenSettings from '../components/asr/AsrQwenSettings.vue'
 import AsrGeminiSettings from '../components/asr/AsrGeminiSettings.vue'
 import AsrCohereSettings from '../components/asr/AsrCohereSettings.vue'
 import AsrDeepSeekSettings from '../components/asr/AsrDeepSeekSettings.vue'
+import AsrBaiduSettings from '../components/asr/AsrBaiduSettings.vue'
 import AsrOpenAISettings from '../components/asr/AsrOpenAISettings.vue'
 import AsrElevenLabsSettings from '../components/asr/AsrElevenLabsSettings.vue'
 import AsrSonioxSettings from '../components/asr/AsrSonioxSettings.vue'
@@ -413,6 +414,7 @@ async function clearSonioxDebugOverrides() {
     <AsrGeminiSettings v-if="isGemini" />
     <AsrCohereSettings v-if="isCohere" />
     <AsrDeepSeekSettings v-if="isDeepSeek" />
+    <AsrBaiduSettings v-if="asrProviderType === 'baidu'" />
     <AsrOpenAISettings v-if="isOpenAI" />
     <AsrElevenLabsSettings v-if="isElevenLabs" />
     <AsrSonioxSettings v-if="isSoniox" />

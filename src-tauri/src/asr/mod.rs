@@ -5,6 +5,7 @@
 //! offline ASR.
 
 pub mod audio_utils;
+pub(crate) mod baidu_client;
 mod client;
 pub mod cohere_client;
 pub mod deepseek_client;

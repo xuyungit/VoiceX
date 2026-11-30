@@ -422,6 +422,10 @@ impl HistoryService {
             }
             AsrProviderType::Mimo => Self::format_provider_model("MiMo", &config.mimo_model),
             AsrProviderType::DeepSeek => Some("DeepSeek ASR".to_string()),
+            AsrProviderType::Baidu => Self::format_provider_model(
+                config.provider_type.display_name(),
+                &crate::asr::baidu_client::model(),
+            ),
             AsrProviderType::QwenLocal => {
                 Self::format_provider_model("Local / Qwen3-ASR", &config.qwen_local_model)
             }

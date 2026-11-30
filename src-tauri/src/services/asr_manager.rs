@@ -1,5 +1,6 @@
 use tokio::sync::mpsc::Receiver;
 
+use crate::asr::baidu_client;
 use crate::asr::funasr_client::qwen_uses_inference_protocol;
 use crate::asr::{
     AsrClient, AsrConfig, AsrEvent, AsrFailure, AsrProviderType, ColiAsrClient,
@@ -21,6 +22,7 @@ mod tests {
             AsrProviderType::Volcengine,
             AsrProviderType::Qwen,
             AsrProviderType::OpenAI,
+            AsrProviderType::Baidu,
         ] {
             let config = AsrConfig {
                 provider_type: provider,
@@ -405,6 +407,17 @@ impl AsrManager {
             AsrProviderType::DeepSeek => {
                 log::warn!("DeepSeek ASR is batch-only and should not enter streaming mode");
                 Ok(())
+            }
+            AsrProviderType::Baidu => {
+                baidu_client::stream_session(
+                    &config.baidu_api_key,
+                    sample_rate,
+                    channels,
+                    rx,
+                    cancel.clone(),
+                    move |evt| on_event(evt),
+                )
+                .await
             }
             AsrProviderType::Mimo => {
                 log::warn!("MiMo ASR is batch-only and should not enter streaming mode");

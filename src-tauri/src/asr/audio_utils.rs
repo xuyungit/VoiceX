@@ -77,3 +77,56 @@ fn resample_pcm(chunk: &[u8], src_rate: u32, dst_rate: u32) -> Vec<u8> {
     }
     bytes
 }
+
+/// Minimal RIFF/WAVE reader for 16-bit PCM; returns 16 kHz mono PCM
+/// (signed-16-bit LE), downmixing and resampling as needed.
+pub(crate) fn wav_to_pcm16_mono_16k(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err("not a RIFF/WAVE file".into());
+    }
+
+    let mut channels: u16 = 1;
+    let mut sample_rate: u32 = 16_000;
+    let mut bits: u16 = 16;
+    let mut data: Option<&[u8]> = None;
+
+    let mut pos = 12;
+    while pos + 8 <= bytes.len() {
+        let chunk_id = &bytes[pos..pos + 4];
+        let chunk_size = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        let body_start = pos + 8;
+        let body_end = body_start.saturating_add(chunk_size).min(bytes.len());
+        match chunk_id {
+            b"fmt " if body_end - body_start >= 16 => {
+                channels = u16::from_le_bytes([bytes[body_start + 2], bytes[body_start + 3]]);
+                sample_rate =
+                    u32::from_le_bytes(bytes[body_start + 4..body_start + 8].try_into().unwrap());
+                bits = u16::from_le_bytes([bytes[body_start + 14], bytes[body_start + 15]]);
+            }
+            b"data" => data = Some(&bytes[body_start..body_end]),
+            _ => {}
+        }
+        // Chunks are word-aligned: skip a pad byte after odd-sized bodies.
+        pos = body_end + (chunk_size & 1);
+    }
+
+    if bits != 16 {
+        return Err(format!("only 16-bit PCM is supported, got {bits}-bit"));
+    }
+    if channels == 0 || sample_rate == 0 {
+        return Err("invalid WAV channel count or sample rate".into());
+    }
+    let data = data.ok_or("missing data chunk")?;
+
+    let mono = if channels > 1 {
+        downmix_to_mono(data, channels)
+    } else {
+        data.to_vec()
+    };
+    let pcm16k = if sample_rate != 16_000 {
+        resample_to_16k(&mono, sample_rate)
+    } else {
+        mono
+    };
+    Ok(pcm16k)
+}

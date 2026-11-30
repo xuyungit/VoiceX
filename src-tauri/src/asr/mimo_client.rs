@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 
+use super::audio_utils::wav_to_pcm16_mono_16k;
 use super::{AsrConfig, AsrError};
 
 /// Hard cap for a single batch request. Normal transcriptions complete in a few
@@ -210,7 +211,8 @@ fn prepare_audio(path: &Path) -> Result<PreparedAudio, AsrError> {
             let bytes = std::fs::read(path).map_err(|e| {
                 AsrError::ConnectionFailed(format!("Failed to read audio file: {}", e))
             })?;
-            let pcm = wav_to_pcm16_mono_16k(&bytes)?;
+            let pcm = wav_to_pcm16_mono_16k(&bytes)
+                .map_err(|e| AsrError::ProtocolError(format!("MiMo WAV fallback: {e}")))?;
             encode_pcm16_mono_16k(&pcm)
         }
         // Already an accepted compressed format — send as-is.
@@ -322,63 +324,6 @@ fn pcm16_mono_16k_to_wav(pcm: &[u8]) -> Vec<u8> {
     wav.extend_from_slice(&data_len.to_le_bytes());
     wav.extend_from_slice(pcm);
     wav
-}
-
-/// Minimal RIFF/WAVE reader for 16-bit PCM; returns 16 kHz mono PCM
-/// (signed-16-bit LE), downmixing and resampling as needed.
-fn wav_to_pcm16_mono_16k(bytes: &[u8]) -> Result<Vec<u8>, AsrError> {
-    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
-        return Err(AsrError::ProtocolError(
-            "MiMo WAV fallback: not a RIFF/WAVE file".to_string(),
-        ));
-    }
-
-    let mut channels: u16 = 1;
-    let mut sample_rate: u32 = 16_000;
-    let mut bits: u16 = 16;
-    let mut data: Option<&[u8]> = None;
-
-    let mut pos = 12;
-    while pos + 8 <= bytes.len() {
-        let chunk_id = &bytes[pos..pos + 4];
-        let chunk_size = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap()) as usize;
-        let body_start = pos + 8;
-        let body_end = body_start.saturating_add(chunk_size).min(bytes.len());
-        match chunk_id {
-            b"fmt " if body_end - body_start >= 16 => {
-                channels = u16::from_le_bytes([bytes[body_start + 2], bytes[body_start + 3]]);
-                sample_rate =
-                    u32::from_le_bytes(bytes[body_start + 4..body_start + 8].try_into().unwrap());
-                bits = u16::from_le_bytes([bytes[body_start + 14], bytes[body_start + 15]]);
-            }
-            b"data" => data = Some(&bytes[body_start..body_end]),
-            _ => {}
-        }
-        // Chunks are word-aligned: skip a pad byte after odd-sized bodies.
-        pos = body_end + (chunk_size & 1);
-    }
-
-    if bits != 16 {
-        return Err(AsrError::ProtocolError(format!(
-            "MiMo WAV fallback: only 16-bit PCM is supported, got {}-bit",
-            bits
-        )));
-    }
-    let data = data.ok_or_else(|| {
-        AsrError::ProtocolError("MiMo WAV fallback: missing data chunk".to_string())
-    })?;
-
-    let mono = if channels > 1 {
-        crate::asr::audio_utils::downmix_to_mono(data, channels)
-    } else {
-        data.to_vec()
-    };
-    let pcm16k = if sample_rate != 16_000 {
-        crate::asr::audio_utils::resample_to_16k(&mono, sample_rate)
-    } else {
-        mono
-    };
-    Ok(pcm16k)
 }
 
 fn extract_text(response: MimoAsrResponse) -> Result<String, AsrError> {

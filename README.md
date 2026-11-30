@@ -224,6 +224,7 @@ cargo run --manifest-path src-tauri/Cargo.toml --bin voicex-tts -- notes.md --tr
 | StepAudio（阶跃星辰） | 录完识别 | 默认 `stepaudio-3-asr-max`；单次录音最长 30 分钟 |
 | 小米 MiMo | 录完识别 | `mimo-v2.5-asr` |
 | DeepSeek | 录完识别 | 自动检测语言；单次最长 120 秒、8 MiB，不支持热词 |
+| [百度语音识别](https://cloud.baidu.com/doc/SPEECH/s/rmwdj6ina) | 云端实时 | `qianfan-asr-v1` 边录音边出字；需百度智能云 API Key，并开通实时语音识别大模型邀测权限 |
 | OpenAI | 云端实时 / 录完识别 | `gpt-live-transcribe` / `gpt-transcribe`；词典作为关键词传入；支持多语种 |
 | ElevenLabs | 云端实时 / 录完识别 | 默认 `scribe_v3_live` / `scribe_v3`（也可选 `scribe_v2_realtime` / `scribe_v2`）；可在录音结束后整段精修；词典只在录完识别时传入，实时阶段不使用 |
 | [Coli](https://www.npmjs.com/package/@marswave/coli) | 本地离线 | 基于 SenseVoice / Whisper，需单独安装 |

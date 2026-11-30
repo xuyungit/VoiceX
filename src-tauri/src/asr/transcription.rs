@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
+use crate::asr::baidu_client;
 use crate::asr::funasr_client::qwen_uses_inference_protocol;
 use crate::asr::{
     AsrClient, AsrConfig, AsrEvent, AsrProviderType, CohereTranscriptionClient, ColiAsrClient,
@@ -439,7 +440,11 @@ async fn run_streaming_asr(
     config: &AsrConfig,
     cancel: CancellationToken,
 ) -> Result<AsrTranscriptionOutcome, String> {
-    let pcm_data = crate::asr::ogg_decoder::decode_ogg_opus_to_pcm16k(path)?;
+    let pcm_data = if config.provider_type == AsrProviderType::Baidu {
+        baidu_client::load_pcm(path).await.map_err(|e| e.to_string())?
+    } else {
+        crate::asr::ogg_decoder::decode_ogg_opus_to_pcm16k(path)?
+    };
     if pcm_data.is_empty() {
         return Err("音频文件解码后为空".into());
     }
@@ -451,7 +456,7 @@ async fn run_streaming_asr(
         AsrProviderType::Google => 0,
         AsrProviderType::FunAsr => 30,
         AsrProviderType::Gemini => unreachable!("Gemini should use file-based transcription"),
-        AsrProviderType::GeminiLive => 100,
+        AsrProviderType::GeminiLive | AsrProviderType::Baidu => 100,
         AsrProviderType::Soniox => 50,
         AsrProviderType::Cohere => unreachable!("Cohere should use file-based transcription"),
         AsrProviderType::OpenAI if config.openai_asr_mode == "realtime" => 50,
@@ -562,6 +567,17 @@ async fn run_streaming_asr(
             unreachable!("MiMo should use file-based transcription")
         }
         AsrProviderType::DeepSeek => unreachable!("DeepSeek should use file-based transcription"),
+        AsrProviderType::Baidu => {
+            baidu_client::stream_session(
+                &config.baidu_api_key,
+                16_000,
+                1,
+                rx,
+                cancel.clone(),
+                on_event,
+            )
+            .await
+        }
         AsrProviderType::QwenLocal => {
             unreachable!("Qwen local ASR should use file-based transcription")
         }
@@ -616,6 +632,9 @@ fn streaming_model_name(config: &AsrConfig) -> Option<String> {
         }
         AsrProviderType::Soniox => {
             HistoryService::format_provider_model("Soniox", &config.soniox_model)
+        }
+        AsrProviderType::Baidu => {
+            HistoryService::format_provider_model(config.provider_type.display_name(), &baidu_client::model())
         }
         AsrProviderType::Volcengine if config.ws_url.contains("bigmodel_nostream") => {
             Some("Volcengine / bigmodel_nostream".to_string())

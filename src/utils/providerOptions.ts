@@ -39,6 +39,7 @@ const ASR_PROVIDER_LABEL_KEYS: Array<{
   { key: 'asr.providerStepAudio', value: 'stepaudio' },
   { key: 'asr.providerMimo', value: 'mimo' },
   { key: 'asr.providerDeepSeek', value: 'deepseek' },
+  { key: 'asr.providerBaidu', value: 'baidu' },
   { key: 'asr.providerQwenLocal', value: 'qwen-local' }
 ]
 

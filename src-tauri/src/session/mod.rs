@@ -1835,6 +1835,33 @@ mod tests {
     }
 
     #[test]
+    fn baidu_stream_failure_resets_the_session_for_a_new_recording() {
+        use crate::asr::{AsrError, AsrEvent, AsrFailure, AsrPhase, AsrProviderType};
+
+        let controller = SessionController::default();
+        let mut state = AppState::new();
+        state.handle_hotkey_pressed();
+        controller.handle_asr_event_state(&mut state, AsrEvent::interim("临时结果".into(), 0));
+        let error = AsrError::ConnectionFailed("Baidu WebSocket disconnected".into())
+            .in_phase(AsrPhase::Streaming);
+        controller.on_asr_stream_failed_state(
+            &mut state,
+            AsrFailure::from_error(AsrProviderType::Baidu, &error),
+        );
+
+        assert!(!state.is_recording);
+        assert!(!state.asr_reconnect_in_progress);
+        assert!(!state.has_final_result);
+        assert!(state.terminal_error_message.as_deref().unwrap().contains("连接中断"));
+
+        controller.on_error_display_done_state(&mut state);
+        assert_eq!(state.session_state, HotkeySessionState::Idle);
+        assert!(state.terminal_error_message.is_none());
+        state.handle_hotkey_pressed();
+        assert!(state.is_recording);
+    }
+
+    #[test]
     fn late_cue_only_changes_mute_for_the_recording_that_played_it() {
         thread_local! {
             static MUTE_COMMANDS: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };

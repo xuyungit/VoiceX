@@ -35,7 +35,7 @@ export interface AppSettings {
     hotkeyDefaultsVersion: number
 
     // ASR
-    asrProviderType: 'volcengine' | 'google' | 'funasr' | 'qwen' | 'gemini' | 'cohere' | 'openai' | 'elevenlabs' | 'soniox' | 'stepaudio' | 'mimo' | 'deepseek' | 'coli' | 'qwen-local'
+    asrProviderType: 'volcengine' | 'google' | 'funasr' | 'qwen' | 'gemini' | 'cohere' | 'openai' | 'elevenlabs' | 'soniox' | 'stepaudio' | 'mimo' | 'deepseek' | 'baidu' | 'coli' | 'qwen-local'
     asrAppKey: string
     asrAccessKey: string
     asrResourceId: string
@@ -126,6 +126,8 @@ export interface AppSettings {
     stepaudioModel: string
     stepaudioBaseUrl: string
     stepaudioLanguage: 'auto' | 'zh' | 'en' | ''
+
+    baiduApiKey: string
 
     // ASR Provider: Xiaomi MiMo
     mimoApiKey: string
@@ -446,6 +448,7 @@ const defaultSettings: AppSettings = {
     stepaudioModel: ASR_MODEL_DEFAULTS.stepaudio,
     stepaudioBaseUrl: 'https://api.stepfun.com/v1',
     stepaudioLanguage: 'auto',
+    baiduApiKey: '',
     mimoApiKey: '',
     mimoModel: ASR_MODEL_DEFAULTS.mimo,
     mimoBaseUrl: 'https://api.xiaomimimo.com/v1',

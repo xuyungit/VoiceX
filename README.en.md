@@ -224,6 +224,7 @@ Choose an engine and model and adjust its parameters on the **ASR** page; each p
 | StepAudio (StepFun) | After recording | Default `stepaudio-3-asr-max`; recordings up to 30 minutes |
 | Xiaomi MiMo | After recording | `mimo-v2.5-asr` |
 | DeepSeek | After recording | Automatic language detection; up to 120 seconds and 8 MiB; no hotwords |
+| [Baidu ASR](https://cloud.baidu.com/doc/SPEECH/s/rmwdj6ina) | Cloud realtime | `qianfan-asr-v1` streams text while you record. Requires a Baidu AI Cloud API Key and access to the realtime ASR preview |
 | OpenAI | Cloud realtime / after recording | `gpt-live-transcribe` / `gpt-transcribe`; the dictionary is sent as keywords; multiple languages |
 | ElevenLabs | Cloud realtime / after recording | Defaults to `scribe_v3_live` / `scribe_v3` (`scribe_v2_realtime` / `scribe_v2` also available); optional full-recording refinement after realtime; the dictionary is sent only after recording, not during realtime |
 | [Coli](https://www.npmjs.com/package/@marswave/coli) | Local, offline | SenseVoice / Whisper based; installed separately |

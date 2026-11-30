@@ -119,6 +119,8 @@ pub struct AppSettings {
     pub stepaudio_base_url: String,
     pub stepaudio_language: String,
 
+    pub baidu_api_key: String,
+
     // ASR Provider: Xiaomi MiMo
     pub mimo_api_key: String,
     pub mimo_model: String,
@@ -545,6 +547,7 @@ impl Default for AppSettings {
             stepaudio_model: crate::asr::models::default_model("stepaudio"),
             stepaudio_base_url: "https://api.stepfun.com/v1".to_string(),
             stepaudio_language: "auto".to_string(),
+            baidu_api_key: String::new(),
             mimo_api_key: String::new(),
             mimo_model: crate::asr::models::default_model("mimo"),
             mimo_base_url: "https://api.xiaomimimo.com/v1".to_string(),
@@ -734,7 +737,9 @@ fn probe_provider_name(provider: &crate::asr::AsrProviderType) -> &'static str {
         crate::asr::AsrProviderType::OpenAI => "OpenAI Audio Transcription",
         crate::asr::AsrProviderType::ElevenLabs => "ElevenLabs Speech to Text",
         crate::asr::AsrProviderType::Soniox => "Soniox Real-Time STT",
-        crate::asr::AsrProviderType::StepAudio => provider.display_name(),
+        crate::asr::AsrProviderType::StepAudio | crate::asr::AsrProviderType::Baidu => {
+            provider.display_name()
+        }
         crate::asr::AsrProviderType::Mimo => "Xiaomi MiMo ASR",
         crate::asr::AsrProviderType::DeepSeek => "DeepSeek ASR",
         crate::asr::AsrProviderType::Coli => "Local Offline ASR (coli)",
