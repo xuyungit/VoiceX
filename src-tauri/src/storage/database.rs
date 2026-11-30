@@ -2961,7 +2961,7 @@ mod tests {
         expected["modelDefaultsVersion"] = 1.into();
         expected["llmOpenaiModel"] = crate::llm::default_openai_model().into();
         expected["geminiLiveModel"] = "gemini-3.8-live".into();
-        expected["qwenAsrModel"] = crate::asr::models::default_model("qwen").into();
+        expected["qwenAsrModel"] = "qwen3-asr-flash-realtime".into();
         expected["qwenAsrBatchModel"] = crate::asr::models::default_model("qwenBatch").into();
         expected["funasrModel"] = crate::asr::models::default_model("funasr").into();
         conn.execute(

@@ -6,7 +6,7 @@
     "gemini": "gemini-3.5-flash-lite",
     "geminiLive": "gemini-3.5-transcribe-live",
     "soniox": "stt-rt-v6",
-    "qwen": "qwen3-asr-flash-realtime",
+    "qwen": "qwen-audio-3.1-asr-flash-message",
     "qwenBatch": "qwen3-asr-flash",
     "funasr": "fun-asr-realtime",
     "cohere": "cohere-transcribe-03-2026",

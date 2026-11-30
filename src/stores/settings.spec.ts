@@ -34,6 +34,13 @@ export function checkSettingsDefaults() {
       throw new Error('The settings UI must use the shared Gemini Live default')
     }
     if (
+      settings.qwenAsrRecognitionMode !== 'realtime' ||
+      settings.qwenAsrModel !== 'qwen-audio-3.1-asr-flash-message' ||
+      settings.qwenAsrPostRecordingRefine
+    ) {
+      throw new Error('Qwen must default to realtime with the 3.1 Message model and refinement off')
+    }
+    if (
       settings.elevenlabsRealtimeModel !== asrModels.defaults.elevenlabsRealtime ||
       settings.elevenlabsBatchModel !== asrModels.defaults.elevenlabsBatch
     ) {
