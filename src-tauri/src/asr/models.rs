@@ -38,6 +38,9 @@ struct Model {
     delay: bool,
     #[serde(default)]
     max_recording_minutes: Option<u32>,
+    max_hotwords: Option<usize>,
+    #[serde(default)]
+    tencent_sentence_mode: bool,
 }
 fn catalog() -> &'static Catalog {
     static CATALOG: OnceLock<Catalog> = OnceLock::new();
@@ -132,6 +135,22 @@ pub fn max_recording_minutes(provider: &str, id: &str) -> Option<u32> {
         .and_then(|model| model.max_recording_minutes)
 }
 
+fn tencent_model(id: &str) -> Option<&'static Model> {
+    catalog()
+        .models
+        .iter()
+        .find(|model| model.provider == "tencent" && model.id == id)
+}
+
+pub(crate) fn tencent_sentence_mode(id: &str) -> Option<bool> {
+    tencent_model(id)
+        .map(|model| model.tencent_sentence_mode)
+}
+
+pub(crate) fn tencent_max_hotwords(id: &str) -> Option<usize> {
+    tencent_model(id).and_then(|model| model.max_hotwords)
+}
+
 /// A local catalogue error has a safe, actionable explanation and full diagnostics.
 #[derive(Debug)]
 pub(crate) struct ModelSelectionError {
@@ -221,6 +240,12 @@ impl AsrConfig {
             }
             FunAsr => validate_model_details("funasr", &self.funasr_model, "realtime"),
             Soniox => validate_model_details("soniox", &self.soniox_model, "realtime"),
+            Tencent => tencent_sentence_mode(&self.tencent_asr_model).map(|_| ()).ok_or_else(|| {
+                ModelSelectionError {
+                    technical_message: "Unsupported Tencent Cloud realtime ASR model".into(),
+                    display_message: "请在下拉列表中选择腾讯云实时识别模型。".into(),
+                }
+            }),
             Cohere => validate_model_details("cohere", &self.cohere_model, "batch"),
             StepAudio => validate_model_details("stepaudio", &self.stepaudio_model, "batch"),
             Mimo => validate_model_details("mimo", &self.mimo_model, "batch"),

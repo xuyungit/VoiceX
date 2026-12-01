@@ -426,6 +426,10 @@ impl HistoryService {
                 config.provider_type.display_name(),
                 &crate::asr::baidu_client::model(),
             ),
+            AsrProviderType::Tencent => Self::format_provider_model(
+                config.provider_type.display_name(),
+                &config.tencent_asr_model,
+            ),
             AsrProviderType::QwenLocal => {
                 Self::format_provider_model("Local / Qwen3-ASR", &config.qwen_local_model)
             }

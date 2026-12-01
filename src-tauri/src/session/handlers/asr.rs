@@ -270,9 +270,9 @@ impl SessionController {
     }
 
     fn should_retry_asr_reconnect_failure(&self, state: &AppState, failure: &AsrFailure) -> bool {
-        // Baidu commits the session only at close. The bounded replay buffer
-        // could restart too late in the audio and silently lose earlier speech.
-        if failure.provider == AsrProviderType::Baidu {
+        // These providers commit at the end of the session. A bounded replay
+        // after a mid-stream failure could discard earlier speech.
+        if matches!(failure.provider, AsrProviderType::Baidu | AsrProviderType::Tencent) {
             return false;
         }
         if !failure.retryable || state.terminal_error_message.is_some() || state.asr_stream_finished

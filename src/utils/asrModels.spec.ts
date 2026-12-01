@@ -29,7 +29,9 @@ export function checkAsrModelPresets() {
     ['elevenlabs', ASR_MODEL_DEFAULTS.elevenlabsRealtime, 'realtime'],
     ['elevenlabs', 'scribe_v2_realtime', 'realtime'],
     ['elevenlabs', ASR_MODEL_DEFAULTS.elevenlabsBatch, 'batch'],
-    ['elevenlabs', 'scribe_v2', 'batch']
+    ['elevenlabs', 'scribe_v2', 'batch'],
+    ['tencent', ASR_MODEL_DEFAULTS.tencent, 'realtime'],
+    ['tencent', '16k_zh_en_2.0', 'realtime']
   ] as const) {
     const option = buildModelOptions(provider, mode, '', t).find(candidate => candidate.value === id)
     assert(option && !option.disabled, `Missing selectable preset: ${provider}/${id} (${mode})`)

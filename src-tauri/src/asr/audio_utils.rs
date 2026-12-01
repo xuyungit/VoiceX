@@ -1,5 +1,26 @@
 //! Shared audio utilities for ASR clients.
 
+use std::path::Path;
+
+use super::AsrError;
+
+pub(crate) async fn load_pcm16_mono_16k(path: &Path) -> Result<Vec<u8>, AsrError> {
+    let pcm = match path.extension().and_then(|ext| ext.to_str()) {
+        Some(ext) if ext.eq_ignore_ascii_case("wav") => {
+            let wav = tokio::fs::read(path).await.map_err(|e| {
+                AsrError::ConnectionFailed(format!("Failed to read audio file: {e}"))
+            })?;
+            wav_to_pcm16_mono_16k(&wav)
+        }
+        Some(ext) if ext.eq_ignore_ascii_case("ogg") || ext.eq_ignore_ascii_case("opus") => {
+            super::ogg_decoder::decode_ogg_opus_to_pcm16k(path)
+        }
+        _ => Err("expected WAV or Ogg Opus".into()),
+    }
+    .map_err(|e| AsrError::ProtocolError(format!("Failed to decode audio file: {e}")))?;
+    Ok(pcm)
+}
+
 pub fn resample_to_16k(chunk: &[u8], src_rate: u32) -> Vec<u8> {
     resample_pcm(chunk, src_rate, 16_000)
 }

@@ -6,6 +6,7 @@ import { useHistoryStore, type AppUsageRange, type AppUsageStat, type ModelUsage
 import { useSettingsStore } from '../stores/settings'
 import { useSyncStore } from '../stores/sync'
 import { formatDictationHotkey } from '../utils/hotkey'
+import { asrProviderLabel } from '../utils/providerOptions'
 import {
   buildActivityGrid,
   type ActivityCell,
@@ -62,7 +63,7 @@ const LLM_DISPLAY_NAMES: Record<string, string> = {
 
 const asrDisplay = computed(() => {
   const provider = settingsStore.settings.asrProviderType
-  return provider === 'baidu' ? t('asr.providerBaidu') : ASR_DISPLAY_NAMES[provider] || provider
+  return ASR_DISPLAY_NAMES[provider] || asrProviderLabel(provider, t)
 })
 
 const llmDisplay = computed(() => {

@@ -52,6 +52,7 @@ pub enum AsrProviderType {
     Mimo,
     DeepSeek,
     Baidu,
+    Tencent,
     Coli,
     QwenLocal,
 }
@@ -79,6 +80,7 @@ impl AsrProviderType {
             Self::Mimo => "MiMo",
             Self::DeepSeek => "DeepSeek",
             Self::Baidu => "百度 ASR",
+            Self::Tencent => "腾讯云语音识别",
             Self::Coli => "coli",
             Self::QwenLocal => "Qwen3-ASR (local)",
         }
@@ -272,6 +274,14 @@ pub struct AsrConfig {
 
     #[serde(default)]
     pub baidu_api_key: String,
+    #[serde(default)]
+    pub tencent_asr_app_id: String,
+    #[serde(default)]
+    pub tencent_asr_secret_id: String,
+    #[serde(default)]
+    pub tencent_asr_secret_key: String,
+    #[serde(default)]
+    pub tencent_asr_model: String,
 
     // Xiaomi MiMo ASR settings
     pub mimo_api_key: String,
@@ -386,6 +396,10 @@ impl Default for AsrConfig {
             stepaudio_language: "auto".to_string(),
             deepseek_api_key: String::new(),
             baidu_api_key: String::new(),
+            tencent_asr_app_id: String::new(),
+            tencent_asr_secret_id: String::new(),
+            tencent_asr_secret_key: String::new(),
+            tencent_asr_model: crate::asr::models::default_model("tencent"),
             mimo_api_key: String::new(),
             mimo_model: crate::asr::models::default_model("mimo"),
             mimo_base_url: "https://api.xiaomimimo.com/v1".to_string(),
@@ -438,6 +452,7 @@ impl From<&crate::commands::settings::AppSettings> for AsrConfig {
             "mimo" => AsrProviderType::Mimo,
             "deepseek" => AsrProviderType::DeepSeek,
             "baidu" => AsrProviderType::Baidu,
+            "tencent" => AsrProviderType::Tencent,
             "coli" => AsrProviderType::Coli,
             "qwen-local" => AsrProviderType::QwenLocal,
             _ => AsrProviderType::Volcengine,
@@ -520,6 +535,10 @@ impl From<&crate::commands::settings::AppSettings> for AsrConfig {
             stepaudio_language: settings.stepaudio_language.clone(),
             deepseek_api_key: settings.llm_deepseek_api_key.clone(),
             baidu_api_key: settings.baidu_api_key.trim().to_owned(),
+            tencent_asr_app_id: settings.tencent_asr_app_id.trim().to_owned(),
+            tencent_asr_secret_id: settings.tencent_asr_secret_id.trim().to_owned(),
+            tencent_asr_secret_key: settings.tencent_asr_secret_key.trim().to_owned(),
+            tencent_asr_model: settings.tencent_asr_model.trim().to_owned(),
             mimo_api_key: settings.mimo_api_key.clone(),
             mimo_model: settings.mimo_model.clone(),
             mimo_base_url: settings.mimo_base_url.clone(),
@@ -648,12 +667,14 @@ impl AsrConfig {
                 supports_batch: true,
                 supports_post_recording_batch_refine: true,
             },
-            AsrProviderType::Soniox | AsrProviderType::Baidu => AsrProviderCapabilities {
-                supports_realtime: true,
-                supports_realtime_with_final_pass: false,
-                supports_batch: false,
-                supports_post_recording_batch_refine: false,
-            },
+            AsrProviderType::Soniox | AsrProviderType::Baidu | AsrProviderType::Tencent => {
+                AsrProviderCapabilities {
+                    supports_realtime: true,
+                    supports_realtime_with_final_pass: false,
+                    supports_batch: false,
+                    supports_post_recording_batch_refine: false,
+                }
+            }
             AsrProviderType::StepAudio => AsrProviderCapabilities {
                 supports_realtime: false,
                 supports_realtime_with_final_pass: false,
@@ -738,7 +759,9 @@ impl AsrConfig {
                 AsrPipelineMode::RealtimeWithFinalPass
             }
             AsrProviderType::ElevenLabs => AsrPipelineMode::Realtime,
-            AsrProviderType::Soniox | AsrProviderType::Baidu => AsrPipelineMode::Realtime,
+            AsrProviderType::Soniox | AsrProviderType::Baidu | AsrProviderType::Tencent => {
+                AsrPipelineMode::Realtime
+            }
             AsrProviderType::StepAudio => AsrPipelineMode::Batch,
             AsrProviderType::Mimo => AsrPipelineMode::Batch,
             AsrProviderType::DeepSeek => AsrPipelineMode::Batch,
@@ -761,6 +784,9 @@ impl AsrConfig {
             (AsrProviderType::DeepSeek, AsrPipelineMode::Batch) => Some(2),
             (AsrProviderType::GeminiLive, _) => {
                 super::models::max_recording_minutes("gemini-live", &self.gemini_live_model)
+            }
+            (AsrProviderType::Tencent, _) => {
+                super::models::max_recording_minutes("tencent", &self.tencent_asr_model)
             }
             _ => None,
         }
@@ -834,6 +860,17 @@ impl AsrConfig {
                 self.provider_type.display_name(),
                 labels
             );
+            return Err(failure);
+        }
+        if self.provider_type == AsrProviderType::Tencent
+            && !self.tencent_asr_app_id.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            let mut failure = super::AsrFailure::configuration(
+                self.provider_type,
+                phase,
+                "Tencent Cloud ASR App ID must be numeric",
+            );
+            failure.display_message = "腾讯云语音识别的 App ID 应为数字，请核对账号中心的 App ID。".into();
             return Err(failure);
         }
         self.validate_model_selection_details().map_err(|error| {
@@ -945,6 +982,11 @@ impl AsrConfig {
             }
             DeepSeek => require("deepseek_api_key", "API Key", &self.deepseek_api_key),
             Baidu => require("baidu_api_key", "API Key", &self.baidu_api_key),
+            Tencent => {
+                require("tencent_asr_app_id", "App ID", &self.tencent_asr_app_id);
+                require("tencent_asr_secret_id", "Secret ID", &self.tencent_asr_secret_id);
+                require("tencent_asr_secret_key", "Secret Key", &self.tencent_asr_secret_key);
+            }
             Mimo => {
                 require("mimo_api_key", "API Key", &self.mimo_api_key);
                 require("mimo_model", "识别模型", &self.mimo_model);

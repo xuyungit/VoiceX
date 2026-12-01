@@ -89,7 +89,7 @@ Windows needs no extra permissions. The card appears only if Windows has turned 
 
 ### 2. Choose a speech recognition engine
 
-On the **ASR** page, pick an engine and enter the API key from its provider (see [Speech recognition engines](#speech-recognition-engines)). To have an LLM correct or translate your dictation, also set up a provider on the **LLM** page.
+On the **ASR** page, pick an engine and enter the credentials it asks for. See [Speech recognition engines](#speech-recognition-engines) for the available options. To have an LLM correct or translate your dictation, also set up a provider on the **LLM** page.
 
 ### 3. Start dictating
 
@@ -225,6 +225,7 @@ Choose an engine and model and adjust its parameters on the **ASR** page; each p
 | Xiaomi MiMo | After recording | `mimo-v2.5-asr` |
 | DeepSeek | After recording | Automatic language detection; up to 120 seconds and 8 MiB; no hotwords |
 | [Baidu ASR](https://cloud.baidu.com/doc/SPEECH/s/rmwdj6ina) | Cloud realtime | `qianfan-asr-v1` streams text while you record. Requires a Baidu AI Cloud API Key and access to the realtime ASR preview |
+| [Tencent Cloud ASR](https://cloud.tencent.com/document/product/1093/135476) | Cloud realtime | Enable Speech Recognition in Tencent Cloud and enter an App ID, Secret ID, and Secret Key. Choose Hunyuan ASR (`Hy-ASR-3.0-preview`, default, up to 5 minutes per session) or the Chinese-English large model 2.0 (`16k_zh_en_2.0`). Use **Test recognition** to check the selected model |
 | OpenAI | Cloud realtime / after recording | `gpt-live-transcribe` / `gpt-transcribe`; the dictionary is sent as keywords; multiple languages |
 | ElevenLabs | Cloud realtime / after recording | Defaults to `scribe_v3_live` / `scribe_v3` (`scribe_v2_realtime` / `scribe_v2` also available); optional full-recording refinement after realtime; the dictionary is sent only after recording, not during realtime |
 | [Coli](https://www.npmjs.com/package/@marswave/coli) | Local, offline | SenseVoice / Whisper based; installed separately |
@@ -232,7 +233,7 @@ Choose an engine and model and adjust its parameters on the **ASR** page; each p
 
 Doubao, Qwen, ElevenLabs, Soniox, and Coli are currently recommended, but results vary from person to person: pronunciation, wording, and domain vocabulary all play a part.
 
-- Cloud engines need an API key from their provider. Realtime recognition follows your system proxy settings.
+- Cloud engines require credentials from their provider. Realtime recognition follows your system proxy settings.
 - Models a provider retires are removed from the presets. Saved settings move to the provider's corresponding model automatically; those that cannot be moved safely are kept and flagged on the settings page so you can choose another.
 - Coli accepts an absolute SenseVoice model directory or ONNX file path in ASR settings, with its matching `tokens.txt` alongside the model. Leave it empty to keep coli's default. Custom models and language selection require coli **0.0.20 or later** and apply to realtime, Batch, and SenseVoice final refinement; Whisper is unaffected. Download custom models yourself. The `2025-09-09` model focuses on Cantonese and does not support punctuation.
 
@@ -273,7 +274,8 @@ Optionally have an LLM correct or translate the recognized text. Choose a provid
 
 ## Dictionary and replacement rules
 
-- **Dictionary** — one word per line. Speech recognition passes it to an engine as hints only when **Use hotwords / dictionary for this provider** is on for that engine on the ASR page. The switch is saved per engine and is on by default, except for Google Gemini, where it starts off because the model can echo the word list during silence. Cohere, Xiaomi MiMo, DeepSeek, and Coli do not take a dictionary. LLM correction uses the dictionary regardless of this switch.
+- **Dictionary** — one word per line. Turn on **Use hotwords / dictionary for this provider** on the ASR page to send the dictionary as recognition hints. The switch is saved per engine and starts off for Google Gemini and Tencent Cloud ASR. The switch is unavailable for Baidu ASR, Cohere, Xiaomi MiMo, DeepSeek, and Coli. LLM correction uses the dictionary independently.
+- **Tencent Cloud hotwords** — with the dictionary enabled, Hunyuan ASR sends up to 100 terms per session and the Chinese-English large model 2.0 sends up to 128. Each term can have up to 30 characters, including up to 10 Chinese characters. Terms containing whitespace, commas, or vertical bars are skipped.
 - **Replacement rules** — exact, contains, or regex rules applied to the text before it is typed; exact matches ignore trailing punctuation.
 - **Text formatting** — trailing punctuation is removed from short sentences with an adjustable length threshold, with an option to remove extra blank lines.
 

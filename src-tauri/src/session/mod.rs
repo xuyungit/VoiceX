@@ -898,12 +898,15 @@ impl SessionController {
 
         let controller = self.clone();
         let mut total_secs = (minutes as u64) * 60;
-        // Stop slightly before DeepSeek's 120-second hard limit to allow the
-        // capture thread to finish. Settings updates must not restart that
-        // provider's clock from zero while recording is already underway.
-        if minutes == 2 && crate::storage::get_settings_cached().ok().is_some_and(|s| s.asr_provider_type == "deepseek") {
+        // Leave time for the capture thread to stop before hard provider limits.
+        // A settings update must count audio already captured toward the limit.
+        if matches!(minutes, 2 | 5) && crate::storage::get_settings_cached().ok().is_some_and(|s| {
+            (minutes == 2 && s.asr_provider_type == "deepseek")
+                || (s.asr_provider_type == "tencent"
+                    && crate::asr::models::max_recording_minutes("tencent", &s.tencent_asr_model) == Some(minutes))
+        }) {
             let elapsed = state.session_start.map(|start| start.elapsed().as_secs()).unwrap_or(0);
-            total_secs = 118_u64.saturating_sub(elapsed).max(1);
+            total_secs = total_secs.saturating_sub(2 + elapsed).max(1);
         }
 
         if total_secs == 0 {
@@ -1627,17 +1630,6 @@ impl SessionController {
             return;
         }
 
-        // If no final result arrived but we have a transcript, promote the latest transcript to final as a fallback.
-        if !state.has_final_result && !state.transcript_text.is_empty() {
-            log::warn!(
-                "No ASR final before stop; using last transcript as final (len={})",
-                state.transcript_text.chars().count()
-            );
-            state.session_final_text = state.transcript_text.clone();
-            state.last_injected_text = state.transcript_text.clone();
-            state.has_final_result = true;
-        }
-
         log::info!(
             "Recording stopped: duration_ms={:?}, has_final={}, final_len={}, is_recording={}, final_injected={}, asr_finished={}",
             duration_ms,
@@ -1655,7 +1647,8 @@ impl SessionController {
             return;
         }
 
-        // Wait for ASR stream-finished; schedule a fallback in case the server never closes.
+        // Some providers only finalize after the last audio frame. Keep the
+        // interim transcript pending until the stream finishes or times out.
         let controller = self.clone();
         let audio_epoch = self.current_audio_epoch();
         let handle = tauri::async_runtime::spawn(async move {
@@ -1835,30 +1828,29 @@ mod tests {
     }
 
     #[test]
-    fn baidu_stream_failure_resets_the_session_for_a_new_recording() {
+    fn end_committed_stream_failures_reset_the_session_for_a_new_recording() {
         use crate::asr::{AsrError, AsrEvent, AsrFailure, AsrPhase, AsrProviderType};
 
-        let controller = SessionController::default();
-        let mut state = AppState::new();
-        state.handle_hotkey_pressed();
-        controller.handle_asr_event_state(&mut state, AsrEvent::interim("临时结果".into(), 0));
-        let error = AsrError::ConnectionFailed("Baidu WebSocket disconnected".into())
-            .in_phase(AsrPhase::Streaming);
-        controller.on_asr_stream_failed_state(
-            &mut state,
-            AsrFailure::from_error(AsrProviderType::Baidu, &error),
-        );
+        for provider in [AsrProviderType::Baidu, AsrProviderType::Tencent] {
+            let controller = SessionController::default();
+            let mut state = AppState::new();
+            state.handle_hotkey_pressed();
+            controller.handle_asr_event_state(&mut state, AsrEvent::interim("临时结果".into(), 0));
+            let error = AsrError::ConnectionFailed("WebSocket disconnected".into())
+                .in_phase(AsrPhase::Streaming);
+            controller.on_asr_stream_failed_state(&mut state, AsrFailure::from_error(provider, &error));
 
-        assert!(!state.is_recording);
-        assert!(!state.asr_reconnect_in_progress);
-        assert!(!state.has_final_result);
-        assert!(state.terminal_error_message.as_deref().unwrap().contains("连接中断"));
+            assert!(!state.is_recording);
+            assert!(!state.asr_reconnect_in_progress);
+            assert!(!state.has_final_result);
+            assert!(state.terminal_error_message.as_deref().unwrap().contains("连接中断"));
 
-        controller.on_error_display_done_state(&mut state);
-        assert_eq!(state.session_state, HotkeySessionState::Idle);
-        assert!(state.terminal_error_message.is_none());
-        state.handle_hotkey_pressed();
-        assert!(state.is_recording);
+            controller.on_error_display_done_state(&mut state);
+            assert_eq!(state.session_state, HotkeySessionState::Idle);
+            assert!(state.terminal_error_message.is_none());
+            state.handle_hotkey_pressed();
+            assert!(state.is_recording);
+        }
     }
 
     #[test]

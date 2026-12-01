@@ -215,6 +215,24 @@ async fn run_regressions(directory: &Path) {
         assert!(path.exists());
     }
 
+    // A realtime provider can still be producing its final text after capture stops.
+    settings.asr_provider_type = "tencent".into();
+    crate::storage::save_settings(&settings).unwrap();
+    let mut state = AppState::new();
+    state.handle_hotkey_pressed();
+    controller.handle_asr_event_state(
+        &mut state,
+        crate::asr::AsrEvent::interim("识别中的文字".into(), 0),
+    );
+    state.transition_to_finalizing();
+    controller.handle_audio_stopped_state(&mut state, None, None, Some(1_000));
+    assert_eq!(state.transcript_text, "识别中的文字");
+    assert!(!state.has_final_result);
+    assert!(state.session_final_text.is_empty());
+    assert!(!state.injection_in_progress);
+    assert!(controller.asr_final_timeout.lock().unwrap().is_some());
+    controller.cancel_asr_final_timeout();
+
     // Re-transcription reads the saved text rule and only formats the final text.
     settings.openai_asr_api_key = "private-test-credential".into();
     let raw_text = "第一段。\n\n \t\n第二段。";
@@ -240,6 +258,7 @@ async fn run_regressions(directory: &Path) {
     assert!(logs.contains("openai_asr_api_key"));
     assert!(logs.contains("Failed to read OGG OpusHead packet"));
     assert!(logs.contains("Batch ASR returned empty result"));
+    assert!(!logs.contains("No ASR final before stop"));
     assert!(!logs.contains("private-test-credential"));
 }
 

@@ -12,8 +12,9 @@ export function checkAsrDictionarySettings() {
     const expected = ASR_DICTIONARY_POLICIES[provider].defaultEnabled
     if (isAsrDictionaryEnabled(fixture, provider) !== expected) throw new Error(`Wrong default: ${provider}`)
   }
-  fixture.asrDictionaryEnabled = { gemini: true, soniox: false }
-  if (!isAsrDictionaryEnabled(fixture, 'gemini') || isAsrDictionaryEnabled(fixture, 'soniox')) {
+  fixture.asrDictionaryEnabled = { gemini: true, soniox: false, tencent: true, baidu: true }
+  if (!isAsrDictionaryEnabled(fixture, 'gemini') || isAsrDictionaryEnabled(fixture, 'soniox') ||
+      !isAsrDictionaryEnabled(fixture, 'tencent') || isAsrDictionaryEnabled(fixture, 'baidu')) {
     throw new Error('Provider dictionary preferences must be independent')
   }
   fixture.qwenLocalUseDictionary = false

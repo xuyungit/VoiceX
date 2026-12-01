@@ -73,6 +73,9 @@ export function checkProviderOptions() {
   if (asrOptions.filter(option => option.value === 'gemini').length !== 1 || asrOptions.some(option => String(option.value) === 'gemini-live')) {
     throw new Error('Gemini must appear once in the shared ASR provider list')
   }
+  if (!asrOptions.some(option => option.value === 'tencent' && !option.disabled)) {
+    throw new Error('Tencent Cloud must be available in the shared ASR provider list')
+  }
 }
 
 export async function checkWindowsTtsDefault(server: ViteDevServer) {

@@ -2,6 +2,7 @@ use tokio::sync::mpsc::Receiver;
 
 use crate::asr::baidu_client;
 use crate::asr::funasr_client::qwen_uses_inference_protocol;
+use crate::asr::tencent_client;
 use crate::asr::{
     AsrClient, AsrConfig, AsrEvent, AsrFailure, AsrProviderType, ColiAsrClient,
     ElevenLabsRealtimeClient, ElevenLabsRecognitionMode, FunAsrRealtimeClient, GeminiLiveClient,
@@ -416,6 +417,12 @@ impl AsrManager {
                     rx,
                     cancel.clone(),
                     move |evt| on_event(evt),
+                )
+                .await
+            }
+            AsrProviderType::Tencent => {
+                tencent_client::stream_session(
+                    &config, sample_rate, channels, rx, cancel.clone(), move |evt| on_event(evt),
                 )
                 .await
             }

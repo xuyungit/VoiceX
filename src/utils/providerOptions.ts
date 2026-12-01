@@ -40,6 +40,7 @@ const ASR_PROVIDER_LABEL_KEYS: Array<{
   { key: 'asr.providerMimo', value: 'mimo' },
   { key: 'asr.providerDeepSeek', value: 'deepseek' },
   { key: 'asr.providerBaidu', value: 'baidu' },
+  { key: 'asr.providerTencent', value: 'tencent' },
   { key: 'asr.providerQwenLocal', value: 'qwen-local' }
 ]
 
@@ -84,6 +85,12 @@ export const ELEVENLABS_REALTIME_MODEL_OPTIONS = ASR_MODELS
 export const ELEVENLABS_BATCH_MODEL_OPTIONS = ASR_MODELS
   .filter(model => model.provider === 'elevenlabs' && model.modes.includes('batch'))
   .map(model => ({ label: model.id, value: model.id }))
+
+export function asrProviderLabel(provider: AsrProviderValue, t: Translate): string {
+  const option = ASR_PROVIDER_LABEL_KEYS.find(option => option.value === provider)
+  if (option) return t(option.key)
+  return provider === 'coli' ? t('asr.providerColi') : provider
+}
 
 export function buildAsrProviderOptions(
   t: Translate,

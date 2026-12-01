@@ -6,6 +6,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::asr::baidu_client;
 use crate::asr::funasr_client::qwen_uses_inference_protocol;
+use crate::asr::tencent_client;
 use crate::asr::{
     AsrClient, AsrConfig, AsrEvent, AsrProviderType, CohereTranscriptionClient, ColiAsrClient,
     ColiRefinementMode, DeepSeekTranscriptionClient, ElevenLabsRealtimeClient, ElevenLabsRecognitionMode,
@@ -440,20 +441,29 @@ async fn run_streaming_asr(
     config: &AsrConfig,
     cancel: CancellationToken,
 ) -> Result<AsrTranscriptionOutcome, String> {
-    let pcm_data = if config.provider_type == AsrProviderType::Baidu {
-        baidu_client::load_pcm(path).await.map_err(|e| e.to_string())?
+    let pcm_data = if matches!(config.provider_type, AsrProviderType::Baidu | AsrProviderType::Tencent) {
+        super::audio_utils::load_pcm16_mono_16k(path).await.map_err(|e| e.to_string())?
     } else {
         crate::asr::ogg_decoder::decode_ogg_opus_to_pcm16k(path)?
     };
     if pcm_data.is_empty() {
         return Err("音频文件解码后为空".into());
     }
+    if config.provider_type == AsrProviderType::Tencent {
+        config.validate_for_recognition(super::AsrPhase::Connect).map_err(|e| e.display_message)?;
+        if let Some(minutes) = config.max_recording_minutes_limit() {
+            if pcm_data.len() > minutes as usize * 60 * tencent_client::PCM_BYTES_PER_SECOND {
+                return Err(format!("当前腾讯云模型单次最多识别 {minutes} 分钟音频。"));
+            }
+        }
+    }
 
     let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(32);
 
     let feeder_cancel = cancel.clone();
     let pacing_ms: u64 = match config.provider_type {
-        AsrProviderType::Google => 0,
+        // Tencent paces the stream after repacketizing, including file input.
+        AsrProviderType::Google | AsrProviderType::Tencent => 0,
         AsrProviderType::FunAsr => 30,
         AsrProviderType::Gemini => unreachable!("Gemini should use file-based transcription"),
         AsrProviderType::GeminiLive | AsrProviderType::Baidu => 100,
@@ -578,6 +588,9 @@ async fn run_streaming_asr(
             )
             .await
         }
+        AsrProviderType::Tencent => {
+            tencent_client::stream_session(config, 16_000, 1, rx, cancel.clone(), on_event).await
+        }
         AsrProviderType::QwenLocal => {
             unreachable!("Qwen local ASR should use file-based transcription")
         }
@@ -636,6 +649,9 @@ fn streaming_model_name(config: &AsrConfig) -> Option<String> {
         AsrProviderType::Baidu => {
             HistoryService::format_provider_model(config.provider_type.display_name(), &baidu_client::model())
         }
+        AsrProviderType::Tencent => HistoryService::format_provider_model(
+            config.provider_type.display_name(), &config.tencent_asr_model,
+        ),
         AsrProviderType::Volcengine if config.ws_url.contains("bigmodel_nostream") => {
             Some("Volcengine / bigmodel_nostream".to_string())
         }

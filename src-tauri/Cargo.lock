@@ -6587,6 +6587,7 @@ dependencies = [
  "same-file",
  "serde",
  "serde_json",
+ "sha1",
  "sha2",
  "symphonia",
  "sys-locale",

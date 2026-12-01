@@ -14,9 +14,26 @@
     "elevenlabsBatch": "scribe_v3",
     "stepaudio": "stepaudio-3-asr-max",
     "mimo": "mimo-v2.5-asr",
-    "baidu": "qianfan-asr-v1"
+    "baidu": "qianfan-asr-v1",
+    "tencent": "Hy-ASR-3.0-preview"
   },
   "models": [
+    {
+      "provider": "tencent",
+      "id": "Hy-ASR-3.0-preview",
+      "note": "modelTencentHunyuan",
+      "modes": ["realtime"],
+      "maxRecordingMinutes": 5,
+      "maxHotwords": 100
+    },
+    {
+      "provider": "tencent",
+      "id": "16k_zh_en_2.0",
+      "note": "modelTencentChineseEnglish",
+      "modes": ["realtime"],
+      "tencentSentenceMode": true,
+      "maxHotwords": 128
+    },
     {
       "provider": "baidu",
       "id": "qianfan-asr-v1",

@@ -8,6 +8,7 @@ import type { LocalAsrStatus } from '../types/asr'
 import { buildAsrProviderOptions, type AsrProviderValue as ProviderValue } from '../utils/providerOptions'
 import { isWindows } from '../utils/platform'
 import { ASR_DICTIONARY_POLICIES, isAsrDictionaryEnabled } from '../utils/asrDictionary'
+import { findAsrModel } from '../utils/asrModels'
 import AsrVolcengineSettings from '../components/asr/AsrVolcengineSettings.vue'
 import AsrGoogleSettings from '../components/asr/AsrGoogleSettings.vue'
 import AsrFunAsrSettings from '../components/asr/AsrFunAsrSettings.vue'
@@ -16,6 +17,7 @@ import AsrGeminiSettings from '../components/asr/AsrGeminiSettings.vue'
 import AsrCohereSettings from '../components/asr/AsrCohereSettings.vue'
 import AsrDeepSeekSettings from '../components/asr/AsrDeepSeekSettings.vue'
 import AsrBaiduSettings from '../components/asr/AsrBaiduSettings.vue'
+import AsrTencentSettings from '../components/asr/AsrTencentSettings.vue'
 import AsrOpenAISettings from '../components/asr/AsrOpenAISettings.vue'
 import AsrElevenLabsSettings from '../components/asr/AsrElevenLabsSettings.vue'
 import AsrSonioxSettings from '../components/asr/AsrSonioxSettings.vue'
@@ -121,6 +123,9 @@ const isColi = computed(() => settingsStore.settings.asrProviderType === 'coli')
 const diagnosticsEnabled = computed(() => settingsStore.settings.enableDiagnostics)
 
 const dictionaryPolicy = computed(() => ASR_DICTIONARY_POLICIES[asrProviderType.value])
+const tencentHotwordLimit = computed(() =>
+  findAsrModel('tencent', settingsStore.settings.tencentAsrModel)?.maxHotwords
+)
 const dictionaryEnabled = computed({
   get: () => isAsrDictionaryEnabled(settingsStore.settings),
   set: (enabled: boolean) => settingsStore.updateSetting('asrDictionaryEnabled', {
@@ -393,6 +398,9 @@ async function clearSonioxDebugOverrides() {
         <template #status>
           <span>{{ t(`asr.dictionaryChannel_${dictionaryPolicy.channel}`) }}</span>
           <span v-if="isGemini">{{ t('asr.dictionaryGeminiNote') }}</span>
+          <span v-if="asrProviderType === 'tencent' && tencentHotwordLimit">
+            {{ t('asr.dictionaryTencentNote', { count: tencentHotwordLimit }) }}
+          </span>
         </template>
         <NSwitch v-model:value="dictionaryEnabled" :aria-label="t('asr.useDictionary')"
           :aria-disabled="dictionaryPolicy.channel === 'unsupported'"
@@ -415,6 +423,7 @@ async function clearSonioxDebugOverrides() {
     <AsrCohereSettings v-if="isCohere" />
     <AsrDeepSeekSettings v-if="isDeepSeek" />
     <AsrBaiduSettings v-if="asrProviderType === 'baidu'" />
+    <AsrTencentSettings v-if="asrProviderType === 'tencent'" />
     <AsrOpenAISettings v-if="isOpenAI" />
     <AsrElevenLabsSettings v-if="isElevenLabs" />
     <AsrSonioxSettings v-if="isSoniox" />

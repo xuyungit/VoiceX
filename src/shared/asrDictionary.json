@@ -12,6 +12,7 @@
   "cohere": { "defaultEnabled": false, "channel": "unsupported" },
   "deepseek": { "defaultEnabled": false, "channel": "unsupported" },
   "baidu": { "defaultEnabled": false, "channel": "unsupported" },
+  "tencent": { "defaultEnabled": false, "channel": "native" },
   "mimo": { "defaultEnabled": false, "channel": "unsupported" },
   "coli": { "defaultEnabled": false, "channel": "unsupported" }
 }

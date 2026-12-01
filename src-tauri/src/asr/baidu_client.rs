@@ -1,6 +1,6 @@
 //! Baidu Qianfan realtime WebSocket ASR.
 
-use std::{path::Path, time::Duration};
+use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 use crate::network::{connect_async, WsStream};
 
 use super::{
-    audio_utils::{downmix_to_mono, resample_to_16k, wav_to_pcm16_mono_16k},
+    audio_utils::{downmix_to_mono, resample_to_16k},
     AsrError, AsrEvent, AsrPhase,
 };
 
@@ -29,23 +29,6 @@ const FINALIZE_TIMEOUT: Duration = Duration::from_secs(12);
 
 pub(crate) fn model() -> String {
     super::models::default_model("baidu")
-}
-
-pub(crate) async fn load_pcm(path: &Path) -> Result<Vec<u8>, AsrError> {
-    let pcm = match path.extension().and_then(|ext| ext.to_str()) {
-        Some(ext) if ext.eq_ignore_ascii_case("wav") => {
-            let wav = tokio::fs::read(path).await.map_err(|e| {
-                AsrError::ConnectionFailed(format!("Failed to read audio file: {e}"))
-            })?;
-            wav_to_pcm16_mono_16k(&wav)
-        }
-        Some(ext) if ext.eq_ignore_ascii_case("ogg") || ext.eq_ignore_ascii_case("opus") => {
-            super::ogg_decoder::decode_ogg_opus_to_pcm16k(path)
-        }
-        _ => Err("expected WAV or Ogg Opus".into()),
-    }
-    .map_err(|e| AsrError::ProtocolError(format!("Failed to decode audio file: {e}")))?;
-    Ok(pcm)
 }
 
 #[derive(Deserialize)]

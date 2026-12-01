@@ -89,7 +89,7 @@ Windows 不需要额外授权。只有当系统关闭了麦克风权限时才会
 
 ### 2. 选择语音识别引擎
 
-在 **ASR** 页选择一个识别引擎并填入对应平台的 API Key（引擎列表见[语音识别引擎](#语音识别引擎)）。如果想让大模型纠错或翻译，再到 **LLM** 页配置一个提供商。
+在 **ASR** 页选择一个识别引擎，按页面提示填写所需凭据。可用选项见[语音识别引擎](#语音识别引擎)。如果想让大模型纠错或翻译，再到 **LLM** 页配置一个提供商。
 
 ### 3. 开始听写
 
@@ -225,6 +225,7 @@ cargo run --manifest-path src-tauri/Cargo.toml --bin voicex-tts -- notes.md --tr
 | 小米 MiMo | 录完识别 | `mimo-v2.5-asr` |
 | DeepSeek | 录完识别 | 自动检测语言；单次最长 120 秒、8 MiB，不支持热词 |
 | [百度语音识别](https://cloud.baidu.com/doc/SPEECH/s/rmwdj6ina) | 云端实时 | `qianfan-asr-v1` 边录音边出字；需百度智能云 API Key，并开通实时语音识别大模型邀测权限 |
+| [腾讯云语音识别](https://cloud.tencent.com/document/product/1093/135476) | 云端实时 | 需开通腾讯云语音识别并填写 App ID、Secret ID 和 Secret Key。默认混元 ASR（`Hy-ASR-3.0-preview`，单次最长 5 分钟），也可选择中英大模型 2.0（`16k_zh_en_2.0`）。可用「测试识别」验证选中的模型 |
 | OpenAI | 云端实时 / 录完识别 | `gpt-live-transcribe` / `gpt-transcribe`；词典作为关键词传入；支持多语种 |
 | ElevenLabs | 云端实时 / 录完识别 | 默认 `scribe_v3_live` / `scribe_v3`（也可选 `scribe_v2_realtime` / `scribe_v2`）；可在录音结束后整段精修；词典只在录完识别时传入，实时阶段不使用 |
 | [Coli](https://www.npmjs.com/package/@marswave/coli) | 本地离线 | 基于 SenseVoice / Whisper，需单独安装 |
@@ -232,7 +233,7 @@ cargo run --manifest-path src-tauri/Cargo.toml --bin voicex-tts -- notes.md --tr
 
 目前推荐豆包、通义千问、ElevenLabs、Soniox 和 Coli，但体验因人而异，发音习惯、用词和使用领域都会影响效果。
 
-- 云端引擎需要到对应平台申请 API Key。实时识别会使用系统代理设置。
+- 云端引擎需要对应平台的凭据。实时识别会使用系统代理设置。
 - 服务商下线的模型会从预设中移除：已保存的配置会自动迁移到同一服务商的对应模型；无法安全迁移的会保留并在设置页提示手动选择。
 - Coli 可在 ASR 设置中指定 SenseVoice 模型目录或 ONNX 文件的绝对路径，旁边需有配套的 `tokens.txt`；留空仍使用 coli 默认模型。自定义模型和指定语言需要 coli **0.0.20 或更新版本**，适用于实时识别、Batch 和 SenseVoice 录后精修，不影响 Whisper。`2025-09-09` 版侧重粤语且不支持标点，需自行下载后指定路径。
 
@@ -273,7 +274,8 @@ cargo run --manifest-path src-tauri/Cargo.toml --bin voicex-tts -- notes.md --tr
 
 ## 词典与替换规则
 
-- **词典** — 每行一个词。只有在 ASR 页为当前引擎打开「此服务使用热词 / 词典」时，语音识别才会把词典作为提示传给该引擎。开关按引擎分别保存，默认开启；Google Gemini 默认关闭，因为模型可能在静音时复述词表。Cohere、小米 MiMo、DeepSeek 和 Coli 不使用词典。大模型纠错使用词典，不受这个开关影响。
+- **词典** — 每行一个词。在 ASR 页为当前引擎打开「此服务使用热词 / 词典」，即可把词典作为识别提示传给该引擎。开关按引擎分别保存。Google Gemini 和腾讯云语音识别默认关闭。百度语音识别、Cohere、小米 MiMo、DeepSeek 和 Coli 的词典开关不可用。大模型纠错独立使用词典。
+- **腾讯云热词** — 打开词典开关后，混元 ASR 单次最多发送 100 个词条，中英大模型 2.0 最多发送 128 个。每条最多 30 个字符，其中汉字最多 10 个，且不能含空白、英文逗号或竖线。
 - **替换规则** — 精确、包含或正则匹配，在输入前替换识别结果；精确匹配忽略末尾标点。
 - **文本格式** — 自动去掉短句末尾的标点（字数阈值可调），也可选删除多余空行。
 

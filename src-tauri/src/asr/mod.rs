@@ -30,6 +30,7 @@ pub mod qwen_local_client;
 pub mod qwen_transcription_client;
 pub mod soniox_client;
 pub mod stepaudio_client;
+pub(crate) mod tencent_client;
 mod transcription;
 pub mod volc_auth;
 
