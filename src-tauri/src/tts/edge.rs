@@ -673,7 +673,7 @@ async fn stream_audio(
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
     let mut emitted = false;
-    let mut captions = CaptionFeed::new(s.caption_limit);
+    let mut captions = CaptionFeed::new(s.text, s.caption_limit);
     loop {
         let receive = tokio::time::timeout_at(
             deadline.min(tokio::time::Instant::now() + IDLE_TIMEOUT),

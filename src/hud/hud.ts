@@ -881,9 +881,7 @@ function handleAudioSpectrumUpdate(bands: number[] | undefined) {
 function renderTranscript() {
   const showError = currentMode === "error";
   // An error is carried in the transcript slots whatever the layout.
-  // A read caption is a subtitle: the mark that closes it closes nothing, so
-  // it goes before the line is laid out (and before it is measured for the
-  // ellipsis). Only here — what reaches the engine keeps its punctuation.
+  // Trim caption punctuation before measuring the displayed text.
   const rawText =
     isCaptionMode() && !showError
       ? trimCaptionPunctuation(captionText)

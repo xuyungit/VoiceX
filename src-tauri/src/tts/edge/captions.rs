@@ -25,18 +25,20 @@ struct Sentence {
     aligned_chars: usize,
 }
 
-pub(super) struct CaptionFeed {
+pub(super) struct CaptionFeed<'a> {
     limit: usize,
+    remaining_text: Option<&'a str>,
     sentences: Vec<Sentence>,
     words: Vec<(u64, String)>,
     new_word_chars: usize,
     new_sentence: bool,
 }
 
-impl CaptionFeed {
-    pub(super) fn new(limit: usize) -> Self {
+impl<'a> CaptionFeed<'a> {
+    pub(super) fn new(text: &'a str, limit: usize) -> Self {
         Self {
             limit: limit.max(1),
+            remaining_text: Some(text),
             sentences: Vec::new(),
             words: Vec::new(),
             new_word_chars: 0,
@@ -49,8 +51,20 @@ impl CaptionFeed {
             Boundary::Sentence {
                 start_ms,
                 duration_ms,
-                text,
+                mut text,
             } => {
+                if let Some(remaining) = self.remaining_text {
+                    if let Some((written, rest)) = take_written_sentence(remaining, &text) {
+                        self.remaining_text = Some(rest);
+                        text = written.to_owned();
+                    } else {
+                        self.remaining_text = None;
+                        log_event(
+                            "edge_caption_text_mismatch",
+                            &[("start_ms", start_ms.to_string())],
+                        );
+                    }
+                }
                 let parts = split_for_backend(&text, self.limit);
                 let cuts: Vec<usize> = parts
                     .iter()
@@ -134,14 +148,76 @@ impl CaptionFeed {
     }
 }
 
+const OPENING_MARKS: &str = "([{<（［｛〈《「『【〔〖〘〚“‘«‹";
+const CLOSING_MARKS: &str = ")]}>）］｝〉》」』】〕〗〙〛”’»›\"'";
+
+/// Edge can omit brackets and quotes from its sentence text. Match the rest
+/// against the request in order, then take the original spelling and marks.
+fn take_written_sentence<'a>(source: &'a str, reported: &str) -> Option<(&'a str, &'a str)> {
+    let is_anchor = |ch: char| {
+        !ch.is_whitespace() && !OPENING_MARKS.contains(ch) && !CLOSING_MARKS.contains(ch)
+    };
+    let mut source_chars = source.char_indices().filter(|&(_, ch)| is_anchor(ch));
+    let mut end = 0;
+    for ch in reported.chars().filter(|&ch| is_anchor(ch)) {
+        let (index, expected) = source_chars.next()?;
+        if ch != expected {
+            return None;
+        }
+        end = index + ch.len_utf8();
+    }
+    if end == 0 {
+        return None;
+    }
+
+    // Closing marks immediately after the last matched character belong to
+    // this subtitle. Leave any opening marks for the following subtitle.
+    let tail = &source[end..];
+    let rest = if tail.chars().any(is_anchor) {
+        tail.trim_start_matches(|ch| CLOSING_MARKS.contains(ch))
+    } else {
+        ""
+    };
+    Some(source.split_at(source.len() - rest.len()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn sentence_text_restores_paired_marks_from_the_request() {
+        let text = "注释（补充）。『留存。』 [Note.] \"Note.\" 书名《三体 》";
+        let mut feed = CaptionFeed::new(text, 120);
+        for (start_ms, text) in [
+            (100, "注释（补充。"),
+            (500, "留存。"),
+            (900, "Note."),
+            (1400, "Note."),
+            (1800, "书名《三体"),
+        ] {
+            feed.read(Boundary::Sentence {
+                start_ms,
+                duration_ms: 300,
+                text: text.into(),
+            });
+        }
+        assert_eq!(
+            feed.schedule(true).unwrap(),
+            vec![
+                (100, "注释（补充）。".into()),
+                (500, "『留存。』".into()),
+                (900, " [Note.]".into()),
+                (1400, " \"Note.\"".into()),
+                (1800, " 书名《三体 》".into()),
+            ]
+        );
+    }
+
+    #[test]
     fn interleaved_words_time_long_captions_and_preserve_spaces_and_numbers() {
         let text = "反力10.05千牛，English words with spaces。";
-        let mut feed = CaptionFeed::new(12);
+        let mut feed = CaptionFeed::new(text, 12);
         feed.read(Boundary::Word {
             start_ms: 100,
             text: "反力".into(),
@@ -180,7 +256,7 @@ mod tests {
 
     #[test]
     fn normalized_words_align_without_inventing_times_for_unmatched_text() {
-        let mut feed = CaptionFeed::new(6);
+        let mut feed = CaptionFeed::new("增加10千牛。3组对比。", 6);
         feed.read(Boundary::Sentence {
             start_ms: 100,
             duration_ms: 4000,
@@ -199,7 +275,7 @@ mod tests {
             .iter()
             .map(|(ms, _)| *ms)
             .all(|ms| [100, 500, 1500].contains(&ms)));
-        let mut missing = CaptionFeed::new(3);
+        let mut missing = CaptionFeed::new("你好。123", 3);
         missing.read(Boundary::Sentence {
             start_ms: 0,
             duration_ms: 1000,
