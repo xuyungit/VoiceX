@@ -427,6 +427,9 @@ mod tests {
         assert!(validate_model("soniox", "stt-async-v5", "realtime").is_err());
         assert!(validate_model("openai", "my-custom-deployment", "batch").is_ok());
         assert!(validate_model("gemini", "gemini-3.5-transcribe-live", "batch").is_err());
+        assert!(validate_model("gemini-live", "gemini-4-live", "realtime").is_ok());
+        assert!(validate_model("gemini", "gemini-4-live", "batch").is_err());
+        assert!(validate_model("gemini-live", "gemini-4-live-translate", "realtime").is_err());
         assert!(
             validate_model("gemini-live", "gemini-3.1-flash-live-preview", "realtime").is_err()
         );

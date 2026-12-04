@@ -218,7 +218,7 @@ cargo run --manifest-path src-tauri/Cargo.toml --bin voicex-tts -- notes.md --tr
 | Google Cloud Speech-to-Text V2 | 云端实时 | 多语种，支持短语增强 |
 | Fun-ASR Realtime | 云端实时 | 阿里云百炼；低延迟；部分模型可使用词典作为上下文 |
 | 通义千问（百炼 ASR） | 云端实时 / 录完识别 | 新一代 `qwen-audio-3.1/3.0-asr-flash` 与 Qwen3-ASR；3.1 比 3.0 便宜约六到九成；支持热词与权重、上下文、实时识别后再整段精修；录完识别单次最长 5 分钟 |
-| Google Gemini | 云端实时 / 录完识别 | 实时默认 `gemini-3.5-transcribe-live`（最长 10 分钟）；`gemini-3.8-live` 可能在录音结束后才出字，并产生语音输出费用。录完识别默认 `gemini-3.5-flash-lite` |
+| Google Gemini | 云端实时 / 录完识别 | 实时默认 `gemini-3.5-transcribe-live`，单次最长 10 分钟。可选的 `gemini-3.8-live` 和 `gemini-4-live` 可能在录音结束后才出字，也可能产生语音输出费用。4 Live 实测可能漏掉句尾。录完识别默认 `gemini-3.5-flash-lite` |
 | Cohere | 录完识别 | `cohere-transcribe-03-2026`；需指定语言 |
 | Soniox | 云端实时 | 默认 `stt-rt-v6`；支持热词和语言提示 |
 | StepAudio（阶跃星辰） | 录完识别 | 默认 `stepaudio-3-asr-max`；单次录音最长 30 分钟 |

@@ -218,7 +218,7 @@ Choose an engine and model and adjust its parameters on the **ASR** page; each p
 | Google Cloud Speech-to-Text V2 | Cloud realtime | Many languages, phrase boost |
 | Fun-ASR Realtime | Cloud realtime | Alibaba Cloud Model Studio; low latency; some models use the dictionary as context |
 | Qwen (Model Studio ASR) | Cloud realtime / after recording | New `qwen-audio-3.1/3.0-asr-flash` models and Qwen3-ASR; 3.1 costs roughly 60–90% less than 3.0; hot words with weights, context, and an optional full-recording refinement after realtime; after-recording mode is limited to 5 minutes |
-| Google Gemini | Cloud realtime / after recording | Realtime defaults to `gemini-3.5-transcribe-live` (up to 10 minutes); `gemini-3.8-live` may return text only after recording and incur audio output charges. After-recording mode defaults to `gemini-3.5-flash-lite` |
+| Google Gemini | Cloud realtime / after recording | Realtime defaults to `gemini-3.5-transcribe-live` (up to 10 minutes). The optional `gemini-3.8-live` and `gemini-4-live` models may return text only after recording and incur audio output charges. 4 Live missed words at the end in testing. After-recording mode defaults to `gemini-3.5-flash-lite` |
 | Cohere | After recording | `cohere-transcribe-03-2026`; requires a language |
 | Soniox | Cloud realtime | Default `stt-rt-v6`; hot words and language hints |
 | StepAudio (StepFun) | After recording | Default `stepaudio-3-asr-max`; recordings up to 30 minutes |

@@ -38,6 +38,12 @@ export function checkAsrModelPresets() {
   }
   const gemini31 = buildModelOptions('gemini', 'batch', '', t).find(option => option.value === 'gemini-3.1-flash-lite')
   assert(gemini31 && !gemini31.disabled && gemini31.label.includes('asr.modelGemini31EarliestShutdown'), 'Gemini 3.1 Flash-Lite remains usable with its future shutdown notice')
+
+  const gemini4 = buildModelOptions('gemini-live', 'realtime', '', t).find(option => option.value === 'gemini-4-live')
+  assert(gemini4 && !gemini4.disabled && gemini4.label.includes('asr.modelGemini4LiveCandidate'), 'Gemini 4 Live is selectable with its dictation warning')
+  assert(ASR_MODEL_DEFAULTS.geminiLive === 'gemini-3.5-transcribe-live', 'Gemini realtime defaults to dedicated transcription')
+  assert(modelSelectionError('gemini', 'gemini-4-live', 'batch'), 'Gemini 4 Live is realtime only')
+  assert(modelSelectionError('gemini-live', 'gemini-4-live-translate', 'realtime'), 'Live Translate has a separate protocol')
 }
 
 export function checkQwenMessageRealtimePreset() {

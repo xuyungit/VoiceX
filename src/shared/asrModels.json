@@ -121,6 +121,20 @@
     },
     {
       "provider": "gemini-live",
+      "id": "gemini-4-live",
+      "modes": [
+        "realtime"
+      ],
+      "note": "modelGemini4LiveCandidate"
+    },
+    {
+      "provider": "gemini-live",
+      "id": "gemini-4-live-translate",
+      "modes": [],
+      "status": "unavailable"
+    },
+    {
+      "provider": "gemini-live",
       "id": "gemini-3.1-flash-live-preview",
       "modes": [],
       "status": "legacy"
