@@ -3,6 +3,7 @@
 //! IPC handlers for frontend communication.
 
 pub mod audio;
+pub mod autostart;
 pub mod build_info;
 pub mod history;
 pub mod history_translation;

@@ -36,6 +36,7 @@ const zhCN = {
     hotwords: '热词',
     history: '历史',
     settings: '设置',
+    general: '通用',
     asrSettings: 'ASR',
     llmSettings: 'LLM',
     inputSettings: '输入',
@@ -130,6 +131,7 @@ const zhCN = {
     inputMonitoringDesc: '在其他应用中也能识别 VoiceX 的快捷键。',
     stateDenied: '未开启',
     stateNotDetermined: '尚未询问',
+    stateGranted: '已开启',
     allow: '允许',
     grant: '去授权',
     openSettings: '打开设置',
@@ -1158,6 +1160,21 @@ const zhCN = {
     sileroPending: 'Silero VAD 待安装',
     ffmpegReady: 'ffmpeg 已就绪',
     ffmpegMissing: 'ffmpeg 缺失'
+  },
+  general: {
+    title: '通用',
+    startup: '启动',
+    launchAtLogin: '登录时自动启动',
+    launchAtLoginNote: '登录系统后在后台启动 VoiceX，不打开主窗口，可直接使用快捷键。',
+    requiresApprovalMac: 'macOS 需要你在“登录项与扩展”中允许 VoiceX。',
+    disabledInSystemWindows: '已在 Windows“启动应用”中关闭。在这里打开会重新启用。',
+    unsupportedMac: '需要 macOS 13 或更高版本。',
+    openLoginItemsMac: '登录项设置',
+    openStartupAppsWindows: '启动应用设置',
+    actionFailed: '无法更改登录时启动：{error}',
+    statusFailed: '无法读取登录时启动的状态：{error}',
+    permissions: '系统权限',
+    permissionsNote: '这里显示系统当前的授权状态。在系统设置中做的更改会在回到 VoiceX 时更新。'
   },
   about: {
     version: '版本',

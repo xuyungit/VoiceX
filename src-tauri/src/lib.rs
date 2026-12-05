@@ -5,6 +5,7 @@
 pub mod app_icons;
 pub mod asr;
 pub mod audio;
+pub mod autostart;
 pub mod commands;
 pub mod foreground_app;
 mod gemini;
@@ -283,8 +284,11 @@ pub fn run() {
         .device_event_filter(tauri::DeviceEventFilter::Always)
         .plugin(tauri_plugin_opener::init());
     if debug_data_dir_override().is_none() {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            tray::show_main_window(app);
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // A login launch that finds VoiceX already running stays quiet.
+            if !args.iter().any(|arg| arg == autostart::AUTOSTART_ARG) {
+                tray::show_main_window(app);
+            }
         }));
     }
     builder
@@ -320,6 +324,10 @@ pub fn run() {
         .on_menu_event(|app, event| tray::handle_menu_event(app, event.id().as_ref()))
         .on_tray_icon_event(tray::handle_tray_icon_event)
         .setup(|app| {
+            // Read first: on macOS this inspects the launch Apple event, which
+            // only exists while AppKit is finishing launch.
+            let launched_at_login = autostart::launched_at_login();
+
             #[cfg(target_os = "macos")]
             if let Err(err) = enforce_macos_release_install_path() {
                 eprintln!("{}", err);
@@ -365,6 +373,14 @@ pub fn run() {
                     log::warn!("Failed to attach tray menu: {}", err);
                 }
             }
+
+            autostart::repair_registration();
+            // The main window starts hidden (tauri.conf.json); a login launch
+            // leaves it that way and VoiceX waits in the menu bar / tray.
+            log::info!("Launched at login: {launched_at_login}");
+            if !launched_at_login {
+                tray::show_main_window(app.handle());
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -397,6 +413,9 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             commands::permissions::permission_guide_start_drag,
             commands::permissions::restart_app,
+            commands::autostart::autostart_status,
+            commands::autostart::autostart_set,
+            commands::autostart::autostart_open_settings,
             commands::updates::get_update_status,
             commands::updates::check_for_update,
             commands::updates::install_update,

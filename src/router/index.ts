@@ -28,6 +28,11 @@ const router = createRouter({
       component: () => import('../views/Hotwords.vue')
     },
     {
+      path: '/general-settings',
+      name: 'general-settings',
+      component: () => import('../views/GeneralSettings.vue')
+    },
+    {
       path: '/asr-settings',
       name: 'asr-settings',
       component: () => import('../views/AsrSettings.vue')

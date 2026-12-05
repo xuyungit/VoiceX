@@ -36,6 +36,7 @@ const enUS = {
     hotwords: 'Hotwords',
     history: 'History',
     settings: 'Settings',
+    general: 'General',
     asrSettings: 'ASR',
     llmSettings: 'LLM',
     inputSettings: 'Input',
@@ -129,6 +130,7 @@ const enUS = {
     inputMonitoring: 'Input Monitoring',
     inputMonitoringDesc: 'Lets VoiceX notice the hotkey while you are in other apps.',
     stateDenied: 'Off',
+    stateGranted: 'On',
     stateNotDetermined: 'Not asked yet',
     allow: 'Allow',
     grant: 'Grant',
@@ -1158,6 +1160,21 @@ const enUS = {
     sileroPending: 'Silero VAD pending',
     ffmpegReady: 'ffmpeg ready',
     ffmpegMissing: 'ffmpeg missing'
+  },
+  general: {
+    title: 'General',
+    startup: 'Startup',
+    launchAtLogin: 'Open at login',
+    launchAtLoginNote: 'Start VoiceX in the background when you log in, without opening this window. The hotkeys work right away.',
+    requiresApprovalMac: 'macOS needs you to allow VoiceX in Login Items & Extensions.',
+    disabledInSystemWindows: 'Switched off in Windows Startup apps. Turning it on here re-enables it.',
+    unsupportedMac: 'Requires macOS 13 or later.',
+    openLoginItemsMac: 'Login Items settings',
+    openStartupAppsWindows: 'Startup apps settings',
+    actionFailed: 'Could not change open at login: {error}',
+    statusFailed: 'Could not read the open-at-login status: {error}',
+    permissions: 'System permissions',
+    permissionsNote: 'The current grants as the system reports them. Changes made in System Settings show up when you come back to VoiceX.'
   },
   about: {
     version: 'Version',

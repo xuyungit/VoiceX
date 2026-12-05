@@ -156,7 +156,7 @@ objc2-app-kit = { version = "0.3", features = [
     "NSGraphics",
     "NSGraphicsContext",
 ] }
-objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSArray", "NSData", "NSDictionary", "NSProcessInfo"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSArray", "NSData", "NSDictionary", "NSProcessInfo", "NSError"] }
 # macOS system voice (AVSpeechSynthesizer). Default features pull in the whole
 # AVFAudio surface; we only need the speech synthesis headers.
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVSpeechSynthesis"] }
