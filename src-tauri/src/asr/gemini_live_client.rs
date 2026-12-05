@@ -2,18 +2,18 @@
 
 use crate::logging::preview;
 use crate::network::connect_async;
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-};
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc::Receiver;
-use tokio_tungstenite::tungstenite::Message;
+use tokio::time::Instant;
+use tokio_tungstenite::tungstenite::{protocol::frame::coding::CloseCode, Message};
+use tokio_tungstenite::WebSocketStream;
 
 use super::audio_utils::resample_to_16k;
 use super::config::AsrConfig;
@@ -22,7 +22,7 @@ use super::protocol::{AsrError, AsrEvent};
 const GEMINI_LIVE_WS_URL: &str = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 const SETUP_COMPLETE_WAIT_MS: u64 = 10_000;
 const STREAM_COMPLETION_WAIT_MS: u64 = 10_000;
-const NO_INPUT_TRANSCRIPTION_WAIT_MS: u64 = 4_000;
+const INPUT_TRANSCRIPTION_DRAIN_MS: u64 = 1_000;
 
 pub struct GeminiLiveClient {
     config: AsrConfig,
@@ -67,33 +67,30 @@ impl GeminiLiveClient {
             self.config.gemini_live_model,
         );
 
-        let (ws_stream, _) = tokio::select! {
+        let (mut ws_stream, _) = tokio::select! {
             _ = cancel.cancelled() => return Ok(()),
             result = tokio::time::timeout(Duration::from_secs(15), connect_async(&ws_url)) => {
                 result.map_err(|_| AsrError::ConnectionFailed("Gemini Live connection timed out".into()))?
                     .map_err(|e| AsrError::ConnectionFailed(e.to_string()))?
             }
         };
-        let (mut ws_write, mut ws_read) = ws_stream.split();
-
         let setup_message = build_setup_message(&self.config);
         if diagnostics_enabled {
             log::info!("Gemini Live setup payload: {}", setup_message);
         }
         tokio::select! {
             _ = cancel.cancelled() => return Ok(()),
-            result = tokio::time::timeout(Duration::from_secs(10), ws_write.send(Message::Text(setup_message.to_string()))) => {
+            result = tokio::time::timeout(Duration::from_secs(10), ws_stream.send(Message::Text(setup_message.to_string()))) => {
                 result.map_err(|_| AsrError::ConnectionFailed("Gemini Live setup send timed out".into()))?
                     .map_err(|e| AsrError::ConnectionFailed(format!("Failed to send Gemini Live setup: {e}")))?;
             }
         }
 
-        let setup_deadline =
-            tokio::time::Instant::now() + Duration::from_millis(SETUP_COMPLETE_WAIT_MS);
+        let setup_deadline = Instant::now() + Duration::from_millis(SETUP_COMPLETE_WAIT_MS);
         loop {
             let msg = tokio::select! {
                 _ = cancel.cancelled() => return Ok(()),
-                v = tokio::time::timeout_at(setup_deadline, ws_read.next()) => {
+                v = tokio::time::timeout_at(setup_deadline, ws_stream.next()) => {
                     match v {
                         Ok(msg) => msg,
                         Err(_) => {
@@ -158,28 +155,39 @@ impl GeminiLiveClient {
             }
         }
 
-        // A single task owns both socket halves. Reader failures are observed even
-        // while capture continues, and cancellation cannot leave a detached reader.
+        self.stream_activity(ws_stream, sample_rate, audio_rx, cancel, on_event)
+            .await
+    }
+
+    async fn stream_activity<S, F>(
+        &self,
+        mut ws: WebSocketStream<S>,
+        sample_rate: u32,
+        mut audio_rx: Receiver<Vec<u8>>,
+        cancel: tokio_util::sync::CancellationToken,
+        on_event: F,
+    ) -> Result<(), AsrError>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+        F: Fn(AsrEvent) + Send + Sync + 'static,
+    {
         let dedicated = is_transcribe_live(&self.config.gemini_live_model);
+        let diagnostics_enabled = self.config.enable_diagnostics;
         let on_event = Arc::new(on_event);
         let mut transcript = GeminiTranscriptAccumulator::default();
-        let saw_input_transcription = AtomicBool::new(false);
-        let mut ended = false;
-        let mut completed_after_end = false;
-        let mut deadline = None;
-        let mut audio_rx = audio_rx;
-        // One recording is one activity, even if the speaker pauses. Otherwise
-        // the audio model can finish its turn before capture stops, leaving no
-        // completion event after audioStreamEnd.
+        let mut final_deadline = None;
+        let mut transcript_drain_deadline = None;
+        // Treat the whole hotkey recording as one input activity.
         let start = Message::Text(json!({"realtimeInput": {"activityStart": {}}}).to_string());
         tokio::select! {
             _ = cancel.cancelled() => return Ok(()),
-            result = tokio::time::timeout(Duration::from_secs(10), ws_write.send(start)) => {
+            result = tokio::time::timeout(Duration::from_secs(10), ws.send(start)) => {
                 result.map_err(|_| AsrError::ConnectionFailed("Gemini Live activity start timed out".into()))?
                     .map_err(|e| AsrError::ConnectionFailed(e.to_string()))?;
             }
         }
         loop {
+            let deadline = transcript_drain_deadline.or(final_deadline);
             tokio::select! {
                 _ = cancel.cancelled() => return Ok(()),
                 _ = async {
@@ -187,50 +195,65 @@ impl GeminiLiveClient {
                         Some(at) => tokio::time::sleep_until(at).await,
                         None => std::future::pending::<()>().await,
                     }
-                } => return Err(AsrError::ConnectionFailed("Gemini Live final transcript timed out".into())),
-                chunk = audio_rx.recv(), if !ended => {
+                } => {
+                    if transcript_drain_deadline.is_some() {
+                        break;
+                    }
+                    return Err(AsrError::FinalTranscriptTimeout("Gemini Live final transcript timed out after activityEnd".into()));
+                },
+                chunk = audio_rx.recv(), if final_deadline.is_none() => {
+                    let ended = chunk.is_none();
                     let message = match chunk {
                         Some(chunk) => {
-                            let pcm = if sample_rate != stream_rate { resample_to_16k(&chunk, sample_rate) } else { chunk };
+                            let pcm = if sample_rate != 16_000 { resample_to_16k(&chunk, sample_rate) } else { chunk };
                             if pcm.is_empty() { continue; }
                             json!({"realtimeInput": {"audio": {
                                 "data": STANDARD.encode(pcm), "mimeType": "audio/pcm;rate=16000"
                             }}})
                         },
-                        None => {
-                            ended = true;
-                            let wait_ms = if dedicated || saw_input_transcription.load(Ordering::SeqCst) {
-                                STREAM_COMPLETION_WAIT_MS
-                            } else { NO_INPUT_TRANSCRIPTION_WAIT_MS };
-                            deadline = Some(tokio::time::Instant::now() + Duration::from_millis(wait_ms));
-                            json!({"realtimeInput": {"activityEnd": {}}})
-                        }
+                        None => json!({"realtimeInput": {"activityEnd": {}}}),
                     };
                     tokio::select! {
                         _ = cancel.cancelled() => return Ok(()),
-                        result = tokio::time::timeout(Duration::from_secs(10), ws_write.send(Message::Text(message.to_string()))) => {
+                        result = tokio::time::timeout(Duration::from_secs(10), ws.send(Message::Text(message.to_string()))) => {
                             result.map_err(|_| AsrError::ConnectionFailed("Gemini Live send timed out".into()))?
                                 .map_err(|e| AsrError::ConnectionFailed(e.to_string()))?;
                         }
                     }
+                    if ended {
+                        final_deadline = Some(Instant::now() + Duration::from_millis(STREAM_COMPLETION_WAIT_MS));
+                        log::debug!("Gemini Live sent activityEnd; waiting for input transcription");
+                    }
                 },
-                message = ws_read.next() => {
+                message = ws.next() => {
                     let payload = match message {
                         Some(Ok(message @ (Message::Text(_) | Message::Binary(_)))) => parse_json_message(message, "runtime")?,
+                        Some(Ok(Message::Close(Some(frame))))
+                            if frame.code == CloseCode::Normal && transcript_drain_deadline.is_some() => break,
                         Some(Ok(Message::Close(_))) | None => return Err(AsrError::ConnectionFailed("Gemini Live closed before final transcript".into())),
                         Some(Err(e)) => return Err(AsrError::ConnectionFailed(format!("Gemini Live read failed: {e}"))),
                         Some(Ok(_)) => continue,
                     };
-                    let done = if dedicated {
-                        handle_transcribe_payload(&payload, &mut transcript, &on_event, ended)?
-                    } else {
-                        handle_runtime_payload(&payload, &mut transcript, &on_event, ended, &mut completed_after_end,
-                            diagnostics_enabled, &saw_input_transcription)?
-                    };
-                    if done { return Ok(()); }
+                    if dedicated {
+                        if handle_transcribe_payload(&payload, &mut transcript, &on_event, final_deadline.is_some())? {
+                            return Ok(());
+                        }
+                    } else if handle_runtime_payload(&payload, &mut transcript, &on_event, diagnostics_enabled)? {
+                        if let Some(final_deadline) = final_deadline {
+                            // Input transcription is ordered independently from the model's
+                            // reply. Allow adjacent input fragments to arrive before committing.
+                            transcript_drain_deadline = Some(final_deadline.min(
+                                Instant::now() + Duration::from_millis(INPUT_TRANSCRIPTION_DRAIN_MS),
+                            ));
+                        }
+                    }
                 }
             }
         }
+        if let Some(text) = transcript.commit_turn() {
+            on_event(AsrEvent::committed(text));
+        }
+        Ok(())
     }
 }
 
@@ -357,10 +380,7 @@ fn handle_runtime_payload(
     payload: &Value,
     transcript: &mut GeminiTranscriptAccumulator,
     on_event: &Arc<impl Fn(AsrEvent) + Send + Sync + 'static>,
-    audio_stream_ended: bool,
-    completed_after_end: &mut bool,
     diagnostics_enabled: bool,
-    saw_input_transcription: &AtomicBool,
 ) -> Result<bool, AsrError> {
     if let Some(reason) = extract_server_error(payload) {
         return Err(AsrError::ServerError(reason));
@@ -371,15 +391,10 @@ fn handle_runtime_payload(
         log::info!("Gemini Live inbound summary: {}", summary);
     }
 
-    if let Some(input_text) = payload
-        .get("serverContent")
-        .and_then(|v| v.get("inputTranscription"))
-        .and_then(|v| v.get("text"))
-        .and_then(Value::as_str)
-    {
-        if !input_text.trim().is_empty() {
-            saw_input_transcription.store(true, Ordering::SeqCst);
-        }
+    let input_text = payload["serverContent"]["inputTranscription"]["text"]
+        .as_str()
+        .filter(|text| !text.trim().is_empty());
+    if let Some(input_text) = input_text {
         if diagnostics_enabled {
             // The recognized sentence in full lives in the app's own history and
             // HUD; an ordinary log line only says which one this is, and the
@@ -413,55 +428,7 @@ fn handle_runtime_payload(
         log::info!("Gemini Live goAway received, timeLeft={}", time_left);
     }
 
-    let turn_complete = payload
-        .get("serverContent")
-        .and_then(|v| v.get("turnComplete"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let generation_complete = payload
-        .get("serverContent")
-        .and_then(|v| v.get("generationComplete"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let interrupted = payload
-        .get("serverContent")
-        .and_then(|v| v.get("interrupted"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-
-    if diagnostics_enabled && (generation_complete || turn_complete || interrupted) {
-        log::info!(
-            "Gemini Live serverContent flags: generationComplete={}, turnComplete={}, interrupted={}",
-            generation_complete,
-            turn_complete,
-            interrupted
-        );
-    }
-
-    if turn_complete {
-        if let Some(combined) = transcript.commit_turn() {
-            on_event(AsrEvent::committed(combined));
-        }
-        log::debug!("Gemini Live turnComplete received");
-    }
-
-    if audio_stream_ended && turn_complete {
-        *completed_after_end = true;
-    }
-    if audio_stream_ended && *completed_after_end && saw_input_transcription.load(Ordering::SeqCst)
-    {
-        if let Some(combined) = transcript.commit_turn() {
-            on_event(AsrEvent::committed(combined));
-        }
-        log::info!(
-            "Gemini Live stopping after audio end on turnComplete (generationComplete={}, turnComplete={})",
-            generation_complete,
-            turn_complete
-        );
-        Ok(true)
-    } else {
-        Ok(false)
-    }
+    Ok(input_text.is_some())
 }
 
 fn parse_json_message(msg: Message, stage: &str) -> Result<Value, AsrError> {
@@ -836,34 +803,54 @@ mod tests {
         }
     }
 
-    #[test]
-    fn audio_turn_can_complete_before_input_transcription() {
-        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let captured = events.clone();
-        let callback = Arc::new(move |event: AsrEvent| captured.lock().unwrap().push(event));
-        let mut transcript = GeminiTranscriptAccumulator::default();
-        let seen = AtomicBool::new(false);
-        let mut completed = false;
-        assert!(!handle_runtime_payload(
-            &json!({"serverContent":{"turnComplete":true}}),
-            &mut transcript,
-            &callback,
-            true,
-            &mut completed,
-            false,
-            &seen
-        )
-        .unwrap());
-        assert!(handle_runtime_payload(
-            &json!({"serverContent":{"inputTranscription":{"text":"hello"}}}),
-            &mut transcript,
-            &callback,
-            true,
-            &mut completed,
-            false,
-            &seen
-        )
-        .unwrap());
-        assert_eq!(events.lock().unwrap().last().unwrap().text, "hello");
+    #[tokio::test]
+    async fn native_audio_finalizes_input_independently_of_the_reply() {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+
+        let client = GeminiLiveClient::new(AsrConfig {
+            gemini_live_model: "gemini-4-live".into(),
+            ..AsrConfig::default()
+        });
+        for send_turn_complete in [false, true] {
+            let (local, remote) = tokio::io::duplex(4096);
+            let ws = WebSocketStream::from_raw_socket(local, Role::Client, None).await;
+            let mut server = WebSocketStream::from_raw_socket(remote, Role::Server, None).await;
+            let (tx, rx) = tokio::sync::mpsc::channel(1);
+            tx.send(vec![0, 0]).await.unwrap();
+            drop(tx);
+            let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let captured = events.clone();
+            let client_task = client.stream_activity(
+                ws,
+                16_000,
+                rx,
+                tokio_util::sync::CancellationToken::new(),
+                move |event| captured.lock().unwrap().push(event),
+            );
+            let server_task = async {
+                for field in ["activityStart", "audio", "activityEnd"] {
+                    let message = server.next().await.unwrap().unwrap();
+                    let payload = parse_json_message(message, "test").unwrap();
+                    assert!(payload["realtimeInput"].get(field).is_some());
+                }
+                if send_turn_complete {
+                    server
+                        .send(Message::Text(json!({"serverContent":{"turnComplete":true}}).to_string()))
+                        .await
+                        .unwrap();
+                }
+                for text in ["first words", "and the ending"] {
+                    let payload = json!({"serverContent":{"inputTranscription":{"text":text}}});
+                    server.send(Message::Text(payload.to_string())).await.unwrap();
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            };
+            let (result, ()) = tokio::join!(client_task, server_task);
+            result.unwrap();
+            let events = events.lock().unwrap();
+            let final_events: Vec<_> = events.iter().filter(|event| event.is_final).collect();
+            assert_eq!(final_events.len(), 1);
+            assert_eq!(final_events[0].text, "first words and the ending");
+        }
     }
 }

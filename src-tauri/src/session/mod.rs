@@ -1204,7 +1204,7 @@ impl SessionController {
 
         log::info!(
             "Retrying ASR startup (attempt {}/{})",
-            state.asr_startup_retry_count + 1,
+            state.asr_startup_retry_count,
             ASR_STARTUP_RETRY_MAX_ATTEMPTS
         );
         self.spawn_asr(sample_rate, channels);
@@ -1226,7 +1226,7 @@ impl SessionController {
 
         log::info!(
             "Retrying ASR reconnect (attempt {}/{})",
-            state.asr_reconnect_retry_count + 1,
+            state.asr_reconnect_retry_count,
             ASR_RECONNECT_MAX_ATTEMPTS
         );
         self.spawn_asr(sample_rate, channels);
@@ -1678,12 +1678,17 @@ impl SessionController {
     }
 
     fn on_error_display_done_state(&self, state: &mut AppState) {
-        if state.terminal_error_message.is_none() {
+        let Some(message) = state.terminal_error_message.clone() else {
             return;
-        }
+        };
 
         self.cancel_audio_level_task();
         self.stop_asr_audio_bridge();
+        if state.terminal_asr_failure.as_ref().is_some_and(|failure| {
+            failure.kind == crate::asr::AsrFailureKind::FinalTranscriptTimeout
+        }) {
+            self.persist_failed_asr_recording(state, &message);
+        }
         self.discard_session_audio_file(state, "asr_stream_failed");
         self.discard_session_refinement_audio_file(state, "asr_stream_failed");
         self.hide_hud_and_reset_state(state);

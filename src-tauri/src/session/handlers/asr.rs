@@ -1038,7 +1038,7 @@ impl SessionController {
         );
     }
 
-    fn fail_asr_with_recording_state(&self, state: &mut AppState, message: String) {
+    pub(in crate::session) fn persist_failed_asr_recording(&self, state: &mut AppState, message: &str) {
         if let Some(path) = state.session_audio_path.take() {
             let history = crate::services::history_service::HistoryService::new();
             history.persist_failed_asr(
@@ -1050,12 +1050,15 @@ impl SessionController {
                 state.session_duration_ms,
                 Some(path.to_string_lossy().into()),
                 state.session_asr_model_name.clone(),
-                message.clone(),
+                message.to_string(),
                 self.app_handle(),
             );
             self.discard_session_refinement_audio_file(state, "asr_failed_history");
         }
+    }
 
+    fn fail_asr_with_recording_state(&self, state: &mut AppState, message: String) {
+        self.persist_failed_asr_recording(state, &message);
         state.terminal_error_message = Some(message.clone());
         state.terminal_asr_failure = None;
         state.has_final_result = false;

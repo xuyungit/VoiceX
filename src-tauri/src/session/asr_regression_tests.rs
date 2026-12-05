@@ -233,7 +233,66 @@ async fn run_regressions(directory: &Path) {
     assert!(controller.asr_final_timeout.lock().unwrap().is_some());
     controller.cancel_asr_final_timeout();
 
-    // Re-transcription reads the saved text rule and only formats the final text.
+    settings.asr_provider_type = "gemini".into();
+    settings.gemini_recognition_mode = "realtime".into();
+    settings.gemini_live_model = "gemini-4-live".into();
+    crate::storage::save_settings(&settings).unwrap();
+    for (index, audio_stops_first) in [(6, true), (7, false)] {
+        let path = directory.join(format!("gemini_final_timeout_{index}.wav"));
+        write_wav(&path, 1_000);
+        let mut state = AppState::new();
+        state.handle_hotkey_pressed();
+        controller.handle_audio_started_state(
+            &mut state,
+            16_000,
+            1,
+            Some(path.to_string_lossy().into()),
+        );
+        controller.handle_asr_event_state(
+            &mut state,
+            crate::asr::AsrEvent::interim("partial words".into(), 0),
+        );
+        state.transition_to_finalizing();
+        let audio_stopped = |state: &mut AppState| {
+            controller.handle_audio_stopped_state(
+                state,
+                Some(path.to_string_lossy().into()),
+                None,
+                Some(1_000),
+            );
+        };
+        if audio_stops_first {
+            audio_stopped(&mut state);
+        }
+        let error = crate::asr::AsrError::FinalTranscriptTimeout(
+            "Gemini Live final transcript timed out after activityEnd".into(),
+        );
+        let failure = crate::asr::AsrFailure::from_error(crate::asr::AsrProviderType::GeminiLive, &error);
+        assert_eq!(failure.phase, crate::asr::AsrPhase::Finalizing);
+        assert!(!failure.retryable);
+        controller.on_asr_stream_failed_state(&mut state, failure);
+        if !audio_stops_first {
+            audio_stopped(&mut state);
+        }
+        controller.on_finalize_hide_ready_state(&mut state);
+        assert!(state.terminal_error_message.as_deref().unwrap().contains("最终转写"));
+        assert!(state.asr_stream_finished && !state.is_recording && !state.final_injected);
+        assert_eq!(state.asr_reconnect_retry_count, 0);
+        controller.on_error_display_done_state(&mut state);
+        assert!(path.exists());
+        assert!(wait_for_history(index).await.iter().any(|row| {
+            row.error_code == crate::services::history_service::HISTORY_ERROR_ASR_FAILED
+                && row.audio_path.as_deref() == path.to_str()
+        }));
+        assert_eq!(state.session_state, HotkeySessionState::Idle);
+        state.handle_hotkey_pressed();
+        assert!(state.is_recording);
+    }
+
+    settings.asr_provider_type = "tencent".into();
+    // Retry the retained Gemini recording with a different provider; the
+    // current text rule still applies only to the final text.
+    let failed_gemini_audio = directory.join("gemini_final_timeout_7.wav");
     settings.openai_asr_api_key = "private-test-credential".into();
     let raw_text = "第一段。\n\n \t\n第二段。";
     for (remove_blank_lines, expected) in [(false, raw_text), (true, "第一段。\n第二段。")] {
@@ -242,7 +301,7 @@ async fn run_regressions(directory: &Path) {
         settings.openai_asr_base_url = endpoint;
         settings.remove_blank_lines = remove_blank_lines;
         crate::storage::save_settings(&settings).unwrap();
-        let result = re_transcribe(request(&path, "openai")).await.unwrap();
+        let result = re_transcribe(request(&failed_gemini_audio, "openai")).await.unwrap();
         server.join().unwrap();
         assert_eq!(result.asr_text, raw_text);
         assert_eq!(result.final_text, expected);

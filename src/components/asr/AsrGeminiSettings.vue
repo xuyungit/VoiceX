@@ -42,10 +42,13 @@ const modeOptions = computed(() => buildBatchCapableRecognitionModeOptions(t))
 const refineOptions = computed(() => buildPostRecordingBatchRefineOptions(t))
 const liveModelId = computed(() => findAsrModel('gemini-live', geminiLiveModel.value)?.id)
 const batchModelId = computed(() => findAsrModel('gemini', geminiModel.value)?.id)
-const isAudioLiveModel = computed(() => liveModelId.value === 'gemini-3.8-live' || liveModelId.value === 'gemini-4-live')
-const liveModelNote = computed(() => liveModelId.value === 'gemini-3.5-transcribe-live'
-  ? 'asr.geminiDedicatedLiveNote'
-  : isAudioLiveModel.value ? 'asr.geminiAudioLiveNote' : 'asr.geminiCustomLiveNote')
+const isGemini4Live = computed(() => liveModelId.value === 'gemini-4-live')
+const isAudioLiveModel = computed(() => liveModelId.value === 'gemini-3.8-live' || isGemini4Live.value)
+const liveModelNote = computed(() => {
+  if (liveModelId.value === 'gemini-3.5-transcribe-live') return 'asr.geminiDedicatedLiveNote'
+  if (isGemini4Live.value) return 'asr.gemini4LiveNote'
+  return isAudioLiveModel.value ? 'asr.geminiAudioLiveNote' : 'asr.geminiCustomLiveNote'
+})
 const batchModelNote = computed(() => batchModelId.value === 'gemini-3.5-transcribe'
   ? 'asr.geminiDedicatedBatchNote' : 'asr.geminiGeneralBatchNote')
 const languageNote = computed(() => {

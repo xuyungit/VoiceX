@@ -80,6 +80,9 @@ pub enum AsrError {
     #[error("Protocol error: {0}")]
     ProtocolError(String),
 
+    #[error("{0}")]
+    FinalTranscriptTimeout(String),
+
     #[error("Compression failed: {0}")]
     CompressionFailed(String),
 
@@ -118,6 +121,7 @@ pub enum AsrFailureKind {
     AudioLimitExceeded,
     AudioFile,
     EmptyResult,
+    FinalTranscriptTimeout,
     ProviderUnavailable,
     NetworkTransient,
     Protocol,
@@ -134,6 +138,7 @@ impl AsrFailureKind {
             Self::AudioLimitExceeded => "audio_limit_exceeded",
             Self::AudioFile => "audio_file",
             Self::EmptyResult => "empty_result",
+            Self::FinalTranscriptTimeout => "final_transcript_timeout",
             Self::ProviderUnavailable => "provider_unavailable",
             Self::NetworkTransient => "network_transient",
             Self::Protocol => "protocol",
@@ -165,6 +170,7 @@ impl AsrError {
     pub fn phase(&self) -> Option<AsrPhase> {
         match self {
             Self::Contextual { phase, .. } => Some(*phase),
+            Self::FinalTranscriptTimeout(_) => Some(AsrPhase::Finalizing),
             _ => None,
         }
     }
@@ -182,6 +188,7 @@ impl AsrError {
             Self::ConnectionFailed(message)
             | Self::ServerError(message)
             | Self::ProtocolError(message)
+            | Self::FinalTranscriptTimeout(message)
             | Self::CompressionFailed(message) => message.clone(),
             Self::Contextual { .. } => unreachable!("root_cause strips contextual wrappers"),
         }
@@ -310,6 +317,7 @@ fn format_display_message(
 fn classify_failure(error: &AsrError, lower: &str) -> (AsrFailureKind, bool, Option<u64>) {
     match error {
         AsrError::NotConnected => (AsrFailureKind::NetworkTransient, true, None),
+        AsrError::FinalTranscriptTimeout(_) => (AsrFailureKind::FinalTranscriptTimeout, false, None),
         AsrError::CompressionFailed(_) => (AsrFailureKind::Protocol, false, None),
         AsrError::ProtocolError(_) => {
             let (kind, retryable, retry_after_ms) = classify_message(lower, false);
@@ -535,6 +543,9 @@ fn build_display_message(
         AsrFailureKind::AudioFile => "无法处理录音文件，请检查文件或重新录音。".to_string(),
         AsrFailureKind::EmptyResult => {
             format!("{provider_name} 未识别到有效语音，请检查录音或尝试其他模型。")
+        }
+        AsrFailureKind::FinalTranscriptTimeout => {
+            format!("{provider_name} 停录后未返回最终转写，请重试或切换识别模型。")
         }
         AsrFailureKind::ProviderUnavailable => match phase {
             AsrPhase::Connect | AsrPhase::Handshake => {
