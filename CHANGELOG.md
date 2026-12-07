@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.20.2] - 2026-12-07
+
+### Added
+
+- Add Baidu Qianfan and Tencent Cloud realtime speech recognition. Baidu requires access to Qianfan realtime ASR. Tencent supports Hunyuan ASR, Chinese-English Model 2.0, and dictionary hints.
+- Offer Gemini 4 Live as an experimental recognition model. Transcripts usually arrive after recording stops.
+- Add a General settings page with system permission status and a launch-at-login switch for macOS 13 and later and Windows. VoiceX starts in the background when launched at login.
+
+### Fixed
+
+- Handle Gemini Live final transcript timeouts, keep the recording in History, and avoid reconnecting a session after recording has stopped.
+- Preserve paired punctuation from the source text in read-aloud captions.
+
+### Changed
+
+- Default new Qwen realtime configurations to Qwen Audio 3.1 Message.
+- Reduce recording overlay work by removing unused spectrum processing and duplicate transcript events.
+- Add macOS diagnostics for right Shift handling and keyboard event tap recovery.
+
 ## [0.20.1] - 2026-11-29
 
 ### Added
