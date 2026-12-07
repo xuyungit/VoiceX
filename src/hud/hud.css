@@ -342,8 +342,7 @@ body.error .text-area {
 
 .text-area[hidden],
 .mini-wave[hidden],
-.waveform-bars[hidden],
-.waveform-hybrid[hidden] {
+.waveform-bars[hidden] {
     display: none !important;
 }
 
@@ -388,13 +387,6 @@ body.error .text-area {
     transition: transform 70ms linear, opacity 70ms linear, background-color 240ms;
 }
 
-.waveform-hybrid {
-    flex: none;
-    display: block;
-    width: 118px;
-    height: 22px;
-}
-
 /* ---------- Compact: batch dictation and reads without captions ---------- */
 
 body.compact-batch-mode .hud-capsule {
@@ -426,7 +418,6 @@ body.caption-mode .hud-capsule {
 body.caption-mode .status-icon,
 body.caption-mode .mini-wave,
 body.caption-mode .waveform-bars,
-body.caption-mode .waveform-hybrid,
 body.caption-mode .countdown,
 body.caption-mode .intent-chip {
     display: none;

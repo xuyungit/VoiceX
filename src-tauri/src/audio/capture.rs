@@ -4,7 +4,6 @@
 //! recordings to disk.
 
 use std::{
-    f32::consts::TAU,
     fs::File,
     io::{Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -30,10 +29,6 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{self, Receiver, Sender};
 
 use super::{device::AudioInputDeviceManager, resample::LinearResampler, AudioChunker};
-
-const AUDIO_VIZ_BAND_EDGES: [f32; 9] = [
-    120.0, 220.0, 400.0, 700.0, 1200.0, 2000.0, 3200.0, 4800.0, 7200.0,
-];
 
 /// Bounded frame backlog between the real-time cpal audio callback and the
 /// background worker thread. Absorbs several seconds of OS disk/scheduling
@@ -62,16 +57,10 @@ impl Default for AudioConfig {
 #[derive(Debug)]
 pub struct AudioCaptureHandle {
     pub receiver: Receiver<Vec<u8>>,
-    pub viz_receiver: Receiver<AudioVisualizationFrame>,
+    pub level_receiver: Receiver<f32>,
     pub file_path: Option<PathBuf>,
     pub sample_rate: u32,
     pub channels: u16,
-}
-
-#[derive(Debug, Clone)]
-pub struct AudioVisualizationFrame {
-    pub level: f32,
-    pub bands: Vec<f32>,
 }
 
 /// Summary returned when capture stops
@@ -196,39 +185,36 @@ struct WorkerOutput {
     samples_written: u64,
 }
 
-/// Dedicated background worker that owns visualization, chunking, Opus
+/// Dedicated background worker that owns level metering, chunking, Opus
 /// encoding, and disk persistence off the real-time audio callback thread.
 struct AudioCaptureWorker {
     tx: Sender<Vec<u8>>,
-    viz_tx: Sender<AudioVisualizationFrame>,
+    level_tx: Sender<f32>,
     chunker: AudioChunker,
     sink: Option<OggOpusSink>,
     wav_sink: Option<WavSink>,
     refinement_pcm: Option<Vec<u8>>,
     pcm_scratch: Vec<u8>,
-    sample_rate: u32,
     samples_written: u64,
 }
 
 impl AudioCaptureWorker {
     fn new(
         tx: Sender<Vec<u8>>,
-        viz_tx: Sender<AudioVisualizationFrame>,
+        level_tx: Sender<f32>,
         chunker: AudioChunker,
         sink: Option<OggOpusSink>,
         wav_sink: Option<WavSink>,
         capture_refinement_pcm: bool,
-        sample_rate: u32,
     ) -> Self {
         Self {
             tx,
-            viz_tx,
+            level_tx,
             chunker,
             sink,
             wav_sink,
             refinement_pcm: capture_refinement_pcm.then(Vec::new),
             pcm_scratch: Vec::new(),
-            sample_rate,
             samples_written: 0,
         }
     }
@@ -254,7 +240,7 @@ impl AudioCaptureWorker {
             let _ = self.tx.try_send(final_chunk);
         }
         drop(self.tx);
-        drop(self.viz_tx);
+        drop(self.level_tx);
 
         WorkerOutput {
             sink: self.sink,
@@ -275,11 +261,7 @@ impl AudioCaptureWorker {
             .sum::<f32>()
             .sqrt()
             / (mono.len() as f32).sqrt();
-        let bands = compute_visualization_bands(mono, self.sample_rate, rms);
-        let _ = self.viz_tx.try_send(AudioVisualizationFrame {
-            level: rms.clamp(0.0, 1.0),
-            bands: bands.to_vec(),
-        });
+        let _ = self.level_tx.try_send(rms.clamp(0.0, 1.0));
 
         self.samples_written = self.samples_written.saturating_add(mono.len() as u64);
 
@@ -678,7 +660,7 @@ impl AudioCaptureService {
         };
 
         let (tx, rx) = mpsc::channel(32);
-        let (viz_tx, viz_rx) = mpsc::channel(64);
+        let (level_tx, level_rx) = mpsc::channel(64);
         let (raw_tx, raw_rx) = std_mpsc::channel();
         let stop_tx = raw_tx.clone();
         let file_path = file_sink.as_ref().map(|sink| sink.path.clone());
@@ -709,12 +691,11 @@ impl AudioCaptureService {
 
         let worker_state = AudioCaptureWorker::new(
             tx,
-            viz_tx,
+            level_tx,
             chunker,
             file_sink,
             wav_sink,
             capture_refinement_pcm,
-            config.sample_rate.0,
         );
         let worker_callback_state = Arc::clone(&callback_state);
         let worker = match std::thread::Builder::new()
@@ -760,7 +741,7 @@ impl AudioCaptureService {
 
         Ok(AudioCaptureHandle {
             receiver: rx,
-            viz_receiver: viz_rx,
+            level_receiver: level_rx,
             file_path,
             sample_rate: config.sample_rate.0,
             channels: output_channels,
@@ -897,7 +878,7 @@ impl AudioCaptureService {
         let sample_rate = self.config.sample_rate;
         let channels = self.config.channels;
         let (tx, receiver) = mpsc::channel(4);
-        let (viz_tx, viz_receiver) = mpsc::channel(4);
+        let (level_tx, level_receiver) = mpsc::channel(4);
         let (raw_tx, raw_rx) = std_mpsc::channel();
         let stop_tx = raw_tx.clone();
         let callback_state = Arc::new(CallbackState::new(sample_rate));
@@ -907,12 +888,11 @@ impl AudioCaptureService {
         };
         let worker = AudioCaptureWorker::new(
             tx,
-            viz_tx,
+            level_tx,
             AudioChunker::new(bytes_per_ms(sample_rate, self.config.chunk_ms)),
             None,
             None,
             false,
-            sample_rate,
         );
         let worker_state = Arc::clone(&callback_state);
         let worker = std::thread::spawn(move || worker.run(raw_rx, worker_state));
@@ -928,7 +908,7 @@ impl AudioCaptureService {
 
         Ok(AudioCaptureHandle {
             receiver,
-            viz_receiver,
+            level_receiver,
             file_path: None,
             sample_rate,
             channels,
@@ -1138,93 +1118,6 @@ where
     producer.enqueue_mono(mono);
 }
 
-fn compute_visualization_bands(samples: &[i16], sample_rate: u32, level: f32) -> [f32; 8] {
-    let mut bands = [0.0; 8];
-    if samples.len() < 32 || sample_rate == 0 {
-        return bands;
-    }
-
-    let max_samples = 256usize;
-    let step = (samples.len() / max_samples).max(1);
-    let mut frame = Vec::with_capacity(samples.len().div_ceil(step).min(max_samples));
-    for sample in samples.iter().step_by(step).take(max_samples) {
-        frame.push(*sample as f32 / i16::MAX as f32);
-    }
-
-    let n = frame.len();
-    if n < 32 {
-        return bands;
-    }
-
-    let denom = (n.saturating_sub(1)).max(1) as f32;
-    for (index, value) in frame.iter_mut().enumerate() {
-        let window = 0.5 - 0.5 * (TAU * index as f32 / denom).cos();
-        *value *= window;
-    }
-
-    let bin_hz = sample_rate as f32 / n as f32;
-    let nyquist = sample_rate as f32 * 0.5;
-    let mut band_magnitudes = [0.0f32; 8];
-    let mut max_magnitude = 1e-6f32;
-
-    for (band_index, magnitude) in band_magnitudes.iter_mut().enumerate() {
-        let low_hz = AUDIO_VIZ_BAND_EDGES[band_index].min(nyquist * 0.98);
-        let high_hz = AUDIO_VIZ_BAND_EDGES[band_index + 1].min(nyquist * 0.98);
-        if high_hz <= low_hz {
-            continue;
-        }
-
-        let start_bin = ((low_hz / bin_hz).floor() as usize).clamp(1, n / 2);
-        let end_bin = ((high_hz / bin_hz).ceil() as usize).clamp(start_bin, n / 2);
-        let span = end_bin.saturating_sub(start_bin) + 1;
-        let sample_bins = span.min(4);
-        let bin_step = (span / sample_bins).max(1);
-        let mut power_sum = 0.0f32;
-        let mut count = 0usize;
-        let mut bin = start_bin;
-
-        while bin <= end_bin {
-            let (re, im) = dft_bin(&frame, bin);
-            power_sum += re * re + im * im;
-            count += 1;
-            if bin == end_bin {
-                break;
-            }
-            bin = (bin + bin_step).min(end_bin);
-        }
-
-        if count == 0 {
-            continue;
-        }
-
-        *magnitude = (power_sum / count as f32).sqrt();
-        max_magnitude = max_magnitude.max(*magnitude);
-    }
-
-    let loudness = level.clamp(0.0, 1.0).powf(0.65);
-    for (index, output) in bands.iter_mut().enumerate() {
-        let normalized = (band_magnitudes[index] / max_magnitude).clamp(0.0, 1.0);
-        let shaped = normalized.powf(0.75);
-        *output = (shaped * (0.18 + loudness * 0.82)).clamp(0.0, 1.0);
-    }
-
-    bands
-}
-
-fn dft_bin(samples: &[f32], bin: usize) -> (f32, f32) {
-    let n = samples.len() as f32;
-    let mut re = 0.0f32;
-    let mut im = 0.0f32;
-
-    for (index, sample) in samples.iter().enumerate() {
-        let phase = TAU * bin as f32 * index as f32 / n;
-        re += *sample * phase.cos();
-        im -= *sample * phase.sin();
-    }
-
-    (re / n, im / n)
-}
-
 impl Default for AudioCaptureService {
     fn default() -> Self {
         Self::new()
@@ -1418,6 +1311,7 @@ fn only_rdp_uses_the_larger_windows_input_buffer() {
 mod opus_finalization_tests {
     use super::*;
     use ogg::reading::PacketReader;
+    use std::f32::consts::TAU;
 
     #[tokio::test]
     #[ignore = "requires a DeepSeek API key and network"]
@@ -1504,7 +1398,7 @@ mod opus_finalization_tests {
         let sample_rate = 16_000u32;
         let chunk_bytes = bytes_per_ms(sample_rate, 100); // 3200 bytes = 1600 samples
         let (tx, mut rx) = mpsc::channel(32);
-        let (viz_tx, mut viz_rx) = mpsc::channel(32);
+        let (level_tx, mut level_rx) = mpsc::channel(32);
         let (raw_tx, raw_rx) = std_mpsc::channel();
         let stop_tx = raw_tx.clone();
 
@@ -1512,12 +1406,11 @@ mod opus_finalization_tests {
         let sink = OggOpusSink::create(&dir, sample_rate).unwrap();
         let worker = AudioCaptureWorker::new(
             tx,
-            viz_tx,
+            level_tx,
             AudioChunker::new(chunk_bytes),
             Some(sink),
             None,
             true,
-            sample_rate,
         );
         let worker_state = Arc::clone(&callback_state);
         let handle = std::thread::spawn(move || worker.run(raw_rx, worker_state));
@@ -1565,15 +1458,14 @@ mod opus_finalization_tests {
         assert_eq!(chunks[0].len(), 3_200);
         assert_eq!(chunks[1].len(), 800);
 
-        // Visualization channel received one frame per callback and then closed cleanly.
-        let mut viz_frames = Vec::new();
-        while let Some(frame) = viz_rx.blocking_recv() {
-            viz_frames.push(frame);
+        // Each callback produces a level, including the silent first frame.
+        let mut levels = Vec::new();
+        while let Some(level) = level_rx.blocking_recv() {
+            levels.push(level);
         }
-        assert_eq!(viz_frames.len(), frame_counts.len());
-        assert_eq!(viz_frames[0].level, 0.0);
-        assert!(viz_frames[1..].iter().all(|f| f.level > 0.0));
-        assert!(viz_frames.iter().all(|f| f.bands.len() == 8));
+        assert_eq!(levels.len(), frame_counts.len());
+        assert_eq!(levels[0], 0.0);
+        assert!(levels[1..].iter().all(|level| *level > 0.0));
 
         // Refinement PCM matches total bytes (2000 samples * 2 bytes).
         let refinement_pcm = output.refinement_pcm.expect("refinement PCM captured");

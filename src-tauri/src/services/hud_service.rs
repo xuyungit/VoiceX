@@ -125,7 +125,18 @@ impl ReadingSource {
 
 #[derive(Default, Clone)]
 struct HudSnapshot {
-    events: std::collections::BTreeMap<&'static str, serde_json::Value>,
+    // Replay the latest value of each event in arrival order. Starting a
+    // recording clears the page's text and must precede its first transcript.
+    events: Vec<(&'static str, serde_json::Value)>,
+}
+
+impl HudSnapshot {
+    fn remember(&mut self, name: &'static str, payload: &serde_json::Value) {
+        if let Some(index) = self.events.iter().rposition(|(key, _)| *key == name) {
+            self.events.remove(index);
+        }
+        self.events.push((name, payload.clone()));
+    }
 }
 
 impl HudService {
@@ -233,7 +244,7 @@ impl HudService {
 
     fn cache_event(&self, event_name: &'static str, payload: &serde_json::Value) {
         if let Ok(mut guard) = self.snapshot.lock() {
-            guard.events.insert(event_name, payload.clone());
+            guard.remember(event_name, payload);
         }
     }
 
@@ -269,8 +280,7 @@ impl HudService {
             "committedLength": text[..committed_len].encode_utf16().count(),
         });
         self.cache_event("asr:event", &payload);
-        let _ = self.app_handle.emit("asr:event", payload.clone());
-        let _ = self.app_handle.emit_to("hud", "asr:event", payload);
+        let _ = self.app_handle.emit("asr:event", payload);
     }
 
     pub fn clear_transcript(&self) {
@@ -280,8 +290,7 @@ impl HudService {
             "clear": true,
         });
         self.cache_event("asr:event", &payload);
-        let _ = self.app_handle.emit("asr:event", payload.clone());
-        let _ = self.app_handle.emit_to("hud", "asr:event", payload);
+        let _ = self.app_handle.emit("asr:event", payload);
     }
 
     pub fn emit_countdown(&self, seconds: Option<u32>) {
@@ -353,16 +362,6 @@ impl HudService {
         let _ = self.app_handle.emit_to("hud", "state:audio_level", payload);
     }
 
-    pub fn emit_audio_spectrum(&self, bands: &[f32]) {
-        let payload = json!({
-            "bands": bands
-        });
-        self.cache_event("state:audio_spectrum", &payload);
-        let _ = self
-            .app_handle
-            .emit_to("hud", "state:audio_spectrum", payload);
-    }
-
     pub fn emit_intent(&self, intent: ProcessingIntent) {
         let payload = json!({ "intent": intent.as_str() });
         self.cache_event("state:intent", &payload);
@@ -421,13 +420,28 @@ impl HudService {
         self.emit_error(None);
         self.clear_transcript();
         self.emit_audio_level(0.0);
-        self.emit_audio_spectrum(&[]);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{HudPresentation, ReadingKind, ReadingPhase, ReadingSource};
+    use super::{HudPresentation, HudSnapshot, ReadingKind, ReadingPhase, ReadingSource};
+    use serde_json::json;
+
+    #[test]
+    fn snapshot_replays_the_current_transcript_after_the_recording_start() {
+        let mut snapshot = HudSnapshot::default();
+        snapshot.remember("asr:event", &json!({ "clear": true }));
+        let style = json!({ "style": "hands_free" });
+        snapshot.remember("state:recording_style", &style);
+        let transcript = json!({ "text": "new words", "committedLength": 3 });
+        snapshot.remember("asr:event", &transcript);
+
+        assert_eq!(
+            snapshot.events,
+            [("state:recording_style", style), ("asr:event", transcript)]
+        );
+    }
 
     #[test]
     fn reading_phase_tokens_match_what_the_hud_switches_on() {

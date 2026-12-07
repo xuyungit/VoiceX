@@ -1005,32 +1005,30 @@ impl SessionController {
     fn spawn_audio_level_bridge(
         &self,
         audio_epoch: u64,
-        mut rx: tokio::sync::mpsc::Receiver<crate::audio::AudioVisualizationFrame>,
+        mut rx: tokio::sync::mpsc::Receiver<f32>,
     ) {
         self.cancel_audio_level_task();
 
         let controller = self.clone();
         let handle = tauri::async_runtime::spawn(async move {
             let mut first_frame = true;
-            while let Some(frame) = rx.recv().await {
+            while let Some(level) = rx.recv().await {
                 if !controller.is_current_audio_epoch(audio_epoch) {
                     return;
                 }
                 if first_frame {
                     first_frame = false;
-                    // Every nonempty PCM input frame produces visualization, even silence.
+                    // Every nonempty PCM input frame produces a level, including silence.
                     controller.send_message(SessionMessage::AudioInputReady { audio_epoch });
                 }
                 if let Some(hud) = controller.hud_service() {
-                    hud.emit_audio_level(frame.level);
-                    hud.emit_audio_spectrum(&frame.bands);
+                    hud.emit_audio_level(level);
                 }
             }
 
             if controller.is_current_audio_epoch(audio_epoch) {
                 if let Some(hud) = controller.hud_service() {
                     hud.emit_audio_level(0.0);
-                    hud.emit_audio_spectrum(&[]);
                 }
             }
         });
@@ -1049,7 +1047,6 @@ impl SessionController {
 
         if let Some(hud) = self.hud_service() {
             hud.emit_audio_level(0.0);
-            hud.emit_audio_spectrum(&[]);
         }
     }
 
@@ -1571,14 +1568,14 @@ impl SessionController {
     ) {
         let crate::audio::AudioCaptureHandle {
             receiver,
-            viz_receiver,
+            level_receiver,
             file_path,
             sample_rate,
             channels,
         } = handle;
         let path = file_path.map(|path| path.to_string_lossy().into_owned());
         self.handle_audio_started_state(state, sample_rate, channels, path);
-        self.spawn_audio_level_bridge(audio_epoch, viz_receiver);
+        self.spawn_audio_level_bridge(audio_epoch, level_receiver);
         if !is_batch {
             self.start_asr_audio_bridge(receiver);
             self.spawn_asr(sample_rate, channels);
@@ -1769,12 +1766,12 @@ mod tests {
 
     fn batch_capture_started(audio_epoch: u64, path: &str) -> SessionMessage {
         let (_, receiver) = tokio::sync::mpsc::channel(1);
-        let (_, viz_receiver) = tokio::sync::mpsc::channel(1);
+        let (_, level_receiver) = tokio::sync::mpsc::channel(1);
         SessionMessage::AudioStarted {
             audio_epoch,
             handle: crate::audio::AudioCaptureHandle {
                 receiver,
-                viz_receiver,
+                level_receiver,
                 file_path: Some(path.into()),
                 sample_rate: 16_000,
                 channels: 1,
@@ -1925,13 +1922,7 @@ mod tests {
         assert!(events.try_recv().is_err());
 
         for _ in 0..2 {
-            frames
-                .send(crate::audio::AudioVisualizationFrame {
-                    level: 0.0,
-                    bands: vec![0.0; 8],
-                })
-                .await
-                .unwrap();
+            frames.send(0.0).await.unwrap();
         }
         drop(frames);
 

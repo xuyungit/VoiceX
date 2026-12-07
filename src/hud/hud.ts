@@ -12,9 +12,6 @@ const countdown = document.getElementById("countdown");
 const textArea = document.getElementById("textArea");
 const intentChip = document.getElementById("intentChip");
 const waveformBars = document.getElementById("waveformBars");
-const waveformHybridCanvas = document.getElementById(
-  "waveformHybridCanvas",
-) as HTMLCanvasElement | null;
 const titleElement = document.querySelector("title");
 
 if (!hudCapsule || !statusIcon || !countdown || !textArea || !intentChip || !waveformBars) {
@@ -28,10 +25,7 @@ if (!hudCapsule || !statusIcon || !countdown || !textArea || !intentChip || !wav
   });
 }
 
-const BATCH_WAVEFORM_STYLE: "timeline" | "hybrid" = "timeline";
 const WAVEFORM_BAR_COUNT = 15;
-const HYBRID_BAND_COUNT = 8;
-const HYBRID_HISTORY_COLUMNS = 26;
 /// Stream dictation's mini waveform: the level spread over five bars, tallest
 /// in the middle.
 const MINI_WAVE_SHAPE = [0.55, 0.85, 1, 0.8, 0.6];
@@ -116,7 +110,6 @@ let lastNonEmptyCommitted = 0;
 let inserted = false;
 let currentLocale: "zh-CN" | "en-US" = "en-US";
 let currentAudioLevel = 0;
-let currentAudioSpectrum = Array.from({ length: HYBRID_BAND_COUNT }, () => 0);
 let smoothedAudioLevel = 0;
 let waveformFrameId = 0;
 let waveformLastFrameTime = 0;
@@ -153,11 +146,6 @@ const WAVEFORM_MIN_SCALE = 0.16;
 const waveformHistory = Array.from(
   { length: waveformBarNodes.length },
   () => 0,
-);
-const smoothedSpectrum = Array.from({ length: HYBRID_BAND_COUNT }, () => 0);
-const hybridSpectrumHistory = Array.from(
-  { length: HYBRID_HISTORY_COLUMNS },
-  () => Array.from({ length: HYBRID_BAND_COUNT }, () => 0),
 );
 let textAreaMaxWidth = 0;
 let textAreaLineHeight = 12 * 1.4;
@@ -406,15 +394,13 @@ function currentCompactBatchMode() {
 /// time left the bars hidden for the whole read and revealed them for the last
 /// 400 ms, once the closing render happened to run with a level in hand.
 function applyWaveformVisibility(compactBatchMode: boolean) {
-  if (!waveformBars) return;
-  const readingWithoutLevel = isReadingMode() && !hasRecentLevel();
-  const wasHidden = waveformBars.hidden;
-  waveformBars.hidden =
-    !compactBatchMode ||
-    BATCH_WAVEFORM_STYLE !== "timeline" ||
-    readingWithoutLevel ||
-    inserted;
-  if (wasHidden !== waveformBars.hidden) fitCapsuleSize();
+  if (miniWave) miniWave.hidden = !isStreamWaveMode();
+  if (waveformBars) {
+    const wasHidden = waveformBars.hidden;
+    waveformBars.hidden = !compactBatchMode || (isReadingMode() && !hasRecentLevel()) || inserted;
+    if (wasHidden !== waveformBars.hidden) fitCapsuleSize();
+  }
+  syncWaveformAnimation();
 }
 
 /// Stream dictation leads with a mini waveform rather than an icon: it shows
@@ -445,14 +431,7 @@ function setBatchLayoutMode(batchWaveMode: boolean, compactBatchMode: boolean) {
     statusIcon.hidden =
       !inserted && ((compactBatchMode && !isReadingMode()) || isStreamWaveMode());
   }
-  if (miniWave) {
-    miniWave.hidden = !isStreamWaveMode() || isCaptionMode();
-  }
   applyWaveformVisibility(compactBatchMode);
-  if (waveformHybridCanvas) {
-    waveformHybridCanvas.hidden =
-      !compactBatchMode || BATCH_WAVEFORM_STYLE !== "hybrid";
-  }
 }
 
 function updateStatus(mode: typeof currentMode) {
@@ -534,18 +513,7 @@ function resetTranscript() {
   smoothedAudioLevel = 0;
   waveformLastFrameTime = 0;
   waveformShiftAccumulator = 0;
-  for (let i = 0; i < waveformHistory.length; i += 1) {
-    waveformHistory[i] = 0;
-  }
-  for (let i = 0; i < currentAudioSpectrum.length; i += 1) {
-    currentAudioSpectrum[i] = 0;
-    smoothedSpectrum[i] = 0;
-  }
-  for (let i = 0; i < hybridSpectrumHistory.length; i += 1) {
-    hybridSpectrumHistory[i].fill(0);
-  }
-  renderWaveformBars();
-  renderHybridSpectrum();
+  waveformHistory.fill(0);
   renderTranscript();
 }
 
@@ -606,16 +574,6 @@ function shiftWaveformHistory(count: number, value: number) {
   }
 }
 
-function hasWaveformEnergy() {
-  return waveformHistory.some((value) => value > 0.01);
-}
-
-function hasHybridSpectrumEnergy() {
-  return hybridSpectrumHistory.some((column) =>
-    column.some((value) => value > 0.01),
-  );
-}
-
 function isProcessingWaveMode() {
   return (
     isCompactBatchMode() &&
@@ -645,194 +603,53 @@ function getProcessingWaveLevel(time: number) {
   );
 }
 
-function getProcessingSpectrum(time: number) {
-  const t = time / 1000;
-  return Array.from({ length: HYBRID_BAND_COUNT }, (_, index) => {
-    const bandBias = index / Math.max(1, HYBRID_BAND_COUNT - 1);
-    const phase = index * 0.72;
-    const primary = Math.sin(t * (1.6 + bandBias * 0.8) + phase) * 0.5 + 0.5;
-    const harmonic =
-      Math.sin(t * (3.1 + bandBias * 1.1) + phase * 1.4 + 0.8) * 0.5 + 0.5;
-    const combined = primary * 0.65 + harmonic * 0.35;
-    const floor = currentMode === "correcting" ? 0.12 : 0.08;
-    const range = currentMode === "correcting" ? 0.34 : 0.28;
-    return clamp(floor + combined * range, 0, 1);
-  });
-}
-
-function updateHybridSpectrumHistory(nextSpectrum: number[]) {
-  if (!hybridSpectrumHistory.length) return;
-
-  const newest = hybridSpectrumHistory[hybridSpectrumHistory.length - 1];
-  for (let i = 0; i < newest.length; i += 1) {
-    newest[i] += (nextSpectrum[i] - newest[i]) * 0.58;
-  }
-}
-
-function shiftHybridSpectrumHistory(count: number, nextSpectrum: number[]) {
-  if (count <= 0 || !hybridSpectrumHistory.length) return;
-
-  const actual = Math.min(count, hybridSpectrumHistory.length);
-  if (isProcessingWaveMode()) {
-    hybridSpectrumHistory.splice(hybridSpectrumHistory.length - actual, actual);
-    for (let i = 0; i < actual; i += 1) {
-      hybridSpectrumHistory.unshift([...nextSpectrum]);
-    }
-  } else {
-    hybridSpectrumHistory.splice(0, actual);
-    for (let i = 0; i < actual; i += 1) {
-      hybridSpectrumHistory.push([...nextSpectrum]);
-    }
-  }
-}
-
-function renderHybridSpectrum() {
-  if (!waveformHybridCanvas) return;
-
-  const ctx = waveformHybridCanvas.getContext("2d");
-  if (!ctx) return;
-
-  const cssWidth = waveformHybridCanvas.clientWidth || 118;
-  const cssHeight = waveformHybridCanvas.clientHeight || 26;
-  const dpr = window.devicePixelRatio || 1;
-  const displayWidth = Math.max(1, Math.round(cssWidth * dpr));
-  const displayHeight = Math.max(1, Math.round(cssHeight * dpr));
-
-  if (
-    waveformHybridCanvas.width !== displayWidth ||
-    waveformHybridCanvas.height !== displayHeight
-  ) {
-    waveformHybridCanvas.width = displayWidth;
-    waveformHybridCanvas.height = displayHeight;
-  }
-
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, cssWidth, cssHeight);
-
-  const columns = hybridSpectrumHistory.length;
-  const bands = HYBRID_BAND_COUNT;
-  const gapX = 1;
-  const gapY = 1;
-  const cellWidth = Math.max(
-    2,
-    Math.floor((cssWidth - gapX * (columns - 1)) / columns),
-  );
-  const cellHeight = Math.max(
-    2,
-    Math.floor((cssHeight - gapY * (bands - 1)) / bands),
-  );
-  const startX = Math.max(
-    0,
-    cssWidth - (cellWidth * columns + gapX * (columns - 1)),
-  );
-
-  for (let col = 0; col < columns; col += 1) {
-    const age = col / Math.max(1, columns - 1);
-    const x = startX + col * (cellWidth + gapX);
-    const column = hybridSpectrumHistory[col];
-
-    for (let band = 0; band < bands; band += 1) {
-      const y = cssHeight - (band + 1) * cellHeight - band * gapY;
-      const intensity = clamp(column[band] ?? 0, 0, 1);
-      if (intensity <= 0.01) continue;
-
-      const hue = 198 - band * 8 + age * 10;
-      const alpha = 0.12 + intensity * (0.28 + age * 0.34);
-      ctx.fillStyle = `hsla(${hue}, 92%, ${68 - band * 2}%, ${alpha})`;
-      ctx.fillRect(x, y, cellWidth, cellHeight);
-    }
-  }
-}
-
-function startWaveformLoop() {
-  if (waveformFrameId) return;
-
-  const tick = (time: number) => {
+function syncWaveformAnimation() {
+  const visible = waveformBars?.hidden === false || miniWave?.hidden === false;
+  if (exiting || document.hidden || currentMode === "idle" || !visible) {
+    if (!waveformFrameId) return;
+    window.cancelAnimationFrame(waveformFrameId);
     waveformFrameId = 0;
-    const dt =
-      waveformLastFrameTime > 0
-        ? Math.min((time - waveformLastFrameTime) / 1000, 0.05)
-        : 1 / 60;
+    waveformLastFrameTime = 0;
+    waveformShiftAccumulator = 0;
+    smoothedAudioLevel = 0;
+    waveformHistory.fill(0);
+  } else if (!waveformFrameId) {
+    waveformFrameId = window.requestAnimationFrame(animateWaveform);
+  }
+}
+
+function animateWaveform(time: number) {
+  const easing = currentAudioLevel > smoothedAudioLevel ? WAVEFORM_ATTACK : WAVEFORM_RELEASE;
+  smoothedAudioLevel += (currentAudioLevel - smoothedAudioLevel) * easing;
+  const liveLevel = clamp((smoothedAudioLevel - 0.015) / 0.92, 0, 1);
+
+  if (waveformBars?.hidden === false) {
+    const dt = waveformLastFrameTime > 0
+      ? Math.min((time - waveformLastFrameTime) / 1000, 0.05)
+      : 1 / 60;
     waveformLastFrameTime = time;
-    const target =
-      isCompactBatchMode() || isStreamWaveMode() ? currentAudioLevel : 0;
-    const easing =
-      target > smoothedAudioLevel ? WAVEFORM_ATTACK : WAVEFORM_RELEASE;
-    smoothedAudioLevel += (target - smoothedAudioLevel) * easing;
-    const liveLevel = clamp(
-      Math.max(0, smoothedAudioLevel - 0.015) / 0.92,
-      0,
-      1,
-    );
-    const presentationLevel = isProcessingWaveMode()
-      ? getProcessingWaveLevel(time)
-      : liveLevel;
-    const liveSpectrum = currentAudioSpectrum.map((value) =>
-      clamp(value, 0, 1),
-    );
-    const presentationSpectrum = isProcessingWaveMode()
-      ? getProcessingSpectrum(time)
-      : liveSpectrum;
-
-    for (let i = 0; i < smoothedSpectrum.length; i += 1) {
-      const targetSpectrum = presentationSpectrum[i] ?? 0;
-      const easingSpectrum = targetSpectrum > smoothedSpectrum[i] ? 0.42 : 0.16;
-      smoothedSpectrum[i] +=
-        (targetSpectrum - smoothedSpectrum[i]) * easingSpectrum;
-      smoothedSpectrum[i] = clamp(smoothedSpectrum[i], 0, 1);
-    }
-
-    const scrollSpeed = isProcessingWaveMode()
-      ? WAVEFORM_PROCESSING_SCROLL_SPEED
-      : WAVEFORM_HISTORY_SCROLL_SPEED;
-    waveformShiftAccumulator += dt * scrollSpeed;
+    const processing = isProcessingWaveMode();
+    const level = processing ? getProcessingWaveLevel(time) : liveLevel;
+    const speed = processing ? WAVEFORM_PROCESSING_SCROLL_SPEED : WAVEFORM_HISTORY_SCROLL_SPEED;
+    waveformShiftAccumulator += dt * speed;
     const shift = Math.floor(waveformShiftAccumulator);
     if (shift > 0) {
       waveformShiftAccumulator -= shift;
-      shiftWaveformHistory(shift, presentationLevel);
-      shiftHybridSpectrumHistory(shift, smoothedSpectrum);
-    } else if (waveformHistory.length > 0) {
-      const tailIndex = waveformHistory.length - 1;
-      waveformHistory[tailIndex] +=
-        (presentationLevel - waveformHistory[tailIndex]) * 0.55;
-      updateHybridSpectrumHistory(smoothedSpectrum);
+      shiftWaveformHistory(shift, level);
+    } else {
+      const tail = waveformHistory.length - 1;
+      waveformHistory[tail] += (level - waveformHistory[tail]) * 0.55;
     }
-
     for (let i = 0; i < waveformHistory.length; i += 1) {
       waveformHistory[i] *= 0.996;
-      if (waveformHistory[i] < 0.0015) {
-        waveformHistory[i] = 0;
-      }
+      if (waveformHistory[i] < 0.0015) waveformHistory[i] = 0;
     }
-    for (let i = 0; i < hybridSpectrumHistory.length; i += 1) {
-      const column = hybridSpectrumHistory[i];
-      for (let j = 0; j < column.length; j += 1) {
-        column[j] *= 0.997;
-        if (column[j] < 0.0015) {
-          column[j] = 0;
-        }
-      }
-    }
-
     renderWaveformBars();
-    renderHybridSpectrum();
+  } else {
     renderMiniWave(time, liveLevel);
+  }
 
-    if (
-      isCompactBatchMode() ||
-      isStreamWaveMode() ||
-      smoothedAudioLevel > 0.01 ||
-      hasWaveformEnergy() ||
-      hasHybridSpectrumEnergy()
-    ) {
-      waveformFrameId = window.requestAnimationFrame(tick);
-    } else {
-      waveformLastFrameTime = 0;
-      waveformShiftAccumulator = 0;
-    }
-  };
-
-  waveformFrameId = window.requestAnimationFrame(tick);
+  waveformFrameId = window.requestAnimationFrame(animateWaveform);
 }
 
 /// Recording: the live level across the five bars. Recognizing and
@@ -867,15 +684,6 @@ function handleAudioLevelUpdate(level: number | undefined) {
     0,
     1,
   );
-  startWaveformLoop();
-}
-
-function handleAudioSpectrumUpdate(bands: number[] | undefined) {
-  const next = Array.from({ length: HYBRID_BAND_COUNT }, (_, index) =>
-    clamp(bands?.[index] ?? 0, 0, 1),
-  );
-  currentAudioSpectrum = next;
-  startWaveformLoop();
 }
 
 function renderTranscript() {
@@ -899,7 +707,6 @@ function renderTranscript() {
   setBatchLayoutMode(batchWaveMode, compactBatchMode);
 
   if (compactBatchMode) {
-    startWaveformLoop();
     setTextAreaContent("", false);
     return;
   }
@@ -1150,12 +957,6 @@ function renderIntentChip() {
   }
 }
 
-showIcon("mic");
-updateTextAreaMaxWidth();
-renderTranscript();
-updateIntent("assistant");
-handleAudioLevelUpdate(0);
-
 /// The capsule is fading out (`hud:exit`). The session behind it has already
 /// reset, and what it reports now belongs to no visible capsule: a failed
 /// recording's error would turn back into a waveform as it fades. Those
@@ -1165,6 +966,12 @@ let exiting = false;
 const heldEvents = new Map<string, () => void>();
 /// Events that start or end an exit are never held.
 const EXIT_EVENTS = new Set(["hud:exit", "state:hud_presentation"]);
+
+showIcon("mic");
+updateTextAreaMaxWidth();
+renderTranscript();
+updateIntent("assistant");
+handleAudioLevelUpdate(0);
 
 /// The window has just been shown: bring the capsule in from below. The
 /// class comes off on the next frame, which is the first one painted.
@@ -1234,7 +1041,6 @@ async function initListeners() {
     (event: { payload?: { is_correcting?: boolean } }) => {
       if (event.payload?.is_correcting) {
         updateStatus("correcting");
-        startWaveformLoop();
       } else if (currentMode === "correcting") {
         updateStatus("idle");
       }
@@ -1305,6 +1111,7 @@ async function initListeners() {
   // window.rs orders the window out once the capsule has faded.
   await add("hud:exit", () => {
     exiting = true;
+    syncWaveformAnimation();
     document.body.classList.add("hud-exit");
   });
 
@@ -1321,13 +1128,6 @@ async function initListeners() {
       applyWaveformVisibility(currentCompactBatchMode());
     }
   });
-
-  await add(
-    "state:audio_spectrum",
-    (event: { payload?: { bands?: number[] } }) => {
-      handleAudioSpectrumUpdate(event.payload?.bands);
-    },
-  );
 
   await add("recognition:stopped", () => {
     if (!isCompactBatchMode()) {
@@ -1377,6 +1177,7 @@ async function initListeners() {
     console.error("[HUD] Failed to load appearance:", err);
   }
 
+  document.addEventListener("visibilitychange", syncWaveformAnimation);
   window.addEventListener("beforeunload", () => {
     if (waveformFrameId) {
       window.cancelAnimationFrame(waveformFrameId);
