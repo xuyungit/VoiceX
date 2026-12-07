@@ -3,6 +3,8 @@ use std::time::SystemTime;
 
 fn main() {
     let event = Event {
+        #[cfg(target_os = "macos")]
+        keyboard_flags: 0,
         event_type: EventType::KeyPress(Key::KeyS),
         time: SystemTime::now(),
         name: Some(String::from("S")),

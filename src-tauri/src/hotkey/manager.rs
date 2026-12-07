@@ -41,6 +41,22 @@ enum HookEvent {
     /// callback itself never does IO.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     Diag(DiagSnapshot),
+    #[cfg(target_os = "macos")]
+    RightShiftEdge {
+        pressed: bool,
+        event_flags: u64,
+        session_mods: u32,
+        session_fn: bool,
+        was_down: bool,
+        is_down: bool,
+        suspended: u32,
+        suppressed: bool,
+    },
+    #[cfg(target_os = "macos")]
+    TapDisabled {
+        reason: &'static str,
+        enabled: bool,
+    },
 }
 
 /// What the hook believed vs. what the system actually held, at the moment a
@@ -340,8 +356,12 @@ where
 /// Accessibility and Input Monitoring, which usually happens after launch;
 /// retrying lets the hotkey start working the moment the grant lands instead
 /// of after a restart. `grab` blocks for as long as the hook is installed.
-fn run_grab_until_installed<C>(callback: C, active: &AtomicBool, reentries: Arc<AtomicU64>)
-where
+fn run_grab_until_installed<C>(
+    callback: C,
+    active: &AtomicBool,
+    reentries: Arc<AtomicU64>,
+    #[cfg(target_os = "macos")] tap_events: Sender<HookEvent>,
+) where
     C: Fn(Event) -> Option<Event> + Send + 'static,
 {
     let callback = SharedCallback::new(callback, reentries);
@@ -350,6 +370,17 @@ where
         attempts += 1;
         let shared = callback.clone();
         active.store(true, Ordering::SeqCst);
+        #[cfg(target_os = "macos")]
+        let result = {
+            let tx = tap_events.clone();
+            rdev::grab_with_tap_status(
+                move |event| shared.call(event),
+                move |reason, enabled| {
+                    let _ = tx.send(HookEvent::TapDisabled { reason, enabled });
+                },
+            )
+        };
+        #[cfg(not(target_os = "macos"))]
         let result = rdev::grab(move |event| shared.call(event));
         active.store(false, Ordering::SeqCst);
         match result {
@@ -438,6 +469,8 @@ impl HotkeyManager {
             let read_selection_key: RefCell<Option<Key>> = RefCell::new(None);
             let translate_selection_key: RefCell<Option<Key>> = RefCell::new(None);
             let (hook_tx, hook_rx) = mpsc::channel::<HookEvent>();
+            #[cfg(target_os = "macos")]
+            let tap_events = hook_tx.clone();
 
             // Worker thread to process hotkey actions off the hook callback.
             let worker_app = app.clone();
@@ -494,6 +527,33 @@ impl HotkeyManager {
                             if let Some(controller) = worker_tts.as_ref() {
                                 controller.stop_for_dictation();
                             }
+                        }
+                        #[cfg(target_os = "macos")]
+                        HookEvent::RightShiftEdge {
+                            pressed,
+                            event_flags,
+                            session_mods,
+                            session_fn,
+                            was_down,
+                            is_down,
+                            suspended,
+                            suppressed,
+                        } => {
+                            let edge = if pressed { "down" } else { "up" };
+                            let action = if suppressed { "swallow" } else { "pass" };
+                            log::info!(
+                                target: "voicex::hotkey",
+                                "event=right_shift edge={edge} flags={event_flags:#x} \
+                                 session_mods={session_mods:#x} fn={session_fn} \
+                                 latch={was_down}->{is_down} suspended={suspended} action={action}"
+                            );
+                        }
+                        #[cfg(target_os = "macos")]
+                        HookEvent::TapDisabled { reason, enabled } => {
+                            log::warn!(
+                                target: "voicex::hotkey",
+                                "event=tap_disabled reason={reason} enabled_after_recovery={enabled}"
+                            );
                         }
                         #[cfg(any(target_os = "macos", target_os = "windows"))]
                         HookEvent::Diag(diag) => {
@@ -568,6 +628,25 @@ impl HotkeyManager {
                 }
 
                 let mut suppress = false;
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                let (auth_mods, auth_fn) = match event.event_type {
+                    EventType::KeyPress(_) | EventType::KeyRelease(_) => authoritative_modifiers(),
+                    _ => return Some(event),
+                };
+                // Only trace the configured bare right Shift, including edges that
+                // fail matching. A stale dictation latch can swallow the next
+                // press without sending a new recording action.
+                #[cfg(target_os = "macos")]
+                let shift_state_before = (matches!(
+                    event.event_type,
+                    EventType::KeyPress(Key::ShiftRight) | EventType::KeyRelease(Key::ShiftRight)
+                ) && active_enabled.load(Ordering::SeqCst)
+                    && active_key_code.load(Ordering::SeqCst) == key_code_from_key(Key::ShiftRight)
+                    && active_modifiers.load(Ordering::SeqCst) == 0
+                    && !active_uses_fn.load(Ordering::SeqCst))
+                    .then(|| {
+                        (*active_hotkey_pressed.borrow(), suspension_count.load(Ordering::SeqCst))
+                    });
                 match event.event_type {
                     EventType::KeyPress(key) => {
                         // The authoritative session flags, queried once per
@@ -581,9 +660,6 @@ impl HotkeyManager {
                         // same re-seed from its async key state: there a
                         // release the hook never saw (lock screen, UAC,
                         // another app's hook) left Alt or Win stuck "down".
-                        #[cfg(any(target_os = "macos", target_os = "windows"))]
-                        let (auth_mods, auth_fn) = authoritative_modifiers();
-
                         let mut mods = modifier_state.borrow_mut();
                         #[cfg(any(target_os = "macos", target_os = "windows"))]
                         let (before_sync_mods, before_sync_fn) =
@@ -758,10 +834,7 @@ impl HotkeyManager {
                             // never carries a stale modifier across events even
                             // between presses.
                             #[cfg(any(target_os = "macos", target_os = "windows"))]
-                            {
-                                let (auth_mods, auth_fn) = authoritative_modifiers();
-                                mods.sync_from_bits(auth_mods, auth_fn);
-                            }
+                            mods.sync_from_bits(auth_mods, auth_fn);
                             mods.on_release(key);
                         }
 
@@ -806,6 +879,19 @@ impl HotkeyManager {
                     }
                     _ => {}
                 }
+                #[cfg(target_os = "macos")]
+                if let Some((was_down, suspended)) = shift_state_before {
+                    let _ = hook_tx.send(HookEvent::RightShiftEdge {
+                        pressed: matches!(event.event_type, EventType::KeyPress(_)),
+                        event_flags: event.keyboard_flags,
+                        session_mods: auth_mods,
+                        session_fn: auth_fn == Some(true),
+                        was_down,
+                        is_down: *active_hotkey_pressed.borrow(),
+                        suspended,
+                        suppressed: suppress,
+                    });
+                }
                 if suppress {
                     None
                 } else {
@@ -813,7 +899,13 @@ impl HotkeyManager {
                 }
             };
 
-            run_grab_until_installed(callback, &listener_active, hook_reentries);
+            run_grab_until_installed(
+                callback,
+                &listener_active,
+                hook_reentries,
+                #[cfg(target_os = "macos")]
+                tap_events,
+            );
         });
     }
 
@@ -1482,6 +1574,8 @@ mod tests {
 
     fn key_press(key: Key) -> Event {
         Event {
+            #[cfg(target_os = "macos")]
+            keyboard_flags: 0,
             time: std::time::SystemTime::now(),
             name: None,
             event_type: EventType::KeyPress(key),

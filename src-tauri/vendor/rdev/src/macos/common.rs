@@ -93,6 +93,33 @@ mod flags_changed_tests {
     }
 
     #[test]
+    fn converted_right_shift_edges_keep_the_event_flags_for_diagnostics() {
+        use super::{convert, CGEvent, CGEventType, EventType};
+        use crate::rdev::Key;
+        use core_graphics::event::CGEventFlags;
+        use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+
+        let source = CGEventSource::new(CGEventSourceStateID::Private).unwrap();
+        let event = CGEvent::new_keyboard_event(source, 60, true).unwrap();
+        // Decode locally without posting to the user's active session.
+        for (flags, edge) in [
+            (
+                CGEventFlags::CGEventFlagShift | CGEventFlags::CGEventFlagSecondaryFn,
+                EventType::KeyPress(Key::ShiftRight),
+            ),
+            (
+                CGEventFlags::CGEventFlagSecondaryFn,
+                EventType::KeyRelease(Key::ShiftRight),
+            ),
+        ] {
+            event.set_flags(flags);
+            let decoded = unsafe { convert(CGEventType::FlagsChanged, &event) }.unwrap();
+            assert_eq!(decoded.event_type, edge);
+            assert_eq!(decoded.keyboard_flags, flags.bits());
+        }
+    }
+
+    #[test]
     fn releasing_one_of_two_held_shifts_is_a_release() {
         // The generic shift bit stays set because the other side is still
         // down; only the device bit tells the sides apart. The upstream
@@ -159,6 +186,8 @@ extern "C" {
     pub fn CFRunLoopAddSource(rl: CFRunLoopRef, source: CFRunLoopSourceRef, mode: CFRunLoopMode);
     pub fn CFRunLoopGetCurrent() -> CFRunLoopRef;
     pub fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
+    #[cfg(feature = "unstable_grab")]
+    pub fn CGEventTapIsEnabled(tap: CFMachPortRef) -> bool;
     pub fn CFRunLoopRun();
 
     pub static kCFRunLoopCommonModes: CFRunLoopMode;
@@ -176,6 +205,12 @@ pub unsafe fn convert(
     _type: CGEventType,
     cg_event: &CGEvent,
 ) -> Option<Event> {
+    let keyboard_flags = match _type {
+        CGEventType::KeyDown | CGEventType::KeyUp | CGEventType::FlagsChanged => {
+            cg_event.get_flags().bits()
+        }
+        _ => 0,
+    };
     let option_type = match _type {
         CGEventType::LeftMouseDown => Some(EventType::ButtonPress(Button::Left)),
         CGEventType::LeftMouseUp => Some(EventType::ButtonRelease(Button::Left)),
@@ -199,8 +234,7 @@ pub unsafe fn convert(
         CGEventType::FlagsChanged => {
             let code = cg_event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
             let code = code.try_into().ok()?;
-            let flags = cg_event.get_flags();
-            match flags_changed_is_press(code, flags.bits())? {
+            match flags_changed_is_press(code, keyboard_flags)? {
                 true => Some(EventType::KeyPress(key_from_code(code))),
                 false => Some(EventType::KeyRelease(key_from_code(code))),
             }
@@ -218,6 +252,7 @@ pub unsafe fn convert(
         // Avoid calling create_string_for_key which asserts main-thread only on macOS
         return Some(Event {
             event_type,
+            keyboard_flags,
             time: SystemTime::now(),
             name: None,
         });

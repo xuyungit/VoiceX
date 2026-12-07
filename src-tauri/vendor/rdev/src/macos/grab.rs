@@ -5,6 +5,7 @@ use cocoa::base::nil;
 use cocoa::foundation::NSAutoreleasePool;
 use core_graphics::event::{CGEventTapLocation, CGEventType};
 use lazy_static::lazy_static;
+use std::cell::RefCell;
 use std::os::raw::c_void;
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::Mutex;
@@ -12,6 +13,12 @@ use std::sync::Mutex;
 lazy_static! {
     static ref GLOBAL_CALLBACK: Mutex<Option<Box<dyn FnMut(Event) -> Option<Event> + Send>>> =
         Mutex::new(None);
+}
+
+// The tap runs on the installing thread. Its recovery notification must
+// also work while the normal input callback holds GLOBAL_CALLBACK.
+thread_local! {
+    static TAP_DISABLED: RefCell<Option<Box<dyn Fn(&'static str, bool)>>> = RefCell::new(None);
 }
 
 /// The live event tap, kept so the callback can re-enable it. The system
@@ -30,14 +37,21 @@ unsafe extern "C" fn raw_callback(
     cg_event: CGEventRef,
     _user_info: *mut c_void,
 ) -> CGEventRef {
-    if matches!(
-        _type,
-        CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
-    ) {
+    let disable_reason = match _type {
+        CGEventType::TapDisabledByTimeout => Some("timeout"),
+        CGEventType::TapDisabledByUserInput => Some("user_input"),
+        _ => None,
+    };
+    if let Some(reason) = disable_reason {
         let tap = TAP.load(Ordering::SeqCst);
         if !tap.is_null() {
-            eprintln!("rdev grab: event tap disabled ({_type:?}); re-enabling");
             CGEventTapEnable(tap as CFMachPortRef, true);
+            let enabled = CGEventTapIsEnabled(tap as CFMachPortRef);
+            TAP_DISABLED.with(|slot| {
+                if let Some(report) = slot.borrow().as_ref() {
+                    report(reason, enabled);
+                }
+            });
         }
         return cg_event;
     }
@@ -56,6 +70,17 @@ unsafe extern "C" fn raw_callback(
 pub fn grab<T>(callback: T) -> Result<(), GrabError>
 where
     T: FnMut(Event) -> Option<Event> + Send + 'static,
+{
+    grab_with_tap_status(callback, |reason, enabled| {
+        eprintln!("rdev grab: event tap disabled ({reason}); enabled after recovery: {enabled}");
+    })
+}
+
+/// Reports a disable notification and the observed state after re-enabling the tap.
+pub fn grab_with_tap_status<T, S>(callback: T, tap_disabled: S) -> Result<(), GrabError>
+where
+    T: FnMut(Event) -> Option<Event> + Send + 'static,
+    S: Fn(&'static str, bool) + Send + 'static,
 {
     unsafe {
         if let Ok(mut guard) = GLOBAL_CALLBACK.lock() {
@@ -81,11 +106,13 @@ where
             return Err(GrabError::LoopSourceError);
         }
 
+        TAP_DISABLED.with(|slot| *slot.borrow_mut() = Some(Box::new(tap_disabled)));
         let current_loop = CFRunLoopGetCurrent();
         CFRunLoopAddSource(current_loop, _loop, kCFRunLoopCommonModes);
 
         CGEventTapEnable(tap, true);
         CFRunLoopRun();
+        TAP_DISABLED.with(|slot| *slot.borrow_mut() = None);
     }
     Ok(())
 }

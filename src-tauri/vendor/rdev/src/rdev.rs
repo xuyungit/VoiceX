@@ -262,6 +262,10 @@ pub struct Event {
     pub time: SystemTime,
     pub name: Option<String>,
     pub event_type: EventType,
+    /// Native flags on macOS keyboard events, before an event tap modifies them.
+    #[cfg(target_os = "macos")]
+    #[cfg_attr(feature = "serialize", serde(default))]
+    pub keyboard_flags: u64,
 }
 
 /// We can define a dummy Keyboard, that we will use to detect
