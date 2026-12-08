@@ -329,6 +329,8 @@ pub use crate::linux::grab as _grab;
 pub use crate::macos::grab as _grab;
 #[cfg(all(feature = "unstable_grab", target_os = "macos"))]
 pub use crate::macos::grab_with_tap_status;
+#[cfg(target_os = "macos")]
+pub use crate::macos::{macos_key_from_code, macos_virtual_keycode};
 #[cfg(feature = "unstable_grab")]
 #[cfg(target_os = "windows")]
 pub use crate::windows::grab as _grab;

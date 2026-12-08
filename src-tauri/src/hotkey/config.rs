@@ -12,6 +12,7 @@
 //!   Delete 51, Escape 53, the modifier keys 54..=62, Fn 63;
 //! - letters: ASCII `'A'..='Z'` (65..=90);
 //! - digits: tagged ASCII, `DIGIT_KEY_CODE_TAG | '0'..='9'` (304..=313).
+//! - macOS keys that previously collided: `MAC_KEY_TAG + virtual_keycode`.
 //!
 //! Digits were plain ASCII (48..=57) once, which is the special keys' range:
 //! '1' was Space, '5' was Escape, '7' was a modifier key. See
@@ -23,6 +24,19 @@ use serde::{Deserialize, Serialize};
 /// raw platform keycode the hook passes through for keys rdev has no name for
 /// (macOS virtual keycodes and Windows VK codes are all below 0x100).
 const DIGIT_KEY_CODE_TAG: u32 = 0x100;
+
+// Separate namespace for Quartz keys which previously shared code zero or
+// collided with a VoiceX letter. Their native virtual keycode occupies 16 bits.
+pub(super) const MAC_KEY_TAG: u32 = 0x10000;
+
+fn mac_key_name(native: u32) -> Option<String> {
+    use std::{collections::HashMap, sync::LazyLock};
+    static NAMES: LazyLock<HashMap<u32, String>> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../src/shared/macHotkeyNames.json"))
+            .expect("invalid macOS hotkey names")
+    });
+    NAMES.get(&native).cloned()
+}
 
 /// Hotkey configuration
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -196,22 +210,29 @@ impl HotkeyConfiguration {
         }
 
         let mut parts = Vec::new();
-        if self.uses_fn {
+        if self.uses_fn && self.key_code != 63 {
             parts.push("Fn".to_string());
         }
-        if self.modifiers & 0x1000 != 0 {
-            parts.push(Self::ctrl_display_name().to_string());
+        let mut main_key = self.key_name();
+        for (bit, left, right, name) in [
+            (0x1000, 59, 62, Self::ctrl_display_name()),
+            (0x0800, 58, 61, Self::alt_display_name()),
+            (0x0200, 56, 60, "Shift"),
+            (0x0100, 55, 54, Self::meta_display_name()),
+        ] {
+            if self.modifiers & bit != 0 {
+                let side = if self.key_code == left {
+                    main_key = format!("Left {name}");
+                    "Right "
+                } else if self.key_code == right {
+                    "Left "
+                } else {
+                    ""
+                };
+                parts.push(format!("{side}{name}"));
+            }
         }
-        if self.modifiers & 0x0800 != 0 {
-            parts.push(Self::alt_display_name().to_string());
-        }
-        if self.modifiers & 0x0200 != 0 {
-            parts.push("Shift".to_string());
-        }
-        if self.modifiers & 0x0100 != 0 {
-            parts.push(Self::meta_display_name().to_string());
-        }
-        parts.push(self.key_name());
+        parts.push(main_key);
 
         parts.join(" + ")
     }
@@ -245,6 +266,11 @@ impl HotkeyConfiguration {
 
     fn key_name(&self) -> String {
         match self.key_code {
+            0 if cfg!(target_os = "macos") => "Key 0 (re-record)".to_string(),
+            code if (MAC_KEY_TAG..MAC_KEY_TAG * 2).contains(&code) => {
+                let native = code - MAC_KEY_TAG;
+                mac_key_name(native).unwrap_or_else(|| format!("Mac Key {native}"))
+            }
             49 => "Space".to_string(),
             36 => "Return".to_string(),
             48 => "Tab".to_string(),
@@ -265,6 +291,9 @@ impl HotkeyConfiguration {
             }
             code => match Self::digit_of_key_code(code) {
                 Some(digit) => digit.to_string(),
+                None if cfg!(target_os = "macos") => {
+                    mac_key_name(code).unwrap_or_else(|| format!("Key {code}"))
+                }
                 None => format!("Key {}", code),
             },
         }

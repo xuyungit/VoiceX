@@ -90,6 +90,8 @@ def decode(field, stored):
 
 
 def virtual_keycode(field, key_code):
+    if 0x10000 <= key_code < 0x20000:
+        return key_code - 0x10000
     if key_code in SPECIAL_KEYCODES:
         return key_code
     if chr(key_code) in LETTER_KEYCODES:

@@ -19,6 +19,9 @@ use super::config::HotkeyConfiguration;
 use crate::session::{SessionCoordinator, SessionMessage};
 use crate::tts::TtsController;
 
+#[cfg(target_os = "macos")]
+mod macos;
+
 #[derive(Debug)]
 enum HookEvent {
     RecordComplete(HotkeyConfiguration),
@@ -59,11 +62,8 @@ enum HookEvent {
     },
 }
 
-/// What the hook believed vs. what the system actually held, at the moment a
-/// key went down with modifiers involved. `tracked_*` comes from the
-/// event-driven [`ModifierState`]; `actual_*` from the system's own state
-/// ([`authoritative_modifiers`]), which cannot go stale. A mismatch is the
-/// modifier-state desync in person.
+/// Compare the binding snapshot to its source: flags on this Quartz event on
+/// macOS, or the async modifier state on Windows.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[derive(Debug)]
 struct DiagSnapshot {
@@ -99,7 +99,6 @@ struct DiagSnapshot {
 /// [`HotkeySnapshot::from_event`] strips from its own snapshot. The diag
 /// comparison has to strip the same bit from the authoritative side, or every
 /// modifier press would read as a false desync.
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn own_modifier_bit(key_code: u32) -> u32 {
     match key_code {
         56 | 60 => 0x0200, // shift
@@ -115,33 +114,6 @@ fn own_modifier_bit(key_code: u32) -> u32 {
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn modifiers_disagree(tracked: u32, actual: u32, key_code: u32) -> bool {
     (tracked ^ actual) & !own_modifier_bit(key_code) != 0
-}
-
-/// The session's live modifier flags, as our internal modifier bits plus the
-/// Fn state. Authoritative: unlike the event-tracked state it does not depend
-/// on having seen every FlagsChanged event.
-#[cfg(target_os = "macos")]
-fn authoritative_modifiers() -> (u32, Option<bool>) {
-    #[link(name = "CoreGraphics", kind = "framework")]
-    extern "C" {
-        fn CGEventSourceFlagsState(state_id: u32) -> u64;
-    }
-    const COMBINED_SESSION_STATE: u32 = 0;
-    let flags = unsafe { CGEventSourceFlagsState(COMBINED_SESSION_STATE) };
-    let mut bits = 0u32;
-    if flags & 0x0004_0000 != 0 {
-        bits |= 0x1000; // control
-    }
-    if flags & 0x0008_0000 != 0 {
-        bits |= 0x0800; // option
-    }
-    if flags & 0x0002_0000 != 0 {
-        bits |= 0x0200; // shift
-    }
-    if flags & 0x0010_0000 != 0 {
-        bits |= 0x0100; // command
-    }
-    (bits, Some(flags & 0x0080_0000 != 0))
 }
 
 /// Windows: the modifiers the system holds down, from the asynchronous key
@@ -262,7 +234,7 @@ impl ActionBinding {
     /// refuse another.
     fn is_active_binding(&self, cfg: &HotkeyConfiguration) -> bool {
         self.is_enabled()
-            && cfg.key_code == self.key_code.load(Ordering::SeqCst)
+            && binding_keys_overlap(cfg.key_code, self.key_code.load(Ordering::SeqCst))
             && cfg.modifiers_bits() == self.modifiers.load(Ordering::SeqCst)
             && cfg.uses_fn == self.uses_fn.load(Ordering::SeqCst)
     }
@@ -628,9 +600,16 @@ impl HotkeyManager {
                 }
 
                 let mut suppress = false;
-                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                #[cfg(target_os = "windows")]
                 let (auth_mods, auth_fn) = match event.event_type {
                     EventType::KeyPress(_) | EventType::KeyRelease(_) => authoritative_modifiers(),
+                    _ => return Some(event),
+                };
+                #[cfg(target_os = "macos")]
+                let event_modifiers = match event.event_type {
+                    EventType::KeyPress(key) | EventType::KeyRelease(key) => {
+                        macos::event_modifiers(key, event.keyboard_flags, macos::fn_key_down)
+                    }
                     _ => return Some(event),
                 };
                 // Only trace the configured bare right Shift, including edges that
@@ -645,27 +624,28 @@ impl HotkeyManager {
                     && active_modifiers.load(Ordering::SeqCst) == 0
                     && !active_uses_fn.load(Ordering::SeqCst))
                     .then(|| {
-                        (*active_hotkey_pressed.borrow(), suspension_count.load(Ordering::SeqCst))
+                        (
+                            *active_hotkey_pressed.borrow(),
+                            suspension_count.load(Ordering::SeqCst),
+                            macos::session_modifiers(),
+                        )
                     });
                 match event.event_type {
                     EventType::KeyPress(key) => {
-                        // The authoritative session flags, queried once per
-                        // press. The event-driven state below is re-seeded from
-                        // them every time: it can go stale whenever the tap
-                        // misses a FlagsChanged event (tap disabled, secure
-                        // input, misclassified press/release), and a stale
-                        // modifier silently un-matches every combo until the
-                        // user's own key releases repair it — the "first press
-                        // does nothing, second works" bug. Windows gets the
-                        // same re-seed from its async key state: there a
-                        // release the hook never saw (lock screen, UAC,
-                        // another app's hook) left Alt or Win stuck "down".
                         let mut mods = modifier_state.borrow_mut();
                         #[cfg(any(target_os = "macos", target_os = "windows"))]
                         let (before_sync_mods, before_sync_fn) =
                             (mods.modifiers_bits(), mods.fn_key);
-                        #[cfg(any(target_os = "macos", target_os = "windows"))]
+                        #[cfg(target_os = "macos")]
+                        let (auth_mods, auth_fn) =
+                            (event_modifiers.modifiers_bits(), Some(event_modifiers.fn_key));
+                        #[cfg(target_os = "macos")]
+                        {
+                            *mods = event_modifiers;
+                        }
+                        #[cfg(target_os = "windows")]
                         mods.sync_from_bits(auth_mods, auth_fn);
+                        #[cfg(not(target_os = "macos"))]
                         mods.on_press(key);
                         if key == Key::Escape {
                             let _ = hook_tx.send(HookEvent::EscapePressed);
@@ -717,7 +697,7 @@ impl HotkeyManager {
                             // bug: whenever a key goes down that looks like a
                             // shortcut (Ctrl/Option/Cmd/Fn involved on either
                             // view), record what the event-tracked state and the
-                            // authoritative session flags each claim. Shift-only
+                            // platform modifier source each claim. Shift-only
                             // presses are ordinary typing and stay out of the log.
                             #[cfg(any(target_os = "macos", target_os = "windows"))]
                             {
@@ -830,11 +810,13 @@ impl HotkeyManager {
                     EventType::KeyRelease(key) => {
                         {
                             let mut mods = modifier_state.borrow_mut();
-                            // Same re-seed as on press, so the tracked state
-                            // never carries a stale modifier across events even
-                            // between presses.
-                            #[cfg(any(target_os = "macos", target_os = "windows"))]
+                            #[cfg(target_os = "macos")]
+                            {
+                                *mods = event_modifiers;
+                            }
+                            #[cfg(target_os = "windows")]
                             mods.sync_from_bits(auth_mods, auth_fn);
+                            #[cfg(not(target_os = "macos"))]
                             mods.on_release(key);
                         }
 
@@ -880,12 +862,12 @@ impl HotkeyManager {
                     _ => {}
                 }
                 #[cfg(target_os = "macos")]
-                if let Some((was_down, suspended)) = shift_state_before {
+                if let Some((was_down, suspended, session)) = shift_state_before {
                     let _ = hook_tx.send(HookEvent::RightShiftEdge {
                         pressed: matches!(event.event_type, EventType::KeyPress(_)),
                         event_flags: event.keyboard_flags,
-                        session_mods: auth_mods,
-                        session_fn: auth_fn == Some(true),
+                        session_mods: session.modifiers_bits(),
+                        session_fn: session.fn_key,
                         was_down,
                         is_down: *active_hotkey_pressed.borrow(),
                         suspended,
@@ -1037,7 +1019,7 @@ impl HotkeyManager {
         if !self.active_enabled.load(Ordering::SeqCst) {
             return false;
         }
-        cfg.key_code == self.active_key_code.load(Ordering::SeqCst)
+        binding_keys_overlap(cfg.key_code, self.active_key_code.load(Ordering::SeqCst))
             && cfg.modifiers_bits() == self.active_modifiers.load(Ordering::SeqCst)
             && cfg.uses_fn == self.active_uses_fn.load(Ordering::SeqCst)
     }
@@ -1115,6 +1097,9 @@ struct ModifierState {
     shift: bool,
     meta: bool,
     fn_key: bool,
+    // For a modifier main key, its opposite side is an extra held modifier.
+    // Quartz provides the per-side device flags with the event.
+    opposite_side_held: bool,
 }
 
 impl ModifierState {
@@ -1124,7 +1109,7 @@ impl ModifierState {
     /// wrongly remembered from a missed or misclassified earlier event is
     /// corrected here before it can un-match a combo. `fn_key` is `None` where
     /// the platform has no Fn state to read (Windows); the tracked one stays.
-    #[cfg(any(target_os = "macos", target_os = "windows", test))]
+    #[cfg(any(target_os = "windows", test))]
     fn sync_from_bits(&mut self, bits: u32, fn_key: Option<bool>) {
         self.ctrl = bits & 0x1000 != 0;
         self.alt = bits & 0x0800 != 0;
@@ -1135,6 +1120,7 @@ impl ModifierState {
         }
     }
 
+    #[cfg(any(not(target_os = "macos"), test))]
     fn on_press(&mut self, key: Key) {
         match key {
             Key::ControlLeft | Key::ControlRight => self.ctrl = true,
@@ -1146,6 +1132,7 @@ impl ModifierState {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn on_release(&mut self, key: Key) {
         match key {
             Key::ControlLeft | Key::ControlRight => self.ctrl = false,
@@ -1212,12 +1199,8 @@ impl HotkeySnapshot {
         };
 
         // If the key itself is a modifier, drop the matching modifier flag to avoid duplicate labels.
-        match key {
-            Key::ShiftLeft | Key::ShiftRight => snapshot.modifiers &= !0x0200,
-            Key::ControlLeft | Key::ControlRight => snapshot.modifiers &= !0x1000,
-            Key::Alt | Key::AltGr => snapshot.modifiers &= !0x0800,
-            Key::MetaLeft | Key::MetaRight => snapshot.modifiers &= !0x0100,
-            _ => {}
+        if is_modifier && !mods.opposite_side_held {
+            snapshot.modifiers &= !own_modifier_bit(key_code_from_key(key));
         }
 
         Some(snapshot)
@@ -1228,7 +1211,7 @@ impl HotkeySnapshot {
     }
 
     fn matches_active(&self, key_code: u32, modifiers: u32, uses_fn: bool) -> bool {
-        key_code_from_key(self.key) == key_code
+        binding_keys_overlap(key_code_from_key(self.key), key_code)
             && self.modifiers == modifiers
             && self.uses_fn == uses_fn
     }
@@ -1692,6 +1675,35 @@ mod tests {
 }
 
 fn key_code_from_key(key: Key) -> u32 {
+    let code = legacy_key_code(key);
+    #[cfg(target_os = "macos")]
+    if code == 0 || matches!(key, Key::Unknown(65..=90)) {
+        if let Some(native) = rdev::macos_virtual_keycode(key) {
+            return super::config::MAC_KEY_TAG + u32::from(native);
+        }
+    }
+    code
+}
+
+fn binding_keys_overlap(a: u32, b: u32) -> bool {
+    if a == b {
+        return true;
+    }
+    // Existing "Key 0" settings lost the main key's identity. Preserve their
+    // old group (also for binding conflict checks) until the user re-records.
+    #[cfg(target_os = "macos")]
+    if a == 0 || b == 0 {
+        if let Some(native) = a.max(b)
+            .checked_sub(super::config::MAC_KEY_TAG)
+            .and_then(|code| u16::try_from(code).ok())
+        {
+            return legacy_key_code(rdev::macos_key_from_code(native)) == 0;
+        }
+    }
+    false
+}
+
+fn legacy_key_code(key: Key) -> u32 {
     match key {
         Key::Space => 49,
         Key::Return | Key::KpReturn => 36,
@@ -1743,7 +1755,6 @@ fn key_code_from_key(key: Key) -> u32 {
         Key::Num7 | Key::Kp7 => HotkeyConfiguration::digit_key_code(7),
         Key::Num8 | Key::Kp8 => HotkeyConfiguration::digit_key_code(8),
         Key::Num9 | Key::Kp9 => HotkeyConfiguration::digit_key_code(9),
-        // Fallback to hash
         Key::Unknown(code) => code,
         _ => 0,
     }

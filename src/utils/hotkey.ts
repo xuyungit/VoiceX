@@ -1,4 +1,5 @@
 import { isMacOS, isWindows } from './platform';
+import macHotkeyNames from '../shared/macHotkeyNames.json';
 
 // Platform-specific display names
 const ctrlDisplayName = isMacOS ? 'Control' : 'Ctrl';
@@ -6,6 +7,8 @@ const altDisplayName = isMacOS ? 'Option' : 'Alt';
 const metaDisplayName = isMacOS ? 'Command' : 'Win';
 
 const DIGIT_KEY_CODE_TAG = 0x100;
+const MAC_KEY_TAG = 0x10000;
+const macKeyNames: Record<number, string> = macHotkeyNames;
 
 // With no saved dictation hotkey the backend listens for its default,
 // HotkeyConfiguration::default_primary in src-tauri/src/hotkey/config.rs:
@@ -29,22 +32,29 @@ export function formatHotkey(config: string | null): string | null {
   const modifiers = Number(parts[1]);
   const usesFn = parts[2] === '1';
   const segments: string[] = [];
+  let mainKey = keyName(keyCode);
 
-  const keyIsShift = keyCode === 60 || keyCode === 56;
-  const keyIsCommand = keyCode === 54 || keyCode === 55;
-  const keyIsOption = keyCode === 58 || keyCode === 61;
-  const keyIsControl = keyCode === 59 || keyCode === 62;
-
-  if (usesFn) segments.push('Fn');
-  if ((modifiers & 0x1000) && !keyIsControl) segments.push(ctrlDisplayName);
-  if ((modifiers & 0x0800) && !keyIsOption) segments.push(altDisplayName);
-  if ((modifiers & 0x0200) && !keyIsShift) segments.push('Shift');
-  if ((modifiers & 0x0100) && !keyIsCommand) segments.push(metaDisplayName);
-  segments.push(keyName(keyCode));
+  if (usesFn && keyCode !== 63) segments.push('Fn');
+  for (const [bit, left, right, name] of [
+    [0x1000, 59, 62, ctrlDisplayName], [0x0800, 58, 61, altDisplayName],
+    [0x0200, 56, 60, 'Shift'], [0x0100, 55, 54, metaDisplayName],
+  ] as const) {
+    if (modifiers & bit) {
+      const side = keyCode === left ? 'Right ' : keyCode === right ? 'Left ' : '';
+      if (keyCode === left) mainKey = `Left ${name}`;
+      segments.push(side + name);
+    }
+  }
+  segments.push(mainKey);
   return segments.join(' + ');
 }
 
 function keyName(code: number): string {
+  if (isMacOS && code === 0) return 'Key 0 (re-record)';
+  if (code >= MAC_KEY_TAG && code < 2 * MAC_KEY_TAG) {
+    const native = code - MAC_KEY_TAG;
+    return macKeyNames[native] ?? `Mac Key ${native}`;
+  }
   if (code === 63) return 'Fn';
   if (code === 60) return 'Right Shift';
   if (code === 54) return `Right ${metaDisplayName}`;
@@ -64,6 +74,7 @@ function keyName(code: number): string {
   // (the key code space is laid out in src-tauri/src/hotkey/config.rs).
   const digit = code - DIGIT_KEY_CODE_TAG;
   if (digit >= 48 && digit <= 57) return String.fromCharCode(digit);
+  if (isMacOS && macKeyNames[code]) return macKeyNames[code];
   return `Key ${code}`;
 }
 
