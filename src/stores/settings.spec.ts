@@ -18,6 +18,9 @@ export function checkSettingsDefaults() {
     if (settings.ttsProviderType !== 'system') {
       throw new Error('Read aloud must default to the system voice on macOS')
     }
+    if (settings.volcTtsModel !== 'doubao-seed-tts-3.0') {
+      throw new Error('Volcengine must default to Seed-TTS 3.0')
+    }
     if (settings.llmVolcengineModel !== llmModels.volcengineDefaultModel) {
       throw new Error('The settings UI must use the shared Doubao default')
     }

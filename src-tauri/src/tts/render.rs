@@ -81,9 +81,8 @@ pub struct RenderOptions {
     pub tts_provider: Option<String>,
     /// Backend-specific voice/speaker id; `None` keeps the provider's configured voice.
     pub voice: Option<String>,
-    /// Aliyun TTS model (`qwen3-tts-flash`, `qwen-audio-3.1-tts-flash`, …);
-    /// `None` keeps `settings.aliyun_tts_model`.
-    pub aliyun_model: Option<String>,
+    /// Model override for the selected cloud TTS provider.
+    pub tts_model: Option<String>,
     /// Speaking speed multiplier in `0.5..=2.0` (`1.0` = neutral); `None`
     /// keeps the provider's stored rate.
     pub speed: Option<f32>,
@@ -209,12 +208,16 @@ pub fn build_render_request(
     effective.tts_provider_type = provider;
 
     if let Some(model) = options
-        .aliyun_model
+        .tts_model
         .as_deref()
         .map(str::trim)
         .filter(|m| !m.is_empty())
     {
-        effective.aliyun_tts_model = model.to_string();
+        match effective.tts_provider_type.as_str() {
+            PROVIDER_VOLCENGINE => effective.volc_tts_model = model.parse()?,
+            PROVIDER_ALIYUN => effective.aliyun_tts_model = model.to_string(),
+            _ => {}
+        }
     }
 
     if let Some(voice) = options
@@ -866,7 +869,7 @@ mod tests {
         settings.aliyun_tts_model = aliyun::MODEL_QWEN3.to_string();
         let options = RenderOptions {
             tts_provider: Some("aliyun".to_string()),
-            aliyun_model: Some(aliyun::MODEL_QWEN_AUDIO_31.to_string()),
+            tts_model: Some(aliyun::MODEL_QWEN_AUDIO_31.to_string()),
             voice: Some(" custom_voice ".to_string()),
             speed: Some(1.5),
             llm: LlmMode::Off,
@@ -876,6 +879,38 @@ mod tests {
         assert_eq!(effective.aliyun_tts_model, aliyun::MODEL_QWEN_AUDIO_31);
         assert_eq!(request.voice.as_deref(), Some("custom_voice"));
         assert_eq!(request.rate, Some(0.75));
+    }
+
+    #[test]
+    fn missing_seed_model_defaults_to_v3_and_preserves_v2_settings() {
+        let legacy: AppSettings = serde_json::from_value(serde_json::json!({
+            "ttsProviderType": "volcengine", "volcTtsSpeaker": "custom-v2",
+            "volcTtsResourceId": "seed-icl-2.0", "ttsTranslateVoiceOverrides": {"volcengine":"translator-v2"}
+        })).unwrap();
+        let (v3, new) =
+            build_render_request(&legacy, &RenderOptions::default(), "old".into()).unwrap();
+        assert_eq!(
+            new.voice.as_deref(),
+            Some("multi_female_tuanzi_v3_uranus_bigtts")
+        );
+        assert!(!v3
+            .tts_translate_voice_overrides
+            .contains_key(&crate::tts::controller::translate_voice_key(&v3)));
+        let mut saved = serde_json::to_value(&legacy).unwrap();
+        saved["volcTtsModel"] = "seed-tts-2.0".into();
+        let saved_v2 = serde_json::from_value(saved).unwrap();
+        let (v2, old) =
+            build_render_request(&saved_v2, &RenderOptions::default(), "old".into()).unwrap();
+        assert_eq!(old.voice.as_deref(), Some("custom-v2"));
+        assert_eq!(v2.volc_tts_resource_id, "seed-icl-2.0");
+        let options = RenderOptions {
+            tts_model: Some("doubao-seed-tts-3.0".into()),
+            voice: Some("custom-v3".into()),
+            ..Default::default()
+        };
+        let (updated, _) = build_render_request(&saved_v2, &options, "new".into()).unwrap();
+        assert_eq!(updated.volc_tts_speaker_v3, "custom-v3");
+        assert_eq!(updated.volc_tts_speaker, "custom-v2");
     }
 
     #[test]

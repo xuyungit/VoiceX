@@ -1,4 +1,4 @@
-import type { TtsProviderValue } from '../utils/ttsOptions'
+import { SEED_TTS_2, SEED_TTS_3, defaultSeedVoice, type SeedTtsModel, type TtsProviderValue } from '../utils/ttsOptions'
 import { ASR_MODEL_DEFAULTS } from '../utils/asrModels'
 import llmModels from '../shared/llmModels.json'
 import localAsrModels from '../shared/localAsrModels.json'
@@ -235,13 +235,17 @@ export interface AppSettings {
     /** Normalized 0..1. The UI shows it as a 0.5x–2x multiplier of 0.5. */
     systemTtsRate: number
     systemTtsVolume: number
-    /** Engine scale 0.5..2.0, where 1.0 is neutral. No cloud engine has one. */
+    /** System engine scale 0.5..2.0, where 1.0 is neutral. */
     systemTtsPitch: number
 
-    // TTS Provider: Volcengine (Doubao Seed-TTS 2.0)
+    // TTS Provider: Volcengine (Doubao Seed-TTS)
+    volcTtsModel: SeedTtsModel
     volcTtsApiKey: string
     /** The model string, not the console's instance id. */
     volcTtsResourceId: string
+    volcTtsSpeakerV3: string
+    volcTtsPitchV3: number
+    volcTtsInstructionV3: string
     volcTtsSpeaker: string
     volcTtsRate: number
     volcTtsVolume: number
@@ -539,9 +543,13 @@ const defaultSettings: AppSettings = {
     systemTtsVolume: 1,
     systemTtsPitch: 1,
 
+    volcTtsModel: SEED_TTS_3,
     volcTtsApiKey: '',
-    volcTtsResourceId: 'seed-tts-2.0',
-    volcTtsSpeaker: 'zh_female_vv_uranus_bigtts',
+    volcTtsResourceId: SEED_TTS_2,
+    volcTtsSpeaker: defaultSeedVoice(SEED_TTS_2),
+    volcTtsSpeakerV3: defaultSeedVoice(SEED_TTS_3),
+    volcTtsPitchV3: 0,
+    volcTtsInstructionV3: '',
     volcTtsRate: 0.5,
     volcTtsVolume: 1,
 

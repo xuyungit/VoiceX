@@ -1,4 +1,4 @@
-//! Volcengine (ByteDance Doubao) Seed-TTS 2.0 backend.
+//! Volcengine (ByteDance Doubao) Seed-TTS 2.0 and 3.0 backend.
 //!
 //! Uses the unidirectional streaming HTTP interface. Plan §5.4 records why that
 //! one and not the two WebSocket variants: the text is fully known before the
@@ -10,14 +10,17 @@
 //! concurrently — network, decode, playback — because the whole point is to
 //! start speaking at the first chunk rather than after the last one.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 
 use base64::Engine;
 use futures_util::StreamExt;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+mod seed3;
 
 use super::cloud_playback::{self, PieceStream};
 use super::playback::{negotiate_sample_rate, prebuffer_samples, PlaybackHandle};
@@ -37,32 +40,68 @@ pub const DEFAULT_RESOURCE_ID: &str = "seed-tts-2.0";
 /// Terminal status code the provider sends as the last chunk.
 const CODE_FINISHED: i64 = 20000000;
 
-/// Longest text sent in one request (plan §4.5). The provider rejects
-/// oversized text with `40402003`, so the caller trims instead of spending a
-/// request to be told no.
-///
-/// No sentence-level chunking accompanies it: the plan assumed that would be
-/// needed for latency, but the interface streams — first audio arrives in
-/// 282-621 ms regardless of length (§5.4) — so splitting would add failure
-/// modes and buy nothing.
-const MAX_CHARS: usize = 5_000;
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SeedTtsModel {
+    #[serde(rename = "seed-tts-2.0")]
+    V2,
+    #[default]
+    #[serde(rename = "doubao-seed-tts-3.0")]
+    V3,
+}
 
-/// Voices verified against Seed-TTS 2.0. The provider exposes no working
-/// speaker-list endpoint (plan §5.4), so this is a built-in allow-list; the
-/// settings page also accepts a hand-typed id for anything else the account has.
-const KNOWN_SPEAKERS: [(&str, &str, &str); 2] = [
-    ("zh_female_vv_uranus_bigtts", "Vivi", "zh-CN"),
-    ("zh_male_liufei_uranus_bigtts", "刘飞", "zh-CN"),
-];
+impl std::str::FromStr for SeedTtsModel {
+    type Err = String;
 
-pub fn default_speaker() -> &'static str {
-    KNOWN_SPEAKERS[0].0
+    fn from_str(id: &str) -> Result<Self, Self::Err> {
+        match id {
+            DEFAULT_RESOURCE_ID => Ok(Self::V2),
+            seed3::MODEL_ID => Ok(Self::V3),
+            _ => Err(format!("unknown Volcengine TTS model '{id}'")),
+        }
+    }
+}
+
+impl SeedTtsModel {
+    fn max_chars(self) -> usize {
+        match self {
+            Self::V2 => 5_000,
+            Self::V3 => 10_000,
+        }
+    }
+
+    // Public voice tables: /docs/doubao-voice/tone-list-3 (2.0) and
+    // /docs/doubao-voice/voice-list-3-0-1 (3.0) on docs.volcengine.com.
+    fn speakers(self) -> &'static [[&'static str; 3]] {
+        static CATALOG: LazyLock<HashMap<SeedTtsModel, Vec<[&str; 3]>>> = LazyLock::new(|| {
+            serde_json::from_str(include_str!("../../../src/shared/volcTtsVoices.json"))
+                .expect("bundled Seed-TTS voices must be valid")
+        });
+        &CATALOG[&self]
+    }
+
+    pub fn default_speaker(self) -> &'static str {
+        self.speakers()[0][0]
+    }
+
+    pub(super) fn list_voices(self) -> Vec<TtsVoice> {
+        self.speakers()
+            .iter()
+            .map(|[id, name, language]| TtsVoice {
+                id: id.to_string(),
+                name: name.to_string(),
+                language: language.to_string(),
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct VolcengineConfig {
     pub api_key: String,
     pub resource_id: String,
+    pub model: SeedTtsModel,
+    pub pitch: i32,
+    pub instruction: String,
 }
 
 impl VolcengineConfig {
@@ -70,17 +109,20 @@ impl VolcengineConfig {
         Self {
             api_key: settings.volc_tts_api_key.clone(),
             resource_id: settings.volc_tts_resource_id.clone(),
+            model: settings.volc_tts_model,
+            pitch: settings.volc_tts_pitch_v3,
+            instruction: settings.volc_tts_instruction_v3.clone(),
         }
     }
 }
 
 /// The speaker a request names, or the default one.
-fn speaker_for(request: &TtsRequest) -> String {
+fn speaker_for(request: &TtsRequest, model: SeedTtsModel) -> String {
     request
         .voice
         .clone()
         .filter(|id| !id.trim().is_empty())
-        .unwrap_or_else(|| default_speaker().to_string())
+        .unwrap_or_else(|| model.default_speaker().to_string())
 }
 
 #[derive(Serialize)]
@@ -123,6 +165,8 @@ fn speech_rate_from_normalized(rate: Option<f32>) -> i32 {
 
 pub struct VolcengineBackend {
     config: Mutex<VolcengineConfig>,
+    // Each read owns its error slot. A cancelled worker may finish after the next preview starts.
+    last_failure: Mutex<Arc<Mutex<Option<String>>>>,
     /// Filled in by the decode thread once it owns the output device, so `stop`
     /// can cut the audio immediately instead of waiting for the network side to
     /// notice. Shared rather than copied: the handle does not exist yet when
@@ -138,6 +182,7 @@ impl VolcengineBackend {
     pub fn new(config: VolcengineConfig) -> Self {
         Self {
             config: Mutex::new(config),
+            last_failure: Mutex::default(),
             playback: Arc::new(Mutex::new(None)),
             speaking: Arc::new(AtomicBool::new(false)),
             pieces: Mutex::new(Vec::new()),
@@ -169,14 +214,11 @@ impl TtsBackend for VolcengineBackend {
     }
 
     fn list_voices(&self) -> Result<Vec<TtsVoice>, TtsError> {
-        Ok(KNOWN_SPEAKERS
-            .iter()
-            .map(|(id, name, language)| TtsVoice {
-                id: id.to_string(),
-                name: name.to_string(),
-                language: language.to_string(),
-            })
-            .collect())
+        let config = self
+            .config
+            .lock()
+            .map_err(|_| TtsError::Backend("configuration is poisoned".into()))?;
+        Ok(config.model.list_voices())
     }
 
     fn start(&self, request: TtsRequest, token: CancelToken) -> Result<(), TtsError> {
@@ -215,6 +257,10 @@ impl TtsBackend for VolcengineBackend {
             .and_then(|slot| slot.as_ref().and_then(|handle| handle.level()))
     }
 
+    fn failure(&self) -> Option<String> {
+        self.last_failure.lock().ok()?.lock().ok()?.clone()
+    }
+
     fn reports_progress(&self) -> bool {
         true
     }
@@ -226,13 +272,17 @@ impl TtsBackend for VolcengineBackend {
 
 impl VolcengineBackend {
     fn begin(&self, request: TtsRequest, token: CancelToken) -> Result<(), TtsError> {
+        let network_error = Arc::new(Mutex::new(None));
+        *self
+            .last_failure
+            .lock()
+            .map_err(|_| TtsError::Backend("failure slot is poisoned".into()))? =
+            Arc::clone(&network_error);
         let config = self.config()?;
         let sample_rate = negotiate_sample_rate()
             .map_err(|err| TtsError::Backend(format!("{} ({})", err, err.code())))?;
 
-        let speaker = speaker_for(&request);
-        // Volcengine has no pitch parameter; the settings page hides that row
-        // for cloud providers (plan §5.4).
+        let speaker = speaker_for(&request, config.model);
         let speech_rate = speech_rate_from_normalized(request.rate);
         let gain = request.volume.unwrap_or(1.0);
         // The provider's -50..=100 scale is linear in the 0.5x-2x multiplier,
@@ -245,14 +295,11 @@ impl VolcengineBackend {
         // anything starts, so `progress` can name the piece the sink is on.
         let pieces = cloud_playback::split_pieces(
             &request.text,
-            piece_limit_for(request.piece_limit, MAX_CHARS),
+            piece_limit_for(request.piece_limit, config.model.max_chars()),
             &self.pieces,
         );
 
         let (tx, rx) = mpsc::channel::<PieceStream>();
-        // Lets the decode side tell "the provider failed" apart from "the audio
-        // ended", which otherwise both look like a closed channel.
-        let network_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
         let decode_token = token.clone();
         let decode_error = network_error.clone();
@@ -307,8 +354,8 @@ impl VolcengineBackend {
                     &http_token,
                 )
                 .await;
-                // Closing the piece is what lets the sink move on to the next.
-                drop(piece_tx);
+                // On failure publish the provider error before dropping piece_tx:
+                // EOF wakes the decoder, which publishes the outcome to the HUD and preview.
                 match outcome {
                     Ok(true) => {}
                     // Cancelled, or the decoder hung up: synthesizing the
@@ -341,9 +388,12 @@ pub(crate) async fn render(
     sink: &mut PieceSink<'_>,
 ) -> Result<(), String> {
     require_api_key(&config.api_key)?;
-    let speaker = speaker_for(request);
+    let speaker = speaker_for(request, config.model);
     let speech_rate = speech_rate_from_normalized(request.rate);
-    let pieces = split_for_backend(&request.text, piece_limit_for(request.piece_limit, MAX_CHARS));
+    let pieces = split_for_backend(
+        &request.text,
+        piece_limit_for(request.piece_limit, config.model.max_chars()),
+    );
     let total = pieces.len();
     for (index, piece) in pieces.iter().enumerate() {
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
@@ -380,17 +430,10 @@ async fn stream_audio_with_retry(
 ) -> Result<bool, String> {
     let mut retries_done = 0;
     loop {
-        match stream_audio(
-            config,
-            text,
-            speaker,
-            sample_rate,
-            speech_rate,
-            tx,
-            token,
-        )
-        .await
-        {
+        if token.is_cancelled() {
+            return Ok(false);
+        }
+        match stream_audio(config, text, speaker, sample_rate, speech_rate, tx, token).await {
             Ok(outcome) => return Ok(outcome),
             Err(err) => {
                 if token.is_cancelled() {
@@ -399,9 +442,6 @@ async fn stream_audio_with_retry(
                 if let Some(delay_ms) = err.retry_delay_ms(retries_done) {
                     log_cloud_retry("volcengine", retries_done, delay_ms, err.reason());
                     tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-                    if token.is_cancelled() {
-                        return Ok(false);
-                    }
                     retries_done += 1;
                     continue;
                 }
@@ -421,73 +461,119 @@ async fn stream_audio(
     tx: &Sender<Vec<u8>>,
     token: &CancelToken,
 ) -> Result<bool, CloudStreamError> {
-    let body = RequestBody {
-        user: User { uid: "voicex" },
-        req_params: ReqParams {
-            text,
-            speaker,
-            audio_params: AudioParams {
-                format: "mp3",
-                sample_rate,
-                speech_rate,
-                loudness_rate: 0,
-            },
-        },
+    let client = cloud_http_client()?;
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let request = match config.model {
+        SeedTtsModel::V2 => client
+            .post(ENDPOINT)
+            .header("X-Api-Resource-Id", &config.resource_id)
+            .header("X-Api-Request-Id", &request_id)
+            .json(&RequestBody {
+                user: User { uid: "voicex" },
+                req_params: ReqParams {
+                    text,
+                    speaker,
+                    audio_params: AudioParams {
+                        format: "mp3",
+                        sample_rate,
+                        speech_rate,
+                        loudness_rate: 0,
+                    },
+                },
+            }),
+        SeedTtsModel::V3 => {
+            seed3::request(&client, config, text, speaker, sample_rate, speech_rate)
+                .header("X-Request-Id", &request_id)
+        }
     };
-
-    let response = cloud_http_client()?
-        .post(ENDPOINT)
+    let response = request
         .header("X-Api-Key", &config.api_key)
-        .header("X-Api-Resource-Id", &config.resource_id)
-        .header("X-Api-Request-Id", uuid::Uuid::new_v4().to_string())
-        .json(&body)
         .send()
         .await
         .map_err(CloudStreamError::request)?;
 
     let status = response.status();
     if !status.is_success() {
-        let detail = response.text().await.unwrap_or_default();
-        return Err(CloudStreamError::http(status, first_line(&detail)));
+        let body = response.text().await.unwrap_or_default();
+        let detail = match config.model {
+            SeedTtsModel::V3 => seed3::error_detail(&body),
+            SeedTtsModel::V2 => first_line(&body),
+        };
+        return Err(CloudStreamError::http(status, detail));
     }
+    read_events(response.bytes_stream(), config.model, tx, token).await
+}
 
-    let mut stream = response.bytes_stream();
-    let mut pending = Vec::<u8>::new();
-    let mut audio_emitted = false;
+enum Event {
+    Metadata,
+    Audio(Vec<u8>),
+    Finished,
+}
+
+async fn read_events<B: AsRef<[u8]>>(
+    mut stream: impl futures_util::Stream<Item = Result<B, reqwest::Error>> + Unpin,
+    model: SeedTtsModel,
+    tx: &Sender<Vec<u8>>,
+    token: &CancelToken,
+) -> Result<bool, CloudStreamError> {
+    let mut pending = Vec::new();
+    let mut emitted = false;
+    // Some responses omit the newline after the last JSON object.
+    let forward = |line: &[u8], emitted: &mut bool| -> Result<Option<bool>, CloudStreamError> {
+        if line.iter().all(u8::is_ascii_whitespace) {
+            return Ok(None);
+        }
+        let event = match model {
+            SeedTtsModel::V2 => {
+                parse_line(line).map(|audio| audio.map_or(Event::Metadata, Event::Audio))
+            }
+            SeedTtsModel::V3 => seed3::parse_event(line),
+        }
+        .map_err(|err| CloudStreamError::response(err, *emitted))?;
+        match event {
+            Event::Audio(audio) => {
+                if tx.send(audio).is_err() {
+                    return Ok(Some(false));
+                }
+                *emitted = true;
+            }
+            Event::Finished if !*emitted => {
+                return Err(CloudStreamError::response(
+                    "synthesis finished without audio".into(),
+                    false,
+                ))
+            }
+            Event::Finished => return Ok(Some(true)),
+            Event::Metadata => {}
+        }
+        Ok(None)
+    };
 
     while let Some(chunk) = stream.next().await {
         if token.is_cancelled() {
             return Ok(false);
         }
-        let chunk = chunk.map_err(|err| CloudStreamError::stream(err, audio_emitted))?;
-        pending.extend_from_slice(&chunk);
-
-        // The response is newline-delimited JSON; a chunk may split a line.
-        while let Some(newline) = pending.iter().position(|byte| *byte == b'\n') {
-            let line: Vec<u8> = pending.drain(..=newline).collect();
-            let audio = parse_line(&line[..line.len() - 1])
-                .map_err(|err| CloudStreamError::response(err, audio_emitted))?;
-            if let Some(audio) = audio {
-                if tx.send(audio).is_err() {
-                    // The decoder is gone; nothing left to stream into.
-                    return Ok(false);
+        let chunk = chunk.map_err(|err| CloudStreamError::stream(err, emitted))?;
+        for part in chunk.as_ref().split_inclusive(|&b| b == b'\n') {
+            pending.extend_from_slice(part);
+            if part.ends_with(b"\n") {
+                if let Some(done) = forward(&pending, &mut emitted)? {
+                    return Ok(done);
                 }
-                audio_emitted = true;
+                pending.clear();
             }
         }
     }
-
-    if !pending.is_empty() {
-        let audio = parse_line(&pending)
-            .map_err(|err| CloudStreamError::response(err, audio_emitted))?;
-        if let Some(audio) = audio {
-            if tx.send(audio).is_err() {
-                return Ok(false);
-            }
-        }
+    if let Some(done) = forward(&pending, &mut emitted)? {
+        return Ok(done);
     }
-
-    Ok(true)
+    match model {
+        SeedTtsModel::V2 => Ok(true),
+        SeedTtsModel::V3 => Err(CloudStreamError::response(
+            "stream ended before the final event".into(),
+            emitted,
+        )),
+    }
 }
 
 /// Decode one response line into audio bytes, or `None` when it carries none.
@@ -535,6 +621,75 @@ fn first_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seed3_request_encodes_custom_voice_and_reading_controls() {
+        let mut config = VolcengineConfig::from_settings(&Default::default());
+        config.instruction = " calm ".into();
+        config.pitch = -3;
+        let request = seed3::request(
+            &reqwest::Client::new(),
+            &config,
+            "[link](url)",
+            "a/b?#%",
+            44100,
+            25,
+        )
+        .build()
+        .unwrap();
+        assert_eq!(
+            request.url().as_str(),
+            "https://voice.cn-beijing.volces.com/api/v3/text-to-speech/a%2Fb%3F%23%25/streaming"
+        );
+        let body: serde_json::Value =
+            serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "text": "[link](url)", "model_id": "doubao-seed-tts-3.0", "language_code": "auto",
+                "output_format": {"format":"mp3","sample_rate":44100},
+                "voice_settings": {"speed":1.25,"pitch":-3,"instructions":["calm"]},
+                "enable_subtitle":false, "enable_inline_tag":false,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn seed3_audio_crosses_http_chunks_and_requires_a_successful_final_event() {
+        let slot = crate::tts::SessionSlot::default();
+        let token = slot.claim();
+        let (tx, rx) = mpsc::channel();
+        let chunks = [
+            "{\"event\":\"ready\"}\r\n{\"event\":\"au",
+            "dio\",\"audio\":\"YQ==\"}\n{\"event\":\"audio\",\"audio\":\"Yg==\"}\n",
+            "{\"event\":\"final\",\"reason\":\"TTS_STREAM_FINAL_REASON_CLOSED\",\"is_final\":true}",
+        ];
+        let stream = futures_util::stream::iter(chunks.iter().map(Ok));
+        assert!(read_events(stream, SeedTtsModel::V3, &tx, &token)
+            .await
+            .unwrap());
+        assert_eq!(rx.try_iter().flatten().collect::<Vec<_>>(), b"ab");
+
+        for (last, expected) in [
+            ("", "before the final"),
+            (
+                r#"{"event":"error","error":{"code":"forbidden","message":"resource not granted"}}"#,
+                "resource not granted",
+            ),
+            (
+                r#"{"event":"final","is_final":true,"reason":"failed"}"#,
+                "failed",
+            ),
+            (r#"{"event":"audio","audio":"!!"}"#, "bad base64"),
+        ] {
+            let stream = futures_util::stream::iter([Ok(chunks[0]), Ok(chunks[1]), Ok(last)]);
+            let err = read_events(stream, SeedTtsModel::V3, &tx, &token)
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains(expected), "{err}");
+            assert_eq!(err.retry_delay_ms(0), None);
+        }
+    }
 
     #[test]
     fn the_rate_scales_line_up_at_both_ends_and_the_middle() {
@@ -600,7 +755,7 @@ mod tests {
         let api_key = std::env::var("VOLC_TTS_API_KEY").expect("VOLC_TTS_API_KEY is not set");
         let config = VolcengineConfig {
             api_key,
-            resource_id: DEFAULT_RESOURCE_ID.to_string(),
+            ..VolcengineConfig::from_settings(&Default::default())
         };
         let rate = negotiate_sample_rate().expect("no usable output sample rate");
         eprintln!("negotiated sample rate: {rate} Hz");
@@ -613,8 +768,7 @@ mod tests {
 
         let decode_token = token.clone();
         let decoder = thread::spawn(move || {
-            let playback =
-                Playback::open(rate, 1.0, 0).expect("failed to open the output device");
+            let playback = Playback::open(rate, 1.0, 0).expect("failed to open the output device");
             let handle = playback.handle();
             // Sampled while audio is actually playing, because this is what
             // drives the HUD waveform and a level that only appears after the
@@ -638,7 +792,7 @@ mod tests {
         let outcome = tauri::async_runtime::block_on(stream_audio(
             &config,
             text,
-            default_speaker(),
+            config.model.default_speaker(),
             rate,
             0,
             &tx,
@@ -685,7 +839,7 @@ mod tests {
         // ever coming. Reachable by simply not having configured a key yet.
         let backend = VolcengineBackend::new(VolcengineConfig {
             api_key: String::new(),
-            resource_id: DEFAULT_RESOURCE_ID.to_string(),
+            ..VolcengineConfig::from_settings(&Default::default())
         });
         let slot = crate::tts::SessionSlot::default();
         let token = slot.claim();
@@ -699,14 +853,15 @@ mod tests {
     }
 
     #[test]
-    fn the_known_speakers_are_seed_tts_2_voices() {
-        // The classic *_moon_bigtts / *_mars_bigtts voices share nothing with
-        // Seed-TTS 2.0 and fail with code 55000000 (plan §5.4).
-        for (id, _, _) in KNOWN_SPEAKERS {
-            assert!(
-                id.ends_with("_uranus_bigtts"),
-                "{id} is not a Seed-TTS 2.0 voice"
-            );
+    fn seed_voice_menus_have_distinct_ids_and_preserve_the_existing_default() {
+        use std::collections::HashSet;
+        let mut ids = HashSet::new();
+        for model in [SeedTtsModel::V2, SeedTtsModel::V3] {
+            for [id, name, language] in model.speakers() {
+                assert!(ids.insert(id), "duplicate Seed-TTS voice: {id}");
+                assert!(!id.is_empty() && !name.is_empty() && !language.is_empty());
+            }
         }
+        assert_eq!(SeedTtsModel::V2.default_speaker(), "zh_female_vv_uranus_bigtts");
     }
 }

@@ -10,7 +10,7 @@ import { formatHotkey } from '../utils/hotkey'
 import { buildLlmProviderOptions } from '../utils/llmOptions'
 import { getDefaultPrompt } from '../utils/llmPrompts'
 import { isMacOS, isWindows } from '../utils/platform'
-import { buildTtsProviderOptions, type TtsProviderValue as ProviderValue } from '../utils/ttsOptions'
+import { SEED_TTS_2, SEED_TTS_3, seedTtsModels, buildTtsProviderOptions, type SeedTtsModel, type TtsProviderValue as ProviderValue } from '../utils/ttsOptions'
 import {
   buildTtsVoiceOptions,
   buildVoiceLanguageOptions,
@@ -131,6 +131,8 @@ const ttsProviderType = computed({
 })
 
 const isVolcengine = computed(() => settingsStore.settings.ttsProviderType === 'volcengine')
+const isSeed3 = computed(() => isVolcengine.value && settingsStore.settings.volcTtsModel === SEED_TTS_3)
+const volcVoiceKey = computed(() => isSeed3.value ? 'volcTtsSpeakerV3' : 'volcTtsSpeaker')
 const isAliyun = computed(() => settingsStore.settings.ttsProviderType === 'aliyun')
 const isMimo = computed(() => settingsStore.settings.ttsProviderType === 'mimo')
 const isDeepSeek = computed(() => settingsStore.settings.ttsProviderType === 'deepseek')
@@ -153,7 +155,7 @@ const isSystemDefaultVoice = computed(
 // the engine drops would look like a broken setting, so the row is not shown.
 //   - MiMo has no speed parameter; its only delivery control is the
 //     instruction text. Volume is local playback gain, so that one is real.
-//   - Edge takes rate and pitch in Hz; the other cloud engines take no pitch.
+//   - Edge and Seed 3.0 have dedicated pitch controls with different units.
 //     Volume is local playback gain, not a synthesis parameter.
 //   - `say` (the system default voice) takes rate only. The compact AVSpeech
 //     voices take all three.
@@ -178,7 +180,7 @@ const aliyunTtsModel = computed({
   set: (value: AliyunModel) => {
     settingsStore.updateSetting('aliyunTtsModel', value)
     // The models have entirely separate voice tables.
-    void loadVoices('aliyun', value)
+    void loadVoices('aliyun')
   }
 })
 
@@ -235,7 +237,7 @@ const voiceNote = computed(() => {
 // Voice identifiers do not carry across providers, so each keeps its own.
 const ttsVoiceId = computed({
   get: () => {
-    if (isVolcengine.value) return settingsStore.settings.volcTtsSpeaker
+    if (isVolcengine.value) return settingsStore.settings[volcVoiceKey.value]
     if (isAliyun.value) return settingsStore.settings[aliyunVoiceKey.value]
     if (isMimo.value) return settingsStore.settings.mimoTtsVoice
     if (isDeepSeek.value) return settingsStore.settings.deepseekTtsVoice
@@ -244,7 +246,7 @@ const ttsVoiceId = computed({
     return settingsStore.settings.systemTtsVoiceId
   },
   set: (value: string) => {
-    if (isVolcengine.value) settingsStore.updateSetting('volcTtsSpeaker', value)
+    if (isVolcengine.value) settingsStore.updateSetting(volcVoiceKey.value, value)
     else if (isAliyun.value) settingsStore.updateSetting(aliyunVoiceKey.value, value)
     else if (isMimo.value) settingsStore.updateSetting('mimoTtsVoice', value)
     else if (isDeepSeek.value) settingsStore.updateSetting('deepseekTtsVoice', value)
@@ -252,6 +254,26 @@ const ttsVoiceId = computed({
     else if (isEdge.value) settingsStore.updateSetting('edgeTtsVoice', value)
     else settingsStore.updateSetting('systemTtsVoiceId', value)
   }
+})
+
+const volcTtsModel = computed({
+  get: () => settingsStore.settings.volcTtsModel,
+  set: (value: SeedTtsModel) => {
+    if (previewSpeaking.value) void stopPreview()
+    previewError.value = ''
+    settingsStore.updateSetting('volcTtsModel', value)
+    void loadVoices('volcengine')
+  }
+})
+
+const volcTtsPitchV3 = computed({
+  get: () => settingsStore.settings.volcTtsPitchV3,
+  set: (value: number) => settingsStore.updateSetting('volcTtsPitchV3', value)
+})
+
+const volcTtsInstructionV3 = computed({
+  get: () => settingsStore.settings.volcTtsInstructionV3,
+  set: (value: string) => settingsStore.updateSetting('volcTtsInstructionV3', value)
 })
 
 const volcTtsApiKey = computed({
@@ -505,13 +527,12 @@ const llmProviderOptions = computed(() => [
   ...buildLlmProviderOptions(t, settingsStore.settings.llmCustomEndpoints)
 ])
 
-// One override slot per provider, Aliyun per model — the scheme of
-// `translate_voice_key` in src-tauri/src/tts/controller.rs.
-const translateVoiceKey = computed(() =>
-  isAliyun.value
-    ? `aliyun:${settingsStore.settings.aliyunTtsModel}`
-    : settingsStore.settings.ttsProviderType
-)
+// Keep the original Volcengine key for saved 2.0 translation voices.
+const translateVoiceKey = computed(() => {
+  if (isSeed3.value) return `volcengine:${SEED_TTS_3}`
+  if (isAliyun.value) return `aliyun:${settingsStore.settings.aliyunTtsModel}`
+  return settingsStore.settings.ttsProviderType
+})
 
 const translateVoiceOverride = computed({
   get: () => settingsStore.settings.ttsTranslateVoiceOverrides[translateVoiceKey.value] ?? '',
@@ -530,7 +551,7 @@ function voiceSpeaks(voice: TtsVoiceOption, language: string) {
 const translateVoiceOptions = computed(() => {
   const target = translateTargetLanguage.value
   const matching: SelectOption[] = listedVoiceOptions.value
-    .filter((voice) => voice.language === primaryVoiceLanguage(target))
+    .filter((voice) => isSeed3.value || voice.language === primaryVoiceLanguage(target))
   // A selection that no longer matches the target stays visible: hiding it
   // would leave a voice in effect that the picker denies exists.
   const selected = translateVoiceOverride.value
@@ -556,7 +577,7 @@ const translateVoiceHint = computed(() => {
   }
   const voice = voices.value.find((candidate) => candidate.id === id)
   // A hand-typed id has no language on record, so there is nothing to check.
-  if (!voice || voiceSpeaks(voice, translateTargetLanguage.value)) return ''
+  if (isSeed3.value || !voice || voiceSpeaks(voice, translateTargetLanguage.value)) return ''
   return t('reading.translateVoiceMismatch', { voice: voice.name, language: voice.language })
 })
 
@@ -665,8 +686,7 @@ async function resetHotkey() {
 }
 
 async function loadVoices(
-  provider: ProviderValue = settingsStore.settings.ttsProviderType,
-  model: AliyunModel = settingsStore.settings.aliyunTtsModel
+  provider: ProviderValue = settingsStore.settings.ttsProviderType
 ) {
   const generation = ++voiceLoadGeneration
   voicesError.value = ''
@@ -687,6 +707,9 @@ async function loadVoices(
   try {
     // Both passed explicitly — the store's save is debounced, so the backend
     // would still read the previous provider and model from the database.
+    let model: string | undefined
+    if (provider === 'volcengine') model = settingsStore.settings.volcTtsModel
+    if (provider === 'aliyun') model = settingsStore.settings.aliyunTtsModel
     const list = await invoke<TtsVoiceList>('list_tts_voices', { provider, model })
     if (generation !== voiceLoadGeneration) return
     voices.value = list.voices
@@ -878,6 +901,7 @@ onBeforeUnmount(() => {
         <NSelect
           v-model:value="ttsProviderType"
           :options="providerOptions"
+          :aria-label="t('reading.ttsProvider')"
           size="small"
         />
       </SettingRow>
@@ -890,6 +914,14 @@ onBeforeUnmount(() => {
       </SettingRow>
 
       <template v-if="isVolcengine">
+        <SettingRow :label="t('reading.volcModel')" :help="t('reading.volcModelNote')">
+          <NSelect
+            v-model:value="volcTtsModel"
+            :options="seedTtsModels"
+            :aria-label="t('reading.volcModel')"
+            size="small"
+          />
+        </SettingRow>
         <SettingRow :label="t('reading.volcApiKey')" :help="t('reading.volcApiKeyNote')">
           <NInput
             v-model:value="volcTtsApiKey"
@@ -899,12 +931,8 @@ onBeforeUnmount(() => {
             :placeholder="t('reading.volcApiKeyPlaceholder')"
           />
         </SettingRow>
-        <SettingRow :label="t('reading.volcResourceId')" :help="t('reading.volcResourceIdNote')">
-          <NInput
-            v-model:value="volcTtsResourceId"
-            size="small"
-            placeholder="seed-tts-2.0"
-          />
+        <SettingRow v-if="isSeed3" :label="t('reading.volcStyle')" :help="t('reading.volcStyleNote')">
+          <NInput v-model:value="volcTtsInstructionV3" size="small" />
         </SettingRow>
       </template>
 
@@ -1081,6 +1109,13 @@ onBeforeUnmount(() => {
               class="slider"
             />
             <span class="slider-value">{{ pitchMultiplier.toFixed(2) }}x</span>
+          </div>
+        </SettingRow>
+
+        <SettingRow v-if="isSeed3" :label="t('reading.pitch')">
+          <div class="control-group">
+            <NSlider v-model:value="volcTtsPitchV3" :min="-12" :max="12" :step="1" class="slider" />
+            <span class="slider-value">{{ volcTtsPitchV3 > 0 ? '+' : '' }}{{ volcTtsPitchV3 }}</span>
           </div>
         </SettingRow>
 
@@ -1276,6 +1311,9 @@ onBeforeUnmount(() => {
         </NButton>
       </template>
       <template v-if="showAdvanced">
+        <SettingRow v-if="isVolcengine && !isSeed3" :label="t('reading.volcResourceId')" :help="t('reading.volcResourceIdNote')">
+          <NInput v-model:value="volcTtsResourceId" size="small" :placeholder="SEED_TTS_2" />
+        </SettingRow>
         <SettingRow :label="t('reading.clipboardFallback')" :help="clipboardFallbackNote">
           <NSwitch v-model:value="clipboardFallback" :disabled="!selectionReadingSupported" />
         </SettingRow>

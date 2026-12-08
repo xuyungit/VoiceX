@@ -20,7 +20,7 @@ struct CliArgs {
     db: Option<PathBuf>,
     tts_provider: Option<String>,
     voice: Option<String>,
-    aliyun_model: Option<String>,
+    tts_model: Option<String>,
     speed: Option<f32>,
     llm_flag: LlmFlag,
     llm_provider: Option<String>,
@@ -55,7 +55,7 @@ Options:
   -o, --output <FILE>          Output MP3 path [default: <INPUT_FILE>.mp3]
       --tts <PROVIDER>         TTS provider: edge, volcengine, aliyun, mimo, azure
       --voice <VOICE>          Voice / speaker ID for the selected TTS provider
-      --tts-model <MODEL>      Aliyun TTS model (e.g. qwen3-tts-flash, qwen-audio-3.1-tts-flash)
+      --tts-model <MODEL>      Volcengine or Aliyun model (e.g. doubao-seed-tts-3.0, qwen3-tts-flash)
       --speed <MULTIPLIER>     Speaking speed multiplier in 0.5..=2.0 (1.0 = normal)
       --llm <PROVIDER|off>     LLM provider for speech cleanup: follow, volcengine, openai,
                                qwen, deepseek, gemini, anthropic, custom:<id>, or 'off'
@@ -112,7 +112,7 @@ where
                 let val = it
                     .next()
                     .ok_or_else(|| format!("{arg} requires a model name"))?;
-                args.aliyun_model = Some(val);
+                args.tts_model = Some(val);
             }
             "--speed" | "--rate" => {
                 let val = it
@@ -217,7 +217,7 @@ impl CliArgs {
         RenderOptions {
             tts_provider: self.tts_provider,
             voice: self.voice,
-            aliyun_model: self.aliyun_model,
+            tts_model: self.tts_model,
             speed: self.speed,
             llm,
         }
@@ -560,7 +560,7 @@ mod tests {
         let opts = args.into_render_options();
         assert_eq!(opts.tts_provider.as_deref(), Some("aliyun"));
         assert_eq!(
-            opts.aliyun_model.as_deref(),
+            opts.tts_model.as_deref(),
             Some("qwen-audio-3.1-tts-flash")
         );
         assert_eq!(opts.voice.as_deref(), Some("Cherry"));

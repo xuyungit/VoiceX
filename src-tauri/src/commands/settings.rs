@@ -11,7 +11,7 @@ use tokio::time::timeout;
 use crate::foreground_app::{RecentTargetApp, TextInjectionAppOverride};
 use crate::llm::{is_official_openai_base_url, LLMClient, OpenAiServiceTier, PromptBuildOptions};
 use crate::services::llm_service::LLM_PROVIDER_FOLLOW;
-use crate::tts::llm_stage;
+use crate::tts::{llm_stage, volcengine::SeedTtsModel};
 use crate::services::{
     asr_debug_service::{AsrDebugService, SonioxDebugHarnessStatus, SonioxMockScenario},
     llm_service::build_llm_config_from_settings,
@@ -271,18 +271,19 @@ pub struct AppSettings {
     pub system_tts_rate: f32,
     pub system_tts_volume: f32,
     /// Pitch multiplier in the engine's own 0.5..=2.0 scale; 1.0 is neutral.
-    /// No cloud provider has an equivalent, which is why it lives here.
     pub system_tts_pitch: f32,
 
-    // TTS Provider: Volcengine (Doubao Seed-TTS 2.0)
-    /// Separate from the ASR credentials — the speech synthesis models issue
-    /// their own API key from the Ark console.
+    // TTS Provider: Volcengine (Doubao Seed-TTS)
+    pub volc_tts_model: SeedTtsModel,
+    /// API key from the Doubao Voice console.
     pub volc_tts_api_key: String,
     /// The model string, not the console's instance id (plan §5.4).
     pub volc_tts_resource_id: String,
     pub volc_tts_speaker: String,
-    /// Normalized like the system voice's, then mapped onto the provider's own
-    /// -50..=100 scale by the backend.
+    pub volc_tts_speaker_v3: String,
+    pub volc_tts_pitch_v3: i32,
+    pub volc_tts_instruction_v3: String,
+    /// Normalized like the system rate, mapped to the selected model’s scale.
     pub volc_tts_rate: f32,
     pub volc_tts_volume: f32,
 
@@ -648,9 +649,13 @@ impl Default for AppSettings {
             system_tts_volume: 1.0,
             system_tts_pitch: 1.0,
 
+            volc_tts_model: SeedTtsModel::default(),
             volc_tts_api_key: String::new(),
             volc_tts_resource_id: crate::tts::volcengine::DEFAULT_RESOURCE_ID.to_string(),
-            volc_tts_speaker: crate::tts::volcengine::default_speaker().to_string(),
+            volc_tts_speaker: SeedTtsModel::V2.default_speaker().to_string(),
+            volc_tts_speaker_v3: SeedTtsModel::V3.default_speaker().to_string(),
+            volc_tts_pitch_v3: 0,
+            volc_tts_instruction_v3: String::new(),
             volc_tts_rate: 0.5,
             volc_tts_volume: 1.0,
 

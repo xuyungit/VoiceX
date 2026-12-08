@@ -162,7 +162,7 @@ Translate-and-read has its own target language, LLM, and voice options, plus swi
 
 - **System voice** (macOS only): offline with no setup; by default the voice from System Settings → Accessibility → Spoken Content.
 - **Microsoft Edge online speech**: no account or key; the default on Windows.
-- **Volcengine Doubao Seed-TTS 2.0**, **Alibaba Cloud Model Studio** (Qwen-Audio, Qwen3-TTS dialect voices, CosyVoice), **Xiaomi MiMo**, **DeepSeek**, **Microsoft Azure Speech**.
+- **Volcengine Doubao Seed-TTS** (3.0 by default, with 2.0 also available. Enable the selected model in the API key’s project. Each version remembers its own voices), **Alibaba Cloud Model Studio** (Qwen-Audio, Qwen3-TTS dialect voices, CosyVoice), **Xiaomi MiMo**, **DeepSeek**, **Microsoft Azure Speech**.
 
 Cloud engines stream audio; startup time varies by provider and network, and long selections are synthesized in pieces. Voice and supported controls are saved per engine and can be previewed; some Alibaba Cloud models also accept a one-line description of the speaking style.
 

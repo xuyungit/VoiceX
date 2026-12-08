@@ -20,7 +20,7 @@ use super::edge::EdgeBackend;
 use super::llm_stage::{self, LlmStageError};
 use super::mimo::{MimoBackend, MimoConfig};
 use super::deepseek::DeepSeekBackend;
-use super::volcengine::{self, VolcengineBackend, VolcengineConfig};
+use super::volcengine::{SeedTtsModel, VolcengineBackend, VolcengineConfig};
 use super::{
     log_event, SessionSlot, SpeechProgress, StopReason, TtsBackend, TtsError, TtsRequest,
     TtsStatus, TtsVoiceList,
@@ -291,10 +291,8 @@ impl TtsController {
         // Built unconditionally: they are network-only, so they work wherever
         // the app runs, including where there is no system voice at all.
         if let Ok(mut slot) = self.inner.volcengine.lock() {
-            *slot = Some(Arc::new(VolcengineBackend::new(VolcengineConfig {
-                api_key: String::new(),
-                resource_id: volcengine::DEFAULT_RESOURCE_ID.to_string(),
-            })));
+            let config = VolcengineConfig::from_settings(&AppSettings::default());
+            *slot = Some(Arc::new(VolcengineBackend::new(config)));
         }
         if let Ok(mut slot) = self.inner.aliyun.lock() {
             *slot = Some(Arc::new(AliyunBackend::new(AliyunConfig {
@@ -673,14 +671,26 @@ impl TtsController {
         model: Option<&str>,
     ) -> Result<TtsVoiceList, TtsError> {
         let mut settings = load_settings();
+        let provider = provider
+            .map(str::to_owned)
+            .or_else(|| settings.as_ref().map(|s| s.tts_provider_type.clone()))
+            .unwrap_or_default();
+        let provider = provider.as_str();
+        if provider == PROVIDER_VOLCENGINE {
+            let model = match model {
+                Some(id) => id.parse().map_err(TtsError::Backend)?,
+                None => settings.as_ref().map(|s| s.volc_tts_model).unwrap_or_default(),
+            };
+            return Ok(TtsVoiceList {
+                voices: model.list_voices(),
+                custom_voice_only: false,
+            });
+        }
         if let (Some(settings), Some(model)) = (settings.as_mut(), model) {
             if !model.trim().is_empty() {
                 settings.aliyun_tts_model = model.to_string();
             }
         }
-        let provider = provider
-            .or_else(|| settings.as_ref().map(|s| s.tts_provider_type.as_str()))
-            .unwrap_or_default();
         // Compact ids come from AVSpeech even when the default speak path is
         // `say`. The picker needs those ids; the empty entry is added in the
         // UI and is not a listed voice.
@@ -1301,11 +1311,13 @@ fn run_stage(
     result
 }
 
-/// Key of the translate voice override for the current provider. Aliyun's
-/// model families reject each other's voice ids, so the model is part of the
-/// key there; `ReadingSettings.vue` builds the same string.
+/// Incompatible voice families have separate keys. Seed 2.0 keeps the original
+/// Volcengine key for previously saved overrides. ReadingSettings.vue mirrors this.
 pub fn translate_voice_key(settings: &AppSettings) -> String {
-    if settings.tts_provider_type == PROVIDER_ALIYUN {
+    if settings.tts_provider_type == PROVIDER_VOLCENGINE && settings.volc_tts_model == SeedTtsModel::V3
+    {
+        "volcengine:doubao-seed-tts-3.0".to_string()
+    } else if settings.tts_provider_type == PROVIDER_ALIYUN {
         format!("{}:{}", PROVIDER_ALIYUN, settings.aliyun_tts_model)
     } else {
         settings.tts_provider_type.clone()
@@ -1334,7 +1346,10 @@ fn apply_translate_voice_override(settings: &mut AppSettings) -> Option<String> 
 /// without either learning the per-provider field names.
 pub fn provider_voice_slot(settings: &mut AppSettings) -> &mut String {
     match settings.tts_provider_type.as_str() {
-        PROVIDER_VOLCENGINE => &mut settings.volc_tts_speaker,
+        PROVIDER_VOLCENGINE => match settings.volc_tts_model {
+            SeedTtsModel::V2 => &mut settings.volc_tts_speaker,
+            SeedTtsModel::V3 => &mut settings.volc_tts_speaker_v3,
+        },
         PROVIDER_ALIYUN => {
             if settings.aliyun_tts_model == aliyun::MODEL_QWEN_AUDIO {
                 &mut settings.aliyun_tts_voice_qwen_audio
@@ -1513,7 +1528,10 @@ pub fn voice_request(settings: &AppSettings, text: String) -> TtsRequest {
             None,
         ),
         PROVIDER_VOLCENGINE => (
-            settings.volc_tts_speaker.clone(),
+            match settings.volc_tts_model {
+                SeedTtsModel::V2 => settings.volc_tts_speaker.clone(),
+                SeedTtsModel::V3 => settings.volc_tts_speaker_v3.clone(),
+            },
             Some(settings.volc_tts_rate),
             Some(settings.volc_tts_volume),
             None,
@@ -1729,6 +1747,7 @@ mod tests {
         settings.system_tts_voice_id = "com.apple.voice.compact.zh-CN.Tingting".to_string();
         settings.system_tts_rate = 0.9;
         settings.system_tts_volume = 0.4;
+        settings.volc_tts_model = super::SeedTtsModel::V2;
         settings.volc_tts_speaker = "zh_male_liufei_uranus_bigtts".to_string();
         settings.volc_tts_rate = 0.3;
         settings.volc_tts_volume = 1.0;
@@ -1747,6 +1766,38 @@ mod tests {
         assert_eq!(cloud.voice.as_deref(), Some("zh_male_liufei_uranus_bigtts"));
         assert_eq!(cloud.rate, Some(0.3));
         assert_eq!(cloud.volume, Some(1.0));
+    }
+
+    #[test]
+    fn seed_models_keep_their_voices_and_share_playback_controls() {
+        use super::{SeedTtsModel, PROVIDER_VOLCENGINE};
+
+        let mut settings = AppSettings {
+            tts_provider_type: PROVIDER_VOLCENGINE.to_string(),
+            volc_tts_speaker: "v2-reader".to_string(),
+            volc_tts_speaker_v3: "v3-reader".to_string(),
+            volc_tts_rate: 0.75,
+            volc_tts_volume: 0.6,
+            ..Default::default()
+        };
+        settings.tts_translate_voice_overrides.extend([
+            ("volcengine".to_string(), "v2-translator".to_string()),
+            ("volcengine:doubao-seed-tts-3.0".to_string(), "v3-translator".to_string()),
+        ]);
+        for (model, reader, translator) in [
+            (SeedTtsModel::V2, "v2-reader", "v2-translator"),
+            (SeedTtsModel::V3, "v3-reader", "v3-translator"),
+        ] {
+            settings.volc_tts_model = model;
+            let reading = voice_request(&settings, "你好".to_string());
+            assert_eq!(reading.voice.as_deref(), Some(reader));
+            assert_eq!(reading.rate, Some(0.75));
+            assert_eq!(reading.volume, Some(0.6));
+            let mut translated = settings.clone();
+            apply_translate_voice_override(&mut translated);
+            let translation = voice_request(&translated, "Hello".to_string());
+            assert_eq!(translation.voice.as_deref(), Some(translator));
+        }
     }
 
     #[test]
@@ -2147,6 +2198,7 @@ mod tests {
     fn the_voice_override_key_carries_the_aliyun_model() {
         let mut settings = AppSettings::default();
         settings.tts_provider_type = "volcengine".to_string();
+        settings.volc_tts_model = super::SeedTtsModel::V2;
         assert_eq!(translate_voice_key(&settings), "volcengine");
         settings.tts_provider_type = "aliyun".to_string();
         settings.aliyun_tts_model = crate::tts::aliyun::MODEL_COSYVOICE.to_string();
@@ -2160,6 +2212,7 @@ mod tests {
     fn a_missing_or_blank_override_keeps_the_reading_voice() {
         let mut settings = AppSettings::default();
         settings.tts_provider_type = "volcengine".to_string();
+        settings.volc_tts_model = super::SeedTtsModel::V2;
         settings.volc_tts_speaker = "reader".to_string();
         assert_eq!(apply_translate_voice_override(&mut settings), None);
         assert_eq!(settings.volc_tts_speaker, "reader");
