@@ -1,2 +1,7 @@
 [env]
 CMAKE_x86_64_pc_windows_msvc = { value = "cmake-wrap.cmd", relative = true }
+
+# Keep macOS debug line tables in a dSYM. With unpacked symbols, repeated
+# local builds leave a new set of .rcgu.o files beside the linked binary.
+[target.'cfg(target_os = "macos")']
+rustflags = ["-Csplit-debuginfo=packed"]

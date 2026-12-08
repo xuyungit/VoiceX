@@ -13,6 +13,7 @@
     "test:history": "node scripts/check-frontend.mjs src/stores/history.spec.ts src/utils/historySearch.spec.ts src/utils/historyPlayback.spec.ts src/utils/activityGrid.spec.ts src/stores/appIcons.spec.ts",
     "test:diff": "node scripts/check-frontend.mjs src/utils/textDiff.spec.ts",
     "check:rust": "cargo check --manifest-path src-tauri/Cargo.toml --all-targets",
+    "clean:rust": "node scripts/clean-rust.mjs",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml --lib --bin voicex-tts",
     "check": "pnpm build && pnpm test:unit && pnpm check:rust && pnpm test:rust",
     "preview": "vite preview",

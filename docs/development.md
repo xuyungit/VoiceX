@@ -45,6 +45,27 @@ Use the `pnpm tauri` entry point: direct `cargo run` skips engine preparation.
 Models are downloaded separately in settings and shared by Debug and Release
 through the app data directory. Windows skips Qwen engine preparation.
 
+### Rust development cache
+
+Run these commands from the repository root on macOS or Windows:
+
+```sh
+pnpm clean:rust                         # preview
+pnpm clean:rust --apply                 # clean the desktop package's dev/test artifacts
+pnpm clean:rust --apply --if-over-gib 12 # clean only above Cargo's estimated 12 GiB
+```
+
+The last command can run unattended between development sessions. Choose a
+threshold above your usual working set. Cargo's estimate can exceed the disk
+space recovered. The next build recompiles VoiceX and reuses its compiled
+dependencies. Release bundles and other target architectures stay in their own
+directories. The command uses Cargo's configured target and build directories;
+if you set `CARGO_TARGET_DIR` for development, use the same value for cleanup.
+
+On macOS, Rust packs development and test line tables into dSYM bundles so
+repeated links can replace the previous symbols. Incremental compilation stays
+enabled.
+
 ## macOS permissions during development
 
 VoiceX needs Microphone, Accessibility, and Input Monitoring; in the app, the
