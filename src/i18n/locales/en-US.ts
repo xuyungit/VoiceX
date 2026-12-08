@@ -1216,6 +1216,7 @@ const enUS = {
     }
   },
   hud: {
+    openingSilence: 'No sound yet',
     assistant: 'Assistant',
     translateEn: 'EN Translate',
     processingText: 'Processing text...',

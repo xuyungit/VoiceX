@@ -100,6 +100,7 @@ pub enum SessionMessage {
         is_batch: bool,
     },
     AudioInputReady { audio_epoch: u64 },
+    OpeningSilenceChanged { audio_epoch: u64, device: Option<String> },
     AudioInputTimedOut { audio_epoch: u64 },
     AudioReadyCueFinished { audio_epoch: u64 },
     AudioStopped {

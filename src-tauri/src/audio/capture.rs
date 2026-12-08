@@ -58,6 +58,7 @@ impl Default for AudioConfig {
 pub struct AudioCaptureHandle {
     pub receiver: Receiver<Vec<u8>>,
     pub level_receiver: Receiver<f32>,
+    pub opening_silence: tokio::sync::watch::Receiver<Option<String>>,
     pub file_path: Option<PathBuf>,
     pub sample_rate: u32,
     pub channels: u16,
@@ -162,9 +163,57 @@ impl CallbackState {
 struct CallbackProducer {
     raw_tx: std_mpsc::Sender<WorkerCommand>,
     state: Arc<CallbackState>,
+    opening_silence: OpeningSilence,
+}
+
+/// Count native frames before downmix or quantization can erase a quiet input.
+/// None means a non-silent sample has permanently disarmed this recording.
+struct OpeningSilence {
+    remaining_frames: Option<u64>,
+    device_name: String,
+    notice: tokio::sync::watch::Sender<Option<String>>,
+}
+
+impl OpeningSilence {
+    fn observe<T: cpal::Sample>(&mut self, data: &[T], channels: usize) {
+        let Some(remaining) = self.remaining_frames else {
+            return;
+        };
+        if data.iter().any(|s| *s != T::EQUILIBRIUM) {
+            self.remaining_frames = None;
+            if remaining == 0 {
+                let _ = self.notice.send(None);
+            }
+        } else if remaining > 0 {
+            let left = remaining.saturating_sub((data.len() / channels) as u64);
+            self.remaining_frames = Some(left);
+            if left == 0 {
+                let _ = self.notice.send(Some(std::mem::take(&mut self.device_name)));
+            }
+        }
+    }
 }
 
 impl CallbackProducer {
+    fn new(
+        raw_tx: std_mpsc::Sender<WorkerCommand>,
+        state: Arc<CallbackState>,
+        device_name: String,
+    ) -> (Self, tokio::sync::watch::Receiver<Option<String>>) {
+        let (notice, receiver) = tokio::sync::watch::channel(None);
+        let opening_silence = OpeningSilence {
+            remaining_frames: Some(u64::from(state.sample_rate) * 5),
+            device_name,
+            notice,
+        };
+        let producer = Self {
+            raw_tx,
+            state,
+            opening_silence,
+        };
+        (producer, receiver)
+    }
+
     fn enqueue_mono(&self, mono: Vec<i16>) {
         let prev = self.state.queued_frames.fetch_add(1, Ordering::AcqRel);
         if prev >= self.state.queue_capacity {
@@ -629,7 +678,7 @@ impl AudioCaptureService {
             }
         };
         let input_channels = config.channels;
-        let device_name = device.name().unwrap_or_else(|_| "Unknown device".into());
+        let device_name = device.name().unwrap_or_default();
 
         let chunk_bytes = bytes_per_ms(config.sample_rate.0, self.config.chunk_ms);
         let chunker = AudioChunker::new(chunk_bytes);
@@ -666,10 +715,8 @@ impl AudioCaptureService {
         let file_path = file_sink.as_ref().map(|sink| sink.path.clone());
         let debug_wav_path = wav_sink.as_ref().map(|wav| wav.path.clone());
         let callback_state = Arc::new(CallbackState::new(config.sample_rate.0));
-        let producer = CallbackProducer {
-            raw_tx,
-            state: Arc::clone(&callback_state),
-        };
+        let (producer, opening_silence) =
+            CallbackProducer::new(raw_tx, Arc::clone(&callback_state), device_name.clone());
 
         let stream = match Self::build_stream(device, config.clone(), sample_format, producer) {
             Ok(stream) => stream,
@@ -742,6 +789,7 @@ impl AudioCaptureService {
         Ok(AudioCaptureHandle {
             receiver: rx,
             level_receiver: level_rx,
+            opening_silence,
             file_path,
             sample_rate: config.sample_rate.0,
             channels: output_channels,
@@ -882,10 +930,8 @@ impl AudioCaptureService {
         let (raw_tx, raw_rx) = std_mpsc::channel();
         let stop_tx = raw_tx.clone();
         let callback_state = Arc::new(CallbackState::new(sample_rate));
-        let producer = CallbackProducer {
-            raw_tx,
-            state: Arc::clone(&callback_state),
-        };
+        let (mut producer, opening_silence) =
+            CallbackProducer::new(raw_tx, Arc::clone(&callback_state), "Test input".into());
         let worker = AudioCaptureWorker::new(
             tx,
             level_tx,
@@ -896,6 +942,7 @@ impl AudioCaptureService {
         );
         let worker_state = Arc::clone(&callback_state);
         let worker = std::thread::spawn(move || worker.run(raw_rx, worker_state));
+        producer.opening_silence.observe(samples, 1);
         producer.enqueue_mono(samples.to_vec());
         self.active = Some(ActiveCapture {
             stream: None,
@@ -909,6 +956,7 @@ impl AudioCaptureService {
         Ok(AudioCaptureHandle {
             receiver,
             level_receiver,
+            opening_silence,
             file_path: None,
             sample_rate,
             channels,
@@ -1063,7 +1111,7 @@ impl AudioCaptureService {
     fn build_typed_stream<T, F>(
         device: cpal::Device,
         config: StreamConfig,
-        producer: CallbackProducer,
+        mut producer: CallbackProducer,
         to_f32: F,
     ) -> Result<SendableStream, AudioCaptureError>
     where
@@ -1075,7 +1123,7 @@ impl AudioCaptureService {
             .build_input_stream(
                 &config,
                 move |data: &[T], _: &cpal::InputCallbackInfo| {
-                    process_input(data, channels, &producer, &to_f32);
+                    process_input(data, channels, &mut producer, &to_f32);
                 },
                 move |err| {
                     log::error!("Audio input error: {}", err);
@@ -1090,8 +1138,9 @@ impl AudioCaptureService {
     }
 }
 
-fn process_input<T, F>(data: &[T], channels: usize, producer: &CallbackProducer, to_f32: F)
+fn process_input<T, F>(data: &[T], channels: usize, producer: &mut CallbackProducer, to_f32: F)
 where
+    T: cpal::Sample,
     F: Fn(&T) -> f32,
 {
     if !producer.state.is_running() {
@@ -1104,6 +1153,7 @@ where
         return;
     }
 
+    producer.opening_silence.observe(data, channels);
     let mut mono = Vec::with_capacity(frames);
     for frame in data.chunks_exact(channels) {
         let mut sum = 0f32;
@@ -1415,10 +1465,8 @@ mod opus_finalization_tests {
         let worker_state = Arc::clone(&callback_state);
         let handle = std::thread::spawn(move || worker.run(raw_rx, worker_state));
 
-        let producer = CallbackProducer {
-            raw_tx,
-            state: Arc::clone(&callback_state),
-        };
+        let (mut producer, _) =
+            CallbackProducer::new(raw_tx, Arc::clone(&callback_state), "Test input".into());
 
         // Push 2,000 stereo frames across uneven callbacks (100ms chunk = 1,600 samples,
         // leaving a 400-sample tail that must be flushed before `rx` closes).
@@ -1436,7 +1484,7 @@ mod opus_finalization_tests {
                 stereo.push(value);
                 sample_idx += 1;
             }
-            process_input(&stereo, 2, &producer, |s| *s);
+            process_input(&stereo, 2, &mut producer, |s| *s);
         }
 
         // Deliberately KEEP `producer` alive while sending `Stop` to mirror
@@ -1480,23 +1528,59 @@ mod opus_finalization_tests {
     }
 
     #[test]
+    fn opening_silence_counts_input_frames_and_clears_on_first_nonzero_sample() {
+        let (tx, _rx) = std_mpsc::channel();
+        let state = Arc::new(CallbackState::new(44_100));
+        let (mut producer, mut notice) = CallbackProducer::new(tx, state, "Remote Audio".into());
+        // Stereo, one frame short of five seconds. Empty callbacks add no time.
+        process_input(&vec![0.0; (44_100 * 5 - 1) * 2], 2, &mut producer, |s| *s);
+        process_input::<f32, _>(&[], 2, &mut producer, |s| *s);
+        assert!(!notice.has_changed().unwrap());
+        process_input(&[0.0, -0.0], 2, &mut producer, |s| *s);
+        assert_eq!(notice.borrow_and_update().as_deref(), Some("Remote Audio"));
+        process_input(&[0.0, 0.0], 2, &mut producer, |s| *s);
+        assert!(!notice.has_changed().unwrap());
+
+        // This signal disappears both on downmix and on conversion to i16.
+        process_input(&[1e-12, -1e-12], 2, &mut producer, |s| *s);
+        assert!(notice.has_changed().unwrap());
+        assert!(notice.borrow_and_update().is_none());
+        process_input(&vec![0.0; 44_100 * 6], 1, &mut producer, |s| *s);
+        assert!(!notice.has_changed().unwrap());
+    }
+
+    #[test]
+    fn unsigned_input_uses_its_exact_midpoint_and_early_sound_disarms_it() {
+        let (tx, _rx) = std_mpsc::channel();
+        let state = Arc::new(CallbackState::new(8_000));
+        let silence = vec![1u32 << 31; 8_000 * 5];
+        for hear_sound in [true, false] {
+            let (mut producer, notice) =
+                CallbackProducer::new(tx.clone(), Arc::clone(&state), "Mic".into());
+            if hear_sound {
+                producer.opening_silence.observe(&[(1u32 << 31) + 1], 1);
+            }
+            producer.opening_silence.observe(&silence, 1);
+            assert_eq!(notice.borrow().is_some(), !hear_sound);
+        }
+    }
+
+    #[test]
     fn callback_producer_drops_nonblockingly_when_queue_is_full_and_respects_stop() {
         let (raw_tx, raw_rx) = std_mpsc::channel();
         let callback_state = Arc::new(CallbackState::with_capacity(16_000, 2));
-        let producer = CallbackProducer {
-            raw_tx,
-            state: Arc::clone(&callback_state),
-        };
+        let (mut producer, _) =
+            CallbackProducer::new(raw_tx, Arc::clone(&callback_state), "Test input".into());
 
         let samples = [0.25f32; 64];
         for _ in 0..5 {
-            process_input(&samples, 1, &producer, |s| *s);
+            process_input(&samples, 1, &mut producer, |s| *s);
         }
         assert_eq!(callback_state.dropped_callbacks(), 3);
 
         // Once stopped, callbacks must immediately return without enqueueing or dropping.
         callback_state.running.store(false, Ordering::SeqCst);
-        process_input(&samples, 1, &producer, |s| *s);
+        process_input(&samples, 1, &mut producer, |s| *s);
         assert_eq!(callback_state.dropped_callbacks(), 3);
 
         drop(producer);

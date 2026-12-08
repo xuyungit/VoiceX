@@ -81,6 +81,7 @@ body {
     display: flex;
     align-items: flex-end;
     justify-content: center;
+    container-type: inline-size;
 }
 
 /* ---------- Capsule ---------- */
@@ -399,6 +400,68 @@ body.compact-batch-mode .hud-capsule {
 /* An error in compact presentation carries text, and may take two lines. */
 body.batch-error-mode .hud-capsule {
     padding: 8px 16px 8px 12px;
+}
+
+/* A recording advisory shares the capsule's baseline and keeps its mode's height. */
+body.opening-silence .hud-capsule {
+    gap: 8px;
+    padding-inline: 13px;
+}
+
+body.opening-silence .status-icon {
+    width: 16px;
+    height: 16px;
+    color: #d9b57d;
+    animation: none;
+}
+
+.silence-notice:not([hidden]) {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+    font-size: 14px;
+    line-height: 20px;
+    white-space: nowrap;
+}
+
+.silence-device {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 112px;
+    font-size: 12px;
+    color: var(--hud-text-secondary);
+}
+
+.silence-device::before {
+    content: "·";
+    margin-right: 7px;
+}
+
+.silence-device:empty {
+    display: none;
+}
+
+@container (max-width: 260px) {
+    body.opening-silence .hud-capsule {
+        gap: 6px;
+        padding-inline: 9px;
+    }
+
+    .silence-notice {
+        flex: none;
+    }
+
+    body.opening-silence .intent-chip {
+        flex-shrink: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .silence-device {
+        display: none;
+    }
 }
 
 /* ---------- Caption: a read's subtitle ---------- */

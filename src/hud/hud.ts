@@ -10,6 +10,9 @@ const statusIcon = document.getElementById("statusIcon");
 const miniWave = document.getElementById("miniWave");
 const countdown = document.getElementById("countdown");
 const textArea = document.getElementById("textArea");
+const silenceNotice = document.getElementById("silenceNotice")!;
+const silenceLabel = document.getElementById("silenceLabel")!;
+const silenceDevice = document.getElementById("silenceDevice")!;
 const intentChip = document.getElementById("intentChip");
 const waveformBars = document.getElementById("waveformBars");
 const titleElement = document.querySelector("title");
@@ -87,6 +90,7 @@ let readingSource: "selection" | "clipboard" = "selection";
 /// while one is flowing: the macOS voice never reports a level, and bars
 /// standing still read as a broken widget rather than as silence.
 let lastLevelAt = 0;
+let openingSilenceDevice: string | null = null;
 /// The selection was longer than the engine accepts and is only partly read.
 // Stable error code from the backend, mapped to display text at render time.
 let currentErrorCode: string | null = null;
@@ -303,6 +307,7 @@ function t(key: keyof typeof zhCN.hud) {
 function setHudLocale(locale: string | undefined) {
   currentLocale = locale === "zh-CN" ? "zh-CN" : "en-US";
   document.documentElement.lang = currentLocale;
+  silenceLabel.textContent = t("openingSilence");
   if (titleElement) {
     titleElement.textContent = "VoiceX HUD";
   }
@@ -394,10 +399,11 @@ function currentCompactBatchMode() {
 /// time left the bars hidden for the whole read and revealed them for the last
 /// 400 ms, once the closing render happened to run with a level in hand.
 function applyWaveformVisibility(compactBatchMode: boolean) {
-  if (miniWave) miniWave.hidden = !isStreamWaveMode();
+  const silent = !silenceNotice.hidden;
+  if (miniWave) miniWave.hidden = silent || !isStreamWaveMode();
   if (waveformBars) {
     const wasHidden = waveformBars.hidden;
-    waveformBars.hidden = !compactBatchMode || (isReadingMode() && !hasRecentLevel()) || inserted;
+    waveformBars.hidden = silent || !compactBatchMode || (isReadingMode() && !hasRecentLevel()) || inserted;
     if (wasHidden !== waveformBars.hidden) fitCapsuleSize();
   }
   syncWaveformAnimation();
@@ -429,7 +435,7 @@ function setBatchLayoutMode(batchWaveMode: boolean, compactBatchMode: boolean) {
   if (inserted) showIcon("check");
   if (statusIcon) {
     statusIcon.hidden =
-      !inserted && ((compactBatchMode && !isReadingMode()) || isStreamWaveMode());
+      silenceNotice.hidden && !inserted && ((compactBatchMode && !isReadingMode()) || isStreamWaveMode());
   }
   applyWaveformVisibility(compactBatchMode);
 }
@@ -704,9 +710,18 @@ function renderTranscript() {
   const batchWaveMode = isBatchWaveMode();
   const compactBatchMode = isCompactBatchMode() && !showError;
 
+  const showSilence = openingSilenceDevice !== null && !inserted &&
+    (currentMode === "push_to_talk" || currentMode === "hands_free") &&
+    (hudPresentation === "batch" || (hudPresentation === "stream" && !rawText));
+  silenceNotice.hidden = !showSilence;
+  document.body.classList.toggle("opening-silence", showSilence);
+  if (showSilence) {
+    showIcon("mic");
+    silenceDevice.textContent = openingSilenceDevice;
+  }
   setBatchLayoutMode(batchWaveMode, compactBatchMode);
 
-  if (compactBatchMode) {
+  if (compactBatchMode || showSilence) {
     setTextAreaContent("", false);
     return;
   }
@@ -777,7 +792,7 @@ function updateCapsuleShape() {
   const iconOnly =
     !isCaptionMode() &&
     !document.body.classList.contains("compact-batch-mode") &&
-    textArea.hidden &&
+    textArea.hidden && silenceNotice.hidden &&
     !countdown?.textContent &&
     !intentChip?.textContent;
   hudCapsule.classList.toggle("icon-only", iconOnly);
@@ -1012,6 +1027,7 @@ async function initListeners() {
       } else if (style === "hands_free") {
         updateStatus("hands_free");
       } else {
+        openingSilenceDevice = null;
         if (!isCompactBatchMode()) {
           updateStatus("idle");
         } else {
@@ -1115,6 +1131,11 @@ async function initListeners() {
     document.body.classList.add("hud-exit");
   });
 
+  await add("state:opening_silence", (event: { payload?: { device: string | null } }) => {
+    openingSilenceDevice = event.payload?.device ?? null;
+    renderTranscript();
+  });
+
   await add("state:countdown", (event: { payload?: { seconds?: number } }) => {
     updateCountdown(event.payload?.seconds);
   });
@@ -1155,6 +1176,7 @@ async function initListeners() {
         smoothedAudioLevel = 0;
       }
       inserted = false;
+      openingSilenceDevice = null;
       capsuleSnapNext = true;
       capsuleFloorWidth = 0;
       enterHud();

@@ -293,6 +293,12 @@ impl HudService {
         let _ = self.app_handle.emit("asr:event", payload);
     }
 
+    pub fn emit_opening_silence(&self, device: Option<&str>) {
+        let payload = json!({ "device": device });
+        self.cache_event("state:opening_silence", &payload);
+        let _ = self.app_handle.emit_to("hud", "state:opening_silence", payload);
+    }
+
     pub fn emit_countdown(&self, seconds: Option<u32>) {
         let payload = json!({
             "seconds": seconds
@@ -414,6 +420,7 @@ impl HudService {
 
     /// Reset HUD-visible state to a neutral baseline.
     pub fn reset_display(&self) {
+        self.emit_opening_silence(None);
         self.emit_countdown(None);
         self.emit_correcting(false);
         self.emit_intent(ProcessingIntent::Assistant);

@@ -508,6 +508,16 @@ impl SessionController {
                     self.on_audio_input_ready(state, audio_epoch);
                 }
             }
+            SessionMessage::OpeningSilenceChanged { audio_epoch, device } => {
+                if self.is_current_audio_epoch(audio_epoch)
+                    && state.is_recording
+                    && state.audio_capture_started
+                {
+                    if let Some(hud) = self.hud_service() {
+                        hud.emit_opening_silence(device.as_deref());
+                    }
+                }
+            }
             SessionMessage::AudioInputTimedOut { audio_epoch } => {
                 if self.is_current_audio_epoch(audio_epoch)
                     && state.is_recording
@@ -1006,13 +1016,28 @@ impl SessionController {
         &self,
         audio_epoch: u64,
         mut rx: tokio::sync::mpsc::Receiver<f32>,
+        mut opening_silence: tokio::sync::watch::Receiver<Option<String>>,
     ) {
         self.cancel_audio_level_task();
 
         let controller = self.clone();
         let handle = tauri::async_runtime::spawn(async move {
             let mut first_frame = true;
-            while let Some(level) = rx.recv().await {
+            loop {
+                let level = tokio::select! {
+                    level = rx.recv() => match level {
+                        Some(level) => level,
+                        None => break,
+                    },
+                    Ok(()) = opening_silence.changed() => {
+                        let device = opening_silence.borrow_and_update().clone();
+                        controller.send_message(SessionMessage::OpeningSilenceChanged {
+                            audio_epoch,
+                            device,
+                        });
+                        continue;
+                    }
+                };
                 if !controller.is_current_audio_epoch(audio_epoch) {
                     return;
                 }
@@ -1422,6 +1447,9 @@ impl SessionController {
     }
 
     fn stop_audio_capture(&self, state: &mut AppState, reason: &str) {
+        if let Some(hud) = self.hud_service() {
+            hud.emit_opening_silence(None);
+        }
         // No further auto-stop after we intentionally stop capture.
         self.cancel_recording_timeout();
         let feedback = state.audio_feedback.take();
@@ -1569,13 +1597,14 @@ impl SessionController {
         let crate::audio::AudioCaptureHandle {
             receiver,
             level_receiver,
+            opening_silence,
             file_path,
             sample_rate,
             channels,
         } = handle;
         let path = file_path.map(|path| path.to_string_lossy().into_owned());
         self.handle_audio_started_state(state, sample_rate, channels, path);
-        self.spawn_audio_level_bridge(audio_epoch, level_receiver);
+        self.spawn_audio_level_bridge(audio_epoch, level_receiver, opening_silence);
         if !is_batch {
             self.start_asr_audio_bridge(receiver);
             self.spawn_asr(sample_rate, channels);
@@ -1772,6 +1801,7 @@ mod tests {
             handle: crate::audio::AudioCaptureHandle {
                 receiver,
                 level_receiver,
+                opening_silence: tokio::sync::watch::channel(None).1,
                 file_path: Some(path.into()),
                 sample_rate: 16_000,
                 channels: 1,
@@ -1918,7 +1948,7 @@ mod tests {
         controller.attach_sender(tx);
         let audio_epoch = controller.next_audio_epoch();
         let (frames, receiver) = tokio::sync::mpsc::channel(2);
-        controller.spawn_audio_level_bridge(audio_epoch, receiver);
+        controller.spawn_audio_level_bridge(audio_epoch, receiver, tokio::sync::watch::channel(None).1);
         assert!(events.try_recv().is_err());
 
         for _ in 0..2 {
@@ -1936,6 +1966,28 @@ mod tests {
         let bridge = controller.audio_level_task.lock().unwrap().take().unwrap();
         bridge.await.unwrap();
         assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn opening_silence_changes_reach_session_even_without_a_level_update() {
+        let controller = SessionController::default();
+        let (tx, mut events) = unbounded_channel();
+        controller.attach_sender(tx);
+        let epoch = controller.next_audio_epoch();
+        let (_levels, level_rx) = tokio::sync::mpsc::channel(1);
+        let (notice, notice_rx) = tokio::sync::watch::channel(None);
+        controller.spawn_audio_level_bridge(epoch, level_rx, notice_rx);
+
+        for expected in [Some("Mic".to_owned()), None] {
+            notice.send(expected.clone()).unwrap();
+            let event = tokio::time::timeout(Duration::from_secs(1), events.recv()).await.unwrap();
+            assert!(matches!(
+                event,
+                Some(SessionMessage::OpeningSilenceChanged { audio_epoch, device })
+                    if audio_epoch == epoch && device == expected
+            ));
+        }
+        controller.cancel_audio_level_task();
     }
 
     #[test]

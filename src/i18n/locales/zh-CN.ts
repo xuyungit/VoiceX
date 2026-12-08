@@ -1216,6 +1216,7 @@ const zhCN = {
     }
   },
   hud: {
+    openingSilence: '暂未录到声音',
     assistant: '助手',
     translateEn: '英文翻译',
     processingText: '正在处理文本...',
