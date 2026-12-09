@@ -62,31 +62,98 @@ fn enforce_macos_release_install_path() -> Result<(), Box<dyn std::error::Error>
     Err(std::io::Error::new(std::io::ErrorKind::Other, message).into())
 }
 
+#[cfg(any(target_os = "windows", test))]
+const WINDOWS_TRAY_ICON_LIGHT_TASKBAR: &[u8] = include_bytes!("../icons/trayWindowsLight.png");
+#[cfg(any(target_os = "windows", test))]
+const WINDOWS_TRAY_ICON_DARK_TASKBAR: &[u8] = include_bytes!("../icons/trayWindowsDark.png");
+
+#[cfg(any(target_os = "windows", test))]
+fn select_windows_tray_icon_bytes(system_uses_light_theme: bool) -> &'static [u8] {
+    if system_uses_light_theme {
+        WINDOWS_TRAY_ICON_LIGHT_TASKBAR
+    } else {
+        WINDOWS_TRAY_ICON_DARK_TASKBAR
+    }
+}
+
 #[cfg(target_os = "windows")]
-fn apply_windows_tray_icon(app: &tauri::App) {
+fn windows_taskbar_uses_light_theme() -> Option<bool> {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD,
+    };
+
+    let subkey: Vec<u16> =
+        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+    let value: Vec<u16> = "SystemUsesLightTheme"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut data: u32 = 0;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut data as *mut u32).cast(),
+            &mut size,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        log::warn!(
+            "Failed to read Windows SystemUsesLightTheme registry value (status {})",
+            status
+        );
+        return None;
+    }
+    Some(data != 0)
+}
+
+#[cfg(target_os = "windows")]
+fn apply_windows_tray_icon_for_handle(app: &tauri::AppHandle, configure_click: bool) {
     let Some(tray) = app.tray_by_id("main") else {
         log::warn!("Tray icon 'main' not found; Windows tray icon not updated");
         return;
     };
 
-    // Windows opens the tray menu on right click so left double-click can
-    // reach the handler instead of being swallowed by TrackPopupMenu.
-    if let Err(err) = tray.set_show_menu_on_left_click(false) {
-        log::warn!("Failed to disable Windows tray menu on left click: {}", err);
+    if configure_click {
+        // Windows opens the tray menu on right click so left double-click can
+        // reach the handler instead of being swallowed by TrackPopupMenu.
+        if let Err(err) = tray.set_show_menu_on_left_click(false) {
+            log::warn!("Failed to disable Windows tray menu on left click: {}", err);
+        }
     }
 
-    let tray_icon =
-        match tauri::image::Image::from_bytes(include_bytes!("../icons/trayWindows.png")) {
-            Ok(icon) => icon,
-            Err(err) => {
-                log::warn!("Failed to load Windows tray icon asset: {}", err);
-                return;
-            }
-        };
+    let system_uses_light_theme = windows_taskbar_uses_light_theme().unwrap_or_else(|| {
+        app.get_webview_window("main")
+            .and_then(|w| w.theme().ok())
+            .map(|theme| matches!(theme, tauri::Theme::Light))
+            .unwrap_or(false)
+    });
+    let icon_bytes = select_windows_tray_icon_bytes(system_uses_light_theme);
+
+    let tray_icon = match tauri::image::Image::from_bytes(icon_bytes) {
+        Ok(icon) => icon,
+        Err(err) => {
+            log::warn!("Failed to load Windows tray icon asset: {}", err);
+            return;
+        }
+    };
 
     if let Err(err) = tray.set_icon(Some(tray_icon)) {
         log::warn!("Failed to apply Windows tray icon: {}", err);
     }
+}
+
+#[cfg(target_os = "windows")]
+fn apply_windows_tray_icon(app: &tauri::App) {
+    apply_windows_tray_icon_for_handle(app.handle(), true);
 }
 
 #[cfg(debug_assertions)]
@@ -309,6 +376,10 @@ pub fn run() {
                     api.prevent_close();
                     let _ = window.hide();
                 }
+                #[cfg(target_os = "windows")]
+                if let tauri::WindowEvent::ThemeChanged(_) = event {
+                    apply_windows_tray_icon_for_handle(window.app_handle(), false);
+                }
             }
 
             // Recompute HUD geometry when DPI scaling changes.
@@ -503,4 +574,45 @@ pub fn run() {
                 audio::output_mute::release_before_exit(std::time::Duration::from_secs(2));
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::select_windows_tray_icon_bytes;
+
+    #[test]
+    fn windows_tray_icons_decode_and_match_taskbar_contrast() {
+        let light_img = tauri::image::Image::from_bytes(select_windows_tray_icon_bytes(true))
+            .expect("light-taskbar Windows tray PNG should decode");
+        let dark_img = tauri::image::Image::from_bytes(select_windows_tray_icon_bytes(false))
+            .expect("dark-taskbar Windows tray PNG should decode");
+
+        assert_eq!((light_img.width(), light_img.height()), (64, 64));
+        assert_eq!((dark_img.width(), dark_img.height()), (64, 64));
+
+        // Sample average luminance of opaque pixels: light taskbar uses dark ink,
+        // dark taskbar uses inverted bright ink.
+        let avg_luma = |rgba: &[u8]| -> f64 {
+            let (mut sum, mut count) = (0.0, 0usize);
+            for px in rgba.chunks_exact(4) {
+                if px[3] > 200 {
+                    sum += 0.299 * px[0] as f64 + 0.587 * px[1] as f64 + 0.114 * px[2] as f64;
+                    count += 1;
+                }
+            }
+            assert!(count > 0, "tray icon must contain opaque pixels");
+            sum / count as f64
+        };
+
+        let light_luma = avg_luma(light_img.rgba());
+        let dark_luma = avg_luma(dark_img.rgba());
+        assert!(
+            light_luma < 60.0,
+            "light-taskbar tray icon should use dark ink (luma={light_luma})"
+        );
+        assert!(
+            dark_luma > 220.0,
+            "dark-taskbar tray icon should use inverted white ink (luma={dark_luma})"
+        );
+    }
 }
