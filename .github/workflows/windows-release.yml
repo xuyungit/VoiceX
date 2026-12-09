@@ -39,6 +39,7 @@ jobs:
           fetch-depth: 0
 
       - name: Verify tag commit is on main
+        if: github.event_name == 'release' || inputs.upload_to_release == true
         shell: bash
         run: |
           git fetch origin "${DEFAULT_BRANCH}"

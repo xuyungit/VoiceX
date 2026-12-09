@@ -430,8 +430,8 @@ impl AsrManager {
                 log::warn!("MiMo ASR is batch-only and should not enter streaming mode");
                 Ok(())
             }
-            AsrProviderType::QwenLocal => {
-                log::warn!("Qwen local ASR is batch-only and should not enter streaming mode");
+            AsrProviderType::QwenLocal | AsrProviderType::TranscribeLocal => {
+                log::warn!("Local ASR is batch-only and should not enter streaming mode");
                 Ok(())
             }
             AsrProviderType::Coli => {

@@ -41,7 +41,8 @@ const ASR_PROVIDER_LABEL_KEYS: Array<{
   { key: 'asr.providerDeepSeek', value: 'deepseek' },
   { key: 'asr.providerBaidu', value: 'baidu' },
   { key: 'asr.providerTencent', value: 'tencent' },
-  { key: 'asr.providerQwenLocal', value: 'qwen-local' }
+  { key: 'asr.providerQwenLocal', value: 'qwen-local' },
+  { key: 'asr.providerTranscribeLocal', value: 'transcribe-local' }
 ]
 
 const ELEVENLABS_RECOGNITION_MODE_LABEL_KEYS: Array<{

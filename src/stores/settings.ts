@@ -2,6 +2,7 @@ import { SEED_TTS_2, SEED_TTS_3, defaultSeedVoice, type SeedTtsModel, type TtsPr
 import { ASR_MODEL_DEFAULTS } from '../utils/asrModels'
 import llmModels from '../shared/llmModels.json'
 import localAsrModels from '../shared/localAsrModels.json'
+import transcribeAsrModels from '../shared/transcribeAsrModels.json'
 import readingLimits from '../shared/readingLimits.json'
 import { defineStore, acceptHMRUpdate } from 'pinia'
 import { ref, watch } from 'vue'
@@ -35,7 +36,7 @@ export interface AppSettings {
     hotkeyDefaultsVersion: number
 
     // ASR
-    asrProviderType: 'volcengine' | 'google' | 'funasr' | 'qwen' | 'gemini' | 'cohere' | 'openai' | 'elevenlabs' | 'soniox' | 'stepaudio' | 'mimo' | 'deepseek' | 'baidu' | 'tencent' | 'coli' | 'qwen-local'
+    asrProviderType: 'volcengine' | 'google' | 'funasr' | 'qwen' | 'gemini' | 'cohere' | 'openai' | 'elevenlabs' | 'soniox' | 'stepaudio' | 'mimo' | 'deepseek' | 'baidu' | 'tencent' | 'coli' | 'qwen-local' | 'transcribe-local'
     asrAppKey: string
     asrAccessKey: string
     asrResourceId: string
@@ -49,6 +50,8 @@ export interface AppSettings {
     qwenLocalModel: string
     qwenLocalLanguage: string
     qwenLocalUseDictionary: boolean // Legacy preference, used when no per-provider override exists.
+    transcribeLocalModel: string
+    transcribeLocalLanguage: string
     coliCommandPath: string
     coliSensevoiceModelPath: string
     coliLanguage: 'auto' | 'zh' | 'en' | 'ja' | 'ko' | 'yue'
@@ -390,6 +393,8 @@ const defaultSettings: AppSettings = {
     qwenLocalModel: localAsrModels.models[0].id,
     qwenLocalLanguage: 'Chinese',
     qwenLocalUseDictionary: true,
+    transcribeLocalModel: transcribeAsrModels.models[0].id,
+    transcribeLocalLanguage: 'Chinese',
     coliCommandPath: '',
     coliSensevoiceModelPath: '',
     coliLanguage: 'auto',

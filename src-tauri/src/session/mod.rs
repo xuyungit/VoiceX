@@ -1319,6 +1319,15 @@ impl SessionController {
         };
 
         let asr_config = settings.as_deref().map(crate::asr::AsrConfig::from);
+        // Overlap local transcribe.cpp runtime + model warm-up with microphone startup
+        // and user speech so recognition starts immediately on hotkey release.
+        if let Some(config) = asr_config.as_ref() {
+            if config.provider_type == crate::asr::AsrProviderType::TranscribeLocal {
+                crate::asr::transcribe_local_client::prewarm_for_recording(
+                    config.transcribe_local_model.clone(),
+                );
+            }
+        }
         let is_batch = asr_config.as_ref().is_some_and(|config| config.is_batch());
         // Batch mode always needs the full PCM buffer for post-recording recognition.
         let capture_refinement_pcm = is_batch

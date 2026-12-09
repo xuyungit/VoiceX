@@ -13,7 +13,7 @@ use crate::asr::{
     ElevenLabsTranscriptionClient, FunAsrRealtimeClient, GeminiLiveClient,
     GeminiTranscriptionClient, GoogleSttClient, MimoTranscriptionClient, OpenAIRealtimeClient,
     OpenAITranscriptionClient, QwenLocalAsrClient, QwenRealtimeClient, QwenRecognitionMode,
-    QwenTranscriptionClient, SonioxClient, StepAudioTranscriptionClient,
+    QwenTranscriptionClient, SonioxClient, StepAudioTranscriptionClient, TranscribeLocalAsrClient,
 };
 use crate::services::history_service::HistoryService;
 
@@ -45,6 +45,7 @@ pub async fn transcribe_audio_path_detailed(
     match config.provider_type {
         AsrProviderType::Coli => run_coli_asr(path, config).await,
         AsrProviderType::QwenLocal => run_qwen_local_asr(path, config).await,
+        AsrProviderType::TranscribeLocal => run_transcribe_local_asr(path, config).await,
         AsrProviderType::FunAsr => run_streaming_asr(path, config, cancel).await,
         AsrProviderType::Qwen => run_qwen_asr(path, config).await,
         AsrProviderType::Gemini => run_gemini_asr(path, config).await,
@@ -96,6 +97,24 @@ async fn run_qwen_local_asr(
         model_name: HistoryService::format_provider_model(
             "Qwen3-ASR",
             &config.qwen_local_model,
+        ),
+    })
+}
+
+async fn run_transcribe_local_asr(
+    path: &PathBuf,
+    config: &AsrConfig,
+) -> Result<AsrTranscriptionOutcome, String> {
+    let client = TranscribeLocalAsrClient::new(config.clone());
+    let text = client
+        .transcribe_file(path)
+        .await
+        .map_err(|e| format!("Transcribe 本地 ASR 失败: {}", e))?;
+    Ok(AsrTranscriptionOutcome {
+        text,
+        model_name: HistoryService::format_provider_model(
+            "transcribe.cpp",
+            &config.transcribe_local_model,
         ),
     })
 }
@@ -591,8 +610,8 @@ async fn run_streaming_asr(
         AsrProviderType::Tencent => {
             tencent_client::stream_session(config, 16_000, 1, rx, cancel.clone(), on_event).await
         }
-        AsrProviderType::QwenLocal => {
-            unreachable!("Qwen local ASR should use file-based transcription")
+        AsrProviderType::QwenLocal | AsrProviderType::TranscribeLocal => {
+            unreachable!("Local batch ASR should use file-based transcription")
         }
         AsrProviderType::Coli => {
             unreachable!("Coli should use refine_file path")

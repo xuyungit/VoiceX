@@ -24,6 +24,7 @@ import AsrSonioxSettings from '../components/asr/AsrSonioxSettings.vue'
 import AsrStepAudioSettings from '../components/asr/AsrStepAudioSettings.vue'
 import AsrMimoSettings from '../components/asr/AsrMimoSettings.vue'
 import AsrQwenLocalSettings from '../components/asr/AsrQwenLocalSettings.vue'
+import AsrTranscribeLocalSettings from '../components/asr/AsrTranscribeLocalSettings.vue'
 import AsrColiSettings from '../components/asr/AsrColiSettings.vue'
 import SettingsSection from '../components/settings/SettingsSection.vue'
 import SettingRow from '../components/settings/SettingRow.vue'
@@ -119,6 +120,7 @@ const isSoniox = computed(() => settingsStore.settings.asrProviderType === 'soni
 const isStepAudio = computed(() => settingsStore.settings.asrProviderType === 'stepaudio')
 const isMimo = computed(() => settingsStore.settings.asrProviderType === 'mimo')
 const isQwenLocal = computed(() => settingsStore.settings.asrProviderType === 'qwen-local')
+const isTranscribeLocal = computed(() => settingsStore.settings.asrProviderType === 'transcribe-local')
 const isColi = computed(() => settingsStore.settings.asrProviderType === 'coli')
 const diagnosticsEnabled = computed(() => settingsStore.settings.enableDiagnostics)
 
@@ -430,6 +432,7 @@ async function clearSonioxDebugOverrides() {
     <AsrStepAudioSettings v-if="isStepAudio" />
     <AsrMimoSettings v-if="isMimo" />
     <AsrQwenLocalSettings v-if="isQwenLocal" />
+    <AsrTranscribeLocalSettings v-if="isTranscribeLocal" />
     <AsrColiSettings
       v-if="isColi"
       :coli-status="coliStatus"

@@ -1,0 +1,35 @@
+{
+  "engine": {
+    "version": "0.6.0"
+  },
+  "models": [
+    {
+      "id": "qwen3-asr-0.6b-q4_k_m",
+      "label": "Qwen3-ASR 0.6B (Q4_K_M)",
+      "revision": "handy-2026-q4_k_m",
+      "repository": "handy-computer/Qwen3-ASR-0.6B-gguf",
+      "huggingfaceRevision": "7e7c69a577fa2725dfedbe34b5e999336e30a19b",
+      "files": [
+        {
+          "name": "Qwen3-ASR-0.6B-Q4_K_M.gguf",
+          "bytes": 589560480,
+          "sha256": "5b58f32a58ffa2c8783e0b0963485623e286e6272d953dfc9e28bc3447dee0c0"
+        }
+      ]
+    },
+    {
+      "id": "qwen3-asr-0.6b-q8_0",
+      "label": "Qwen3-ASR 0.6B (Q8_0)",
+      "revision": "handy-2026-q8_0",
+      "repository": "handy-computer/Qwen3-ASR-0.6B-gguf",
+      "huggingfaceRevision": "7e7c69a577fa2725dfedbe34b5e999336e30a19b",
+      "files": [
+        {
+          "name": "Qwen3-ASR-0.6B-Q8_0.gguf",
+          "bytes": 850423456,
+          "sha256": "f081b2d5e23bd669d92cc331d722a8a0681943b8e6f34b48996fd5c319b5acd8"
+        }
+      ]
+    }
+  ]
+}

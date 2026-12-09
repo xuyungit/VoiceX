@@ -1,4 +1,5 @@
 export type ModelDownloadSource = 'modelscope' | 'huggingface'
+export type TranscribeDownloadSource = 'hfMirror' | 'huggingface'
 export type LocalModelPhase = 'missing' | 'ready' | 'downloading' | 'pausing' | 'paused' | 'verifying' | 'waitingForIdle' | 'error'
 export interface ManagedModelStatus {
   id: string
@@ -19,5 +20,14 @@ export interface LocalModelsStatus {
   engineAvailable: boolean
   engineVersion: string
   source: ModelDownloadSource
+  models: ManagedModelStatus[]
+}
+export interface TranscribeModelsStatus {
+  supported: boolean
+  platform: string
+  architecture: string
+  engineAvailable: boolean
+  engineVersion: string
+  source: TranscribeDownloadSource
   models: ManagedModelStatus[]
 }

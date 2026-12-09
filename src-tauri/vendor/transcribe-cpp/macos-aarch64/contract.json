@@ -1,0 +1,6 @@
+{
+  "version": "0.6.0",
+  "header_hash": "bbf5386cbd965136",
+  "backends": ["metal", "cpu"],
+  "lane": "metal"
+}

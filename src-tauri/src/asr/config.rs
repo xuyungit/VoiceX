@@ -55,6 +55,7 @@ pub enum AsrProviderType {
     Tencent,
     Coli,
     QwenLocal,
+    TranscribeLocal,
 }
 
 impl Default for AsrProviderType {
@@ -83,6 +84,7 @@ impl AsrProviderType {
             Self::Tencent => "腾讯云语音识别",
             Self::Coli => "coli",
             Self::QwenLocal => "Qwen3-ASR (local)",
+            Self::TranscribeLocal => "Local ASR (transcribe.cpp)",
         }
     }
 }
@@ -294,6 +296,11 @@ pub struct AsrConfig {
     pub qwen_local_language: String,
     pub qwen_local_use_dictionary: bool,
 
+    // Cross-platform local ASR via bundled `transcribe.cpp` (GGUF)
+    pub transcribe_local_model: String,
+    pub transcribe_local_language: String,
+    pub transcribe_local_use_dictionary: bool,
+
     // Local ASR via `coli`
     pub coli_command_path: String,
     pub coli_sensevoice_model_path: String,
@@ -407,6 +414,9 @@ impl Default for AsrConfig {
             qwen_local_model: super::managed_models::default_model(),
             qwen_local_language: "Chinese".to_string(),
             qwen_local_use_dictionary: true,
+            transcribe_local_model: super::transcribe_models::default_model(),
+            transcribe_local_language: "Chinese".to_string(),
+            transcribe_local_use_dictionary: true,
             coli_command_path: String::new(),
             coli_sensevoice_model_path: String::new(),
             coli_language: "auto".to_string(),
@@ -455,6 +465,7 @@ impl From<&crate::commands::settings::AppSettings> for AsrConfig {
             "tencent" => AsrProviderType::Tencent,
             "coli" => AsrProviderType::Coli,
             "qwen-local" => AsrProviderType::QwenLocal,
+            "transcribe-local" => AsrProviderType::TranscribeLocal,
             _ => AsrProviderType::Volcengine,
         };
         let mut config = Self {
@@ -546,6 +557,9 @@ impl From<&crate::commands::settings::AppSettings> for AsrConfig {
             qwen_local_model: settings.qwen_local_model.clone(),
             qwen_local_language: settings.qwen_local_language.clone(),
             qwen_local_use_dictionary: use_dictionary,
+            transcribe_local_model: settings.transcribe_local_model.clone(),
+            transcribe_local_language: settings.transcribe_local_language.clone(),
+            transcribe_local_use_dictionary: use_dictionary,
             coli_command_path: settings.coli_command_path.clone(),
             coli_sensevoice_model_path: settings.coli_sensevoice_model_path.clone(),
             coli_language: settings.coli_language.clone(),
@@ -701,12 +715,14 @@ impl AsrConfig {
             },
             // The `qwen-asr` CLI emits only a final line, so realtime is not
             // reachable through this transport.
-            AsrProviderType::QwenLocal => AsrProviderCapabilities {
-                supports_realtime: false,
-                supports_realtime_with_final_pass: false,
-                supports_batch: true,
-                supports_post_recording_batch_refine: false,
-            },
+            AsrProviderType::QwenLocal | AsrProviderType::TranscribeLocal => {
+                AsrProviderCapabilities {
+                    supports_realtime: false,
+                    supports_realtime_with_final_pass: false,
+                    supports_batch: true,
+                    supports_post_recording_batch_refine: false,
+                }
+            }
         }
     }
 
@@ -765,7 +781,7 @@ impl AsrConfig {
             AsrProviderType::StepAudio => AsrPipelineMode::Batch,
             AsrProviderType::Mimo => AsrPipelineMode::Batch,
             AsrProviderType::DeepSeek => AsrPipelineMode::Batch,
-            AsrProviderType::QwenLocal => AsrPipelineMode::Batch,
+            AsrProviderType::QwenLocal | AsrProviderType::TranscribeLocal => AsrPipelineMode::Batch,
             AsrProviderType::Coli if !self.coli_realtime => AsrPipelineMode::Batch,
             AsrProviderType::Coli
                 if self.coli_final_refinement_mode != crate::asr::ColiRefinementMode::Off =>
@@ -833,6 +849,16 @@ impl AsrConfig {
                 .and_then(|m| m.check_ready(&self.qwen_local_model));
             if let Err(error) = ready {
                 let message = super::managed_models::recognition_error_message(&error);
+                let mut failure = super::AsrFailure::configuration(self.provider_type, phase, error);
+                failure.display_message = message;
+                return Err(failure);
+            }
+        }
+        if self.provider_type == AsrProviderType::TranscribeLocal {
+            let ready = super::transcribe_models::TranscribeModels::global()
+                .and_then(|m| m.check_ready(&self.transcribe_local_model));
+            if let Err(error) = ready {
+                let message = super::transcribe_models::recognition_error_message(&error);
                 let mut failure = super::AsrFailure::configuration(self.provider_type, phase, error);
                 failure.display_message = message;
                 return Err(failure);
@@ -997,6 +1023,13 @@ impl AsrConfig {
                     "qwen_local_model",
                     "本地模型",
                     &self.qwen_local_model,
+                );
+            }
+            TranscribeLocal => {
+                require(
+                    "transcribe_local_model",
+                    "本地模型",
+                    &self.transcribe_local_model,
                 );
             }
             Coli => {

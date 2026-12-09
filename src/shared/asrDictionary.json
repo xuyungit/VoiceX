@@ -9,6 +9,7 @@
   "soniox": { "defaultEnabled": true, "channel": "native" },
   "stepaudio": { "defaultEnabled": true, "channel": "native" },
   "qwen-local": { "defaultEnabled": true, "channel": "prompt" },
+  "transcribe-local": { "defaultEnabled": true, "channel": "prompt" },
   "cohere": { "defaultEnabled": false, "channel": "unsupported" },
   "deepseek": { "defaultEnabled": false, "channel": "unsupported" },
   "baidu": { "defaultEnabled": false, "channel": "unsupported" },

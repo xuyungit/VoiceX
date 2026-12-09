@@ -433,6 +433,9 @@ impl HistoryService {
             AsrProviderType::QwenLocal => {
                 Self::format_provider_model("Local / Qwen3-ASR", &config.qwen_local_model)
             }
+            AsrProviderType::TranscribeLocal => {
+                Self::format_provider_model("Local / transcribe.cpp", &config.transcribe_local_model)
+            }
             AsrProviderType::Coli => match config.pipeline_mode() {
                 AsrPipelineMode::Batch => Some("Local / coli / batch / sensevoice".to_string()),
                 AsrPipelineMode::RealtimeWithFinalPass => match config.coli_final_refinement_mode {

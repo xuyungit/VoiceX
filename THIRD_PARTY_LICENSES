@@ -170,6 +170,41 @@ Qwen3-ASR model weights are downloaded separately from the official
 Qwen repositories on Hugging Face or ModelScope. They are licensed under
 Apache License 2.0: https://huggingface.co/Qwen/Qwen3-ASR-0.6B/blob/main/LICENSE
 
+---
+
+## Bundled Local ASR Engine (Cross-Platform: Windows & macOS)
+
+### transcribe.cpp 0.6.0 (src-tauri/vendor/transcribe-cpp/)
+
+Source: https://github.com/handy-computer/transcribe.cpp
+License: MIT (includes ggml, miniz, and silero_vad under MIT; see src-tauri/vendor/transcribe-cpp/licenses/)
+
+Copyright (c) 2026 The transcribe.cpp authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+GGUF model weights (Qwen3-ASR 0.6B) are downloaded separately from Hugging Face
+(handy-computer/Qwen3-ASR-0.6B-gguf) or HF Mirror and are licensed under
+Apache License 2.0.
+
+The bundled Silero VAD v6.2 model (src-tauri/vendor/transcribe-cpp/silero-vad-v6.2-F32.gguf,
+from snakers4/silero-vad / handy-computer/silero-vad-v6.2-gguf) is licensed under the MIT License.
+
 ## External Tools (not bundled)
 
 ### Coli (@marswave/coli)

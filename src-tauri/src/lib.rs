@@ -115,6 +115,7 @@ pub fn init_app(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     };
     std::fs::create_dir_all(&app_data_dir)?;
     asr::managed_models::ManagedModels::init(app.handle())?;
+    asr::transcribe_models::TranscribeModels::init(app.handle())?;
 
     let db_path = app_data_dir.join("voicex.db");
     log::info!("Database path: {:?}", db_path);
@@ -437,6 +438,10 @@ pub fn run() {
             commands::local_models::download_local_model,
             commands::local_models::pause_local_model_download,
             commands::local_models::delete_local_model,
+            commands::local_models::get_transcribe_model_status,
+            commands::local_models::download_transcribe_model,
+            commands::local_models::pause_transcribe_model_download,
+            commands::local_models::delete_transcribe_model,
             commands::settings::list_openai_models,
             commands::settings::list_gemini_models,
             commands::settings::get_llm_model_cache,

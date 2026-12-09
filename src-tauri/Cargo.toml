@@ -124,6 +124,8 @@ tauri-plugin-updater = "2"
 # Share the updater's reqwest 0.12 with model downloads and enable system proxy
 # support so both honour macOS/Windows proxy settings.
 reqwest-updater-proxy = { package = "reqwest", version = "0.12", default-features = false, features = ["system-proxy"] }
+# Runtime dynamic loading for the bundled transcribe.cpp C ABI library.
+libloading = "0.8"
 
 [patch.crates-io]
 rdev = { path = "vendor/rdev" }

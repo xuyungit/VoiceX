@@ -31,6 +31,8 @@ pub mod qwen_transcription_client;
 pub mod soniox_client;
 pub mod stepaudio_client;
 pub(crate) mod tencent_client;
+pub mod transcribe_local_client;
+pub mod transcribe_models;
 mod transcription;
 pub mod volc_auth;
 
@@ -62,6 +64,7 @@ pub use qwen_local_client::QwenLocalAsrClient;
 pub use qwen_transcription_client::QwenTranscriptionClient;
 pub use soniox_client::SonioxClient;
 pub use stepaudio_client::StepAudioTranscriptionClient;
+pub use transcribe_local_client::TranscribeLocalAsrClient;
 pub use transcription::{
     transcribe_audio_path, transcribe_audio_path_detailed, AsrTranscriptionOutcome,
 };

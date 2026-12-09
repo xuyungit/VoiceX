@@ -137,6 +137,10 @@ pub struct AppSettings {
     pub qwen_local_model: String,
     pub qwen_local_language: String,
     pub qwen_local_use_dictionary: bool, // Legacy fallback for asr_dictionary_enabled.
+
+    // Local ASR Provider: cross-platform transcribe.cpp (GGUF)
+    pub transcribe_local_model: String,
+    pub transcribe_local_language: String,
     // Local ASR Provider: `coli`
     pub coli_command_path: String,
     pub coli_sensevoice_model_path: String,
@@ -566,6 +570,8 @@ impl Default for AppSettings {
             qwen_local_model: crate::asr::managed_models::default_model(),
             qwen_local_language: "Chinese".to_string(),
             qwen_local_use_dictionary: true,
+            transcribe_local_model: crate::asr::transcribe_models::default_model(),
+            transcribe_local_language: "Chinese".to_string(),
             coli_command_path: String::new(),
             coli_sensevoice_model_path: String::new(),
             coli_language: "auto".to_string(),
@@ -759,6 +765,7 @@ fn probe_provider_name(provider: &crate::asr::AsrProviderType) -> &'static str {
         crate::asr::AsrProviderType::DeepSeek => "DeepSeek ASR",
         crate::asr::AsrProviderType::Coli => "Local Offline ASR (coli)",
         crate::asr::AsrProviderType::QwenLocal => "Local Offline ASR (Qwen3-ASR)",
+        crate::asr::AsrProviderType::TranscribeLocal => "Local Offline ASR (transcribe.cpp)",
     }
 }
 

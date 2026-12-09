@@ -1,0 +1,10 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "../THIRD_PARTY_LICENSES": "THIRD_PARTY_LICENSES",
+      "vendor/transcribe-cpp/macos-aarch64/*": "transcribe-cpp/",
+      "vendor/transcribe-cpp/silero-vad-v6.2-F32.gguf": "transcribe-cpp/silero-vad-v6.2-F32.gguf"
+    }
+  }
+}
