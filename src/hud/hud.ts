@@ -112,9 +112,6 @@ let lastNonEmptyText = "";
 /// dimmer.
 let partialCommitted = 0;
 let lastNonEmptyCommitted = 0;
-/// The text was typed. The check mark stays until the next session starts,
-/// whatever the session's reset reports in the meantime.
-let inserted = false;
 let batchPreviewVisible = false;
 let batchPreviewTimer: number | undefined;
 let currentLocale: "zh-CN" | "en-US" = "en-US";
@@ -123,7 +120,6 @@ let pendingMicLevel: MicrophoneLevel | null = null;
 let recordingBarsVisible = false;
 let micTimer: number | undefined;
 let lastMicSampleAt = -Infinity;
-let lastMicSignalAt = -Infinity;
 let lastHorizonActivity = NaN;
 let lastHorizonSignal = false;
 const miniBarHeights = miniWaveNodes.map(() => NaN);
@@ -302,7 +298,6 @@ const icons: Record<string, Element | null | undefined> = {
   wait: statusIcon?.querySelector(".icon-wait") ?? null,
   wand: statusIcon?.querySelector(".icon-wand") ?? null,
   speaking: statusIcon?.querySelector(".icon-speaking") ?? null,
-  check: statusIcon?.querySelector(".icon-check") ?? null,
   alert: statusIcon?.querySelector(".icon-alert") ?? null,
 };
 
@@ -418,23 +413,23 @@ function applyWaveformVisibility(compactRead: boolean, hasVisibleText = false) {
       lastHorizonActivity = NaN;
     } else if (wasHidden) {
       const now = performance.now();
-      paintHorizonMeter(lastMicHeights, hasRecentMicSignal(now), false);
+      paintHorizonMeter(lastMicHeights, now < recordingMeter.signalUntilMs, false);
     }
   }
   if (waveformBars) {
     const wasHidden = waveformBars.hidden;
-    waveformBars.hidden = silent || !compactRead || !isReadingMode() || !hasRecentLevel() || inserted;
+    waveformBars.hidden = silent || !compactRead || !isReadingMode() || !hasRecentLevel();
     if (wasHidden !== waveformBars.hidden) fitCapsuleSize();
   }
   syncWaveformAnimation();
 }
 
 function isDictationRecording() {
-  return (hudPresentation === "stream" || hudPresentation === "batch") && isRecordingMode() && !inserted;
+  return (hudPresentation === "stream" || hudPresentation === "batch") && isRecordingMode();
 }
 
 function showsStreamHorizon(hasVisibleText: boolean) {
-  return hudPresentation === "stream" && isRecordingMode() && !inserted && hasVisibleText && silenceNotice.hidden;
+  return hudPresentation === "stream" && isRecordingMode() && hasVisibleText && silenceNotice.hidden;
 }
 
 function showsDictationBars(hasVisibleText: boolean) {
@@ -447,15 +442,13 @@ function setLayoutMode(compactRead: boolean, hasVisibleText: boolean) {
   document.body.classList.toggle("compact-read-error", isCompactRead() && currentMode === "error");
   document.body.classList.toggle("caption-mode", isCaptionMode());
 
-  document.body.classList.toggle("inserted", inserted);
-  if (inserted) showIcon("check");
   const streamHorizon = showsStreamHorizon(hasVisibleText);
-  const textOnly = hasVisibleText && !compactRead && !isCaptionMode() && !inserted &&
+  const textOnly = hasVisibleText && !compactRead && !isCaptionMode() &&
     (streamHorizon || currentMode === "recognizing" || currentMode === "correcting" || currentMode === "idle");
   document.body.classList.toggle("dictation-text-only", textOnly);
   if (statusIcon) {
     statusIcon.hidden =
-      silenceNotice.hidden && !inserted && (textOnly || (compactRead && !isReadingMode()) || isDictationRecording());
+      silenceNotice.hidden && (textOnly || (compactRead && !isReadingMode()) || isDictationRecording());
   }
   applyWaveformVisibility(compactRead, hasVisibleText);
 }
@@ -627,10 +620,6 @@ function animateWaveform(time: number) {
   waveformFrameId = window.requestAnimationFrame(animateWaveform);
 }
 
-function hasRecentMicSignal(now: number) {
-  return lastMicSignalAt > 0 && now <= Math.max(recordingMeter.releaseAtMs, lastMicSignalAt + 150);
-}
-
 function paintHorizonMeter(heights: readonly number[], signalPresent: boolean, settled: boolean) {
   if (!horizonMeter || horizonMeter.hidden) return;
   const act = !signalPresent ? 0 : reduceMotion ? 0.22 : settled ? 0 : horizonActivity(heights);
@@ -655,11 +644,9 @@ function renderRecordingBars() {
   const now = performance.now();
   const frame = pendingMicLevel;
   pendingMicLevel = null;
-  if (frame) {
-    lastMicSampleAt = now;
-    if (frame.level > 0) lastMicSignalAt = now;
-  }
+  if (frame) lastMicSampleAt = now;
   const heights = recordingMeter.sample(frame, now);
+  const signalPresent = now < recordingMeter.signalUntilMs;
   lastMicHeights = heights;
   const aboveRest = heights.some(height => height > REST_HEIGHT_PX + MIC_HEIGHT_STEP_PX);
   const settled = !frame && !aboveRest;
@@ -672,11 +659,13 @@ function renderRecordingBars() {
     });
   }
   if (horizonMeter && !horizonMeter.hidden) {
-    paintHorizonMeter(heights, hasRecentMicSignal(now), settled);
+    paintHorizonMeter(heights, signalPresent, settled);
   }
-  // Input drives both metering and painting. Wake separately only to finish
-  // the release if a device stops delivering samples while the HUD is open.
-  if (aboveRest) {
+  // A quiet input can light the horizon even when all five bars are at rest.
+  // Recheck at the last nonzero frame's deadline if no new input wakes us.
+  if (signalPresent) {
+    micTimer = window.setTimeout(renderRecordingBars, Math.ceil(recordingMeter.signalUntilMs - now));
+  } else if (aboveRest) {
     const holdRemaining = Math.max(0, recordingMeter.releaseAtMs - now);
     micTimer = window.setTimeout(renderRecordingBars, holdRemaining + 1000 / 30);
   }
@@ -703,10 +692,10 @@ function cancelBatchPreviewTimer() {
 }
 
 function updateBatchPreview(hasText: boolean) {
-  if (hudPresentation !== "batch" || currentMode !== "correcting" || !hasText || inserted || exiting) {
+  if (hudPresentation !== "batch" || currentMode !== "correcting" || !hasText || exiting) {
     if (batchPreviewTimer !== undefined) cancelBatchPreviewTimer();
   } else if (!batchPreviewVisible && batchPreviewTimer === undefined) {
-    // A quick correction goes straight to the check without flashing a wide capsule.
+    // Keep the capsule compact when correction finishes before the preview opens.
     batchPreviewTimer = window.setTimeout(() => {
       batchPreviewTimer = undefined;
       batchPreviewVisible = true;
@@ -733,7 +722,7 @@ function renderTranscript() {
   updateBatchPreview(!!rawText);
   const compactRead = isCompactRead() && !showError;
 
-  const showSilence = openingSilenceDevice !== null && !inserted &&
+  const showSilence = openingSilenceDevice !== null &&
     isRecordingMode() &&
     (hudPresentation === "batch" || (hudPresentation === "stream" && !rawText));
   silenceNotice.hidden = !showSilence;
@@ -1140,12 +1129,6 @@ async function initListeners() {
     },
   );
 
-  await add("state:inserted", () => {
-    inserted = true;
-    statusIcon?.classList.remove("animating");
-    renderTranscript();
-  });
-
   // window.rs orders the window out once the capsule has faded.
   await add("hud:exit", () => {
     exiting = true;
@@ -1199,7 +1182,6 @@ async function initListeners() {
       recordingBarsVisible = false;
       recordingMeter = new RecordingLevelMeter();
       pendingMicLevel = null;
-      lastMicSignalAt = -Infinity;
       lastHorizonActivity = NaN;
       lastHorizonSignal = false;
       lastMicHeights = miniWaveNodes.map(() => REST_HEIGHT_PX);
@@ -1207,7 +1189,6 @@ async function initListeners() {
         readingLevel = 0;
         smoothedReadingLevel = 0;
       }
-      inserted = false;
       openingSilenceDevice = null;
       capsuleSnapNext = true;
       capsuleFloorWidth = 0;

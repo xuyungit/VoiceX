@@ -34,7 +34,6 @@ impl SessionController {
             return;
         }
         state.final_injected = true;
-        state.final_typed = outcome == InjectionOutcome::Dispatched;
         state.injection_in_progress = false;
 
         let effective_target_app = if outcome == InjectionOutcome::Dispatched {
@@ -77,11 +76,10 @@ impl SessionController {
         state.injection_in_progress = false;
         if state.session_state == HotkeySessionState::Finalizing {
             match outcome {
-                // The text is in: confirm it, then leave without lingering.
-                InjectionOutcome::Dispatched => self.confirm_inserted_and_reset_state(state),
-                // The text is in history either way; say it did not arrive.
                 InjectionOutcome::Failed => self.show_injection_failure(state),
-                InjectionOutcome::NotAttempted => self.hide_hud_and_reset_state(state),
+                InjectionOutcome::Dispatched | InjectionOutcome::NotAttempted => {
+                    self.hide_hud_and_reset_state(state)
+                }
             }
         } else if outcome == InjectionOutcome::Failed {
             log::warn!("Injection failed after its session moved on; nothing to report it on");
@@ -150,11 +148,7 @@ impl SessionController {
             }
         }
         // Hide the HUD before resetting state so users don't see the placeholder flash.
-        if state.final_typed {
-            self.confirm_inserted_and_reset_state(state);
-        } else {
-            self.hide_hud_and_reset_state(state);
-        }
+        self.hide_hud_and_reset_state(state);
     }
 
     pub fn on_recording_timeout_state(&self, state: &mut AppState) {

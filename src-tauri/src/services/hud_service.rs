@@ -7,11 +7,8 @@ use crate::hud::{
     COMPACT_READ_HUD_WIDTH, DICTATION_HUD_HEIGHT, DICTATION_HUD_WIDTH,
 };
 
-/// How long the page takes to fade the capsule out (`hud.ts`, `HUD_EXIT_MS`)
-/// before the window is ordered out.
+/// Match the capsule's opacity transition in `hud.css` before hiding the window.
 const HUD_EXIT_MS: u64 = 180;
-/// How long the check mark stays after the text is typed, before the exit.
-const HUD_INSERTED_HOLD_MS: u64 = 320;
 use crate::state::{ProcessingIntent, RecordingStyle};
 use crate::tts::SpeechProgress;
 
@@ -178,57 +175,24 @@ impl HudService {
     /// was the previous session's capsule, shown for a frame before the new
     /// one replaced it; after the fade it is an empty frame.
     pub fn hide(&self) {
-        self.exit_after(0);
-    }
-
-    /// The text is typed: show the check mark, then leave.
-    pub fn finish_inserted(&self) {
-        let _ = self.app_handle.emit_to("hud", "state:inserted", json!({}));
-        self.exit_after(HUD_INSERTED_HOLD_MS);
-    }
-
-    /// Start the fade `delay_ms` from now, and order the window out once it
-    /// has played.
-    ///
-    /// Every step checks the window generation under its lock and acts while
-    /// still holding it, so a `show()` (which bumps the generation) lands
-    /// either before a step, which then stands down, or after it, and its
-    /// presentation event reaches the page after this exit and cancels it.
-    /// Checking and then acting outside the lock would let a stale exit reach
-    /// the page after the new session's presentation, and leave its capsule
-    /// transparent.
-    fn exit_after(&self, delay_ms: u64) {
         let generation = {
             let mut guard = self
                 .window_generation
                 .lock()
                 .expect("HUD window generation mutex poisoned");
             *guard += 1;
-            // An immediate exit is sent before this returns, so it reaches
-            // the page ahead of the state reset the caller emits next: the
-            // page freezes what it shows during the fade.
-            if delay_ms == 0 {
-                let _ = self.app_handle.emit_to("hud", "hud:exit", json!({}));
-            }
+            // Freeze the visible content before the caller resets the session.
+            let _ = self.app_handle.emit_to("hud", "hud:exit", json!({}));
             *guard
         };
         let this = self.clone();
         tauri::async_runtime::spawn(async move {
-            let lock = || {
-                this.window_generation
-                    .lock()
-                    .expect("HUD window generation mutex poisoned")
-            };
-            if delay_ms > 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-                let guard = lock();
-                if *guard != generation {
-                    return;
-                }
-                let _ = this.app_handle.emit_to("hud", "hud:exit", json!({}));
-            }
             tokio::time::sleep(std::time::Duration::from_millis(HUD_EXIT_MS)).await;
-            let guard = lock();
+            // A new show during the fade owns the window now.
+            let guard = this
+                .window_generation
+                .lock()
+                .expect("HUD window generation mutex poisoned");
             if *guard == generation {
                 hud::hide_hud(&this.app_handle);
             }

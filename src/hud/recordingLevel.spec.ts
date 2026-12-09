@@ -60,3 +60,16 @@ export function horizonActivityTracksRestSpeechAndPeak() {
   check(speech > 0.5 && speech < 0.9, "Everyday speech sits cleanly in mid-high range");
   check(horizonActivity([MAX_HEIGHT_PX, MAX_HEIGHT_PX, MAX_HEIGHT_PX, MAX_HEIGHT_PX, MAX_HEIGHT_PX]) === 1, "Full bars reach 1");
 }
+
+export function onlyNonzeroInputExtendsHorizonVisibility() {
+  const meter = new RecordingLevelMeter();
+  const silence = { level: 0, intervalMs: 20, bands: Array(5).fill(-120) };
+  meter.sample(silence, 0);
+  check(meter.signalUntilMs === 0, "Digital silence must start dark");
+  meter.sample(frame(-87), 20);
+  for (let t = 40; t <= 2000; t += 20) meter.sample(silence, t);
+  check(meter.signalUntilMs === 170, "Silent frames must not keep the horizon lit");
+  meter.sample(frame(-87, 500), 2020);
+  meter.sample(null, 2700);
+  check(meter.signalUntilMs === 2570, "Use the last nonzero frame's device cadence even after a disconnect");
+}

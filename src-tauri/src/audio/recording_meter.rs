@@ -2,7 +2,7 @@
 use std::f32::consts::TAU;
 use symphonia::core::dsp::{complex::Complex, fft::Fft};
 
-const WINDOW: usize = 1024;
+const MIN_WINDOW: usize = 1024;
 const BAND_EDGES: [usize; 6] = [70, 200, 450, 1000, 2200, 8000];
 
 #[derive(Debug, Clone, Copy)]
@@ -23,10 +23,10 @@ impl MicrophoneLevel {
 pub(super) struct RecordingSpectrum {
     sample_rate: u32,
     fft: Fft,
-    window: [f32; WINDOW],
+    window: Vec<f32>,
     bins: [usize; 6],
-    pcm: [i16; WINDOW],
-    scratch: [Complex; WINDOW],
+    pcm: Vec<i16>,
+    scratch: Vec<Complex>,
     cursor: usize,
     hop: usize,
     until_next: usize,
@@ -36,17 +36,26 @@ pub(super) struct RecordingSpectrum {
 impl RecordingSpectrum {
     pub fn new(sample_rate: u32) -> Self {
         let hop = (sample_rate as usize / 50).max(1);
+        // Cover every sample between reports. Keep the calibrated 1024-point
+        // window at ordinary device rates, even when the hop is shorter.
+        let window_size = MIN_WINDOW.max(hop.next_power_of_two());
         Self {
             sample_rate,
-            fft: Fft::new(WINDOW),
+            fft: Fft::new(window_size),
             // Blackman window, matching the Web Audio analyser in the prototype.
-            window: std::array::from_fn(|i| {
-                let angle = TAU * i as f32 / WINDOW as f32;
-                0.42 - 0.5 * angle.cos() + 0.08 * (2.0 * angle).cos()
+            window: (0..window_size)
+                .map(|i| {
+                    let angle = TAU * i as f32 / window_size as f32;
+                    0.42 - 0.5 * angle.cos() + 0.08 * (2.0 * angle).cos()
+                })
+                .collect(),
+            bins: BAND_EDGES.map(|hz| {
+                (hz * window_size)
+                    .div_ceil(sample_rate as usize)
+                    .min(window_size / 2)
             }),
-            bins: BAND_EDGES.map(|hz| (hz * WINDOW).div_ceil(sample_rate as usize).min(WINDOW / 2)),
-            pcm: [0; WINDOW],
-            scratch: [Complex::new(0.0, 0.0); WINDOW],
+            pcm: vec![0; window_size],
+            scratch: vec![Complex::new(0.0, 0.0); window_size],
             cursor: 0,
             hop,
             until_next: hop,
@@ -64,9 +73,15 @@ impl RecordingSpectrum {
         let interval_ms = 1000.0 * samples.len().max(self.hop) as f32 / self.sample_rate as f32;
         let mut peak_energy = None;
         while !samples.is_empty() {
-            let count = samples.len().min(self.until_next).min(WINDOW - self.cursor);
+            let count = samples
+                .len()
+                .min(self.until_next)
+                .min(self.pcm.len() - self.cursor);
             self.pcm[self.cursor..self.cursor + count].copy_from_slice(&samples[..count]);
-            self.cursor = (self.cursor + count) % WINDOW;
+            self.cursor += count;
+            if self.cursor == self.pcm.len() {
+                self.cursor = 0;
+            }
             samples = &samples[count..];
             self.until_next -= count;
             if self.until_next == 0 || (!self.started && samples.is_empty()) {
@@ -100,12 +115,13 @@ impl RecordingSpectrum {
                 ..MicrophoneLevel::SILENT
             };
         }
-        let mean = energy / (WINDOW as f32 * 32768.0_f32.powi(2));
+        let window_size = self.pcm.len();
+        let mean = energy / (window_size as f32 * 32768.0_f32.powi(2));
         self.fft.fft_inplace(&mut self.scratch);
         let mut total = 0.0;
         let mut powers = [0.0; 5];
         let mut band = 0;
-        for (i, bin) in self.scratch[..WINDOW / 2].iter().enumerate() {
+        for (i, bin) in self.scratch[..window_size / 2].iter().enumerate() {
             let power = bin.re * bin.re + bin.im * bin.im;
             total += power;
             while band < powers.len() && i >= self.bins[band + 1] {
@@ -148,6 +164,33 @@ mod tests {
                     frame.bands
                 );
                 assert!(frame.bands.iter().all(|b| *b <= frame.bands[band]));
+            }
+        }
+    }
+
+    #[test]
+    fn short_tones_are_metered_across_the_entire_hop() {
+        for rate in [48_000, 96_000, 192_000] {
+            let hop = rate / 50;
+            let burst = rate / 200; // 5 ms
+            for offset in [0, hop / 4, hop / 2, hop - burst] {
+                let mut meter = RecordingSpectrum::new(rate as u32);
+                meter.push(&vec![0; hop]).unwrap();
+                let mut pcm = vec![0; hop];
+                for (i, sample) in pcm[offset..offset + burst].iter_mut().enumerate() {
+                    *sample = (12_000.0 * (TAU * 700.0 * i as f32 / rate as f32).sin()) as i16;
+                }
+                let frames: Vec<_> = pcm.chunks(137).filter_map(|c| meter.push(c)).collect();
+                assert_eq!(frames.len(), 1, "{rate} Hz must keep the 20 ms cadence");
+                let frame = frames[0];
+                assert!(
+                    frame.level > 0.1,
+                    "missed burst at {rate} Hz, offset {offset}"
+                );
+                assert!(
+                    frame.bands[2] > -25.0,
+                    "missing band power at {rate} Hz, offset {offset}"
+                );
             }
         }
     }

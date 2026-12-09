@@ -36,7 +36,6 @@
     --hud-recognizing: #4f8cff;
     --hud-polishing: #8f9cff;
     --hud-error: #f87171;
-    --hud-done: #34c759;
     --hud-warning: #f5a524;
 
     /* The capsule's size follows its content (hud.ts `fitCapsuleSize`). */
@@ -218,24 +217,6 @@ body.error .status-icon {
     color: var(--hud-error);
 }
 
-/* The text was typed: a check mark in place of whatever was showing. */
-body.inserted .status-icon {
-    color: var(--hud-done);
-    animation: check-in 240ms cubic-bezier(0.3, 1.5, 0.5, 1) both;
-}
-
-@keyframes check-in {
-    from {
-        opacity: 0;
-        transform: scale(0.5);
-    }
-
-    to {
-        opacity: 1;
-        transform: none;
-    }
-}
-
 .status-icon.animating {
     animation: breathe 1.6s ease-in-out infinite;
 }
@@ -286,7 +267,7 @@ body.batch-preview .text-area {
    a brief breath before the next cycle. `300%` width + `no-repeat` ensures
    exactly one highlight crosses from off-left (`100%`) to off-right (`0%`)
    with zero tile-wrap double-flashes. */
-body.correcting:not(.compact-read-mode):not(.caption-mode):not(.inserted) .text-area {
+body.correcting:not(.compact-read-mode):not(.caption-mode) .text-area {
     background-image: linear-gradient(105deg,
             rgba(255, 255, 255, 0.56) 0%,
             rgba(255, 255, 255, 0.56) 36%,
@@ -303,7 +284,7 @@ body.correcting:not(.compact-read-mode):not(.caption-mode):not(.inserted) .text-
     animation: shimmer 1.65s infinite;
 }
 
-body.correcting:not(.compact-read-mode):not(.caption-mode):not(.inserted) .text-area span {
+body.correcting:not(.compact-read-mode):not(.caption-mode) .text-area span {
     color: transparent;
 }
 
@@ -602,12 +583,11 @@ body.caption-mode .text-area {
         transition: none;
     }
 
-    body.inserted .status-icon,
     .icon-wait,
     .horizon-meter,
     body.recognizing.dictation-text-only .text-area,
     .status-icon.animating,
-    body.correcting:not(.compact-read-mode):not(.caption-mode):not(.inserted) .text-area {
+    body.correcting:not(.compact-read-mode):not(.caption-mode) .text-area {
         animation: none;
     }
 }

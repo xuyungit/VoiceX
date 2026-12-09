@@ -58,6 +58,7 @@ export class RecordingLevelMeter {
   private envelope = ZERO.slice();
   private output = ZERO.slice();
   releaseAtMs = 0;
+  signalUntilMs = 0;
   private lastInputMs: number | null = null;
   private lastUpdateMs = 0;
 
@@ -122,6 +123,7 @@ export class RecordingLevelMeter {
       this.lastInputMs = nowMs;
       // Remote Desktop can deliver 500 ms of input in one callback.
       this.releaseAtMs = nowMs + Math.max(MIC_LEVEL_HOLD_MS, frame.intervalMs + 50);
+      if (frame.level > 0) this.signalUntilMs = this.releaseAtMs;
     }
     this.lastUpdateMs = nowMs;
     return this.output.map(value => REST_HEIGHT_PX + (MAX_HEIGHT_PX - REST_HEIGHT_PX) * value);
