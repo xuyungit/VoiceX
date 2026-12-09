@@ -39,14 +39,14 @@ impl HudWidth {
     }
 }
 
-/// Stream dictation: the capsule grows with the transcript up to half the
+/// Dictation: the capsule grows with the transcript up to half the
 /// screen width, two 22-point lines plus 9-point padding tall.
-pub const STREAM_HUD_WIDTH: HudWidth = HudWidth::ScreenShare(0.5);
-pub const STREAM_HUD_HEIGHT: f64 = 102.0;
-/// Batch dictation and reads without captions: a 36-point waveform capsule.
+pub const DICTATION_HUD_WIDTH: HudWidth = HudWidth::ScreenShare(0.5);
+pub const DICTATION_HUD_HEIGHT: f64 = 102.0;
+/// Reading without captions uses a 36-point capsule.
 /// The window leaves room for the widest it becomes, a two-line error.
-pub const BATCH_HUD_WIDTH: HudWidth = HudWidth::Points(480.0);
-pub const BATCH_HUD_HEIGHT: f64 = 96.0;
+pub const COMPACT_READ_HUD_WIDTH: HudWidth = HudWidth::Points(480.0);
+pub const COMPACT_READ_HUD_HEIGHT: f64 = 96.0;
 /// A read with captions: the sentence being spoken and nothing else, laid out
 /// like a film subtitle — 80% of the screen wide, two 26-point lines tall.
 pub const CAPTION_HUD_WIDTH: HudWidth = HudWidth::ScreenShare(0.8);
@@ -77,8 +77,8 @@ struct HudLayout {
 /// desired one would freeze the error in place (refresh would compute the
 /// same wrong size forever).
 static DESIRED_LAYOUT: std::sync::Mutex<HudLayout> = std::sync::Mutex::new(HudLayout {
-    width: STREAM_HUD_WIDTH,
-    height: STREAM_HUD_HEIGHT,
+    width: DICTATION_HUD_WIDTH,
+    height: DICTATION_HUD_HEIGHT,
 });
 
 fn desired_layout() -> HudLayout {
@@ -566,8 +566,8 @@ mod tests {
     fn every_presentation_size_survives_the_clamp() {
         for screen_width in [1280.0, 1440.0, 1728.0, 2560.0, 3840.0] {
             for (width, height) in [
-                (STREAM_HUD_WIDTH, STREAM_HUD_HEIGHT),
-                (BATCH_HUD_WIDTH, BATCH_HUD_HEIGHT),
+                (DICTATION_HUD_WIDTH, DICTATION_HUD_HEIGHT),
+                (COMPACT_READ_HUD_WIDTH, COMPACT_READ_HUD_HEIGHT),
                 (CAPTION_HUD_WIDTH, CAPTION_HUD_HEIGHT),
             ] {
                 let width = width.resolve(screen_width);
