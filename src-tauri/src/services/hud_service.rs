@@ -3,8 +3,8 @@ use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter};
 
 use crate::hud::{
-    self, HudWidth, BATCH_HUD_HEIGHT, BATCH_HUD_WIDTH, CAPTION_HUD_HEIGHT, CAPTION_HUD_WIDTH,
-    STREAM_HUD_HEIGHT, STREAM_HUD_WIDTH,
+    self, HudWidth, CAPTION_HUD_HEIGHT, CAPTION_HUD_WIDTH, COMPACT_READ_HUD_HEIGHT,
+    COMPACT_READ_HUD_WIDTH, DICTATION_HUD_HEIGHT, DICTATION_HUD_WIDTH,
 };
 
 /// How long the page takes to fade the capsule out (`hud.ts`, `HUD_EXIT_MS`)
@@ -23,9 +23,10 @@ pub enum HudPresentation {
     /// Streaming dictation: the live transcript in a capsule that grows
     /// with it, up to half the screen width.
     Stream,
-    /// Batch dictation and reads without captions: the compact capsule,
-    /// where the waveform or the reading icon is all there is to show.
+    /// Batch dictation: the same capsule, with a preview during correction.
     Batch,
+    /// A read without captions: its icon and playback level.
+    CompactRead,
     /// A read with captions: the sentence being spoken, drawn large, and
     /// nothing else — no icon, no chip, no bars.
     Caption,
@@ -36,6 +37,7 @@ impl HudPresentation {
         match self {
             HudPresentation::Stream => "stream",
             HudPresentation::Batch => "batch",
+            HudPresentation::CompactRead => "compact_read",
             HudPresentation::Caption => "caption",
         }
     }
@@ -44,8 +46,10 @@ impl HudPresentation {
     /// logical points.
     fn bounds(self) -> (HudWidth, f64) {
         match self {
-            HudPresentation::Stream => (STREAM_HUD_WIDTH, STREAM_HUD_HEIGHT),
-            HudPresentation::Batch => (BATCH_HUD_WIDTH, BATCH_HUD_HEIGHT),
+            HudPresentation::Stream | HudPresentation::Batch => {
+                (DICTATION_HUD_WIDTH, DICTATION_HUD_HEIGHT)
+            }
+            HudPresentation::CompactRead => (COMPACT_READ_HUD_WIDTH, COMPACT_READ_HUD_HEIGHT),
             HudPresentation::Caption => (CAPTION_HUD_WIDTH, CAPTION_HUD_HEIGHT),
         }
     }
@@ -464,6 +468,7 @@ mod tests {
         assert_eq!(ReadingSource::Clipboard.as_str(), "clipboard");
         assert_eq!(HudPresentation::Stream.as_str(), "stream");
         assert_eq!(HudPresentation::Batch.as_str(), "batch");
+        assert_eq!(HudPresentation::CompactRead.as_str(), "compact_read");
         assert_eq!(HudPresentation::Caption.as_str(), "caption");
     }
 }

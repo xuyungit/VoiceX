@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import zhCN from "../i18n/locales/zh-CN";
 import enUS from "../i18n/locales/en-US";
 import { trimCaptionPunctuation } from "../utils/text";
+import { MIC_LEVEL_HOLD_MS, recordingBarScale, RecordingLevelMeter } from "./recordingLevel";
 
 const hudCapsule = document.getElementById("hudCapsule");
 const statusIcon = document.getElementById("statusIcon");
@@ -29,8 +30,7 @@ if (!hudCapsule || !statusIcon || !countdown || !textArea || !intentChip || !wav
 }
 
 const WAVEFORM_BAR_COUNT = 15;
-/// Stream dictation's mini waveform: the level spread over five bars, tallest
-/// in the middle.
+/// Both dictation modes spread microphone activity over the same five bars.
 const MINI_WAVE_SHAPE = [0.55, 0.85, 1, 0.8, 0.6];
 const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -96,7 +96,7 @@ let openingSilenceDevice: string | null = null;
 let currentErrorCode: string | null = null;
 let currentIntent: "assistant" | "translate_en" = "assistant";
 /// Fixed for a session by the backend: the window is sized to match.
-let hudPresentation: "stream" | "batch" | "caption" = "stream";
+let hudPresentation: "stream" | "batch" | "compact_read" | "caption" = "stream";
 /// The sentence being spoken, shown in place of the transcript while a read
 /// runs with captions. Empty until the first sentence is heard; the last one
 /// stays through the linger and is cleared once the window has hidden.
@@ -112,38 +112,36 @@ let lastNonEmptyCommitted = 0;
 /// The text was typed. The check mark stays until the next session starts,
 /// whatever the session's reset reports in the meantime.
 let inserted = false;
+let batchPreviewVisible = false;
+let batchPreviewTimer: number | undefined;
 let currentLocale: "zh-CN" | "en-US" = "en-US";
-let currentAudioLevel = 0;
-let smoothedAudioLevel = 0;
+let recordingMeter = new RecordingLevelMeter();
+let pendingMicRms: number | null = null;
+let readingLevel = 0;
+let smoothedReadingLevel = 0;
 let waveformFrameId = 0;
 let waveformLastFrameTime = 0;
 let waveformShiftAccumulator = 0;
 const MAX_LINES = 2;
+const BATCH_PREVIEW_DELAY_MS = 150;
 // A caption is a film subtitle: at most two lines, as wide as 80% of the
 // screen. A piece that wraps past two lines loses its head to the ellipsis.
 const CAPTION_MAX_LINES = 2;
 const CAPTION_SCREEN_WIDTH_FRACTION = 0.8;
-/// A streaming transcript's capsule grows with the text up to this share of
+/// A dictation capsule grows with the text up to this share of
 /// the screen, then wraps to its second line.
-const STREAM_SCREEN_WIDTH_FRACTION = 0.5;
+const DICTATION_SCREEN_WIDTH_FRACTION = 0.5;
 /// Transparent margin around the capsule, for its shadow. Must match
 /// `--hud-pad` in hud.css and `HUD_SHADOW_PAD` in window.rs.
 const HUD_PAD = 20;
 const ELLIPSIS = "\u2026";
 const WAVEFORM_ATTACK = 0.4;
 const WAVEFORM_RELEASE = 0.15;
-const WAVEFORM_GAIN = 6.5;
-/// Display gain for reading, whose output is far hotter than a microphone's.
-/// Derived from measured output RMS rather than picked by eye — see
-/// `handleAudioLevelUpdate`.
+/// A real read had median RMS 0.061 and peak 0.146.
 const READING_WAVEFORM_GAIN = 2.4;
 /// Seconds of level history the bars span, newest on the right.
 const WAVEFORM_HISTORY_SECONDS = 1.1;
-/// Seconds a processing pulse takes to cross the bars.
-const WAVEFORM_PROCESSING_SWEEP_SECONDS = 0.8;
 const WAVEFORM_HISTORY_SCROLL_SPEED = WAVEFORM_BAR_COUNT / WAVEFORM_HISTORY_SECONDS;
-const WAVEFORM_PROCESSING_SCROLL_SPEED =
-  WAVEFORM_BAR_COUNT / WAVEFORM_PROCESSING_SWEEP_SECONDS;
 const WAVEFORM_IDLE_FLOOR = 0.04;
 const WAVEFORM_MIN_SCALE = 0.16;
 
@@ -183,17 +181,18 @@ function getTextMeasureEl() {
   return el;
 }
 
-/// The widest the capsule may become. Stream and caption windows are a share
+/// The widest the capsule may become. Dictation and caption windows are a share
 /// of the screen, sized by window.rs (`HudWidth::ScreenShare`) before they are
 /// shown; the text is wrapped against that same share rather than the
 /// window's width, which can reach the page after the first render does. A
-/// batch window has a fixed width.
+/// compact read window has a fixed width.
 function capsuleMaxWidth() {
   if (isCaptionMode()) {
     return Math.floor(window.screen.width * CAPTION_SCREEN_WIDTH_FRACTION);
   }
-  if (hudPresentation === "stream") {
-    return Math.floor(window.screen.width * STREAM_SCREEN_WIDTH_FRACTION);
+  if (hudPresentation === "stream" || hudPresentation === "batch") {
+    const halfScreen = Math.floor(window.screen.width * DICTATION_SCREEN_WIDTH_FRACTION);
+    return Math.min(window.innerWidth - 2 * HUD_PAD, halfScreen);
   }
   return window.innerWidth - 2 * HUD_PAD;
 }
@@ -233,6 +232,7 @@ function updateTextAreaMaxWidth() {
 
   const measureEl = getTextMeasureEl();
   measureEl.style.width = `${Math.max(1, textAreaMaxWidth)}px`;
+  measureEl.style.whiteSpace = style.whiteSpace;
   measureEl.style.font = style.font;
   measureEl.style.fontFamily = style.fontFamily;
   measureEl.style.fontSize = style.fontSize;
@@ -254,31 +254,31 @@ function fitText(text: string): string {
   if (!text) return text;
   const measureEl = getTextMeasureEl();
   const maxHeight = textAreaLineHeight * maxLines() + 1;
-  const fits = (candidate: string) => {
-    measureEl.textContent = candidate;
-    return measureEl.scrollHeight <= maxHeight;
-  };
+  const batch = hudPresentation === "batch" && currentMode !== "error";
+  if (batch) text = text.replace(/\s+/gu, " ");
+  measureEl.textContent = text;
+  if (measureEl.scrollHeight <= maxHeight) return text;
 
-  if (fits(text)) return text;
-
-  const keepPrefix = currentMode === "error";
-  let lo = 0;
-  let hi = text.length;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    const candidate = keepPrefix
-      ? `${text.slice(0, mid).trimEnd()}${ELLIPSIS}`
-      : `${ELLIPSIS}${text.slice(-mid)}`;
-    if (fits(candidate)) {
-      lo = mid;
-    } else {
-      hi = mid - 1;
+  // Cut at code point boundaries, including emoji and supplementary CJK.
+  const chars = Array.from(text);
+  function fitEdge(prefix: boolean, height: number) {
+    const piece = (count: number) => prefix
+      ? chars.slice(0, count).join("").trimEnd() + ELLIPSIS
+      : ELLIPSIS + chars.slice(chars.length - count).join("");
+    let lo = 0, hi = chars.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      measureEl.textContent = piece(mid);
+      if (measureEl.scrollHeight <= height) lo = mid;
+      else hi = mid - 1;
     }
+    return piece(lo);
   }
-  if (lo <= 0) return ELLIPSIS;
-  return keepPrefix
-    ? `${text.slice(0, lo).trimEnd()}${ELLIPSIS}`
-    : `${ELLIPSIS}${text.slice(-lo)}`;
+  if (batch) {
+    const line = textAreaLineHeight + 1;
+    return fitEdge(true, line) + "\n" + fitEdge(false, line);
+  }
+  return fitEdge(currentMode === "error", maxHeight);
 }
 
 window.addEventListener("resize", () => {
@@ -359,11 +359,8 @@ function showIcon(name: keyof typeof icons) {
   icons[name]?.classList.add("active");
 }
 
-function isBatchWaveMode() {
-  return (
-    hudPresentation === "batch" &&
-    (currentMode === "push_to_talk" || currentMode === "hands_free")
-  );
+function isRecordingMode() {
+  return currentMode === "push_to_talk" || currentMode === "hands_free";
 }
 
 /// A read showing its captions uses the text layout, not the compact card.
@@ -371,8 +368,8 @@ function isCaptionMode() {
   return hudPresentation === "caption";
 }
 
-function isCompactBatchMode() {
-  return hudPresentation === "batch" || (isReadingMode() && !isCaptionMode());
+function isCompactRead() {
+  return hudPresentation === "compact_read" || (isReadingMode() && !isCaptionMode());
 }
 
 function isReadingMode() {
@@ -387,8 +384,8 @@ function hasRecentLevel() {
   return lastLevelAt > 0 && performance.now() - lastLevelAt < 500;
 }
 
-function currentCompactBatchMode() {
-  return isCompactBatchMode() && currentMode !== "error";
+function currentCompactRead() {
+  return isCompactRead() && currentMode !== "error";
 }
 
 /// Whether the bars are drawn right now.
@@ -398,46 +395,42 @@ function currentCompactBatchMode() {
 /// the render that switches to the speaking state. Computing it only at render
 /// time left the bars hidden for the whole read and revealed them for the last
 /// 400 ms, once the closing render happened to run with a level in hand.
-function applyWaveformVisibility(compactBatchMode: boolean) {
+function applyWaveformVisibility(compactRead: boolean) {
   const silent = !silenceNotice.hidden;
-  if (miniWave) miniWave.hidden = silent || !isStreamWaveMode();
+  const showMini = showsDictationBars();
+  if (miniWave) miniWave.hidden = silent || !showMini;
   if (waveformBars) {
     const wasHidden = waveformBars.hidden;
-    waveformBars.hidden = silent || !compactBatchMode || (isReadingMode() && !hasRecentLevel()) || inserted;
+    waveformBars.hidden = silent || !compactRead || !isReadingMode() || !hasRecentLevel() || inserted;
     if (wasHidden !== waveformBars.hidden) fitCapsuleSize();
   }
   syncWaveformAnimation();
 }
 
-/// Stream dictation leads with a mini waveform rather than an icon: it shows
+/// Dictation leads with a mini waveform rather than an icon: it shows
 /// the microphone is hearing you, and its colour carries the stage.
-function isStreamWaveMode() {
+function showsDictationBars() {
   return (
-    hudPresentation === "stream" &&
+    (hudPresentation === "stream" || hudPresentation === "batch") &&
     !isReadingMode() &&
     currentMode !== "error" &&
     !inserted
   );
 }
 
-function setBatchLayoutMode(batchWaveMode: boolean, compactBatchMode: boolean) {
-  const batchErrorMode = isCompactBatchMode() && currentMode === "error";
-  document.body.classList.toggle("batch-wave-mode", batchWaveMode);
-  document.body.classList.toggle("compact-batch-mode", compactBatchMode);
-  document.body.classList.toggle("batch-error-mode", batchErrorMode);
+function setLayoutMode(compactRead: boolean) {
+  document.body.classList.toggle("batch-preview", hudPresentation === "batch" && batchPreviewVisible && currentMode !== "error");
+  document.body.classList.toggle("compact-read-mode", compactRead);
+  document.body.classList.toggle("compact-read-error", isCompactRead() && currentMode === "error");
   document.body.classList.toggle("caption-mode", isCaptionMode());
 
-  // Batch dictation is the waveform alone: its colour and motion carry the
-  // stage. A read keeps its icon beside the bars, because the system voice
-  // reports no level and its bars never appear. Once the text is typed, a
-  // check mark takes the place of either.
   document.body.classList.toggle("inserted", inserted);
   if (inserted) showIcon("check");
   if (statusIcon) {
     statusIcon.hidden =
-      silenceNotice.hidden && !inserted && ((compactBatchMode && !isReadingMode()) || isStreamWaveMode());
+      silenceNotice.hidden && !inserted && ((compactRead && !isReadingMode()) || showsDictationBars());
   }
-  applyWaveformVisibility(compactBatchMode);
+  applyWaveformVisibility(compactRead);
 }
 
 function updateStatus(mode: typeof currentMode) {
@@ -451,9 +444,9 @@ function updateStatus(mode: typeof currentMode) {
   switch (mode) {
     case "push_to_talk":
       document.body.classList.add("recording");
-      showIcon(isCompactBatchMode() ? "waveform" : "mic");
+      showIcon("mic");
       statusIcon?.classList.add("animating");
-      lastActiveIcon = isCompactBatchMode() ? "waveform" : "mic";
+      lastActiveIcon = "mic";
       break;
     case "hands_free":
       document.body.classList.add("recording");
@@ -515,8 +508,8 @@ function resetTranscript() {
   lastNonEmptyText = "";
   partialCommitted = 0;
   lastNonEmptyCommitted = 0;
-  currentAudioLevel = 0;
-  smoothedAudioLevel = 0;
+  readingLevel = 0;
+  smoothedReadingLevel = 0;
   waveformLastFrameTime = 0;
   waveformShiftAccumulator = 0;
   waveformHistory.fill(0);
@@ -525,29 +518,11 @@ function resetTranscript() {
 
 function renderWaveformBars() {
   const lastIndex = Math.max(1, waveformHistory.length - 1);
-  const processingMotion = isProcessingWaveMode();
-  const time = performance.now() / 1000;
-  const pulseIndexA = processingMotion
-    ? ((time * 1.35) % 1) * lastIndex
-    : (1 - ((time * 1.35) % 1)) * lastIndex;
-  const pulseIndexB = processingMotion
-    ? (((time * 1.35) + 0.42) % 1) * lastIndex
-    : (1 - (((time * 1.35) + 0.42) % 1)) * lastIndex;
-
   waveformBarNodes.forEach((bar, index) => {
     const level = waveformHistory[index] ?? 0;
     const age = index / lastIndex;
     const lift = 0.84 + age * 0.24;
-    let normalized = clamp(level * lift, 0, 1);
-
-    if (processingMotion) {
-      const distanceA = Math.abs(index - pulseIndexA);
-      const distanceB = Math.abs(index - pulseIndexB);
-      const pulseA = Math.max(0, 1 - distanceA / 2.6);
-      const pulseB = Math.max(0, 1 - distanceB / 2.2);
-      const packetLift = Math.max(pulseA * 0.34, pulseB * 0.24);
-      normalized = clamp(normalized + packetLift, 0, 1);
-    }
+    const normalized = clamp(level * lift, 0, 1);
 
     const scale = clamp(
       WAVEFORM_MIN_SCALE + normalized * 0.9,
@@ -567,46 +542,10 @@ function shiftWaveformHistory(count: number, value: number) {
 
   const clampedValue = clamp(value, 0, 1);
   const actual = Math.min(count, waveformHistory.length);
-  if (isProcessingWaveMode()) {
-    waveformHistory.splice(waveformHistory.length - actual, actual);
-    for (let i = 0; i < actual; i += 1) {
-      waveformHistory.unshift(clampedValue);
-    }
-  } else {
-    waveformHistory.splice(0, actual);
-    for (let i = 0; i < actual; i += 1) {
-      waveformHistory.push(clampedValue);
-    }
+  waveformHistory.splice(0, actual);
+  for (let i = 0; i < actual; i += 1) {
+    waveformHistory.push(clampedValue);
   }
-}
-
-function isProcessingWaveMode() {
-  return (
-    isCompactBatchMode() &&
-    (currentMode === "recognizing" || currentMode === "correcting")
-  );
-}
-
-function getProcessingWaveLevel(time: number) {
-  const t = time / 1000;
-  const beatA = Math.pow(Math.max(0, Math.sin(t * 8.4)), 6);
-  const beatB = Math.pow(Math.max(0, Math.sin(t * 5.2 + 0.7)), 8);
-  const kick = Math.pow(Math.max(0, Math.sin(t * 2.8 + 1.4)), 10);
-  const chatter = Math.pow(Math.max(0, Math.sin(t * 13.5 + 0.2)), 16);
-
-  if (currentMode === "correcting") {
-    return clamp(
-      0.08 + beatA * 0.42 + beatB * 0.26 + kick * 0.18 + chatter * 0.12,
-      0,
-      1,
-    );
-  }
-
-  return clamp(
-    0.06 + beatA * 0.34 + beatB * 0.24 + kick * 0.16 + chatter * 0.08,
-    0,
-    1,
-  );
 }
 
 function syncWaveformAnimation() {
@@ -617,7 +556,7 @@ function syncWaveformAnimation() {
     waveformFrameId = 0;
     waveformLastFrameTime = 0;
     waveformShiftAccumulator = 0;
-    smoothedAudioLevel = 0;
+    smoothedReadingLevel = 0;
     waveformHistory.fill(0);
   } else if (!waveformFrameId) {
     waveformFrameId = window.requestAnimationFrame(animateWaveform);
@@ -625,26 +564,22 @@ function syncWaveformAnimation() {
 }
 
 function animateWaveform(time: number) {
-  const easing = currentAudioLevel > smoothedAudioLevel ? WAVEFORM_ATTACK : WAVEFORM_RELEASE;
-  smoothedAudioLevel += (currentAudioLevel - smoothedAudioLevel) * easing;
-  const liveLevel = clamp((smoothedAudioLevel - 0.015) / 0.92, 0, 1);
-
   if (waveformBars?.hidden === false) {
+    const easing = readingLevel > smoothedReadingLevel ? WAVEFORM_ATTACK : WAVEFORM_RELEASE;
+    smoothedReadingLevel += (readingLevel - smoothedReadingLevel) * easing;
+    const liveLevel = clamp((smoothedReadingLevel - 0.015) / 0.92, 0, 1);
     const dt = waveformLastFrameTime > 0
       ? Math.min((time - waveformLastFrameTime) / 1000, 0.05)
       : 1 / 60;
     waveformLastFrameTime = time;
-    const processing = isProcessingWaveMode();
-    const level = processing ? getProcessingWaveLevel(time) : liveLevel;
-    const speed = processing ? WAVEFORM_PROCESSING_SCROLL_SPEED : WAVEFORM_HISTORY_SCROLL_SPEED;
-    waveformShiftAccumulator += dt * speed;
+    waveformShiftAccumulator += dt * WAVEFORM_HISTORY_SCROLL_SPEED;
     const shift = Math.floor(waveformShiftAccumulator);
     if (shift > 0) {
       waveformShiftAccumulator -= shift;
-      shiftWaveformHistory(shift, level);
+      shiftWaveformHistory(shift, liveLevel);
     } else {
       const tail = waveformHistory.length - 1;
-      waveformHistory[tail] += (level - waveformHistory[tail]) * 0.55;
+      waveformHistory[tail] += (liveLevel - waveformHistory[tail]) * 0.55;
     }
     for (let i = 0; i < waveformHistory.length; i += 1) {
       waveformHistory[i] *= 0.996;
@@ -652,44 +587,52 @@ function animateWaveform(time: number) {
     }
     renderWaveformBars();
   } else {
-    renderMiniWave(time, liveLevel);
+    renderMiniWave(time);
   }
 
   waveformFrameId = window.requestAnimationFrame(animateWaveform);
 }
 
-/// Recording: the live level across the five bars. Recognizing and
-/// polishing: a pulse travelling through them, like the batch bars.
-function renderMiniWave(time: number, liveLevel: number) {
+function renderMiniWave(time: number) {
   if (!miniWave || miniWave.hidden) return;
-  const t = time / 1000;
-  const processing = currentMode === "recognizing" || currentMode === "correcting";
-  const speed = 5.2;
+  const processing = currentMode === "recognizing" || (currentMode === "correcting" && textArea?.hidden);
+  const mic = isRecordingMode()
+    ? recordingMeter.sample(time - lastLevelAt < MIC_LEVEL_HOLD_MS ? pendingMicRms : null, time)
+    : null;
+  pendingMicRms = null;
   miniWaveNodes.forEach((bar, index) => {
-    const level = processing
-      ? 0.22 + 0.42 * Math.pow(Math.max(0, Math.sin(t * speed - index * 0.72)), 1.5)
-      : liveLevel *
-        MINI_WAVE_SHAPE[index] *
-        (0.85 + 0.15 * Math.sin(t * 17 + index * 2.1)) *
-        1.25;
-    bar.style.setProperty("--bar-scale", clamp(level, 0.18, 1).toFixed(3));
+    const scale = processing
+      ? 0.22 + 0.42 * Math.pow(Math.max(0, Math.sin(time / 1000 * 5.2 - index * 0.72)), 1.5)
+      : mic ? recordingBarScale(mic, MINI_WAVE_SHAPE[index]) : 0.22;
+    bar.style.setProperty("--bar-scale", scale.toFixed(3));
   });
 }
 
 function handleAudioLevelUpdate(level: number | undefined) {
-  const rawLevel = clamp(level ?? 0, 0, 1);
-  // Both sources report RMS of the normalized waveform, but they sit in very
-  // different parts of the range: microphone input is quiet, synthesized output
-  // is close to full scale. Measured over a real read, its RMS runs to a median
-  // of 0.061 and a peak of 0.146 — under the microphone's gain that pins the
-  // bars at full deflection for the entire utterance, which is what this fixes.
-  // 2.4 puts the peak near the top and the median a little above half.
-  const gain = isReadingMode() ? READING_WAVEFORM_GAIN : WAVEFORM_GAIN;
-  currentAudioLevel = clamp(
-    Math.sqrt(rawLevel) * gain + WAVEFORM_IDLE_FLOOR,
-    0,
-    1,
-  );
+  const rms = clamp(level ?? 0, 0, 1);
+  if (isReadingMode()) {
+    readingLevel = clamp(Math.sqrt(rms) * READING_WAVEFORM_GAIN + WAVEFORM_IDLE_FLOOR, 0, 1);
+  } else if (isRecordingMode()) {
+    pendingMicRms = rms;
+  }
+}
+
+function cancelBatchPreviewTimer() {
+  window.clearTimeout(batchPreviewTimer);
+  batchPreviewTimer = undefined;
+}
+
+function updateBatchPreview(hasText: boolean) {
+  if (hudPresentation !== "batch" || currentMode !== "correcting" || !hasText || inserted || exiting) {
+    if (batchPreviewTimer !== undefined) cancelBatchPreviewTimer();
+  } else if (!batchPreviewVisible && batchPreviewTimer === undefined) {
+    // A quick correction goes straight to the check without flashing a wide capsule.
+    batchPreviewTimer = window.setTimeout(() => {
+      batchPreviewTimer = undefined;
+      batchPreviewVisible = true;
+      renderTranscript();
+    }, BATCH_PREVIEW_DELAY_MS);
+  }
 }
 
 function renderTranscript() {
@@ -702,16 +645,16 @@ function renderTranscript() {
       : partialText || lastNonEmptyText;
   // Only dictation has words still in flux.
   const pendingLength =
-    isCaptionMode() || showError
+    hudPresentation !== "stream" || showError
       ? 0
       : partialText
         ? partialText.length - partialCommitted
         : lastNonEmptyText.length - lastNonEmptyCommitted;
-  const batchWaveMode = isBatchWaveMode();
-  const compactBatchMode = isCompactBatchMode() && !showError;
+  updateBatchPreview(!!rawText);
+  const compactRead = isCompactRead() && !showError;
 
   const showSilence = openingSilenceDevice !== null && !inserted &&
-    (currentMode === "push_to_talk" || currentMode === "hands_free") &&
+    isRecordingMode() &&
     (hudPresentation === "batch" || (hudPresentation === "stream" && !rawText));
   silenceNotice.hidden = !showSilence;
   document.body.classList.toggle("opening-silence", showSilence);
@@ -719,20 +662,20 @@ function renderTranscript() {
     showIcon("mic");
     silenceDevice.textContent = openingSilenceDevice;
   }
-  setBatchLayoutMode(batchWaveMode, compactBatchMode);
+  setLayoutMode(compactRead);
 
-  if (compactBatchMode || showSilence) {
+  if (compactRead || showSilence || (hudPresentation === "batch" && !batchPreviewVisible && !showError)) {
     setTextAreaContent("", false);
     return;
   }
 
   // After the layout mode: what is showing beside the text decides how much
   // room the text has.
+  if (rawText) hudCapsule?.classList.remove("icon-only");
   updateTextAreaMaxWidth();
   const display = fitText(rawText);
   if (display) {
-    // fitText keeps the end, so the pending words are still the last ones
-    // shown, behind the ellipsis it may have put in front.
+    // Only streaming words can be pending. A truncated stream has one leading ellipsis.
     const shownText = display === rawText ? display.length : display.length - 1;
     setTextAreaContent(display, false, Math.min(pendingLength, shownText));
   } else {
@@ -791,7 +734,7 @@ function updateCapsuleShape() {
   if (!hudCapsule || !textArea) return;
   const iconOnly =
     !isCaptionMode() &&
-    !document.body.classList.contains("compact-batch-mode") &&
+    !document.body.classList.contains("compact-read-mode") &&
     textArea.hidden && silenceNotice.hidden &&
     !countdown?.textContent &&
     !intentChip?.textContent;
@@ -831,7 +774,7 @@ function fitCapsuleSize() {
   const toHeight = hudCapsule.offsetHeight;
 
   const streaming =
-    isStreamWaveMode() && currentMode !== "idle" && !!textArea && !textArea.hidden;
+    showsDictationBars() && currentMode !== "idle" && !!textArea && !textArea.hidden;
   if (streaming) toWidth = Math.max(toWidth, capsuleFloorWidth);
   capsuleFloorWidth = streaming ? toWidth : 0;
 
@@ -870,7 +813,7 @@ function handleTranscriptUpdate(
     ? trimmed.length
     : clamp(committedLength - leading, 0, trimmed.length);
 
-  if (isCompactBatchMode()) {
+  if (isCompactRead()) {
     partialText = "";
     lastNonEmptyText = "";
     renderTranscript();
@@ -986,7 +929,6 @@ showIcon("mic");
 updateTextAreaMaxWidth();
 renderTranscript();
 updateIntent("assistant");
-handleAudioLevelUpdate(0);
 
 /// The window has just been shown: bring the capsule in from below. The
 /// class comes off on the next frame, which is the first one painted.
@@ -1028,7 +970,7 @@ async function initListeners() {
         updateStatus("hands_free");
       } else {
         openingSilenceDevice = null;
-        if (!isCompactBatchMode()) {
+        if (!isCompactRead() && isRecordingMode()) {
           updateStatus("idle");
         } else {
           renderTranscript();
@@ -1127,6 +1069,7 @@ async function initListeners() {
   // window.rs orders the window out once the capsule has faded.
   await add("hud:exit", () => {
     exiting = true;
+    cancelBatchPreviewTimer();
     syncWaveformAnimation();
     document.body.classList.add("hud-exit");
   });
@@ -1146,12 +1089,12 @@ async function initListeners() {
     handleAudioLevelUpdate(event.payload?.level);
     // The first level of a read is what makes the bars appear.
     if (!wasFlowing && isReadingMode()) {
-      applyWaveformVisibility(currentCompactBatchMode());
+      applyWaveformVisibility(currentCompactRead());
     }
   });
 
   await add("recognition:stopped", () => {
-    if (!isCompactBatchMode()) {
+    if (!isCompactRead()) {
       if (currentMode !== "correcting" && currentMode !== "error") {
         updateStatus("idle");
       }
@@ -1168,12 +1111,15 @@ async function initListeners() {
       const held = [...heldEvents.values()];
       heldEvents.clear();
       held.forEach((apply) => apply());
+      cancelBatchPreviewTimer();
+      batchPreviewVisible = false;
       const mode = event.payload?.mode;
-      hudPresentation =
-        mode === "batch" ? "batch" : mode === "caption" ? "caption" : "stream";
-      if (!isCompactBatchMode()) {
-        currentAudioLevel = 0;
-        smoothedAudioLevel = 0;
+      hudPresentation = mode === "batch" || mode === "caption" || mode === "compact_read" ? mode : "stream";
+      recordingMeter = new RecordingLevelMeter();
+      pendingMicRms = null;
+      if (!isCompactRead()) {
+        readingLevel = 0;
+        smoothedReadingLevel = 0;
       }
       inserted = false;
       openingSilenceDevice = null;

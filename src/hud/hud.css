@@ -243,6 +243,10 @@ body.inserted .status-icon {
     word-break: break-word;
 }
 
+body.batch-preview .text-area {
+    white-space: pre-line;
+}
+
 .text-area .placeholder {
     color: var(--hud-text-placeholder);
 }
@@ -255,7 +259,7 @@ body.inserted .status-icon {
    a brief breath before the next cycle. `300%` width + `no-repeat` ensures
    exactly one highlight crosses from off-left (`100%`) to off-right (`0%`)
    with zero tile-wrap double-flashes. */
-body.correcting:not(.compact-batch-mode):not(.caption-mode) .text-area {
+body.correcting:not(.compact-read-mode):not(.caption-mode):not(.inserted) .text-area {
     background-image: linear-gradient(105deg,
             rgba(255, 255, 255, 0.56) 0%,
             rgba(255, 255, 255, 0.56) 36%,
@@ -272,7 +276,7 @@ body.correcting:not(.compact-batch-mode):not(.caption-mode) .text-area {
     animation: shimmer 1.65s infinite;
 }
 
-body.correcting:not(.compact-batch-mode):not(.caption-mode) .text-area span {
+body.correcting:not(.compact-read-mode):not(.caption-mode):not(.inserted) .text-area span {
     color: transparent;
 }
 
@@ -347,7 +351,7 @@ body.error .text-area {
     display: none !important;
 }
 
-/* Stream dictation's live level: five bars where the state icon was. */
+/* Microphone activity for both dictation modes. */
 .mini-wave {
     flex: none;
     display: flex;
@@ -363,8 +367,13 @@ body.error .text-area {
     height: 100%;
     border-radius: 2px;
     background: var(--bar);
-    transform: scaleY(var(--bar-scale, 0.18));
+    transform: scaleY(var(--bar-scale, 0.09));
     transition: transform 70ms linear, background-color 240ms;
+}
+
+/* The microphone meter already smooths attack and release in elapsed time. */
+body.recording .mini-wave span {
+    transition: background-color 240ms;
 }
 
 .waveform-bars {
@@ -388,9 +397,9 @@ body.error .text-area {
     transition: transform 70ms linear, opacity 70ms linear, background-color 240ms;
 }
 
-/* ---------- Compact: batch dictation and reads without captions ---------- */
+/* ---------- Reading without captions ---------- */
 
-body.compact-batch-mode .hud-capsule {
+body.compact-read-mode .hud-capsule {
     min-height: 36px;
     height: 36px;
     padding: 0 16px;
@@ -398,7 +407,7 @@ body.compact-batch-mode .hud-capsule {
 }
 
 /* An error in compact presentation carries text, and may take two lines. */
-body.batch-error-mode .hud-capsule {
+body.compact-read-error .hud-capsule {
     padding: 8px 16px 8px 12px;
 }
 
@@ -506,7 +515,7 @@ body.caption-mode .text-area {
 
     body.inserted .status-icon,
     .status-icon.animating,
-    body.correcting:not(.compact-batch-mode):not(.caption-mode) .text-area {
+    body.correcting:not(.compact-read-mode):not(.caption-mode):not(.inserted) .text-area {
         animation: none;
     }
 }

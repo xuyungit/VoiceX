@@ -419,7 +419,7 @@ impl TtsController {
         hud.show(if captions {
             HudPresentation::Caption
         } else {
-            HudPresentation::Batch
+            HudPresentation::CompactRead
         });
         hud.emit_error(None);
         hud.emit_caption(None);
@@ -522,7 +522,7 @@ impl TtsController {
         hud.show(if captions_enabled {
             HudPresentation::Caption
         } else {
-            HudPresentation::Batch
+            HudPresentation::CompactRead
         });
         hud.emit_caption(None);
         hud.emit_reading(kind.hud_kind(), ReadingSource::Selection, None);
