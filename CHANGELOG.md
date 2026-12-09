@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.21.0] - 2026-12-09
+
+### Added
+
+- Add cross-platform offline speech recognition via `Local ASR (transcribe.cpp)` for Windows (CPU) and Apple Silicon macOS (Metal), bundled with `transcribe.cpp` v0.6.0 and Silero VAD speech detection. Downloads Qwen3-ASR 0.6B GGUF models (`Q4_K_M` and `Q8_0`) on demand from HF Mirror or Hugging Face with SHA-256 verification, prewarms during recording with 60-second idle auto-unload, chunks long speech audio, cleans up sessions on exit or restart, and bundles the required Windows Visual C++ runtime libraries.
+- Add Doubao Seed-TTS 3.0 as the default Volcengine read-aloud model, with optional speaking-style instructions and separate saved voices per model.
+- Show an opening-silence hint in the recording overlay if no microphone sound is detected during the first five seconds.
+- Show both the original ASR result and the original final result in the History Re-transcribe dialog when they differ, and indicate when LLM correction made no changes.
+
+### Changed
+
+- Unify recording overlay level bars driven directly from microphone levels, and preview batch ASR output while LLM correction is running.
+- Update the README ASR engine overview and add a built-in ASR model presets table.
+- Reduce Rust build cache growth and add targeted cleanup via `pnpm clean:rust`.
+
+### Fixed
+
+- Match macOS hotkeys using their event modifiers.
+- Check the macOS Fn key state before injecting text.
+
 ## [0.20.2] - 2026-12-07
 
 ### Added
