@@ -213,6 +213,28 @@ fn metadata_len(path: &Path) -> Result<u64, String> {
     }
 }
 
+/// GGUF weights are memory-mapped without an extra quantized sidecar cache;
+/// keep 64 MiB of headroom above the remaining download size.
+const DOWNLOAD_HEADROOM_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Checks whether the filesystem has enough room for the download.
+/// When `restart` is true, existing staging files will be deleted before downloading,
+/// so their reclaimed bytes count toward available space.
+fn has_sufficient_space_for_download(
+    available_bytes: u64,
+    staging_bytes: u64,
+    total_bytes: u64,
+    restart: bool,
+) -> bool {
+    if restart {
+        let effective_available = available_bytes.saturating_add(staging_bytes);
+        effective_available >= total_bytes.saturating_add(DOWNLOAD_HEADROOM_BYTES)
+    } else {
+        let remaining = total_bytes.saturating_sub(staging_bytes.min(total_bytes));
+        available_bytes >= remaining.saturating_add(DOWNLOAD_HEADROOM_BYTES)
+    }
+}
+
 fn disk_bytes(path: &Path) -> Result<u64, String> {
     if !path.exists() {
         return Ok(0);
@@ -563,15 +585,13 @@ impl TranscribeModels {
                 return Err("download_in_progress".into());
             }
             let total: u64 = spec.files.iter().map(|file| file.bytes).sum();
-            let partial = if restart {
-                0
-            } else {
-                disk_bytes(&self.staging(id))?.min(total)
-            };
-            // GGUF weights are memory-mapped without an extra quantized sidecar cache;
-            // keep 64 MiB of headroom above the remaining download size.
-            const HEADROOM_BYTES: u64 = 64 * 1024 * 1024;
-            if available_space(&self.0.root)? < total.saturating_sub(partial) + HEADROOM_BYTES {
+            let staging_bytes = disk_bytes(&self.staging(id))?;
+            if !has_sufficient_space_for_download(
+                available_space(&self.0.root)?,
+                staging_bytes,
+                total,
+                restart,
+            ) {
                 return Err("insufficient_space".into());
             }
             if restart {
@@ -887,5 +907,38 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             assert!(available_space(dir.path()).unwrap() > 0);
         }
+    }
+
+    #[test]
+    fn restart_download_counts_reclaimable_staging_space() {
+        let total = 562 * 1024 * 1024;
+        let staging = 400 * 1024 * 1024;
+        // 300 MiB free + 400 MiB reclaimed staging = 700 MiB >= 562 + 64 = 626 MiB.
+        assert!(has_sufficient_space_for_download(
+            300 * 1024 * 1024,
+            staging,
+            total,
+            true
+        ));
+        // 200 MiB free + 400 MiB reclaimed staging = 600 MiB < 626 MiB.
+        assert!(!has_sufficient_space_for_download(
+            200 * 1024 * 1024,
+            staging,
+            total,
+            true
+        ));
+        // Resume needs only (562 - 400) + 64 = 226 MiB free.
+        assert!(has_sufficient_space_for_download(
+            230 * 1024 * 1024,
+            staging,
+            total,
+            false
+        ));
+        assert!(!has_sufficient_space_for_download(
+            220 * 1024 * 1024,
+            staging,
+            total,
+            false
+        ));
     }
 }

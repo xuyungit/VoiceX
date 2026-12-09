@@ -949,14 +949,15 @@ impl SessionController {
             config.provider_type
         );
 
+        let batch_cancel = tokio_util::sync::CancellationToken::new();
+        if let Ok(mut token_guard) = self.asr_cancel_token.lock() {
+            if let Some(old) = token_guard.replace(batch_cancel.clone()) {
+                old.cancel();
+            }
+        }
+
         tauri::async_runtime::spawn(async move {
-            match transcribe_audio_path_detailed(
-                &audio_path,
-                &mut config,
-                tokio_util::sync::CancellationToken::new(),
-            )
-            .await
-            {
+            match transcribe_audio_path_detailed(&audio_path, &mut config, batch_cancel).await {
                 Ok(outcome) if !outcome.text.trim().is_empty() => {
                     controller.send_message(SessionMessage::BatchAsrDone {
                         text: outcome.text,

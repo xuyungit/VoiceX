@@ -496,6 +496,9 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|_app, event| {
             if let tauri::RunEvent::Exit = event {
+                // Release cached local ASR / VAD models before process exit so
+                // ggml-metal static destructors do not assert on live Metal buffers.
+                asr::transcribe_local_client::shutdown_before_exit();
                 // Quitting mid-recording never reaches the session's stop, so
                 // a muted output is given back here.
                 audio::output_mute::release_before_exit(std::time::Duration::from_secs(2));

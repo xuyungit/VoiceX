@@ -545,6 +545,7 @@ pub async fn install(app: &AppHandle, expected_version: &str) -> Result<InstallO
             update
                 .install(bytes.as_slice())
                 .map_err(|err| err.to_string())?;
+            crate::asr::transcribe_local_client::shutdown_before_exit();
             app.restart()
         })
         .await

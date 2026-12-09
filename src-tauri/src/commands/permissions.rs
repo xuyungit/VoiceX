@@ -65,5 +65,6 @@ pub fn permission_guide_start_drag(window: tauri::WebviewWindow) -> Result<(), S
 #[tauri::command]
 pub fn restart_app(app: AppHandle) {
     log::info!("Restarting VoiceX on user request");
+    crate::asr::transcribe_local_client::shutdown_before_exit();
     app.restart();
 }

@@ -45,7 +45,7 @@ pub async fn transcribe_audio_path_detailed(
     match config.provider_type {
         AsrProviderType::Coli => run_coli_asr(path, config).await,
         AsrProviderType::QwenLocal => run_qwen_local_asr(path, config).await,
-        AsrProviderType::TranscribeLocal => run_transcribe_local_asr(path, config).await,
+        AsrProviderType::TranscribeLocal => run_transcribe_local_asr(path, config, cancel).await,
         AsrProviderType::FunAsr => run_streaming_asr(path, config, cancel).await,
         AsrProviderType::Qwen => run_qwen_asr(path, config).await,
         AsrProviderType::Gemini => run_gemini_asr(path, config).await,
@@ -104,12 +104,22 @@ async fn run_qwen_local_asr(
 async fn run_transcribe_local_asr(
     path: &PathBuf,
     config: &AsrConfig,
+    cancel: CancellationToken,
 ) -> Result<AsrTranscriptionOutcome, String> {
     let client = TranscribeLocalAsrClient::new(config.clone());
     let text = client
-        .transcribe_file(path)
+        .transcribe_file(path, cancel.clone())
         .await
-        .map_err(|e| format!("Transcribe 本地 ASR 失败: {}", e))?;
+        .map_err(|e| {
+            if cancel.is_cancelled()
+                || e.to_string()
+                    .contains(crate::asr::transcribe_local_client::CANCELLED_MESSAGE)
+            {
+                crate::asr::transcribe_local_client::CANCELLED_MESSAGE.to_string()
+            } else {
+                format!("Transcribe 本地 ASR 失败: {}", e)
+            }
+        })?;
     Ok(AsrTranscriptionOutcome {
         text,
         model_name: HistoryService::format_provider_model(
