@@ -1,0 +1,1339 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VoiceX · 录音电平：现状 vs 新算法</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0e0f12;
+  --panel: #16171c;
+  --panel-2: #1b1c22;
+  --line: rgba(255,255,255,.08);
+  --line-strong: rgba(255,255,255,.14);
+  --text: rgba(255,255,255,.93);
+  --muted: rgba(255,255,255,.52);
+  --faint: rgba(255,255,255,.3);
+  --rec: #f3f4f6;
+  --asr: #4f8cff;
+  --polish: #8f9cff;
+  --done: #34c759;
+  --warn: #f5a524;
+  --hud-surface: rgb(27,28,31);
+  --hud-hairline: rgba(255,255,255,.09);
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #f2f3f5;
+    --panel: #ffffff;
+    --panel-2: #f7f8fa;
+    --line: rgba(15,20,30,.09);
+    --line-strong: rgba(15,20,30,.16);
+    --text: #1a1d24;
+    --muted: #5b6473;
+    --faint: #9aa2b0;
+  }
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { background: var(--bg); }
+body {
+  font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  padding: clamp(20px, 4vw, 56px) clamp(16px, 4vw, 56px) 96px;
+}
+.wrap { max-width: 1120px; margin: 0 auto; }
+
+h1 { font-size: clamp(22px, 3vw, 30px); font-weight: 640; letter-spacing: -.02em; }
+h2 { font-size: 16px; font-weight: 620; letter-spacing: -.01em; }
+p.lead { color: var(--muted); margin-top: 8px; max-width: 62ch; }
+.sub { color: var(--muted); font-size: 13px; }
+
+header { margin-bottom: 34px; }
+section + section { margin-top: 44px; }
+.section-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
+.section-head .sub { margin-left: auto; }
+
+.card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 20px;
+}
+
+/* ---------- controls ---------- */
+.controls {
+  display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center;
+  margin-bottom: 20px;
+}
+.controls.tune {
+  margin-top: -4px; padding-top: 14px; border-top: 1px dashed var(--line);
+}
+.controls.tune .tag {
+  font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--faint);
+}
+.controls.tune input[type=range] { width: 128px; }
+.controls.tune output { min-width: 54px; }
+.controls .hint { flex-basis: 100%; font-size: 12px; color: var(--faint); }
+.seg { display: inline-flex; background: var(--panel-2); border: 1px solid var(--line); border-radius: 9px; padding: 2px; }
+.seg button {
+  font: inherit; font-size: 13px; color: var(--muted); background: none; border: 0;
+  padding: 5px 13px; border-radius: 7px; cursor: pointer; transition: color .15s, background .15s;
+}
+.seg button[aria-pressed="true"] { color: var(--text); background: rgba(255,255,255,.1); }
+@media (prefers-color-scheme: light) {
+  .seg button[aria-pressed="true"] { background: rgba(15,20,30,.08); }
+}
+.field { display: inline-flex; align-items: center; gap: 9px; font-size: 13px; color: var(--muted); }
+input[type=range] { width: 190px; accent-color: var(--asr); }
+output { font-family: var(--mono); font-size: 12px; color: var(--text); min-width: 62px; }
+button.action {
+  font: inherit; font-size: 13px; color: var(--text); background: var(--panel-2);
+  border: 1px solid var(--line-strong); border-radius: 9px; padding: 6px 14px; cursor: pointer;
+}
+button.action:hover { border-color: var(--faint); }
+button.action[disabled] { opacity: .45; cursor: default; }
+.note { font-size: 12px; color: var(--faint); }
+
+/* ---------- compare stage ---------- */
+.compare { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+@media (max-width: 760px) { .compare { grid-template-columns: 1fr; } }
+
+.pane {
+  border: 1px solid var(--line); border-radius: 12px; padding: 16px 16px 14px;
+  background: var(--panel-2);
+  display: flex; flex-direction: column; gap: 14px;
+}
+.pane-tag { display: flex; align-items: center; gap: 8px; font-size: 12px; letter-spacing: .02em; color: var(--muted); }
+.dot { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); }
+.pane.cur .dot { background: var(--warn); }
+.pane.neu .dot { background: var(--asr); }
+
+/* the capsule replica */
+.hud {
+  display: inline-flex; align-items: center; gap: 10px;
+  background: var(--hud-surface);
+  border-radius: 20px;
+  box-shadow: inset 0 0 0 1px var(--hud-hairline), 0 4px 16px rgba(0,0,0,.34), 0 1px 3px rgba(0,0,0,.28);
+  padding: 10px 18px 10px 13px;
+  min-height: 40px;
+  align-self: flex-start;
+  --bar: var(--rec);
+  transition: background-color .2s;
+}
+.mini-wave { display: flex; align-items: center; gap: 3px; height: 16px; flex: none; }
+.mini-wave span {
+  display: block; width: 3px; height: 100%; border-radius: 999px;
+  background: var(--bar);
+  transform: scaleY(.06); transform-origin: center center;
+}
+.hud.x2 .mini-wave { height: 32px; gap: 4px; }
+.hud.x2 .mini-wave span { width: 5px; }
+.hud-text { font-size: 12.5px; color: rgba(255,255,255,.94); white-space: nowrap; }
+
+.readout { font-family: var(--mono); font-size: 11.5px; line-height: 1.75; color: var(--muted); }
+.readout b { color: var(--text); font-weight: 500; }
+.readout .kv { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px dashed var(--line); padding: 2px 0; }
+.readout .kv:last-child { border-bottom: 0; }
+
+.strip { width: 100%; height: 58px; display: block; }
+.strip-legend { display: flex; gap: 14px; font-size: 11px; color: var(--faint); }
+.strip-legend i { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 5px; }
+
+.contrast { display: flex; align-items: baseline; gap: 8px; font-family: var(--mono); }
+.contrast .big { font-size: 20px; color: var(--text); }
+.contrast .lbl { font-size: 11px; color: var(--muted); }
+
+/* ---------- states ---------- */
+.state-hero {
+  display: flex; flex-direction: column; align-items: center; gap: 22px;
+  padding: 40px 20px 30px;
+  background:
+    radial-gradient(120% 90% at 50% 0%, rgba(255,255,255,.045), transparent 62%),
+    var(--panel);
+  border: 1px solid var(--line); border-radius: 14px;
+  position: relative;
+  overflow: hidden;
+}
+.state-hero .hud { align-self: center; min-width: 200px; }
+.stage-buttons { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+.stage-buttons button[aria-pressed="true"] { border-color: var(--line-strong); background: rgba(255,255,255,.09); color: var(--text); }
+@media (prefers-color-scheme: light) {
+  .stage-buttons button[aria-pressed="true"] { background: rgba(15,20,30,.07); }
+}
+
+/* Text is always legible; the sweep is one extra highlight travelling over it,
+   not the only thing that lights the glyphs. The base stops must be an opaque
+   colour: `currentColor` here resolves to `transparent` (the element's own
+   colour is cleared for background-clip), which is what used to make the text
+   vanish between passes. */
+.sweep {
+  --sweep-base: rgba(255,255,255,.93);
+  --sweep-peak: #ffffff;
+  background-image: linear-gradient(100deg,
+    var(--sweep-base) 0%, var(--sweep-base) 38%, var(--sweep-peak) 49%,
+    var(--sweep-base) 60%, var(--sweep-base) 100%);
+  background-size: 260% 100%;
+  -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent; color: transparent;
+  animation: sweep 1.9s linear infinite;
+}
+.hud.polish .sweep {
+  --sweep-base: rgba(208,214,255,.92);
+  --sweep-peak: #ffffff;
+}
+/* The old behaviour, kept so the two can be A/B'd: only the highlight shows. */
+.sweep.old { --sweep-base: transparent; }
+@keyframes sweep { from { background-position: 130% 0; } to { background-position: -30% 0; } }
+@media (prefers-reduced-motion: reduce) { .sweep { animation: none; -webkit-text-fill-color: currentColor; color: inherit; background: none; } }
+
+.check {
+  width: 18px; height: 18px; border-radius: 50%; background: var(--done); flex: none;
+  display: grid; place-items: center;
+  animation: check-in .26s cubic-bezier(.3,1.5,.5,1) both;
+}
+.check svg { width: 11px; height: 11px; display: block; }
+@keyframes check-in { from { transform: scale(.2); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+
+/* ---------- capsule shapes ---------- */
+.pill-row { display: flex; gap: 26px; flex-wrap: wrap; align-items: flex-end; }
+.pill-case { display: flex; flex-direction: column; gap: 14px; min-width: 190px; }
+.pill-case .hud { align-self: flex-start; }
+.pill-single { min-height: 40px; border-radius: 20px; }
+.pill-two { min-height: 62px; height: 62px; border-radius: 20px; padding-block: 9px; }
+.pill-two .hud-text { white-space: normal; line-height: 22px; }
+.pill-icon { min-height: 36px; height: 36px; padding: 0 11px; border-radius: 18px; }
+.status-dot {
+  width: 14px; height: 14px; border-radius: 50%;
+  background: var(--bar); display: block;
+}
+.pill-note { font-size: 11.5px; line-height: 1.6; color: var(--muted); max-width: 210px; }
+.pill-note b { display: block; color: var(--text); font-weight: 500; margin-bottom: 2px; }
+.pill-foot { margin-top: 20px; font-size: 12px; line-height: 1.7; color: var(--muted); border-top: 1px dashed var(--line); padding-top: 14px; }
+
+.stage-caption { font-size: 12.5px; color: var(--muted); text-align: center; max-width: 52ch; }
+.badge {
+  font-size: 10.5px; letter-spacing: .04em; text-transform: uppercase;
+  color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px;
+}
+
+/* ---------- mapping chart ---------- */
+.mapping { display: grid; grid-template-columns: minmax(0,1fr) 280px; gap: 26px; align-items: start; }
+@media (max-width: 820px) { .mapping { grid-template-columns: 1fr; } }
+svg.curve { width: 100%; height: auto; display: block; }
+.legend { display: flex; flex-direction: column; gap: 10px; font-size: 12.5px; color: var(--muted); }
+.legend .row { display: flex; gap: 9px; align-items: flex-start; }
+.legend i { width: 15px; height: 2px; margin-top: 9px; flex: none; }
+table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+th, td { text-align: left; padding: 5px 8px 5px 0; border-bottom: 1px solid var(--line); }
+th { color: var(--muted); font-weight: 500; }
+td.num { font-family: var(--mono); }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>录音电平：现状 vs 新算法</h1>
+    <p class="lead">
+      同一个信号同时喂给两个算法。左边的柱子在跳，但跳多少不取决于你是否在说话；
+      右边的柱子只回答一个问题——现在比底噪高多少。
+      把噪声滑杆拉到 -32dB 左右，最能看出差别。
+    </p>
+  </header>
+
+  <section>
+    <div class="section-head">
+      <h2>一、同一输入，两套算法</h2>
+      <span class="sub">柱高 = 实际显示高度；下方条带 = 最近 6 秒</span>
+    </div>
+
+    <div class="card">
+      <div class="controls">
+        <div class="seg" id="sourceSeg">
+          <button data-source="synth" aria-pressed="true">合成语音</button>
+          <button data-source="mic" aria-pressed="false">真实麦克风</button>
+        </div>
+        <label class="field" id="noiseField">
+          环境底噪
+          <input type="range" id="noise" min="-70" max="-26" value="-32" step="1">
+          <output id="noiseOut">-32 dB</output>
+        </label>
+        <div class="seg" id="scaleSeg">
+          <button data-scale="2" aria-pressed="true">2× 放大</button>
+          <button data-scale="1" aria-pressed="false">1× 实际</button>
+        </div>
+        <div class="seg" id="roomSeg">
+          <button data-room="volatile" aria-pressed="true">真实房间</button>
+          <button data-room="steady" aria-pressed="false">稳态底噪</button>
+        </div>
+        <button class="action" id="holdSpeech">按住说话</button>
+        <span class="note" id="sourceNote">合成语音按 7.2 秒循环：说 2.5s · 停 1.4s · 说 1.8s · 停 1.5s</span>
+      </div>
+
+      <div class="controls tune">
+        <span class="tag">新算法微调</span>
+        <label class="field">释放时间
+          <input type="range" id="release" min="80" max="400" step="10" value="130">
+          <output id="releaseOut">130 ms</output>
+        </label>
+        <label class="field">输出平滑
+          <input type="range" id="smooth" min="0" max="160" step="10" value="0">
+          <output id="smoothOut">关</output>
+        </label>
+        <label class="field">满格 SNR
+          <input type="range" id="ceiling" min="18" max="40" step="1" value="26">
+          <output id="ceilingOut">26 dB</output>
+        </label>
+        <div class="seg" id="tuneSeg">
+          <button data-tune="current" aria-pressed="true">现状</button>
+          <button data-tune="release" aria-pressed="false">只加长释放</button>
+          <button data-tune="smooth" aria-pressed="false">只加输出平滑</button>
+          <button data-tune="both" aria-pressed="false">两者都加</button>
+        </div>
+        <span class="hint">
+          释放时间让每根柱子在语音间隙里慢慢落下；输出平滑是在柱子算完之后再滤一遍，抖动更小但反应更迟。
+          看两列读数里的「柱高抖动 /帧」：数值越小越稳。Mac 内置麦克风中等音量大约只有 10–16 dB SNR，
+          把「满格 SNR」推到 30+ 就能看到柱子停在中段而不是顶头。
+        </span>
+      </div>
+
+      <div class="compare">
+        <div class="pane cur">
+          <div class="pane-tag"><span class="dot"></span>当前算法 <span class="note">absolute + backgroundWeight</span></div>
+          <div class="hud x2" id="hudCur"><div class="mini-wave" id="waveCur"></div></div>
+          <div class="readout" id="readCur"></div>
+          <canvas class="strip" id="stripCur"></canvas>
+          <div class="contrast"><span class="big" id="contrastCur">—</span><span class="lbl">语音峰值 p90 − 静默中位</span></div>
+        </div>
+
+        <div class="pane neu">
+          <div class="pane-tag"><span class="dot"></span>新算法 <span class="note">5 段 SNR + 独立包络</span></div>
+          <div class="hud x2" id="hudNeu"><div class="mini-wave" id="waveNeu"></div></div>
+          <div class="readout" id="readNeu"></div>
+          <canvas class="strip" id="stripNeu"></canvas>
+          <div class="contrast"><span class="big" id="contrastNeu">—</span><span class="lbl">语音峰值 p90 − 静默中位</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="section-head">
+      <h2>二、四段状态语法</h2>
+      <span class="sub">柱子是连续的载体，不是每个阶段换一个控件</span>
+    </div>
+    <div class="state-hero">
+      <div class="hud" id="stageHud">
+        <div class="mini-wave" id="stageWave"></div>
+        <span class="hud-text" id="stageText">正在听写</span>
+        <span class="badge" id="stageBadge" style="display:none"></span>
+      </div>
+      <div class="stage-caption" id="stageCaption">收音：五根柱子各管一个频段，说话时剪影在变。</div>
+      <div class="stage-buttons">
+        <button class="action" data-stage="listening" aria-pressed="true">Listening</button>
+        <button class="action" data-stage="asr" aria-pressed="false">Understanding (ASR)</button>
+        <button class="action" data-stage="polish" aria-pressed="false">Polishing (LLM)</button>
+        <button class="action" data-stage="done" aria-pressed="false">Done</button>
+        <button class="action" id="playFlow">▶ 播放完整流程</button>
+      </div>
+      <div class="seg" id="textModeSeg" style="margin-top:10px">
+        <button data-textmode="visible" aria-pressed="true">文字常显 + 高光扫过</button>
+        <button data-textmode="sweep" aria-pressed="false">旧做法：文字透明，只剩高光</button>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="section-head">
+      <h2>三、为什么两套曲线差别这么大</h2>
+      <span class="sub">横轴 = 输入电平或 SNR（dB），纵轴 = 柱子高度</span>
+    </div>
+    <div class="card mapping">
+      <svg class="curve" viewBox="0 0 560 268" role="img" aria-label="同一间 -32dB 房间里两种算法的柱高曲线">
+        <rect x="46" y="20" width="289" height="202" fill="rgba(255,255,255,.025)"/>
+        <rect x="335" y="20" width="99" height="202" fill="rgba(79,140,255,.08)"/>
+        <g stroke="var(--line)" stroke-width="1">
+          <line x1="46" y1="20" x2="46" y2="222"/>
+          <line x1="46" y1="222" x2="540" y2="222"/>
+          <line x1="46" y1="170" x2="540" y2="170" stroke-dasharray="3 4"/>
+          <line x1="46" y1="120" x2="540" y2="120" stroke-dasharray="3 4"/>
+          <line x1="46" y1="70" x2="540" y2="70" stroke-dasharray="3 4"/>
+        </g>
+        <g fill="var(--faint)" font-size="10" font-family="ui-monospace, monospace">
+          <text x="18" y="225">0</text><text x="18" y="173">.25</text>
+          <text x="18" y="123">.5</text><text x="18" y="73">.75</text><text x="18" y="23">1</text>
+        </g>
+        <g fill="var(--faint)" font-size="10" font-family="ui-monospace, monospace" text-anchor="middle">
+          <text x="46" y="240">-70</text><text x="199" y="240">-50</text><text x="335" y="240">-32</text>
+          <text x="434" y="240">-19</text><text x="540" y="240">-5 dB</text>
+        </g>
+        <g font-size="10" text-anchor="middle">
+          <text x="190" y="36" fill="var(--faint)">静默 / 底噪</text>
+          <text x="384" y="36" fill="var(--asr)">说话</text>
+        </g>
+        <path id="curveAbsolute" fill="none" stroke="var(--warn)" stroke-width="2"/>
+        <path id="curveSnr" fill="none" stroke="var(--asr)" stroke-width="2"/>
+        <g id="curveMarks"></g>
+      </svg>
+      <div>
+        <div class="legend">
+          <div class="row"><i style="background:var(--warn)"></i>
+            <span>现在的 <code>absoluteActivity</code>：-32dB 的房间里，静默中位 0.76，说话 p90 到 0.88，动态范围只有 0.12。房间噪声抖动时，底噪估计器不工作，整条曲线贴顶。</span></div>
+          <div class="row"><i style="background:var(--asr)"></i>
+            <span>新曲线：每段独立学底噪（快速跟踪下行、慢速跟踪上行的混合滤波器）。静默贴底 0，说话到 0.74，动态范围 0.74 ——变化量是原来的 6 倍。房间噪声波动时仍保持准确。</span></div>
+        </div>
+        <table style="margin-top:18px">
+          <thead><tr><th>SNR</th><th>柱高</th></tr></thead>
+          <tbody id="snrTable"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="section-head">
+      <h2>四、默认无文字的 HUD 是什么形状</h2>
+      <span class="sub">圆角半径固定 20px，高度才是变量</span>
+    </div>
+    <div class="card">
+      <div class="pill-row">
+        <div class="pill-case">
+          <div class="hud pill-single">
+            <div class="mini-wave"><span></span><span></span><span></span></div>
+          </div>
+          <div class="pill-note">
+            <b>单行 + 波形：胶囊</b>
+            <span>高 40px，圆角 20px = 高度的一半，看上去是标准药丸。</span>
+          </div>
+        </div>
+        <div class="pill-case">
+          <div class="hud pill-two">
+            <div class="mini-wave"><span></span><span></span><span></span></div>
+            <span class="hud-text two-lines">两行文字<br>换行之后</span>
+          </div>
+          <div class="pill-note">
+            <b>两行文字：圆角矩形</b>
+            <span>高约 62px，半径仍是 20px，不再是半高，所以边角看起来是圆角矩形。</span>
+          </div>
+        </div>
+        <div class="pill-case">
+          <div class="hud pill-icon">
+            <span class="status-dot"></span>
+          </div>
+          <div class="pill-note">
+            <b>只有图标：圆形</b>
+            <span>36×36，圆角 18px = 半高，四角收成一个圆。</span>
+          </div>
+        </div>
+      </div>
+      <p class="pill-foot">
+        结论：默认的纯波形 HUD 是一颗 40px 高的药丸；一旦文字换到第二行，同一个半径就退化成圆角矩形。
+        半径跟着高度走（各状态各自半高）比写死一个半径更稳，但四段的形状必须一致。
+      </p>
+    </div>
+  </section>
+</div>
+
+<script>
+"use strict";
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const smoothstep = (u) => u * u * (3 - 2 * u);
+const lerp = (a, b, u) => a + (b - a) * u;
+
+/* ============================================================
+   信号源
+   ============================================================ */
+
+const BAND_COUNT = 5;
+
+// Scripted speech so both algorithms get an identical, repeatable input.
+const SPEECH_CYCLE = 7.2;
+const SPEECH_SEGMENTS = [[0.0, 2.5], [3.9, 5.7]];
+const SPEECH_LEVEL_DB = 13; // speech peaks this far above the noise floor
+
+function speechEnvelope(t) {
+  const x = ((t % SPEECH_CYCLE) + SPEECH_CYCLE) % SPEECH_CYCLE;
+  for (const [a, b] of SPEECH_SEGMENTS) {
+    if (x >= a && x < b) {
+      const rise = clamp((x - a) / 0.09, 0, 1);
+      const fall = clamp((b - x) / 0.2, 0, 1);
+      // syllable rate, log-ish so quiet parts stay quiet
+      const syl = 0.5 + 0.5 * Math.pow(Math.abs(Math.sin(Math.PI * 3.7 * (x - a))), 0.7);
+      const phrase = 0.82 + 0.18 * Math.sin(Math.PI * (x - a) / (b - a));
+      return rise * fall * syl * phrase;
+    }
+  }
+  return 0;
+}
+
+class Signal {
+  constructor() {
+    this.time = 0;
+    this.noiseDb = -32;
+    this.holdSpeech = false;
+    // Real rooms are not stationary: HVAC, traffic and other voices move the
+    // floor by a few dB every second, which is what defeats a "steady" test.
+    this.volatile = true;
+    this.room = 0;
+    this.roomTarget = 0;
+    this.nextRoomAt = 0;
+    // per-band relative gains: low bands carry more noise, mids carry speech
+    this.bandGainDb = [-1.0, -0.3, 0.4, -0.8, -2.6];
+    this.drift = [0, 0, 0, 0, 0];
+    this.noiseJitter = [0, 0, 0, 0, 0];
+    this.noiseJitterTarget = [0, 0, 0, 0, 0];
+    this.nextJitterAt = 0;
+    this.mic = null;
+  }
+
+  attachMic(analyser, ctx, stream) {
+    this.mic = { analyser, ctx, stream, freq: new Float32Array(analyser.frequencyBinCount), time: new Float32Array(analyser.fftSize) };
+  }
+
+  detachMic() {
+    if (!this.mic) return;
+    try { this.mic.stream.getTracks().forEach((t) => t.stop()); } catch {}
+    try { this.mic.ctx.close(); } catch {}
+    this.mic = null;
+  }
+
+  read(nowMs, dt) {
+    if (this.mic) return this.readMic();
+    return this.readSynth(nowMs, dt);
+  }
+
+  readMic() {
+    const { analyser, freq, time } = this.mic;
+    analyser.getFloatFrequencyData(freq);
+    analyser.getFloatTimeDomainData(time);
+
+    const nyquist = this.mic.ctx.sampleRate / 2;
+    const binHz = nyquist / freq.length;
+    const edges = [70, 200, 450, 1000, 2200, 8000];
+    const bands = [];
+    for (let i = 0; i < BAND_COUNT; i++) {
+      let power = 0;
+      const lo = Math.max(1, Math.floor(edges[i] / binHz));
+      const hi = Math.min(freq.length - 1, Math.ceil(edges[i + 1] / binHz));
+      for (let b = lo; b <= hi; b++) power += Math.pow(10, clamp(freq[b], -120, 0) / 10);
+      bands.push(10 * Math.log10(Math.max(power, 1e-12)));
+    }
+    let sum = 0;
+    for (let i = 0; i < time.length; i++) sum += time[i] * time[i];
+    const rms = Math.sqrt(sum / time.length);
+    const db = 20 * Math.log10(Math.max(rms, 1e-6));
+    return { bands, db, speaking: null };
+  }
+
+  readSynth(nowMs, dt) {
+    this.time += dt;
+    const t = this.time;
+
+    // slow per-band drift: the silhouette changes even at constant loudness
+    this.nextJitterAt -= dt;
+    if (this.nextJitterAt <= 0) {
+      this.nextJitterAt = 0.12;
+      const spread = this.volatile ? 3.2 : 0.5;
+      for (let i = 0; i < BAND_COUNT; i++) {
+        this.drift[i] = clamp(this.drift[i] + (Math.random() - 0.5) * 1.6, -2.2, 2.2);
+        this.noiseJitterTarget[i] = (Math.random() - 0.5) * 2 * spread;
+      }
+    }
+    // common-mode room wander, a couple of dB over a second or so
+    this.nextRoomAt -= dt;
+    if (this.nextRoomAt <= 0) {
+      this.nextRoomAt = 1.1;
+      this.roomTarget = this.volatile ? (Math.random() - 0.5) * 5 : 0;
+    }
+    this.room += (this.roomTarget - this.room) * Math.min(1, dt / 0.9);
+    for (let i = 0; i < BAND_COUNT; i++) {
+      this.noiseJitter[i] += (this.noiseJitterTarget[i] - this.noiseJitter[i]) * Math.min(1, dt / 0.12);
+    }
+
+    const env = this.holdSpeech ? 0.55 + 0.45 * Math.abs(Math.sin(t * 6.1)) : speechEnvelope(t);
+    const floorDb = this.noiseDb + this.room;
+    const noise = Math.pow(10, floorDb / 10);
+
+    const bands = [];
+    let total = 0;
+    for (let i = 0; i < BAND_COUNT; i++) {
+      const n = noise * Math.pow(10, this.noiseJitter[i] / 10);
+      const s = Math.pow(10, (floorDb + SPEECH_LEVEL_DB) / 10)
+        * Math.pow(10, (this.bandGainDb[i] + this.drift[i]) / 10) * env;
+      const p = n + s;
+      total += p;
+      bands.push(10 * Math.log10(Math.max(p, 1e-12)));
+    }
+    return {
+      bands,
+      db: 10 * Math.log10(Math.max(total, 1e-12)),
+      speaking: this.holdSpeech || env > 0.08,
+    };
+  }
+}
+
+/* ============================================================
+   当前算法（逐行对应 src/hud/recordingLevel.ts）
+   ============================================================ */
+
+const RELEASE_MS = 115;
+const MIC_LEVEL_HOLD_MS = 150;
+const BACKGROUND_SCALE = 0.5;
+const MINI_WAVE_SHAPE = [0.55, 0.85, 1, 0.8, 0.6];
+
+function currentBarScale(level, barWeight) {
+  return (0.18 + 0.82 * level.activity * barWeight) * level.displayScale;
+}
+
+function absoluteActivity(db) {
+  if (db < -64) return 0.14 * clamp((db + 74) / 10, 0, 1);
+  if (db < -43) return 0.14 + 0.52 * (db + 64) / 21;
+  return 0.66 + 0.34 * clamp((db + 43) / 37, 0, 1);
+}
+
+function follow(previous, target, deltaMs) {
+  const responseMs = target > previous ? 25 : RELEASE_MS;
+  return previous + (target - previous) * -Math.expm1(-deltaMs / responseMs);
+}
+
+class RecordingLevelMeter {
+  constructor() {
+    this.history = [];
+    this.floorDb = -57;
+    this.hasBackground = false;
+    this.backgroundWeight = 0;
+    this.lastSampleMs = null;
+    this.level = { activity: 0, displayScale: BACKGROUND_SCALE };
+    this.steadyRatio = 0;
+  }
+
+  trackBackground(db, timeMs, deltaMs) {
+    const history = this.history;
+    history.push({ timeMs, db });
+    while (timeMs - history[0].timeMs > 700) history.shift();
+    if (timeMs - history[0].timeMs < 600) return;
+
+    const sorted = history.map((f) => f.db).sort((a, b) => a - b);
+    const low = sorted[Math.floor((sorted.length - 1) * 0.2)];
+    const high = sorted[Math.floor((sorted.length - 1) * 0.8)];
+    this.steadyRatio = high - low;
+    const steady = high - low < 2.2;
+    const estimate = clamp(low, -78, -8);
+    if (steady && !this.hasBackground) {
+      this.floorDb = estimate;
+      this.hasBackground = true;
+    } else if (steady || estimate < this.floorDb) {
+      this.floorDb += clamp(estimate - this.floorDb, -0.042 * deltaMs, 0.009 * deltaMs);
+    }
+  }
+
+  sample(rms, timeMs) {
+    const lastSampleMs = this.lastSampleMs;
+    const elapsed = lastSampleMs === null ? 1000 / 60 : timeMs - lastSampleMs;
+    let previous = this.level;
+    if (elapsed > MIC_LEVEL_HOLD_MS) {
+      const decay = Math.exp(-(elapsed - MIC_LEVEL_HOLD_MS) / RELEASE_MS);
+      previous = {
+        activity: previous.activity * decay,
+        displayScale: BACKGROUND_SCALE + (previous.displayScale - BACKGROUND_SCALE) * decay,
+      };
+    }
+    if (rms === null) return previous;
+    if (elapsed > MIC_LEVEL_HOLD_MS) this.history.length = 0;
+    this.lastSampleMs = timeMs;
+    const deltaMs = clamp(elapsed, 0, 100);
+    const db = 20 * Math.log10(Math.max(rms, 1e-6));
+    this.trackBackground(db, timeMs, deltaMs);
+    if (this.hasBackground) {
+      this.backgroundWeight = Math.min(1, this.backgroundWeight + deltaMs / 320);
+    }
+
+    const absolute = absoluteActivity(db);
+    const marginDb = Math.max(0, db - this.floorDb - 1.5);
+    const contrast = -Math.expm1(-marginDb / 9) * clamp((db + 80) / 12, 0, 1);
+    const relative = Math.min(0.28 * absolute + 0.72 * contrast, absolute + 0.25 * (1 - absolute));
+    const target = absolute + this.backgroundWeight * (relative - absolute);
+    const fraction = clamp(marginDb / 6, 0, 1);
+    const speechWeight = fraction * fraction * (3 - 2 * fraction);
+    const scale = db <= -100 ? BACKGROUND_SCALE
+      : 1 - (1 - BACKGROUND_SCALE) * this.backgroundWeight * (1 - speechWeight);
+    this.level = {
+      activity: follow(previous.activity, target, deltaMs),
+      displayScale: lastSampleMs === null ? scale : follow(previous.displayScale, scale, deltaMs),
+    };
+    this.db = db;
+    this.absolute = absolute;
+    this.target = target;
+    return this.level;
+  }
+}
+
+/* ============================================================
+   新算法
+   ============================================================ */
+
+const SNR_POINTS = [[1.5, 0], [6, 0.34], [12, 0.72], [18, 0.94], [26, 1]];
+
+// Live tuning, driven by the 微调 controls.
+const tuning = {
+  releaseTau: 0.13, // seconds; the meter's base release time
+  smoothTau: 0,     // seconds; extra low-pass on the finished bar values
+  ceilingSnr: 26,   // dB above the floor that reaches full height
+};
+
+function snrCurve(snr) {
+  // Stretching the horizontal axis leaves quiet speech lower on the bars, so
+  // a medium-volume microphone can show headroom instead of pinning the top.
+  const x = snr * 26 / tuning.ceilingSnr;
+  if (x <= SNR_POINTS[0][0]) return 0;
+  for (let i = 1; i < SNR_POINTS.length; i++) {
+    if (x <= SNR_POINTS[i][0]) {
+      const [x0, y0] = SNR_POINTS[i - 1];
+      const [x1, y1] = SNR_POINTS[i];
+      return lerp(y0, y1, smoothstep((x - x0) / (x1 - x0)));
+    }
+  }
+  return 1;
+}
+
+function bandEnvelope(previous, target, dt) {
+  // fast attack; at release the far part of the fall is quicker than the tail,
+  // which is what keeps a pause from leaving a dead column behind
+  const tau = target > previous ? 0.018 : tuning.releaseTau * (1 + 0.92 * previous);
+  return previous + (target - previous) * (1 - Math.exp(-dt / tau));
+}
+
+class BandLevelMeter {
+  constructor() {
+    this.floors = new Array(BAND_COUNT).fill(-57);
+    this.env = new Array(BAND_COUNT).fill(0);
+    this.snr = new Array(BAND_COUNT).fill(0);
+    this.smooth = new Array(BAND_COUNT).fill(0);
+    this.lastMs = null;
+    // edge weights, normalised so the ends keep their energy
+    this.weights = [];
+    for (let i = 0; i < BAND_COUNT; i++) {
+      const w = [0.6, 0.25, 0.15];
+      let self = 0.6, left = 0, right = 0;
+      if (i > 0) left = 0.25; else self += 0.25;
+      if (i < BAND_COUNT - 1) right = 0.15; else self += 0.15;
+      this.weights.push({ self, left, right });
+    }
+  }
+
+  sample(bands, timeMs) {
+    const first = this.lastMs === null;
+    const dt = first ? 1 / 60 : clamp((timeMs - this.lastMs) / 1000, 0, 0.1);
+    this.lastMs = timeMs;
+
+    // Cold start: seed each band's floor from the first frame. A constant
+    // seed of -57 puts the floor 25 dB under a normal room, and the
+    // "learn up only within 6 dB" rule can never climb out.
+    if (first) {
+      for (let i = 0; i < BAND_COUNT; i++) this.floors[i] = clamp(bands[i], -90, 0);
+    }
+
+    for (let i = 0; i < BAND_COUNT; i++) {
+      const db = bands[i];
+      let floor = this.floors[i];
+      // Learn downward quickly; upward only from frames close to the floor, so
+      // speech can never drag the estimate up the way a plain follower does.
+      if (db < floor) {
+        floor += (db - floor) * (1 - Math.exp(-dt / 0.25));
+      } else if (db < floor + 6) {
+        floor += (db - floor) * (1 - Math.exp(-dt / 8));
+      }
+      this.floors[i] = clamp(floor, -90, 0);
+      const snr = db - this.floors[i];
+      this.snr[i] = snr;
+      this.env[i] = bandEnvelope(this.env[i], snrCurve(snr), dt);
+    }
+
+    const out = new Array(BAND_COUNT);
+    for (let i = 0; i < BAND_COUNT; i++) {
+      const w = this.weights[i];
+      const left = i > 0 ? this.env[i - 1] : 0;
+      const right = i < BAND_COUNT - 1 ? this.env[i + 1] : 0;
+      out[i] = w.self * this.env[i] + w.left * left + w.right * right;
+    }
+    // Optional second pass after mixing: a plain low-pass on the finished
+    // values. It is the cheapest way to kill frame-to-frame tremor, at the
+    // cost of the bars lagging the voice.
+    const alpha = tuning.smoothTau > 0 ? 1 - Math.exp(-dt / tuning.smoothTau) : 1;
+    for (let i = 0; i < BAND_COUNT; i++) {
+      this.smooth[i] += (out[i] - this.smooth[i]) * alpha;
+      out[i] = this.smooth[i];
+    }
+    this.bars = out;
+    return out;
+  }
+}
+
+/* ============================================================
+   页面装配
+   ============================================================ */
+
+const signal = new Signal();
+const curMeter = new RecordingLevelMeter();
+const neuMeter = new BandLevelMeter();
+
+const waveCur = document.getElementById("waveCur");
+const waveNeu = document.getElementById("waveNeu");
+const stageWave = document.getElementById("stageWave");
+for (const host of [waveCur, waveNeu, stageWave]) {
+  for (let i = 0; i < BAND_COUNT; i++) host.appendChild(document.createElement("span"));
+}
+const barsCur = Array.from(waveCur.children);
+const barsNeu = Array.from(waveNeu.children);
+const barsStage = Array.from(stageWave.children);
+
+const hudCur = document.getElementById("hudCur");
+const hudNeu = document.getElementById("hudNeu");
+const readCur = document.getElementById("readCur");
+const readNeu = document.getElementById("readNeu");
+const stripCur = document.getElementById("stripCur");
+const stripNeu = document.getElementById("stripNeu");
+const contrastCur = document.getElementById("contrastCur");
+const contrastNeu = document.getElementById("contrastNeu");
+const noiseInput = document.getElementById("noise");
+const noiseOut = document.getElementById("noiseOut");
+
+const NEW_BASE = 0.05;
+const newBarScale = (v) => NEW_BASE + (1 - NEW_BASE) * clamp(v, 0, 1);
+
+/* ---------- controls ---------- */
+
+let holdSpeech = false;
+const holdBtn = document.getElementById("holdSpeech");
+const press = () => { holdSpeech = true; };
+const release = () => { holdSpeech = false; };
+holdBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); holdBtn.setPointerCapture(e.pointerId); press(); });
+holdBtn.addEventListener("pointerup", release);
+holdBtn.addEventListener("pointercancel", release);
+holdBtn.addEventListener("keydown", (e) => { if (e.code === "Space" || e.code === "Enter") { e.preventDefault(); press(); } });
+holdBtn.addEventListener("keyup", (e) => { if (e.code === "Space" || e.code === "Enter") { e.preventDefault(); release(); } });
+
+noiseInput.addEventListener("input", () => {
+  signal.noiseDb = Number(noiseInput.value);
+  noiseOut.textContent = signal.noiseDb.toFixed(0) + " dB";
+});
+noiseOut.textContent = signal.noiseDb + " dB";
+
+document.getElementById("scaleSeg").addEventListener("click", (e) => {
+  const btn = e.target.closest("button");
+  if (!btn) return;
+  const scale = btn.dataset.scale;
+  for (const b of e.currentTarget.querySelectorAll("button")) b.setAttribute("aria-pressed", String(b === btn));
+  for (const hud of [hudCur, hudNeu]) hud.classList.toggle("x2", scale === "2");
+});
+
+document.getElementById("roomSeg").addEventListener("click", (e) => {
+  const btn = e.target.closest("button");
+  if (!btn) return;
+  for (const b of e.currentTarget.querySelectorAll("button")) b.setAttribute("aria-pressed", String(b === btn));
+  signal.volatile = btn.dataset.room === "volatile";
+});
+
+/* ---------- 新算法微调：释放 / 输出平滑 / 满格 SNR ---------- */
+
+const releaseInput = document.getElementById("release");
+const releaseOut = document.getElementById("releaseOut");
+const smoothInput = document.getElementById("smooth");
+const smoothOut = document.getElementById("smoothOut");
+const ceilingInput = document.getElementById("ceiling");
+const ceilingOut = document.getElementById("ceilingOut");
+const tuneSeg = document.getElementById("tuneSeg");
+
+// Each preset only touches release/smoothing; the ceiling is a property of
+// your microphone, not of the smoothing question, so it stays where you put it.
+const TUNE_PRESETS = {
+  current: { releaseTau: 0.13, smoothTau: 0 },
+  release: { releaseTau: 0.30, smoothTau: 0 },
+  smooth:  { releaseTau: 0.13, smoothTau: 0.12 },
+  both:    { releaseTau: 0.22, smoothTau: 0.09 },
+};
+
+function syncTuneOutputs() {
+  releaseOut.textContent = Math.round(tuning.releaseTau * 1000) + " ms";
+  smoothOut.textContent = tuning.smoothTau > 0 ? Math.round(tuning.smoothTau * 1000) + " ms" : "关";
+  ceilingOut.textContent = tuning.ceilingSnr.toFixed(0) + " dB";
+}
+
+function markPreset(name) {
+  for (const b of tuneSeg.querySelectorAll("button")) {
+    b.setAttribute("aria-pressed", String(b.dataset.tune === name));
+  }
+}
+
+function drawSnrTable() {
+  const rows = SNR_POINTS.map(([snr, h]) => {
+    const shown = snr * tuning.ceilingSnr / 26;
+    return "<tr><td>" + shown.toFixed(1) + " dB</td><td>" + h.toFixed(2) + "</td></tr>";
+  });
+  rows.push('<tr><td>' + tuning.ceilingSnr.toFixed(0) + " dB（满格）</td><td>1.00</td></tr>");
+  document.getElementById("snrTable").innerHTML = rows.join("");
+}
+
+releaseInput.addEventListener("input", () => {
+  tuning.releaseTau = Number(releaseInput.value) / 1000;
+  markPreset(null);
+  syncTuneOutputs();
+});
+
+smoothInput.addEventListener("input", () => {
+  tuning.smoothTau = Number(smoothInput.value) / 1000;
+  markPreset(null);
+  syncTuneOutputs();
+});
+
+ceilingInput.addEventListener("input", () => {
+  tuning.ceilingSnr = Number(ceilingInput.value);
+  markPreset(null);
+  syncTuneOutputs();
+  drawCurves();
+  drawSnrTable();
+});
+
+tuneSeg.addEventListener("click", (e) => {
+  const btn = e.target.closest("button");
+  if (!btn) return;
+  const preset = TUNE_PRESETS[btn.dataset.tune];
+  Object.assign(tuning, preset);
+  releaseInput.value = String(Math.round(tuning.releaseTau * 1000));
+  smoothInput.value = String(Math.round(tuning.smoothTau * 1000));
+  syncTuneOutputs();
+  markPreset(btn.dataset.tune);
+});
+
+syncTuneOutputs();
+drawCurves();
+drawSnrTable();
+
+let micLoading = false;
+document.getElementById("sourceSeg").addEventListener("click", async (e) => {
+  const btn = e.target.closest("button");
+  if (!btn) return;
+  const source = btn.dataset.source;
+  if (source === "mic" && !signal.mic && !micLoading) {
+    micLoading = true;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          channelCount: 1,
+        },
+      });
+      const ctx = new AudioContext();
+      await ctx.resume();
+      const sourceNode = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      analyser.smoothingTimeConstant = 0;
+      sourceNode.connect(analyser);
+      signal.attachMic(analyser, ctx, stream);
+    } catch (err) {
+      micLoading = false;
+      btn.setAttribute("aria-pressed", "false");
+      e.currentTarget.querySelector('[data-source="synth"]').setAttribute("aria-pressed", "true");
+      document.getElementById("sourceNote").textContent = "无法访问麦克风：" + (err && err.message ? err.message : err);
+      return;
+    }
+    micLoading = false;
+  }
+  for (const b of e.currentTarget.querySelectorAll("button")) b.setAttribute("aria-pressed", String(b === btn));
+  document.getElementById("noiseField").style.opacity = source === "mic" ? "0.4" : "1";
+  noiseInput.disabled = source === "mic";
+  document.getElementById("sourceNote").textContent = source === "mic"
+    ? "已关闭 AGC / 降噪 / 回声消除，否则系统会替你抹平差异"
+    : "合成语音按 7.2 秒循环：说 2.5s · 停 1.4s · 说 1.8s · 停 1.5s";
+});
+
+/* ---------- render loop ---------- */
+
+const history = [];
+const HISTORY_MS = 6000;
+let lastFrame = 0;
+
+function renderBars(nodes, values, extra) {
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    const v = values[i];
+    node.style.transform = "scaleY(" + clamp(v, 0, 1).toFixed(4) + ")";
+    if (extra) node.style.opacity = extra[i].toFixed(3);
+  }
+}
+
+function frame(now) {
+  const dt = lastFrame ? clamp((now - lastFrame) / 1000, 0, 0.1) : 1 / 60;
+  lastFrame = now;
+
+  signal.holdSpeech = holdSpeech;
+  const input = signal.read(now, dt);
+
+  // current: scalar RMS only, exactly what the app feeds it
+  const rms = Math.pow(10, input.db / 20);
+  const curLevel = curMeter.sample(rms, now);
+  const curBars = MINI_WAVE_SHAPE.map((w) => currentBarScale(curLevel, w));
+
+  // new: one envelope per band
+  const neuBars = neuMeter.sample(input.bands, now).map(newBarScale);
+
+  renderBars(barsCur, curBars);
+  renderBars(barsNeu, neuBars);
+
+  history.push({
+    t: now,
+    cur: curBars.reduce((a, b) => a + b, 0) / curBars.length,
+    neu: neuBars.reduce((a, b) => a + b, 0) / neuBars.length,
+    speaking: input.speaking,
+  });
+  while (history.length && now - history[0].t > HISTORY_MS) history.shift();
+
+  drawStrip(stripCur, "cur");
+  drawStrip(stripNeu, "neu");
+  updateReadouts(input, curLevel, neuBars, curBars);
+  updateContrast(contrastCur, "cur");
+  updateContrast(contrastNeu, "neu");
+
+  updateStage(now, dt);
+
+  requestAnimationFrame(frame);
+}
+
+let lastReadAt = 0;
+function updateReadouts(input, curLevel, neuBars, curBars) {
+  if (performance.now() - lastReadAt < 90) return; // text doesn't need 60Hz
+  lastReadAt = performance.now();
+
+  const f = (v, n = 2) => (Number.isFinite(v) ? v.toFixed(n) : "—");
+  const now = performance.now();
+  const recent = history.filter((h) => now - h.t <= 1500);
+  const jitter = (key) => {
+    let sum = 0;
+    for (let i = 1; i < recent.length; i++) sum += Math.abs(recent[i][key] - recent[i - 1][key]);
+    return recent.length > 1 ? sum / (recent.length - 1) : NaN;
+  };
+  readCur.innerHTML =
+    kv("柱高抖动 /帧", f(jitter("cur"), 4)) +
+    kv("输入电平", f(input.db, 1) + " dB") +
+    kv("估算底噪", f(curMeter.floorDb, 1) + " dB") +
+    kv("backgroundWeight", f(curMeter.backgroundWeight)) +
+    kv("分位差", f(curMeter.steadyRatio, 1) + " dB") +
+    kv("activity", f(curLevel.activity)) +
+    kv("displayScale", f(curLevel.displayScale)) +
+    kv("最高柱", f(Math.max(...curBars), 3));
+
+  const meanSnr = neuMeter.snr.reduce((a, b) => a + b, 0) / BAND_COUNT;
+  readNeu.innerHTML =
+    kv("柱高抖动 /帧", f(jitter("neu"), 4)) +
+    kv("输入电平", f(input.db, 1) + " dB") +
+    kv("各段底噪", neuMeter.floors.map((v) => f(v, 0)).join(" / ")) +
+    kv("平均 SNR", f(meanSnr, 1) + " dB") +
+    kv("activity", f(neuMeter.env.reduce((a, b) => a + b, 0) / BAND_COUNT)) +
+    kv("最高柱", f(Math.max(...neuBars), 3)) +
+    kv("动态范围", "0 → 1（无整体缩放）");
+}
+
+function kv(key, value) {
+  return '<div class="kv"><span>' + key + "</span><b>" + value + "</b></div>";
+}
+
+function percentile(values, p) {
+  const sorted = values.slice().sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * p))];
+}
+
+function contrastOf(key) {
+  const speech = [], silence = [];
+  for (const p of history) {
+    if (p.speaking === true) speech.push(p[key]);
+    else if (p.speaking === false) silence.push(p[key]);
+  }
+  if (speech.length < 8 || silence.length < 8) return null;
+  return { peak: percentile(speech, 0.9), rest: percentile(silence, 0.5) };
+}
+
+function updateContrast(el, key) {
+  if (performance.now() - lastReadAt > 90) return;
+  const c = contrastOf(key);
+  if (!c) { el.textContent = "—"; return; }
+  const delta = c.peak - c.rest;
+  el.textContent = (delta >= 0 ? "+" : "") + delta.toFixed(2);
+}
+
+function drawStrip(canvas, key) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!w || !h) return;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const now = performance.now();
+  const xOf = (t) => w - (now - t) / HISTORY_MS * w;
+  const style = getComputedStyle(document.documentElement);
+  const accent = key === "cur" ? style.getPropertyValue("--warn").trim() : style.getPropertyValue("--asr").trim();
+
+  // speech shading
+  let spanStart = null;
+  ctx.fillStyle = "rgba(79,140,255,.07)";
+  for (const p of history) {
+    if (p.speaking === true && spanStart === null) spanStart = p.t;
+    if (p.speaking !== true && spanStart !== null) {
+      ctx.fillRect(xOf(spanStart), 0, Math.max(1, xOf(p.t) - xOf(spanStart)), h);
+      spanStart = null;
+    }
+  }
+  if (spanStart !== null) ctx.fillRect(xOf(spanStart), 0, w - xOf(spanStart), h);
+
+  // the trace
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 1.6;
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  let started = false;
+  for (const p of history) {
+    const x = xOf(p.t);
+    const y = h - 4 - p[key] * (h - 8);
+    if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
+  }
+  ctx.stroke();
+
+  // Same statistic as the number printed under the strip: p90 of the speech
+  // frames against p50 of the silent ones, not two means.
+  const c = contrastOf(key);
+  if (c) {
+    const yS = h - 4 - c.peak * (h - 8);
+    const yQ = h - 4 - c.rest * (h - 8);
+    ctx.strokeStyle = "rgba(255,255,255,.28)";
+    ctx.setLineDash([4, 4]);
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(0, yS); ctx.lineTo(w, yS); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, yQ); ctx.lineTo(w, yQ); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = accent;
+    ctx.globalAlpha = 0.55;
+    ctx.beginPath();
+    ctx.moveTo(w - 12, yS); ctx.lineTo(w - 12, yQ);
+    ctx.moveTo(w - 16, yS); ctx.lineTo(w - 8, yS);
+    ctx.moveTo(w - 16, yQ); ctx.lineTo(w - 8, yQ);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+}
+
+/* ============================================================
+   状态语法
+   ============================================================ */
+
+const stageHud = document.getElementById("stageHud");
+const stageText = document.getElementById("stageText");
+const stageBadge = document.getElementById("stageBadge");
+const stageCaption = document.getElementById("stageCaption");
+const stageButtons = Array.from(document.querySelectorAll("[data-stage]"));
+
+let sweepOld = false;
+let stage = "listening";
+let stageStart = performance.now();
+let stageFrozen = [0, 0, 0, 0, 0];
+let stageEnv = [0, 0, 0, 0, 0];
+let flowTimer = 0;
+
+const STAGE_COPY = {
+  listening: ["正在听写", "收音：五根柱子各管一个频段，说话时剪影在变。"],
+  asr: ["正在识别", "识别：柱子从你停嘴那一刻的电平沉降下来，已确认的文字从左往右点亮柱子。"],
+  polish: ["正在润色", "润色：柱子改成低频行波，文字上有一道扫过的高光——同一道高光也沿柱子走一趟。"],
+  done: ["已输入", "完成：柱子依次塌落成一条线，勾号弹出后整个胶囊淡出。"],
+};
+
+function setStage(next, fromFlow = false) {
+  if (!fromFlow) window.clearTimeout(flowTimer);
+  stage = next;
+  stageStart = performance.now();
+  for (const b of stageButtons) b.setAttribute("aria-pressed", String(b.dataset.stage === next));
+  stageHud.className = "hud";
+  stageBadge.style.display = "none";
+  stageText.className = "hud-text" + (sweepOld ? " old" : "");
+  const [text, caption] = STAGE_COPY[next];
+  stageText.textContent = text;
+  stageCaption.textContent = caption;
+
+  if (next === "asr") {
+    stageFrozen = stageEnv.slice();
+    stageHud.style.setProperty("--bar", "var(--asr)");
+    stageText.className = "hud-text sweep" + (sweepOld ? " old" : "");
+  } else if (next === "polish") {
+    stageHud.classList.add("polish");
+    stageHud.style.setProperty("--bar", "var(--polish)");
+    stageText.className = "hud-text sweep" + (sweepOld ? " old" : "");
+  } else if (next === "done") {
+    stageHud.style.setProperty("--bar", "var(--done)");
+    stageFrozen = stageEnv.slice();
+    stageText.textContent = "已输入到光标处";
+    stageBadge.textContent = "";
+    stageHud.insertAdjacentHTML("afterbegin",
+      '<span class="check"><svg viewBox="0 0 12 12" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><path d="M2 6.4 4.7 9 10 3.2"/></svg></span>');
+  } else {
+    stageHud.style.setProperty("--bar", "var(--rec)");
+    const stale = stageHud.querySelector(".check");
+    if (stale) stale.remove();
+  }
+}
+
+stageButtons.forEach((b) => b.addEventListener("click", () => setStage(b.dataset.stage)));
+
+// 文字可见性对比：常显（高光只是增强）vs 旧做法（文字透明，只看得见高光）
+document.getElementById("textModeSeg").addEventListener("click", (e) => {
+  const btn = e.target.closest("button");
+  if (!btn) return;
+  sweepOld = btn.dataset.textmode === "sweep";
+  for (const b of e.currentTarget.querySelectorAll("button")) {
+    b.setAttribute("aria-pressed", String(b === btn));
+  }
+  for (const el of stageHud.querySelectorAll(".hud-text")) el.classList.toggle("old", sweepOld);
+});
+
+document.getElementById("playFlow").addEventListener("click", () => {
+  const run = (name, ms) => new Promise((resolve) => {
+    setStage(name, true);
+    flowTimer = window.setTimeout(resolve, ms);
+  });
+  (async () => {
+    await run("listening", 3200);
+    await run("asr", 3000);
+    await run("polish", 2200);
+    await run("done", 2200);
+    setStage("listening");
+  })();
+});
+
+function updateStage(now, dt) {
+  const elapsed = (now - stageStart) / 1000;
+
+  if (stage === "listening") {
+    const src = neuMeter.bars;
+    for (let i = 0; i < BAND_COUNT; i++) stageEnv[i] = src[i];
+  } else if (stage === "asr") {
+    const p = clamp(elapsed / 3.4, 0, 1);
+    for (let i = 0; i < BAND_COUNT; i++) {
+      const settle = stageFrozen[i] * Math.exp(-elapsed / 0.32);
+      const lit = clamp((p * 1.35 - i * 0.17) / 0.34, 0, 1);
+      const shimmer = 0.5 + 0.5 * Math.sin(elapsed * 3.4 - i * 0.75);
+      stageEnv[i] = settle * 0.55 + lit * (0.2 + 0.16 * shimmer);
+    }
+  } else if (stage === "polish") {
+    // low-frequency travelling wave; a highlight runs along the row in step
+    for (let i = 0; i < BAND_COUNT; i++) {
+      stageEnv[i] = 0.2 + 0.26 * (0.5 + 0.5 * Math.sin(elapsed * 2.3 - i * 0.85));
+    }
+  } else {
+    const base = stageFrozen;
+    for (let i = 0; i < BAND_COUNT; i++) {
+      const drop = clamp((elapsed - i * 0.055) / 0.34, 0, 1);
+      stageEnv[i] = lerp(base[i], 0.045, smoothstep(drop));
+    }
+  }
+
+  const values = stageEnv.map((v) => newBarScale(v));
+  for (let i = 0; i < BAND_COUNT; i++) {
+    const node = barsStage[i];
+    node.style.transform = "scaleY(" + clamp(values[i], 0, 1).toFixed(4) + ")";
+    if (stage === "polish") {
+      // the same highlight that sweeps the text, travelling across the bars
+      const phase = ((elapsed * 0.55 - i * 0.14) % 1 + 1) % 1;
+      const glow = 0.45 + 0.55 * Math.pow(1 - Math.min(phase, 1 - phase) * 2, 3);
+      node.style.opacity = glow.toFixed(3);
+    } else {
+      node.style.opacity = "1";
+    }
+  }
+}
+
+/* ---------- mapping chart ---------- */
+
+function drawCurves() {
+  const x0 = 46, x1 = 540, y0 = 222, top = 20;
+  const dbMin = -70, dbMax = -5;
+  const xOf = (db) => x0 + (db - dbMin) / (dbMax - dbMin) * (x1 - x0);
+  const yOf = (v) => y0 - v * (y0 - top);
+  // One room, one axis: a -32 dB floor with speech 13 dB above it.
+  const FLOOR_DB = -32, SPEECH_DB = -19;
+
+  let absPath = "";
+  for (let db = dbMin; db <= dbMax; db += 0.5) {
+    absPath += (absPath ? "L" : "M") + xOf(db).toFixed(1) + " " + yOf(absoluteActivity(db)).toFixed(1);
+  }
+  document.getElementById("curveAbsolute").setAttribute("d", absPath);
+
+  let snrPath = "";
+  for (let db = dbMin; db <= dbMax; db += 0.5) {
+    snrPath += (snrPath ? "L" : "M") + xOf(db).toFixed(1) + " " + yOf(snrCurve(db - FLOOR_DB)).toFixed(1);
+  }
+  document.getElementById("curveSnr").setAttribute("d", snrPath);
+
+  const marks = document.getElementById("curveMarks");
+  marks.replaceChildren();
+  const NS = "http://www.w3.org/2000/svg";
+  const dot = (db, value, color) => {
+    const c = document.createElementNS(NS, "circle");
+    c.setAttribute("cx", xOf(db).toFixed(1));
+    c.setAttribute("cy", yOf(value).toFixed(1));
+    c.setAttribute("r", "3.5");
+    c.setAttribute("fill", "var(--panel)");
+    c.setAttribute("stroke", color);
+    c.setAttribute("stroke-width", "2");
+    marks.appendChild(c);
+  };
+  const label = (db, value, text, color, dx, dy) => {
+    const t = document.createElementNS(NS, "text");
+    t.setAttribute("x", (xOf(db) + dx).toFixed(1));
+    t.setAttribute("y", (yOf(value) + dy).toFixed(1));
+    t.setAttribute("fill", color);
+    t.setAttribute("font-size", "10");
+    t.setAttribute("font-family", "ui-monospace, monospace");
+    t.textContent = text;
+    marks.appendChild(t);
+  };
+
+  dot(FLOOR_DB, absoluteActivity(FLOOR_DB), "var(--warn)");
+  dot(SPEECH_DB, absoluteActivity(SPEECH_DB), "var(--warn)");
+  dot(FLOOR_DB, snrCurve(FLOOR_DB - FLOOR_DB), "var(--asr)");
+  dot(SPEECH_DB, snrCurve(SPEECH_DB - FLOOR_DB), "var(--asr)");
+
+  // Orange labels sit to the left of their dots, blue to the right, so the
+  // two curves' values at -19 dB stay apart.
+  label(FLOOR_DB, absoluteActivity(FLOOR_DB), absoluteActivity(FLOOR_DB).toFixed(2), "var(--warn)", -40, 4);
+  label(SPEECH_DB, absoluteActivity(SPEECH_DB), absoluteActivity(SPEECH_DB).toFixed(2), "var(--warn)", -40, 4);
+  label(FLOOR_DB, snrCurve(0), "0", "var(--asr)", 8, -6);
+  label(SPEECH_DB, snrCurve(SPEECH_DB - FLOOR_DB), snrCurve(SPEECH_DB - FLOOR_DB).toFixed(2), "var(--asr)", 8, 5);
+}
+
+// Seed six seconds of history so the strip, the floor estimators and the
+// contrast numbers are already settled on the first paint.
+(function warmUp() {
+  const step = 1000 / 60;
+  const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length;
+  let t = performance.now() - HISTORY_MS;
+  for (let i = 0; i < HISTORY_MS / step; i++) {
+    t += step;
+    const input = signal.read(t, step / 1000);
+    const rms = Math.pow(10, input.db / 20);
+    const curLevel = curMeter.sample(rms, t);
+    const curBars = MINI_WAVE_SHAPE.map((w) => currentBarScale(curLevel, w));
+    const neuBars = neuMeter.sample(input.bands, t).map(newBarScale);
+    history.push({ t, cur: mean(curBars), neu: mean(neuBars), speaking: input.speaking });
+  }
+})();
+
+requestAnimationFrame(frame);
+</script>
+</html>
