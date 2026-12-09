@@ -23,11 +23,114 @@ function installFixture(usage) {
     uiLanguage: locale,
     uiTheme: params.get('theme') === 'dark' ? 'dark' : 'light',
     ...(location.pathname === '/asr-settings' ? { asrProviderType: modelScenario ? 'qwen-local' : 'soniox' } : {}),
+    ...(location.pathname === '/llm-settings' ? {
+      llmProviderType: 'openai',
+      llmOpenaiBaseUrl: 'https://api.openai.com/v1',
+      llmOpenaiApiKey: 'sk-demo-key-placeholder',
+      llmOpenaiModel: 'gpt-6-luna',
+      enableLlmCorrection: true,
+      translationEnabled: true,
+      enableLlmHistoryContext: true,
+    } : {}),
     ...(modelScenario ? { qwenLocalModel: 'qwen3-asr-0.6b' } : {}),
     sonioxLanguage: 'zh, en',
     ttsProviderType: 'edge',
     edgeTtsVoice: english ? 'en-US-AriaNeural' : 'zh-CN-XiaoxiaoNeural',
     ttsTranslateVoiceOverrides: { edge: 'en-US-AriaNeural' },
+  }
+  let autostartState = 'enabled'
+  const demoDevices = [
+    { deviceId: 'demo-mac', deviceName: 'MacBook Pro', platform: 'macos', isLocal: true, lastSyncedAt: '2026-12-09T10:25:00+08:00' },
+    { deviceId: 'demo-win', deviceName: 'Windows PC', platform: 'windows', isLocal: false, lastSyncedAt: '2026-12-09T09:42:00+08:00' },
+  ]
+  const appStatsByRange = {
+    today: [
+      { platform: 'macos', appKey: 'com.microsoft.VSCode', appName: 'Visual Studio Code', usageCount: 28, totalCharacters: 2640, totalDurationMs: 742000, llmCount: 24, lastUsedAt: '2026-12-09T10:24:00+08:00' },
+      { platform: 'macos', appKey: 'com.google.Chrome', appName: 'Google Chrome', usageCount: 16, totalCharacters: 1480, totalDurationMs: 421000, llmCount: 13, lastUsedAt: '2026-12-09T10:12:00+08:00' },
+      { platform: 'macos', appKey: 'com.tinyspeck.slackmacgap', appName: 'Slack', usageCount: 11, totalCharacters: 890, totalDurationMs: 256000, llmCount: 9, lastUsedAt: '2026-12-09T09:50:00+08:00' },
+      { platform: 'macos', appKey: 'com.apple.Notes', appName: 'Notes', usageCount: 7, totalCharacters: 620, totalDurationMs: 184000, llmCount: 6, lastUsedAt: '2026-12-09T09:18:00+08:00' },
+    ],
+    week: [
+      { platform: 'macos', appKey: 'com.microsoft.VSCode', appName: 'Visual Studio Code', usageCount: 184, totalCharacters: 18240, totalDurationMs: 5120000, llmCount: 158, lastUsedAt: '2026-12-09T10:24:00+08:00' },
+      { platform: 'macos', appKey: 'com.google.Chrome', appName: 'Google Chrome', usageCount: 112, totalCharacters: 10960, totalDurationMs: 3180000, llmCount: 94, lastUsedAt: '2026-12-09T10:12:00+08:00' },
+      { platform: 'macos', appKey: 'com.tinyspeck.slackmacgap', appName: 'Slack', usageCount: 86, totalCharacters: 7420, totalDurationMs: 2210000, llmCount: 71, lastUsedAt: '2026-12-09T09:50:00+08:00' },
+      { platform: 'macos', appKey: 'com.apple.Notes', appName: 'Notes', usageCount: 54, totalCharacters: 5180, totalDurationMs: 1540000, llmCount: 46, lastUsedAt: '2026-12-09T09:18:00+08:00' },
+      { platform: 'macos', appKey: 'com.apple.Terminal', appName: 'Terminal', usageCount: 39, totalCharacters: 2860, totalDurationMs: 910000, llmCount: 28, lastUsedAt: '2026-12-08T18:10:00+08:00' },
+    ],
+    month: [
+      { platform: 'macos', appKey: 'com.microsoft.VSCode', appName: 'Visual Studio Code', usageCount: 742, totalCharacters: 73400, totalDurationMs: 20480000, llmCount: 632, lastUsedAt: '2026-12-09T10:24:00+08:00' },
+      { platform: 'macos', appKey: 'com.google.Chrome', appName: 'Google Chrome', usageCount: 468, totalCharacters: 45200, totalDurationMs: 13120000, llmCount: 394, lastUsedAt: '2026-12-09T10:12:00+08:00' },
+      { platform: 'macos', appKey: 'com.tinyspeck.slackmacgap', appName: 'Slack', usageCount: 356, totalCharacters: 31200, totalDurationMs: 9240000, llmCount: 298, lastUsedAt: '2026-12-09T09:50:00+08:00' },
+      { platform: 'macos', appKey: 'com.apple.Notes', appName: 'Notes', usageCount: 214, totalCharacters: 21400, totalDurationMs: 6380000, llmCount: 186, lastUsedAt: '2026-12-09T09:18:00+08:00' },
+      { platform: 'macos', appKey: 'com.apple.Terminal', appName: 'Terminal', usageCount: 148, totalCharacters: 11200, totalDurationMs: 3560000, llmCount: 109, lastUsedAt: '2026-12-08T18:10:00+08:00' },
+    ],
+    all: [
+      { platform: 'macos', appKey: 'com.microsoft.VSCode', appName: 'Visual Studio Code', usageCount: 6420, totalCharacters: 468200, totalDurationMs: 136800000, llmCount: 5490, lastUsedAt: '2026-12-09T10:24:00+08:00' },
+      { platform: 'macos', appKey: 'com.google.Chrome', appName: 'Google Chrome', usageCount: 4280, totalCharacters: 312400, totalDurationMs: 91200000, llmCount: 3620, lastUsedAt: '2026-12-09T10:12:00+08:00' },
+      { platform: 'macos', appKey: 'com.tinyspeck.slackmacgap', appName: 'Slack', usageCount: 3160, totalCharacters: 218600, totalDurationMs: 64800000, llmCount: 2680, lastUsedAt: '2026-12-09T09:50:00+08:00' },
+      { platform: 'macos', appKey: 'com.apple.Notes', appName: 'Notes', usageCount: 2410, totalCharacters: 158900, totalDurationMs: 49200000, llmCount: 2040, lastUsedAt: '2026-12-09T09:18:00+08:00' },
+      { platform: 'macos', appKey: 'com.apple.Terminal', appName: 'Terminal', usageCount: 1848, totalCharacters: 87588, totalDurationMs: 29118102, llmCount: 1509, lastUsedAt: '2026-12-08T18:10:00+08:00' },
+    ],
+  }
+  // Deterministic 52-week synthetic daily activity matching sustained daily usage.
+  const buildDemoDailyActivity = (scope) => {
+    const scale = scope === 'local' ? 0.72 : 1
+    const days = []
+    const end = new Date(Date.UTC(2026, 11, 9))
+    const start = new Date(end)
+    start.setUTCDate(start.getUTCDate() - 363)
+    for (let i = 0; i < 364; i += 1) {
+      const d = new Date(start)
+      d.setUTCDate(start.getUTCDate() + i)
+      const dow = d.getUTCDay()
+      const wave = 0.55 + 0.45 * Math.sin(i * 0.19) * Math.cos(i * 0.07)
+      const hash = ((i * 73 + 19) % 29) / 29
+      const weekend = dow === 0 || dow === 6
+      const active = weekend ? hash > 0.42 : hash > 0.08
+      const baseCount = active ? Math.round((weekend ? 18 : 48) * (0.35 + 1.15 * wave * (0.4 + 0.6 * hash)) * scale) : 0
+      if (baseCount > 0) {
+        const chars = Math.round(baseCount * (54 + 34 * hash))
+        days.push({
+          localDate: d.toISOString().slice(0, 10),
+          usageCount: baseCount,
+          totalCharacters: chars,
+          totalDurationMs: Math.round(chars * 305),
+          llmCount: Math.round(baseCount * 0.84),
+        })
+      }
+    }
+    return {
+      startDate: start.toISOString().slice(0, 10),
+      endDate: end.toISOString().slice(0, 10),
+      priorCount: Math.round(2400 * scale),
+      priorCharacters: Math.round(168000 * scale),
+      priorDurationMs: Math.round(51200000 * scale),
+      undatedCount: 0,
+      undatedCharacters: 0,
+      undatedDurationMs: 0,
+      days,
+    }
+  }
+  const buildDemoModelStats = (scope) => {
+    const s = scope === 'local' ? 0.7 : 1
+    return {
+      asrModels: [
+        { modelName: 'Soniox · stt-rt-v6', usageCount: Math.round(7420 * s), totalCharacters: Math.round(512000 * s), totalDurationMs: Math.round(152000000 * s), aiCorrectionCount: Math.round(6280 * s) },
+        { modelName: 'Volcengine · doubao-realtime', usageCount: Math.round(5860 * s), totalCharacters: Math.round(418000 * s), totalDurationMs: Math.round(124000000 * s), aiCorrectionCount: Math.round(4960 * s) },
+        { modelName: 'Qwen · qwen-audio-3.1-asr-flash-message', usageCount: Math.round(3120 * s), totalCharacters: Math.round(216000 * s), totalDurationMs: Math.round(64000000 * s), aiCorrectionCount: Math.round(2640 * s) },
+        { modelName: 'Local · qwen3-asr-0.6b', usageCount: Math.round(1718 * s), totalCharacters: Math.round(99688 * s), totalDurationMs: Math.round(31118102 * s), aiCorrectionCount: Math.round(1459 * s) },
+      ],
+      llmModels: [
+        { modelName: 'OpenAI · gpt-6-luna', usageCount: Math.round(7840 * s), totalCharacters: Math.round(542000 * s), totalDurationMs: Math.round(161000000 * s), aiCorrectionCount: Math.round(7840 * s) },
+        { modelName: 'Gemini · gemini-3.5-flash-lite', usageCount: Math.round(4820 * s), totalCharacters: Math.round(326000 * s), totalDurationMs: Math.round(96800000 * s), aiCorrectionCount: Math.round(4820 * s) },
+        { modelName: 'Qwen · qwen3.5-flash', usageCount: Math.round(2679 * s), totalCharacters: Math.round(184000 * s), totalDurationMs: Math.round(54600000 * s), aiCorrectionCount: Math.round(2679 * s) },
+      ],
+      totalDictations: Math.round(18118 * s),
+      unattributedAsrCount: 0,
+      unattributedLlmCount: 0,
+      noLlmCount: Math.round(2779 * s),
+      undatedCount: 0,
+    }
   }
   const texts = english ? [
     'The new interface brings dictation, translation, and reading into one workspace.',
@@ -43,14 +146,17 @@ function installFixture(usage) {
     'VoiceX 支持多种语音识别引擎，也可以通过共享词典提高专业术语的识别效果。',
   ]
   const history = texts.map((text, i) => ({
-    id: `demo-${i}`, timestamp: `2026-11-0${i < 3 ? 5 : 4}T${['10:24', '09:51', '09:18', '16:32', '14:05'][i]}:00+08:00`,
+    id: `demo-${i}`, timestamp: `2026-12-0${i < 3 ? 9 : 8}T${['10:24', '09:51', '09:18', '16:32', '14:05'][i]}:00+08:00`,
     text, originalText: i === 1 ? text.replace(english ? 'Friday' : '周五', english ? 'friday' : '周5') : null,
     aiCorrectionApplied: i === 1, llmInvoked: i === 1, mode: 'assistant_raw',
     durationMs: [8200, 6400, 14200, 5100, 12300][i], audioPath: null,
     isFinal: true, errorCode: 0, errorMessage: null, sourceDeviceId: 'demo',
     sourceDeviceName: i === 4 ? 'Windows PC' : 'MacBook Pro',
-    asrModelName: 'Soniox · stt-rt-v6', llmModelName: i === 1 ? 'Demo LLM' : null,
+    asrModelName: 'Soniox · stt-rt-v6', llmModelName: i === 1 ? 'OpenAI · gpt-6-luna' : null,
     editedText: i === 0 ? text + (english ? ' Everything is a shortcut away.' : '常用操作都可以通过快捷键完成。') : null,
+    targetAppPlatform: 'macos',
+    targetAppKey: ['com.microsoft.VSCode', 'com.google.Chrome', 'com.tinyspeck.slackmacgap', 'com.apple.Notes', 'com.microsoft.VSCode'][i],
+    targetAppName: ['Visual Studio Code', 'Google Chrome', 'Slack', 'Notes', 'Visual Studio Code'][i],
   }))
   // Optional search workspace: synthetic long text, hidden matches and older pages.
   if (params.get('history') === 'search') {
@@ -124,10 +230,28 @@ function installFixture(usage) {
         }
         case 'get_settings': {
           const { getDefaultPrompt } = await import('/src/utils/llmPrompts.ts')
-          return { ...structuredClone(settings), ttsTranslatePromptTemplate: getDefaultPrompt('ttsTranslate', locale) }
+          return {
+            dictionaryText: '',
+            replacementRules: [],
+            llmPromptTemplate: getDefaultPrompt('assistant', locale),
+            translationPromptTemplate: getDefaultPrompt('translation', locale),
+            ttsTranslatePromptTemplate: getDefaultPrompt('ttsTranslate', locale),
+            ttsPreprocessPromptTemplate: getDefaultPrompt('ttsPreprocess', locale),
+            ...structuredClone(settings),
+          }
         }
         // Match Tauri's JSON serialization; Vue's reactive proxy cannot be structured-cloned.
-        case 'save_settings': settings = JSON.parse(JSON.stringify(args.settings)); return
+        case 'save_settings': {
+          settings = JSON.parse(JSON.stringify(args.settings))
+          return {
+            dictionaryText: settings.dictionaryText ?? '',
+            replacementRules: settings.replacementRules ?? [],
+            llmPromptTemplate: settings.llmPromptTemplate ?? '',
+            translationPromptTemplate: settings.translationPromptTemplate ?? '',
+            ttsTranslatePromptTemplate: settings.ttsTranslatePromptTemplate ?? '',
+            ttsPreprocessPromptTemplate: settings.ttsPreprocessPromptTemplate ?? '',
+          }
+        }
         case 'get_resolved_ui_locale': return locale
         // Every permission granted unless `perm=missing` asks for the
         // first-launch state the Overview setup card and guide are shown in.
@@ -138,6 +262,51 @@ function installFixture(usage) {
           return { kind: params.get('kind') || 'accessibility', appPath: '/Applications/VoiceX.app', isAppBundle: true }
         case 'get_usage_stats': return structuredClone(usage.total)
         case 'get_local_usage_stats': return structuredClone(usage.local)
+        case 'get_daily_activity': return buildDemoDailyActivity(args.scope || 'all')
+        case 'get_app_usage_stats': {
+          const items = structuredClone(appStatsByRange[args.range || 'week'] || appStatsByRange.week)
+          if (args.scope === 'local') {
+            for (const item of items) {
+              item.usageCount = Math.round(item.usageCount * 0.72)
+              item.totalCharacters = Math.round(item.totalCharacters * 0.72)
+              item.totalDurationMs = Math.round(item.totalDurationMs * 0.72)
+              item.llmCount = Math.round(item.llmCount * 0.72)
+            }
+          }
+          return items
+        }
+        case 'get_model_usage_stats': return buildDemoModelStats(args.scope || 'all')
+        case 'get_overview_devices': return structuredClone(demoDevices)
+        case 'get_app_icons': return {}
+        case 'autostart_status': return autostartState
+        case 'autostart_set': autostartState = args.enabled ? 'enabled' : 'disabled'; return autostartState
+        case 'autostart_open_settings': return
+        case 'sync_v2_get_status': return {
+          configured: true, spaceId: 'demo-space', serverUrl: 'https://sync.example.com',
+          accountId: 'demo', deviceId: 'demo-mac', deviceName: 'MacBook Pro', status: 'live',
+          lastError: null, lastSyncedAt: '2026-12-09T10:25:00+08:00', lastSyncAt: '2026-12-09T10:25:00+08:00',
+          scopeHistory: true, scopeEdits: true, scopeSyncPending: false,
+          pendingOpsCount: 0, pendingStatsCount: 0, hasCredentials: true,
+          devices: structuredClone(demoDevices),
+        }
+        case 'sync_v2_list_edit_conflicts': return []
+        case 'get_post_edit_records': return []
+        case 'get_llm_model_cache': return null
+        case 'save_llm_model_cache': return
+        case 'list_llm_models': return ['gpt-6-luna', 'gpt-6-mini', 'gpt-5-mini']
+        case 'preview_llm_reasoning': return {
+          fields: '{"reasoning_effort":"minimal"}',
+          source: 'lowest',
+          supportedEfforts: ['minimal', 'low', 'medium', 'high'],
+        }
+        case 'get_transcribe_model_status': return {
+          supported: true, platform: platform === 'windows' ? 'windows' : 'macos',
+          architecture: platform ? 'x86_64' : 'aarch64', engineAvailable: true,
+          source: 'hf-mirror', models: [],
+        }
+        case 'get_soniox_debug_harness_status': return {
+          enabled: false, running: false, faultMode: 'none', mockScenario: null, mockUrl: null,
+        }
         case 'begin_history_search': return ++historySearchId
         case 'get_history':
         case 'count_history': {
@@ -183,13 +352,24 @@ function installFixture(usage) {
         case 'apply_hotkey_config':
         case 'set_input_device':
         case 'plugin:window|set_theme': return
-        case 'hud_ready':
-          if (params.get('hud') === 'reading') {
+        case 'hud_ready': {
+          const hudMode = params.get('hud')
+          if (hudMode === 'reading') {
             emit('state:hud_presentation', { mode: 'caption' })
             emit('state:reading', { phase: 'speaking', kind: 'read', source: 'selection' })
             emit('state:caption', { text: english
               ? 'Select text, press the reading shortcut, and follow along with captions.'
               : '选中一段文字，按下朗读热键，就能一边听、一边看字幕。' })
+            return
+          }
+          if (hudMode === 'recording') {
+            emit('state:hud_presentation', { mode: 'batch' })
+            emit('state:recording_style', { style: 'hands_free' })
+            return
+          }
+          if (hudMode === 'waiting') {
+            emit('state:hud_presentation', { mode: 'batch' })
+            emit('state:recognizing', { is_recognizing: true })
             return
           }
           emit('state:hud_presentation', { mode: 'stream' })
@@ -199,6 +379,7 @@ function installFixture(usage) {
             ? { text: 'Turn your ideas into words with VoiceX.', isFinal: false, committedLength: 26 }
             : { text: '用 VoiceX 说出想法，让语音变成文字。', isFinal: false, committedLength: 13 })
           return
+        }
         default: throw new Error(`Screenshot fixture does not implement: ${command}`)
       }
     },

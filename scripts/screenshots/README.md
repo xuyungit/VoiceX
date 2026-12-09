@@ -40,13 +40,19 @@ npx --package @playwright/cli playwright-cli -s=readme run-code --filename=scrip
 npx --package @playwright/cli playwright-cli -s=readme close
 ```
 
-The script writes 34 PNGs under `assets/screenshots/{zh,en}/` at 2× pixel density.
-Main-window pages are captured at the app's default 900 × 650 window size, each
-in light (`<name>.png`) and dark (`<name>-dark.png`); the READMEs use `<picture>`
-so GitHub shows the one matching the reader's theme. The stream HUD and the caption
-render in the window sizes `src-tauri/src/hud/window.rs` gives them on a 1120 × 700
-screen, and each image is cropped to the capsule and its shadow. The stream HUD's
-last words are still unconfirmed, so they show grey. The first-launch images are the Overview permission
+The script writes 48 PNGs under `assets/screenshots/` (`{zh,en}/` plus the two
+language-neutral compact HUD states `hud-recording.png` and `hud-waiting.png`) at
+2× pixel density. Main-window pages (`overview`, `overview-insights`, `history`,
+`general-settings`, `asr-settings`, `llm-settings`, `input-settings`,
+`reading-settings`, `translate-reading-settings`, and `permission-setup`) are
+captured at the app's default 900 × 650 window size, each in light (`<name>.png`)
+and dark (`<name>-dark.png`); the READMEs use `<picture>` so GitHub shows the one
+matching the reader's theme. The HUD states (hollow soft halo while recording,
+centered bottom acoustic horizon while streaming words, dual-arc ice-blue halo
+while waiting for ASR, and reading captions) render in the window sizes
+`src-tauri/src/hud/window.rs` gives them on a 1120 × 700 screen, and each image
+is cropped to the capsule and its shadow. The stream HUD's last words are still
+unconfirmed, so they show grey. The first-launch images are the Overview permission
 card (the fixture reports permissions missing) and the macOS drag helper at its
 420 × 160 window size with a transparent background; System Settings itself is
 not captured. Reading examples include the translate-and-read settings
@@ -57,9 +63,9 @@ Review every image before publishing. The images show
 frontend content without a native title bar; they do not demonstrate live ASR,
 TTS, or Windows validation.
 
-脚本会在 `assets/screenshots/{zh,en}/` 写入 34 张 2 倍像素密度的 PNG。主窗口页面按应用默认的
+脚本会在 `assets/screenshots/` 下写入 48 张 2 倍像素密度的 PNG（`{zh,en}/` 及两张与语言无关的紧凑 HUD 状态图 `hud-recording.png`、`hud-waiting.png`）。主窗口页面（概览核心、概览活动与应用、历史、通用、ASR、LLM、输入、朗读、朗读译文及权限卡片）按应用默认的
 900 × 650 窗口尺寸截取，浅色（`<name>.png`）和深色（`<name>-dark.png`）各一张；README 用
-`<picture>` 让 GitHub 按读者的主题显示对应的一张。流式 HUD 和朗读字幕按 `src-tauri/src/hud/window.rs` 在 1120 × 700
+`<picture>` 让 GitHub 按读者的主题显示对应的一张。HUD 各状态（录音空心柔光环、流式出字底缘声光脊、等待识别双翼冰蓝光环及朗读字幕）按 `src-tauri/src/hud/window.rs` 在 1120 × 700
 屏幕上给出的窗口尺寸渲染，截图裁到胶囊及其阴影。流式 HUD 最后几个字仍未确认，显示为灰色。
 首次启动的两张图分别是概览中的权限卡片（替身报告权限缺失）和 macOS 拖拽助手（420 × 160
 窗口尺寸、透明背景）；不截取系统设置本身。朗读示例包括翻译朗读设置，

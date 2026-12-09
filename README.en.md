@@ -10,19 +10,21 @@ English | [中文](./README.md)
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/en/hud-window.png" alt="VoiceX live dictation HUD: confirmed words in white, words that may still change in grey (demo text)" width="368" />
+  <img src="assets/screenshots/hud-recording.png" alt="VoiceX recording HUD: hollow soft halo expanding with microphone input level" width="80" />
+  <img src="assets/screenshots/en/hud-window.png" alt="VoiceX live dictation HUD: confirmed words in white, pending words in grey, centered bottom acoustic horizon showing live input level (demo text)" width="337" />
+  <img src="assets/screenshots/hud-waiting.png" alt="VoiceX waiting HUD: ice-blue dual-arc soft halo while waiting for recognition" width="80" />
 </p>
 
 VoiceX is a cross-platform voice workspace for your desktop: dictate, translate, and listen in any app. Press a hotkey and speak; the recognized text (optionally corrected or translated by an LLM) is typed into the app you are using and kept in your history. In the other direction, it reads selected text aloud, optionally translating it first.
 
-Screenshots show the current interface. Overview uses real cumulative statistics; history, device names, and other settings are demo data, with no personal dictations or API keys.
+Screenshots show the current interface. Overview core totals use real cumulative statistics; the 52-week activity grid, app breakdown, history, device names, and other settings are demo data, with no personal dictations or API keys.
 
 ## Highlights
 
 - **Cross-platform** — macOS and Windows, with the interface, HUD, and tray menu in English and Chinese, and light, dark, or system appearance.
 - **More than a dozen speech recognition engines** — switch between cloud and local engines to balance accuracy, latency, language coverage, and privacy.
 - **One hotkey, three gestures** — tap for hands-free dictation, hold for push-to-talk, double-tap to translate.
-- **Live HUD** — a small always-on-top window shows the transcript, recording mode, countdown, and processing status as you speak.
+- **Unified luminous HUD** — a compact always-on-top capsule with calm optical feedback: a hollow soft halo expands with your voice while recording, gives way to a centered bottom acoustic horizon once streaming words appear (white for confirmed, grey for pending), shifts to an ice-blue dual-arc halo while waiting for recognition, and fades out cleanly once typed.
 - **LLM post-processing** — optionally have an LLM correct or translate the result, with customizable prompts that use your dictionary.
 - **Read and translate-and-read** — select text in any app; one hotkey reads it aloud, another translates it first, with sentence-by-sentence captions.
 - **Smart text input** — paste through the clipboard (your clipboard is restored afterwards) or simulate typing, configurable per app.
@@ -86,6 +88,15 @@ Once the permission is on, the helper closes, VoiceX comes back, and the hotkey 
 - In rare cases the card asks you to **Restart VoiceX**; click the button to finish.
 
 Windows needs no extra permissions. The card appears only if Windows has turned off microphone access: click **Open Settings** and, under **Settings → Privacy & security → Microphone**, turn on **Microphone access** and **Let desktop apps access your microphone**.
+
+Once permissions are set up, you can review their status anytime under **General** and toggle **Open at login** (macOS Login Items / Windows Startup):
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en/general-settings-dark.png" />
+    <img src="assets/screenshots/en/general-settings.png" alt="VoiceX General settings with Open at login and system permission statuses" width="900" />
+  </picture>
+</p>
 
 ### 2. Choose a speech recognition engine
 
@@ -293,7 +304,14 @@ Force Language defaults to Chinese; auto-detect can switch to English mid-senten
 
 ## LLM
 
-Optionally have an LLM correct or translate the recognized text. Choose a provider and enter its API key on the **LLM** page:
+Optionally have an LLM correct or translate the recognized text. Choose a provider and enter its API key on the **LLM** page, with one-click model discovery and selection:
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en/llm-settings-dark.png" />
+    <img src="assets/screenshots/en/llm-settings.png" alt="VoiceX LLM settings with provider configuration, model refresh, reasoning preview, and connection test" width="900" />
+  </picture>
+</p>
 
 | Provider | Default model |
 |---|---|
@@ -341,7 +359,14 @@ Optionally have an LLM correct or translate the recognized text. Choose a provid
 - Re-transcribe any recording with another engine to compare results, or type the result into the current app again.
 - Recordings whose recognition failed are kept so you can retry later instead of dictating again.
 - Keep text and audio for 7 / 30 / 180 / 365 days or forever.
-- Overview totals dictation and reading (volume, time, speed, and AI calls for your account and for this device), and charts 52-week dictation activity alongside usage by target app.
+- Overview totals dictation and reading (volume, time, speed, and AI calls for your account and for this device); switching to **Activity & Apps** charts 52-week dictation activity alongside usage by target app:
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en/overview-insights-dark.png" />
+    <img src="assets/screenshots/en/overview-insights.png" alt="VoiceX Overview Activity & Apps showing 52-week dictation heatmap and target app distribution (demo data)" width="900" />
+  </picture>
+</p>
 
 ## Cross-device sync
 

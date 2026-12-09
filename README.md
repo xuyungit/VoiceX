@@ -10,19 +10,21 @@
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/zh/hud-window.png" alt="VoiceX 实时听写 HUD：已确认的文字为白色，仍可能修改的为灰色（示例文本）" width="364" />
+  <img src="assets/screenshots/hud-recording.png" alt="VoiceX 录音中 HUD：空心柔光环随输入音量柔和扩张" width="80" />
+  <img src="assets/screenshots/zh/hud-window.png" alt="VoiceX 实时听写 HUD：已确认文字为白色，待定文字为灰色，底缘正中以对称声光脊显示输入电平（示例文本）" width="333" />
+  <img src="assets/screenshots/hud-waiting.png" alt="VoiceX 等待识别 HUD：冰蓝双翼对称柔光环缓旋" width="80" />
 </p>
 
 VoiceX 是一个跨平台的桌面语音工作台，在任意应用里说、译、听：按下热键说话，识别结果（可选经大模型纠错或翻译）直接输入到当前应用，并保存到历史记录；反过来，选中的文字也可以直接读出来，或先翻译再朗读。
 
-截图来自当前版本界面：概览为真实的累计统计，历史、设备名称和其他设置均为示例数据，不含个人听写内容或 API 密钥。
+截图来自当前版本界面：概览核心统计为真实的累计使用数据，活动热力图、应用分布、历史、设备名称和其他设置均为示例数据，不含个人听写内容或 API 密钥。
 
 ## 亮点
 
 - **跨平台** — 支持 macOS 和 Windows，界面、HUD、托盘菜单均提供中文和英文，并可选浅色、深色或跟随系统。
 - **十余种语音识别引擎** — 云端和本地引擎自由切换，兼顾准确率、延迟、语种和隐私。
 - **一键多用** — 一个全局热键：轻点免提听写，长按按住说话，双击翻译。
-- **实时 HUD** — 置顶小窗实时显示转写文字、录音模式、倒计时和处理状态。
+- **统一微光 HUD** — 置顶胶囊统一采用柔和微光反馈：录音时以空心柔光环响应音量，流式出字后收起光环并在底缘正中以对称声光脊显示电平（白色已确认、灰色待定），等待识别时切为冰蓝双翼柔光环，写入后原位淡出。
 - **大模型后处理** — 可选让大模型纠错或翻译识别结果，提示词可自定义，并会参考你的词典。
 - **朗读与翻译朗读** — 在任意应用选中文字，一个热键读出来，另一个热键先翻译再读，并逐句显示字幕。
 - **智能输入** — 通过剪贴板粘贴（自动恢复原剪贴板）或模拟键入，可按应用分别设置。
@@ -86,6 +88,15 @@ macOS 上需要三项权限：
 - 极少数情况下卡片会提示「重启以完成设置」，点击「重启 VoiceX」即可。
 
 Windows 不需要额外授权。只有当系统关闭了麦克风权限时才会出现提示卡片，点击「打开设置」，在 **设置 → 隐私和安全性 → 麦克风** 中打开「麦克风访问权限」和「允许桌面应用访问你的麦克风」。
+
+授权完成后，可随时在 **通用** 页统一查看各项系统权限状态，并开启「登录时自动启动」（macOS 走系统登录项，Windows 写入启动项）：
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/zh/general-settings-dark.png" />
+    <img src="assets/screenshots/zh/general-settings.png" alt="VoiceX 通用设置：登录时自动启动与系统权限状态" width="900" />
+  </picture>
+</p>
 
 ### 2. 选择语音识别引擎
 
@@ -293,7 +304,14 @@ VoiceX 提供两种内置本地离线识别引擎，音频均在本机识别、�
 
 ## 大模型（LLM）
 
-可选让大模型对识别结果做纠错或翻译。在 **LLM** 页选择提供商并填入 API Key：
+可选让大模型对识别结果做纠错或翻译。在 **LLM** 页选择提供商并填入 API Key，支持一键刷新并选择可用模型：
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/zh/llm-settings-dark.png" />
+    <img src="assets/screenshots/zh/llm-settings.png" alt="VoiceX 大模型设置：提供商、模型刷新、推理强度预览与连通性测试" width="900" />
+  </picture>
+</p>
 
 | 提供商 | 默认模型 |
 |---|---|
@@ -341,7 +359,14 @@ VoiceX 提供两种内置本地离线识别引擎，音频均在本机识别、�
 - 可对任意录音换一个引擎重新识别，对比效果；也可以把结果重新输入到当前应用。
 - 识别失败的录音会保留下来，稍后可重新识别，不必重说。
 - 文本和录音的保留期可选 7 / 30 / 180 / 365 天或永久。
-- 概览统计听写和朗读的总量、时长、速度和 AI 调用次数（同时给出账户总计与本机数据），并展示近 52 周的听写活动与各目标应用的使用分布。
+- 概览统计听写和朗读的总量、时长、速度和 AI 调用次数（同时给出账户总计与本机数据），切换到「活动与应用」还可查看近 52 周的听写活动热力图与各目标应用的使用分布：
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/zh/overview-insights-dark.png" />
+    <img src="assets/screenshots/zh/overview-insights.png" alt="VoiceX 概览活动与应用页：近 52 周听写热力图与目标应用分布（示例数据）" width="900" />
+  </picture>
+</p>
 
 ## 跨设备同步
 
