@@ -214,22 +214,44 @@ Choose an engine and model and adjust its parameters on the **ASR** page; each p
 
 | Engine | Mode | Notes |
 |---|---|---|
-| Volcengine (Doubao Speech) | Cloud realtime | Optimized for Chinese; hot words, number formatting, punctuation |
-| Google Cloud Speech-to-Text V2 | Cloud realtime | Many languages, phrase boost |
+| Volcengine (Doubao Speech) | Cloud realtime (default) / realtime two-pass / after recording | Optimized for Chinese. Supports hot words, number formatting, and punctuation |
+| Google Cloud Speech-to-Text V2 | Cloud realtime | Uses `chirp_3` with multilingual recognition and phrase boost |
 | Fun-ASR Realtime | Cloud realtime | Alibaba Cloud Model Studio; low latency; some models use the dictionary as context |
-| Qwen (Model Studio ASR) | Cloud realtime / after recording | New `qwen-audio-3.1/3.0-asr-flash` models and Qwen3-ASR; 3.1 costs roughly 60–90% less than 3.0; hot words with weights, context, and an optional full-recording refinement after realtime; after-recording mode is limited to 5 minutes |
-| Google Gemini | Cloud realtime / after recording | Realtime defaults to `gemini-3.5-transcribe-live` (up to 10 minutes). The optional `gemini-3.8-live` and `gemini-4-live` models may return text only after recording and incur audio output charges. 4 Live missed words at the end in testing. After-recording mode defaults to `gemini-3.5-flash-lite` |
-| Cohere | After recording | `cohere-transcribe-03-2026`; requires a language |
-| Soniox | Cloud realtime | Default `stt-rt-v6`; hot words and language hints |
-| StepAudio (StepFun) | After recording | Default `stepaudio-3-asr-max`; recordings up to 30 minutes |
-| Xiaomi MiMo | After recording | `mimo-v2.5-asr` |
+| Qwen (Model Studio ASR) | Cloud realtime streaming (default) / after recording | Qwen Audio requires a Model Studio workspace ID or a full workspace endpoint. It supports hotword weights and realtime context. Post-recording refinement defaults to off. Batch and realtime with refinement are limited to 5 minutes per recording |
+| Google Gemini | Cloud realtime / after recording (default) | `gemini-3.5-transcribe-live` supports recordings up to 10 minutes. `gemini-3.8-live` and `gemini-4-live` may return text only after recording and incur audio output charges. 4 Live missed words at the end in testing |
+| Cohere | After recording | Requires a language and offers an Arabic preset |
+| Soniox | Cloud realtime | Supports hot words and language hints |
+| StepAudio (StepFun) | After recording | Recordings up to 30 minutes |
+| Xiaomi MiMo | After recording | Detects the language by default. You can also choose Chinese or English |
 | DeepSeek | After recording | Automatic language detection; up to 120 seconds and 8 MiB; no hotwords |
 | [Baidu ASR](https://cloud.baidu.com/doc/SPEECH/s/rmwdj6ina) | Cloud realtime | `qianfan-asr-v1` streams text while you record. Requires a Baidu AI Cloud API Key and access to the realtime ASR preview |
 | [Tencent Cloud ASR](https://cloud.tencent.com/document/product/1093/135476) | Cloud realtime | Enable Speech Recognition in Tencent Cloud and enter an App ID, Secret ID, and Secret Key. Choose Hunyuan ASR (`Hy-ASR-3.0-preview`, default, up to 5 minutes per session) or the Chinese-English large model 2.0 (`16k_zh_en_2.0`). Use **Test recognition** to check the selected model |
-| OpenAI | Cloud realtime / after recording | `gpt-live-transcribe` / `gpt-transcribe`; the dictionary is sent as keywords; multiple languages |
-| ElevenLabs | Cloud realtime / after recording | Defaults to `scribe_v3_live` / `scribe_v3` (`scribe_v2_realtime` / `scribe_v2` also available); optional full-recording refinement after realtime; the dictionary is sent only after recording, not during realtime |
-| [Coli](https://www.npmjs.com/package/@marswave/coli) | Local, offline | SenseVoice / Whisper based; installed separately |
+| OpenAI | Cloud realtime / after recording (default) | `gpt-live-transcribe` shows text while you record. `gpt-transcribe` returns text after the audio is submitted. Both accept keywords and multiple language hints. Legacy models receive dictionary terms in the prompt |
+| ElevenLabs | Cloud realtime (default) / after recording | Optional full-recording refinement after realtime. Sends the dictionary only after recording |
+| [Coli](https://www.npmjs.com/package/@marswave/coli) | Local, offline, realtime (default) / after recording | SenseVoice / Whisper based. Install separately |
 | Qwen3-ASR (Local) | Local, offline | Alibaba's open-weight model, fully offline; see below |
+
+### Built-in ASR model presets
+
+The table lists the selectable presets in the [VoiceX model catalog](src/shared/asrModels.json) by recognition mode.
+
+| Engine | Recognition mode | Default model | Other presets |
+|---|---|---|---|
+| Qwen | Realtime | `qwen-audio-3.1-asr-flash-message` | `qwen-audio-3.1-asr-flash-streaming`, `qwen-audio-3.0-asr-flash-streaming`, `qwen3-asr-flash-realtime` |
+| Qwen | After recording | `qwen3-asr-flash` | `qwen-audio-3.1-asr-flash`, `qwen-audio-3.0-asr-flash` |
+| Fun-ASR | Realtime | `fun-asr-realtime` | `fun-asr-realtime-2026-02-28`, `fun-asr-flash-8k-realtime`, `fun-asr-flash-8k-realtime-2026-01-28` |
+| Google Gemini | Realtime | `gemini-3.5-transcribe-live` | `gemini-3.8-live`, `gemini-4-live` (experimental for dictation) |
+| Google Gemini | After recording | `gemini-3.5-flash-lite` | `gemini-3.1-flash-lite`, `gemini-3.5-transcribe` |
+| Cohere | After recording | `cohere-transcribe-03-2026` | `cohere-transcribe-arabic-07-2026` |
+| Soniox | Realtime | `stt-rt-v6` | `stt-rt-v5`, `stt-rt-v4` |
+| StepAudio | After recording | `stepaudio-3-asr-max` | `stepaudio-2.5-asr` |
+| Xiaomi MiMo | After recording | `mimo-v2.5-asr` | |
+| Baidu ASR | Realtime | `qianfan-asr-v1` | |
+| Tencent Cloud ASR | Realtime | `Hy-ASR-3.0-preview` | `16k_zh_en_2.0` |
+| OpenAI | Realtime | `gpt-live-transcribe` | `gpt-transcribe`, `gpt-4o-transcribe`, `gpt-4o-mini-transcribe`, `whisper-1` |
+| OpenAI | After recording | `gpt-transcribe` | `gpt-4o-transcribe`, `gpt-4o-mini-transcribe`, `whisper-1` |
+| ElevenLabs | Realtime | `scribe_v3_live` | `scribe_v2_realtime` |
+| ElevenLabs | After recording | `scribe_v3` | `scribe_v2` |
 
 Doubao, Qwen, ElevenLabs, Soniox, and Coli are currently recommended, but results vary from person to person: pronunciation, wording, and domain vocabulary all play a part.
 

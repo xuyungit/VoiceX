@@ -214,22 +214,44 @@ cargo run --manifest-path src-tauri/Cargo.toml --bin voicex-tts -- notes.md --tr
 
 | 引擎 | 方式 | 说明 |
 |---|---|---|
-| 火山引擎（豆包语音） | 云端实时 | 中文优化；支持热词、数字规整、标点 |
-| Google Cloud Speech-to-Text V2 | 云端实时 | 多语种，支持短语增强 |
+| 火山引擎（豆包语音） | 云端实时（默认） / 实时双遍 / 录完识别 | 中文优化；支持热词、数字规整、标点 |
+| Google Cloud Speech-to-Text V2 | 云端实时 | 使用 `chirp_3`；多语种，支持短语增强 |
 | Fun-ASR Realtime | 云端实时 | 阿里云百炼；低延迟；部分模型可使用词典作为上下文 |
-| 通义千问（百炼 ASR） | 云端实时 / 录完识别 | 新一代 `qwen-audio-3.1/3.0-asr-flash` 与 Qwen3-ASR；3.1 比 3.0 便宜约六到九成；支持热词与权重、上下文、实时识别后再整段精修；录完识别单次最长 5 分钟 |
-| Google Gemini | 云端实时 / 录完识别 | 实时默认 `gemini-3.5-transcribe-live`，单次最长 10 分钟。可选的 `gemini-3.8-live` 和 `gemini-4-live` 可能在录音结束后才出字，也可能产生语音输出费用。4 Live 实测可能漏掉句尾。录完识别默认 `gemini-3.5-flash-lite` |
-| Cohere | 录完识别 | `cohere-transcribe-03-2026`；需指定语言 |
-| Soniox | 云端实时 | 默认 `stt-rt-v6`；支持热词和语言提示 |
-| StepAudio（阶跃星辰） | 录完识别 | 默认 `stepaudio-3-asr-max`；单次录音最长 30 分钟 |
-| 小米 MiMo | 录完识别 | `mimo-v2.5-asr` |
+| 通义千问（百炼 ASR） | 云端实时流式（默认） / 录完识别 | Qwen Audio 需要百炼业务空间 ID 或完整的业务空间端点，支持热词权重和实时上下文。录后整段精修默认关闭；录完识别和启用录后精修时单次最长 5 分钟 |
+| Google Gemini | 云端实时 / 录完识别（默认） | `gemini-3.5-transcribe-live` 单次最长 10 分钟。`gemini-3.8-live` 和 `gemini-4-live` 可能在录音结束后才出字，也可能产生语音输出费用。4 Live 实测可能漏掉句尾 |
+| Cohere | 录完识别 | 需指定语言，提供阿语预设 |
+| Soniox | 云端实时 | 支持热词和语言提示 |
+| StepAudio（阶跃星辰） | 录完识别 | 单次录音最长 30 分钟 |
+| 小米 MiMo | 录完识别 | 默认自动检测语言，可指定中文或英文 |
 | DeepSeek | 录完识别 | 自动检测语言；单次最长 120 秒、8 MiB，不支持热词 |
 | [百度语音识别](https://cloud.baidu.com/doc/SPEECH/s/rmwdj6ina) | 云端实时 | `qianfan-asr-v1` 边录音边出字；需百度智能云 API Key，并开通实时语音识别大模型邀测权限 |
 | [腾讯云语音识别](https://cloud.tencent.com/document/product/1093/135476) | 云端实时 | 需开通腾讯云语音识别并填写 App ID、Secret ID 和 Secret Key。默认混元 ASR（`Hy-ASR-3.0-preview`，单次最长 5 分钟），也可选择中英大模型 2.0（`16k_zh_en_2.0`）。可用「测试识别」验证选中的模型 |
-| OpenAI | 云端实时 / 录完识别 | `gpt-live-transcribe` / `gpt-transcribe`；词典作为关键词传入；支持多语种 |
-| ElevenLabs | 云端实时 / 录完识别 | 默认 `scribe_v3_live` / `scribe_v3`（也可选 `scribe_v2_realtime` / `scribe_v2`）；可在录音结束后整段精修；词典只在录完识别时传入，实时阶段不使用 |
-| [Coli](https://www.npmjs.com/package/@marswave/coli) | 本地离线 | 基于 SenseVoice / Whisper，需单独安装 |
+| OpenAI | 云端实时 / 录完识别（默认） | `gpt-live-transcribe` 边录音边出字；`gpt-transcribe` 在音频提交后出字。两者支持关键词和多语种提示，旧模型通过提示词接收词典 |
+| ElevenLabs | 云端实时（默认） / 录完识别 | 可在录音结束后整段精修；词典只在录完识别时传入 |
+| [Coli](https://www.npmjs.com/package/@marswave/coli) | 本地离线，实时（默认） / 录完识别 | 基于 SenseVoice / Whisper，需单独安装 |
 | Qwen3-ASR（本地） | 本地离线 | 阿里开源模型，完全离线；见下文 |
+
+### 内置 ASR 模型预设
+
+下表按识别模式列出 [VoiceX 模型目录](src/shared/asrModels.json) 中的可选预设。
+
+| 引擎 | 识别模式 | 默认模型 | 其他可选模型 |
+|---|---|---|---|
+| 通义千问 | 实时 | `qwen-audio-3.1-asr-flash-message` | `qwen-audio-3.1-asr-flash-streaming`、`qwen-audio-3.0-asr-flash-streaming`、`qwen3-asr-flash-realtime` |
+| 通义千问 | 录完识别 | `qwen3-asr-flash` | `qwen-audio-3.1-asr-flash`、`qwen-audio-3.0-asr-flash` |
+| Fun-ASR | 实时 | `fun-asr-realtime` | `fun-asr-realtime-2026-02-28`、`fun-asr-flash-8k-realtime`、`fun-asr-flash-8k-realtime-2026-01-28` |
+| Google Gemini | 实时 | `gemini-3.5-transcribe-live` | `gemini-3.8-live`、`gemini-4-live`（实验候选） |
+| Google Gemini | 录完识别 | `gemini-3.5-flash-lite` | `gemini-3.1-flash-lite`、`gemini-3.5-transcribe` |
+| Cohere | 录完识别 | `cohere-transcribe-03-2026` | `cohere-transcribe-arabic-07-2026` |
+| Soniox | 实时 | `stt-rt-v6` | `stt-rt-v5`、`stt-rt-v4` |
+| StepAudio | 录完识别 | `stepaudio-3-asr-max` | `stepaudio-2.5-asr` |
+| 小米 MiMo | 录完识别 | `mimo-v2.5-asr` | |
+| 百度语音识别 | 实时 | `qianfan-asr-v1` | |
+| 腾讯云语音识别 | 实时 | `Hy-ASR-3.0-preview` | `16k_zh_en_2.0` |
+| OpenAI | 实时 | `gpt-live-transcribe` | `gpt-transcribe`、`gpt-4o-transcribe`、`gpt-4o-mini-transcribe`、`whisper-1` |
+| OpenAI | 录完识别 | `gpt-transcribe` | `gpt-4o-transcribe`、`gpt-4o-mini-transcribe`、`whisper-1` |
+| ElevenLabs | 实时 | `scribe_v3_live` | `scribe_v2_realtime` |
+| ElevenLabs | 录完识别 | `scribe_v3` | `scribe_v2` |
 
 目前推荐豆包、通义千问、ElevenLabs、Soniox 和 Coli，但体验因人而异，发音习惯、用词和使用领域都会影响效果。
 
