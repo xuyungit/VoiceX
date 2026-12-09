@@ -7,6 +7,7 @@ import { useSettingsStore } from '../stores/settings'
 import type { HistoryRecord } from '../stores/history'
 import { buildAsrProviderOptions } from '../utils/providerOptions'
 import { buildLlmProviderOptions, providerSelectionKey } from '../utils/llmOptions'
+import { resolveReTranscribeOriginal } from '../utils/reTranscribeOriginal'
 import AppIcon from './AppIcon.vue'
 
 const props = defineProps<{
@@ -153,12 +154,12 @@ async function copyText(text: string) {
   }
 }
 
-function hasOriginalText(record: HistoryRecord): boolean {
-  return record.text.trim().length > 0
-}
+const originalView = computed(() =>
+  props.record ? resolveReTranscribeOriginal(props.record) : null
+)
 
 function originalRecordBody(record: HistoryRecord): string {
-  if (hasOriginalText(record)) {
+  if (originalView.value?.hasFinalText) {
     return record.text
   }
   const message = record.errorMessage?.trim()
@@ -254,19 +255,49 @@ function close() {
         {{ error }}
       </div>
 
-      <!-- Original text from history record -->
-      <div v-if="record" class="result-block original-block">
+      <!-- Original ASR & final text from history record -->
+      <div v-if="record && originalView" class="original-section">
+        <div v-if="originalView.showAsrBlock && originalView.asrText !== null" class="result-block">
           <div class="result-header">
             <div class="result-title">
-              {{ t('history.originalRecord') }}
-              <span v-if="record.asrModelName" class="result-model">{{ record.asrModelName }}<template v-if="record.llmModelName"> + {{ record.llmModelName }}</template></span>
+              {{ t('history.originalAsrResult') }}
+              <span v-if="record.asrModelName || originalView.llmUnchanged" class="result-model">
+                <template v-if="record.asrModelName">{{ record.asrModelName }}</template>
+                <template v-if="originalView.llmUnchanged && record.llmModelName">
+                  <template v-if="record.asrModelName"> + </template>{{ record.llmModelName }}
+                </template>
+                <template v-if="originalView.llmUnchanged">
+                  <template v-if="record.asrModelName || record.llmModelName"> · </template>{{ t('history.noCorrection') }}
+                </template>
+              </span>
             </div>
-          <NButton quaternary size="tiny" :disabled="!hasOriginalText(record)" @click="copyText(record.text)">
-            {{ t('common.copy') }}
-          </NButton>
+            <NButton quaternary size="tiny" @click="copyText(originalView.asrText)">
+              {{ t('common.copy') }}
+            </NButton>
+          </div>
+          <div class="result-body muted">
+            {{ originalView.asrText }}
+          </div>
         </div>
-        <div class="result-body muted">
-          {{ originalRecordBody(record) }}
+
+        <div v-if="originalView.showFinalBlock" class="result-block">
+          <div class="result-header">
+            <div class="result-title">
+              {{ originalView.showAsrBlock ? t('history.originalFinalResult') : t('history.originalRecord') }}
+              <span v-if="record.asrModelName || record.llmModelName" class="result-model">
+                <template v-if="record.asrModelName">{{ record.asrModelName }}</template>
+                <template v-if="record.llmModelName">
+                  <template v-if="record.asrModelName"> + </template>{{ record.llmModelName }}
+                </template>
+              </span>
+            </div>
+            <NButton quaternary size="tiny" :disabled="!originalView.hasFinalText" @click="copyText(record.text)">
+              {{ t('common.copy') }}
+            </NButton>
+          </div>
+          <div class="result-body muted">
+            {{ originalRecordBody(record) }}
+          </div>
         </div>
       </div>
 
@@ -422,7 +453,7 @@ function close() {
   padding: var(--spacing-md);
   background: var(--color-bg-tertiary);
   white-space: pre-wrap;
-  min-height: 80px;
+  min-height: 52px;
   font-size: var(--font-md);
 }
 
@@ -430,7 +461,10 @@ function close() {
   color: var(--color-text-tertiary);
 }
 
-.original-block {
+.original-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
   padding-bottom: var(--spacing-md);
   border-bottom: 1px solid var(--color-border);
 }

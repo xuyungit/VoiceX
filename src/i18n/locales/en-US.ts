@@ -246,6 +246,8 @@ const enUS = {
     copyFailed: 'Copy failed: {reason}',
     deleteFailed: 'Delete failed: {reason}',
     originalRecord: 'Original record',
+    originalAsrResult: 'Original ASR result',
+    originalFinalResult: 'Original final result',
     asrRecognitionResult: 'ASR result',
     llmCorrectionResult: 'LLM correction',
     reTranscribeAsrModel: 'ASR model',

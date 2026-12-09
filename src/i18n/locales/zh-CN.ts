@@ -246,6 +246,8 @@ const zhCN = {
     copyFailed: '复制失败：{reason}',
     deleteFailed: '删除失败：{reason}',
     originalRecord: '原始记录',
+    originalAsrResult: '原始 ASR 识别结果',
+    originalFinalResult: '原始最终结果',
     asrRecognitionResult: 'ASR 识别结果',
     llmCorrectionResult: 'LLM 纠错结果',
     reTranscribeAsrModel: 'ASR 模型',
