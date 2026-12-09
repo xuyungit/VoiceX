@@ -8,6 +8,7 @@ mod chunker;
 pub mod cue;
 mod device;
 pub mod output_mute;
+mod recording_meter;
 pub(crate) mod resample;
 
 use std::{path::PathBuf, sync::Mutex};
@@ -16,6 +17,7 @@ pub use capture::{
     write_temp_wav, AudioCaptureError, AudioCaptureHandle, AudioCaptureService, AudioConfig,
     AudioRecordingResult,
 };
+pub use recording_meter::MicrophoneLevel;
 pub use chunker::AudioChunker;
 pub use device::{AudioDevice, AudioInputDeviceManager};
 

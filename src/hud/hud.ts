@@ -4,9 +4,11 @@ import { listen } from "@tauri-apps/api/event";
 import zhCN from "../i18n/locales/zh-CN";
 import enUS from "../i18n/locales/en-US";
 import { trimCaptionPunctuation } from "../utils/text";
-import { MIC_LEVEL_HOLD_MS, recordingBarScale, RecordingLevelMeter, RESTING_RECORDING_LEVEL } from "./recordingLevel";
+import { horizonActivity, type MicrophoneLevel, RecordingLevelMeter, REST_HEIGHT_PX } from "./recordingLevel";
 
 const hudCapsule = document.getElementById("hudCapsule");
+const hudOverlay = document.getElementById("hudOverlay");
+const horizonMeter = document.getElementById("horizonMeter");
 const statusIcon = document.getElementById("statusIcon");
 const miniWave = document.getElementById("miniWave");
 const countdown = document.getElementById("countdown");
@@ -30,13 +32,9 @@ if (!hudCapsule || !statusIcon || !countdown || !textArea || !intentChip || !wav
 }
 
 const WAVEFORM_BAR_COUNT = 15;
-/// Both dictation modes spread microphone activity over the same five bars.
-const MINI_WAVE_SHAPE = [0.55, 0.85, 1, 0.8, 0.6];
-// The bars are 16 CSS pixels tall. Compare against the last *displayed* height
-// so a series of small changes can still move a bar.
-const MIC_SCALE_STEP = 0.25 / 16;
-const MIC_MIN_UPDATE_MS = 1000 / 60;
-const MIC_REST_SCALE = recordingBarScale(RESTING_RECORDING_LEVEL, 1);
+const MIC_BAR_COUNT = 5;
+const MIC_HEIGHT_STEP_PX = 0.25;
+const MIC_MIN_UPDATE_MS = 1000 / 50;
 const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /// The setting makes the capsule's fill translucent. On every platform the
@@ -58,7 +56,7 @@ const waveformBarNodes = waveformBars
   : [];
 
 if (miniWave && miniWave.childElementCount === 0) {
-  for (let i = 0; i < MINI_WAVE_SHAPE.length; i += 1) {
+  for (let i = 0; i < MIC_BAR_COUNT; i += 1) {
     miniWave.appendChild(document.createElement("span"));
   }
 }
@@ -121,11 +119,15 @@ let batchPreviewVisible = false;
 let batchPreviewTimer: number | undefined;
 let currentLocale: "zh-CN" | "en-US" = "en-US";
 let recordingMeter = new RecordingLevelMeter();
-let pendingMicRms: number | null = null;
+let pendingMicLevel: MicrophoneLevel | null = null;
 let recordingBarsVisible = false;
 let micTimer: number | undefined;
 let lastMicSampleAt = -Infinity;
-const miniBarScales = miniWaveNodes.map(() => NaN);
+let lastMicSignalAt = -Infinity;
+let lastHorizonActivity = NaN;
+let lastHorizonSignal = false;
+const miniBarHeights = miniWaveNodes.map(() => NaN);
+let lastMicHeights = miniWaveNodes.map(() => REST_HEIGHT_PX);
 let readingLevel = 0;
 let smoothedReadingLevel = 0;
 let waveformFrameId = 0;
@@ -215,7 +217,7 @@ function capsuleChromeWidth() {
   let width =
     (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
   for (const child of Array.from(hudCapsule.children) as HTMLElement[]) {
-    if (child === textArea) continue;
+    if (child === textArea || child === hudOverlay) continue;
     // offsetWidth: layout size, unaffected by the icon's breathing scale.
     if (child.offsetWidth > 0) width += child.offsetWidth + gap;
   }
@@ -297,7 +299,7 @@ window.addEventListener("resize", () => {
 const icons: Record<string, Element | null | undefined> = {
   mic: statusIcon?.querySelector(".icon-mic") ?? null,
   waveform: statusIcon?.querySelector(".icon-waveform") ?? null,
-  cloud: statusIcon?.querySelector(".icon-cloud") ?? null,
+  wait: statusIcon?.querySelector(".icon-wait") ?? null,
   wand: statusIcon?.querySelector(".icon-wand") ?? null,
   speaking: statusIcon?.querySelector(".icon-speaking") ?? null,
   check: statusIcon?.querySelector(".icon-check") ?? null,
@@ -404,10 +406,21 @@ function currentCompactRead() {
 /// the render that switches to the speaking state. Computing it only at render
 /// time left the bars hidden for the whole read and revealed them for the last
 /// 400 ms, once the closing render happened to run with a level in hand.
-function applyWaveformVisibility(compactRead: boolean) {
+function applyWaveformVisibility(compactRead: boolean, hasVisibleText = false) {
   const silent = !silenceNotice.hidden;
-  const showMini = showsDictationBars();
+  const showHorizon = showsStreamHorizon(hasVisibleText);
+  const showMini = showsDictationBars(hasVisibleText);
   if (miniWave) miniWave.hidden = silent || !showMini;
+  if (horizonMeter) {
+    const wasHidden = horizonMeter.hidden;
+    horizonMeter.hidden = silent || !showHorizon;
+    if (horizonMeter.hidden) {
+      lastHorizonActivity = NaN;
+    } else if (wasHidden) {
+      const now = performance.now();
+      paintHorizonMeter(lastMicHeights, hasRecentMicSignal(now), false);
+    }
+  }
   if (waveformBars) {
     const wasHidden = waveformBars.hidden;
     waveformBars.hidden = silent || !compactRead || !isReadingMode() || !hasRecentLevel() || inserted;
@@ -416,18 +429,19 @@ function applyWaveformVisibility(compactRead: boolean) {
   syncWaveformAnimation();
 }
 
-/// Dictation leads with a mini waveform rather than an icon: it shows
-/// the microphone is hearing you, and its colour carries the stage.
-function showsDictationBars() {
-  return (
-    (hudPresentation === "stream" || hudPresentation === "batch") &&
-    !isReadingMode() &&
-    currentMode !== "error" &&
-    !inserted
-  );
+function isDictationRecording() {
+  return (hudPresentation === "stream" || hudPresentation === "batch") && isRecordingMode() && !inserted;
 }
 
-function setLayoutMode(compactRead: boolean) {
+function showsStreamHorizon(hasVisibleText: boolean) {
+  return hudPresentation === "stream" && isRecordingMode() && !inserted && hasVisibleText && silenceNotice.hidden;
+}
+
+function showsDictationBars(hasVisibleText: boolean) {
+  return isDictationRecording() && !showsStreamHorizon(hasVisibleText);
+}
+
+function setLayoutMode(compactRead: boolean, hasVisibleText: boolean) {
   document.body.classList.toggle("batch-preview", hudPresentation === "batch" && batchPreviewVisible && currentMode !== "error");
   document.body.classList.toggle("compact-read-mode", compactRead);
   document.body.classList.toggle("compact-read-error", isCompactRead() && currentMode === "error");
@@ -435,11 +449,15 @@ function setLayoutMode(compactRead: boolean) {
 
   document.body.classList.toggle("inserted", inserted);
   if (inserted) showIcon("check");
+  const streamHorizon = showsStreamHorizon(hasVisibleText);
+  const textOnly = hasVisibleText && !compactRead && !isCaptionMode() && !inserted &&
+    (streamHorizon || currentMode === "recognizing" || currentMode === "correcting" || currentMode === "idle");
+  document.body.classList.toggle("dictation-text-only", textOnly);
   if (statusIcon) {
     statusIcon.hidden =
-      silenceNotice.hidden && !inserted && ((compactRead && !isReadingMode()) || showsDictationBars());
+      silenceNotice.hidden && !inserted && (textOnly || (compactRead && !isReadingMode()) || isDictationRecording());
   }
-  applyWaveformVisibility(compactRead);
+  applyWaveformVisibility(compactRead, hasVisibleText);
 }
 
 function updateStatus(mode: typeof currentMode) {
@@ -465,15 +483,15 @@ function updateStatus(mode: typeof currentMode) {
       break;
     case "recognizing":
       document.body.classList.add("recognizing");
-      showIcon("cloud");
-      statusIcon?.classList.add("animating");
-      lastActiveIcon = "cloud";
+      showIcon("wait");
+      statusIcon?.classList.remove("animating");
+      lastActiveIcon = "wait";
       break;
     case "correcting":
       document.body.classList.add("correcting");
-      showIcon("wand");
-      statusIcon?.classList.add("animating");
-      lastActiveIcon = "wand";
+      showIcon("wait");
+      statusIcon?.classList.remove("animating");
+      lastActiveIcon = "wait";
       break;
     // Both reading phases share the icon; the waveform appearing is what
     // separates them, and in compact presentation there is no text to read.
@@ -558,17 +576,19 @@ function shiftWaveformHistory(count: number, value: number) {
 }
 
 function syncWaveformAnimation() {
-  const visible = waveformBars?.hidden === false || miniWave?.hidden === false;
-  const active = !exiting && !document.hidden && currentMode !== "idle" && visible;
-  const showRecording = active && isRecordingMode() && miniWave?.hidden === false;
+  const active = !exiting && !document.hidden && currentMode !== "idle";
+  const showRecording =
+    active &&
+    isRecordingMode() &&
+    (miniWave?.hidden === false || horizonMeter?.hidden === false);
   if (showRecording !== recordingBarsVisible) {
     recordingBarsVisible = showRecording;
     window.clearTimeout(micTimer);
-    pendingMicRms = null;
+    pendingMicLevel = null;
     lastMicSampleAt = -Infinity;
     if (showRecording) renderRecordingBars();
   }
-  if (!active || showRecording) {
+  if (!active || !waveformBars || waveformBars.hidden) {
     if (!waveformFrameId) return;
     window.cancelAnimationFrame(waveformFrameId);
     waveformFrameId = 0;
@@ -582,75 +602,94 @@ function syncWaveformAnimation() {
 }
 
 function animateWaveform(time: number) {
-  if (waveformBars?.hidden === false) {
-    const easing = readingLevel > smoothedReadingLevel ? WAVEFORM_ATTACK : WAVEFORM_RELEASE;
-    smoothedReadingLevel += (readingLevel - smoothedReadingLevel) * easing;
-    const liveLevel = clamp((smoothedReadingLevel - 0.015) / 0.92, 0, 1);
-    const dt = waveformLastFrameTime > 0
-      ? Math.min((time - waveformLastFrameTime) / 1000, 0.05)
-      : 1 / 60;
-    waveformLastFrameTime = time;
-    waveformShiftAccumulator += dt * WAVEFORM_HISTORY_SCROLL_SPEED;
-    const shift = Math.floor(waveformShiftAccumulator);
-    if (shift > 0) {
-      waveformShiftAccumulator -= shift;
-      shiftWaveformHistory(shift, liveLevel);
-    } else {
-      const tail = waveformHistory.length - 1;
-      waveformHistory[tail] += (liveLevel - waveformHistory[tail]) * 0.55;
-    }
-    for (let i = 0; i < waveformHistory.length; i += 1) {
-      waveformHistory[i] *= 0.996;
-      if (waveformHistory[i] < 0.0015) waveformHistory[i] = 0;
-    }
-    renderWaveformBars();
+  const easing = readingLevel > smoothedReadingLevel ? WAVEFORM_ATTACK : WAVEFORM_RELEASE;
+  smoothedReadingLevel += (readingLevel - smoothedReadingLevel) * easing;
+  const liveLevel = clamp((smoothedReadingLevel - 0.015) / 0.92, 0, 1);
+  const dt = waveformLastFrameTime > 0
+    ? Math.min((time - waveformLastFrameTime) / 1000, 0.05)
+    : 1 / 60;
+  waveformLastFrameTime = time;
+  waveformShiftAccumulator += dt * WAVEFORM_HISTORY_SCROLL_SPEED;
+  const shift = Math.floor(waveformShiftAccumulator);
+  if (shift > 0) {
+    waveformShiftAccumulator -= shift;
+    shiftWaveformHistory(shift, liveLevel);
   } else {
-    renderProcessingBars(time);
+    const tail = waveformHistory.length - 1;
+    waveformHistory[tail] += (liveLevel - waveformHistory[tail]) * 0.55;
   }
+  for (let i = 0; i < waveformHistory.length; i += 1) {
+    waveformHistory[i] *= 0.996;
+    if (waveformHistory[i] < 0.0015) waveformHistory[i] = 0;
+  }
+  renderWaveformBars();
 
   waveformFrameId = window.requestAnimationFrame(animateWaveform);
 }
 
-function setMiniBarScale(index: number, scale: number, minChange = 0) {
-  if (Math.abs(scale - miniBarScales[index]) <= minChange) return;
-  miniBarScales[index] = scale;
-  miniWaveNodes[index].style.setProperty("--bar-scale", scale.toFixed(3));
+function hasRecentMicSignal(now: number) {
+  return lastMicSignalAt > 0 && now <= Math.max(recordingMeter.releaseAtMs, lastMicSignalAt + 150);
 }
 
-function renderProcessingBars(time: number) {
-  const processing = currentMode === "recognizing" || (currentMode === "correcting" && textArea?.hidden);
-  miniWaveNodes.forEach((_, index) => {
-    const scale = processing
-      ? 0.22 + 0.42 * Math.pow(Math.max(0, Math.sin(time / 1000 * 5.2 - index * 0.72)), 1.5)
-      : 0.22;
-    setMiniBarScale(index, scale);
-  });
+function paintHorizonMeter(heights: readonly number[], signalPresent: boolean, settled: boolean) {
+  if (!horizonMeter || horizonMeter.hidden) return;
+  const act = !signalPresent ? 0 : reduceMotion ? 0.22 : settled ? 0 : horizonActivity(heights);
+  if (signalPresent === lastHorizonSignal && Math.abs(act - lastHorizonActivity) <= 0.004) return;
+  lastHorizonSignal = signalPresent;
+  lastHorizonActivity = act;
+  if (!signalPresent) {
+    horizonMeter.style.setProperty("--horizon-scale", "0.08");
+    horizonMeter.style.setProperty("--horizon-opacity", "0");
+    horizonMeter.style.setProperty("--horizon-glow", "0");
+    return;
+  }
+  const scale = 0.16 + 0.84 * act ** 0.9;
+  const opacity = 0.18 + 0.82 * act ** 1.05;
+  const glow = 0.08 + 0.92 * act ** 1.1;
+  horizonMeter.style.setProperty("--horizon-scale", scale.toFixed(3));
+  horizonMeter.style.setProperty("--horizon-opacity", opacity.toFixed(3));
+  horizonMeter.style.setProperty("--horizon-glow", glow.toFixed(3));
 }
 
 function renderRecordingBars() {
   const now = performance.now();
-  const rms = now - lastLevelAt < MIC_LEVEL_HOLD_MS ? pendingMicRms : null;
-  pendingMicRms = null;
-  if (rms !== null) lastMicSampleAt = now;
-  const level = recordingMeter.sample(rms, now);
-  const aboveRest = recordingBarScale(level, 1) - MIC_REST_SCALE > MIC_SCALE_STEP;
-  miniWaveNodes.forEach((_, index) => {
-    if (rms === null && !aboveRest) setMiniBarScale(index, MIC_REST_SCALE);
-    else setMiniBarScale(index, recordingBarScale(level, MINI_WAVE_SHAPE[index]), MIC_SCALE_STEP);
-  });
-  // If events stop, briefly animate the release, then leave the resting HUD asleep.
-  if (aboveRest || rms !== null) {
-    const holdRemaining = Math.max(0, MIC_LEVEL_HOLD_MS - (now - lastMicSampleAt));
+  const frame = pendingMicLevel;
+  pendingMicLevel = null;
+  if (frame) {
+    lastMicSampleAt = now;
+    if (frame.level > 0) lastMicSignalAt = now;
+  }
+  const heights = recordingMeter.sample(frame, now);
+  lastMicHeights = heights;
+  const aboveRest = heights.some(height => height > REST_HEIGHT_PX + MIC_HEIGHT_STEP_PX);
+  const settled = !frame && !aboveRest;
+  if (miniWave && !miniWave.hidden) {
+    miniWaveNodes.forEach((bar, i) => {
+      const height = settled ? REST_HEIGHT_PX : heights[i];
+      if (Math.abs(height - miniBarHeights[i]) <= (settled ? 0 : MIC_HEIGHT_STEP_PX)) return;
+      miniBarHeights[i] = height;
+      bar.style.height = height.toFixed(2) + "px";
+    });
+  }
+  if (horizonMeter && !horizonMeter.hidden) {
+    paintHorizonMeter(heights, hasRecentMicSignal(now), settled);
+  }
+  // Input drives both metering and painting. Wake separately only to finish
+  // the release if a device stops delivering samples while the HUD is open.
+  if (aboveRest) {
+    const holdRemaining = Math.max(0, recordingMeter.releaseAtMs - now);
     micTimer = window.setTimeout(renderRecordingBars, holdRemaining + 1000 / 30);
   }
 }
 
-function handleAudioLevelUpdate(level: number | undefined) {
-  const rms = clamp(level ?? 0, 0, 1);
+type HudAudioLevel = MicrophoneLevel | { level: number };
+
+function handleAudioLevelUpdate(frame: HudAudioLevel) {
   if (isReadingMode()) {
+    const rms = clamp(frame.level, 0, 1);
     readingLevel = clamp(Math.sqrt(rms) * READING_WAVEFORM_GAIN + WAVEFORM_IDLE_FLOOR, 0, 1);
-  } else if (recordingBarsVisible) {
-    pendingMicRms = rms;
+  } else if (recordingBarsVisible && "bands" in frame) {
+    pendingMicLevel = frame;
     window.clearTimeout(micTimer);
     const remaining = MIC_MIN_UPDATE_MS - (performance.now() - lastMicSampleAt);
     if (remaining <= 0) renderRecordingBars();
@@ -703,9 +742,9 @@ function renderTranscript() {
     showIcon("mic");
     silenceDevice.textContent = openingSilenceDevice;
   }
-  setLayoutMode(compactRead);
-
-  if (compactRead || showSilence || (hudPresentation === "batch" && !batchPreviewVisible && !showError)) {
+  const hideText = compactRead || showSilence || (hudPresentation === "batch" && !batchPreviewVisible && !showError);
+  setLayoutMode(compactRead, !hideText && !!rawText);
+  if (hideText) {
     setTextAreaContent("", false);
     return;
   }
@@ -815,7 +854,7 @@ function fitCapsuleSize() {
   const toHeight = hudCapsule.offsetHeight;
 
   const streaming =
-    showsDictationBars() && currentMode !== "idle" && !!textArea && !textArea.hidden;
+    isDictationRecording() && !!textArea && !textArea.hidden;
   if (streaming) toWidth = Math.max(toWidth, capsuleFloorWidth);
   capsuleFloorWidth = streaming ? toWidth : 0;
 
@@ -1124,10 +1163,10 @@ async function initListeners() {
     updateCountdown(event.payload?.seconds);
   });
 
-  await add("state:audio_level", (event: { payload?: { level?: number } }) => {
+  await add<HudAudioLevel>("state:audio_level", (event) => {
     const wasFlowing = hasRecentLevel();
     lastLevelAt = performance.now();
-    handleAudioLevelUpdate(event.payload?.level);
+    handleAudioLevelUpdate(event.payload);
     // The first level of a read is what makes the bars appear.
     if (!wasFlowing && isReadingMode()) {
       applyWaveformVisibility(currentCompactRead());
@@ -1159,7 +1198,11 @@ async function initListeners() {
       window.clearTimeout(micTimer);
       recordingBarsVisible = false;
       recordingMeter = new RecordingLevelMeter();
-      pendingMicRms = null;
+      pendingMicLevel = null;
+      lastMicSignalAt = -Infinity;
+      lastHorizonActivity = NaN;
+      lastHorizonSignal = false;
+      lastMicHeights = miniWaveNodes.map(() => REST_HEIGHT_PX);
       if (!isCompactRead()) {
         readingLevel = 0;
         smoothedReadingLevel = 0;

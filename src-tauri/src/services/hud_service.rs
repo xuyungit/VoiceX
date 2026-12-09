@@ -365,9 +365,14 @@ impl HudService {
     }
 
     pub fn emit_audio_level(&self, level: f32) {
-        let payload = json!({
-            "level": level.clamp(0.0, 1.0)
-        });
+        self.send_level(json!({ "level": level.clamp(0.0, 1.0) }));
+    }
+
+    pub fn emit_microphone_level(&self, frame: crate::audio::MicrophoneLevel) {
+        self.send_level(json!({ "level": frame.level, "bands": frame.bands, "intervalMs": frame.interval_ms }));
+    }
+
+    fn send_level(&self, payload: serde_json::Value) {
         self.cache_event("state:audio_level", &payload);
         let _ = self.app_handle.emit_to("hud", "state:audio_level", payload);
     }

@@ -97,7 +97,9 @@ async (page) => {
       await capturePage.evaluate(() => document.fonts.ready)
       // A steady voice level, so the mini waveform shows bars.
       for (let i = 0; i < 8; i += 1) {
-        await capturePage.evaluate(() => window.__fixtureEmit('state:audio_level', { level: 0.6 }))
+        await capturePage.evaluate(() => window.__fixtureEmit('state:audio_level', {
+          level: 0.06, bands: [-35, -32, -29, -31, -38], intervalMs: 20,
+        }))
         await capturePage.waitForTimeout(50)
       }
       if (errors.length) throw new Error(errors.join('\n'))

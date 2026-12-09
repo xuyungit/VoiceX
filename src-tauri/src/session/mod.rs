@@ -1015,7 +1015,7 @@ impl SessionController {
     fn spawn_audio_level_bridge(
         &self,
         audio_epoch: u64,
-        mut rx: tokio::sync::mpsc::Receiver<f32>,
+        mut rx: tokio::sync::mpsc::Receiver<crate::audio::MicrophoneLevel>,
         mut opening_silence: tokio::sync::watch::Receiver<Option<String>>,
     ) {
         self.cancel_audio_level_task();
@@ -1043,17 +1043,17 @@ impl SessionController {
                 }
                 if first_frame {
                     first_frame = false;
-                    // Every nonempty PCM input frame produces a level, including silence.
+                    // The first nonempty PCM callback reports immediately, even in silence.
                     controller.send_message(SessionMessage::AudioInputReady { audio_epoch });
                 }
                 if let Some(hud) = controller.hud_service() {
-                    hud.emit_audio_level(level);
+                    hud.emit_microphone_level(level);
                 }
             }
 
             if controller.is_current_audio_epoch(audio_epoch) {
                 if let Some(hud) = controller.hud_service() {
-                    hud.emit_audio_level(0.0);
+                    hud.emit_microphone_level(crate::audio::MicrophoneLevel::SILENT);
                 }
             }
         });
@@ -1071,7 +1071,7 @@ impl SessionController {
         }
 
         if let Some(hud) = self.hud_service() {
-            hud.emit_audio_level(0.0);
+            hud.emit_microphone_level(crate::audio::MicrophoneLevel::SILENT);
         }
     }
 
@@ -1965,7 +1965,7 @@ mod tests {
         assert!(events.try_recv().is_err());
 
         for _ in 0..2 {
-            frames.send(0.0).await.unwrap();
+            frames.send(crate::audio::MicrophoneLevel::SILENT).await.unwrap();
         }
         drop(frames);
 

@@ -88,6 +88,7 @@ body {
 
 .hud-capsule {
     --bar: var(--hud-recording);
+    position: relative;
     display: flex;
     align-items: center;
     gap: 10px;
@@ -131,6 +132,10 @@ body.hud-exit .hud-capsule {
 /* Nothing but the icon: an even pill. */
 .hud-capsule.icon-only {
     padding: 9px 11px;
+}
+
+body.dictation-text-only .hud-capsule {
+    padding-inline: 14px;
 }
 
 body.hud-translucent .hud-capsule {
@@ -177,6 +182,28 @@ body.error.hud-translucent .hud-capsule {
 
 .status-icon .icon.active {
     display: block;
+}
+
+.icon-wait {
+    margin: 3px;
+    width: 12px;
+    height: 12px;
+    border: 1.5px solid #637184;
+    border-top-color: #d6e3f5;
+    border-radius: 50%;
+    animation: wait-turn 1.6s linear infinite;
+}
+
+@keyframes wait-turn {
+    to { transform: rotate(1turn); }
+}
+
+body.recognizing.dictation-text-only .text-area {
+    animation: wait-text 1.4s ease-in-out infinite alternate;
+}
+
+@keyframes wait-text {
+    to { opacity: 0.78; }
 }
 
 body.recognizing .status-icon {
@@ -345,8 +372,78 @@ body.error .text-area {
 
 /* ---------- Waveform ---------- */
 
+.hud-capsule > :not(.hud-overlay) {
+    position: relative;
+    z-index: 1;
+}
+
+.hud-overlay {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    overflow: hidden;
+    pointer-events: none;
+    z-index: 0;
+}
+
+/* Streaming microphone activity once words appear: fixed-width bottom horizon
+   anchored to the capsule's center so growing text never stretches the scale. */
+.horizon-meter {
+    position: absolute;
+    left: 50%;
+    bottom: 0;
+    transform: translateX(-50%);
+    width: min(calc(100% - 28px), 84px);
+    height: 12px;
+    pointer-events: none;
+    animation: horizon-in 180ms ease-out both;
+}
+
+.horizon-glow {
+    position: absolute;
+    left: -10px;
+    right: -10px;
+    bottom: 0;
+    height: 11px;
+    background: radial-gradient(
+        ellipse 54% 100% at 50% 100%,
+        rgba(235, 244, 255, 0.32),
+        transparent 74%
+    );
+    transform-origin: center bottom;
+    transform: scaleX(var(--horizon-scale, 0.16));
+    opacity: var(--horizon-glow, 0.1);
+}
+
+.horizon-line {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 2.5px;
+    height: 2px;
+    border-radius: 99px;
+    background: linear-gradient(
+        90deg,
+        transparent 0%,
+        rgba(240, 244, 248, 0.88) 18%,
+        #ffffff 50%,
+        rgba(240, 244, 248, 0.88) 82%,
+        transparent 100%
+    );
+    transform-origin: center;
+    transform: scaleX(var(--horizon-scale, 0.16));
+    opacity: var(--horizon-opacity, 0.18);
+}
+
+@keyframes horizon-in {
+    from {
+        opacity: 0;
+    }
+}
+
 .text-area[hidden],
 .mini-wave[hidden],
+.horizon-meter[hidden],
 .waveform-bars[hidden] {
     display: none !important;
 }
@@ -356,24 +453,15 @@ body.error .text-area {
     flex: none;
     display: flex;
     align-items: center;
-    gap: 2px;
-    width: 18px;
+    gap: 3px;
     height: 16px;
 }
 
 .mini-wave span {
-    display: block;
-    flex: 1 1 0;
-    height: 100%;
-    border-radius: 2px;
+    width: 3px;
+    height: 2.4px;
+    border-radius: 999px;
     background: var(--bar);
-    transform: scaleY(var(--bar-scale, 0.09));
-    transition: transform 70ms linear, background-color 240ms;
-}
-
-/* The microphone meter already smooths attack and release in elapsed time. */
-body.recording .mini-wave span {
-    transition: background-color 240ms;
 }
 
 .waveform-bars {
@@ -489,6 +577,7 @@ body.caption-mode .hud-capsule {
 
 body.caption-mode .status-icon,
 body.caption-mode .mini-wave,
+body.caption-mode .horizon-meter,
 body.caption-mode .waveform-bars,
 body.caption-mode .countdown,
 body.caption-mode .intent-chip {
@@ -514,6 +603,9 @@ body.caption-mode .text-area {
     }
 
     body.inserted .status-icon,
+    .icon-wait,
+    .horizon-meter,
+    body.recognizing.dictation-text-only .text-area,
     .status-icon.animating,
     body.correcting:not(.compact-read-mode):not(.caption-mode):not(.inserted) .text-area {
         animation: none;

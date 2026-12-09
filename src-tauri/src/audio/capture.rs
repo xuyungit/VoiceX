@@ -28,7 +28,10 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{self, Receiver, Sender};
 
-use super::{device::AudioInputDeviceManager, resample::LinearResampler, AudioChunker};
+use super::{
+    device::AudioInputDeviceManager, recording_meter::RecordingSpectrum, resample::LinearResampler,
+    AudioChunker, MicrophoneLevel,
+};
 
 /// Bounded frame backlog between the real-time cpal audio callback and the
 /// background worker thread. Absorbs several seconds of OS disk/scheduling
@@ -57,7 +60,7 @@ impl Default for AudioConfig {
 #[derive(Debug)]
 pub struct AudioCaptureHandle {
     pub receiver: Receiver<Vec<u8>>,
-    pub level_receiver: Receiver<f32>,
+    pub level_receiver: Receiver<MicrophoneLevel>,
     pub opening_silence: tokio::sync::watch::Receiver<Option<String>>,
     pub file_path: Option<PathBuf>,
     pub sample_rate: u32,
@@ -238,7 +241,7 @@ struct WorkerOutput {
 /// encoding, and disk persistence off the real-time audio callback thread.
 struct AudioCaptureWorker {
     tx: Sender<Vec<u8>>,
-    level_tx: Sender<f32>,
+    level_tx: Sender<MicrophoneLevel>,
     chunker: AudioChunker,
     sink: Option<OggOpusSink>,
     wav_sink: Option<WavSink>,
@@ -250,7 +253,7 @@ struct AudioCaptureWorker {
 impl AudioCaptureWorker {
     fn new(
         tx: Sender<Vec<u8>>,
-        level_tx: Sender<f32>,
+        level_tx: Sender<MicrophoneLevel>,
         chunker: AudioChunker,
         sink: Option<OggOpusSink>,
         wav_sink: Option<WavSink>,
@@ -273,11 +276,12 @@ impl AudioCaptureWorker {
         raw_rx: std_mpsc::Receiver<WorkerCommand>,
         callback_state: Arc<CallbackState>,
     ) -> WorkerOutput {
+        let mut spectrum = RecordingSpectrum::new(callback_state.sample_rate);
         while let Ok(command) = raw_rx.recv() {
             match command {
                 WorkerCommand::Frame(mono) => {
                     callback_state.queued_frames.fetch_sub(1, Ordering::AcqRel);
-                    self.process_frame(&mono);
+                    self.process_frame(&mono, &mut spectrum);
                 }
                 WorkerCommand::Stop => break,
             }
@@ -299,18 +303,14 @@ impl AudioCaptureWorker {
         }
     }
 
-    fn process_frame(&mut self, mono: &[i16]) {
+    fn process_frame(&mut self, mono: &[i16], spectrum: &mut RecordingSpectrum) {
         if mono.is_empty() {
             return;
         }
 
-        let rms = mono
-            .iter()
-            .map(|s| (*s as f32 / i16::MAX as f32).powi(2))
-            .sum::<f32>()
-            .sqrt()
-            / (mono.len() as f32).sqrt();
-        let _ = self.level_tx.try_send(rms.clamp(0.0, 1.0));
+        if let Some(level) = spectrum.push(mono) {
+            let _ = self.level_tx.try_send(level);
+        }
 
         self.samples_written = self.samples_written.saturating_add(mono.len() as u64);
 
@@ -1506,14 +1506,14 @@ mod opus_finalization_tests {
         assert_eq!(chunks[0].len(), 3_200);
         assert_eq!(chunks[1].len(), 800);
 
-        // Each callback produces a level, including the silent first frame.
+        // These callbacks each span a metering hop, including the silent first frame.
         let mut levels = Vec::new();
         while let Some(level) = level_rx.blocking_recv() {
             levels.push(level);
         }
         assert_eq!(levels.len(), frame_counts.len());
-        assert_eq!(levels[0], 0.0);
-        assert!(levels[1..].iter().all(|level| *level > 0.0));
+        assert_eq!(levels[0].level, 0.0);
+        assert!(levels[1..].iter().all(|level| level.level > 0.0));
 
         // Refinement PCM matches total bytes (2000 samples * 2 bytes).
         let refinement_pcm = output.refinement_pcm.expect("refinement PCM captured");
