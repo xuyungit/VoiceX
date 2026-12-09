@@ -126,9 +126,11 @@ button.action[disabled] { opacity: .45; cursor: default; }
 }
 .mini-wave { display: flex; align-items: center; gap: 3px; height: 16px; flex: none; }
 .mini-wave span {
-  display: block; width: 3px; height: 100%; border-radius: 999px;
+  /* Height, not scaleY: a vertical scale squashes the rounded ends with the
+     bar, so a short bar loses its caps and reads square while a tall one reads
+     round. Sizing the box keeps the same full-pill ends at every height. */
+  display: block; width: 3px; height: 6%; min-height: 3px; border-radius: 999px;
   background: var(--bar);
-  transform: scaleY(.06); transform-origin: center center;
 }
 .hud.x2 .mini-wave { height: 32px; gap: 4px; }
 .hud.x2 .mini-wave span { width: 5px; }
@@ -203,6 +205,9 @@ button.action[disabled] { opacity: .45; cursor: default; }
 .pill-case { display: flex; flex-direction: column; gap: 14px; min-width: 190px; }
 .pill-case .hud { align-self: flex-start; }
 .pill-single { min-height: 40px; border-radius: 20px; }
+.pill-case .mini-wave span:nth-child(1) { height: 45%; }
+.pill-case .mini-wave span:nth-child(2) { height: 90%; }
+.pill-case .mini-wave span:nth-child(3) { height: 25%; }
 .pill-two { min-height: 62px; height: 62px; border-radius: 20px; padding-block: 9px; }
 .pill-two .hud-text { white-space: normal; line-height: 22px; }
 .pill-icon { min-height: 36px; height: 36px; padding: 0 11px; border-radius: 18px; }
@@ -963,7 +968,7 @@ function renderBars(nodes, values, extra) {
   for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i];
     const v = values[i];
-    node.style.transform = "scaleY(" + clamp(v, 0, 1).toFixed(4) + ")";
+    node.style.height = (clamp(v, 0, 1) * 100).toFixed(2) + "%";
     if (extra) node.style.opacity = extra[i].toFixed(3);
   }
 }
@@ -1246,7 +1251,7 @@ function updateStage(now, dt) {
   const values = stageEnv.map((v) => newBarScale(v));
   for (let i = 0; i < BAND_COUNT; i++) {
     const node = barsStage[i];
-    node.style.transform = "scaleY(" + clamp(values[i], 0, 1).toFixed(4) + ")";
+    node.style.height = (clamp(values[i], 0, 1) * 100).toFixed(2) + "%";
     if (stage === "polish") {
       // the same highlight that sweeps the text, travelling across the bars
       const phase = ((elapsed * 0.55 - i * 0.14) % 1 + 1) % 1;
