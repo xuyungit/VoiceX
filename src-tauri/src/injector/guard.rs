@@ -16,13 +16,12 @@ const POLL_INTERVAL: Duration = Duration::from_millis(10);
 #[cfg(target_os = "macos")]
 const MODIFIER_RELEASE_TIMEOUT: Duration = Duration::from_secs(3);
 
-// Caps Lock is a toggle and does not block injection.
+// Caps Lock is a toggle. Fn is checked by keycode below.
 #[cfg(target_os = "macos")]
-const INJECTION_MODIFIERS: CGEventFlags = CGEventFlags::CGEventFlagCommand
+const SHORTCUT_FLAGS: CGEventFlags = CGEventFlags::CGEventFlagCommand
     .union(CGEventFlags::CGEventFlagControl)
     .union(CGEventFlags::CGEventFlagAlternate)
-    .union(CGEventFlags::CGEventFlagShift)
-    .union(CGEventFlags::CGEventFlagSecondaryFn);
+    .union(CGEventFlags::CGEventFlagShift);
 
 #[cfg(target_os = "macos")]
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -66,7 +65,10 @@ impl InjectionGuard {
         self.check_cancelled()?;
         // The user chooses the destination by placing focus. A focus change
         // must not cancel input or bind it back to the recording's original app.
-        if modifier_flags(CGEventSourceStateID::HIDSystemState).intersects(INJECTION_MODIFIERS) {
+        if !ModifierSample::read(CGEventSourceStateID::HIDSystemState)
+            .held()
+            .is_empty()
+        {
             return Err(InjectorError::ModifiersHeld);
         }
         Ok(())
@@ -76,13 +78,13 @@ impl InjectionGuard {
         self.check_cancelled()?;
         #[cfg(target_os = "macos")]
         {
-            let mut hid_flags = CGEventFlags::empty();
+            let mut hid = ModifierSample::default();
             let result = self.wait_for_release(MODIFIER_RELEASE_TIMEOUT, || {
-                hid_flags = modifier_flags(CGEventSourceStateID::HIDSystemState);
-                hid_flags.intersects(INJECTION_MODIFIERS)
+                hid = ModifierSample::read(CGEventSourceStateID::HIDSystemState);
+                !hid.held().is_empty()
             });
             if matches!(result, Err(InjectorError::ModifiersHeld)) {
-                log_modifier_timeout(hid_flags);
+                log_modifier_timeout(hid);
             }
             result?;
         }
@@ -126,17 +128,38 @@ impl InjectionGuard {
 }
 
 #[cfg(target_os = "macos")]
-fn modifier_flags(state_id: CGEventSourceStateID) -> CGEventFlags {
-    CGEventFlags::from_bits_retain(unsafe { CGEventSourceFlagsState(state_id as u32) })
+#[derive(Default)]
+struct ModifierSample {
+    flags: CGEventFlags,
+    fn_down: bool,
 }
 
 #[cfg(target_os = "macos")]
-fn log_modifier_timeout(hid_flags: CGEventFlags) {
+impl ModifierSample {
+    fn read(state_id: CGEventSourceStateID) -> Self {
+        Self {
+            flags: CGEventFlags::from_bits_retain(unsafe {
+                CGEventSourceFlagsState(state_id as u32)
+            }),
+            fn_down: unsafe { CGEventSourceKeyState(state_id, KeyCode::FUNCTION) },
+        }
+    }
+
+    fn held(&self) -> CGEventFlags {
+        // Navigation and function-key events can carry SecondaryFn with Fn up.
+        let mut held = self.flags & SHORTCUT_FLAGS;
+        held.set(CGEventFlags::CGEventFlagSecondaryFn, self.fn_down);
+        held
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn log_modifier_timeout(hid: ModifierSample) {
     use CGEventSourceStateID::{CombinedSessionState, HIDSystemState};
 
-    // Use the HID flags that triggered the timeout. The other reads are taken
+    // Use the HID sample that triggered the timeout. The other reads are taken
     // immediately afterwards and may already reflect a change in key state.
-    let session_flags = modifier_flags(CombinedSessionState);
+    let session = ModifierSample::read(CombinedSessionState);
     let shift_keys = |state_id| unsafe {
         (
             CGEventSourceKeyState(state_id, KeyCode::SHIFT),
@@ -146,14 +169,16 @@ fn log_modifier_timeout(hid_flags: CGEventFlags) {
     let (hid_left_shift, hid_right_shift) = shift_keys(HIDSystemState);
     let (session_left_shift, session_right_shift) = shift_keys(CombinedSessionState);
     log::warn!(
-        "Injection modifier wait timed out: hid_flags={:#010x} hid_modifiers={:?} \
+        "Injection modifier wait timed out: hid_flags={:#010x} hid_modifiers={:?} hid_fn_down={} \
          hid_left_shift={hid_left_shift} hid_right_shift={hid_right_shift} \
-         session_flags={:#010x} session_modifiers={:?} \
+         session_flags={:#010x} session_modifiers={:?} session_fn_down={} \
          session_left_shift={session_left_shift} session_right_shift={session_right_shift}",
-        hid_flags.bits(),
-        hid_flags & INJECTION_MODIFIERS,
-        session_flags.bits(),
-        session_flags & INJECTION_MODIFIERS,
+        hid.flags.bits(),
+        hid.held(),
+        hid.fn_down,
+        session.flags.bits(),
+        session.held(),
+        session.fn_down,
     );
 }
 
@@ -218,6 +243,47 @@ mod tests {
             Err(InjectorError::ModifiersHeld)
         ));
         guard.wait_for_release(Duration::ZERO, || false).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn fn_blocking_follows_the_key_state_even_when_the_aggregate_flag_disagrees() {
+        let reported_flags = CGEventFlags::from_bits_retain(0x00a00100);
+        for flags in [reported_flags, CGEventFlags::empty()] {
+            assert!(ModifierSample {
+                flags,
+                fn_down: false
+            }
+            .held()
+            .is_empty());
+            assert_eq!(
+                ModifierSample {
+                    flags,
+                    fn_down: true
+                }
+                .held(),
+                CGEventFlags::CGEventFlagSecondaryFn
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn ignoring_an_incidental_fn_flag_preserves_other_held_modifiers() {
+        for modifier in [
+            CGEventFlags::CGEventFlagCommand,
+            CGEventFlags::CGEventFlagControl,
+            CGEventFlags::CGEventFlagAlternate,
+            CGEventFlags::CGEventFlagShift,
+        ] {
+            let sample = ModifierSample {
+                flags: modifier
+                    | CGEventFlags::CGEventFlagSecondaryFn
+                    | CGEventFlags::CGEventFlagAlphaShift,
+                fn_down: false,
+            };
+            assert_eq!(sample.held(), modifier);
+        }
     }
 
     #[test]
