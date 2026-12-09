@@ -50,7 +50,7 @@ Intel Mac 暂无安装包，可[从源码构建](./docs/development.md)。
 
 **应用内更新**
 
-正式版可在「关于」或托盘菜单检查并安装更新。更新优先从镜像下载，并验证签名；安装前会确认听写、朗读和历史处理等工作已结束。Apple Silicon Mac 的本地识别引擎随应用更新，已下载的模型会保留。
+正式版可在「关于」或托盘菜单检查并安装更新。更新优先从镜像下载，并验证签名；安装前会确认听写、朗读和历史处理等工作已结束。内置的本地识别引擎随应用更新，已下载的模型会保留。
 
 ## 首次启动
 
@@ -229,7 +229,8 @@ cargo run --manifest-path src-tauri/Cargo.toml --bin voicex-tts -- notes.md --tr
 | OpenAI | 云端实时 / 录完识别（默认） | `gpt-live-transcribe` 边录音边出字；`gpt-transcribe` 在音频提交后出字。两者支持关键词和多语种提示，旧模型通过提示词接收词典 |
 | ElevenLabs | 云端实时（默认） / 录完识别 | 可在录音结束后整段精修；词典只在录完识别时传入 |
 | [Coli](https://www.npmjs.com/package/@marswave/coli) | 本地离线，实时（默认） / 录完识别 | 基于 SenseVoice / Whisper，需单独安装 |
-| Qwen3-ASR（本地） | 本地离线 | 阿里开源模型，完全离线；见下文 |
+| 本地模型（transcribe.cpp） | 本地离线，录完识别 | 跨平台支持 Windows（CPU）与 Apple Silicon Mac（Metal），内置 Silero VAD，完全离线；见下文 |
+| Qwen3-ASR（本地） | 本地离线，录完识别 | 仅 Apple Silicon Mac，阿里开源模型，完全离线；见下文 |
 
 ### 内置 ASR 模型预设
 
@@ -259,9 +260,25 @@ cargo run --manifest-path src-tauri/Cargo.toml --bin voicex-tts -- notes.md --tr
 - 服务商下线的模型会从预设中移除：已保存的配置会自动迁移到同一服务商的对应模型；无法安全迁移的会保留并在设置页提示手动选择。
 - Coli 可在 ASR 设置中指定 SenseVoice 模型目录或 ONNX 文件的绝对路径，旁边需有配套的 `tokens.txt`；留空仍使用 coli 默认模型。自定义模型和指定语言需要 coli **0.0.20 或更新版本**，适用于实时识别、Batch 和 SenseVoice 录后精修，不影响 Whisper。`2025-09-09` 版侧重粤语且不支持标点，需自行下载后指定路径。
 
-### 本地离线识别（Qwen3-ASR）
+### 本地离线识别（Windows 与 macOS）
 
-仅支持 **Apple Silicon Mac**，音频在本机识别，不离开设备。VoiceX 安装包自带 `qwen-asr` 引擎，无需安装 Rust 或命令行工具，也不使用系统中已有的引擎。Windows 和 Intel Mac 暂不支持。
+VoiceX 提供两种内置本地离线识别引擎，音频均在本机识别、不离开设备，松开热键后整段出字。
+
+#### 1. 本地模型（transcribe.cpp，支持 Windows 与 Apple Silicon Mac）
+
+跨平台离线识别方案，支持 **Windows（x64，纯 CPU）** 与 **Apple Silicon Mac（Metal 加速）**。VoiceX 安装包自带 `transcribe.cpp` 动态库与 Silero VAD 语音检测模型（Windows 安装包同时随附所需 VC++ 运行库），无需额外配置路径、命令行工具或显卡驱动。
+
+在 **ASR → 本地模型（transcribe.cpp）** 中选择模型和下载源，下载完成后即可使用：
+
+- **Qwen3-ASR 0.6B（Q4_K_M，推荐）**：约 590 MB，体积更小、速度更快；**Qwen3-ASR 0.6B（Q8_0）**：约 850 MB，量化精度更高。
+- **HF Mirror（国内镜像）和 Hugging Face** 提供完全相同的 GGUF 文件并校验 SHA-256；支持暂停、重启后续传以及暂停后切源续传。
+- 录音开始时自动在后台预热运行时和模型，空闲 60 秒后自动卸载释放内存；内置 Silero VAD 裁剪静音并支持长语音分段转写。
+- 支持强制语种（默认中文，可选英文或自动检测）与词典提示（默认开启）。
+- 模型独立存放，不影响旧版 `Qwen3-ASR（本地）` 模型；引擎随 VoiceX 更新，已下载的模型会保留。
+
+#### 2. Qwen3-ASR（本地，仅 Apple Silicon Mac）
+
+仅支持 **Apple Silicon Mac**。VoiceX 安装包自带 `qwen-asr` 引擎，无需安装 Rust 或命令行工具，也不使用系统中已有的引擎。Windows 和 Intel Mac 暂不支持。
 
 在 **ASR → Qwen3-ASR（本地）** 中选择模型和下载源，下载完成后即可使用：
 

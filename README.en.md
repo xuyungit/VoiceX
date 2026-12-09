@@ -50,7 +50,7 @@ Run `VoiceX_x.y.z_x64-setup.exe`. If SmartScreen warns about an unrecognized app
 
 **In-app updates**
 
-Official builds can check for and install updates from About or the tray menu. Updates prefer the download mirror and verify package signatures. Installation checks that dictation, reading and history processing have finished. On Apple Silicon Macs, the local recognition engine updates with the app; downloaded models are kept.
+Official builds can check for and install updates from About or the tray menu. Updates prefer the download mirror and verify package signatures. Installation checks that dictation, reading and history processing have finished. Bundled local recognition engines update with the app; downloaded models are kept.
 
 ## First launch
 
@@ -229,7 +229,8 @@ Choose an engine and model and adjust its parameters on the **ASR** page; each p
 | OpenAI | Cloud realtime / after recording (default) | `gpt-live-transcribe` shows text while you record. `gpt-transcribe` returns text after the audio is submitted. Both accept keywords and multiple language hints. Legacy models receive dictionary terms in the prompt |
 | ElevenLabs | Cloud realtime (default) / after recording | Optional full-recording refinement after realtime. Sends the dictionary only after recording |
 | [Coli](https://www.npmjs.com/package/@marswave/coli) | Local, offline, realtime (default) / after recording | SenseVoice / Whisper based. Install separately |
-| Qwen3-ASR (Local) | Local, offline | Alibaba's open-weight model, fully offline; see below |
+| Local ASR (transcribe.cpp) | Local, offline, after recording | Cross-platform for Windows (CPU) and Apple Silicon Macs (Metal), with bundled Silero VAD; see below |
+| Qwen3-ASR (Local) | Local, offline, after recording | Apple Silicon Macs only; Alibaba's open-weight model, fully offline; see below |
 
 ### Built-in ASR model presets
 
@@ -259,9 +260,25 @@ Doubao, Qwen, ElevenLabs, Soniox, and Coli are currently recommended, but result
 - Models a provider retires are removed from the presets. Saved settings move to the provider's corresponding model automatically; those that cannot be moved safely are kept and flagged on the settings page so you can choose another.
 - Coli accepts an absolute SenseVoice model directory or ONNX file path in ASR settings, with its matching `tokens.txt` alongside the model. Leave it empty to keep coli's default. Custom models and language selection require coli **0.0.20 or later** and apply to realtime, Batch, and SenseVoice final refinement; Whisper is unaffected. Download custom models yourself. The `2025-09-09` model focuses on Cantonese and does not support punctuation.
 
-### Local offline recognition (Qwen3-ASR)
+### Local offline recognition (Windows & macOS)
 
-Available on **Apple Silicon Macs**. Audio is recognized on the device. VoiceX bundles the `qwen-asr` engine; no Rust toolchain or CLI installation is needed, and existing system installations are never used. Windows and Intel Macs are not supported.
+VoiceX includes two bundled local offline recognition engines. Audio stays on your device, and text appears after releasing the hotkey.
+
+#### 1. Local ASR (transcribe.cpp — Windows & Apple Silicon Macs)
+
+Cross-platform offline recognition for **Windows (x64, CPU)** and **Apple Silicon Macs (Metal)**. VoiceX bundles the `transcribe.cpp` shared libraries and Silero VAD speech detector (and the required Visual C++ runtime DLLs on Windows); no path, CLI tool, or GPU driver setup is needed.
+
+Choose **ASR → Local ASR (transcribe.cpp)**, pick a model and download source, then download it:
+
+- **Qwen3-ASR 0.6B (Q4_K_M, recommended)**: about 590 MB, smaller and faster; **Qwen3-ASR 0.6B (Q8_0)**: about 850 MB, higher quantization precision.
+- **HF Mirror (China mirror) and Hugging Face** serve identical GGUF files verified with SHA-256. Supports pause/resume across restarts and switching sources after pausing.
+- Prewarms the runtime and model in the background while recording and automatically unloads after 60 seconds idle. Silero VAD trims silence, and long speech is chunked automatically.
+- Supports force-language selection (defaults to Chinese, with English and Auto available) and dictionary biasing (enabled by default).
+- Models are stored separately from legacy `Qwen3-ASR (Local)` models. Engine updates ship with VoiceX while downloaded models are preserved.
+
+#### 2. Qwen3-ASR (Local — Apple Silicon Macs only)
+
+Available on **Apple Silicon Macs**. VoiceX bundles the `qwen-asr` engine; no Rust toolchain or CLI installation is needed, and existing system installations are never used. Windows and Intel Macs are not supported.
 
 Choose **ASR → Qwen3-ASR (Local)**, select a model and download source, then download it:
 
