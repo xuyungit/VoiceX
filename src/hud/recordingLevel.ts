@@ -1,4 +1,4 @@
-// The capture worker sends full-band RMS and calibrated band power in dBFS.
+// The capture worker sends full-band RMS and calibrated 5-band power in dBFS.
 export interface MicrophoneLevel {
   level: number;
   bands: readonly number[];
@@ -6,24 +6,7 @@ export interface MicrophoneLevel {
 }
 
 const MIC_LEVEL_HOLD_MS = 150;
-export const REST_HEIGHT_PX = 2.4;
-export const MAX_HEIGHT_PX = 16;
-
-/** Normalized single-channel speech activity (0..1) for the streaming bottom horizon. */
-export function horizonActivity(heights: readonly number[]): number {
-  if (!heights.length) return 0;
-  let peak = 0;
-  let sum = 0;
-  const span = MAX_HEIGHT_PX - REST_HEIGHT_PX;
-  for (const height of heights) {
-    const normalized = unit((height - REST_HEIGHT_PX) / span);
-    if (normalized > peak) peak = normalized;
-    sum += normalized;
-  }
-  return unit((0.65 * peak + 0.35 * (sum / heights.length) - 0.03) / 0.97);
-}
-const SHAPE = [0.82, 0.96, 1, 0.94, 0.80];
-const ZERO = SHAPE.map(() => 0);
+const ACTIVITY_FLOOR = 0.03;
 const SNR_CURVE = [[1.5, 0], [6, 0.34], [12, 0.72], [18, 0.94], [26, 1]];
 const BUCKET_SECONDS = 0.2;
 const BUCKET_COUNT = 13;
@@ -36,7 +19,7 @@ function follow(value: number, target: number, seconds: number, tau: number) {
   return value + (target - value) * -Math.expm1(-seconds / tau);
 }
 
-function activity(snr: number) {
+function snrActivity(snr: number) {
   if (snr <= SNR_CURVE[0][0]) return 0;
   for (let i = 1; i < SNR_CURVE.length; i++) {
     const [high, b] = SNR_CURVE[i];
@@ -49,22 +32,26 @@ function activity(snr: number) {
   return 1;
 }
 
-/** The five bars share a speech rhythm, with some motion from their own and adjacent bands. */
+/**
+ * Estimates per-band room noise floors so steady hum and quiet rooms stay calm,
+ * then outputs a single smoothed speech activity in `0..1` for the halo and
+ * bottom acoustic horizon meters.
+ */
 export class RecordingLevelMeter {
   private minima: number[][] = [];
   private bucket = -1;
   private age = 0;
   private floors: number[] = [];
-  private envelope = ZERO.slice();
-  private output = ZERO.slice();
+  private envelope = 0;
+  private output = 0;
   releaseAtMs = 0;
   signalUntilMs = 0;
   private lastInputMs: number | null = null;
   private lastUpdateMs = 0;
 
-  private targets(frame: MicrophoneLevel, dt: number) {
+  private target(frame: MicrophoneLevel, dt: number): number {
     const db = 20 * Math.log10(frame.level);
-    if (db <= -98) return ZERO;
+    if (db <= -98) return 0;
 
     const bucket = Math.floor(this.age / BUCKET_SECONDS);
     const bands = frame.bands;
@@ -87,45 +74,40 @@ export class RecordingLevelMeter {
     const start = unit((db + 73) / 48) * 0.68 * Math.exp(-this.age / 0.85);
     this.age += dt;
     const restraint = unit((6 - Math.max(snrs[1], snrs[2], snrs[3])) / 3);
-    const levels = snrs.map(snr => activity(snr - 2.5 * restraint * unit((8 - snr) / 5)));
+    const levels = snrs.map(snr => snrActivity(snr - 2.5 * restraint * unit((8 - snr) / 5)));
     const common = 0.10 * levels[0] + 0.24 * levels[1] + 0.33 * levels[2] + 0.25 * levels[3] + 0.08 * levels[4];
+    const peakLevel = Math.max(...levels);
+    const peakSnr = Math.max(...snrs);
     // Below -60 dBFS an almost silent room can still have a large relative SNR.
     const inputWeight = Math.min(1, frame.level / 0.001);
-    return levels.map((own, i) => {
-      const neighbours = levels[Math.max(0, i - 1)] + levels[Math.min(4, i + 1)];
-      const local = 0.72 * own + 0.14 * neighbours;
-      const bed = (0.035 - 0.019 * restraint) * unit((db + 82) / 43) +
-        (0.055 - 0.030 * restraint) * unit(snrs[i] / 3);
-      const shared = Math.max(start, common) * SHAPE[i];
-      return inputWeight * unit(bed + 0.91 * (0.6 * shared + 0.4 * Math.max(start * SHAPE[i], local)));
-    });
+    const bed = (0.035 - 0.019 * restraint) * unit((db + 82) / 43) +
+      (0.055 - 0.030 * restraint) * unit(peakSnr / 3);
+    const speech = 0.65 * Math.max(start, peakLevel) + 0.35 * Math.max(start, common);
+    return inputWeight * unit(bed + 0.91 * speech);
   }
 
-  private advance(targets: number[], seconds: number) {
-    targets.forEach((target, i) => {
-      const previous = this.envelope[i];
-      const tau = target > previous ? 0.018 : 0.220 * (1 + 0.92 * previous);
-      this.envelope[i] = follow(previous, target, seconds, tau);
-      this.output[i] = follow(this.output[i], this.envelope[i], seconds, 0.090);
-    });
+  private advance(target: number, seconds: number) {
+    const tau = target > this.envelope ? 0.018 : 0.220 * (1 + 0.92 * this.envelope);
+    this.envelope = follow(this.envelope, target, seconds, tau);
+    this.output = follow(this.output, this.envelope, seconds, 0.090);
   }
 
   /** Missing events release after a short hold and never train the noise floor. */
-  sample(frame: MicrophoneLevel | null, nowMs: number): number[] {
+  sample(frame: MicrophoneLevel | null, nowMs: number): number {
     const gap = this.lastInputMs !== null && nowMs > this.releaseAtMs;
     if (gap) {
-      this.advance(ZERO, (nowMs - Math.max(this.releaseAtMs, this.lastUpdateMs)) / 1000);
+      this.advance(0, (nowMs - Math.max(this.releaseAtMs, this.lastUpdateMs)) / 1000);
     }
     if (frame) {
       const elapsed = this.lastInputMs === null || gap ? frame.intervalMs : nowMs - this.lastInputMs;
       const dt = Math.max(0, Math.min(0.5, elapsed / 1000));
-      this.advance(this.targets(frame, dt), dt);
+      this.advance(this.target(frame, dt), dt);
       this.lastInputMs = nowMs;
       // Remote Desktop can deliver 500 ms of input in one callback.
       this.releaseAtMs = nowMs + Math.max(MIC_LEVEL_HOLD_MS, frame.intervalMs + 50);
       if (frame.level > 0) this.signalUntilMs = this.releaseAtMs;
     }
     this.lastUpdateMs = nowMs;
-    return this.output.map(value => REST_HEIGHT_PX + (MAX_HEIGHT_PX - REST_HEIGHT_PX) * value);
+    return unit((this.output - ACTIVITY_FLOOR) / (1 - ACTIVITY_FLOOR));
   }
 }

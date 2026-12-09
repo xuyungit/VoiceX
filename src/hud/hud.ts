@@ -4,13 +4,13 @@ import { listen } from "@tauri-apps/api/event";
 import zhCN from "../i18n/locales/zh-CN";
 import enUS from "../i18n/locales/en-US";
 import { trimCaptionPunctuation } from "../utils/text";
-import { horizonActivity, type MicrophoneLevel, RecordingLevelMeter, REST_HEIGHT_PX } from "./recordingLevel";
+import { type MicrophoneLevel, RecordingLevelMeter } from "./recordingLevel";
 
 const hudCapsule = document.getElementById("hudCapsule");
 const hudOverlay = document.getElementById("hudOverlay");
 const horizonMeter = document.getElementById("horizonMeter");
 const statusIcon = document.getElementById("statusIcon");
-const miniWave = document.getElementById("miniWave");
+const haloMeter = document.getElementById("haloMeter");
 const countdown = document.getElementById("countdown");
 const textArea = document.getElementById("textArea");
 const silenceNotice = document.getElementById("silenceNotice")!;
@@ -32,8 +32,6 @@ if (!hudCapsule || !statusIcon || !countdown || !textArea || !intentChip || !wav
 }
 
 const WAVEFORM_BAR_COUNT = 15;
-const MIC_BAR_COUNT = 5;
-const MIC_HEIGHT_STEP_PX = 0.25;
 const MIC_MIN_UPDATE_MS = 1000 / 50;
 const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -54,14 +52,6 @@ if (waveformBars && waveformBars.childElementCount === 0) {
 const waveformBarNodes = waveformBars
   ? (Array.from(waveformBars.querySelectorAll("span")) as HTMLSpanElement[])
   : [];
-
-if (miniWave && miniWave.childElementCount === 0) {
-  const outer = document.createElement("span");
-  outer.className = "hollow-outer";
-  const ring = document.createElement("span");
-  ring.className = "hollow-ring";
-  miniWave.append(outer, ring);
-}
 
 let currentMode:
   | "idle"
@@ -93,7 +83,6 @@ let readingSource: "selection" | "clipboard" = "selection";
 /// standing still read as a broken widget rather than as silence.
 let lastLevelAt = 0;
 let openingSilenceDevice: string | null = null;
-/// The selection was longer than the engine accepts and is only partly read.
 // Stable error code from the backend, mapped to display text at render time.
 let currentErrorCode: string | null = null;
 let currentIntent: "assistant" | "translate_en" = "assistant";
@@ -116,14 +105,14 @@ let batchPreviewTimer: number | undefined;
 let currentLocale: "zh-CN" | "en-US" = "en-US";
 let recordingMeter = new RecordingLevelMeter();
 let pendingMicLevel: MicrophoneLevel | null = null;
-let recordingBarsVisible = false;
+let recordingMeterActive = false;
 let micTimer: number | undefined;
 let lastMicSampleAt = -Infinity;
+let lastMicActivity = 0;
 let lastHorizonActivity = NaN;
 let lastHorizonSignal = false;
 let lastHaloActivity = NaN;
 let lastHaloSignal = false;
-let lastMicHeights = Array.from({ length: MIC_BAR_COUNT }, () => REST_HEIGHT_PX);
 let readingLevel = 0;
 let smoothedReadingLevel = 0;
 let waveformFrameId = 0;
@@ -294,7 +283,6 @@ window.addEventListener("resize", () => {
 
 const icons: Record<string, Element | null | undefined> = {
   mic: statusIcon?.querySelector(".icon-mic") ?? null,
-  waveform: statusIcon?.querySelector(".icon-waveform") ?? null,
   wait: statusIcon?.querySelector(".icon-wait") ?? null,
   wand: statusIcon?.querySelector(".icon-wand") ?? null,
   speaking: statusIcon?.querySelector(".icon-speaking") ?? null,
@@ -404,15 +392,15 @@ function currentCompactRead() {
 function applyWaveformVisibility(compactRead: boolean, hasVisibleText = false) {
   const silent = !silenceNotice.hidden;
   const showHorizon = showsStreamHorizon(hasVisibleText);
-  const showMini = showsDictationBars(hasVisibleText);
-  if (miniWave) {
-    const wasHidden = miniWave.hidden;
-    miniWave.hidden = silent || !showMini;
-    if (miniWave.hidden) {
+  const showHalo = showsRecordingHalo(hasVisibleText);
+  if (haloMeter) {
+    const wasHidden = haloMeter.hidden;
+    haloMeter.hidden = silent || !showHalo;
+    if (haloMeter.hidden) {
       lastHaloActivity = NaN;
     } else if (wasHidden) {
       const now = performance.now();
-      paintHaloMeter(lastMicHeights, now < recordingMeter.signalUntilMs, false);
+      paintHaloMeter(lastMicActivity, now < recordingMeter.signalUntilMs);
     }
   }
   if (horizonMeter) {
@@ -422,7 +410,7 @@ function applyWaveformVisibility(compactRead: boolean, hasVisibleText = false) {
       lastHorizonActivity = NaN;
     } else if (wasHidden) {
       const now = performance.now();
-      paintHorizonMeter(lastMicHeights, now < recordingMeter.signalUntilMs, false);
+      paintHorizonMeter(lastMicActivity, now < recordingMeter.signalUntilMs);
     }
   }
   if (waveformBars) {
@@ -441,7 +429,7 @@ function showsStreamHorizon(hasVisibleText: boolean) {
   return hudPresentation === "stream" && isRecordingMode() && hasVisibleText && silenceNotice.hidden;
 }
 
-function showsDictationBars(hasVisibleText: boolean) {
+function showsRecordingHalo(hasVisibleText: boolean) {
   return isDictationRecording() && !showsStreamHorizon(hasVisibleText);
 }
 
@@ -472,16 +460,9 @@ function updateStatus(mode: typeof currentMode) {
 
   switch (mode) {
     case "push_to_talk":
-      document.body.classList.add("recording");
-      showIcon("mic");
-      statusIcon?.classList.add("animating");
-      lastActiveIcon = "mic";
-      break;
     case "hands_free":
       document.body.classList.add("recording");
-      showIcon("waveform");
-      statusIcon?.classList.add("animating");
-      lastActiveIcon = "waveform";
+      statusIcon?.classList.remove("animating");
       break;
     case "recognizing":
       document.body.classList.add("recognizing");
@@ -503,8 +484,7 @@ function updateStatus(mode: typeof currentMode) {
       statusIcon?.classList.add("animating");
       lastActiveIcon = "speaking";
       break;
-    // Same wand and colour as dictation correction: it is the same kind of
-    // wait, on the same kind of model.
+    // Compact reading LLM stage (translation or preprocessing before speech).
     case "reading_translate":
       document.body.classList.add("correcting");
       showIcon("wand");
@@ -559,10 +539,8 @@ function renderWaveformBars() {
       1,
     );
     const opacity = clamp(0.18 + normalized * 0.72 + age * 0.08, 0.18, 1);
-    const glow = clamp(0.2 + normalized * 0.8, 0.2, 1);
     bar.style.setProperty("--bar-scale", scale.toFixed(3));
     bar.style.setProperty("--bar-opacity", opacity.toFixed(3));
-    bar.style.setProperty("--bar-glow", glow.toFixed(3));
   });
 }
 
@@ -582,13 +560,13 @@ function syncWaveformAnimation() {
   const showRecording =
     active &&
     isRecordingMode() &&
-    (miniWave?.hidden === false || horizonMeter?.hidden === false);
-  if (showRecording !== recordingBarsVisible) {
-    recordingBarsVisible = showRecording;
+    (haloMeter?.hidden === false || horizonMeter?.hidden === false);
+  if (showRecording !== recordingMeterActive) {
+    recordingMeterActive = showRecording;
     window.clearTimeout(micTimer);
     pendingMicLevel = null;
     lastMicSampleAt = -Infinity;
-    if (showRecording) renderRecordingBars();
+    if (showRecording) renderRecordingMeter();
   }
   if (!active || !waveformBars || waveformBars.hidden) {
     if (!waveformFrameId) return;
@@ -629,32 +607,32 @@ function animateWaveform(time: number) {
   waveformFrameId = window.requestAnimationFrame(animateWaveform);
 }
 
-function paintHaloMeter(heights: readonly number[], signalPresent: boolean, settled: boolean) {
-  if (!miniWave || miniWave.hidden) return;
-  const act = !signalPresent ? 0 : reduceMotion ? 0.22 : settled ? 0 : horizonActivity(heights);
+function paintHaloMeter(activity: number, signalPresent: boolean) {
+  if (!haloMeter || haloMeter.hidden) return;
+  const act = !signalPresent ? 0 : reduceMotion ? 0.22 : activity;
   if (signalPresent === lastHaloSignal && Math.abs(act - lastHaloActivity) <= 0.004) return;
   lastHaloSignal = signalPresent;
   lastHaloActivity = act;
   if (!signalPresent) {
-    miniWave.style.setProperty("--hollow-scale", "0.28");
-    miniWave.style.setProperty("--hollow-op", "0.10");
-    miniWave.style.setProperty("--hollow-outer", "0.26");
-    miniWave.style.setProperty("--hollow-outer-op", "0");
+    haloMeter.style.setProperty("--hollow-scale", "0.28");
+    haloMeter.style.setProperty("--hollow-op", "0.10");
+    haloMeter.style.setProperty("--hollow-outer", "0.26");
+    haloMeter.style.setProperty("--hollow-outer-op", "0");
     return;
   }
   const scale = 0.34 + 0.74 * act ** 0.86;
   const op = 0.20 + 0.80 * act ** 0.98;
   const outer = 0.34 + 0.74 * act ** 0.85;
   const outerOp = 0.08 + 0.90 * act ** 1.08;
-  miniWave.style.setProperty("--hollow-scale", scale.toFixed(3));
-  miniWave.style.setProperty("--hollow-op", op.toFixed(3));
-  miniWave.style.setProperty("--hollow-outer", outer.toFixed(3));
-  miniWave.style.setProperty("--hollow-outer-op", outerOp.toFixed(3));
+  haloMeter.style.setProperty("--hollow-scale", scale.toFixed(3));
+  haloMeter.style.setProperty("--hollow-op", op.toFixed(3));
+  haloMeter.style.setProperty("--hollow-outer", outer.toFixed(3));
+  haloMeter.style.setProperty("--hollow-outer-op", outerOp.toFixed(3));
 }
 
-function paintHorizonMeter(heights: readonly number[], signalPresent: boolean, settled: boolean) {
+function paintHorizonMeter(activity: number, signalPresent: boolean) {
   if (!horizonMeter || horizonMeter.hidden) return;
-  const act = !signalPresent ? 0 : reduceMotion ? 0.22 : settled ? 0 : horizonActivity(heights);
+  const act = !signalPresent ? 0 : reduceMotion ? 0.22 : activity;
   if (signalPresent === lastHorizonSignal && Math.abs(act - lastHorizonActivity) <= 0.004) return;
   lastHorizonSignal = signalPresent;
   lastHorizonActivity = act;
@@ -672,29 +650,27 @@ function paintHorizonMeter(heights: readonly number[], signalPresent: boolean, s
   horizonMeter.style.setProperty("--horizon-glow", glow.toFixed(3));
 }
 
-function renderRecordingBars() {
+function renderRecordingMeter() {
   const now = performance.now();
   const frame = pendingMicLevel;
   pendingMicLevel = null;
   if (frame) lastMicSampleAt = now;
-  const heights = recordingMeter.sample(frame, now);
+  const activity = recordingMeter.sample(frame, now);
   const signalPresent = now < recordingMeter.signalUntilMs;
-  lastMicHeights = heights;
-  const aboveRest = heights.some(height => height > REST_HEIGHT_PX + MIC_HEIGHT_STEP_PX);
-  const settled = !frame && !aboveRest;
-  if (miniWave && !miniWave.hidden) {
-    paintHaloMeter(heights, signalPresent, settled);
+  lastMicActivity = activity;
+  if (haloMeter && !haloMeter.hidden) {
+    paintHaloMeter(activity, signalPresent);
   }
   if (horizonMeter && !horizonMeter.hidden) {
-    paintHorizonMeter(heights, signalPresent, settled);
+    paintHorizonMeter(activity, signalPresent);
   }
-  // A quiet input can light the horizon even when all five bars are at rest.
+  // A quiet input can keep the meter lit even when activity is at rest.
   // Recheck at the last nonzero frame's deadline if no new input wakes us.
   if (signalPresent) {
-    micTimer = window.setTimeout(renderRecordingBars, Math.ceil(recordingMeter.signalUntilMs - now));
-  } else if (aboveRest) {
+    micTimer = window.setTimeout(renderRecordingMeter, Math.ceil(recordingMeter.signalUntilMs - now));
+  } else if (activity > 0) {
     const holdRemaining = Math.max(0, recordingMeter.releaseAtMs - now);
-    micTimer = window.setTimeout(renderRecordingBars, holdRemaining + 1000 / 30);
+    micTimer = window.setTimeout(renderRecordingMeter, holdRemaining + 1000 / 30);
   }
 }
 
@@ -704,12 +680,12 @@ function handleAudioLevelUpdate(frame: HudAudioLevel) {
   if (isReadingMode()) {
     const rms = clamp(frame.level, 0, 1);
     readingLevel = clamp(Math.sqrt(rms) * READING_WAVEFORM_GAIN + WAVEFORM_IDLE_FLOOR, 0, 1);
-  } else if (recordingBarsVisible && "bands" in frame) {
+  } else if (recordingMeterActive && "bands" in frame) {
     pendingMicLevel = frame;
     window.clearTimeout(micTimer);
     const remaining = MIC_MIN_UPDATE_MS - (performance.now() - lastMicSampleAt);
-    if (remaining <= 0) renderRecordingBars();
-    else micTimer = window.setTimeout(renderRecordingBars, remaining);
+    if (remaining <= 0) renderRecordingMeter();
+    else micTimer = window.setTimeout(renderRecordingMeter, remaining);
   }
 }
 
@@ -1206,14 +1182,14 @@ async function initListeners() {
       const mode = event.payload?.mode;
       hudPresentation = mode === "batch" || mode === "caption" || mode === "compact_read" ? mode : "stream";
       window.clearTimeout(micTimer);
-      recordingBarsVisible = false;
+      recordingMeterActive = false;
       recordingMeter = new RecordingLevelMeter();
       pendingMicLevel = null;
+      lastMicActivity = 0;
       lastHorizonActivity = NaN;
       lastHorizonSignal = false;
       lastHaloActivity = NaN;
       lastHaloSignal = false;
-      lastMicHeights = Array.from({ length: MIC_BAR_COUNT }, () => REST_HEIGHT_PX);
       if (!isCompactRead()) {
         readingLevel = 0;
         smoothedReadingLevel = 0;
