@@ -812,7 +812,7 @@ const enUS = {
     cohereConfiguration: 'Cohere batch configuration',
     cohereConfigurationSub: 'Uses Cohere `POST /v2/audio/transcriptions`. The current Cohere API works on whole-file uploads, so VoiceX starts transcription only after recording stops and does not show live partial text while recording.',
     cohereApiKeyNote: 'Enter your Cohere API key. Authentication uses a Bearer token.',
-    cohereModelNote: 'The default model comes from the Cohere official documentation example checked on March 27, 2026: `cohere-transcribe-03-2026`.',
+    cohereModelNote: 'Transcribe 2 prioritizes accuracy, and Transcribe 2 Nano is the lightweight version. Both support Mandarin.',
     cohereLanguageNote: 'Required. Use an ISO-639-1 language code such as `zh`, `en`, or `ja`.',
     openaiConfiguration: 'OpenAI configuration',
     openaiConfigurationSub: 'The same OpenAI provider supports `Realtime`, `Realtime + Post-recording refine`, and `Batch`. Batch and the refine pass use `POST /v1/audio/transcriptions` on the full recording, while Realtime uses OpenAI Realtime transcription over WebSocket and can stream partial/final text during recording.',

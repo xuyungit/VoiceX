@@ -812,7 +812,7 @@ const zhCN = {
     cohereConfiguration: 'Cohere Batch 配置',
     cohereConfigurationSub: '使用 Cohere `POST /v2/audio/transcriptions` 接口。Cohere 当前按整段音频上传识别，不支持录音中的实时 partial；录音结束后 VoiceX 会上传整段音频再返回结果。',
     cohereApiKeyNote: '填写 Cohere API Key，使用 Bearer 鉴权。',
-    cohereModelNote: '默认模型来自 2026-03-27 查阅的 Cohere 官方文档示例：`cohere-transcribe-03-2026`。',
+    cohereModelNote: 'Transcribe 2 侧重识别准确率，Transcribe 2 Nano 是轻量版。两款都支持普通话。',
     cohereLanguageNote: '必填，使用 ISO-639-1 语言码，例如 `zh`、`en`、`ja`。',
     openaiConfiguration: 'OpenAI 配置',
     openaiConfigurationSub: '同一个 OpenAI provider 支持 `Realtime`、`Realtime + 录后精修` 和 `Batch` 三种使用方式。Batch / 录后精修走 `POST /v1/audio/transcriptions` 整段上传；Realtime 走 OpenAI Realtime transcription WebSocket，在录音过程中持续返回 partial/final 文本。',

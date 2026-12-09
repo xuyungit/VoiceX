@@ -243,7 +243,7 @@ The table lists the selectable presets in the [VoiceX model catalog](src/shared/
 | Fun-ASR | Realtime | `fun-asr-realtime` | `fun-asr-realtime-2026-02-28`, `fun-asr-flash-8k-realtime`, `fun-asr-flash-8k-realtime-2026-01-28` |
 | Google Gemini | Realtime | `gemini-3.5-transcribe-live` | `gemini-3.8-live`, `gemini-4-live` (experimental for dictation) |
 | Google Gemini | After recording | `gemini-3.5-flash-lite` | `gemini-3.1-flash-lite`, `gemini-3.5-transcribe` |
-| Cohere | After recording | `cohere-transcribe-03-2026` | `cohere-transcribe-arabic-07-2026` |
+| Cohere | After recording | `cohere-transcribe-03-2026` | `cohere-transcribe-2.0`, `cohere-transcribe-2.0-nano`, `cohere-transcribe-arabic-07-2026` |
 | Soniox | Realtime | `stt-rt-v6` | `stt-rt-v5`, `stt-rt-v4` |
 | StepAudio | After recording | `stepaudio-3-asr-max` | `stepaudio-2.5-asr` |
 | Xiaomi MiMo | After recording | `mimo-v2.5-asr` | |

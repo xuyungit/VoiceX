@@ -243,7 +243,7 @@ cargo run --manifest-path src-tauri/Cargo.toml --bin voicex-tts -- notes.md --tr
 | Fun-ASR | 实时 | `fun-asr-realtime` | `fun-asr-realtime-2026-02-28`、`fun-asr-flash-8k-realtime`、`fun-asr-flash-8k-realtime-2026-01-28` |
 | Google Gemini | 实时 | `gemini-3.5-transcribe-live` | `gemini-3.8-live`、`gemini-4-live`（实验候选） |
 | Google Gemini | 录完识别 | `gemini-3.5-flash-lite` | `gemini-3.1-flash-lite`、`gemini-3.5-transcribe` |
-| Cohere | 录完识别 | `cohere-transcribe-03-2026` | `cohere-transcribe-arabic-07-2026` |
+| Cohere | 录完识别 | `cohere-transcribe-03-2026` | `cohere-transcribe-2.0`、`cohere-transcribe-2.0-nano`、`cohere-transcribe-arabic-07-2026` |
 | Soniox | 实时 | `stt-rt-v6` | `stt-rt-v5`、`stt-rt-v4` |
 | StepAudio | 录完识别 | `stepaudio-3-asr-max` | `stepaudio-2.5-asr` |
 | 小米 MiMo | 录完识别 | `mimo-v2.5-asr` | |

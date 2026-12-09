@@ -179,6 +179,16 @@
     },
     {
       "provider": "cohere",
+      "id": "cohere-transcribe-2.0",
+      "modes": ["batch"]
+    },
+    {
+      "provider": "cohere",
+      "id": "cohere-transcribe-2.0-nano",
+      "modes": ["batch"]
+    },
+    {
+      "provider": "cohere",
       "id": "cohere-transcribe-03-2026",
       "modes": [
         "batch"
