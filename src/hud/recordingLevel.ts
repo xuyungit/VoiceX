@@ -3,6 +3,7 @@ export const MIC_LEVEL_HOLD_MS = 150;
 const BACKGROUND_SCALE = 0.5;
 
 type RecordingLevel = { activity: number; displayScale: number };
+export const RESTING_RECORDING_LEVEL = { activity: 0, displayScale: BACKGROUND_SCALE };
 
 export function recordingBarScale(level: RecordingLevel, barWeight: number) {
   // Scale the resting height too, so stable room tone stays visually quiet.
@@ -33,7 +34,7 @@ export class RecordingLevelMeter {
   private hasBackground = false;
   private backgroundWeight = 0;
   private lastSampleMs: number | null = null;
-  private level: RecordingLevel = { activity: 0, displayScale: BACKGROUND_SCALE };
+  private level: RecordingLevel = RESTING_RECORDING_LEVEL;
 
   private trackBackground(db: number, timeMs: number, deltaMs: number) {
     const history = this.history;
@@ -55,7 +56,7 @@ export class RecordingLevelMeter {
     }
   }
 
-  /** Feed at most one fresh RMS per display frame; a missing event is not a noise sample. */
+  /** A null RMS advances the release without adding a background sample. */
   sample(rms: number | null, timeMs: number): RecordingLevel {
     const lastSampleMs = this.lastSampleMs;
     const elapsed = lastSampleMs === null ? 1000 / 60 : timeMs - lastSampleMs;

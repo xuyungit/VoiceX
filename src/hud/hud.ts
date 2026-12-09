@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import zhCN from "../i18n/locales/zh-CN";
 import enUS from "../i18n/locales/en-US";
 import { trimCaptionPunctuation } from "../utils/text";
-import { MIC_LEVEL_HOLD_MS, recordingBarScale, RecordingLevelMeter } from "./recordingLevel";
+import { MIC_LEVEL_HOLD_MS, recordingBarScale, RecordingLevelMeter, RESTING_RECORDING_LEVEL } from "./recordingLevel";
 
 const hudCapsule = document.getElementById("hudCapsule");
 const statusIcon = document.getElementById("statusIcon");
@@ -32,6 +32,11 @@ if (!hudCapsule || !statusIcon || !countdown || !textArea || !intentChip || !wav
 const WAVEFORM_BAR_COUNT = 15;
 /// Both dictation modes spread microphone activity over the same five bars.
 const MINI_WAVE_SHAPE = [0.55, 0.85, 1, 0.8, 0.6];
+// The bars are 16 CSS pixels tall. Compare against the last *displayed* height
+// so a series of small changes can still move a bar.
+const MIC_SCALE_STEP = 0.25 / 16;
+const MIC_MIN_UPDATE_MS = 1000 / 60;
+const MIC_REST_SCALE = recordingBarScale(RESTING_RECORDING_LEVEL, 1);
 const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /// The setting makes the capsule's fill translucent. On every platform the
@@ -117,6 +122,10 @@ let batchPreviewTimer: number | undefined;
 let currentLocale: "zh-CN" | "en-US" = "en-US";
 let recordingMeter = new RecordingLevelMeter();
 let pendingMicRms: number | null = null;
+let recordingBarsVisible = false;
+let micTimer: number | undefined;
+let lastMicSampleAt = -Infinity;
+const miniBarScales = miniWaveNodes.map(() => NaN);
 let readingLevel = 0;
 let smoothedReadingLevel = 0;
 let waveformFrameId = 0;
@@ -550,7 +559,16 @@ function shiftWaveformHistory(count: number, value: number) {
 
 function syncWaveformAnimation() {
   const visible = waveformBars?.hidden === false || miniWave?.hidden === false;
-  if (exiting || document.hidden || currentMode === "idle" || !visible) {
+  const active = !exiting && !document.hidden && currentMode !== "idle" && visible;
+  const showRecording = active && isRecordingMode() && miniWave?.hidden === false;
+  if (showRecording !== recordingBarsVisible) {
+    recordingBarsVisible = showRecording;
+    window.clearTimeout(micTimer);
+    pendingMicRms = null;
+    lastMicSampleAt = -Infinity;
+    if (showRecording) renderRecordingBars();
+  }
+  if (!active || showRecording) {
     if (!waveformFrameId) return;
     window.cancelAnimationFrame(waveformFrameId);
     waveformFrameId = 0;
@@ -587,33 +605,56 @@ function animateWaveform(time: number) {
     }
     renderWaveformBars();
   } else {
-    renderMiniWave(time);
+    renderProcessingBars(time);
   }
 
   waveformFrameId = window.requestAnimationFrame(animateWaveform);
 }
 
-function renderMiniWave(time: number) {
-  if (!miniWave || miniWave.hidden) return;
+function setMiniBarScale(index: number, scale: number, minChange = 0) {
+  if (Math.abs(scale - miniBarScales[index]) <= minChange) return;
+  miniBarScales[index] = scale;
+  miniWaveNodes[index].style.setProperty("--bar-scale", scale.toFixed(3));
+}
+
+function renderProcessingBars(time: number) {
   const processing = currentMode === "recognizing" || (currentMode === "correcting" && textArea?.hidden);
-  const mic = isRecordingMode()
-    ? recordingMeter.sample(time - lastLevelAt < MIC_LEVEL_HOLD_MS ? pendingMicRms : null, time)
-    : null;
-  pendingMicRms = null;
-  miniWaveNodes.forEach((bar, index) => {
+  miniWaveNodes.forEach((_, index) => {
     const scale = processing
       ? 0.22 + 0.42 * Math.pow(Math.max(0, Math.sin(time / 1000 * 5.2 - index * 0.72)), 1.5)
-      : mic ? recordingBarScale(mic, MINI_WAVE_SHAPE[index]) : 0.22;
-    bar.style.setProperty("--bar-scale", scale.toFixed(3));
+      : 0.22;
+    setMiniBarScale(index, scale);
   });
+}
+
+function renderRecordingBars() {
+  const now = performance.now();
+  const rms = now - lastLevelAt < MIC_LEVEL_HOLD_MS ? pendingMicRms : null;
+  pendingMicRms = null;
+  if (rms !== null) lastMicSampleAt = now;
+  const level = recordingMeter.sample(rms, now);
+  const aboveRest = recordingBarScale(level, 1) - MIC_REST_SCALE > MIC_SCALE_STEP;
+  miniWaveNodes.forEach((_, index) => {
+    if (rms === null && !aboveRest) setMiniBarScale(index, MIC_REST_SCALE);
+    else setMiniBarScale(index, recordingBarScale(level, MINI_WAVE_SHAPE[index]), MIC_SCALE_STEP);
+  });
+  // If events stop, briefly animate the release, then leave the resting HUD asleep.
+  if (aboveRest || rms !== null) {
+    const holdRemaining = Math.max(0, MIC_LEVEL_HOLD_MS - (now - lastMicSampleAt));
+    micTimer = window.setTimeout(renderRecordingBars, holdRemaining + 1000 / 30);
+  }
 }
 
 function handleAudioLevelUpdate(level: number | undefined) {
   const rms = clamp(level ?? 0, 0, 1);
   if (isReadingMode()) {
     readingLevel = clamp(Math.sqrt(rms) * READING_WAVEFORM_GAIN + WAVEFORM_IDLE_FLOOR, 0, 1);
-  } else if (isRecordingMode()) {
+  } else if (recordingBarsVisible) {
     pendingMicRms = rms;
+    window.clearTimeout(micTimer);
+    const remaining = MIC_MIN_UPDATE_MS - (performance.now() - lastMicSampleAt);
+    if (remaining <= 0) renderRecordingBars();
+    else micTimer = window.setTimeout(renderRecordingBars, remaining);
   }
 }
 
@@ -1115,6 +1156,8 @@ async function initListeners() {
       batchPreviewVisible = false;
       const mode = event.payload?.mode;
       hudPresentation = mode === "batch" || mode === "caption" || mode === "compact_read" ? mode : "stream";
+      window.clearTimeout(micTimer);
+      recordingBarsVisible = false;
       recordingMeter = new RecordingLevelMeter();
       pendingMicRms = null;
       if (!isCompactRead()) {
@@ -1147,6 +1190,7 @@ async function initListeners() {
 
   document.addEventListener("visibilitychange", syncWaveformAnimation);
   window.addEventListener("beforeunload", () => {
+    window.clearTimeout(micTimer);
     if (waveformFrameId) {
       window.cancelAnimationFrame(waveformFrameId);
     }
