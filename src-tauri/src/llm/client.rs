@@ -33,7 +33,7 @@ pub struct LlmCompletion {
 const DICTIONARY_PLACEHOLDER: &str = "{{DICTIONARY}}";
 const INPUT_HISTORY_PLACEHOLDER: &str = "{{INPUT_HISTORY}}";
 /// The Messages API version header every Anthropic request carries.
-const ANTHROPIC_VERSION: &str = "2023-06-01";
+pub(crate) const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 #[derive(Debug, Clone, Copy)]
 pub struct PromptBuildOptions {
@@ -258,7 +258,7 @@ impl LLMClient {
         system_prompt: &str,
         user_message: &str,
     ) -> Result<LlmCompletion, LLMError> {
-        let url = anthropic_messages_url(&self.config.base_url);
+        let url = anthropic_api_url(&self.config.base_url, "messages");
         let messages = vec![
             Message {
                 role: "system".to_string(),
@@ -592,12 +592,12 @@ struct AnthropicStopDetails {
 /// The official base URL is `https://api.anthropic.com` and compatible hosts
 /// publish theirs the same way, without the version; one that already ends
 /// in `/v1`, as llm-bench's config does, is taken as it is.
-fn anthropic_messages_url(base_url: &str) -> String {
+pub(crate) fn anthropic_api_url(base_url: &str, resource: &str) -> String {
     let base_url = base_url.trim().trim_end_matches('/');
     if base_url.ends_with("/v1") {
-        format!("{base_url}/messages")
+        format!("{base_url}/{resource}")
     } else {
-        format!("{base_url}/v1/messages")
+        format!("{base_url}/v1/{resource}")
     }
 }
 
@@ -1236,13 +1236,13 @@ mod tests {
             " https://api.anthropic.com/v1/ ",
         ] {
             assert_eq!(
-                super::anthropic_messages_url(base_url),
+                super::anthropic_api_url(base_url, "messages"),
                 "https://api.anthropic.com/v1/messages",
                 "{base_url:?}"
             );
         }
         assert_eq!(
-            super::anthropic_messages_url("https://relay.example.com/anthropic"),
+            super::anthropic_api_url("https://relay.example.com/anthropic", "messages"),
             "https://relay.example.com/anthropic/v1/messages"
         );
     }

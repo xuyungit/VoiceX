@@ -5,9 +5,10 @@ import { reactive, ref } from 'vue'
 export const MODEL_LIST_TTL_MS = 24 * 60 * 60 * 1000
 export const MODEL_LIST_FAILURE_COOLDOWN_MS = 60 * 60 * 1000
 const MAX_CACHED_ENTRIES = 32
-const MODEL_CACHE_KEY_PATTERN = /^(?:openai|gemini|custom-openai|custom-gemini)\|[0-9a-f]{16}$/
+const MODEL_CACHE_SCOPES = ['volcengine', 'openai', 'qwen', 'deepseek', 'gemini', 'anthropic', 'custom-openai', 'custom-gemini'] as const
+const MODEL_CACHE_KEY_PATTERN = new RegExp(`^(?:${MODEL_CACHE_SCOPES.join('|')})\\|[0-9a-f]{16}$`)
 
-export type ModelCacheScope = 'openai' | 'gemini' | 'custom-openai' | 'custom-gemini'
+export type ModelCacheScope = typeof MODEL_CACHE_SCOPES[number]
 
 export interface LlmModelCacheEntry {
   models: string[] | null

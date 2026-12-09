@@ -9,7 +9,10 @@ use tauri::{AppHandle, Emitter, State};
 use tokio::time::timeout;
 
 use crate::foreground_app::{RecentTargetApp, TextInjectionAppOverride};
-use crate::llm::{is_official_openai_base_url, LLMClient, OpenAiServiceTier, PromptBuildOptions};
+use crate::llm::{
+    is_official_openai_base_url, LLMApiMode, LLMClient, LLMProviderType, OpenAiServiceTier,
+    PromptBuildOptions,
+};
 use crate::services::llm_service::LLM_PROVIDER_FOLLOW;
 use crate::tts::{llm_stage, volcengine::SeedTtsModel};
 use crate::services::{
@@ -1688,56 +1691,213 @@ fn model_list_provider_error(provider: &str, error: &serde_json::Value) -> Strin
     }
 }
 
-#[tauri::command]
-pub async fn list_openai_models(base_url: String, api_key: String) -> Result<Vec<String>, String> {
-    let endpoint = format!("{}/models", base_url.trim().trim_end_matches('/'));
-    let response = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(20))
-        .build()
-        .map_err(|e| e.without_url().to_string())?
-        .get(endpoint)
-        .bearer_auth(api_key.trim())
+const MAX_MODEL_LIST_PAGES: usize = 20;
+
+async fn fetch_model_list<T: serde::de::DeserializeOwned>(
+    request: reqwest::RequestBuilder,
+    provider: &str,
+) -> Result<T, String> {
+    let response = request
         .send()
         .await
         .map_err(|e| e.without_url().to_string())?;
     let status = response.status();
     if !status.is_success() {
-        return Err(format!("OpenAI models HTTP {}", status.as_u16()));
+        return Err(format!("{provider} models HTTP {}", status.as_u16()));
     }
+    response
+        .json()
+        .await
+        .map_err(|e| e.without_url().to_string())
+}
+
+/// Bailian publishes a separate, paginated catalog on the same regional host.
+/// Custom gateways and plan-specific paths use their own `/models` route.
+fn qwen_catalog_url(base: &reqwest::Url) -> Option<reqwest::Url> {
+    let host = base.host_str()?;
+    let dashscope = matches!(
+        host,
+        "dashscope.aliyuncs.com"
+            | "dashscope-intl.aliyuncs.com"
+            | "dashscope-us.aliyuncs.com"
+            | "cn-hongkong.dashscope.aliyuncs.com"
+    ) || host.ends_with(".maas.aliyuncs.com");
+    if base.scheme() != "https"
+        || !dashscope
+        || base.path().trim_end_matches('/') != "/compatible-mode/v1"
+    {
+        return None;
+    }
+    let mut endpoint = base.clone();
+    endpoint.set_path("/api/v1/models");
+    Some(endpoint)
+}
+
+async fn list_qwen_models(
+    client: &reqwest::Client,
+    endpoint: reqwest::Url,
+    api_key: &str,
+) -> Result<Vec<String>, String> {
+    #[derive(Deserialize)]
+    struct Catalog {
+        success: bool,
+        output: Option<Page>,
+    }
+    #[derive(Deserialize)]
+    struct Page {
+        total: usize,
+        page_no: usize,
+        page_size: usize,
+        models: Vec<Model>,
+    }
+    #[derive(Deserialize)]
+    struct Model {
+        model: String,
+    }
+
+    let mut ids = Vec::new();
+    for page_no in 1..=MAX_MODEL_LIST_PAGES {
+        let page_number = page_no.to_string();
+        let request = client.get(endpoint.clone()).bearer_auth(api_key).query(&[
+            ("page_no", page_number.as_str()),
+            ("page_size", "100"),
+            ("capabilities", "TG"),
+            ("capabilities", "Reasoning"),
+        ]);
+        let catalog: Catalog = fetch_model_list(request, "Qwen").await?;
+        if !catalog.success {
+            return Err("Qwen models request rejected by provider".into());
+        }
+        let page = catalog
+            .output
+            .ok_or("Qwen models response missing `output` field")?;
+        let last_page = page_no.saturating_mul(page.page_size) >= page.total;
+        if page.page_no != page_no || page.page_size == 0 || (!last_page && page.models.is_empty())
+        {
+            return Err("Invalid Qwen models pagination".into());
+        }
+        ids.extend(page.models.into_iter().map(|model| model.model));
+        if last_page {
+            ids.sort_unstable();
+            ids.dedup();
+            return Ok(ids);
+        }
+    }
+    Err("Qwen models exceeded the page limit".into())
+}
+
+#[tauri::command]
+pub async fn list_llm_models(
+    provider: LLMProviderType,
+    api_mode: LLMApiMode,
+    base_url: String,
+    api_key: String,
+) -> Result<Vec<String>, String> {
+    if provider == LLMProviderType::Gemini
+        || (provider == LLMProviderType::Custom && api_mode == LLMApiMode::Gemini)
+    {
+        let base_url = (provider == LLMProviderType::Custom).then_some(base_url);
+        return list_gemini_models(base_url, api_key).await;
+    }
+
+    let base_url = base_url.trim();
+    let api_key = api_key.trim();
+    let mut endpoint = reqwest::Url::parse(base_url).map_err(|_| "Invalid model list base URL")?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.without_url().to_string())?;
+    if provider == LLMProviderType::Qwen {
+        if let Some(catalog) = qwen_catalog_url(&endpoint) {
+            return list_qwen_models(&client, catalog, api_key).await;
+        }
+    }
+    let anthropic = provider == LLMProviderType::Anthropic;
+    if anthropic {
+        endpoint = reqwest::Url::parse(&crate::llm::anthropic_api_url(base_url, "models"))
+            .map_err(|_| "Invalid Anthropic model list base URL")?;
+    } else {
+        endpoint.set_path(&format!("{}/models", endpoint.path().trim_end_matches('/')));
+    }
+
     #[derive(Deserialize)]
     struct ModelList {
         data: Option<Vec<Model>>,
         error: Option<serde_json::Value>,
+        #[serde(default)]
+        has_more: bool,
+        last_id: Option<String>,
     }
     #[derive(Deserialize)]
     struct Model {
         id: String,
         shutdown_date: Option<chrono::NaiveDate>,
+        #[serde(default)]
+        status: serde_json::Value,
+        #[serde(default)]
+        api_supported: serde_json::Value,
     }
-    let result: ModelList = response
-        .json()
-        .await
-        .map_err(|e| e.without_url().to_string())?;
-    if let Some(err) = result.error {
-        return Err(model_list_provider_error("OpenAI", &err));
-    }
-    let data = result
-        .data
-        .ok_or_else(|| "OpenAI models response missing `data` field".to_string())?;
-    let official = is_official_openai_base_url(&base_url);
+
+    let name = provider.display_name();
+    let official_openai = is_official_openai_base_url(base_url);
+    let ark = provider == LLMProviderType::Volcengine;
     let today = chrono::Utc::now().date_naive();
-    let mut ids: Vec<String> = data
-        .into_iter()
-        .filter(|model| {
-            !official
-                || (is_openai_text_model_alias(&model.id)
-                    && model.shutdown_date.is_none_or(|date| today < date))
-        })
-        .map(|model| model.id)
-        .collect();
-    ids.sort_unstable();
-    ids.dedup();
-    Ok(ids)
+    let mut ids = Vec::new();
+    let mut after_id = None;
+    for _ in 0..MAX_MODEL_LIST_PAGES {
+        let mut request = client.get(endpoint.clone());
+        if anthropic {
+            request = request
+                .header("x-api-key", api_key)
+                .header("anthropic-version", crate::llm::ANTHROPIC_VERSION)
+                .query(&[("limit", "100")]);
+            if let Some(cursor) = after_id.as_deref() {
+                request = request.query(&[("after_id", cursor)]);
+            }
+        } else if !api_key.is_empty() {
+            request = request.bearer_auth(api_key);
+        }
+        let page: ModelList = fetch_model_list(request, name).await?;
+        if let Some(err) = page.error {
+            return Err(model_list_provider_error(name, &err));
+        }
+        let data = page
+            .data
+            .ok_or_else(|| format!("{name} models response missing `data` field"))?;
+        ids.extend(data.into_iter().filter_map(|model| {
+            if official_openai
+                && (!is_openai_text_model_alias(&model.id)
+                    || model.shutdown_date.is_some_and(|date| today >= date))
+            {
+                return None;
+            }
+            if ark
+                && (model.status.as_str() == Some("Shutdown")
+                    || model
+                        .api_supported
+                        .as_object()
+                        .is_some_and(|api| {
+                            api.get("chat/completions").and_then(serde_json::Value::as_bool) != Some(true)
+                        }))
+            {
+                return None;
+            }
+            Some(model.id)
+        }));
+        if !anthropic || !page.has_more {
+            ids.sort_unstable();
+            ids.dedup();
+            return Ok(ids);
+        }
+        match page
+            .last_id
+            .filter(|id| !id.is_empty() && Some(id) != after_id.as_ref())
+        {
+            Some(cursor) => after_id = Some(cursor),
+            None => return Err("Invalid Anthropic models pagination".into()),
+        }
+    }
+    Err("Anthropic models exceeded the page limit".into())
 }
 
 /// Fetch available Gemini models from the Gemini `models.list` endpoint.
@@ -1746,8 +1906,7 @@ pub async fn list_openai_models(base_url: String, api_key: String) -> Result<Vec
 /// filtered to `gemini-*` text models suitable for dictation polishing and
 /// correction; custom relay URLs skip the strict official filter so custom
 /// aliases remain visible.
-#[tauri::command]
-pub async fn list_gemini_models(
+async fn list_gemini_models(
     base_url: Option<String>,
     api_key: String,
 ) -> Result<Vec<String>, String> {
@@ -1778,27 +1937,18 @@ pub async fn list_gemini_models(
         supported_generation_methods: Vec<String>,
     }
 
-    const MAX_PAGES: usize = 20;
     let mut ids: Vec<String> = Vec::new();
     let mut page_token: Option<String> = None;
 
-    for _ in 0..MAX_PAGES {
-        let mut req = client
-            .get(&endpoint)
-            .header("x-goog-api-key", api_key.trim())
-            .query(&[("pageSize", "100")]);
+    for _ in 0..MAX_MODEL_LIST_PAGES {
+        let mut req = client.get(&endpoint).query(&[("pageSize", "100")]);
+        if !api_key.trim().is_empty() {
+            req = req.header("x-goog-api-key", api_key.trim());
+        }
         if let Some(token) = page_token.as_deref().filter(|t| !t.is_empty()) {
             req = req.query(&[("pageToken", token)]);
         }
-        let response = req.send().await.map_err(|e| e.without_url().to_string())?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(format!("Gemini models HTTP {}", status.as_u16()));
-        }
-        let parsed: GeminiModelList = response
-            .json()
-            .await
-            .map_err(|e| e.without_url().to_string())?;
+        let parsed: GeminiModelList = fetch_model_list(req, "Gemini").await?;
         if let Some(err) = parsed.error {
             return Err(model_list_provider_error("Gemini", &err));
         }
@@ -2853,16 +3003,23 @@ mod tests {
 
     async fn serve_model_list_pages(
         pages: Vec<serde_json::Value>,
-    ) -> (String, tokio::task::JoinHandle<()>) {
+    ) -> (String, tokio::task::JoinHandle<Vec<String>>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
             for page in pages {
                 let (mut stream, _) = listener.accept().await.unwrap();
-                let mut buf = [0u8; 4096];
-                let _ = stream.read(&mut buf).await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    let mut buf = [0u8; 4096];
+                    let size = stream.read(&mut buf).await.unwrap();
+                    assert!(size > 0, "request closed before the end of headers");
+                    request.extend_from_slice(&buf[..size]);
+                }
+                requests.push(String::from_utf8(request).unwrap());
                 let body = page.to_string();
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -2871,6 +3028,7 @@ mod tests {
                 );
                 stream.write_all(response.as_bytes()).await.unwrap();
             }
+            requests
         });
         (base_url, server)
     }
@@ -2882,14 +3040,94 @@ mod tests {
             "error": { "code": 401, "message": format!("Invalid API key {key}") },
         });
         let (base_url, server) = serve_model_list_pages(vec![response.clone()]).await;
-        let err = super::list_openai_models(base_url, key.into()).await.unwrap_err();
+        let err = super::list_llm_models(
+            super::LLMProviderType::Openai,
+            super::LLMApiMode::ChatCompletions,
+            base_url,
+            key.into(),
+        )
+        .await
+        .unwrap_err();
         server.await.unwrap();
         assert_eq!(err, "OpenAI models request rejected (provider status 401)");
 
         let (base_url, server) = serve_model_list_pages(vec![response]).await;
-        let err = super::list_gemini_models(Some(base_url), key.into()).await.unwrap_err();
+        let err = super::list_gemini_models(Some(base_url), key.into())
+            .await
+            .unwrap_err();
         server.await.unwrap();
         assert_eq!(err, "Gemini models request rejected (provider status 401)");
+    }
+
+    #[tokio::test]
+    async fn qwen_catalog_paginates_using_model_ids() {
+        let base = reqwest::Url::parse(
+            "https://workspace.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/",
+        )
+        .unwrap();
+        assert_eq!(
+            super::qwen_catalog_url(&base).unwrap().path(),
+            "/api/v1/models"
+        );
+        let plan = reqwest::Url::parse("https://coding-intl.dashscope.aliyuncs.com/v1").unwrap();
+        assert!(super::qwen_catalog_url(&plan).is_none());
+
+        let (base_url, server) = serve_model_list_pages(vec![
+            serde_json::json!({"success": true, "output": {"total": 2, "page_no": 1, "page_size": 1, "models": [{"model": "qwen-example"}]}}),
+            serde_json::json!({"success": true, "output": {"total": 2, "page_no": 2, "page_size": 1, "models": [{"model": "another-example"}]}}),
+        ]).await;
+        let endpoint = reqwest::Url::parse(&format!("{base_url}/api/v1/models")).unwrap();
+        let models = super::list_qwen_models(&reqwest::Client::new(), endpoint, "fixture")
+            .await
+            .unwrap();
+        assert_eq!(models, ["another-example", "qwen-example"]);
+        let requests = server.await.unwrap();
+        assert!(requests[0].starts_with("GET /api/v1/models?page_no=1&"));
+        assert!(requests[1].starts_with("GET /api/v1/models?page_no=2&"));
+        assert!(requests[0].contains("capabilities=TG&capabilities=Reasoning"));
+    }
+
+    #[tokio::test]
+    async fn llm_model_lists_follow_ark_and_anthropic_protocols() {
+        use super::{list_llm_models, LLMApiMode::ChatCompletions, LLMProviderType};
+        let (base, server) = serve_model_list_pages(vec![serde_json::json!({"data": [
+            {"id": "selectable", "api_supported": {"chat/completions": true}},
+            {"id": "non-chat", "api_supported": {"contents/generations": true}},
+            {"id": "shutdown", "status": "Shutdown", "api_supported": {"chat/completions": true}}
+        ]})])
+        .await;
+        let models = list_llm_models(
+            LLMProviderType::Volcengine,
+            ChatCompletions,
+            format!("{base}/api/v3/"),
+            "fixture".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(models, ["selectable"]);
+        let requests = server.await.unwrap();
+        assert!(requests[0].starts_with("GET /api/v3/models "));
+        assert!(requests[0].contains("authorization: Bearer fixture"));
+
+        let (base, server) = serve_model_list_pages(vec![
+            serde_json::json!({"data": [{"id": "newer"}], "has_more": true, "last_id": "newer"}),
+            serde_json::json!({"data": [{"id": "older"}], "has_more": false}),
+        ])
+        .await;
+        let models = list_llm_models(
+            LLMProviderType::Anthropic,
+            ChatCompletions,
+            base,
+            "fixture".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(models, ["newer", "older"]);
+        let requests = server.await.unwrap();
+        assert!(requests[0].starts_with("GET /v1/models?limit=100 "));
+        assert!(requests[0].contains("x-api-key: fixture"));
+        assert!(requests[0].contains("anthropic-version: 2023-06-01"));
+        assert!(requests[1].starts_with("GET /v1/models?limit=100&after_id=newer "));
     }
 
     #[tokio::test]

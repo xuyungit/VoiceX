@@ -49,6 +49,7 @@ export async function checkLlmModelCachePersistence() {
   const restartedPinia = createPinia()
   const openaiKey = buildModelCacheKey('openai', 'https://api.openai.com/v1', 'fixture')
   const geminiKey = buildModelCacheKey('gemini', 'https://generativelanguage.googleapis.com', 'fixture')
+  const qwenKey = buildModelCacheKey('qwen', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'fixture')
   const legacyUrl = 'https://relay.example.com/token/legacy-secret'
   const legacyKey = `custom-openai|${legacyUrl}|0000000000000000`
   const now = Date.now()
@@ -61,6 +62,7 @@ export async function checkLlmModelCachePersistence() {
   }
   let saved = JSON.stringify({
     [openaiKey]: cached,
+    [qwenKey]: { ...cached, models: ['qwen-cached'] },
     [geminiKey]: { ...cached, fetchedAt: now - MODEL_LIST_TTL_MS - 60_000 },
     [legacyKey]: cached
   })
@@ -104,11 +106,14 @@ export async function checkLlmModelCachePersistence() {
 
     const restarted = useLlmModelCacheStore(restartedPinia)
     await restarted.refresh(openaiKey, fetchModels)
+    await restarted.refresh(qwenKey, fetchModels)
     await restarted.refresh(geminiKey, fetchModels)
     check(requests === 1 && writes === 2, 'A restart should honor both the TTL and failure cooldown')
     check(restarted.getEntry(geminiKey)?.lastFailedAt != null &&
       restarted.getEntry(geminiKey)?.lastError === '',
       'The failure timestamp should survive restart without the error details')
+    check(restarted.getEntry(qwenKey)?.models?.[0] === 'qwen-cached',
+      'A cached Qwen list should be available after restart without a new request')
 
     await restarted.refresh(geminiKey, fetchModels, { force: true })
     check(requests === 2 && restarted.getEntry(geminiKey)?.models?.[0] === 'updated-model',

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch, type ComputedRef } from 'vue'
+import { computed, ref, unref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { NInput, NSwitch, NButton, NSelect, NTabs, NTabPane, NTooltip, useDialog } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
@@ -96,10 +96,6 @@ const llmVolcengineApiKey = computed({
   get: () => settingsStore.settings.llmVolcengineApiKey,
   set: (v: string) => settingsStore.updateSetting('llmVolcengineApiKey', v)
 })
-const llmVolcengineModel = computed({
-  get: () => settingsStore.settings.llmVolcengineModel,
-  set: (v: string) => settingsStore.updateSetting('llmVolcengineModel', v)
-})
 const llmVolcengineReasoningEffort = computed({
   get: () => settingsStore.settings.llmVolcengineReasoningEffort ?? '',
   set: (v: string) => settingsStore.updateSetting('llmVolcengineReasoningEffort', v || null)
@@ -113,10 +109,6 @@ const llmOpenaiBaseUrl = computed({
 const llmOpenaiApiKey = computed({
   get: () => settingsStore.settings.llmOpenaiApiKey,
   set: (v: string) => settingsStore.updateSetting('llmOpenaiApiKey', v)
-})
-const llmOpenaiModel = computed({
-  get: () => settingsStore.settings.llmOpenaiModel || null,
-  set: (v: string | null) => settingsStore.updateSetting('llmOpenaiModel', v?.trim() ?? '')
 })
 const llmOpenaiServiceTier = computed({
   get: () => settingsStore.settings.llmOpenaiServiceTier,
@@ -140,10 +132,6 @@ const llmQwenApiKey = computed({
   get: () => settingsStore.settings.llmQwenApiKey,
   set: (v: string) => settingsStore.updateSetting('llmQwenApiKey', v)
 })
-const llmQwenModel = computed({
-  get: () => settingsStore.settings.llmQwenModel,
-  set: (v: string) => settingsStore.updateSetting('llmQwenModel', v)
-})
 const llmQwenReasoningEffort = computed({
   get: () => settingsStore.settings.llmQwenReasoningEffort ?? '',
   set: (v: string) => settingsStore.updateSetting('llmQwenReasoningEffort', v || null)
@@ -158,10 +146,6 @@ const llmDeepseekApiKey = computed({
   get: () => settingsStore.settings.llmDeepseekApiKey,
   set: (v: string) => settingsStore.updateSetting('llmDeepseekApiKey', v)
 })
-const llmDeepseekModel = computed({
-  get: () => settingsStore.settings.llmDeepseekModel,
-  set: (v: string) => settingsStore.updateSetting('llmDeepseekModel', v)
-})
 const llmDeepseekReasoningEffort = computed({
   get: () => settingsStore.settings.llmDeepseekReasoningEffort ?? '',
   set: (v: string) => settingsStore.updateSetting('llmDeepseekReasoningEffort', v || null)
@@ -171,10 +155,6 @@ const llmDeepseekReasoningEffort = computed({
 const llmGeminiApiKey = computed({
   get: () => settingsStore.settings.llmGeminiApiKey,
   set: (v: string) => settingsStore.updateSetting('llmGeminiApiKey', v)
-})
-const llmGeminiModel = computed({
-  get: () => settingsStore.settings.llmGeminiModel || null,
-  set: (v: string | null) => settingsStore.updateSetting('llmGeminiModel', v?.trim() ?? '')
 })
 const llmGeminiReasoningEffort = computed({
   get: () => settingsStore.settings.llmGeminiReasoningEffort ?? '',
@@ -189,10 +169,6 @@ const llmAnthropicBaseUrl = computed({
 const llmAnthropicApiKey = computed({
   get: () => settingsStore.settings.llmAnthropicApiKey,
   set: (v: string) => settingsStore.updateSetting('llmAnthropicApiKey', v)
-})
-const llmAnthropicModel = computed({
-  get: () => settingsStore.settings.llmAnthropicModel,
-  set: (v: string) => settingsStore.updateSetting('llmAnthropicModel', v)
 })
 const llmAnthropicReasoningEffort = computed({
   get: () => settingsStore.settings.llmAnthropicReasoningEffort ?? '',
@@ -225,12 +201,6 @@ const llmCustomApiKey = computed({
   get: () => activeCustomEndpoint.value?.apiKey ?? '',
   set: (v: string) => {
     if (activeCustomEndpoint.value) activeCustomEndpoint.value.apiKey = v
-  }
-})
-const llmCustomModel = computed({
-  get: () => activeCustomEndpoint.value?.model || null,
-  set: (v: string | null) => {
-    if (activeCustomEndpoint.value) activeCustomEndpoint.value.model = v?.trim() ?? ''
   }
 })
 const llmCustomApiMode = computed({
@@ -346,125 +316,126 @@ const activePromptTab = ref<'assistant' | 'translation'>('assistant')
 const llmProbeLoading = ref(false)
 const llmProbeResult = ref<LlmProviderProbeResult | null>(null)
 const llmProbeError = ref('')
-interface RemoteModelSnapshot {
-  canLoad: boolean
-  cacheKey: string
-  fetchModels: () => Promise<string[]>
-}
-
-function useRemoteModelList(options: {
-  active: ComputedRef<boolean>
-  autoFetch: ComputedRef<boolean>
-  snapshot: ComputedRef<RemoteModelSnapshot>
-}) {
-  const models = computed(() => modelCacheStore.getEntry(options.snapshot.value.cacheKey)?.models ?? null)
-  const modelOptions = computed(() => (models.value ?? []).map((value) => ({ value, label: value })))
-  const loading = computed(() => modelCacheStore.isLoading(options.snapshot.value.cacheKey))
-  const error = computed(() => {
-    const entry = modelCacheStore.getEntry(options.snapshot.value.cacheKey)
-    if (entry?.lastFailedAt == null) return ''
-    return entry.lastError || t('llm.modelListLastRefreshFailed')
-  })
-
-  // Snapshot credentials synchronously so any async await inside refresh()
-  // still pairs the response with the exact cacheKey that initiated it.
-  async function load() {
-    const req = options.snapshot.value
-    if (!req.canLoad) return
-    await modelCacheStore.refresh(req.cacheKey, req.fetchModels, { force: true })
-  }
-
-  watch(
-    [
-      () => options.snapshot.value.cacheKey,
-      options.active,
-      options.autoFetch,
-      () => settingsStore.isLoading,
-      () => modelCacheStore.isLoaded
-    ],
-    (
-      [key, active, autoFetch, settingsLoading, cacheLoaded],
-      [prevKey, wasActive, _prevAuto, wasLoading],
-      onCleanup
-    ) => {
-      if (!cacheLoaded) {
-        void modelCacheStore.ensureLoaded()
-        return
-      }
-      const req = options.snapshot.value
-      if (settingsLoading || !active || !autoFetch || !req.canLoad) return
-      if (!shouldAutoFetchModels(modelCacheStore.getEntry(key))) return
-
-      const prefetch = () => {
-        void modelCacheStore.refresh(req.cacheKey, req.fetchModels, { force: false })
-      }
-      // Load saved credentials immediately. Give edits time to settle before
-      // asking the provider to list models for the new credentials.
-      if (prevKey !== undefined && key !== prevKey && wasActive && !wasLoading) {
-        const timer = window.setTimeout(prefetch, 500)
-        onCleanup(() => window.clearTimeout(timer))
-      } else {
-        prefetch()
-      }
-    },
-    { immediate: true }
-  )
-
-  return { models, modelOptions, loading, error, load }
-}
 
 const isOfficialOpenai = computed(() => isOfficialOpenAiBaseUrl(llmOpenaiBaseUrl.value))
-const openaiSnapshot = computed<RemoteModelSnapshot>(() => {
-  const baseUrl = llmOpenaiBaseUrl.value
-  const apiKey = llmOpenaiApiKey.value
-  return {
-    canLoad: Boolean(baseUrl.trim() && apiKey.trim()),
-    cacheKey: buildModelCacheKey('openai', baseUrl, apiKey),
-    fetchModels: () => invoke<string[]>('list_openai_models', { baseUrl, apiKey })
+const builtInModels = {
+  volcengine: { field: 'llmVolcengineModel', baseUrl: llmVolcengineBaseUrl, apiKey: llmVolcengineApiKey },
+  openai: { field: 'llmOpenaiModel', baseUrl: llmOpenaiBaseUrl, apiKey: llmOpenaiApiKey },
+  qwen: { field: 'llmQwenModel', baseUrl: llmQwenBaseUrl, apiKey: llmQwenApiKey },
+  deepseek: { field: 'llmDeepseekModel', baseUrl: llmDeepseekBaseUrl, apiKey: llmDeepseekApiKey },
+  gemini: { field: 'llmGeminiModel', baseUrl: llmModels.geminiBaseUrl, apiKey: llmGeminiApiKey },
+  anthropic: { field: 'llmAnthropicModel', baseUrl: llmAnthropicBaseUrl, apiKey: llmAnthropicApiKey }
+} as const
+
+const selectedModel = computed({
+  get: () => {
+    const provider = llmProviderType.value
+    return (provider === 'custom'
+      ? activeCustomEndpoint.value?.model
+      : settingsStore.settings[builtInModels[provider].field]) || null
+  },
+  set: (value: string | null) => {
+    const provider = llmProviderType.value
+    const model = value?.trim() ?? ''
+    if (provider === 'custom') {
+      if (activeCustomEndpoint.value) activeCustomEndpoint.value.model = model
+    } else {
+      settingsStore.updateSetting(builtInModels[provider].field, model)
+    }
   }
 })
-const canLoadOpenaiModels = computed(() => openaiSnapshot.value.canLoad)
-const openaiModelList = useRemoteModelList({
-  active: isOpenai,
-  autoFetch: isOfficialOpenai,
-  snapshot: openaiSnapshot
-})
 
-const geminiSnapshot = computed<RemoteModelSnapshot>(() => {
-  const apiKey = llmGeminiApiKey.value
+const modelListRequest = computed(() => {
+  const provider = llmProviderType.value
+  const apiMode = provider === 'custom' ? llmCustomApiMode.value : 'chat_completions'
+  const baseUrl = (provider === 'custom' ? llmCustomBaseUrl.value : unref(builtInModels[provider].baseUrl)).trim()
+  const apiKey = (provider === 'custom' ? llmCustomApiKey.value : builtInModels[provider].apiKey.value).trim()
+  const scope = provider === 'custom' ? (apiMode === 'gemini' ? 'custom-gemini' : 'custom-openai') : provider
+  const canLoad = Boolean(baseUrl && (apiKey || provider === 'custom'))
   return {
-    canLoad: Boolean(apiKey.trim()),
-    cacheKey: buildModelCacheKey('gemini', llmModels.geminiBaseUrl, apiKey),
-    fetchModels: () => invoke<string[]>('list_gemini_models', { baseUrl: null, apiKey })
-  }
-})
-const canLoadGeminiModels = computed(() => geminiSnapshot.value.canLoad)
-const geminiModelList = useRemoteModelList({
-  active: isGemini,
-  autoFetch: computed(() => true),
-  snapshot: geminiSnapshot
-})
-
-const customSnapshot = computed<RemoteModelSnapshot>(() => {
-  const apiMode = llmCustomApiMode.value
-  const baseUrl = llmCustomBaseUrl.value
-  const apiKey = llmCustomApiKey.value
-  const scope = apiMode === 'gemini' ? 'custom-gemini' : 'custom-openai'
-  return {
-    canLoad: Boolean(baseUrl.trim() && apiKey.trim()),
+    canLoad,
+    autoFetch: canLoad && autoLoadModelList(provider, baseUrl),
     cacheKey: buildModelCacheKey(scope, baseUrl, apiKey),
-    fetchModels: () =>
-      apiMode === 'gemini'
-        ? invoke<string[]>('list_gemini_models', { baseUrl, apiKey })
-        : invoke<string[]>('list_openai_models', { baseUrl, apiKey })
+    fetchModels: () => invoke<string[]>('list_llm_models', { provider, apiMode, baseUrl, apiKey })
   }
 })
-const canLoadCustomModels = computed(() => customSnapshot.value.canLoad)
-const customModelList = useRemoteModelList({
-  active: isCustom,
-  autoFetch: computed(() => false),
-  snapshot: customSnapshot
+
+// Gateways and custom endpoints start a request only when the user clicks Refresh.
+function autoLoadModelList(provider: LlmProviderValue, baseUrl: string): boolean {
+  if (provider === 'gemini') return true
+  if (provider === 'openai') return isOfficialOpenAiBaseUrl(baseUrl)
+  let url: URL
+  try {
+    url = new URL(baseUrl)
+  } catch {
+    return false
+  }
+  if (url.protocol !== 'https:') return false
+  const pathname = url.pathname.replace(/\/+$/, '')
+  switch (provider) {
+    case 'qwen':
+      return pathname === '/compatible-mode/v1' && (
+        /^(?:dashscope(?:-intl|-us)?|cn-hongkong\.dashscope)\.aliyuncs\.com$/.test(url.hostname) ||
+        url.hostname.endsWith('.maas.aliyuncs.com')
+      )
+    case 'volcengine':
+      return pathname === '/api/v3' && /^ark\.[a-z0-9-]+\.volces\.com$/.test(url.hostname)
+    case 'deepseek':
+      return url.hostname === new URL(llmModels.deepseekBaseUrl).hostname
+    case 'anthropic':
+      return url.hostname === 'api.anthropic.com'
+    default:
+      return false
+  }
+}
+
+const modelListEntry = computed(() => modelCacheStore.getEntry(modelListRequest.value.cacheKey))
+const modelOptions = computed(() => (modelListEntry.value?.models ?? []).map(value => ({ value, label: value })))
+const modelListLoading = computed(() => modelCacheStore.isLoading(modelListRequest.value.cacheKey))
+const modelListError = computed(() => {
+  const entry = modelListEntry.value
+  return entry?.lastFailedAt != null ? (entry.lastError || t('llm.modelListLastRefreshFailed')) : ''
 })
+const modelListHelp = computed(() => {
+  switch (llmProviderType.value) {
+    case 'openai': return isOfficialOpenai.value ? 'llm.openaiModelsNote' : 'llm.openaiGatewayModelsNote'
+    case 'gemini': return 'llm.geminiModelsNote'
+    case 'custom': return 'llm.customModelsNote'
+    default: return 'llm.providerModelsNote'
+  }
+})
+
+function refreshModelList() {
+  const request = modelListRequest.value
+  if (request.canLoad) void modelCacheStore.refresh(request.cacheKey, request.fetchModels, { force: true })
+}
+
+watch(
+  [
+    () => modelListRequest.value.cacheKey,
+    selectedProviderKey,
+    () => settingsStore.isLoading,
+    () => modelCacheStore.isLoaded
+  ],
+  ([key, providerKey, settingsLoading, cacheLoaded], [prevKey, prevProviderKey, wasLoading], onCleanup) => {
+    if (!cacheLoaded) {
+      void modelCacheStore.ensureLoaded()
+      return
+    }
+    const request = modelListRequest.value
+    if (settingsLoading || !request.autoFetch || !shouldAutoFetchModels(modelCacheStore.getEntry(key))) return
+
+    // Keep the request and cache key paired when credentials or provider change.
+    const prefetch = () => void modelCacheStore.refresh(request.cacheKey, request.fetchModels)
+    if (prevKey !== undefined && key !== prevKey && providerKey === prevProviderKey && !wasLoading) {
+      const timer = window.setTimeout(prefetch, 500)
+      onCleanup(() => window.clearTimeout(timer))
+    } else {
+      prefetch()
+    }
+  },
+  { immediate: true }
+)
 
 // The reasoning fields the selected provider will be sent, resolved by the
 // backend from the page's current values, saved or not.
@@ -676,6 +647,13 @@ const probeUsageSummary = computed(() => {
             </template>
           </template>
         </ProbeStatus>
+        <NButton
+          v-if="!isCustom || activeCustomEndpoint"
+          size="small"
+          :disabled="!modelListRequest.canLoad"
+          :loading="modelListLoading"
+          @click="refreshModelList"
+        >{{ t('llm.modelListRefresh') }}</NButton>
         <NTooltip :delay="400" style="max-width: 280px">
           <template #trigger>
             <NButton :loading="llmProbeLoading" size="small" secondary type="primary" @click="runLlmProviderProbe">
@@ -721,9 +699,6 @@ const probeUsageSummary = computed(() => {
             :placeholder="t('llm.enterApiKey')"
           />
         </SettingRow>
-        <SettingRow :label="t('llm.modelName')">
-          <NInput v-model:value="llmVolcengineModel" />
-        </SettingRow>
       </template>
 
       <!-- OpenAI Settings -->
@@ -738,34 +713,6 @@ const probeUsageSummary = computed(() => {
             show-password-on="click"
             placeholder="sk-..."
           />
-        </SettingRow>
-        <SettingRow :label="t('llm.modelName')" :help="t(isOfficialOpenai ? 'llm.openaiModelsNote' : 'llm.openaiGatewayModelsNote')">
-          <template #status>
-            <div v-if="openaiModelList.error.value" class="is-error">{{ openaiModelList.error.value }}</div>
-          </template>
-          <div class="control-group">
-            <NSelect
-              v-model:value="llmOpenaiModel"
-              :options="openaiModelList.modelOptions.value"
-              :loading="openaiModelList.loading.value"
-              :placeholder="t('llm.openaiModelPlaceholder')"
-              filterable
-              tag
-            >
-              <template v-if="openaiModelList.loading.value && openaiModelList.models.value === null" #empty>
-                {{ t('llm.openaiModelsLoading') }}
-              </template>
-            </NSelect>
-            <NButton
-              size="small"
-              :disabled="!canLoadOpenaiModels"
-              :loading="openaiModelList.loading.value"
-              @click="openaiModelList.load"
-            >{{ t('llm.openaiModelsFetch') }}</NButton>
-          </div>
-        </SettingRow>
-        <SettingRow v-if="isOfficialOpenai" :label="t('llm.openaiServiceTier')" :help="t('llm.openaiServiceTierHelp')">
-          <NSelect v-model:value="llmOpenaiServiceTier" :options="openaiServiceTierOptions" />
         </SettingRow>
       </template>
 
@@ -782,9 +729,6 @@ const probeUsageSummary = computed(() => {
             placeholder="sk-..."
           />
         </SettingRow>
-        <SettingRow :label="t('llm.modelName')">
-          <NInput v-model:value="llmQwenModel" />
-        </SettingRow>
       </template>
 
       <!-- DeepSeek Settings -->
@@ -800,9 +744,6 @@ const probeUsageSummary = computed(() => {
             placeholder="sk-..."
           />
         </SettingRow>
-        <SettingRow :label="t('llm.modelName')">
-          <NInput v-model:value="llmDeepseekModel" />
-        </SettingRow>
       </template>
 
       <!-- Gemini Settings (official endpoint only) -->
@@ -814,31 +755,6 @@ const probeUsageSummary = computed(() => {
             show-password-on="click"
             :placeholder="t('llm.enterApiKey')"
           />
-        </SettingRow>
-        <SettingRow :label="t('llm.modelName')" :help="t('llm.geminiModelsNote')">
-          <template #status>
-            <div v-if="geminiModelList.error.value" class="is-error">{{ geminiModelList.error.value }}</div>
-          </template>
-          <div class="control-group">
-            <NSelect
-              v-model:value="llmGeminiModel"
-              :options="geminiModelList.modelOptions.value"
-              :loading="geminiModelList.loading.value"
-              :placeholder="t('llm.openaiModelPlaceholder')"
-              filterable
-              tag
-            >
-              <template v-if="geminiModelList.loading.value && geminiModelList.models.value === null" #empty>
-                {{ t('llm.openaiModelsLoading') }}
-              </template>
-            </NSelect>
-            <NButton
-              size="small"
-              :disabled="!canLoadGeminiModels"
-              :loading="geminiModelList.loading.value"
-              @click="geminiModelList.load"
-            >{{ t('llm.openaiModelsFetch') }}</NButton>
-          </div>
         </SettingRow>
       </template>
 
@@ -854,9 +770,6 @@ const probeUsageSummary = computed(() => {
             show-password-on="click"
             placeholder="sk-ant-..."
           />
-        </SettingRow>
-        <SettingRow :label="t('llm.modelName')">
-          <NInput v-model:value="llmAnthropicModel" />
         </SettingRow>
       </template>
 
@@ -888,33 +801,35 @@ const probeUsageSummary = computed(() => {
             :placeholder="t('llm.enterApiKey')"
           />
         </SettingRow>
-        <SettingRow :label="t('llm.modelName')" :help="t('llm.customModelsNote')">
-          <template #status>
-            <div v-if="customModelList.error.value" class="is-error">{{ customModelList.error.value }}</div>
-          </template>
-          <div class="control-group">
-            <NSelect
-              v-model:value="llmCustomModel"
-              :options="customModelList.modelOptions.value"
-              :loading="customModelList.loading.value"
-              :placeholder="t('llm.openaiModelPlaceholder')"
-              filterable
-              tag
-            >
-              <template v-if="customModelList.loading.value && customModelList.models.value === null" #empty>
-                {{ t('llm.openaiModelsLoading') }}
-              </template>
-            </NSelect>
-            <NButton
-              size="small"
-              :disabled="!canLoadCustomModels"
-              :loading="customModelList.loading.value"
-              @click="customModelList.load"
-            >{{ t('llm.openaiModelsFetch') }}</NButton>
-          </div>
-        </SettingRow>
         </template>
       </template>
+
+      <SettingRow v-if="!isCustom || activeCustomEndpoint" :label="t('llm.modelName')" :help="t(modelListHelp)">
+        <template #status>
+          <div v-if="modelListError" class="is-error" role="status">{{ modelListError }}</div>
+        </template>
+        <NSelect
+          :key="selectedProviderKey"
+          v-model:value="selectedModel"
+          :options="modelOptions"
+          :loading="modelListLoading"
+          :placeholder="t('llm.modelListPlaceholder')"
+          :menu-props="{ class: 'llm-model-menu' }"
+          :title="selectedModel ?? undefined"
+          filterable
+          tag
+        >
+          <template v-if="modelListLoading && !modelListEntry?.models" #empty>
+            {{ t('llm.modelListLoading') }}
+          </template>
+          <template v-else-if="modelListEntry?.models?.length === 0" #empty>
+            {{ t('llm.modelListEmpty') }}
+          </template>
+        </NSelect>
+      </SettingRow>
+      <SettingRow v-if="isOpenai && isOfficialOpenai" :label="t('llm.openaiServiceTier')" :help="t('llm.openaiServiceTierHelp')">
+        <NSelect v-model:value="llmOpenaiServiceTier" :options="openaiServiceTierOptions" />
+      </SettingRow>
 
       <SettingRow
         v-if="!isCustom || activeCustomEndpoint"
@@ -982,6 +897,11 @@ const probeUsageSummary = computed(() => {
 </template>
 
 <style scoped>
+:global(.n-base-select-menu.llm-model-menu .n-base-select-option .n-base-select-option__content) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .reasoning-preview {
   user-select: text;
 }

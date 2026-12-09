@@ -8,6 +8,7 @@ mod timeout;
 pub mod warm;
 
 pub use client::{gemini_models_url, LLMClient, LLMError, LlmUsage, PromptBuildOptions};
+pub(crate) use client::{anthropic_api_url, ANTHROPIC_VERSION};
 pub use config::{LLMApiMode, LLMConfig, LLMProviderType};
 pub use config::{default_volcengine_model, replacement_for_retired_volcengine_default};
 pub use config::{
