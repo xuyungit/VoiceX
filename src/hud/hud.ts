@@ -56,13 +56,12 @@ const waveformBarNodes = waveformBars
   : [];
 
 if (miniWave && miniWave.childElementCount === 0) {
-  for (let i = 0; i < MIC_BAR_COUNT; i += 1) {
-    miniWave.appendChild(document.createElement("span"));
-  }
+  const outer = document.createElement("span");
+  outer.className = "hollow-outer";
+  const ring = document.createElement("span");
+  ring.className = "hollow-ring";
+  miniWave.append(outer, ring);
 }
-const miniWaveNodes = miniWave
-  ? (Array.from(miniWave.querySelectorAll("span")) as HTMLSpanElement[])
-  : [];
 
 let currentMode:
   | "idle"
@@ -122,8 +121,9 @@ let micTimer: number | undefined;
 let lastMicSampleAt = -Infinity;
 let lastHorizonActivity = NaN;
 let lastHorizonSignal = false;
-const miniBarHeights = miniWaveNodes.map(() => NaN);
-let lastMicHeights = miniWaveNodes.map(() => REST_HEIGHT_PX);
+let lastHaloActivity = NaN;
+let lastHaloSignal = false;
+let lastMicHeights = Array.from({ length: MIC_BAR_COUNT }, () => REST_HEIGHT_PX);
 let readingLevel = 0;
 let smoothedReadingLevel = 0;
 let waveformFrameId = 0;
@@ -405,7 +405,16 @@ function applyWaveformVisibility(compactRead: boolean, hasVisibleText = false) {
   const silent = !silenceNotice.hidden;
   const showHorizon = showsStreamHorizon(hasVisibleText);
   const showMini = showsDictationBars(hasVisibleText);
-  if (miniWave) miniWave.hidden = silent || !showMini;
+  if (miniWave) {
+    const wasHidden = miniWave.hidden;
+    miniWave.hidden = silent || !showMini;
+    if (miniWave.hidden) {
+      lastHaloActivity = NaN;
+    } else if (wasHidden) {
+      const now = performance.now();
+      paintHaloMeter(lastMicHeights, now < recordingMeter.signalUntilMs, false);
+    }
+  }
   if (horizonMeter) {
     const wasHidden = horizonMeter.hidden;
     horizonMeter.hidden = silent || !showHorizon;
@@ -620,6 +629,29 @@ function animateWaveform(time: number) {
   waveformFrameId = window.requestAnimationFrame(animateWaveform);
 }
 
+function paintHaloMeter(heights: readonly number[], signalPresent: boolean, settled: boolean) {
+  if (!miniWave || miniWave.hidden) return;
+  const act = !signalPresent ? 0 : reduceMotion ? 0.22 : settled ? 0 : horizonActivity(heights);
+  if (signalPresent === lastHaloSignal && Math.abs(act - lastHaloActivity) <= 0.004) return;
+  lastHaloSignal = signalPresent;
+  lastHaloActivity = act;
+  if (!signalPresent) {
+    miniWave.style.setProperty("--hollow-scale", "0.28");
+    miniWave.style.setProperty("--hollow-op", "0.10");
+    miniWave.style.setProperty("--hollow-outer", "0.26");
+    miniWave.style.setProperty("--hollow-outer-op", "0");
+    return;
+  }
+  const scale = 0.34 + 0.74 * act ** 0.86;
+  const op = 0.20 + 0.80 * act ** 0.98;
+  const outer = 0.34 + 0.74 * act ** 0.85;
+  const outerOp = 0.08 + 0.90 * act ** 1.08;
+  miniWave.style.setProperty("--hollow-scale", scale.toFixed(3));
+  miniWave.style.setProperty("--hollow-op", op.toFixed(3));
+  miniWave.style.setProperty("--hollow-outer", outer.toFixed(3));
+  miniWave.style.setProperty("--hollow-outer-op", outerOp.toFixed(3));
+}
+
 function paintHorizonMeter(heights: readonly number[], signalPresent: boolean, settled: boolean) {
   if (!horizonMeter || horizonMeter.hidden) return;
   const act = !signalPresent ? 0 : reduceMotion ? 0.22 : settled ? 0 : horizonActivity(heights);
@@ -651,12 +683,7 @@ function renderRecordingBars() {
   const aboveRest = heights.some(height => height > REST_HEIGHT_PX + MIC_HEIGHT_STEP_PX);
   const settled = !frame && !aboveRest;
   if (miniWave && !miniWave.hidden) {
-    miniWaveNodes.forEach((bar, i) => {
-      const height = settled ? REST_HEIGHT_PX : heights[i];
-      if (Math.abs(height - miniBarHeights[i]) <= (settled ? 0 : MIC_HEIGHT_STEP_PX)) return;
-      miniBarHeights[i] = height;
-      bar.style.height = height.toFixed(2) + "px";
-    });
+    paintHaloMeter(heights, signalPresent, settled);
   }
   if (horizonMeter && !horizonMeter.hidden) {
     paintHorizonMeter(heights, signalPresent, settled);
@@ -1184,7 +1211,9 @@ async function initListeners() {
       pendingMicLevel = null;
       lastHorizonActivity = NaN;
       lastHorizonSignal = false;
-      lastMicHeights = miniWaveNodes.map(() => REST_HEIGHT_PX);
+      lastHaloActivity = NaN;
+      lastHaloSignal = false;
+      lastMicHeights = Array.from({ length: MIC_BAR_COUNT }, () => REST_HEIGHT_PX);
       if (!isCompactRead()) {
         readingLevel = 0;
         smoothedReadingLevel = 0;

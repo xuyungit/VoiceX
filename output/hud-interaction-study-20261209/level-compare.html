@@ -52,6 +52,116 @@ button[aria-pressed=true] { background:var(--tint); color:var(--ink); border-col
 .scenes { display:flex; align-items:center; flex-wrap:wrap; gap:6px 8px; padding-top:10px; font-size:13px; }
 .scenes > span { color:var(--muted); }
 .scenes button { font-size:12px; padding:3px 9px; min-height:28px; }
+/* Unified optical visual language comparison grid */
+.optical-section { border-top:1px solid var(--line); padding-top:24px; }
+.optical-grid {
+  display:grid; grid-template-columns:repeat(4,1fr); margin-top:12px;
+  border:1px solid var(--line); border-radius:12px; background:var(--surface); overflow:hidden;
+}
+.optical-card {
+  padding:14px 10px 16px; display:grid; justify-items:center; gap:10px;
+  border-left:1px solid var(--line); cursor:pointer; transition:background 140ms ease;
+}
+.optical-card:first-child { border-left:0; }
+.optical-card:hover { background:rgba(128,140,132,.07); }
+.optical-card[data-selected=true] { background:var(--tint); }
+.optical-card .card-head { text-align:center; }
+.optical-card .card-head b { display:block; font-size:13px; font-weight:620; }
+.optical-card .card-head span { display:block; font-size:11px; color:var(--muted); margin-top:2px; }
+.optical-row-label { font-size:11px; color:var(--muted); letter-spacing:.02em; margin-top:2px; }
+.hud.hud-circle { width:40px; min-width:40px !important; height:40px; padding:0; gap:0; }
+/* 1A. Soft Mist Orb (no hard dot; pure feathered gradient matching horizon density) */
+.orb-meter {
+  position:relative; width:40px; height:40px; border-radius:50%; overflow:hidden;
+  flex:none; display:grid; place-items:center; pointer-events:none;
+}
+.orb-halo-outer {
+  position:absolute; width:38px; height:38px; border-radius:50%;
+  background:radial-gradient(circle,rgba(235,244,255,.32) 0%,rgba(225,238,255,.12) 48%,transparent 76%);
+  transform:scale(var(--orb-outer,.34)); opacity:var(--orb-outer-op,.10);
+}
+.orb-halo-inner {
+  position:absolute; width:28px; height:28px; border-radius:50%;
+  background:radial-gradient(circle,rgba(246,250,255,.82) 0%,rgba(238,244,252,.44) 32%,rgba(232,242,255,.12) 64%,transparent 100%);
+  transform:scale(var(--orb-inner,.34)); opacity:var(--orb-inner-op,.22);
+}
+.orb-wait {
+  position:relative; width:40px; height:40px; border-radius:50%; overflow:hidden;
+  flex:none; display:grid; place-items:center; pointer-events:none;
+}
+.orb-wait-halo {
+  position:absolute; width:26px; height:26px; border-radius:50%;
+  background:radial-gradient(circle,rgba(128,176,255,.18) 0%,rgba(128,176,255,.06) 54%,transparent 76%);
+  animation:orbBreathe 2s ease-in-out infinite alternate;
+}
+.orb-wait-sweep {
+  position:absolute; width:26px; height:26px; border-radius:50%;
+  background:conic-gradient(from 0deg,transparent 0deg,rgba(128,176,255,.06) 115deg,rgba(164,204,255,.58) 260deg,rgba(228,242,255,.92) 340deg,transparent 360deg);
+  -webkit-mask-image:radial-gradient(circle,transparent 36%,#000 54%,transparent 76%);
+  mask-image:radial-gradient(circle,transparent 36%,#000 54%,transparent 76%);
+  animation:turn 1.65s linear infinite;
+}
+@keyframes orbBreathe { from { opacity:.54; transform:scale(.90); } to { opacity:1; transform:scale(1.06); } }
+/* 1B. Hollow Soft Halo (lighter center, feathered luminous ring expands with voice) */
+.hollow-meter {
+  position:relative; width:40px; height:40px; border-radius:50%; overflow:hidden;
+  flex:none; display:grid; place-items:center; pointer-events:none;
+}
+.hollow-outer {
+  position:absolute; width:38px; height:38px; border-radius:50%;
+  background:radial-gradient(circle,rgba(235,244,255,.26) 0%,rgba(225,238,255,.10) 52%,transparent 76%);
+  transform:scale(var(--hollow-outer,.34)); opacity:var(--hollow-outer-op,.10);
+}
+.hollow-ring {
+  position:absolute; width:30px; height:30px; border-radius:50%;
+  background:radial-gradient(circle,rgba(232,242,255,.10) 0%,rgba(232,242,255,.14) 24%,rgba(244,248,255,.78) 44%,rgba(235,244,255,.22) 66%,transparent 86%);
+  transform:scale(var(--hollow-scale,.34)); opacity:var(--hollow-op,.22);
+}
+.hollow-wait {
+  position:relative; width:40px; height:40px; border-radius:50%; overflow:hidden;
+  flex:none; display:grid; place-items:center; pointer-events:none;
+}
+.hollow-wait-ring {
+  position:absolute; width:24px; height:24px; border-radius:50%;
+  background:conic-gradient(from 0deg,rgba(130,178,255,.14) 0deg,rgba(218,236,255,.88) 70deg,rgba(130,178,255,.14) 150deg,rgba(130,178,255,.14) 180deg,rgba(218,236,255,.88) 250deg,rgba(130,178,255,.14) 330deg,rgba(130,178,255,.14) 360deg);
+  -webkit-mask-image:radial-gradient(circle,transparent 42%,#000 56%,#000 62%,transparent 78%);
+  mask-image:radial-gradient(circle,transparent 42%,#000 56%,#000 62%,transparent 78%);
+  animation:turn 2.1s linear infinite;
+}
+/* 1C. Focused Feather Mist + Pure Breathing Cloud Wait (no dot, no spin) */
+.mist-meter {
+  position:relative; width:40px; height:40px; border-radius:50%; overflow:hidden;
+  flex:none; display:grid; place-items:center; pointer-events:none;
+}
+.mist-outer {
+  position:absolute; width:38px; height:38px; border-radius:50%;
+  background:radial-gradient(circle,rgba(235,244,255,.32) 0%,rgba(225,238,255,.12) 48%,transparent 76%);
+  transform:scale(var(--mist-outer,.34)); opacity:var(--mist-outer-op,.10);
+}
+.mist-core {
+  position:absolute; width:22px; height:22px; border-radius:50%;
+  background:radial-gradient(circle,rgba(248,251,255,.88) 0%,rgba(238,244,252,.52) 26%,rgba(232,242,255,.14) 58%,transparent 100%);
+  transform:scale(var(--mist-core,.40)); opacity:var(--mist-core-op,.24);
+}
+.mist-wait {
+  position:relative; width:40px; height:40px; border-radius:50%; overflow:hidden;
+  flex:none; display:grid; place-items:center; pointer-events:none;
+}
+.mist-wait-cloud {
+  position:absolute; width:32px; height:32px; border-radius:50%;
+  background:radial-gradient(circle,rgba(176,210,255,.78) 0%,rgba(128,176,255,.32) 38%,rgba(128,176,255,.08) 64%,transparent 84%);
+  animation:cloudBreathe 2s ease-in-out infinite alternate;
+}
+.mist-wait-drift {
+  position:absolute; width:22px; height:22px; border-radius:50%;
+  background:radial-gradient(circle at 32% 32%,rgba(228,242,255,.55) 0%,transparent 65%);
+  animation:turn 2.6s linear infinite;
+}
+@keyframes cloudBreathe { from { opacity:.36; transform:scale(.68); } to { opacity:.96; transform:scale(1.04); } }
+#flowHud[data-suite=orb] .horizon-meter,
+#flowHud[data-suite=hollow] .horizon-meter,
+#flowHud[data-suite=mist] .horizon-meter { animation:horizonBloom 220ms cubic-bezier(.2,.8,.2,1) both; }
+@keyframes horizonBloom { from { opacity:.25; transform:translateX(-50%) translateY(-11px) scaleX(.18); } }
 figure { margin:0; min-width:0; padding:13px 12px 17px; display:grid; justify-items:center; gap:13px; }
 figure+figure { border-left:1px solid var(--line); }
 figcaption { font-size:14px; font-weight:570; }
@@ -202,10 +312,14 @@ textarea { width:100%; min-height:86px; font-size:14px; line-height:1.6; padding
   .hud[data-stage=polish] .words { background:none; animation:none; color:#eff0f5; }
   .signal-tail::after { opacity:.35; }
   .horizon-meter,.dots-meter,.rim-meter,.rim-aura,.thread-meter { animation:none; }
+  .orb-wait-halo,.orb-wait-sweep,.hollow-wait-ring,.mist-wait-cloud,.mist-wait-drift { animation:none; }
 }
 @media (max-width:720px) {
   .compare-ad { grid-template-columns:1fr; }
   .compare-ad figure+figure { border-left:0; border-top:1px solid var(--line); }
+  .optical-grid { grid-template-columns:repeat(2,1fr); }
+  .optical-card:nth-child(odd) { border-left:0; }
+  .optical-card:nth-child(n+3) { border-top:1px solid var(--line); }
 }
 @media (max-width:560px) {
   main { padding-top:20px; } .editors { grid-template-columns:1fr; }
@@ -292,6 +406,40 @@ textarea { width:100%; min-height:86px; font-size:14px; line-height:1.6; padding
     <p class="hint">比较极低底噪时，左侧选「修正前 · 同右侧手感」。比较回落或平滑时，把左侧基准选为「同右侧」。</p>
   </details>
 </section>
+<section class="optical-section" aria-labelledby="opticalTitle">
+  <h2 id="opticalTitle">统一微光视觉语言原型（录音态 &amp; 等待态）</h2>
+  <p class="intro">与已选定的流式「底缘对称声光脊」及润色「文字扫光」统一为同一光学语汇。上排实时接收上方输入（麦克风或场景模拟），下排展示 Batch 松键等待 ASR 的同源视觉；点击任意卡片可同步切换到下方完整流程回放。</p>
+  <div class="optical-grid" id="opticalGrid">
+    <div class="optical-card" data-suite-card="bars" data-selected="false" role="button" tabindex="0">
+      <div class="card-head"><b>现行 · 五柱 + 转圈</b><span>传统均衡器 + 线框转圈</span></div>
+      <span class="optical-row-label">录音态</span>
+      <div class="hud"><div class="wave" id="optBars" aria-hidden="true"></div></div>
+      <span class="optical-row-label">等待 ASR</span>
+      <div class="hud hud-circle"><span class="pending" aria-hidden="true"></span></div>
+    </div>
+    <div class="optical-card" data-suite-card="orb" data-selected="true" role="button" tabindex="0">
+      <div class="card-head"><b>1A · 柔光气核</b><span>去硬圆点 · 同光脊羽化密度</span></div>
+      <span class="optical-row-label">录音态</span>
+      <div class="hud hud-circle"><div class="orb-meter" id="optOrb" aria-hidden="true"><span class="orb-halo-outer"></span><span class="orb-halo-inner"></span></div></div>
+      <span class="optical-row-label">等待 ASR（无中心点）</span>
+      <div class="hud hud-circle"><div class="orb-wait" aria-hidden="true"><span class="orb-wait-halo"></span><span class="orb-wait-sweep"></span></div></div>
+    </div>
+    <div class="optical-card" data-suite-card="hollow" data-selected="false" role="button" tabindex="0">
+      <div class="card-head"><b>1B · 空心柔光环</b><span>中心微透 · 柔光环随声舒张</span></div>
+      <span class="optical-row-label">录音态</span>
+      <div class="hud hud-circle"><div class="hollow-meter" id="optHollow" aria-hidden="true"><span class="hollow-outer"></span><span class="hollow-ring"></span></div></div>
+      <span class="optical-row-label">等待 ASR（无中心点）</span>
+      <div class="hud hud-circle"><div class="hollow-wait" aria-hidden="true"><span class="hollow-wait-ring"></span></div></div>
+    </div>
+    <div class="optical-card" data-suite-card="mist" data-selected="false" role="button" tabindex="0">
+      <div class="card-head"><b>1C · 羽化聚光 + 纯呼吸</b><span>柔雾微聚 · 等待不转圈只呼吸</span></div>
+      <span class="optical-row-label">录音态</span>
+      <div class="hud hud-circle"><div class="mist-meter" id="optMist" aria-hidden="true"><span class="mist-outer"></span><span class="mist-core"></span></div></div>
+      <span class="optical-row-label">等待 ASR（无中心点）</span>
+      <div class="hud hud-circle"><div class="mist-wait" aria-hidden="true"><span class="mist-wait-cloud"></span><span class="mist-wait-drift"></span></div></div>
+    </div>
+  </div>
+</section>
 <section class="flow" aria-labelledby="flowTitle">
   <h2 id="flowTitle">听写流程回放</h2>
   <p class="intro" id="flowSource">回放使用实测转写和模拟电平。要试自己的声音，可在上方选择「使用麦克风」。</p>
@@ -303,6 +451,14 @@ textarea { width:100%; min-height:86px; font-size:14px; line-height:1.6; padding
     <label class="field">等待样式 <select id="waitingStyle"><option value="text">收起五柱</option><option value="app">旧版等待柱形</option></select></label>
     <label class="field">写入后 <select id="finishStyle"><option value="fade">原位淡出</option><option value="check">显示对钩</option></select></label>
   </div>
+  <div class="feedback-group" id="suiteField" role="group" aria-labelledby="suiteStyleLabel">
+    <span id="suiteStyleLabel">整体视觉风格</span>
+    <button type="button" data-suite="bars" aria-pressed="false">现行 · 五柱 + 转圈</button>
+    <button type="button" data-suite="orb" aria-pressed="true">1A · 柔光气核</button>
+    <button type="button" data-suite="hollow" aria-pressed="false">1B · 空心柔光环</button>
+    <button type="button" data-suite="mist" aria-pressed="false">1C · 羽化聚光 + 纯呼吸</button>
+  </div>
+  <p class="feedback-note" id="suiteNote"></p>
   <div class="feedback-group" id="streamField" role="group" aria-labelledby="streamFeedbackLabel" hidden>
     <span id="streamFeedbackLabel">流式出字后</span>
     <button type="button" data-feedback="horizon" aria-pressed="true">A · 对称声光脊</button>
@@ -328,6 +484,9 @@ textarea { width:100%; min-height:86px; font-size:14px; line-height:1.6; padding
       <div class="rim-meter" id="rimMeter" hidden><span class="rim-wash"></span><span class="rim-stroke"></span></div>
     </div>
     <div class="wave" id="flowWave" aria-hidden="true"></div>
+    <div class="orb-meter" id="flowOrb" aria-hidden="true" hidden><span class="orb-halo-outer"></span><span class="orb-halo-inner"></span></div>
+    <div class="hollow-meter" id="flowHollow" aria-hidden="true" hidden><span class="hollow-outer"></span><span class="hollow-ring"></span></div>
+    <div class="mist-meter" id="flowMist" aria-hidden="true" hidden><span class="mist-outer"></span><span class="mist-core"></span></div>
     <div class="edge-meter" id="edgeMeter" data-cap="half" aria-hidden="true" hidden></div>
     <div class="dots-meter" id="dotsMeter" aria-hidden="true" hidden><i></i><i></i><i></i><i></i><i></i></div>
     <div class="thread-meter" id="threadMeter" aria-hidden="true" hidden><svg viewBox="0 0 88 12" preserveAspectRatio="none">
@@ -344,6 +503,9 @@ textarea { width:100%; min-height:86px; font-size:14px; line-height:1.6; padding
       <path id="threadLine" d="M 0 7.4 L 88 7.4" stroke="url(#threadGrad)" fill="none" stroke-width="1.8" stroke-linecap="round"/>
     </svg></div>
     <span class="pending" id="pendingMark" aria-label="等待识别结果" hidden></span>
+    <div class="orb-wait" id="flowOrbWait" aria-label="等待识别结果" hidden><span class="orb-wait-halo"></span><span class="orb-wait-sweep"></span></div>
+    <div class="hollow-wait" id="flowHollowWait" aria-label="等待识别结果" hidden><span class="hollow-wait-ring"></span></div>
+    <div class="mist-wait" id="flowMistWait" aria-label="等待识别结果" hidden><span class="mist-wait-cloud"></span><span class="mist-wait-drift"></span></div>
     <span class="check" id="check" aria-label="已完成" hidden>✓</span><span class="words" id="words" hidden></span>
   </div></div>
   <div class="phase" aria-label="回放进度"><b data-step="listening">录音</b> › <b data-step="asr">等待 ASR</b> › <b data-step="polish">润色</b> › <b data-step="done">完成</b></div>
@@ -487,7 +649,7 @@ function makeBars(node) {
     });
   };
 }
-const drawDefault=makeBars($("standard")), drawSlower=makeBars($("slower")), drawFlow=makeBars($("flowWave"));
+const drawDefault=makeBars($("standard")), drawSlower=makeBars($("slower")), drawFlow=makeBars($("flowWave")), drawOptBars=makeBars($("optBars"));
 const rest = Array(5).fill(MIN_PX);
 const edgeMeter=$("edgeMeter");
 let edgeLevel=null, litCells=0;
@@ -514,9 +676,54 @@ function drawEdge(heights,signalPresent) {
 }
 const horizonMeter=$("horizonMeter"), dotsMeter=$("dotsMeter"), rimMeter=$("rimMeter"), rimAura=$("rimAura"), threadMeter=$("threadMeter");
 const cmpHorizon=$("cmpHorizon"), cmpThreadLine=$("cmpThreadLine"), cmpThreadGlow=$("cmpThreadGlow");
+const optOrb=$("optOrb"), optHollow=$("optHollow"), optMist=$("optMist");
+const flowOrb=$("flowOrb"), flowHollow=$("flowHollow"), flowMist=$("flowMist");
+const flowOrbWait=$("flowOrbWait"), flowHollowWait=$("flowHollowWait"), flowMistWait=$("flowMistWait");
 const dotNodes=Array.from(dotsMeter.children);
 const threadLine=$("threadLine"), threadGlow=$("threadGlow");
 let threadPhase=0, cmpThreadPhase=0;
+function paintOrb(el,heights,signalPresent) {
+  if (!signalPresent) {
+    el.style.setProperty("--orb-inner","0.26");
+    el.style.setProperty("--orb-inner-op","0.10");
+    el.style.setProperty("--orb-outer","0.26");
+    el.style.setProperty("--orb-outer-op","0");
+    return;
+  }
+  const act=reducedMotion.matches ? .22 : overallActivity(heights);
+  el.style.setProperty("--orb-inner",(.34+.84*act**.88).toFixed(3));
+  el.style.setProperty("--orb-inner-op",(.20+.78*act**.98).toFixed(3));
+  el.style.setProperty("--orb-outer",(.34+.76*act**.85).toFixed(3));
+  el.style.setProperty("--orb-outer-op",(.08+.92*act**1.08).toFixed(3));
+}
+function paintHollow(el,heights,signalPresent) {
+  if (!signalPresent) {
+    el.style.setProperty("--hollow-scale","0.28");
+    el.style.setProperty("--hollow-op","0.10");
+    el.style.setProperty("--hollow-outer","0.26");
+    el.style.setProperty("--hollow-outer-op","0");
+    return;
+  }
+  const act=reducedMotion.matches ? .22 : overallActivity(heights);
+  el.style.setProperty("--hollow-scale",(.34+.74*act**.86).toFixed(3));
+  el.style.setProperty("--hollow-op",(.20+.80*act**.98).toFixed(3));
+  el.style.setProperty("--hollow-outer",(.34+.74*act**.85).toFixed(3));
+  el.style.setProperty("--hollow-outer-op",(.08+.90*act**1.08).toFixed(3));
+}
+function paintMist(el,heights,signalPresent) {
+  if (!signalPresent) {
+    el.style.setProperty("--mist-core","0.32");
+    el.style.setProperty("--mist-core-op","0.10");
+    el.style.setProperty("--mist-outer","0.26");
+    el.style.setProperty("--mist-outer-op","0");
+    return;
+  }
+  const act=reducedMotion.matches ? .22 : overallActivity(heights);
+  el.style.setProperty("--mist-core",(.40+.86*act**.88).toFixed(3));
+  el.style.setProperty("--mist-core-op",(.22+.76*act**.95).toFixed(3));
+  el.style.setProperty("--mist-outer",(.34+.76*act**.84).toFixed(3));
+  el.style.setProperty("--mist-outer-op",(.08+.92*act**1.08).toFixed(3));
+}
 function overallActivity(heights) {
   let peak=0, sum=0;
   for (const h of heights) {
@@ -711,6 +918,10 @@ function resetMeters() {
   applyTuning();
   drawDefault(rest);
   drawSlower(rest);
+  drawOptBars(rest);
+  paintOrb(optOrb,rest,false);
+  paintHollow(optHollow,rest,false);
+  paintMist(optMist,rest,false);
   paintHorizon(cmpHorizon,rest,false);
   paintThread(cmpThreadLine,cmpThreadGlow,rest,false,0);
   $("readout").textContent="输入电平 —";
@@ -873,6 +1084,13 @@ function fitWords(text,mode) {
   return mode==="stream" && $("check").hidden ? edge(false,2) : edge(true,1)+"\n"+edge(false,1);
 }
 let streamFeedback="horizon";
+let suiteStyle="orb";
+const suiteNotes={
+  bars:"现行基线：录音显示 5 柱，Batch 等待显示传统缺口转圈。",
+  orb:"1A（柔光气核）：彻底去掉硬圆点，只用与底缘光脊一致的羽化径向光雾随音量舒展；Batch 等待去掉中心点，仅留柔和冰蓝光环缓旋。",
+  hollow:"1B（空心柔光环）：中心微透更轻盈，羽化光环随音量缩放，音量层次比实心光雾更好读；Batch 等待原位变为无中心点的冰蓝双翼柔环缓旋。",
+  mist:"1C（羽化聚光 + 纯呼吸）：略微收紧羽化聚光感（仍无硬边）；Batch 等待去掉中心点也不转圈，改为柔和冰蓝星云缓慢呼吸，对比“柔旋”与“纯呼吸”。"
+};
 const feedbackNotes={
   horizon:"方案 A：底缘正中固定最大 84 px 标尺，说话时向两侧对称弹性展开并带极浅底面溢光；胶囊变宽时中心绝对静止。",
   dots5:"方案 B：固定 5 颗微粒（总宽约 46 px）沉底居中，拉开静音/发声明暗对比与微幅脉冲（2–5 px），不随宽度增删。",
@@ -891,12 +1109,52 @@ function hideStreamMeters() {
   rimAura.hidden=true;
   threadMeter.hidden=true;
 }
+function hideCompactIndicators() {
+  $("flowWave").hidden=true;
+  flowOrb.hidden=true;
+  flowHollow.hidden=true;
+  flowMist.hidden=true;
+  $("pendingMark").hidden=true;
+  flowOrbWait.hidden=true;
+  flowHollowWait.hidden=true;
+  flowMistWait.hidden=true;
+}
+function syncFlowIndicators() {
+  const hud=$("flowHud"), style=$("waitingStyle").value;
+  hud.dataset.suite=suiteStyle;
+  const done=["done","fade","finished"].includes(stage), waiting=stage==="asr" || stage==="polish";
+  const compactExit=done && playback?.compactExit;
+  const hasText=!!fullWords.trim();
+  const hasPartial=stage==="listening" && playback?.mode==="stream" && hasText;
+  if (compactExit) return;
+  hideCompactIndicators();
+  const showRecordingIndicator=stage==="ready" || (stage==="listening" && (!hasPartial || streamFeedback==="bars"));
+  const showLegacyWait=style==="app" && waiting && !done;
+  const showAsrWait=style==="text" && stage==="asr" && !hasText;
+  if (showRecordingIndicator) {
+    if (suiteStyle==="bars" || (hasPartial && streamFeedback==="bars")) $("flowWave").hidden=false;
+    else if (suiteStyle==="orb") flowOrb.hidden=false;
+    else if (suiteStyle==="hollow") flowHollow.hidden=false;
+    else if (suiteStyle==="mist") flowMist.hidden=false;
+  } else if (showLegacyWait) {
+    $("flowWave").hidden=false;
+  } else if (showAsrWait) {
+    if (suiteStyle==="bars") $("pendingMark").hidden=false;
+    else if (suiteStyle==="orb") flowOrbWait.hidden=false;
+    else if (suiteStyle==="hollow") flowHollowWait.hidden=false;
+    else if (suiteStyle==="mist") flowMistWait.hidden=false;
+  }
+  const circle=(!hasText && !done && (
+    (showRecordingIndicator && suiteStyle!=="bars") ||
+    showAsrWait
+  ));
+  hud.classList.toggle("hud-circle",circle);
+}
 function showWords(text,force=false) {
   if (!force && text===fullWords) return;
   fullWords=text;
   if (stage==="listening") {
     const hasPartial=playback.mode==="stream" && !!text.trim();
-    $("flowWave").hidden=hasPartial && streamFeedback!=="bars";
     edgeMeter.hidden=!(hasPartial && streamFeedback==="edge");
     horizonMeter.hidden=!(hasPartial && streamFeedback==="horizon");
     dotsMeter.hidden=!(hasPartial && streamFeedback==="dots5");
@@ -908,6 +1166,7 @@ function showWords(text,force=false) {
     $("words").classList.toggle("signal-tail",tail);
     $("ruler").classList.toggle("signal-tail",tail);
   }
+  syncFlowIndicators();
   $("words").hidden=!text;
   $("words").textContent=text ? fitWords(text,$("mode").value) : "";
 }
@@ -923,17 +1182,14 @@ function setStage(value) {
   $("words").classList.remove("signal-tail");
   $("ruler").classList.remove("signal-tail");
   const hud=$("flowHud"), style=$("waitingStyle").value;
-  const done=["done","fade","finished"].includes(value), waiting=value==="asr" || value==="polish";
+  const done=["done","fade","finished"].includes(value);
   hud.dataset.stage=value;
   hud.dataset.waiting=style;
   hud.dataset.finish=$("finishStyle").value;
   const compactExit=done && playback?.compactExit;
   hud.classList.toggle("quiet",compactExit || value==="fade" || value==="finished");
   hud.style.width=done && playback?.finishWidth ? playback.finishWidth+"px" : "";
-  if (!compactExit) {
-    $("flowWave").hidden=done || (style==="text" && waiting);
-    $("pendingMark").hidden=!(style==="text" && value==="asr" && !fullWords);
-  }
+  syncFlowIndicators();
   $("check").hidden=!done || hud.dataset.finish!=="check";
   for (const b of document.querySelectorAll("[data-step]")) {
     if (b.dataset.step===value || (["fade","finished"].includes(value) && b.dataset.step==="done")) b.setAttribute("aria-current","step");
@@ -944,6 +1200,9 @@ function stopFlow(message="待回放") {
   playback=null;
   setStage("ready");
   drawFlow(rest);
+  paintOrb(flowOrb,rest,true);
+  paintHollow(flowHollow,rest,true);
+  paintMist(flowMist,rest,true);
   showWords("");
   $("flowStatus").textContent=message;
   $("stop").disabled=true;
@@ -966,6 +1225,20 @@ for (const id of ["raw","finalText"]) $(id).oninput=()=>{
   $("provenance").textContent="自定义文字仅在本页回放。";
   stopFlow(custom.raw.trim() ? "待回放" : "请填写 ASR 原文");
 };
+const suiteButtons=$("suiteField").querySelectorAll("button[data-suite]");
+const suiteCards=$("opticalGrid").querySelectorAll("[data-suite-card]");
+function setSuiteStyle(value) {
+  suiteStyle=value;
+  for (const button of suiteButtons) button.setAttribute("aria-pressed",String(button.dataset.suite===value));
+  for (const card of suiteCards) card.setAttribute("data-selected",String(card.dataset.suiteCard===value));
+  $("suiteNote").textContent=suiteNotes[value] || "";
+  syncFlowIndicators();
+}
+for (const button of suiteButtons) button.onclick=()=>setSuiteStyle(button.dataset.suite);
+for (const card of suiteCards) {
+  card.onclick=()=>setSuiteStyle(card.dataset.suiteCard);
+  card.onkeydown=e=>{ if (e.key==="Enter" || e.key===" ") { e.preventDefault(); setSuiteStyle(card.dataset.suiteCard); } };
+}
 const feedbackButtons=$("streamField").querySelectorAll("button[data-feedback]");
 function setStreamFeedback(value) {
   streamFeedback=value;
@@ -1064,6 +1337,9 @@ function updateFlow(now,dt,live) {
     if (!rimMeter.hidden) drawRim(heights,recentSignal);
     if (!threadMeter.hidden) drawThread(heights,recentSignal,dt);
     if (!$("flowWave").hidden) drawFlow(heights);
+    if (!flowOrb.hidden) paintOrb(flowOrb,heights,recentSignal);
+    if (!flowHollow.hidden) paintHollow(flowHollow,heights,recentSignal);
+    if (!flowMist.hidden) paintMist(flowMist,heights,recentSignal);
     if (tail && !reducedMotion.matches) {
       const opacity=.28+.68*clamp((Math.max(...heights)-MIN_PX)/(MAX_PX-MIN_PX));
       if (p.tailOpacity===undefined || Math.abs(opacity-p.tailOpacity)>.04) {
@@ -1140,6 +1416,10 @@ function tick() {
     }
     const heights=slower.sample(targets,dt);
     drawSlower(heights);
+    drawOptBars(heights);
+    paintOrb(optOrb,heights,input.hasSignal);
+    paintHollow(optHollow,heights,input.hasSignal);
+    paintMist(optMist,heights,input.hasSignal);
     paintHorizon(cmpHorizon,heights,input.hasSignal);
     const cmpAct=input.hasSignal ? overallActivity(heights) : 0;
     cmpThreadPhase+=dt*(1.8+8.5*cmpAct);
@@ -1179,6 +1459,7 @@ if (trial==="stream-first-word" || trial==="stream-edge") {
   if (trial==="stream-edge") streamFeedback="edge";
 }
 resetMeters();
+setSuiteStyle(suiteStyle);
 setStreamFeedback(streamFeedback);
 syncMode();
 loadExample();
