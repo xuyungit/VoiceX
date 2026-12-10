@@ -2,6 +2,11 @@
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
     "targets": ["nsis"],
+    "windows": {
+      "nsis": {
+        "installerHooks": "windows/hooks.nsh"
+      }
+    },
     "resources": {
       "../THIRD_PARTY_LICENSES": "THIRD_PARTY_LICENSES",
       "vendor/transcribe-cpp/windows-x86_64/*": "transcribe-cpp/",
