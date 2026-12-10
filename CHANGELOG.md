@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.22.0] - 2026-12-10
+
+### Added
+
+- Add `cohere-transcribe-2.0` and `cohere-transcribe-2.0-nano` presets for Cohere batch speech recognition.
+- Unify LLM model discovery and selection across providers, supporting refreshable model lists and custom model ID entry.
+
+### Changed
+
+- Redesign the dictation HUD with a unified luminous optical style: replace recording bars and the waiting spinner with a hollow soft halo responding to microphone input, transition to a centered bottom acoustic horizon while streaming text, switch to an ice-blue dual-arc halo while waiting for recognition, and replace the dictation translate chip with a champagne-gold optical light.
+- Modernize the VoiceX app icon across macOS, Windows, and the sidebar, unify tray glyphs, and adapt Windows tray icon contrast to light and dark taskbars.
+- Refresh bilingual README screenshots and documentation for the unified luminous HUD, updated icons, General settings, LLM settings, and Overview insights.
+
+### Fixed
+
+- Clear silent microphone input reliably, capture short speech bursts in the recording level meter, and fade the HUD out cleanly upon completion.
+
 ## [0.21.0] - 2026-12-09
 
 ### Added
