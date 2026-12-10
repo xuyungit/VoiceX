@@ -126,7 +126,7 @@ async fn exchange(
                 "type": "START",
                 "data": { "model": model(), "format": "pcm", "sample": SAMPLE_RATE },
             })
-            .to_string(),
+            .to_string().into(),
         ),
         AsrPhase::Handshake,
     )
@@ -190,7 +190,7 @@ async fn exchange(
                     phase = AsrPhase::Finalizing;
                     deadline.as_mut().reset(tokio::time::Instant::now() + FINALIZE_TIMEOUT);
                     if !pending_pcm.is_empty() {
-                        send(socket, Message::Binary(std::mem::take(&mut pending_pcm)), phase).await?;
+                        send(socket, Message::binary(std::mem::take(&mut pending_pcm)), phase).await?;
                     }
                     send(socket, control("FINISH"), phase).await?;
                 }
@@ -218,7 +218,7 @@ fn authorization_header(key: &str) -> Result<HeaderValue, AsrError> {
 }
 
 fn control(kind: &str) -> Message {
-    Message::Text(json!({ "type": kind }).to_string())
+    Message::Text(json!({ "type": kind }).to_string().into())
 }
 
 async fn send(socket: &mut WsStream, message: Message, phase: AsrPhase) -> Result<(), AsrError> {
@@ -350,19 +350,19 @@ mod tests {
             );
             assert_eq!(
                 ws.next().await.unwrap().unwrap(),
-                Message::Binary(2000_i16.to_le_bytes().repeat(1_600)),
+                Message::Binary(2000_i16.to_le_bytes().repeat(1_600).into()),
             );
             ws.send(Message::Text(
                 json!({
                     "type": "MID_TEXT", "err_no": 0, "result": "北京天"
                 })
-                .to_string(),
+                .to_string().into(),
             ))
             .await
             .unwrap();
             assert_eq!(
                 ws.next().await.unwrap().unwrap(),
-                Message::Binary(2000_i16.to_le_bytes().repeat(160)),
+                Message::Binary(2000_i16.to_le_bytes().repeat(160).into()),
             );
             assert_eq!(ws.next().await.unwrap().unwrap(), control("FINISH"));
             for (kind, text) in [
@@ -375,7 +375,7 @@ mod tests {
                     json!({
                         "type": kind, "err_no": 0, "result": text
                     })
-                    .to_string(),
+                    .to_string().into(),
                 ))
                 .await
                 .unwrap();
@@ -427,7 +427,7 @@ mod tests {
                     let frame = json!({
                         "err_no": -3004, "type": "FIN_TEXT", "err_msg": "auth failed", "sn": KEY,
                     });
-                    ws.send(Message::Text(frame.to_string())).await.unwrap();
+                    ws.send(Message::Text(frame.to_string().into())).await.unwrap();
                 }
                 ws.close(None).await.unwrap();
             };

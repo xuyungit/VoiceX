@@ -275,7 +275,7 @@ async fn handle_soniox_mock_connection(
                                         ],
                                         "finished": true
                                     })
-                                    .to_string(),
+                                    .to_string().into(),
                                 ))
                                 .await
                                 .map_err(|err| format!("send mock final failed: {err}"))?;
@@ -323,7 +323,7 @@ async fn handle_soniox_mock_connection(
                                     ],
                                     "finished": false
                                 })
-                                .to_string(),
+                                .to_string().into(),
                             ))
                             .await
                             .map_err(|err| format!("send mock partial failed: {err}"))?;
@@ -340,7 +340,7 @@ async fn handle_soniox_mock_connection(
                                     ],
                                     "finished": false
                                 })
-                                .to_string(),
+                                .to_string().into(),
                             ))
                             .await
                             .map_err(|err| format!("send mock partial failed: {err}"))?;
@@ -371,7 +371,7 @@ async fn send_mock_error(
                 "error_code": code,
                 "error_message": message
             })
-            .to_string(),
+            .to_string().into(),
         ))
         .await
         .map_err(|err| format!("send mock error failed: {err}"))?;

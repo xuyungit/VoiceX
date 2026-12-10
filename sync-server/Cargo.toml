@@ -44,5 +44,5 @@ voicex-sync-protocol = { path = "../sync-protocol" }
 
 [dev-dependencies]
 futures-util = "0.3"
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream"] }
 tempfile = "3"

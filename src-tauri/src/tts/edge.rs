@@ -659,7 +659,7 @@ async fn stream_audio(
     for message in messages {
         let Some(result) = cancellable(
             token,
-            tokio::time::timeout(IDLE_TIMEOUT, ws.send(Message::Text(message))),
+            tokio::time::timeout(IDLE_TIMEOUT, ws.send(Message::Text(message.into()))),
         )
         .await
         else {
@@ -1009,7 +1009,7 @@ mod tests {
             .status(200)
             .body(None)
             .unwrap();
-        let error = ws_error(WsError::Http(response), false, &EdgeClock::default());
+        let error = ws_error(WsError::Http(Box::new(response)), false, &EdgeClock::default());
         assert_eq!(error.retry_delay_ms(0), None);
         let detail = error.into_detail();
         assert!(detail.contains("HTTP 200 OK"));

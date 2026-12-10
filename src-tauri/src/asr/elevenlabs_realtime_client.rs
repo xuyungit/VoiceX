@@ -375,7 +375,7 @@ async fn send_audio_chunk(
     }
 
     ws_write
-        .send(Message::Text(payload.to_string()))
+        .send(Message::Text(payload.to_string().into()))
         .await
         .map_err(|e| {
             AsrError::ConnectionFailed(format!("ElevenLabs Realtime audio send failed: {e}"))
@@ -417,12 +417,12 @@ fn parse_json_message(message: Message, stage: &str) -> Result<Option<Value>, As
             ))
         }),
         Message::Binary(bin) => {
-            let text = String::from_utf8(bin).map_err(|e| {
+            let text = std::str::from_utf8(&bin).map_err(|e| {
                 AsrError::ProtocolError(format!(
                     "Invalid ElevenLabs Realtime {stage} UTF-8 binary event: {e}"
                 ))
             })?;
-            serde_json::from_str(&text).map(Some).map_err(|e| {
+            serde_json::from_str(text).map(Some).map_err(|e| {
                 AsrError::ProtocolError(format!(
                     "Invalid ElevenLabs Realtime {stage} JSON binary event: {e}"
                 ))

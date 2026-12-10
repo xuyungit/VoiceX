@@ -211,7 +211,7 @@ async fn stream_piece_at(
     ] {
         tokio::select! {
             _ = wait_for_cancel(token) => return Ok(()),
-            result = tokio::time::timeout(Duration::from_secs(20), ws.send(Message::Text(message))) => {
+            result = tokio::time::timeout(Duration::from_secs(20), ws.send(Message::Text(message.into()))) => {
                 result.map_err(|_| "DeepSeek TTS send timed out".to_string())?
                     .map_err(|e| e.to_string())?;
             }
@@ -238,7 +238,7 @@ async fn stream_piece_at(
                 if !bytes.is_empty() {
                     last_activity = std::time::Instant::now();
                     audio_bytes += bytes.len();
-                    if tx.send(bytes).is_err() {
+                    if tx.send(bytes.into()).is_err() {
                         return Ok(());
                     }
                 }
@@ -317,14 +317,14 @@ mod tests {
         for (events, success) in [
             (
                 vec![
-                    Message::Binary(vec![0, 0]),
+                    Message::Binary(vec![0, 0].into()),
                     Message::Text(r#"{"event":"finish","code":"success"}"#.into()),
                 ],
                 true,
             ),
             (
                 vec![
-                    Message::Binary(vec![0, 0]),
+                    Message::Binary(vec![0, 0].into()),
                     Message::Text(
                         r#"{"event":"finish","code":"service_error","message":"broken"}"#.into(),
                     ),
@@ -332,7 +332,7 @@ mod tests {
                 false,
             ),
             (
-                vec![Message::Binary(vec![0, 0]), Message::Close(None)],
+                vec![Message::Binary(vec![0, 0].into()), Message::Close(None)],
                 false,
             ),
             (

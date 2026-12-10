@@ -80,7 +80,7 @@ impl GeminiLiveClient {
         }
         tokio::select! {
             _ = cancel.cancelled() => return Ok(()),
-            result = tokio::time::timeout(Duration::from_secs(10), ws_stream.send(Message::Text(setup_message.to_string()))) => {
+            result = tokio::time::timeout(Duration::from_secs(10), ws_stream.send(Message::Text(setup_message.to_string().into()))) => {
                 result.map_err(|_| AsrError::ConnectionFailed("Gemini Live setup send timed out".into()))?
                     .map_err(|e| AsrError::ConnectionFailed(format!("Failed to send Gemini Live setup: {e}")))?;
             }
@@ -178,7 +178,7 @@ impl GeminiLiveClient {
         let mut final_deadline = None;
         let mut transcript_drain_deadline = None;
         // Treat the whole hotkey recording as one input activity.
-        let start = Message::Text(json!({"realtimeInput": {"activityStart": {}}}).to_string());
+        let start = Message::Text(json!({"realtimeInput": {"activityStart": {}}}).to_string().into());
         tokio::select! {
             _ = cancel.cancelled() => return Ok(()),
             result = tokio::time::timeout(Duration::from_secs(10), ws.send(start)) => {
@@ -215,7 +215,7 @@ impl GeminiLiveClient {
                     };
                     tokio::select! {
                         _ = cancel.cancelled() => return Ok(()),
-                        result = tokio::time::timeout(Duration::from_secs(10), ws.send(Message::Text(message.to_string()))) => {
+                        result = tokio::time::timeout(Duration::from_secs(10), ws.send(Message::Text(message.to_string().into()))) => {
                             result.map_err(|_| AsrError::ConnectionFailed("Gemini Live send timed out".into()))?
                                 .map_err(|e| AsrError::ConnectionFailed(e.to_string()))?;
                         }
@@ -437,12 +437,12 @@ fn parse_json_message(msg: Message, stage: &str) -> Result<Value, AsrError> {
             AsrError::ProtocolError(format!("Invalid Gemini Live {stage} JSON text event: {e}"))
         }),
         Message::Binary(bin) => {
-            let text = String::from_utf8(bin).map_err(|e| {
+            let text = std::str::from_utf8(&bin).map_err(|e| {
                 AsrError::ProtocolError(format!(
                     "Invalid Gemini Live {stage} UTF-8 binary event: {e}"
                 ))
             })?;
-            serde_json::from_str(&text).map_err(|e| {
+            serde_json::from_str(text).map_err(|e| {
                 AsrError::ProtocolError(format!(
                     "Invalid Gemini Live {stage} JSON binary event: {e}"
                 ))
@@ -835,13 +835,13 @@ mod tests {
                 }
                 if send_turn_complete {
                     server
-                        .send(Message::Text(json!({"serverContent":{"turnComplete":true}}).to_string()))
+                        .send(Message::Text(json!({"serverContent":{"turnComplete":true}}).to_string().into()))
                         .await
                         .unwrap();
                 }
                 for text in ["first words", "and the ending"] {
                     let payload = json!({"serverContent":{"inputTranscription":{"text":text}}});
-                    server.send(Message::Text(payload.to_string())).await.unwrap();
+                    server.send(Message::Text(payload.to_string().into())).await.unwrap();
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
             };

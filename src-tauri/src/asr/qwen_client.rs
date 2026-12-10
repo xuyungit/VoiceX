@@ -261,7 +261,7 @@ impl QwenRealtimeClient {
             log::info!("QWEN_DIAG outbound_session_update {}", session_update);
         }
         ws_write
-            .send(Message::Text(session_update.to_string()))
+            .send(Message::Text(session_update.to_string().into()))
             .await
             .map_err(|e| {
                 AsrError::ConnectionFailed(format!("Failed to send Qwen session.update: {e}"))
@@ -297,7 +297,7 @@ impl QwenRealtimeClient {
                 "audio": STANDARD.encode(pcm),
             });
             ws_write
-                .send(Message::Text(append_event.to_string()))
+                .send(Message::Text(append_event.to_string().into()))
                 .await
                 .map_err(|e| {
                     AsrError::ConnectionFailed(format!("Failed to send Qwen audio chunk: {e}"))
@@ -319,7 +319,7 @@ impl QwenRealtimeClient {
             log::info!("QWEN_DIAG outbound_session_finish {}", finish_event);
         }
         ws_write
-            .send(Message::Text(finish_event.to_string()))
+            .send(Message::Text(finish_event.to_string().into()))
             .await
             .map_err(|e| {
                 AsrError::ConnectionFailed(format!("Failed to send Qwen session.finish: {e}"))

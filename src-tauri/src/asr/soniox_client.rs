@@ -139,7 +139,7 @@ impl SonioxClient {
         }
 
         ws_write
-            .send(Message::Text(config_msg.to_string()))
+            .send(Message::Text(config_msg.to_string().into()))
             .await
             .map_err(|e| {
                 AsrError::ConnectionFailed(format!("Failed to send Soniox config: {e}"))
@@ -360,7 +360,7 @@ impl SonioxClient {
             };
             let mono_len = mono.len() as u64;
 
-            if let Err(e) = ws_write.send(Message::Binary(mono)).await {
+            if let Err(e) = ws_write.send(Message::Binary(mono.into())).await {
                 log::debug!("Soniox ASR audio send stopped: {e}");
                 writer_error = Some(
                     AsrError::ConnectionFailed(format!("Soniox ASR audio send failed: {e}"))
@@ -416,7 +416,7 @@ impl SonioxClient {
         if diagnostics_enabled {
             log::info!("SONIOX_DIAG sending end-of-audio");
         }
-        if let Err(e) = ws_write.send(Message::Text(String::new())).await {
+        if let Err(e) = ws_write.send(Message::Text(String::new().into())).await {
             return Err(AsrError::ConnectionFailed(format!(
                 "Soniox ASR failed to send end-of-audio: {e}"
             ))
@@ -668,7 +668,7 @@ mod tests {
                     let payload: Value = serde_json::from_str(&start).unwrap();
                     assert!(payload.get("api_key").is_none());
                     assert!(!start.contains(key));
-                    ws.send(Message::Text(json!({"finished":true}).to_string()))
+                    ws.send(Message::Text(json!({"finished":true}).to_string().into()))
                         .await
                         .unwrap();
                 }
@@ -681,7 +681,7 @@ mod tests {
                 ws.send(Message::Text(
                     build_soniox_config_message(&config, 16_000)
                         .unwrap()
-                        .to_string(),
+                        .to_string().into(),
                 ))
                 .await
                 .unwrap();

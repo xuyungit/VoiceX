@@ -87,7 +87,7 @@ impl OpenAIRealtimeClient {
             log::info!("OpenAI Realtime session.update payload: {}", session_update);
         }
         ws_write
-            .send(Message::Text(session_update.to_string()))
+            .send(Message::Text(session_update.to_string().into()))
             .await
             .map_err(|e| {
                 AsrError::ConnectionFailed(format!(
@@ -276,7 +276,7 @@ impl OpenAIRealtimeClient {
                 "audio": STANDARD.encode(mono),
             });
             ws_write
-                .send(Message::Text(audio_message.to_string()))
+                .send(Message::Text(audio_message.to_string().into()))
                 .await
                 .map_err(|e| {
                     AsrError::ConnectionFailed(format!(
@@ -306,7 +306,7 @@ impl OpenAIRealtimeClient {
                     json!({
                         "type": "input_audio_buffer.commit",
                     })
-                    .to_string(),
+                    .to_string().into(),
                 ))
                 .await
                 .map_err(|e| {
@@ -570,12 +570,12 @@ fn parse_json_message(msg: Message, stage: &str) -> Result<Value, AsrError> {
             ))
         }),
         Message::Binary(bin) => {
-            let text = String::from_utf8(bin).map_err(|e| {
+            let text = std::str::from_utf8(&bin).map_err(|e| {
                 AsrError::ProtocolError(format!(
                     "Invalid OpenAI Realtime {stage} UTF-8 binary event: {e}"
                 ))
             })?;
-            serde_json::from_str(&text).map_err(|e| {
+            serde_json::from_str(text).map_err(|e| {
                 AsrError::ProtocolError(format!(
                     "Invalid OpenAI Realtime {stage} JSON binary event: {e}"
                 ))

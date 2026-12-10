@@ -120,7 +120,7 @@ impl AsrClient {
         let full_payload_gzip = gzip_compress(&full_payload)?;
         let full_packet = encode_full_request(&full_payload_gzip);
         ws_write
-            .send(Message::Binary(full_packet))
+            .send(Message::Binary(full_packet.into()))
             .await
             .map_err(|e| AsrError::ConnectionFailed(format!("Send full request failed: {e}")))?;
         log::debug!("ASR full request sent");
@@ -336,7 +336,7 @@ impl AsrClient {
             };
             let compressed = gzip_compress(&pcm)?;
             let packet = encode_audio_packet(seq, &compressed, false);
-            if let Err(e) = ws_write.send(Message::Binary(packet)).await {
+            if let Err(e) = ws_write.send(Message::Binary(packet.into())).await {
                 return Err(AsrError::ConnectionFailed(format!(
                     "Send audio failed: {e}"
                 )));
@@ -352,7 +352,7 @@ impl AsrClient {
             last_audio.len()
         );
         ws_write
-            .send(Message::Binary(last))
+            .send(Message::Binary(last.into()))
             .await
             .map_err(|e| AsrError::ConnectionFailed(format!("Send last packet failed: {e}")))?;
 

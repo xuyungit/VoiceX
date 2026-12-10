@@ -26,7 +26,7 @@ path = "src/bin/voicex_sync_migrate.rs"
 
 [build-dependencies]
 tauri-build = { version = "2.8", features = [] }
-tonic-build = "0.12"
+tonic-prost-build = "0.14"
 protoc-bin-vendored = "3"
 
 [dependencies]
@@ -60,7 +60,7 @@ arboard = "3"
 flate2 = "1"
 
 # HTTP client (for LLM)
-reqwest = { version = "0.11", features = ["json", "multipart", "stream"] }
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "system-proxy", "http2", "charset", "json", "multipart", "stream", "query", "form"] }
 
 # Logging
 log = "0.4"
@@ -79,7 +79,7 @@ audiopus = { version = "0.3.0-rc.0", features = ["coder"] }
 audiopus_sys = { version = "0.2.2", features = ["static"] }
 ogg = "0.9"
 rand = "0.8"
-tokio-tungstenite = { version = "0.20", features = ["rustls-tls-webpki-roots"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 futures-util = "0.3"
 tokio-socks = "0.5"
 native-tls = "0.2"
@@ -87,9 +87,10 @@ tokio-native-tls = "0.3"
 ipnet = "2"
 
 # gRPC (Google Cloud Speech-to-Text V2)
-tonic = { version = "0.12", features = ["tls", "tls-native-roots", "transport"] }
-prost = "0.13"
-prost-types = "0.13"
+tonic = { version = "0.14", features = ["tls-ring", "tls-native-roots", "transport"] }
+tonic-prost = "0.14"
+prost = "0.14"
+prost-types = "0.14"
 tokio-stream = "0.1"
 
 # JWT signing for Google Service Account auth
@@ -121,9 +122,6 @@ sys-locale = "0.3"
 
 # In-app update (official release builds only; see src/updater.rs).
 tauri-plugin-updater = "2.14.1"
-# Share the updater's reqwest 0.13 with model downloads and enable system proxy
-# support so both honour macOS/Windows proxy settings.
-reqwest-updater-proxy = { package = "reqwest", version = "0.13", default-features = false, features = ["system-proxy"] }
 # Runtime dynamic loading for the bundled transcribe.cpp C ABI library.
 libloading = "0.8"
 

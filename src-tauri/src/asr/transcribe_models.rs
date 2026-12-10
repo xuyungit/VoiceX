@@ -742,12 +742,7 @@ impl TranscribeModels {
         source: TranscribeSource,
         cancel: &CancellationToken,
     ) -> Result<(), String> {
-        let client = reqwest_updater_proxy::Client::builder()
-            .user_agent("VoiceX-Models")
-            .connect_timeout(Duration::from_secs(10))
-            .read_timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|e| e.to_string())?;
+        let client = super::model_download::client()?;
         let mut completed = 0;
         for file in &spec.files {
             let mut last = Instant::now();

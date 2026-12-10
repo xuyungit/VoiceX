@@ -101,7 +101,7 @@ fn main() {
     watch_git_commit();
 
     // Compile Google Cloud Speech-to-Text V2 proto files
-    tonic_build::configure()
+    tonic_prost_build::configure()
         .build_server(false)
         .compile_protos(
             &[

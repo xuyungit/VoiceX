@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use reqwest_updater_proxy::{header::HeaderValue, redirect, ClientBuilder};
+use reqwest::{header::HeaderValue, redirect, ClientBuilder};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
@@ -497,6 +497,7 @@ pub async fn check(app: &AppHandle) -> Result<UpdateStatus, String> {
 
 fn configure_update_client(client: ClientBuilder) -> ClientBuilder {
     client
+        .tls_backend_rustls()
         .user_agent(USER_AGENT)
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(READ_TIMEOUT)
@@ -692,7 +693,7 @@ fn merge_release_history(
 }
 
 async fn fetch_mirror_release_history(
-    client: &reqwest_updater_proxy::Client,
+    client: &reqwest::Client,
     url: &str,
 ) -> Result<Vec<ReleaseNoteEntry>, String> {
     let response = client
@@ -717,7 +718,7 @@ async fn fetch_mirror_release_history(
 }
 
 async fn fetch_github_release_history(
-    client: &reqwest_updater_proxy::Client,
+    client: &reqwest::Client,
     url: &str,
 ) -> Result<Vec<ReleaseNoteEntry>, String> {
     let response = client
@@ -751,7 +752,7 @@ async fn fetch_release_history_from(
     mirror_url: &str,
     github_url: Option<&str>,
 ) -> Result<Vec<ReleaseNoteEntry>, String> {
-    let client = configure_update_client(reqwest_updater_proxy::Client::builder())
+    let client = configure_update_client(reqwest::Client::builder())
         .build()
         .map_err(|err| err.to_string())?;
     match fetch_mirror_release_history(&client, mirror_url).await {

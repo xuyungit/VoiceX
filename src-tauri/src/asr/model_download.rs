@@ -9,8 +9,18 @@ use tokio_util::sync::CancellationToken;
 
 use super::managed_models::ModelFile;
 
+pub(super) fn client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .tls_backend_rustls()
+        .user_agent("VoiceX-Models")
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|err| err.to_string())
+}
+
 pub(super) async fn download_file(
-    client: &reqwest_updater_proxy::Client,
+    client: &reqwest::Client,
     url: &str,
     path: &Path,
     spec: &ModelFile,
@@ -153,7 +163,7 @@ mod tests {
         let path = directory.path().join("weights");
         tokio::fs::write(&path, b"abc").await.unwrap();
         let (url, task) = server("HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\nContent-Range: bytes 3-5/6\r\nConnection: close\r\n\r\ndef").await;
-        let client = reqwest_updater_proxy::Client::builder()
+        let client = reqwest::Client::builder()
             .no_proxy()
             .build()
             .unwrap();
@@ -182,7 +192,7 @@ mod tests {
         tokio::fs::write(&path, b"abc").await.unwrap();
         let (url, task) =
             server("HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nabcdef").await;
-        let client = reqwest_updater_proxy::Client::builder()
+        let client = reqwest::Client::builder()
             .no_proxy()
             .build()
             .unwrap();
@@ -207,7 +217,7 @@ mod tests {
         let path = directory.path().join("weights");
         tokio::fs::write(&path, b"abcdeg").await.unwrap();
         assert!(download_file(
-            &reqwest_updater_proxy::Client::new(),
+            &reqwest::Client::new(),
             "http://127.0.0.1:1",
             &path,
             &spec(),
@@ -241,7 +251,7 @@ mod tests {
         let target = path.clone();
         let download = tokio::spawn(async move {
             let mut received = Some(received);
-            let client = reqwest_updater_proxy::Client::builder()
+            let client = reqwest::Client::builder()
                 .no_proxy()
                 .build()
                 .unwrap();

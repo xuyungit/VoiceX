@@ -522,14 +522,14 @@ mod tests {
                     .unwrap();
                 assert_eq!(
                     server.next().await.unwrap().unwrap(),
-                    Message::Binary(vec![42; FRAME_BYTES])
+                    Message::Binary(vec![42; FRAME_BYTES].into())
                 );
                 let first_frame = Instant::now();
                 server.send(Message::Text(partial.into())).await.unwrap();
                 server.send(Message::Text(stable.into())).await.unwrap();
                 assert_eq!(
                     server.next().await.unwrap().unwrap(),
-                    Message::Binary(vec![42; 2])
+                    Message::Binary(vec![42; 2].into())
                 );
                 assert!(first_frame.elapsed() >= Duration::from_millis(150));
                 assert_eq!(
