@@ -54,7 +54,7 @@ tempfile = "3"
 same-file = "1"
 
 # Clipboard
-arboard = "3"
+arboard = "3.7"
 
 # Compression (for ASR protocol)
 flate2 = "1"
@@ -71,10 +71,10 @@ uuid = { version = "1", features = ["v4"] }
 unicode-segmentation = "1"
 
 # Audio capture
-cpal = "0.16"
+cpal = "0.18"
 # MP3 decoding for cloud speech playback. Pure Rust and cross-platform, unlike
 # AudioToolbox; only the mp3 decoder is pulled in.
-symphonia = { version = "0.5", default-features = false, features = ["mp3"] }
+symphonia = { version = "0.6", default-features = false, features = ["mp3"] }
 opusic-c = "1.6.1"
 bytemuck = "1.24"
 ogg = "0.9"

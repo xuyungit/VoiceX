@@ -126,7 +126,7 @@ fn play_ready_chime_blocking(cancellation: &CancellationToken) -> Result<(), Str
         .map_err(|e| format!("default output config unavailable: {e}"))?;
     let sample_format = default_config.sample_format();
     let config: cpal::StreamConfig = default_config.into();
-    let sample_rate = config.sample_rate.0;
+    let sample_rate = config.sample_rate;
     let channels = config.channels.max(1) as usize;
 
     let mut samples = render_ready_chime(sample_rate);
@@ -139,7 +139,7 @@ fn play_ready_chime_blocking(cancellation: &CancellationToken) -> Result<(), Str
     let finished = Arc::new(AtomicBool::new(false));
     let stream = build_output_stream(
         &device,
-        &config,
+        config,
         sample_format,
         channels,
         samples,
@@ -171,7 +171,7 @@ fn play_ready_chime_blocking(cancellation: &CancellationToken) -> Result<(), Str
 
 fn build_output_stream(
     device: &cpal::Device,
-    config: &cpal::StreamConfig,
+    config: cpal::StreamConfig,
     format: SampleFormat,
     channels: usize,
     samples: Vec<f32>,

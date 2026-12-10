@@ -19,6 +19,13 @@ pub struct AudioDevice {
 /// Special UID representing "follow system default"
 pub const SYSTEM_DEFAULT_UID: &str = "__system_default__";
 
+pub(super) fn device_name(device: &Device) -> Option<String> {
+    device
+        .description()
+        .ok()
+        .map(|description| description.name().to_owned())
+}
+
 /// Manages audio input devices
 pub struct AudioInputDeviceManager;
 
@@ -26,7 +33,7 @@ impl AudioInputDeviceManager {
     /// Get list of available input devices, with "System Default" as first option
     pub fn get_devices() -> Vec<AudioDevice> {
         let host = cpal::default_host();
-        let default_name = host.default_input_device().and_then(|d| d.name().ok());
+        let default_name = host.default_input_device().as_ref().and_then(device_name);
 
         let mut result = vec![AudioDevice {
             uid: SYSTEM_DEFAULT_UID.to_string(),
@@ -37,7 +44,7 @@ impl AudioInputDeviceManager {
         match host.input_devices() {
             Ok(devices) => {
                 result.extend(devices.filter_map(|device| {
-                    let name = device.name().ok()?;
+                    let name = device_name(&device)?;
                     let is_current_default =
                         default_name.as_ref().map(|n| n == &name).unwrap_or(false);
 
@@ -99,7 +106,7 @@ impl AudioInputDeviceManager {
         if let Some(uid) = preferred_uid {
             if uid != SYSTEM_DEFAULT_UID {
                 if let Some(device) = devices.iter().find_map(|device| {
-                    let name = device.name().ok()?;
+                    let name = device_name(device)?;
                     if name == uid {
                         Some(device.clone())
                     } else {

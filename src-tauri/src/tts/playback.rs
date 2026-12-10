@@ -7,9 +7,8 @@
 //! the whole response first would put those five seconds of silence in front of
 //! every long read.
 //!
-//! [`Playback`] owns a `cpal` output stream, which is `!Send`, so one synthesis
-//! creates it, feeds it, and drops it all on the same thread. Other threads stop
-//! it through the `Send` [`PlaybackHandle`].
+//! Each synthesis owns a [`Playback`] output stream. Other threads stop it
+//! through the [`PlaybackHandle`].
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -129,7 +128,7 @@ pub fn negotiate_sample_rate_among(candidates: &[u32]) -> Result<u32, PlaybackEr
         .ok_or(PlaybackError::NoDevice)?;
 
     if let Ok(default) = device.default_output_config() {
-        let rate = default.sample_rate().0;
+        let rate = default.sample_rate();
         if candidates.contains(&rate) {
             return Ok(rate);
         }
@@ -145,7 +144,7 @@ pub fn negotiate_sample_rate_among(candidates: &[u32]) -> Result<u32, PlaybackEr
         .copied()
         .find(|rate| {
             supported.iter().any(|config| {
-                config.min_sample_rate().0 <= *rate && *rate <= config.max_sample_rate().0
+                config.min_sample_rate() <= *rate && *rate <= config.max_sample_rate()
             })
         })
         .ok_or(PlaybackError::NoUsableSampleRate)
@@ -278,7 +277,7 @@ impl Playback {
         let channels = default.channels() as usize;
         let config = cpal::StreamConfig {
             channels: default.channels(),
-            sample_rate: cpal::SampleRate(sample_rate),
+            sample_rate,
             buffer_size: cpal::BufferSize::Default,
         };
 
@@ -302,7 +301,7 @@ impl Playback {
                 let cb_shared = shared.clone();
                 let mut local: VecDeque<f32> = VecDeque::new();
                 device.build_output_stream(
-                    &config,
+                    config,
                     move |out: &mut [f32], _: &cpal::OutputCallbackInfo| {
                         fill(&cb_shared, &mut local, out, channels, |sample, slot| {
                             *slot = sample;
@@ -316,7 +315,7 @@ impl Playback {
                 let cb_shared = shared.clone();
                 let mut local: VecDeque<f32> = VecDeque::new();
                 device.build_output_stream(
-                    &config,
+                    config,
                     move |out: &mut [i16], _: &cpal::OutputCallbackInfo| {
                         fill(&cb_shared, &mut local, out, channels, |sample, slot| {
                             *slot = (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;

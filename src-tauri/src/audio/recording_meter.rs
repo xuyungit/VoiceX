@@ -26,7 +26,7 @@ pub(super) struct RecordingSpectrum {
     window: Vec<f32>,
     bins: [usize; 6],
     pcm: Vec<i16>,
-    scratch: Vec<Complex>,
+    scratch: Vec<Complex<f32>>,
     cursor: usize,
     hop: usize,
     until_next: usize,

@@ -14,13 +14,11 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::DecoderOptions;
+use symphonia::core::codecs::{audio::AudioDecoderOptions, CodecParameters};
 use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::{probe::Hint, FormatOptions, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
 
 use super::CancelToken;
 
@@ -192,30 +190,37 @@ pub fn decode_mp3_stream(
     hint.with_extension("mp3");
     hint.mime_type("audio/mpeg");
 
-    let probed = symphonia::default::get_probe()
-        .format(
+    let mut format = symphonia::default::get_probe()
+        .probe(
             &hint,
             stream,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
+            FormatOptions::default(),
+            MetadataOptions::default(),
         )
         .map_err(|err| DecodeError::Decode(err.to_string()))?;
 
-    let mut format = probed.format;
-    let track = format.default_track().ok_or(DecodeError::NoTrack)?;
+    let track = format
+        .default_track(TrackType::Audio)
+        .ok_or(DecodeError::NoTrack)?;
     let track_id = track.id;
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(CodecParameters::audio)
+        .ok_or(DecodeError::NoTrack)?;
     let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
+        .make_audio_decoder(params, &AudioDecoderOptions::default())
         .map_err(|err| DecodeError::UnsupportedCodec(err.to_string()))?;
 
-    let mut interleaved: Option<SampleBuffer<f32>> = None;
+    let mut interleaved = Vec::<f32>::new();
     let mut mono: Vec<f32> = Vec::new();
     let mut total = 0u64;
 
     loop {
         let packet = match format.next_packet() {
-            Ok(packet) => packet,
+            Ok(Some(packet)) => packet,
             // The producer closed the channel: a clean end of stream.
+            Ok(None) => break,
             Err(SymphoniaError::IoError(err)) if err.kind() == io::ErrorKind::UnexpectedEof => {
                 break
             }
@@ -223,7 +228,7 @@ pub fn decode_mp3_stream(
             Err(err) => return Err(DecodeError::Decode(err.to_string())),
         };
 
-        if packet.track_id() != track_id {
+        if packet.track_id != track_id {
             continue;
         }
 
@@ -240,34 +245,32 @@ pub fn decode_mp3_stream(
             Err(err) => return Err(DecodeError::Decode(err.to_string())),
         };
 
-        let spec = *audio.spec();
-        if spec.rate != requested_rate {
+        let spec = audio.spec();
+        if spec.rate() != requested_rate {
             return Err(DecodeError::SampleRateMismatch {
                 requested: requested_rate,
-                actual: spec.rate,
+                actual: spec.rate(),
             });
         }
 
-        let channels = spec.channels.count().max(1);
-        let buffer =
-            interleaved.get_or_insert_with(|| SampleBuffer::new(audio.capacity() as u64, spec));
-        buffer.copy_interleaved_ref(audio);
-        let samples = buffer.samples();
+        let channels = spec.channels().count().max(1);
+        audio.copy_to_vec_interleaved(&mut interleaved);
 
         // Providers send mono today, but a stereo voice would otherwise play at
         // double speed through the mono-oriented playback path.
-        mono.clear();
-        if channels == 1 {
-            mono.extend_from_slice(samples);
+        let samples = if channels == 1 {
+            &interleaved
         } else {
-            mono.reserve(samples.len() / channels);
-            for frame in samples.chunks_exact(channels) {
+            mono.clear();
+            mono.reserve(interleaved.len() / channels);
+            for frame in interleaved.chunks_exact(channels) {
                 mono.push(frame.iter().sum::<f32>() / channels as f32);
             }
-        }
+            &mono
+        };
 
-        total += mono.len() as u64;
-        if !on_samples(&mono) {
+        total += samples.len() as u64;
+        if !on_samples(samples) {
             return Ok(total);
         }
     }

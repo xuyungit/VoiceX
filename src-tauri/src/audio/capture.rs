@@ -18,7 +18,7 @@ use std::{
 use chrono::Utc;
 use cpal::{
     traits::{DeviceTrait, StreamTrait},
-    SampleFormat, SampleRate, StreamConfig,
+    SampleFormat, Stream, StreamConfig,
 };
 use ogg::writing::{PacketWriteEndInfo, PacketWriter};
 use opusic_c::{Application, Channels, Encoder as OpusEncoder, SampleRate as OpusSampleRate};
@@ -27,7 +27,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{self, Receiver, Sender};
 
 use super::{
-    device::AudioInputDeviceManager, recording_meter::RecordingSpectrum, resample::LinearResampler,
+    device::{device_name, AudioInputDeviceManager},
+    recording_meter::RecordingSpectrum,
+    resample::LinearResampler,
     AudioChunker, MicrophoneLevel,
 };
 
@@ -83,7 +85,7 @@ enum WorkerCommand {
 }
 
 struct ActiveCapture {
-    stream: Option<SendableStream>,
+    stream: Option<Stream>,
     callback_state: Arc<CallbackState>,
     stop_tx: std_mpsc::Sender<WorkerCommand>,
     worker: Option<JoinHandle<WorkerOutput>>,
@@ -95,7 +97,7 @@ impl Drop for ActiveCapture {
     fn drop(&mut self) {
         self.callback_state.running.store(false, Ordering::SeqCst);
         if let Some(stream) = self.stream.take() {
-            let _ = stream.0.pause();
+            let _ = stream.pause();
             drop(stream);
         }
         let _ = self.stop_tx.send(WorkerCommand::Stop);
@@ -104,10 +106,6 @@ impl Drop for ActiveCapture {
         }
     }
 }
-
-struct SendableStream(cpal::Stream);
-unsafe impl Send for SendableStream {}
-unsafe impl Sync for SendableStream {}
 
 /// Lock-free state shared with the real-time cpal input callback.
 struct CallbackState {
@@ -679,25 +677,25 @@ impl AudioCaptureService {
             let session_protocol = windows_session_protocol();
             log::info!("Windows audio session protocol: {:?}", session_protocol);
             StreamConfig {
-                buffer_size: windows_input_buffer_size(config.sample_rate.0, session_protocol),
+                buffer_size: windows_input_buffer_size(config.sample_rate, session_protocol),
                 ..config
             }
         };
         let input_channels = config.channels;
-        let device_name = device.name().unwrap_or_default();
+        let device_name = device_name(&device).unwrap_or_default();
 
-        let chunk_bytes = bytes_per_ms(config.sample_rate.0, self.config.chunk_ms);
+        let chunk_bytes = bytes_per_ms(config.sample_rate, self.config.chunk_ms);
         let chunker = AudioChunker::new(chunk_bytes);
 
         let file_sink = if let Some(dir) = recordings_dir {
-            Some(OggOpusSink::create(dir, config.sample_rate.0)?)
+            Some(OggOpusSink::create(dir, config.sample_rate)?)
         } else {
             None
         };
 
         let wav_sink = if let Some(dir) = recordings_dir {
             if is_debug_wav_enabled() {
-                match WavSink::create(dir, config.sample_rate.0, output_channels) {
+                match WavSink::create(dir, config.sample_rate, output_channels) {
                     Ok(sink) => {
                         log::info!("Debug WAV recording enabled: {}", sink.path.display());
                         Some(sink)
@@ -720,20 +718,20 @@ impl AudioCaptureService {
         let stop_tx = raw_tx.clone();
         let file_path = file_sink.as_ref().map(|sink| sink.path.clone());
         let debug_wav_path = wav_sink.as_ref().map(|wav| wav.path.clone());
-        let callback_state = Arc::new(CallbackState::new(config.sample_rate.0));
+        let callback_state = Arc::new(CallbackState::new(config.sample_rate));
         let (producer, opening_silence) =
             CallbackProducer::new(raw_tx, Arc::clone(&callback_state), device_name.clone());
 
-        let stream = match Self::build_stream(device, config.clone(), sample_format, producer) {
+        let stream = match Self::build_stream(device, config, sample_format, producer) {
             Ok(stream) => stream,
             Err(err) => {
                 cleanup_unused_sinks(file_sink, wav_sink);
                 return Err(err);
             }
         };
-        if let Err(e) = stream.0.play() {
+        if let Err(e) = stream.play() {
             callback_state.running.store(false, Ordering::SeqCst);
-            let _ = stream.0.pause();
+            let _ = stream.pause();
             drop(stream);
             cleanup_unused_sinks(file_sink, wav_sink);
             return Err(AudioCaptureError::StartFailed(format!(
@@ -758,7 +756,7 @@ impl AudioCaptureService {
             Ok(handle) => handle,
             Err(err) => {
                 callback_state.running.store(false, Ordering::SeqCst);
-                let _ = stream.0.pause();
+                let _ = stream.pause();
                 drop(stream);
                 if let Some(path) = file_path.as_deref() {
                     remove_incomplete_recording(path);
@@ -778,13 +776,13 @@ impl AudioCaptureService {
             callback_state,
             stop_tx,
             worker: Some(worker),
-            sample_rate: config.sample_rate.0,
+            sample_rate: config.sample_rate,
             channels: output_channels,
         });
 
         log::info!(
             "Audio input opened ({} Hz, {} ch in -> {} ch out, format={:?}, buffer={:?}, device={:?})",
-            config.sample_rate.0,
+            config.sample_rate,
             input_channels,
             output_channels,
             sample_format,
@@ -797,7 +795,7 @@ impl AudioCaptureService {
             level_receiver: level_rx,
             opening_silence,
             file_path,
-            sample_rate: config.sample_rate.0,
+            sample_rate: config.sample_rate,
             channels: output_channels,
         })
     }
@@ -812,7 +810,7 @@ impl AudioCaptureService {
         // Pause the stream first so the audio backend stops invoking callbacks
         // and releases the device cleanly on macOS.
         if let Some(stream) = active.stream.take() {
-            if let Err(e) = stream.0.pause() {
+            if let Err(e) = stream.pause() {
                 log::warn!("Failed to pause audio stream: {}", e);
             }
             active.callback_state.running.store(false, Ordering::SeqCst);
@@ -980,11 +978,11 @@ impl AudioCaptureService {
             .map_err(|_| AudioCaptureError::NoDevice)?;
 
         let config_for_rate = |range: &cpal::SupportedStreamConfigRange, rate: u32| {
-            range.try_with_sample_rate(SampleRate(rate)).map(|_| {
+            range.try_with_sample_rate(rate).map(|_| {
                 (
                     StreamConfig {
                         channels: range.channels(),
-                        sample_rate: SampleRate(rate),
+                        sample_rate: rate,
                         buffer_size: cpal::BufferSize::Default,
                     },
                     range.sample_format(),
@@ -994,7 +992,7 @@ impl AudioCaptureService {
 
         #[cfg(target_os = "windows")]
         {
-            let default_rate = default_config.sample_rate().0;
+            let default_rate = default_config.sample_rate();
             let default_format = default_config.sample_format();
 
             // Prefer the device default on Windows to avoid low-quality resampling paths.
@@ -1054,7 +1052,7 @@ impl AudioCaptureService {
         config: StreamConfig,
         sample_format: SampleFormat,
         producer: CallbackProducer,
-    ) -> Result<SendableStream, AudioCaptureError> {
+    ) -> Result<Stream, AudioCaptureError> {
         match sample_format {
             SampleFormat::I8 => {
                 Self::build_typed_stream::<i8, _>(device, config, producer, |s| {
@@ -1116,7 +1114,7 @@ impl AudioCaptureService {
         config: StreamConfig,
         mut producer: CallbackProducer,
         to_f32: F,
-    ) -> Result<SendableStream, AudioCaptureError>
+    ) -> Result<Stream, AudioCaptureError>
     where
         T: cpal::SizedSample,
         F: Fn(&T) -> f32 + Send + 'static,
@@ -1124,7 +1122,7 @@ impl AudioCaptureService {
         let channels = config.channels as usize;
         let stream = device
             .build_input_stream(
-                &config,
+                config,
                 move |data: &[T], _: &cpal::InputCallbackInfo| {
                     process_input(data, channels, &mut producer, &to_f32);
                 },
@@ -1137,7 +1135,7 @@ impl AudioCaptureService {
                 AudioCaptureError::StartFailed(format!("Failed to build stream: {}", e))
             })?;
 
-        Ok(SendableStream(stream))
+        Ok(stream)
     }
 }
 
