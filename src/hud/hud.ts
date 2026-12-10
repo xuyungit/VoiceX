@@ -954,16 +954,17 @@ function updateIntent(intent?: string) {
   renderTranscript();
 }
 
-/// The chip labels what the HUD is currently doing.
+/// The chip and optical accent that signal what the HUD is currently doing.
 ///
-/// While reading it must not show a dictation intent: "助手" is left over from
-/// whatever the last dictation did, and reading has no intent of that kind.
-/// Dictation's default intent shows no chip at all; only translation, which
-/// changes what gets typed, is worth the space.
+/// Reading keeps a compact chip so selected text and clipboard sources stay
+/// distinct. Dictation shows no interior chip at all (which would shift as the
+/// centered capsule grows); translation mode is expressed purely through the
+/// warm champagne-gold optical light (`body.translate-intent`).
 function renderIntentChip() {
   if (!intentChip) return;
 
   if (isReadingMode()) {
+    document.body.classList.remove("translate-intent");
     if (readingKind === "translate") {
       intentChip.textContent = t(
         readingSource === "clipboard" ? "translateClipboardChip" : "translateReadChip",
@@ -978,13 +979,9 @@ function renderIntentChip() {
     return;
   }
 
-  if (currentIntent === "translate_en") {
-    intentChip.textContent = t("translateEn");
-    intentChip.classList.add("translate");
-  } else {
-    intentChip.textContent = "";
-    intentChip.classList.remove("translate");
-  }
+  intentChip.textContent = "";
+  intentChip.classList.remove("translate");
+  document.body.classList.toggle("translate-intent", currentIntent === "translate_en");
 }
 
 /// The capsule is fading out (`hud:exit`). The session behind it has already

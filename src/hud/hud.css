@@ -43,8 +43,8 @@
 
     --hud-chip-text: rgba(255, 255, 255, 0.66);
     --hud-chip-fill: rgba(255, 255, 255, 0.08);
-    --hud-chip-translate-text: #86efac;
-    --hud-chip-translate-fill: rgba(52, 199, 89, 0.16);
+    --hud-chip-translate-text: #f9d67a;
+    --hud-chip-translate-fill: rgba(249, 214, 122, 0.14);
 }
 
 * {
@@ -217,6 +217,22 @@ body.correcting .icon-wait {
     );
 }
 
+/* Translation dictation (Scheme T2): express translate mode purely through soft
+   champagne-gold optical light rather than an interior badge. */
+body.translate-intent.recognizing .icon-wait,
+body.translate-intent.correcting .icon-wait {
+    background: conic-gradient(
+        from 0deg,
+        rgba(238, 186, 82, 0.16) 0deg,
+        rgba(255, 245, 212, 0.92) 70deg,
+        rgba(238, 186, 82, 0.16) 150deg,
+        rgba(238, 186, 82, 0.16) 180deg,
+        rgba(255, 245, 212, 0.92) 250deg,
+        rgba(238, 186, 82, 0.16) 330deg,
+        rgba(238, 186, 82, 0.16) 360deg
+    );
+}
+
 @keyframes wait-turn {
     to { transform: rotate(1turn); }
 }
@@ -310,6 +326,17 @@ body.correcting:not(.compact-read-mode):not(.caption-mode) .text-area {
 
 body.correcting:not(.compact-read-mode):not(.caption-mode) .text-area span {
     color: transparent;
+}
+
+body.translate-intent.correcting:not(.compact-read-mode):not(.caption-mode) .text-area {
+    background-image: linear-gradient(105deg,
+            rgba(255, 255, 255, 0.56) 0%,
+            rgba(255, 255, 255, 0.56) 36%,
+            rgba(253, 230, 138, 0.84) 44%,
+            #fffbeb 50%,
+            rgba(253, 230, 138, 0.84) 56%,
+            rgba(255, 255, 255, 0.56) 64%,
+            rgba(255, 255, 255, 0.56) 100%);
 }
 
 @keyframes shimmer {
@@ -440,6 +467,28 @@ body.error .text-area {
     opacity: var(--horizon-opacity, 0.18);
 }
 
+body.translate-intent .horizon-glow {
+    background: radial-gradient(
+        ellipse 58% 100% at 50% 100%,
+        rgba(253, 230, 138, 0.52),
+        rgba(238, 186, 82, 0.16) 52%,
+        transparent 76%
+    );
+}
+
+body.translate-intent .horizon-line {
+    background: linear-gradient(
+        90deg,
+        transparent 0%,
+        rgba(238, 186, 82, 0.92) 18%,
+        #f9d67a 44%,
+        #fffbeb 50%,
+        #f9d67a 56%,
+        rgba(238, 186, 82, 0.92) 82%,
+        transparent 100%
+    );
+}
+
 @keyframes horizon-in {
     from {
         opacity: 0.25;
@@ -499,6 +548,26 @@ body.error .text-area {
     );
     transform: translate(-50%, -50%) scale(var(--hollow-scale, 0.34));
     opacity: var(--hollow-op, 0.2);
+}
+
+body.translate-intent .halo-meter .hollow-outer {
+    background: radial-gradient(
+        circle,
+        rgba(253, 230, 138, 0.36) 0%,
+        rgba(238, 186, 82, 0.14) 52%,
+        transparent 76%
+    );
+}
+
+body.translate-intent .halo-meter .hollow-ring {
+    background: radial-gradient(
+        circle,
+        rgba(253, 230, 138, 0.12) 0%,
+        rgba(253, 230, 138, 0.18) 24%,
+        rgba(255, 244, 206, 0.84) 44%,
+        rgba(238, 186, 82, 0.28) 66%,
+        transparent 86%
+    );
 }
 
 .waveform-bars {
