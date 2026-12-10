@@ -1194,6 +1194,10 @@ const enUS = {
     permissionsNote: 'The current grants as the system reports them. Changes made in System Settings show up when you come back to VoiceX.'
   },
   about: {
+    tagline: 'Cross-platform desktop voice workspace',
+    github: 'GitHub',
+    allReleases: 'Releases',
+    viewAllReleases: 'View all releases',
     version: 'Version',
     buildInfo: 'Build info',
     build: 'Build',
@@ -1216,6 +1220,7 @@ const enUS = {
     updateLastChecked: 'Last checked {time}',
     updateCheckNow: 'Check now',
     updateNotesTitle: 'What\'s new in {version}',
+    updateNotesMultiTitle: 'What\'s new through {version} ({count} releases)',
     updatePublished: 'Published {time}',
     updateInstall: 'Install and restart',
     updateRefreshed: 'Update information has been refreshed. Review the latest version and release notes, then click install again.',

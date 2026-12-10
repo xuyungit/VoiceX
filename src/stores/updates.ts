@@ -12,10 +12,17 @@ export type UpdatePhase =
   | 'installing'
   | 'error'
 
+export interface ReleaseNoteEntry {
+  version: string
+  notes: string | null
+  publishedAt: number | null
+}
+
 export interface AvailableUpdate {
   version: string
   notes: string | null
   publishedAt: number | null
+  releases?: ReleaseNoteEntry[]
 }
 
 export interface UpdateStatus {

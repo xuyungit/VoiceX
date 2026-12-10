@@ -1194,6 +1194,10 @@ const zhCN = {
     permissionsNote: '这里显示系统当前的授权状态。在系统设置中做的更改会在回到 VoiceX 时更新。'
   },
   about: {
+    tagline: '跨平台桌面语音工作台',
+    github: 'GitHub',
+    allReleases: '全部版本',
+    viewAllReleases: '查看全部版本',
     version: '版本',
     buildInfo: '构建信息',
     build: '构建',
@@ -1216,6 +1220,7 @@ const zhCN = {
     updateLastChecked: '上次检查：{time}',
     updateCheckNow: '立即检查',
     updateNotesTitle: '{version} 更新内容',
+    updateNotesMultiTitle: '{version} 等 {count} 个版本更新内容',
     updatePublished: '发布于 {time}',
     updateInstall: '安装并重启',
     updateRefreshed: '更新信息已刷新，请查看最新版本及更新内容，再次点击安装。',

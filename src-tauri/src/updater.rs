@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reqwest_updater_proxy::{header::HeaderValue, redirect, ClientBuilder};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Update, UpdaterBuilder, UpdaterExt};
@@ -44,6 +44,9 @@ const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// requests can be told apart from browser downloads.
 const USER_AGENT: &str = "VoiceX-Updater";
 const MIRROR_MANIFEST: &str = "https://dl.wddgxs.com/latest.json";
+const MIRROR_RELEASES_HISTORY: &str = "https://dl.wddgxs.com/releases.json";
+const GITHUB_RELEASES_API: &str =
+    "https://api.github.com/repos/xuyungit/VoiceX/releases?per_page=20";
 const INSTALL_TOKEN_HEADER: &str = "x-voicex-install-token";
 
 /// Error codes the UI translates; any other error text comes from the plugin
@@ -75,6 +78,15 @@ impl Phase {
     }
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseNoteEntry {
+    pub version: String,
+    pub notes: Option<String>,
+    /// Unix seconds.
+    pub published_at: Option<i64>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AvailableUpdate {
@@ -82,6 +94,8 @@ pub struct AvailableUpdate {
     pub notes: Option<String>,
     /// Unix seconds.
     pub published_at: Option<i64>,
+    /// Releases newer than the installed version up through `version`, ordered newest first.
+    pub releases: Vec<ReleaseNoteEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -173,12 +187,35 @@ impl Inner {
         Ok(offered)
     }
 
+    #[cfg(test)]
     fn offer(&mut self, update: Update) {
+        self.offer_with_releases(update, None);
+    }
+
+    fn offer_with_releases(&mut self, update: Update, history: Option<Vec<ReleaseNoteEntry>>) {
         self.retain_package(&PackageIdentity::from(&update));
+        let latest_entry = ReleaseNoteEntry {
+            version: update.version.clone(),
+            notes: update.body.clone(),
+            published_at: update.date.map(|d| d.unix_timestamp()),
+        };
+        let releases = match history {
+            Some(items) => merge_release_history(&update.current_version, latest_entry, items),
+            None => self
+                .status
+                .available
+                .as_ref()
+                .filter(|existing| {
+                    existing.version == update.version && !existing.releases.is_empty()
+                })
+                .map(|existing| existing.releases.clone())
+                .unwrap_or_else(|| vec![latest_entry]),
+        };
         self.status.available = Some(AvailableUpdate {
             version: update.version.clone(),
             notes: update.body.clone(),
             published_at: update.date.map(|d| d.unix_timestamp()),
+            releases,
         });
         self.status.phase = Phase::Available;
         self.status.last_checked_at = Some(now_secs());
@@ -197,10 +234,20 @@ impl Inner {
         }
     }
 
+    #[cfg(test)]
     fn finish_check(
         &mut self,
         result: tauri_plugin_updater::Result<Option<Update>>,
         expected_version: Option<&str>,
+    ) -> Result<Option<PreparedDownload>, String> {
+        self.finish_check_with_releases(result, expected_version, None)
+    }
+
+    fn finish_check_with_releases(
+        &mut self,
+        result: tauri_plugin_updater::Result<Option<Update>>,
+        expected_version: Option<&str>,
+        history: Option<Vec<ReleaseNoteEntry>>,
     ) -> Result<Option<PreparedDownload>, String> {
         match result {
             Ok(Some(update)) => {
@@ -209,7 +256,7 @@ impl Inner {
                     update.current_version,
                     update.version
                 );
-                self.offer(update);
+                self.offer_with_releases(update, history);
                 // Compare against the version the user actually saw, including
                 // when a background check has already replaced the old offer.
                 let update = self.pending.as_ref().expect("offered update");
@@ -554,6 +601,183 @@ async fn check_release(app: &AppHandle) -> tauri_plugin_updater::Result<Option<U
     .await
 }
 
+#[derive(Deserialize)]
+struct MirrorReleasesPayload {
+    releases: Vec<MirrorReleaseItem>,
+}
+
+#[derive(Deserialize)]
+struct MirrorReleaseItem {
+    version: String,
+    notes: Option<String>,
+    pub_date: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GithubReleaseItem {
+    tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    body: Option<String>,
+    published_at: Option<String>,
+    created_at: Option<String>,
+}
+
+fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
+    let mut parts = trimmed.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+fn format_semver((major, minor, patch): (u64, u64, u64)) -> String {
+    format!("{major}.{minor}.{patch}")
+}
+
+fn parse_rfc3339_secs(raw: Option<&str>) -> Option<i64> {
+    raw.and_then(|value| chrono::DateTime::parse_from_rfc3339(value.trim()).ok())
+        .map(|dt| dt.timestamp())
+}
+
+fn normalize_notes(raw: Option<String>) -> Option<String> {
+    raw.map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+}
+
+/// Keep `latest` authoritative at index 0, followed by every intermediate
+/// release strictly between `current_version` and `latest.version`, newest first.
+fn merge_release_history(
+    current_version: &str,
+    latest: ReleaseNoteEntry,
+    history: Vec<ReleaseNoteEntry>,
+) -> Vec<ReleaseNoteEntry> {
+    let (Some(current_ver), Some(latest_ver)) =
+        (parse_semver(current_version), parse_semver(&latest.version))
+    else {
+        return vec![latest];
+    };
+    let mut intermediate: Vec<((u64, u64, u64), ReleaseNoteEntry)> = Vec::new();
+    for entry in history {
+        let Some(ver) = parse_semver(&entry.version) else {
+            continue;
+        };
+        if ver <= current_ver || ver >= latest_ver {
+            continue;
+        }
+        if intermediate.iter().any(|(seen, _)| seen == &ver) {
+            continue;
+        }
+        intermediate.push((
+            ver,
+            ReleaseNoteEntry {
+                version: format_semver(ver),
+                notes: normalize_notes(entry.notes),
+                published_at: entry.published_at,
+            },
+        ));
+    }
+    intermediate.sort_by(|a, b| b.0.cmp(&a.0));
+
+    let mut merged = Vec::with_capacity(1 + intermediate.len());
+    merged.push(latest);
+    merged.extend(intermediate.into_iter().map(|(_, entry)| entry));
+    merged
+}
+
+async fn fetch_mirror_release_history(
+    client: &reqwest_updater_proxy::Client,
+    url: &str,
+) -> Result<Vec<ReleaseNoteEntry>, String> {
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|err| err.to_string())?
+        .error_for_status()
+        .map_err(|err| err.to_string())?;
+    let body = response.text().await.map_err(|err| err.to_string())?;
+    let payload: MirrorReleasesPayload =
+        serde_json::from_str(&body).map_err(|err| err.to_string())?;
+    Ok(payload
+        .releases
+        .into_iter()
+        .map(|item| ReleaseNoteEntry {
+            version: item.version,
+            notes: normalize_notes(item.notes),
+            published_at: parse_rfc3339_secs(item.pub_date.as_deref()),
+        })
+        .collect())
+}
+
+async fn fetch_github_release_history(
+    client: &reqwest_updater_proxy::Client,
+    url: &str,
+) -> Result<Vec<ReleaseNoteEntry>, String> {
+    let response = client
+        .get(url)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|err| err.to_string())?
+        .error_for_status()
+        .map_err(|err| err.to_string())?;
+    let body = response.text().await.map_err(|err| err.to_string())?;
+    let payload: Vec<GithubReleaseItem> =
+        serde_json::from_str(&body).map_err(|err| err.to_string())?;
+    Ok(payload
+        .into_iter()
+        .filter(|item| !item.draft && !item.prerelease)
+        .filter_map(|item| {
+            let ver = parse_semver(&item.tag_name)?;
+            Some(ReleaseNoteEntry {
+                version: format_semver(ver),
+                notes: normalize_notes(item.body),
+                published_at: parse_rfc3339_secs(
+                    item.published_at.as_deref().or(item.created_at.as_deref()),
+                ),
+            })
+        })
+        .collect())
+}
+
+async fn fetch_release_history_from(
+    mirror_url: &str,
+    github_url: Option<&str>,
+) -> Result<Vec<ReleaseNoteEntry>, String> {
+    let client = configure_update_client(reqwest_updater_proxy::Client::builder())
+        .build()
+        .map_err(|err| err.to_string())?;
+    match fetch_mirror_release_history(&client, mirror_url).await {
+        Ok(items) => Ok(items),
+        Err(mirror_err) => {
+            log::warn!("Release history mirror fetch failed: {mirror_err}");
+            let Some(gh_url) = github_url else {
+                return Err(mirror_err);
+            };
+            fetch_github_release_history(&client, gh_url)
+                .await
+                .map_err(|gh_err| format!("mirror: {mirror_err}; github: {gh_err}"))
+        }
+    }
+}
+
+async fn fetch_release_history() -> Option<Vec<ReleaseNoteEntry>> {
+    match fetch_release_history_from(MIRROR_RELEASES_HISTORY, Some(GITHUB_RELEASES_API)).await {
+        Ok(items) => Some(items),
+        Err(err) => {
+            log::warn!("Failed to load multi-version release notes: {err}");
+            None
+        }
+    }
+}
+
 /// The caller has already entered Checking. Completing an install preflight
 /// enters Downloading under the same lock, so another check cannot replace
 /// the package between confirmation and download.
@@ -564,7 +788,15 @@ async fn finish_refresh(
 ) -> Result<Option<PreparedDownload>, String> {
     let service = app.state::<UpdateService>();
     let result = check_release(app).await;
-    let outcome = service.update(app, |inner| inner.finish_check(result, expected_version));
+    let history = match &result {
+        Ok(Some(update)) if expected_version != Some(update.version.as_str()) => {
+            fetch_release_history().await
+        }
+        _ => None,
+    };
+    let outcome = service.update(app, |inner| {
+        inner.finish_check_with_releases(result, expected_version, history)
+    });
 
     if service.available_version() != offered_before {
         refresh_tray(app);
@@ -773,6 +1005,7 @@ mod tests {
             version: "0.2.0".into(),
             notes: None,
             published_at: None,
+            releases: vec![],
         });
         inner.status.last_checked_at = Some(100);
         assert!(!check_due(&inner.status, 100 + CHECK_INTERVAL_SECS - 1));
@@ -1178,6 +1411,112 @@ mod tests {
         let message = err.to_string();
         assert!(!message.contains(TEST_INSTALL_ID));
         assert!(!message.contains(&digest));
+    }
+
+    #[test]
+    fn merge_release_history_filters_and_orders_intermediate_releases() {
+        let latest = ReleaseNoteEntry {
+            version: "0.22.1".into(),
+            notes: Some("Latest authoritative notes".into()),
+            published_at: Some(300),
+        };
+        let history = vec![
+            ReleaseNoteEntry {
+                version: "0.22.1".into(),
+                notes: Some("Stale copy in releases.json".into()),
+                published_at: Some(299),
+            },
+            ReleaseNoteEntry {
+                version: "0.21.0".into(),
+                notes: Some("Already installed".into()),
+                published_at: Some(100),
+            },
+            ReleaseNoteEntry {
+                version: "0.22.0".into(),
+                notes: Some("Middle release".into()),
+                published_at: Some(200),
+            },
+            ReleaseNoteEntry {
+                version: "0.21.5".into(),
+                notes: Some("Earlier intermediate".into()),
+                published_at: Some(150),
+            },
+            ReleaseNoteEntry {
+                version: "0.22.0".into(),
+                notes: Some("Duplicate".into()),
+                published_at: Some(200),
+            },
+            ReleaseNoteEntry {
+                version: "0.23.0".into(),
+                notes: Some("Newer than offered".into()),
+                published_at: Some(400),
+            },
+        ];
+
+        let merged = merge_release_history("0.21.0", latest, history);
+        let versions: Vec<&str> = merged.iter().map(|r| r.version.as_str()).collect();
+        assert_eq!(versions, vec!["0.22.1", "0.22.0", "0.21.5"]);
+        assert_eq!(
+            merged[0].notes.as_deref(),
+            Some("Latest authoritative notes")
+        );
+        assert_eq!(merged[1].notes.as_deref(), Some("Middle release"));
+        assert_eq!(merged[2].notes.as_deref(), Some("Earlier intermediate"));
+    }
+
+    #[tokio::test]
+    async fn fetch_release_history_uses_mirror_and_falls_back_to_github_without_token() {
+        async fn serve_once(
+            status: &'static str,
+            body: String,
+        ) -> (String, tokio::task::JoinHandle<String>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/releases.json", listener.local_addr().unwrap());
+            let task = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut req = [0; 4096];
+                let n = stream.read(&mut req).await.unwrap();
+                let req_text = String::from_utf8_lossy(&req[..n]).to_lowercase();
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+                req_text
+            });
+            (url, task)
+        }
+
+        let mirror_body = serde_json::json!({
+            "releases": [
+                { "version": "0.22.1", "pub_date": "2026-12-10T07:04:45Z", "notes": "Mirror notes" }
+            ]
+        })
+        .to_string();
+        let (mirror_url, mirror_req) = serve_once("200 OK", mirror_body).await;
+        let from_mirror = fetch_release_history_from(&mirror_url, None).await.unwrap();
+        assert_eq!(from_mirror.len(), 1);
+        assert_eq!(from_mirror[0].version, "0.22.1");
+        assert_eq!(from_mirror[0].notes.as_deref(), Some("Mirror notes"));
+        assert!(from_mirror[0].published_at.is_some());
+        let mirror_req = mirror_req.await.unwrap();
+        assert!(!mirror_req.contains(INSTALL_TOKEN_HEADER));
+
+        let (failing_mirror, _) = serve_once("404 Not Found", "not found".into()).await;
+        let gh_body = serde_json::json!([
+            { "tag_name": "v0.22.1", "draft": false, "prerelease": false, "published_at": "2026-12-10T07:04:45Z", "body": "GH notes" },
+            { "tag_name": "v0.22.2", "draft": true, "prerelease": false, "published_at": "2026-12-10T08:00:00Z", "body": "Draft" }
+        ])
+        .to_string();
+        let (gh_url, gh_req) = serve_once("200 OK", gh_body).await;
+        let from_gh = fetch_release_history_from(&failing_mirror, Some(&gh_url))
+            .await
+            .unwrap();
+        assert_eq!(from_gh.len(), 1);
+        assert_eq!(from_gh[0].version, "0.22.1");
+        assert_eq!(from_gh[0].notes.as_deref(), Some("GH notes"));
+        let gh_req = gh_req.await.unwrap();
+        assert!(!gh_req.contains(INSTALL_TOKEN_HEADER));
     }
 }
 
