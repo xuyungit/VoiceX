@@ -60,15 +60,3 @@ pub fn send_unicode_text(text: &str) -> Result<(), String> {
 
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn test_chinese_punctuation_codes() {
-        // Verify Chinese punctuation Unicode code points
-        let text = "你好，世界！";
-        let utf16: Vec<u16> = text.encode_utf16().collect();
-        println!("UTF-16 codes: {:?}", utf16);
-        // 你=0x4F60, 好=0x597D, ，=0x3002 (full-width comma), etc.
-    }
-}

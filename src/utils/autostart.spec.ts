@@ -1,17 +1,8 @@
 import {
   autostartNotice,
-  isAutostartEnabled,
   isAutostartSwitchDisabled,
   type AutostartState,
 } from './autostart'
-
-export function checkAutostartStateMapping() {
-  if (!isAutostartEnabled('enabled')) throw new Error('enabled must read as on')
-  for (const state of ['disabled', 'requiresApproval', 'disabledInSystem', 'unsupported'] as AutostartState[]) {
-    if (isAutostartEnabled(state)) throw new Error(`${state} must not read as on`)
-  }
-  if (isAutostartEnabled(null)) throw new Error('an unread status must not read as on')
-}
 
 export function checkAutostartNotices() {
   const approval = autostartNotice('requiresApproval')

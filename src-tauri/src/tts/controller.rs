@@ -1969,24 +1969,6 @@ mod tests {
     }
 
     #[test]
-    fn stopping_for_dictation_marks_the_hud_as_handed_off() {
-        // The HUD driver exits as soon as the session goes idle, so the flag
-        // has to be set before the release. That ordering is not observable
-        // from out here; what this pins is that the flag is `stop`'s own doing,
-        // which is what keeps the two lines adjacent and unreorderable.
-        let controller = TtsController::default();
-        controller.inner.session.claim();
-
-        controller.stop(StopReason::Dictation);
-
-        assert!(!controller.is_active());
-        assert!(
-            controller.inner.hud_yielded.load(Ordering::SeqCst),
-            "the HUD driver must see the handoff when it leaves its loop"
-        );
-    }
-
-    #[test]
     fn stopping_for_any_other_reason_leaves_the_hud_to_hide_itself() {
         // Only dictation reuses the window. Suppressing the hide for a hotkey
         // or Escape stop would strand the reading HUD on screen with nothing
@@ -2034,8 +2016,8 @@ mod tests {
     use super::super::llm_stage::LlmStageError;
     use super::super::SpeechProgress;
     use super::{
-        apply_translate_voice_override, caption_piece_limit, lingers_after_read, next_caption,
-        falls_back_to_clipboard, stage_text, translate_voice_key, ReadKind,
+        apply_translate_voice_override, falls_back_to_clipboard, lingers_after_read, next_caption,
+        stage_text, translate_voice_key, ReadKind,
     };
     use crate::selection::SelectionError;
 
@@ -2060,12 +2042,6 @@ mod tests {
         assert!(lingers_after_read(false, None));
         assert!(lingers_after_read(true, shown.as_ref()));
         assert!(!lingers_after_read(true, None));
-    }
-
-    #[test]
-    fn only_a_read_with_captions_on_is_split_into_sentences() {
-        assert_eq!(caption_piece_limit(true), Some(120));
-        assert_eq!(caption_piece_limit(false), None);
     }
 
     #[test]

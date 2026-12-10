@@ -806,16 +806,6 @@ mod tests {
     }
 
     #[test]
-    fn dump_live_payload_for_manual_replay() {
-        // Printed with --nocapture so the exact wire payload can be replayed
-        // against the real API during protocol changes.
-        println!(
-            "{}",
-            serde_json::to_string(&build_session_update_event(&config("gpt-live-transcribe")))
-                .unwrap()
-        );
-    }
-    #[test]
     fn switching_to_committed_model_does_not_send_saved_live_delay() {
         let mut settings = config("gpt-transcribe");
         settings.openai_asr_delay = "low".into();

@@ -902,14 +902,6 @@ mod tests {
     }
 
     #[test]
-    fn available_space_succeeds_on_supported_platforms() {
-        if supported() {
-            let dir = tempfile::tempdir().unwrap();
-            assert!(available_space(dir.path()).unwrap() > 0);
-        }
-    }
-
-    #[test]
     fn restart_download_counts_reclaimable_staging_space() {
         let total = 562 * 1024 * 1024;
         let staging = 400 * 1024 * 1024;

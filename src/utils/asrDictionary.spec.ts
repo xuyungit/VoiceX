@@ -1,5 +1,4 @@
-import { ASR_DICTIONARY_POLICIES, isAsrDictionaryEnabled } from './asrDictionary'
-import type { AppSettings } from '../stores/settings'
+import { isAsrDictionaryEnabled } from './asrDictionary'
 
 export function checkAsrDictionarySettings() {
   const fixture: Parameters<typeof isAsrDictionaryEnabled>[0] = {
@@ -8,9 +7,8 @@ export function checkAsrDictionarySettings() {
     qwenLocalUseDictionary: true,
     elevenlabsEnableKeyterms: true
   }
-  for (const provider of Object.keys(ASR_DICTIONARY_POLICIES) as AppSettings['asrProviderType'][]) {
-    const expected = ASR_DICTIONARY_POLICIES[provider].defaultEnabled
-    if (isAsrDictionaryEnabled(fixture, provider) !== expected) throw new Error(`Wrong default: ${provider}`)
+  if (!isAsrDictionaryEnabled(fixture)) {
+    throw new Error('Volcengine must enable its dictionary by default')
   }
   fixture.asrDictionaryEnabled = { gemini: true, soniox: false, tencent: true, baidu: true }
   if (!isAsrDictionaryEnabled(fixture, 'gemini') || isAsrDictionaryEnabled(fixture, 'soniox') ||

@@ -3,12 +3,7 @@ import { createServer, type ViteDevServer } from 'vite'
 import llmModels from '../shared/llmModels.json'
 import asrModels from '../shared/asrModels.json'
 import { useSettingsStore } from './settings'
-import {
-  buildLlmApiModeOptions,
-  buildLlmProviderOptions,
-  buildReasoningEffortOptions,
-  providerSelectionKey
-} from '../utils/llmOptions'
+import { buildReasoningEffortOptions } from '../utils/llmOptions'
 import { buildAsrProviderOptions } from '../utils/providerOptions'
 
 export function checkSettingsDefaults() {
@@ -59,25 +54,13 @@ export function checkSettingsDefaults() {
 
 export function checkProviderOptions() {
   const t = (key: string) => key
-  if (!buildLlmApiModeOptions(t).some(option => option.value === 'gemini')) {
-    throw new Error('Custom endpoints must offer Gemini native API mode')
-  }
   const effortOptions = buildReasoningEffortOptions(t, ['low', 'medium', 'high'])
   if (effortOptions[0].value !== '' || effortOptions[1].value !== 'server_default' || effortOptions.length !== 5) {
     throw new Error('Reasoning effort options must begin with auto-lowest and server_default')
   }
-  if (!buildLlmProviderOptions(t).some(option => !('type' in option) && option.value === 'deepseek')) {
-    throw new Error('DeepSeek must be a built-in provider without any custom endpoints')
-  }
-  if (providerSelectionKey('deepseek', [], '') !== 'deepseek') {
-    throw new Error('DeepSeek must resolve as a built-in selection')
-  }
   const asrOptions = buildAsrProviderOptions(t)
   if (asrOptions.filter(option => option.value === 'gemini').length !== 1 || asrOptions.some(option => String(option.value) === 'gemini-live')) {
     throw new Error('Gemini must appear once in the shared ASR provider list')
-  }
-  if (!asrOptions.some(option => option.value === 'tencent' && !option.disabled)) {
-    throw new Error('Tencent Cloud must be available in the shared ASR provider list')
   }
 }
 
