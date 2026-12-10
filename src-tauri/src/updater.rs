@@ -14,9 +14,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use reqwest_updater_proxy::{header::HeaderValue, redirect, ClientBuilder};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_updater::{Update, UpdaterExt};
+use tauri_plugin_updater::{Update, UpdaterBuilder, UpdaterExt};
 
 use crate::commands::settings::AppSettings;
 use crate::tts::TtsController;
@@ -39,9 +41,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// cut off a slow but progressing download.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// Replaces the plugin's generic `tauri-plugin-updater/<version>` so update
-/// requests can be told apart from browser downloads. Carries no app version
-/// or other client detail.
+/// requests can be told apart from browser downloads.
 const USER_AGENT: &str = "VoiceX-Updater";
+const MIRROR_MANIFEST: &str = "https://dl.wddgxs.com/latest.json";
+const INSTALL_TOKEN_HEADER: &str = "x-voicex-install-token";
 
 /// Error codes the UI translates; any other error text comes from the plugin
 /// and is shown as is.
@@ -445,6 +448,112 @@ pub async fn check(app: &AppHandle) -> Result<UpdateStatus, String> {
     Ok(service.status())
 }
 
+fn configure_update_client(client: ClientBuilder) -> ClientBuilder {
+    client
+        .user_agent(USER_AGENT)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(READ_TIMEOUT)
+        .referer(false)
+}
+
+async fn check_mirror_then_fallback(
+    builder: impl Fn() -> UpdaterBuilder,
+    manifest: tauri::Url,
+    fallback: &[tauri::Url],
+    client_id: Option<&str>,
+) -> tauri_plugin_updater::Result<Option<Update>> {
+    let origin = manifest.origin();
+    let path = manifest.path().to_owned();
+    let mut mirror = builder()
+        .endpoints(vec![manifest])?
+        .configure_client(move |client| {
+            let origin = origin.clone();
+            let path = path.clone();
+            configure_update_client(client).redirect(redirect::Policy::custom(move |attempt| {
+                if attempt
+                    .previous()
+                    .first()
+                    .is_some_and(|url| url.origin() == origin && url.path() == path)
+                {
+                    attempt.stop()
+                } else {
+                    // The Update reuses this client setup for the download.
+                    redirect::Policy::default().redirect(attempt)
+                }
+            }))
+        });
+    if let Some(id) = client_id {
+        let digest = hex::encode(Sha256::digest(id.as_bytes()));
+        let mut token = HeaderValue::from_str(&digest)?;
+        token.set_sensitive(true);
+        mirror = mirror.header(INSTALL_TOKEN_HEADER, token)?;
+    }
+    match mirror.build()?.check().await {
+        Ok(mut result) => {
+            if let Some(update) = &mut result {
+                // Tauri copies check headers to the Update for use in download().
+                update.headers.remove(INSTALL_TOKEN_HEADER);
+            }
+            Ok(result)
+        }
+        Err(err @ tauri_plugin_updater::Error::TargetNotFound(_)) => Err(err),
+        Err(err) if !fallback.is_empty() => {
+            log::warn!("Update mirror check failed: {err}; checking the next endpoint");
+            builder()
+                .endpoints(fallback.to_vec())?
+                .configure_client(configure_update_client)
+                .build()?
+                .check()
+                .await
+        }
+        Err(err) => Err(err),
+    }
+}
+
+async fn check_release(app: &AppHandle) -> tauri_plugin_updater::Result<Option<Update>> {
+    let config: tauri_plugin_updater::Config = serde_json::from_value(
+        app.config()
+            .plugins
+            .0
+            .get("updater")
+            .cloned()
+            .unwrap_or_default(),
+    )?;
+    // The official release configuration checks the first-party mirror first.
+    let Some((mirror, fallback)) = config
+        .endpoints
+        .split_first()
+        .filter(|(first, _)| first.as_str() == MIRROR_MANIFEST)
+    else {
+        return app
+            .updater_builder()
+            .configure_client(configure_update_client)
+            .build()?
+            .check()
+            .await;
+    };
+    let client_id = match crate::storage::get_or_create_updater_client_id() {
+        Ok(id) => Some(id),
+        Err(err) => {
+            log::error!("Failed to load updater client ID: {err}");
+            None
+        }
+    };
+    let mut manifest = mirror.clone();
+    manifest
+        .query_pairs_mut()
+        .append_pair("os", std::env::consts::OS)
+        .append_pair("arch", std::env::consts::ARCH)
+        .append_pair("v", &app.package_info().version.to_string());
+    check_mirror_then_fallback(
+        || app.updater_builder(),
+        manifest,
+        fallback,
+        client_id.as_deref(),
+    )
+    .await
+}
+
 /// The caller has already entered Checking. Completing an install preflight
 /// enters Downloading under the same lock, so another check cannot replace
 /// the package between confirmation and download.
@@ -454,21 +563,7 @@ async fn finish_refresh(
     expected_version: Option<&str>,
 ) -> Result<Option<PreparedDownload>, String> {
     let service = app.state::<UpdateService>();
-    // The update returned by the check keeps this client setup for its download.
-    let result = match app
-        .updater_builder()
-        .configure_client(|client| {
-            client
-                .user_agent(USER_AGENT)
-                .connect_timeout(CONNECT_TIMEOUT)
-                .read_timeout(READ_TIMEOUT)
-        })
-        .build()
-    {
-        Ok(updater) => updater.check().await,
-        Err(err) => Err(err),
-    };
-
+    let result = check_release(app).await;
     let outcome = service.update(app, |inner| inner.finish_check(result, expected_version));
 
     if service.available_version() != offered_before {
@@ -929,6 +1024,160 @@ mod tests {
         assert!(service.work_gate.try_work().is_none());
         drop(install);
         assert!(service.work_gate.try_work().is_some());
+    }
+
+    async fn serve_one(
+        path: &str,
+        status_and_headers: String,
+        body: String,
+    ) -> (tauri::Url, tokio::task::JoinHandle<String>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}{path}", listener.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        let request = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut bytes = Vec::new();
+            while !bytes.ends_with(b"\r\n\r\n") {
+                let mut chunk = [0; 1024];
+                let n = stream.read(&mut chunk).await.unwrap();
+                assert_ne!(n, 0);
+                bytes.extend_from_slice(&chunk[..n]);
+            }
+            let response = format!(
+                "HTTP/1.1 {status_and_headers}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+            String::from_utf8(bytes).unwrap().to_lowercase()
+        });
+        (endpoint, request)
+    }
+
+    fn test_manifest(package: &tauri::Url) -> String {
+        serde_json::json!({
+            "version": "99.0.0",
+            "platforms": {
+                "darwin-aarch64": { "url": package.as_str(), "signature": "signed" },
+            },
+        })
+        .to_string()
+    }
+
+    const TEST_INSTALL_ID: &str = "11111111-2222-4333-8444-555555555555";
+
+    #[tokio::test]
+    async fn mirror_redirect_is_blocked_and_fallback_does_not_receive_install_token() {
+        let (redirect_target, redirected_request) =
+            serve_one("/other", "204 No Content".into(), String::new()).await;
+        let (mirror, mirror_request) = serve_one(
+            "/latest.json?os=macos&arch=aarch64&v=0.21.0",
+            format!("302 Found\r\nLocation: {redirect_target}"),
+            String::new(),
+        )
+        .await;
+        let (fallback, fallback_request) = serve_one(
+            "/latest.json",
+            "200 OK".into(),
+            test_manifest(&redirect_target),
+        )
+        .await;
+        let app = mock_app();
+        let update = check_mirror_then_fallback(
+            || app.updater_builder().target("darwin-aarch64"),
+            mirror,
+            &[fallback],
+            Some(TEST_INSTALL_ID),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(update.version, "99.0.0");
+        let request = mirror_request.await.unwrap();
+        assert!(request.starts_with("get /latest.json?os=macos&arch=aarch64&v=0.21.0 http/"));
+        assert!(request.contains(&format!(
+            "{INSTALL_TOKEN_HEADER}: {}",
+            hex::encode(Sha256::digest(TEST_INSTALL_ID.as_bytes()))
+        )));
+        assert!(!request.contains(TEST_INSTALL_ID));
+        assert!(!redirected_request.is_finished());
+        redirected_request.abort();
+        let request = fallback_request.await.unwrap();
+        assert!(!request.contains(INSTALL_TOKEN_HEADER));
+        assert!(!request.contains("referer:"));
+    }
+
+    #[tokio::test]
+    async fn package_keeps_redirects_without_retaining_the_install_token() {
+        let (asset, asset_request) =
+            serve_one("/asset", "404 Not Found".into(), String::new()).await;
+        let (package, package_request) = serve_one(
+            "/package",
+            format!("302 Found\r\nLocation: {asset}"),
+            String::new(),
+        )
+        .await;
+        let (mirror, mirror_request) =
+            serve_one("/latest.json", "200 OK".into(), test_manifest(&package)).await;
+        let app = mock_app();
+        let update = check_mirror_then_fallback(
+            || app.updater_builder().target("darwin-aarch64"),
+            mirror,
+            &[],
+            Some(TEST_INSTALL_ID),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(mirror_request.await.unwrap().contains(INSTALL_TOKEN_HEADER));
+        assert!(!update.headers.contains_key(INSTALL_TOKEN_HEADER));
+        let error = update.download(|_, _| {}, || {}).await.unwrap_err();
+        assert!(error.to_string().contains("404"));
+        assert!(!package_request
+            .await
+            .unwrap()
+            .contains(INSTALL_TOKEN_HEADER));
+        let request = asset_request.await.unwrap();
+        assert!(!request.contains(INSTALL_TOKEN_HEADER));
+        assert!(!request.contains("referer:"));
+    }
+
+    #[tokio::test]
+    async fn mirror_request_error_has_no_install_identifier() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mirror = format!(
+            "http://{}/latest.json?os=macos",
+            listener.local_addr().unwrap()
+        )
+        .parse()
+        .unwrap();
+        let request = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut bytes = [0; 4096];
+            let n = stream.read(&mut bytes).await.unwrap();
+            // Drop the accepted connection without an HTTP response.
+            String::from_utf8_lossy(&bytes[..n]).to_lowercase()
+        });
+        let app = mock_app();
+        let result = check_mirror_then_fallback(
+            || app.updater_builder().target("darwin-aarch64"),
+            mirror,
+            &[],
+            Some(TEST_INSTALL_ID),
+        )
+        .await;
+        let Err(err) = result else {
+            panic!("expected mirror connection failure");
+        };
+        let request = tokio::time::timeout(Duration::from_secs(3), request)
+            .await
+            .unwrap()
+            .unwrap();
+        let digest = hex::encode(Sha256::digest(TEST_INSTALL_ID.as_bytes()));
+        assert!(request.contains(&format!("{INSTALL_TOKEN_HEADER}: {digest}")));
+        let message = err.to_string();
+        assert!(!message.contains(TEST_INSTALL_ID));
+        assert!(!message.contains(&digest));
     }
 }
 

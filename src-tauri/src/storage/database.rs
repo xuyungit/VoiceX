@@ -19,6 +19,7 @@ use uuid::Uuid;
 static DB: std::sync::OnceLock<Mutex<Connection>> = std::sync::OnceLock::new();
 static SETTINGS_CACHE: SettingsCache = SettingsCache::new();
 const RECENT_TARGET_APPS_KEY: &str = "recent_target_apps";
+const UPDATER_CLIENT_ID_KEY: &str = "updater_client_id";
 
 /// Write-through in-memory cache for [`AppSettings`].
 ///
@@ -2228,6 +2229,23 @@ pub fn get_or_create_device_id() -> Result<String, StorageError> {
     Ok(new_id)
 }
 
+/// Persistent random UUID used only for anonymous update-check deduplication on
+/// the first-party mirror. Kept separate from `sync_device_id` and never synced.
+pub fn get_or_create_updater_client_id() -> Result<String, StorageError> {
+    with_db(get_or_create_updater_client_id_in)
+}
+
+fn get_or_create_updater_client_id_in(conn: &Connection) -> Result<String, StorageError> {
+    if let Some(value) = get_user_config_value_in(conn, UPDATER_CLIENT_ID_KEY)? {
+        if let Ok(parsed) = Uuid::parse_str(value.trim()) {
+            return Ok(parsed.to_string());
+        }
+    }
+    let new_id = Uuid::new_v4().to_string();
+    set_user_config_value_in(conn, UPDATER_CLIENT_ID_KEY, &new_id)?;
+    Ok(new_id)
+}
+
 pub fn backfill_source_device_id(device_id: &str) -> Result<(), StorageError> {
     if device_id.trim().is_empty() {
         return Ok(());
@@ -3679,5 +3697,23 @@ mod tests {
 
         let current = cache.get().expect("previous cached value retained");
         assert_eq!(current.short_sentence_threshold, 12);
+    }
+
+    #[test]
+    fn updater_client_id_is_persistent_and_isolated_from_sync_device_id() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE user_config (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+        )
+        .unwrap();
+
+        let sync_id = get_or_create_device_id_conn(&conn).unwrap();
+        let first = get_or_create_updater_client_id_in(&conn).unwrap();
+        let second = get_or_create_updater_client_id_in(&conn).unwrap();
+
+        assert_eq!(first, second);
+        assert_ne!(first, sync_id);
+        let parsed = Uuid::parse_str(&first).unwrap();
+        assert_eq!(parsed.get_version_num(), 4);
     }
 }
