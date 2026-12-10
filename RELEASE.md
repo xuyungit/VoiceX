@@ -15,7 +15,11 @@
 ## 发布步骤
 
 1. 提交版本和文档变更，使用 conventional commit，例如 `chore: release vX.Y.Z`。
-2. 在该提交上创建 `vX.Y.Z` tag，推送 `main` 和 tag。`scripts/release-macos.sh` 要求 HEAD 指向该 tag、已跟踪文件无未提交修改，并且 tag 已推送。
+2. 在该提交上创建 `vX.Y.Z` tag，推送 `main` 和 tag。`scripts/release-macos.sh` 要求 HEAD 指向该 tag、已跟踪文件无未提交修改（`git diff --quiet HEAD`），并且 tag 已推送。
+   - **默认直接在主工作区构建**：脚本只检查已跟踪文件，未跟踪的本地目录（如 `.local-notes/`、`plans/`）不影响构建。在主工作区构建可复用已有 `src-tauri/target` 缓存，减少重复编译和磁盘占用，且最终 macOS 安装包和 app 会直接保留在 `src-tauri/target/release/bundle/dmg/VoiceX_X.Y.Z_aarch64.dmg` 与 `src-tauri/target/release/bundle/macos/VoiceX.app`。
+   - **若主工作区存在未提交的已跟踪改动**：
+     - 推荐先处理这些改动（提交、将本地笔记移出 git 跟踪目录，或临时 `git stash push` 并在发布构建结束后 `git stash pop`），仍在主工作区完成构建。
+     - 仅在不便触动主工作区状态时，才基于该 tag 创建临时 `git worktree` 构建。独立 worktree 会从零生成独立的 `src-tauri/target`（额外耗时并占用数 GB 空间）；若需在本机保留 DMG，清理前先拷出，上传完成后务必执行 `git worktree remove` 回收空间。
 3. 准备中英文 release notes 文件，然后在 macOS 上运行：
 
    ```bash
