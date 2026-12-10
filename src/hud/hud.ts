@@ -33,7 +33,11 @@ if (!hudCapsule || !statusIcon || !countdown || !textArea || !intentChip || !wav
 
 const WAVEFORM_BAR_COUNT = 15;
 const MIC_MIN_UPDATE_MS = 1000 / 50;
-const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const reduceMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+let reduceMotion = reduceMotionQuery.matches;
+reduceMotionQuery.addEventListener("change", (event) => {
+  reduceMotion = event.matches;
+});
 
 /// The setting makes the capsule's fill translucent. On every platform the
 /// window itself is transparent at full opacity, so text and bars stay solid.
@@ -609,11 +613,15 @@ function animateWaveform(time: number) {
 
 function paintHaloMeter(activity: number, signalPresent: boolean) {
   if (!haloMeter || haloMeter.hidden) return;
-  const act = !signalPresent ? 0 : reduceMotion ? 0.22 : activity;
-  if (signalPresent === lastHaloSignal && Math.abs(act - lastHaloActivity) <= 0.004) return;
-  lastHaloSignal = signalPresent;
+  // Keep the meter lit until its release envelope finishes fading out so
+  // hardware noise-gated mics (which drop straight to digital 0 on pauses)
+  // decay smoothly instead of hard-snapping dark after the hold timeout.
+  const lit = signalPresent || activity > 0;
+  const act = lit ? activity : 0;
+  if (lit === lastHaloSignal && Math.abs(act - lastHaloActivity) <= 0.004) return;
+  lastHaloSignal = lit;
   lastHaloActivity = act;
-  if (!signalPresent) {
+  if (!lit) {
     haloMeter.style.setProperty("--hollow-scale", "0.28");
     haloMeter.style.setProperty("--hollow-op", "0.10");
     haloMeter.style.setProperty("--hollow-outer", "0.26");
@@ -632,11 +640,12 @@ function paintHaloMeter(activity: number, signalPresent: boolean) {
 
 function paintHorizonMeter(activity: number, signalPresent: boolean) {
   if (!horizonMeter || horizonMeter.hidden) return;
-  const act = !signalPresent ? 0 : reduceMotion ? 0.22 : activity;
-  if (signalPresent === lastHorizonSignal && Math.abs(act - lastHorizonActivity) <= 0.004) return;
-  lastHorizonSignal = signalPresent;
+  const lit = signalPresent || activity > 0;
+  const act = lit ? activity : 0;
+  if (lit === lastHorizonSignal && Math.abs(act - lastHorizonActivity) <= 0.004) return;
+  lastHorizonSignal = lit;
   lastHorizonActivity = act;
-  if (!signalPresent) {
+  if (!lit) {
     horizonMeter.style.setProperty("--horizon-scale", "0.08");
     horizonMeter.style.setProperty("--horizon-opacity", "0");
     horizonMeter.style.setProperty("--horizon-glow", "0");
@@ -664,13 +673,13 @@ function renderRecordingMeter() {
   if (horizonMeter && !horizonMeter.hidden) {
     paintHorizonMeter(activity, signalPresent);
   }
-  // A quiet input can keep the meter lit even when activity is at rest.
-  // Recheck at the last nonzero frame's deadline if no new input wakes us.
-  if (signalPresent) {
-    micTimer = window.setTimeout(renderRecordingMeter, Math.ceil(recordingMeter.signalUntilMs - now));
-  } else if (activity > 0) {
+  // Keep stepping down smoothly while the release tail is fading out; once at
+  // rest, recheck at the last nonzero frame's deadline if no new input wakes us.
+  if (activity > 0) {
     const holdRemaining = Math.max(0, recordingMeter.releaseAtMs - now);
     micTimer = window.setTimeout(renderRecordingMeter, holdRemaining + 1000 / 30);
+  } else if (signalPresent) {
+    micTimer = window.setTimeout(renderRecordingMeter, Math.ceil(recordingMeter.signalUntilMs - now));
   }
 }
 
