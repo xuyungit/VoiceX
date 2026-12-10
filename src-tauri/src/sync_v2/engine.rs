@@ -1642,17 +1642,19 @@ pub fn reconcile_startup_device_identity_in(
     )?;
     resolved.rotated_for_new_install |= db_only_clone;
 
-    let tx = conn.unchecked_transaction().map_err(sql_err)?;
-    if resolved.rotated_for_new_install
-        || db_device_id.as_deref() != Some(resolved.device_id.as_str())
-    {
-        tx.execute(
-            "INSERT INTO user_config (key, value) VALUES ('sync_device_id', ?1)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![resolved.device_id],
-        )
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+    let needs_device_id_write = resolved.rotated_for_new_install
+        || db_device_id.as_deref() != Some(resolved.device_id.as_str());
+    if !needs_device_id_write {
+        return Ok(resolved);
     }
+
+    let tx = conn.unchecked_transaction().map_err(sql_err)?;
+    tx.execute(
+        "INSERT INTO user_config (key, value) VALUES ('sync_device_id', ?1)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![resolved.device_id],
+    )
+    .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
 
     if resolved.rotated_for_new_install {
         let mut stmt = tx

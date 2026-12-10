@@ -152,20 +152,44 @@ impl HudService {
 
     pub fn show(&self, presentation: HudPresentation) {
         // Cancels an exit still fading out: this session keeps the window.
-        *self
-            .window_generation
-            .lock()
-            .expect("HUD window generation mutex poisoned") += 1;
-        // Recreate/position in case display changed.
-        if let Err(err) = hud::create_hud_window(&self.app_handle) {
-            log::warn!("Failed to create HUD window: {}", err);
-        }
-        // Sized for its screen before it is shown: resizing a visible window
-        // flashes it.
-        self.sync_bounds(presentation);
-        // The page takes the presentation as its cue to bring the capsule in.
+        let generation = {
+            let mut guard = self
+                .window_generation
+                .lock()
+                .expect("HUD window generation mutex poisoned");
+            *guard += 1;
+            *guard
+        };
+        // Cache and emit presentation immediately so `HudSnapshot` records it
+        // before subsequent session state events; a freshly-created HUD replays
+        // the full snapshot via `hud_ready`, while an existing HUD receives it
+        // right away.
         self.emit_presentation_mode(presentation);
-        hud::show_hud(&self.app_handle);
+
+        // Create (if not warmed up yet), size, and reveal on the main thread
+        // without blocking the caller so a cold HUD WebView2 creation never
+        // stalls microphone startup or the push-to-talk hold timer.
+        let this = self.clone();
+        hud::ensure_hud_window_then(&self.app_handle, move |result| {
+            if let Err(err) = result {
+                log::warn!("Failed to create HUD window: {}", err);
+                return;
+            }
+            let guard = this
+                .window_generation
+                .lock()
+                .expect("HUD window generation mutex poisoned");
+            if *guard != generation {
+                return;
+            }
+            if let Err(err) = hud::refresh_hud_appearance(&this.app_handle) {
+                log::warn!("Failed to refresh HUD appearance: {}", err);
+            }
+            // Sized for its screen before it is shown: resizing a visible window
+            // flashes it.
+            this.sync_bounds(presentation);
+            hud::show_hud(&this.app_handle);
+        });
     }
 
     /// Fade the capsule out, then order the window out.

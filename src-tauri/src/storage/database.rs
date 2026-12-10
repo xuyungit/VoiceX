@@ -77,20 +77,92 @@ const DAILY_USAGE_BACKFILL_KEY: &str = "daily_usage_backfilled_v1";
 pub const FEATURE_KIND_DICTATION: &str = "dictation";
 pub const UNTRACKED_APP_KEY: &str = "__untracked__";
 
+/// Current SQLite schema & data migration version tracked via `PRAGMA user_version`.
+///
+/// - Version `0`: Fresh databases and any pre-versioned legacy databases (<= v0.22.1).
+/// - Version `1`: Baseline schema + all legacy idempotent migrations/backfills.
+///
+/// Whenever a new table, column, index, or one-time data/settings migration is added,
+/// bump `CURRENT_SCHEMA_VERSION` and append an `if version < N` step in `migrate_schema`.
+const CURRENT_SCHEMA_VERSION: i32 = 1;
+
+fn read_user_version(conn: &Connection) -> Result<i32, StorageError> {
+    conn.query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|e| StorageError::QueryFailed(e.to_string()))
+}
+
+fn write_user_version(conn: &Connection, version: i32) -> Result<(), StorageError> {
+    conn.execute_batch(&format!("PRAGMA user_version = {version};"))
+        .map_err(|e| StorageError::QueryFailed(e.to_string()))
+}
+
+/// Ensure the database schema and one-time backfills are up to date for
+/// `CURRENT_SCHEMA_VERSION`.
+///
+/// Databases already at `CURRENT_SCHEMA_VERSION` take a zero-write fast path.
+/// Legacy databases (`user_version == 0`) run the full idempotent baseline migration
+/// once and advance to `CURRENT_SCHEMA_VERSION`. Databases from a newer app version
+/// (`user_version > CURRENT_SCHEMA_VERSION`) are rejected so an older build cannot
+/// silently overwrite newer schema data.
+fn migrate_schema(conn: &Connection) -> Result<(), StorageError> {
+    let version = read_user_version(conn)?;
+    if version == CURRENT_SCHEMA_VERSION {
+        return Ok(());
+    }
+    if version > CURRENT_SCHEMA_VERSION {
+        return Err(StorageError::ConnectionFailed(format!(
+            "Database schema version ({version}) is newer than this version of VoiceX supports ({CURRENT_SCHEMA_VERSION}); please upgrade VoiceX"
+        )));
+    }
+
+    if version < 1 {
+        migrate_to_v1(conn)?;
+        write_user_version(conn, 1)?;
+    }
+
+    log::info!(
+        "Database schema migrated from v{} to v{}",
+        version,
+        CURRENT_SCHEMA_VERSION
+    );
+    Ok(())
+}
+
 /// Initialize the database
 pub fn init_database(path: &Path) -> Result<(), StorageError> {
     let conn = Connection::open(path).map_err(|e| StorageError::ConnectionFailed(e.to_string()))?;
     // History searches use separate readers. WAL lets their snapshots coexist
     // with recording/settings writes instead of holding up the writer.
-    let journal: String = conn
-        .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+    let current_journal: String = conn
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
         .map_err(|e| StorageError::ConnectionFailed(e.to_string()))?;
-    if journal != "wal" {
-        return Err(StorageError::ConnectionFailed(format!(
-            "Expected WAL journal mode, got {journal}"
-        )));
+    if !current_journal.eq_ignore_ascii_case("wal") {
+        let journal: String = conn
+            .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+            .map_err(|e| StorageError::ConnectionFailed(e.to_string()))?;
+        if !journal.eq_ignore_ascii_case("wal") {
+            return Err(StorageError::ConnectionFailed(format!(
+                "Expected WAL journal mode, got {journal}"
+            )));
+        }
     }
 
+    migrate_schema(&conn)?;
+
+    super::history_search::init(path)?;
+    if DB.set(Mutex::new(conn)).is_ok() {
+        if let Err(err) = get_settings_cached() {
+            log::warn!("Could not preload settings cache: {}", err);
+        }
+    }
+    log::info!("Database initialized at {:?}", path);
+    Ok(())
+}
+
+/// Version 1 baseline migration: idempotently creates all tables/columns/indexes
+/// and runs every legacy one-time backfill so both fresh installs and any
+/// pre-versioned (`user_version == 0`) database upgrade cleanly.
+fn migrate_to_v1(conn: &Connection) -> Result<(), StorageError> {
     // Create tables
     conn.execute_batch(r#"
         CREATE TABLE IF NOT EXISTS history_record (
@@ -172,13 +244,13 @@ pub fn init_database(path: &Path) -> Result<(), StorageError> {
     "#).map_err(|e| StorageError::QueryFailed(e.to_string()))?;
 
     ensure_column(
-        &conn,
+        conn,
         "usage_stats",
         "total_recording_count",
         "INTEGER DEFAULT 0",
     )?;
     ensure_column(
-        &conn,
+        conn,
         "device_usage_stats",
         "total_recording_count",
         "INTEGER DEFAULT 0",
@@ -190,25 +262,25 @@ pub fn init_database(path: &Path) -> Result<(), StorageError> {
     // They start at zero and count only reads made from here on.
     for table in ["usage_stats", "device_usage_stats"] {
         for column in TTS_COUNTER_COLUMNS {
-            ensure_column(&conn, table, column, "INTEGER DEFAULT 0")?;
+            ensure_column(conn, table, column, "INTEGER DEFAULT 0")?;
         }
     }
 
-    ensure_column(&conn, "history_record", "source_device_id", "TEXT")?;
-    ensure_column(&conn, "history_record", "llm_invoked", "INTEGER DEFAULT 0")?;
-    ensure_column(&conn, "history_record", "error_message", "TEXT")?;
-    ensure_column(&conn, "history_record", "asr_model_name", "TEXT")?;
-    ensure_column(&conn, "history_record", "llm_model_name", "TEXT")?;
-    ensure_column(&conn, "history_record", "edited_text", "TEXT")?;
-    ensure_column(&conn, "history_record", "edit_source", "TEXT")?;
-    ensure_column(&conn, "history_record", "edited_at", "TEXT")?;
-    ensure_column(&conn, "history_record", "target_app_platform", "TEXT")?;
-    ensure_column(&conn, "history_record", "target_app_key", "TEXT")?;
-    ensure_column(&conn, "history_record", "target_app_name", "TEXT")?;
-    ensure_column(&conn, "sync_state", "current_server_id", "TEXT")?;
-    ensure_column(&conn, "sync_state", "current_account_id", "TEXT")?;
-    ensure_column(&conn, "sync_server_state", "usage_seq", "INTEGER DEFAULT 0")?;
-    ensure_column(&conn, "sync_server_state", "seeded_at", "TEXT")?;
+    ensure_column(conn, "history_record", "source_device_id", "TEXT")?;
+    ensure_column(conn, "history_record", "llm_invoked", "INTEGER DEFAULT 0")?;
+    ensure_column(conn, "history_record", "error_message", "TEXT")?;
+    ensure_column(conn, "history_record", "asr_model_name", "TEXT")?;
+    ensure_column(conn, "history_record", "llm_model_name", "TEXT")?;
+    ensure_column(conn, "history_record", "edited_text", "TEXT")?;
+    ensure_column(conn, "history_record", "edit_source", "TEXT")?;
+    ensure_column(conn, "history_record", "edited_at", "TEXT")?;
+    ensure_column(conn, "history_record", "target_app_platform", "TEXT")?;
+    ensure_column(conn, "history_record", "target_app_key", "TEXT")?;
+    ensure_column(conn, "history_record", "target_app_name", "TEXT")?;
+    ensure_column(conn, "sync_state", "current_server_id", "TEXT")?;
+    ensure_column(conn, "sync_state", "current_account_id", "TEXT")?;
+    ensure_column(conn, "sync_server_state", "usage_seq", "INTEGER DEFAULT 0")?;
+    ensure_column(conn, "sync_server_state", "seeded_at", "TEXT")?;
 
     // History pages and retention cleanup all order or filter by timestamp;
     // without this every page is a full scan plus a sort.
@@ -233,22 +305,17 @@ pub fn init_database(path: &Path) -> Result<(), StorageError> {
     )
     .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
 
-    migrate_recording_counts(&conn)?;
-    migrate_daily_usage_stats(&conn)?;
+    migrate_recording_counts(conn)?;
+    migrate_daily_usage_stats(conn)?;
 
     // Upgrade the persisted settings blob in place (e.g. legacy single custom
     // LLM endpoint -> named endpoints array). Best-effort: never block startup.
-    migrate_settings_blob(&conn);
+    migrate_settings_blob(conn);
 
-    crate::post_edit::records::create_schema(&conn)?;
-    crate::sync_v2::store::init_schema(&conn)?;
-    super::history_search::init(path)?;
-    if DB.set(Mutex::new(conn)).is_ok() {
-        if let Err(err) = get_settings_cached() {
-            log::warn!("Could not preload settings cache: {}", err);
-        }
-    }
-    log::info!("Database initialized at {:?}", path);
+    crate::post_edit::records::create_schema(conn)?;
+    crate::sync_v2::store::init_schema(conn)?;
+    crate::app_icons::create_schema(conn)?;
+    crate::app_icons::seed_known_apps_in(conn)?;
     Ok(())
 }
 
@@ -2147,7 +2214,9 @@ pub fn get_recent_target_apps() -> Result<Vec<RecentTargetApp>, StorageError> {
     with_db(get_recent_target_apps_in)
 }
 
-fn get_recent_target_apps_in(conn: &Connection) -> Result<Vec<RecentTargetApp>, StorageError> {
+pub(crate) fn get_recent_target_apps_in(
+    conn: &Connection,
+) -> Result<Vec<RecentTargetApp>, StorageError> {
     let Some(json) = get_user_config_value_in(conn, RECENT_TARGET_APPS_KEY)? else {
         return Ok(Vec::new());
     };
@@ -3715,5 +3784,81 @@ mod tests {
         assert_ne!(first, sync_id);
         let parsed = Uuid::parse_str(&first).unwrap();
         assert_eq!(parsed.get_version_num(), 4);
+    }
+
+    #[test]
+    fn schema_migration_upgrades_legacy_db_and_respects_user_version() {
+        let conn = Connection::open_in_memory().unwrap();
+        // Simulate a legacy pre-versioned database (`user_version == 0`) with a
+        // minimal old history row so we verify upgrade + backfill + version bump.
+        conn.execute_batch(
+            "CREATE TABLE history_record (
+                 id TEXT PRIMARY KEY,
+                 timestamp TEXT NOT NULL,
+                 text TEXT NOT NULL,
+                 ai_correction_applied INTEGER DEFAULT 0,
+                 mode TEXT NOT NULL,
+                 duration_ms INTEGER NOT NULL,
+                 error_code INTEGER DEFAULT 0
+             );
+             INSERT INTO history_record (id, timestamp, text, mode, duration_ms, error_code)
+             VALUES ('legacy-1', '2026-04-01T10:00:00Z', 'hello', 'push_to_talk', 1500, 0);",
+        )
+        .unwrap();
+        assert_eq!(read_user_version(&conn).unwrap(), 0);
+
+        migrate_schema(&conn).unwrap();
+        assert_eq!(read_user_version(&conn).unwrap(), CURRENT_SCHEMA_VERSION);
+
+        let recording_count: i64 = conn
+            .query_row(
+                "SELECT total_recording_count FROM usage_stats WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(recording_count, 1);
+
+        // Second run hits the fast path cleanly without altering user_version.
+        migrate_schema(&conn).unwrap();
+        assert_eq!(read_user_version(&conn).unwrap(), CURRENT_SCHEMA_VERSION);
+
+        // Downgrade guard: a database from a newer app version is rejected
+        // rather than opened for writes, and its user_version stays intact.
+        let future_version = CURRENT_SCHEMA_VERSION + 1;
+        write_user_version(&conn, future_version).unwrap();
+        let err = migrate_schema(&conn).unwrap_err();
+        assert!(matches!(err, StorageError::ConnectionFailed(_)));
+        assert_eq!(read_user_version(&conn).unwrap(), future_version);
+
+        // Failed icon seeding must abort the migration so user_version stays 0
+        // and the next startup retries cleanly once the fault clears.
+        let retry_conn = Connection::open_in_memory().unwrap();
+        retry_conn
+            .execute_batch(
+                "CREATE TABLE user_config (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO user_config (key, value) VALUES (
+                     'recent_target_apps',
+                     '[{\"platform\":\"macos\",\"appName\":\"Notes\",\"matchKind\":\"bundle_id\",\"matchValue\":\"com.apple.notes\",\"displayName\":\"Notes\",\"processName\":\"Notes\",\"bundleId\":\"com.apple.notes\",\"executablePath\":null,\"lastSeenAt\":\"2026-04-01T10:00:00Z\"}]'
+                 );",
+            )
+            .unwrap();
+        crate::app_icons::create_schema(&retry_conn).unwrap();
+        retry_conn
+            .execute_batch(
+                "CREATE TRIGGER fail_icon_seed BEFORE INSERT ON app_icon_index
+                 BEGIN SELECT RAISE(ABORT, 'forced seed failure'); END;",
+            )
+            .unwrap();
+        assert!(migrate_schema(&retry_conn).is_err());
+        assert_eq!(read_user_version(&retry_conn).unwrap(), 0);
+
+        retry_conn.execute("DROP TRIGGER fail_icon_seed", []).unwrap();
+        migrate_schema(&retry_conn).unwrap();
+        assert_eq!(read_user_version(&retry_conn).unwrap(), CURRENT_SCHEMA_VERSION);
+        let seeded: i64 = retry_conn
+            .query_row("SELECT COUNT(*) FROM app_icon_index", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(seeded, 1);
     }
 }

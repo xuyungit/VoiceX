@@ -234,7 +234,6 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), StorageError> {
             )
             .optional()
             .map_err(sql)?;
-        cleanup(conn)?;
         value
             .map(|value| serde_json::from_str(&value).map_err(json))
             .transpose()
@@ -246,6 +245,18 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), StorageError> {
     policy.generation = policy.generation.wrapping_add(1);
     publish_policy(&policy);
     apply_mode(policy.settings.mode);
+    drop(policy);
+
+    // Tombstone expiration is housekeeping and does not need to block startup.
+    tauri::async_runtime::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        let _ = tauri::async_runtime::spawn_blocking(|| {
+            if let Err(err) = storage::with_db(cleanup) {
+                log::warn!("Deferred post-edit tombstone cleanup failed: {err}");
+            }
+        })
+        .await;
+    });
     Ok(())
 }
 

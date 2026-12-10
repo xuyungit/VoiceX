@@ -84,7 +84,7 @@ impl<'a> From<&'a ForegroundAppInfo> for SourceHints<'a> {
     }
 }
 
-fn create_schema(conn: &Connection) -> Result<(), StorageError> {
+pub(crate) fn create_schema(conn: &Connection) -> Result<(), StorageError> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS app_icon_index (
             platform TEXT NOT NULL,
@@ -122,16 +122,15 @@ fn create_schema(conn: &Connection) -> Result<(), StorageError> {
 }
 
 /// Initialize the on-disk icon cache directory (`<app_data_dir>/app_icons`)
-/// and seed `app_icon_index` metadata from existing recent apps and overrides.
+/// and schedule background cache eviction.
+///
+/// The `app_icon_index` schema creation and one-time seeding run as part of
+/// `storage::init_database`'s versioned migration.
 pub fn init(app_data_dir: &Path) -> Result<(), StorageError> {
     let dir = app_data_dir.join("app_icons");
     std::fs::create_dir_all(&dir).map_err(|e| {
         StorageError::ConnectionFailed(format!("Failed to create app_icons directory: {e}"))
     })?;
-    storage::with_db(create_schema)?;
-    if let Err(err) = seed_known_apps_from_storage() {
-        log::warn!("Failed to seed the application icon index: {err}");
-    }
     let _ = ICONS_DIR.set(dir.clone());
     if let Err(err) = std::thread::Builder::new().spawn(move || {
         let result = CACHE_IO
@@ -221,66 +220,72 @@ pub fn icon_filename_for_key(platform: &str, app_key: &str) -> String {
 /// Seed `app_icon_index` with metadata from `recent_target_apps` and
 /// `text_injection_overrides` so existing known paths are preserved even after
 /// `recent_target_apps` rotates past its 5-entry limit.
-fn seed_known_apps_from_storage() -> Result<(), StorageError> {
-    let recent_apps = storage::get_recent_target_apps()?;
-    let settings = storage::get_settings()?;
-    storage::with_db(|conn| {
-        for recent in recent_apps {
-            let seen_at = chrono::DateTime::parse_from_rfc3339(&recent.last_seen_at)
-                .map(|time| time.timestamp_micros())
-                .ok();
-            let info = ForegroundAppInfo {
-                platform: recent.platform,
-                display_name: recent.display_name.or(Some(recent.app_name)),
-                process_name: recent.process_name,
-                bundle_id: recent.bundle_id,
-                app_user_model_id: recent.app_user_model_id,
-                executable_path: recent.executable_path,
-                process_id: 0,
+pub(crate) fn seed_known_apps_in(conn: &Connection) -> Result<(), StorageError> {
+    let recent_apps = storage::get_recent_target_apps_in(conn)?;
+    let settings = storage::read_settings_from_connection(conn)?;
+    if recent_apps.is_empty() && settings.text_injection_overrides.is_empty() {
+        return Ok(());
+    }
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+    for recent in recent_apps {
+        let seen_at = chrono::DateTime::parse_from_rfc3339(&recent.last_seen_at)
+            .map(|time| time.timestamp_micros())
+            .ok();
+        let info = ForegroundAppInfo {
+            platform: recent.platform,
+            display_name: recent.display_name.or(Some(recent.app_name)),
+            process_name: recent.process_name,
+            bundle_id: recent.bundle_id,
+            app_user_model_id: recent.app_user_model_id,
+            executable_path: recent.executable_path,
+            process_id: 0,
+            is_self: false,
+        };
+        if let Some(identity) = info.to_target_app_identity() {
+            remember_app_source(&tx, &identity, SourceHints::from(&info), seen_at)?;
+        }
+    }
+
+    for item in settings.text_injection_overrides {
+        let platform = normalize_platform(&item.platform);
+        let bundle_id = (item.match_kind == "bundle_id").then_some(item.match_value.as_str());
+        let executable_path =
+            (item.match_kind == "executable_path").then_some(item.match_value.as_str());
+        let app_user_model_id = (platform == "windows"
+            && item.match_kind == APP_USER_MODEL_ID_MATCH)
+            .then(|| packaged_app_id(&item.match_value))
+            .flatten();
+        let app_key = if let Some(id) = app_user_model_id {
+            packaged_app_key(id)
+        } else {
+            executable_path
+                .and_then(|path| app_key_from_executable(&platform, path))
+                .unwrap_or_else(|| canonical_app_key(&platform, &item.match_value))
+        };
+        if !app_key.is_empty() {
+            let identity = TargetAppIdentity {
+                platform,
+                app_key,
+                app_name: item.app_name,
                 is_self: false,
             };
-            if let Some(identity) = info.to_target_app_identity() {
-                remember_app_source(conn, &identity, SourceHints::from(&info), seen_at)?;
-            }
+            remember_app_source(
+                &tx,
+                &identity,
+                SourceHints {
+                    bundle_id,
+                    executable_path,
+                    app_user_model_id,
+                },
+                None,
+            )?;
         }
-
-        for item in settings.text_injection_overrides {
-            let platform = normalize_platform(&item.platform);
-            let bundle_id = (item.match_kind == "bundle_id").then_some(item.match_value.as_str());
-            let executable_path =
-                (item.match_kind == "executable_path").then_some(item.match_value.as_str());
-            let app_user_model_id = (platform == "windows"
-                && item.match_kind == APP_USER_MODEL_ID_MATCH)
-                .then(|| packaged_app_id(&item.match_value))
-                .flatten();
-            let app_key = if let Some(id) = app_user_model_id {
-                packaged_app_key(id)
-            } else {
-                executable_path
-                    .and_then(|path| app_key_from_executable(&platform, path))
-                    .unwrap_or_else(|| canonical_app_key(&platform, &item.match_value))
-            };
-            if !app_key.is_empty() {
-                let identity = TargetAppIdentity {
-                    platform,
-                    app_key,
-                    app_name: item.app_name,
-                    is_self: false,
-                };
-                remember_app_source(
-                    conn,
-                    &identity,
-                    SourceHints {
-                        bundle_id,
-                        executable_path,
-                        app_user_model_id,
-                    },
-                    None,
-                )?;
-            }
-        }
-        Ok(())
-    })
+    }
+    tx.commit()
+        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+    Ok(())
 }
 
 fn remember_app_source(

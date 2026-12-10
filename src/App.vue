@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { NConfigProvider, darkTheme, NMessageProvider, NDialogProvider, type GlobalThemeOverrides } from 'naive-ui'
+import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useRouter } from 'vue-router'
@@ -152,6 +153,9 @@ onMounted(async () => {
     applyUiLanguage(settingsStore.settings.uiLanguage),
     applyUiTheme(settingsStore.settings.uiTheme),
   ])
+  requestAnimationFrame(() => {
+    invoke('main_window_ready').catch(() => {})
+  })
   // Online hotword sync disabled — inline hotwords via dictionary are sufficient.
   // settingsStore.startHotwordSyncScheduler()
 

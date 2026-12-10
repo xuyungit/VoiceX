@@ -8,6 +8,11 @@
 //! `HUD_SHADOW_PAD` in from the window's edges, which leaves room for its
 //! CSS shadow.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Mutex, OnceLock};
+use std::thread::ThreadId;
+use std::time::Duration;
+
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 /// Transparent margin between the window's edge and the capsule, holding the
@@ -103,16 +108,266 @@ fn hud_transparent_from_settings() -> bool {
         .unwrap_or(false)
 }
 
-/// Create the HUD window
-pub fn create_hud_window(app: &AppHandle) -> Result<(), HudError> {
-    let transparent = hud_transparent_from_settings();
+const DEFERRED_WARMUP_TIMEOUT: Duration = Duration::from_millis(2500);
+const DEFERRED_WARMUP_SETTLE: Duration = Duration::from_millis(300);
 
-    if let Some(existing) = app.get_webview_window("hud") {
-        reposition_hud_window(&existing)?;
-        apply_platform_hud_appearance(app, &existing, transparent)?;
+type HudReadyCallback = Box<dyn FnOnce(Result<(), HudError>) + Send>;
+
+struct PendingHudRequest {
+    refresh_existing: bool,
+    on_ready: Option<HudReadyCallback>,
+}
+
+static MAIN_THREAD_ID: OnceLock<ThreadId> = OnceLock::new();
+static HUD_BUILDING: AtomicBool = AtomicBool::new(false);
+static PENDING_HUD_REQUESTS: Mutex<Vec<PendingHudRequest>> = Mutex::new(Vec::new());
+static WARMUP_SCHEDULED: AtomicBool = AtomicBool::new(false);
+static MAIN_WINDOW_READY: AtomicBool = AtomicBool::new(false);
+static MAIN_WINDOW_READY_NOTIFY: OnceLock<tokio::sync::Notify> = OnceLock::new();
+
+/// Record Tauri's main UI thread during `setup()`.
+///
+/// Used so `create_hud_window` runs inline when already on the main thread
+/// (avoiding a Windows `PostMessageW` self-deadlock) and dispatches to the
+/// main thread otherwise.
+pub fn register_main_thread() {
+    let _ = MAIN_THREAD_ID.set(std::thread::current().id());
+}
+
+fn is_main_thread() -> bool {
+    MAIN_THREAD_ID
+        .get()
+        .is_some_and(|&id| id == std::thread::current().id())
+}
+
+fn main_ready_notify() -> &'static tokio::sync::Notify {
+    MAIN_WINDOW_READY_NOTIFY.get_or_init(tokio::sync::Notify::new)
+}
+
+/// Signal from the main window frontend that its initial UI has mounted.
+pub fn notify_main_window_ready() {
+    if !MAIN_WINDOW_READY.swap(true, Ordering::AcqRel) {
+        main_ready_notify().notify_waiters();
+    }
+}
+
+/// Pre-create the HUD window after the main window has rendered, with a
+/// bounded fallback timeout in case the frontend signal does not arrive.
+pub fn schedule_deferred_warmup(app: &AppHandle) {
+    if WARMUP_SCHEDULED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if !MAIN_WINDOW_READY.load(Ordering::Acquire) {
+            let notify = main_ready_notify();
+            let notified = notify.notified();
+            if !MAIN_WINDOW_READY.load(Ordering::Acquire) {
+                let _ = tokio::time::timeout(DEFERRED_WARMUP_TIMEOUT, notified).await;
+            }
+        }
+        tokio::time::sleep(DEFERRED_WARMUP_SETTLE).await;
+        warmup_hud_window(&handle);
+    });
+}
+
+/// Fire-and-forget pre-creation of the HUD window. If a hotkey already created
+/// the HUD earlier, this is a no-op and does not touch the active window.
+pub fn warmup_hud_window(app: &AppHandle) {
+    if app.get_webview_window("hud").is_some() {
+        return;
+    }
+    if is_main_thread() {
+        if let Err(err) = dispatch_hud_create_on_main(app, false, None) {
+            log::warn!("Failed to pre-create HUD window: {err}");
+        }
+        return;
+    }
+    let handle = app.clone();
+    if let Err(err) = app.run_on_main_thread(move || {
+        if let Err(err) = dispatch_hud_create_on_main(&handle, false, None) {
+            log::warn!("Failed to pre-create HUD window: {err}");
+        }
+    }) {
+        log::warn!("Failed to schedule HUD window warmup on main thread: {err}");
+    }
+}
+
+/// Non-blocking HUD creation for interactive callers (dictation/reading hotkeys).
+///
+/// Ensures the `"hud"` window exists on Tauri's main UI thread and invokes
+/// `on_ready` on the main thread once ready, without blocking the caller's
+/// thread (so `SessionCoordinator` never stalls audio capture or the hold
+/// timer while a cold WebView2 HUD window is being created).
+pub fn ensure_hud_window_then(
+    app: &AppHandle,
+    on_ready: impl FnOnce(Result<(), HudError>) + Send + 'static,
+) {
+    let callback: HudReadyCallback = Box::new(on_ready);
+    if is_main_thread() {
+        let _ = dispatch_hud_create_on_main(app, false, Some(callback));
+        return;
+    }
+    let handle = app.clone();
+    if let Err(err) = app.run_on_main_thread(move || {
+        let _ = dispatch_hud_create_on_main(&handle, false, Some(callback));
+    }) {
+        log::warn!("Failed to schedule HUD window creation on main thread: {err}");
+    }
+}
+
+/// Ensures `HUD_BUILDING` is cleared and queued re-entrant callers are released
+/// even if window creation returns an error or unwinds.
+struct HudBuildGuard {
+    active: bool,
+}
+
+impl HudBuildGuard {
+    fn acquire() -> Self {
+        HUD_BUILDING.store(true, Ordering::Release);
+        Self { active: true }
+    }
+
+    fn release(mut self) -> Vec<PendingHudRequest> {
+        self.active = false;
+        HUD_BUILDING.store(false, Ordering::Release);
+        std::mem::take(
+            &mut *PENDING_HUD_REQUESTS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
+    }
+}
+
+impl Drop for HudBuildGuard {
+    fn drop(&mut self) {
+        if self.active {
+            HUD_BUILDING.store(false, Ordering::Release);
+            let pending = std::mem::take(
+                &mut *PENDING_HUD_REQUESTS
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()),
+            );
+            for waiter in pending {
+                if let Some(cb) = waiter.on_ready {
+                    cb(Err(HudError::CreateFailed(
+                        "HUD window creation aborted unexpectedly".into(),
+                    )));
+                }
+            }
+        }
+    }
+}
+
+fn refresh_existing_hud_on_main(
+    app: &AppHandle,
+    existing: &tauri::WebviewWindow,
+) -> Result<(), HudError> {
+    let transparent = hud_transparent_from_settings();
+    reposition_hud_window(existing)?;
+    apply_platform_hud_appearance(app, existing, transparent)?;
+    Ok(())
+}
+
+/// Re-apply platform-specific HUD window attributes (macOS Space/level flags
+/// and CSS translucency) on an already-created HUD window.
+pub fn refresh_hud_appearance(app: &AppHandle) -> Result<(), HudError> {
+    let Some(existing) = app.get_webview_window("hud") else {
+        return Ok(());
+    };
+    apply_platform_hud_appearance(app, &existing, hud_transparent_from_settings())
+}
+
+/// Must only run on Tauri's main UI thread.
+///
+/// Serializes creation across delayed warmup and hotkey-triggered shows,
+/// including re-entrant Win32 message-pump dispatches while WebView2 is
+/// constructing the `"hud"` window.
+fn dispatch_hud_create_on_main(
+    app: &AppHandle,
+    refresh_existing: bool,
+    on_ready: Option<HudReadyCallback>,
+) -> Result<(), HudError> {
+    if HUD_BUILDING.load(Ordering::Acquire) {
+        PENDING_HUD_REQUESTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(PendingHudRequest {
+                refresh_existing,
+                on_ready,
+            });
         return Ok(());
     }
 
+    if let Some(existing) = app.get_webview_window("hud") {
+        let result = if refresh_existing {
+            refresh_existing_hud_on_main(app, &existing)
+        } else {
+            Ok(())
+        };
+        if let Some(cb) = on_ready {
+            cb(result.clone());
+        }
+        return result;
+    }
+
+    let guard = HudBuildGuard::acquire();
+    let build_result = build_hud_window_on_main(app);
+    let pending = guard.release();
+
+    if let Some(cb) = on_ready {
+        cb(build_result.clone());
+    }
+
+    for waiter in pending {
+        let waiter_result = match &build_result {
+            Ok(()) if waiter.refresh_existing => match app.get_webview_window("hud") {
+                Some(existing) => refresh_existing_hud_on_main(app, &existing),
+                None => Err(HudError::CreateFailed(
+                    "HUD window unavailable after creation".into(),
+                )),
+            },
+            Ok(()) => Ok(()),
+            Err(err) => Err(err.clone()),
+        };
+        if let Some(cb) = waiter.on_ready {
+            cb(waiter_result);
+        }
+    }
+
+    build_result
+}
+
+/// Synchronously create (or reposition, if already created) the HUD window.
+///
+/// Safe to call from both the main thread and background worker threads;
+/// concurrent calls from delayed warmup and hotkeys are serialized on the main
+/// thread without deadlocking or building duplicate `"hud"` windows.
+pub fn create_hud_window(app: &AppHandle) -> Result<(), HudError> {
+    if is_main_thread() {
+        return dispatch_hud_create_on_main(app, true, None);
+    }
+
+    let (tx, rx) = mpsc::channel();
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = dispatch_hud_create_on_main(
+            &handle,
+            true,
+            Some(Box::new(move |res| {
+                let _ = tx.send(res);
+            })),
+        );
+    })
+    .map_err(|e| HudError::CreateFailed(e.to_string()))?;
+
+    rx.recv().map_err(|_| {
+        HudError::CreateFailed("main-thread HUD creation channel dropped".into())
+    })?
+}
+
+fn build_hud_window_on_main(app: &AppHandle) -> Result<(), HudError> {
+    let transparent = hud_transparent_from_settings();
     let layout = desired_layout();
     let builder =
         WebviewWindowBuilder::new(app, "hud", WebviewUrl::App("src/hud/index.html".into()))
@@ -526,7 +781,7 @@ pub fn hide_hud(app: &AppHandle) {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum HudError {
     #[error("Failed to create HUD window: {0}")]
     CreateFailed(String),

@@ -304,48 +304,95 @@ pub fn current_machine_fingerprint() -> String {
 fn read_os_machine_id() -> Option<String> {
     #[cfg(target_os = "macos")]
     {
-        let out = std::process::Command::new("ioreg")
-            .args(["-rd1", "-c", "IOPlatformExpertDevice"])
-            .output()
-            .ok()?;
-        if out.status.success() {
-            let text = String::from_utf8_lossy(&out.stdout);
-            for line in text.lines() {
-                if line.contains("IOPlatformUUID") {
-                    if let Some(uuid) = line.split('"').nth(3) {
-                        if !uuid.trim().is_empty() {
-                            return Some(uuid.trim().to_string());
-                        }
-                    }
-                }
-            }
+        use core_foundation::base::{CFAllocatorRef, CFType, CFTypeRef, TCFType};
+        use core_foundation::string::{CFString, CFStringRef};
+        use std::ffi::{c_char, c_void};
+
+        #[link(name = "IOKit", kind = "framework")]
+        extern "C" {
+            fn IOServiceMatching(name: *const c_char) -> *mut c_void;
+            fn IOServiceGetMatchingService(main_port: u32, matching: *mut c_void) -> u32;
+            fn IORegistryEntryCreateCFProperty(
+                entry: u32,
+                key: CFStringRef,
+                allocator: CFAllocatorRef,
+                options: u32,
+            ) -> CFTypeRef;
+            fn IOObjectRelease(object: u32) -> i32;
         }
-        None
+
+        // SAFETY: IOServiceMatching's reference is consumed by IOServiceGetMatchingService,
+        // `service` is released unconditionally when non-zero, and the returned CFProperty
+        // follows the Core Foundation Create Rule and is owned by `CFType`.
+        unsafe {
+            let matching = IOServiceMatching(c"IOPlatformExpertDevice".as_ptr());
+            if matching.is_null() {
+                return None;
+            }
+            // 0 == kIOMainPortDefault / kIOMasterPortDefault.
+            let service = IOServiceGetMatchingService(0, matching);
+            if service == 0 {
+                return None;
+            }
+            let key = CFString::new("IOPlatformUUID");
+            let prop = IORegistryEntryCreateCFProperty(
+                service,
+                key.as_concrete_TypeRef(),
+                std::ptr::null(),
+                0,
+            );
+            IOObjectRelease(service);
+            if prop.is_null() {
+                return None;
+            }
+            let value = CFType::wrap_under_create_rule(prop).downcast::<CFString>()?;
+            let uuid = value.to_string();
+            let trimmed = uuid.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
     }
     #[cfg(target_os = "windows")]
     {
-        let out = std::process::Command::new("reg")
-            .args([
-                "query",
-                r"HKLM\SOFTWARE\Microsoft\Cryptography",
-                "/v",
-                "MachineGuid",
-            ])
-            .output()
-            .ok()?;
-        if out.status.success() {
-            let text = String::from_utf8_lossy(&out.stdout);
-            for line in text.lines() {
-                if line.contains("MachineGuid") {
-                    if let Some(val) = line.split_whitespace().last() {
-                        if !val.trim().is_empty() {
-                            return Some(val.trim().to_string());
-                        }
-                    }
-                }
-            }
+        use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+        use windows_sys::Win32::System::Registry::{
+            RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
+        };
+
+        let subkey: Vec<u16> = r"SOFTWARE\Microsoft\Cryptography"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let value: Vec<u16> = "MachineGuid"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut buffer = [0u16; 128];
+        let mut size = std::mem::size_of_val(&buffer) as u32;
+        // SAFETY: `subkey` and `value` are NUL-terminated UTF-16 strings and
+        // `buffer`/`size` describe a valid writable output buffer.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                subkey.as_ptr(),
+                value.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                buffer.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            log::warn!(
+                "Failed to read Windows MachineGuid registry value (status {})",
+                status
+            );
+            return None;
         }
-        None
+        let units = &buffer[..(size as usize / 2).min(buffer.len())];
+        let end = units.iter().position(|&u| u == 0).unwrap_or(units.len());
+        let guid = String::from_utf16_lossy(&units[..end]);
+        let trimmed = guid.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {

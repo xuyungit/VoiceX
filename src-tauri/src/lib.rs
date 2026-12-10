@@ -224,11 +224,6 @@ pub fn init_app(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     if !persisted_settings.enable_diagnostics {
         asr_debug_service.clear_soniox_debug_overrides_now()?;
     }
-    // Pre-create the HUD while hidden so the first hotkey press doesn't have to
-    // pay the window creation cost or flash at the default window position.
-    if let Err(err) = hud::create_hud_window(&app.handle()) {
-        log::warn!("Failed to create HUD window: {}", err);
-    }
     let session_coordinator = SessionCoordinator::new(session_controller.clone());
     session_controller.apply_settings(
         persisted_settings.hold_threshold_ms,
@@ -396,6 +391,7 @@ pub fn run() {
         .on_menu_event(|app, event| tray::handle_menu_event(app, event.id().as_ref()))
         .on_tray_icon_event(tray::handle_tray_icon_event)
         .setup(|app| {
+            hud::register_main_thread();
             // Read first: on macOS this inspects the launch Apple event, which
             // only exists while AppKit is finishing launch.
             let launched_at_login = autostart::launched_at_login();
@@ -454,8 +450,18 @@ pub fn run() {
             // The main window starts hidden (tauri.conf.json); a login launch
             // leaves it that way and VoiceX waits in the menu bar / tray.
             log::info!("Launched at login: {launched_at_login}");
-            if !launched_at_login {
+            if launched_at_login {
+                // No main window is opening; pre-create the HUD right away so
+                // the first hotkey after login has zero window-creation latency.
+                if let Err(err) = hud::create_hud_window(app.handle()) {
+                    log::warn!("Failed to create HUD window: {}", err);
+                }
+            } else {
                 tray::show_main_window(app.handle());
+                // Creating the transparent HUD WebView2 synchronously before
+                // showing the main window blocks Windows startup by several
+                // seconds; warm it up after the main window has rendered.
+                hud::schedule_deferred_warmup(app.handle());
             }
             Ok(())
         })
@@ -476,6 +482,7 @@ pub fn run() {
             commands::post_edit::delete_post_edit_record,
             commands::post_edit::set_history_final_text,
             commands::hud::hud_ready,
+            commands::hud::main_window_ready,
             commands::hotkey::record_hotkey,
             commands::hotkey::apply_hotkey_config,
             commands::hotkey::current_hotkey,
