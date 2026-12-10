@@ -1069,7 +1069,7 @@ mod tests {
         create_schema(&conn).unwrap();
         assert_eq!(final_text(&conn, "source"), (Some("反力".into()), Some("observed".into())));
         assert_eq!(final_text(&conn, "superseded"), (None, None));
-        let count: usize = conn
+        let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM post_edit_record", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 1);

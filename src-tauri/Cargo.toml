@@ -47,7 +47,7 @@ tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 
 # Database
-rusqlite = { version = "0.31", features = ["bundled", "hooks", "backup"] }
+rusqlite = { version = "0.43", features = ["bundled", "hooks", "backup"] }
 
 # Atomic MP3 file export with exclusive temporary files on macOS and Windows.
 tempfile = "3"

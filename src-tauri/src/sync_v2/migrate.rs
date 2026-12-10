@@ -161,16 +161,16 @@ impl std::fmt::Debug for MigrationOutcome {
 #[serde(rename_all = "camelCase")]
 pub struct ReplayVerificationReport {
     pub envelopes_decrypted: usize,
-    pub replayed_history_count: usize,
-    pub replayed_tombstone_count: usize,
+    pub replayed_history_count: i64,
+    pub replayed_tombstone_count: i64,
     pub replayed_total_recordings: i64,
     pub replayed_total_characters: i64,
     pub replayed_total_duration_ms: i64,
     pub replayed_llm_invoked: i64,
     pub replayed_tts_reads: i64,
     pub replayed_tts_translates: i64,
-    pub deleted_ids_resurrected: usize,
-    pub translate_read_leaked: usize,
+    pub deleted_ids_resurrected: i64,
+    pub translate_read_leaked: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -1883,13 +1883,13 @@ pub fn verify_server_v2_replay(
     }
     tx.commit().map_err(sql_err)?;
 
-    let replayed_history_count: usize = client
+    let replayed_history_count = client
         .query_row("SELECT COUNT(*) FROM history_record", [], |r| r.get(0))
         .map_err(sql_err)?;
-    let replayed_tombstone_count: usize = client
+    let replayed_tombstone_count = client
         .query_row("SELECT COUNT(*) FROM history_tombstones", [], |r| r.get(0))
         .map_err(sql_err)?;
-    let deleted_ids_resurrected: usize = client
+    let deleted_ids_resurrected = client
         .query_row(
             "SELECT COUNT(*) FROM history_record h
              JOIN history_tombstones t ON t.record_id = h.id",
@@ -1897,7 +1897,7 @@ pub fn verify_server_v2_replay(
             |r| r.get(0),
         )
         .map_err(sql_err)?;
-    let translate_read_leaked: usize = client
+    let translate_read_leaked = client
         .query_row(
             "SELECT COUNT(*) FROM history_record WHERE mode = ?1",
             params![HISTORY_MODE_TRANSLATE_READ],

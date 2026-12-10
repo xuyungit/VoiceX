@@ -52,19 +52,19 @@ impl SearchReaders {
         }
         // Waiting requests do not occupy blocking-pool or async-runtime threads.
         // Superseded requests are discarded before executing any SQL.
-        let conn = reader.lock_owned().await;
+        let mut conn = reader.lock_owned().await;
         if !self.is_current(id) {
             return Err(SUPERSEDED.into());
         }
         let generation = self.generation.clone();
-        tauri::async_runtime::spawn_blocking(move || run_query(&conn, generation, id, query))
+        tauri::async_runtime::spawn_blocking(move || run_query(&mut conn, generation, id, query))
             .await
             .map_err(|e| e.to_string())?
     }
 }
 
 fn run_query<T>(
-    conn: &Connection,
+    conn: &mut Connection,
     generation: Arc<AtomicU64>,
     id: u64,
     query: impl FnOnce(&Connection) -> Result<T, StorageError>,
@@ -75,9 +75,11 @@ fn run_query<T>(
     let current = generation.clone();
     // SQLite checks this while scanning, so an old LIKE/COUNT really stops.
     // No interrupt is ever sent to the recording/settings connection.
-    conn.progress_handler(1000, Some(move || current.load(Ordering::SeqCst) != id));
+    conn.progress_handler(1000, Some(move || current.load(Ordering::SeqCst) != id))
+        .map_err(|err| err.to_string())?;
     let result = query(conn);
-    conn.progress_handler(0, None::<fn() -> bool>);
+    conn.progress_handler(0, None::<fn() -> bool>)
+        .map_err(|err| err.to_string())?;
     if generation.load(Ordering::SeqCst) != id {
         return Err(SUPERSEDED.into());
     }
@@ -236,14 +238,14 @@ mod tests {
 
     #[test]
     fn changing_generation_interrupts_sql_and_connection_can_be_reused() {
-        let conn = Connection::open_in_memory().unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
         let generation = Arc::new(AtomicU64::new(1));
         let current = generation.clone();
         let interrupt = conn.get_interrupt_handle();
         let (started, ready) = std::sync::mpsc::channel();
         let (done, finished) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
-            let result = run_query(&conn, current.clone(), 1, |conn| {
+            let result = run_query(&mut conn, current.clone(), 1, |conn| {
                 started.send(()).unwrap();
                 conn.query_row(
                     "WITH RECURSIVE numbers(n) AS (VALUES(0) UNION ALL
@@ -255,7 +257,7 @@ mod tests {
                 .map_err(|e| StorageError::QueryFailed(e.to_string()))
             });
             done.send(result).unwrap();
-            run_query(&conn, current, 2, |conn| {
+            run_query(&mut conn, current, 2, |conn| {
                 conn.query_row("SELECT 42", [], |row| row.get::<_, i64>(0))
                     .map_err(|e| StorageError::QueryFailed(e.to_string()))
             })

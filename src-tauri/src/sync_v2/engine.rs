@@ -2505,10 +2505,10 @@ mod tests {
             let space = active_space_in(&db).unwrap().unwrap();
             assert_eq!(space.status, "waiting");
             assert!(space.last_error.is_none() && space.history_cursor > 0);
-            let count: usize = db
+            let count: i64 = db
                 .query_row("SELECT count(*) FROM history_record", [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(count, voicex_sync_protocol::MAX_PULL_LIMIT);
+            assert_eq!(count, voicex_sync_protocol::MAX_PULL_LIMIT as i64);
         }
         // The mock now permits the request. Manual and background cycles share this persisted gate.
         assert!(matches!(
