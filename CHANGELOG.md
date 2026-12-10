@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.22.1] - 2026-12-10
+
+### Fixed
+
+- Stabilize the HUD recording halo and bottom acoustic horizon across noisy environments, hardware noise-gated microphones (such as Intel SST on Windows), close-talk microphones, and RDP audio: use smoothed percentile noise-floor tracking with wider upper SNR headroom, fade smoothly through the release envelope on digitally gated pauses instead of snapping dark, and keep live level response with dynamic `prefers-reduced-motion` updates.
+- Refresh the Windows Shell icon cache after NSIS installation or in-place upgrade so Desktop, Start Menu, and Taskbar shortcuts immediately display the updated VoiceX icon.
+- Make output mute shutdown tests deterministic and remove flaky host-dependent test cases from CI.
+
 ## [0.22.0] - 2026-12-10
 
 ### Added
