@@ -159,10 +159,7 @@ impl CallbackState {
     }
 }
 
-/// Owned by the cpal callback closure. Shutdown NEVER depends on cpal dropping
-/// this closure (cpal 0.15.3 on macOS has an Arc cycle in its non-default
-/// device disconnect listener that retains StreamInner); `stop()` instead
-/// sends an explicit `WorkerCommand::Stop` sentinel.
+/// Sends frames and opening-silence updates from the cpal input callback.
 struct CallbackProducer {
     raw_tx: std_mpsc::Sender<WorkerCommand>,
     state: Arc<CallbackState>,
@@ -815,10 +812,7 @@ impl AudioCaptureService {
             active.callback_state.running.store(false, Ordering::SeqCst);
         }
 
-        // Explicitly signal the worker to stop after draining every frame
-        // already queued ahead of this sentinel. Do NOT rely on `drop(stream)`
-        // releasing the callback closure (cpal 0.15.3 leaks `StreamInner` on
-        // macOS non-default devices via an Arc cycle in its disconnect listener).
+        // Drain the frames already queued before shutting down the worker.
         let _ = active.stop_tx.send(WorkerCommand::Stop);
 
         let WorkerOutput {
@@ -1487,8 +1481,7 @@ mod opus_finalization_tests {
             process_input(&stereo, 2, &mut producer, |s| *s);
         }
 
-        // Deliberately KEEP `producer` alive while sending `Stop` to mirror
-        // cpal 0.15.3 retaining `StreamInner` on macOS non-default devices.
+        // Keep the producer alive to verify shutdown does not depend on the callback dropping.
         callback_state.running.store(false, Ordering::SeqCst);
         stop_tx.send(WorkerCommand::Stop).unwrap();
 
