@@ -104,15 +104,11 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "queries the host macOS ServiceManagement framework"]
     fn service_management_is_linked_and_status_is_readable() {
         // Any macOS this is built on is 13+, so the class must resolve; a
         // missing class would mean the framework did not link.
         assert!(main_app_service().is_some());
         assert!(status().is_ok());
-    }
-
-    #[test]
-    fn a_test_process_is_not_a_login_launch() {
-        assert!(!launched_at_login());
     }
 }

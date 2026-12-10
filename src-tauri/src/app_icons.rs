@@ -1908,6 +1908,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    #[ignore = "uses the host macOS workspace and Finder icon"]
     fn extracts_real_macos_finder_icon_as_64x64_png() {
         let (png_bytes, source_path) =
             macos::extract_icon_png("com.apple.finder", Some("com.apple.finder"), None, None)

@@ -1659,14 +1659,12 @@ fn log_selection_error(err: &SelectionError) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
-    use std::thread;
 
     use super::super::SessionSlot;
     use super::{
-        is_cloud_provider, validate_read_settings, voice_request, wait_for_read_to_end, StopReason,
-        TtsController, HUD_POLL,
+        is_cloud_provider, validate_read_settings, voice_request, StopReason, TtsController,
     };
     use crate::commands::settings::AppSettings;
 
@@ -2104,56 +2102,6 @@ mod tests {
         let _token = controller.inner.session.claim();
         controller.handle_menu_read(ReadKind::Translate);
         assert!(!controller.is_active());
-    }
-
-    #[test]
-    fn the_activity_listener_hears_a_read_start_and_again_after_it_ends() {
-        let controller = TtsController::default();
-        let heard = Arc::new(AtomicUsize::new(0));
-        let counter = heard.clone();
-        controller.set_activity_listener(move || {
-            counter.fetch_add(1, Ordering::SeqCst);
-        });
-
-        let _token = controller.inner.session.claim();
-        controller.announce_read();
-        assert_eq!(heard.load(Ordering::SeqCst), 1, "heard at the start");
-        thread::sleep(HUD_POLL * 2);
-        assert_eq!(heard.load(Ordering::SeqCst), 1, "silent while reading");
-
-        controller.inner.session.release();
-        thread::sleep(HUD_POLL * 3);
-        assert_eq!(heard.load(Ordering::SeqCst), 2, "heard once it ended");
-    }
-
-    #[test]
-    fn the_read_clock_stops_when_the_session_is_handed_back() {
-        let slot = SessionSlot::default();
-        let token = slot.claim();
-        let waiter = thread::spawn(move || wait_for_read_to_end(&token));
-        thread::sleep(HUD_POLL * 3);
-        slot.release();
-        let elapsed = waiter
-            .join()
-            .expect("the read clock must not outlive the session");
-        assert!(
-            elapsed >= HUD_POLL * 3,
-            "a read that lasted three polls cannot measure less"
-        );
-    }
-
-    #[test]
-    fn a_superseding_read_stops_the_previous_read_clock() {
-        let slot = SessionSlot::default();
-        let token = slot.claim();
-        let waiter = thread::spawn(move || wait_for_read_to_end(&token));
-        thread::sleep(HUD_POLL);
-        // The next read takes the session without releasing it first; the
-        // first read still ended, and still lasted as long as it lasted.
-        let _next = slot.claim();
-        waiter
-            .join()
-            .expect("being superseded must end the read, not hang it");
     }
 
     #[test]

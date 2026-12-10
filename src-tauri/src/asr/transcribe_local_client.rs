@@ -1630,6 +1630,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "initializes native transcribe.cpp backends and runs Silero inference"]
     fn vendored_transcribe_library_loads_matches_abi_and_silero_vad_filters_noise() {
         if !transcribe_models::supported() {
             return;
@@ -1695,27 +1696,20 @@ mod tests {
     async fn queued_engine_permit_cancels_immediately_while_busy() {
         let active_permit = engine_gate().clone().acquire_owned().await.unwrap();
         let queued_cancel = CancellationToken::new();
-        let cancel_trigger = queued_cancel.clone();
+        let waiter = acquire_engine_permit(&queued_cancel);
+        tokio::pin!(waiter);
+        assert!(futures_util::poll!(&mut waiter).is_pending());
 
-        let started = Instant::now();
-        let waiter = tokio::spawn(async move { acquire_engine_permit(&queued_cancel).await });
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        cancel_trigger.cancel();
-
-        let result = tokio::time::timeout(Duration::from_millis(200), waiter)
-            .await
-            .expect("queued waiter must exit immediately on cancellation")
-            .unwrap();
+        queued_cancel.cancel();
+        let std::task::Poll::Ready(result) = futures_util::poll!(&mut waiter) else {
+            panic!("cancellation must not wait for the active permit holder");
+        };
         let err = result.expect_err("cancelled queued waiter must fail");
         assert!(err.to_string().contains(CANCELLED_MESSAGE));
-        assert!(
-            started.elapsed() < Duration::from_millis(200),
-            "cancellation must not wait for active permit holder"
-        );
         drop(active_permit);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn cancel_on_drop_notifies_worker_when_future_times_out() {
         let caller_cancel = CancellationToken::new();
         let worker_cancel = caller_cancel.child_token();

@@ -219,6 +219,7 @@ windows = { version = "0.61", features = [
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
+tokio = { version = "1", features = ["test-util"] }
 
 # MP3 encoding for MiMo batch ASR. Excluded on Windows: mp3lame-sys builds
 # libmp3lame via autotools, which is unreliable on the GitHub Actions Windows

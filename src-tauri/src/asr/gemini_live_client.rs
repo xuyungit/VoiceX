@@ -803,7 +803,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn native_audio_finalizes_input_independently_of_the_reply() {
         use tokio_tungstenite::tungstenite::protocol::Role;
 

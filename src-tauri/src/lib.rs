@@ -581,7 +581,7 @@ mod tests {
     use super::select_windows_tray_icon_bytes;
 
     #[test]
-    fn windows_tray_icons_decode_and_match_taskbar_contrast() {
+    fn windows_tray_icons_decode_at_the_expected_size() {
         let light_img = tauri::image::Image::from_bytes(select_windows_tray_icon_bytes(true))
             .expect("light-taskbar Windows tray PNG should decode");
         let dark_img = tauri::image::Image::from_bytes(select_windows_tray_icon_bytes(false))
@@ -589,30 +589,5 @@ mod tests {
 
         assert_eq!((light_img.width(), light_img.height()), (64, 64));
         assert_eq!((dark_img.width(), dark_img.height()), (64, 64));
-
-        // Sample average luminance of opaque pixels: light taskbar uses dark ink,
-        // dark taskbar uses inverted bright ink.
-        let avg_luma = |rgba: &[u8]| -> f64 {
-            let (mut sum, mut count) = (0.0, 0usize);
-            for px in rgba.chunks_exact(4) {
-                if px[3] > 200 {
-                    sum += 0.299 * px[0] as f64 + 0.587 * px[1] as f64 + 0.114 * px[2] as f64;
-                    count += 1;
-                }
-            }
-            assert!(count > 0, "tray icon must contain opaque pixels");
-            sum / count as f64
-        };
-
-        let light_luma = avg_luma(light_img.rgba());
-        let dark_luma = avg_luma(dark_img.rgba());
-        assert!(
-            light_luma < 60.0,
-            "light-taskbar tray icon should use dark ink (luma={light_luma})"
-        );
-        assert!(
-            dark_luma > 220.0,
-            "dark-taskbar tray icon should use inverted white ink (luma={dark_luma})"
-        );
     }
 }

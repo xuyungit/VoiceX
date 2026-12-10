@@ -489,7 +489,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn streams_both_result_formats_and_commits_at_session_end() {
         let formats = [
             [
