@@ -57,6 +57,26 @@ struct MenuState {
 
 static MENU_STATE: Mutex<Option<MenuState>> = Mutex::new(None);
 
+#[cfg(target_os = "macos")]
+pub fn apply_macos_icon_size(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    const ICON_HEIGHT_PT: f64 = 18.0;
+
+    let tray = app
+        .tray_by_id(TRAY_ID)
+        .ok_or_else(|| format!("Tray icon '{TRAY_ID}' not found"))?;
+    let image = tauri::image::Image::from_bytes(include_bytes!("../icons/trayTemplate.png"))?;
+    let scale_factor = f64::from(image.height()) / ICON_HEIGHT_PT;
+    let icon = tray_icon::Icon::from_rgba_with_scale(
+        image.rgba().to_vec(),
+        image.width(),
+        image.height(),
+        scale_factor,
+    )?;
+
+    tray.with_inner_tray_icon(move |inner| inner.set_icon_templated(Some(icon)))??;
+    Ok(())
+}
+
 /// Build the menu for `settings` and attach it to the tray icon. Called at
 /// startup and whenever a setting it depends on changes: the UI language,
 /// and the two reading switches.

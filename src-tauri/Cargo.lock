@@ -6155,6 +6155,7 @@ dependencies = [
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
+ "tray-icon",
  "unicode-segmentation",
  "urlencoding",
  "uuid",

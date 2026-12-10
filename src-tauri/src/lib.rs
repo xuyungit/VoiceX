@@ -433,6 +433,10 @@ pub fn run() {
             if let Err(e) = updater::init(app) {
                 log::error!("Failed to set up update checks: {}", e);
             }
+            #[cfg(target_os = "macos")]
+            if let Err(err) = tray::apply_macos_icon_size(app.handle()) {
+                log::warn!("Failed to set macOS tray icon size: {err}");
+            }
             #[cfg(target_os = "windows")]
             apply_windows_tray_icon(app);
             #[cfg(desktop)]
