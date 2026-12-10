@@ -164,7 +164,7 @@ src/                 # Vue 3 frontend
 src-tauri/           # Tauri (Rust) desktop shell
   src/               #   Tauri commands & core logic
   proto/             #   gRPC proto definitions (Google Cloud Speech)
-  vendor/            #   Vendored dependencies (audiopus_sys, rdev)
+  vendor/            #   Patched rdev and bundled transcribe.cpp runtime
 sync-server/         # Self-hosted history sync server
 tools/llm-bench/     # LLM correction benchmark
 scripts/             # Build, signing, and screenshot helper scripts

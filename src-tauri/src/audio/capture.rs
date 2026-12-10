@@ -15,15 +15,13 @@ use std::{
     time::Instant,
 };
 
-use audiopus::{
-    coder::Encoder as OpusEncoder, Application, Channels, SampleRate as OpusSampleRate,
-};
 use chrono::Utc;
 use cpal::{
     traits::{DeviceTrait, StreamTrait},
     SampleFormat, SampleRate, StreamConfig,
 };
 use ogg::writing::{PacketWriteEndInfo, PacketWriter};
+use opusic_c::{Application, Channels, Encoder as OpusEncoder, SampleRate as OpusSampleRate};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{self, Receiver, Sender};
@@ -434,8 +432,6 @@ impl OggOpusSink {
 
         let filename = format!("recording-{}.opus", Utc::now().format("%Y%m%d-%H%M%S%.3f"));
         let path = dir.join(filename);
-        let file = File::create_new(&path)
-            .map_err(|e| AudioCaptureError::StartFailed(format!("Failed to create file: {}", e)))?;
 
         let opus_rate = match sample_rate {
             8000 => OpusSampleRate::Hz8000,
@@ -448,14 +444,24 @@ impl OggOpusSink {
         let resampler = (sample_rate != encoder_sample_rate)
             .then(|| LinearResampler::new(sample_rate, encoder_sample_rate));
 
-        let encoder =
-            OpusEncoder::new(opus_rate, Channels::Mono, Application::Audio).map_err(|e| {
-                AudioCaptureError::StartFailed(format!("Failed to init Opus encoder: {}", e))
+        let mut encoder = OpusEncoder::new(Channels::Mono, opus_rate, Application::Audio)
+            .map_err(|err| {
+                AudioCaptureError::StartFailed(format!(
+                    "Failed to init Opus encoder: {}",
+                    err.message()
+                ))
             })?;
-        let lookahead = encoder.lookahead().unwrap_or(0);
+        let lookahead = encoder.get_look_ahead().map_err(|err| {
+            AudioCaptureError::StartFailed(format!(
+                "Failed to query Opus encoder delay: {}",
+                err.message()
+            ))
+        })?;
         let pre_skip = ((lookahead as u64) * 48_000 / u64::from(encoder_sample_rate))
             .min(u64::from(u16::MAX)) as u16;
 
+        let file = File::create_new(&path)
+            .map_err(|e| AudioCaptureError::StartFailed(format!("Failed to create file: {}", e)))?;
         let mut writer: PacketWriter<'static, File> = PacketWriter::new(file);
         let stream_serial = rand::thread_rng().next_u32();
 
@@ -528,10 +534,13 @@ impl OggOpusSink {
 
     fn encode_and_write(&mut self, frame: &[i16]) -> Result<(), AudioCaptureError> {
         let mut output = vec![0u8; 4000];
+        // opusic-c exposes signed PCM as the same bits in a u16 slice.
         let len = self
             .encoder
-            .encode(frame, &mut output)
-            .map_err(|e| AudioCaptureError::StartFailed(format!("Opus encode failed: {}", e)))?;
+            .encode_to_slice(bytemuck::cast_slice(frame), &mut output)
+            .map_err(|err| {
+                AudioCaptureError::StartFailed(format!("Opus encode failed: {}", err.message()))
+            })?;
         output.truncate(len);
 
         // Ogg Opus granule positions always count 48 kHz samples.

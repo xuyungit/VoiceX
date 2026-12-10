@@ -1,13 +1,9 @@
 //! OGG/Opus file decoder — decodes OGG/Opus audio files to PCM 16-bit LE 16kHz mono.
 
-use std::convert::TryInto;
 use std::fs::File;
 use std::path::Path;
 
-use audiopus::{
-    coder::Decoder as OpusDecoder, packet::Packet as OpusPacket, Channels, MutSignals,
-    SampleRate as OpusSampleRate,
-};
+use opusic_c::{Channels, Decoder as OpusDecoder, SampleRate as OpusSampleRate};
 use ogg::reading::PacketReader;
 
 use super::audio_utils::resample_to_16k;
@@ -18,7 +14,7 @@ const MAX_FRAME_SAMPLES: usize = 5760;
 /// Decode an OGG/Opus file to 16-bit LE PCM at 16kHz mono.
 ///
 /// Reads the OpusHead header to determine the encoded sample rate and channel
-/// count, then decodes all audio packets using `audiopus::coder::Decoder`.
+/// count, then decodes the audio packets using libopus.
 pub fn decode_ogg_opus_to_pcm16k(path: &Path) -> Result<Vec<u8>, String> {
     let file = File::open(path)
         .map_err(|e| format!("Failed to open audio file {}: {}", path.display(), e))?;
@@ -64,8 +60,8 @@ pub fn decode_ogg_opus_to_pcm16k(path: &Path) -> Result<Vec<u8>, String> {
         _ => return Err(format!("Unsupported channel count: {}", channel_count)),
     };
 
-    let mut decoder = OpusDecoder::new(opus_rate, channels)
-        .map_err(|e| format!("Failed to create Opus decoder: {}", e))?;
+    let mut decoder = OpusDecoder::new(channels, opus_rate)
+        .map_err(|err| format!("Failed to create Opus decoder: {}", err.message()))?;
 
     // --- Packet 1: OpusTags (skip) ---
     let _tags = reader
@@ -88,16 +84,9 @@ pub fn decode_ogg_opus_to_pcm16k(path: &Path) -> Result<Vec<u8>, String> {
             continue;
         }
 
-        let input: OpusPacket<'_> = (&packet.data[..])
-            .try_into()
-            .map_err(|e| format!("Invalid Opus packet: {}", e))?;
-        let output: MutSignals<'_, i16> = (&mut decode_buf[..])
-            .try_into()
-            .map_err(|e| format!("Decode buffer error: {}", e))?;
-
         let decoded_samples = decoder
-            .decode(Some(input), output, false)
-            .map_err(|e| format!("Opus decode error: {}", e))?;
+            .decode_to_slice(&packet.data, bytemuck::cast_slice_mut(&mut decode_buf), false)
+            .map_err(|err| format!("Opus decode error: {}", err.message()))?;
 
         // decoded_samples is per-channel count
         let total = decoded_samples * channel_count as usize;
@@ -137,4 +126,22 @@ pub fn decode_ogg_opus_to_pcm16k(path: &Path) -> Result<Vec<u8>, String> {
     );
 
     Ok(pcm_bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_the_existing_opus_probe_to_signed_mono_pcm() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("provider-probe.ogg");
+        let pcm = decode_ogg_opus_to_pcm16k(&path).unwrap();
+
+        assert!((16_000 * 3..16_000 * 4).contains(&(pcm.len() / 2)));
+        let mut samples = pcm
+            .chunks_exact(2)
+            .map(|bytes| i16::from_le_bytes([bytes[0], bytes[1]]));
+        assert!(samples.clone().any(|sample| sample < 0));
+        assert!(samples.any(|sample| sample > 0));
+    }
 }

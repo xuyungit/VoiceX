@@ -1,15 +1,6 @@
 # Vendored Dependencies
 
-This directory contains forked or pinned copies of upstream crates that cannot be used as-is from crates.io. Each is patched via `[patch.crates-io]` in the workspace `Cargo.toml`.
-
-## audiopus_sys
-
-Upstream crate has cross-platform build reliability issues — `.cargo-ok` marker files and CMake path resolution can break when building for multiple targets (Windows / macOS / Linux) in a monorepo. Vendoring the crate with its bundled Opus 1.3 source ensures:
-
-- Consistent static linking without requiring a system-installed `libopus`.
-- Predictable CMake invocation (paired with the root-level `.cargo/config.toml` + `cmake-wrap.cmd` for Windows CMake policy compatibility).
-
-No functional code changes to the upstream crate; the vendoring itself is the fix.
+This directory contains the patched Cargo dependency and bundled native runtime files.
 
 ## rdev
 

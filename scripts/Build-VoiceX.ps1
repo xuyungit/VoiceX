@@ -1,6 +1,5 @@
 param(
   [string]$CargoTargetDir = "$env:USERPROFILE\voicex-target",
-  [switch]$SkipCmakeWorkaround,
   [switch]$SkipTrust
 )
 
@@ -47,30 +46,6 @@ function Add-DefenderTrust {
   }
 }
 
-function Ensure-CmakePolicyWorkaround {
-  param([string]$RepoRoot)
-
-  $cmakeCmd = Get-Command cmake -ErrorAction SilentlyContinue
-  if (-not $cmakeCmd) {
-    Write-Warning 'cmake not found in PATH. If you see a cmake minimum-version error, install/update cmake first.'
-    return
-  }
-
-  $cmakeWrap = Join-Path $RepoRoot 'cmake-wrap.cmd'
-  @"
-@echo off
-setlocal
-echo %* | findstr /C:"--build" >nul
-if %errorlevel%==0 (
-  "$($cmakeCmd.Source)" %*
-) else (
-  "$($cmakeCmd.Source)" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 %*
-)
-"@ | Set-Content -Path $cmakeWrap -Encoding ASCII
-  $env:CMAKE = $cmakeWrap
-  Write-Host "Using cmake wrapper for Audiopus CMake compatibility: $cmakeWrap"
-}
-
 $repoRoot = Resolve-Path (Join-Path $PSScriptRoot '..')
 Set-Location $repoRoot
 
@@ -85,8 +60,8 @@ if (-not $SkipTrust) {
   Add-DefenderTrust -Path $projectTargetDir
   Add-DefenderTrust -Path $trustedTargetDir
 }
-if (-not $SkipCmakeWorkaround) {
-  Ensure-CmakePolicyWorkaround -RepoRoot $repoRoot
+if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
+  throw 'cmake is not available in PATH. Install CMake before building VoiceX.'
 }
 
 $env:CARGO_TARGET_DIR = $trustedTargetDir

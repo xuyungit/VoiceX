@@ -74,25 +74,6 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Prepare CMake wrapper
-        shell: pwsh
-        run: |
-          $cmake = (Get-Command cmake -ErrorAction Stop).Source
-          $wrapper = Join-Path $PWD 'cmake-wrap.cmd'
-
-          @"
-          @echo off
-          setlocal
-          echo %* | findstr /C:"--build" >nul
-          if %errorlevel%==0 (
-            "$cmake" %*
-          ) else (
-            "$cmake" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 %*
-          )
-          "@ | Set-Content -Path $wrapper -Encoding ASCII
-
-          "CMAKE=$wrapper" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-
       # latest.json takes its notes from releaseBody; without it the notes the
       # macOS release script wrote would be replaced with an empty string.
       - name: Read release notes for the updater manifest
@@ -172,25 +153,6 @@ jobs:
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
-
-      - name: Prepare CMake wrapper
-        shell: pwsh
-        run: |
-          $cmake = (Get-Command cmake -ErrorAction Stop).Source
-          $wrapper = Join-Path $PWD 'cmake-wrap.cmd'
-
-          @"
-          @echo off
-          setlocal
-          echo %* | findstr /C:"--build" >nul
-          if %errorlevel%==0 (
-            "$cmake" %*
-          ) else (
-            "$cmake" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 %*
-          )
-          "@ | Set-Content -Path $wrapper -Encoding ASCII
-
-          "CMAKE=$wrapper" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       # A test build: no updater config, so it never checks for updates.
       - name: Build Windows installer for manual test

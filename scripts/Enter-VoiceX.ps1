@@ -23,19 +23,6 @@ if (Test-Path $cargoBin) {
 $cmakeCmd = Get-Command cmake -ErrorAction SilentlyContinue
 if (-not $cmakeCmd) {
   Write-Warning 'cmake not found in PATH. Install CMake 3.27+ or add it to PATH.'
-} else {
-  $cmakeWrap = Join-Path $repoRoot 'cmake-wrap.cmd'
-  @"
-@echo off
-setlocal
-echo %* | findstr /C:"--build" >nul
-if %errorlevel%==0 (
-  "$($cmakeCmd.Source)" %*
-) else (
-  "$($cmakeCmd.Source)" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 %*
-)
-"@ | Set-Content $cmakeWrap -Encoding ASCII
-  $env:CMAKE = $cmakeWrap
 }
 
 if (-not $SkipVsDev) {
@@ -44,4 +31,4 @@ if (-not $SkipVsDev) {
   }
 }
 
-Write-Host 'VoiceX env ready: cargo PATH + CMAKE wrapper set.' -ForegroundColor Green
+Write-Host 'VoiceX environment ready.' -ForegroundColor Green
