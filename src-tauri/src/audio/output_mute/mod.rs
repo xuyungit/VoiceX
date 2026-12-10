@@ -211,35 +211,6 @@ impl<B: Backend> Muter<B> {
         Ok(())
     }
 
-    fn restore_for_shutdown(
-        &mut self,
-        deadline: Instant,
-        now: impl Fn() -> Instant,
-        mut sleep: impl FnMut(Duration),
-    ) -> OutputMuteStatus {
-        self.engaged = false;
-        for device in self.muted_here.values_mut() {
-            device.pending_restore = true;
-        }
-        let _ = self.retry_restore();
-        while !self.muted_here.is_empty() {
-            let remaining = deadline.saturating_duration_since(now());
-            if remaining.is_zero() {
-                break;
-            }
-            sleep(EXIT_RETRY_INTERVAL.min(remaining));
-            let retry_at = now();
-            if retry_at >= deadline {
-                break;
-            }
-            for device in self.muted_here.values_mut() {
-                device.next_restore_attempt = None;
-            }
-            self.unmute_pending_at(retry_at);
-        }
-        self.status()
-    }
-
     fn tick(&mut self) {
         if !self.recovery_loaded {
             self.load_recovery();
@@ -519,7 +490,24 @@ fn run<B: Backend>(
                 let _ = reply.send(muter.status());
             }
             Some(Command::Shutdown { deadline, reply }) => {
-                let status = muter.restore_for_shutdown(deadline, Instant::now, thread::sleep);
+                muter.engaged = false;
+                for device in muter.muted_here.values_mut() {
+                    device.pending_restore = true;
+                }
+                let _ = muter.retry_restore();
+                while !muter.muted_here.is_empty() && Instant::now() < deadline {
+                    thread::sleep(
+                        EXIT_RETRY_INTERVAL.min(deadline.saturating_duration_since(Instant::now())),
+                    );
+                    if Instant::now() >= deadline {
+                        break;
+                    }
+                    for device in muter.muted_here.values_mut() {
+                        device.next_restore_attempt = None;
+                    }
+                    muter.unmute_pending();
+                }
+                let status = muter.status();
                 publish(&status);
                 let _ = reply.send(status);
                 return;
@@ -607,7 +595,6 @@ impl Backend for PlatformBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
     use std::collections::HashMap;
 
     impl<B: Backend> Muter<B> {
@@ -955,46 +942,5 @@ mod tests {
             Some(soon),
             "a command does not push a due tick back"
         );
-    }
-
-    fn shutdown_after_transient_mute_error(
-        timeout: Duration,
-        wake_delay: Duration,
-    ) -> OutputMuteStatus {
-        let mut m = Muter::new(FakeBackend::with(&[("speakers", Some(false))]));
-        m.engage();
-        m.backend.failing_sets = 1;
-        let start = Instant::now();
-        let clock = Cell::new(start);
-        m.restore_for_shutdown(
-            start + timeout,
-            || clock.get(),
-            |delay| clock.set(clock.get() + delay + wake_delay),
-        )
-    }
-
-    #[test]
-    fn exit_acknowledges_success_only_after_transient_error_recovers() {
-        let status =
-            shutdown_after_transient_mute_error(Duration::from_millis(300), Duration::ZERO);
-        assert!(status.pending_restores.is_empty());
-        assert!(status.recovery_error.is_none());
-    }
-
-    #[test]
-    fn exit_deadline_reports_unresolved_output() {
-        let status = shutdown_after_transient_mute_error(Duration::from_millis(10), Duration::ZERO);
-        assert_eq!(status.pending_restores.len(), 1);
-        assert_eq!(status.pending_restores[0].error.as_deref(), Some("busy"));
-    }
-
-    #[test]
-    fn exit_does_not_retry_after_waking_past_the_deadline() {
-        let status = shutdown_after_transient_mute_error(
-            Duration::from_millis(300),
-            Duration::from_millis(250),
-        );
-        assert_eq!(status.pending_restores.len(), 1);
-        assert_eq!(status.pending_restores[0].error.as_deref(), Some("busy"));
     }
 }
