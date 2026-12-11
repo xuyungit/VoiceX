@@ -15,6 +15,7 @@
     "check:rust": "cargo check --manifest-path src-tauri/Cargo.toml --all-targets",
     "clean:rust": "node scripts/clean-rust.mjs",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml --lib --bin voicex-tts",
+    "test:integration:downloads": "cargo test --manifest-path src-tauri/Cargo.toml --features download-integration-tests --lib download_integration::",
     "check": "pnpm build && pnpm test:unit && pnpm check:rust && pnpm test:rust",
     "preview": "vite preview",
     "tauri": "node scripts/tauri.mjs",

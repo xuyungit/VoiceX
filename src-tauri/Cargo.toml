@@ -24,6 +24,9 @@ path = "src/bin/voicex_tts.rs"
 name = "voicex-sync-migrate"
 path = "src/bin/voicex_sync_migrate.rs"
 
+[features]
+download-integration-tests = []
+
 [build-dependencies]
 tauri-build = { version = "2.8", features = [] }
 tonic-prost-build = "0.14"
@@ -59,8 +62,9 @@ arboard = "3.7"
 # Compression (for ASR protocol)
 flate2 = "1"
 
-# HTTP client (for LLM)
-reqwest = { version = "0.13", default-features = false, features = ["native-tls", "system-proxy", "http2", "charset", "json", "multipart", "stream", "query", "form"] }
+# HTTP clients use native TLS by default. Updates and model downloads select rustls with ring.
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "rustls-no-provider", "system-proxy", "http2", "charset", "json", "multipart", "stream", "query", "form"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 
 # Logging
 log = "0.4"

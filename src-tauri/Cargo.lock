@@ -6131,6 +6131,7 @@ dependencies = [
  "rfd",
  "ring",
  "rusqlite",
+ "rustls",
  "same-file",
  "serde",
  "serde_json",
