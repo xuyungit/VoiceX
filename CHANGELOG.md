@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.22.3] - 2026-12-11
+
+### Added
+
+- Add `gemini-transcribe-1` (after-recording) and `gemini-transcribe-live-1` (realtime, with hotword support) presets for Google Gemini speech recognition.
+- Add a post-recording refinement (`refining`) state with a cruising horizon indicator to the streaming dictation HUD so post-recording cleanup and correction remain visually legible without hiding transcript previews.
+
+### Fixed
+
+- Initialize the shared `rustls` `ring` crypto provider before creating HTTPS clients so in-app update checks and local ASR model downloads work reliably regardless of initialization order.
+- Host the macOS dictation HUD in a non-activating `NSPanel` with resilient Space recovery, keep the Accessory activation policy so the menu bar tray menu stays accessible across full-screen Spaces, and open the main window on the currently active desktop or full-screen Space instead of jumping back to the launch Space.
+- Prevent macOS remote-clipboard focus round-trips from blocking the AppKit main thread or racing with app switches, avoiding timed-out bounces and accidental `Cmd+V` pastes into VoiceX while hardening pre-paste target and clipboard ownership checks.
+
 ## [0.22.2] - 2026-12-11
 
 ### Added
