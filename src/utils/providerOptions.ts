@@ -1,4 +1,4 @@
-import { ASR_MODELS } from './asrModels'
+import { ASR_MODELS, findAsrModel } from './asrModels'
 import type { AppSettings } from '../stores/settings'
 import { isWindows } from './platform'
 
@@ -228,8 +228,11 @@ export function resolveQwenRecordingHardLimitMinutes(
 }
 
 export function resolveAsrRecordingHardLimitMinutes(
-  settings: Pick<AppSettings, 'asrProviderType' | 'qwenAsrRecognitionMode' | 'qwenAsrPostRecordingRefine'>
+  settings: Pick<AppSettings, 'asrProviderType' | 'qwenAsrRecognitionMode' | 'qwenAsrPostRecordingRefine' | 'geminiRecognitionMode' | 'geminiLiveModel'>
 ): number | null {
+  if (settings.asrProviderType === 'gemini' && settings.geminiRecognitionMode === 'realtime') {
+    return findAsrModel('gemini-live', settings.geminiLiveModel)?.maxRecordingMinutes ?? null
+  }
   if (settings.asrProviderType === 'deepseek') return 2
   if (settings.asrProviderType === 'stepaudio') {
     return STEPAUDIO_RECORDING_LIMIT_MINUTES

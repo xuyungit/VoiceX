@@ -171,7 +171,8 @@ impl GeminiLiveClient {
         S: AsyncRead + AsyncWrite + Unpin,
         F: Fn(AsrEvent) + Send + Sync + 'static,
     {
-        let dedicated = is_transcribe_live(&self.config.gemini_live_model);
+        let dedicated =
+            super::models::gemini_transcription("gemini-live", &self.config.gemini_live_model).is_some();
         let diagnostics_enabled = self.config.enable_diagnostics;
         let on_event = Arc::new(on_event);
         let mut transcript = GeminiTranscriptAccumulator::default();
@@ -257,20 +258,19 @@ impl GeminiLiveClient {
     }
 }
 
-fn is_transcribe_live(model: &str) -> bool {
-    let model = model.trim();
-    model == "gemini-3.5-transcribe-live" || model.starts_with("gemini-3.5-transcribe-live-")
-}
-
 fn build_setup_message(config: &AsrConfig) -> Value {
+    let dedicated = super::models::gemini_transcription("gemini-live", &config.gemini_live_model);
     let mut input_transcription = json!({
         "languageCodes": super::gemini_client::transcription_languages(&config.gemini_language)
     });
-    let vocabulary = super::gemini_client::transcription_vocabulary(config);
+    let max_hotwords = dedicated.map_or(super::gemini_client::GENERAL_MODEL_MAX_HOTWORDS, |model| {
+        model.max_hotwords
+    });
+    let vocabulary = super::gemini_client::cleaned_vocabulary(&config.hotwords, max_hotwords);
     if !vocabulary.is_empty() {
         input_transcription["customVocabulary"] = json!(vocabulary);
     }
-    if is_transcribe_live(&config.gemini_live_model) {
+    if dedicated.is_some() {
         input_transcription["mode"] = json!("VERBATIM");
         return json!({"setup": {
             "model": format!("models/{}", config.gemini_live_model.trim()),
@@ -722,9 +722,15 @@ mod tests {
     }
     #[test]
     fn dedicated_setup_and_failures_are_explicit() {
-        let config = AsrConfig::default();
+        let mut config = AsrConfig::default();
         assert_eq!(config.gemini_live_model, "gemini-3.5-transcribe-live");
+        config.gemini_live_model = "gemini-transcribe-live-1".into();
+        config.hotwords = (0..1001).map(|i| format!("word{i}")).collect();
         let setup = build_setup_message(&config);
+        let vocabulary = setup["setup"]["inputAudioTranscription"]["customVocabulary"]
+            .as_array()
+            .unwrap();
+        assert_eq!(vocabulary.len(), 1000);
         assert_eq!(
             setup["setup"]["generationConfig"]["responseModalities"],
             json!(["TEXT"])
@@ -791,7 +797,7 @@ mod tests {
         settings.asr_provider_type = "gemini".into();
         settings.gemini_recognition_mode = "realtime".into();
         settings.dictionary_text = "NeverSpokenBrand".into();
-        for model in ["gemini-3.5-transcribe-live", "gemini-3.8-live"] {
+        for model in ["gemini-3.5-transcribe-live", "gemini-transcribe-live-1", "gemini-3.8-live"] {
             settings.gemini_live_model = model.into();
             settings.asr_dictionary_enabled.insert("gemini".into(), false);
             let setup = build_setup_message(&AsrConfig::from(&settings));

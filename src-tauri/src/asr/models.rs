@@ -39,9 +39,26 @@ struct Model {
     #[serde(default)]
     max_recording_minutes: Option<u32>,
     max_hotwords: Option<usize>,
+    gemini_transcription: Option<GeminiTranscription>,
     #[serde(default)]
     tencent_sentence_mode: bool,
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct GeminiTranscription {
+    pub max_hotwords: usize,
+}
+
+impl Model {
+    fn matches_id(&self, id: &str) -> bool {
+        let id = id.trim();
+        id == self.id
+            || id.strip_prefix(&self.id)
+                .is_some_and(|suffix| suffix.starts_with('-'))
+    }
+}
+
 fn catalog() -> &'static Catalog {
     static CATALOG: OnceLock<Catalog> = OnceLock::new();
     CATALOG.get_or_init(|| {
@@ -111,28 +128,24 @@ pub fn migrate_default_model_settings(value: &mut serde_json::Value) -> bool {
     changed
 }
 
-pub fn supports_delay(provider: &str, id: &str) -> bool {
+fn provider_model(provider: &str, id: &str) -> Option<&'static Model> {
     catalog()
         .models
         .iter()
-        .filter(|m| {
-            m.provider == provider
-                && (m.id == id.trim() || id.trim().starts_with(&format!("{}-", m.id)))
-        })
-        .max_by_key(|m| m.id.len())
-        .is_some_and(|m| m.delay)
+        .filter(|model| model.provider == provider && model.matches_id(id))
+        .max_by_key(|model| model.id.len())
+}
+
+pub fn supports_delay(provider: &str, id: &str) -> bool {
+    provider_model(provider, id).is_some_and(|model| model.delay)
 }
 
 pub fn max_recording_minutes(provider: &str, id: &str) -> Option<u32> {
-    catalog()
-        .models
-        .iter()
-        .filter(|model| {
-            model.provider == provider
-                && (model.id == id.trim() || id.trim().starts_with(&format!("{}-", model.id)))
-        })
-        .max_by_key(|model| model.id.len())
-        .and_then(|model| model.max_recording_minutes)
+    provider_model(provider, id).and_then(|model| model.max_recording_minutes)
+}
+
+pub(super) fn gemini_transcription(provider: &str, id: &str) -> Option<&'static GeminiTranscription> {
+    provider_model(provider, id)?.gemini_transcription.as_ref()
 }
 
 fn tencent_model(id: &str) -> Option<&'static Model> {
@@ -189,7 +202,7 @@ fn validate_model_details(provider: &str, id: &str, mode: &str) -> Result<(), Mo
         .filter(|m| {
             (m.provider == provider
                 || (provider.starts_with("gemini") && m.provider.starts_with("gemini")))
-                && (m.id == id.trim() || id.trim().starts_with(&format!("{}-", m.id)))
+                && m.matches_id(id)
         })
         .max_by_key(|m| m.id.len())
     {
@@ -427,6 +440,8 @@ mod tests {
         assert!(validate_model("soniox", "stt-async-v5", "realtime").is_err());
         assert!(validate_model("openai", "my-custom-deployment", "batch").is_ok());
         assert!(validate_model("gemini", "gemini-3.5-transcribe-live", "batch").is_err());
+        assert!(validate_model("gemini", "gemini-transcribe-live-1", "batch").is_err());
+        assert!(validate_model("gemini-live", "gemini-transcribe-1", "realtime").is_err());
         assert!(validate_model("gemini-live", "gemini-4-live", "realtime").is_ok());
         assert!(validate_model("gemini", "gemini-4-live", "batch").is_err());
         assert!(validate_model("gemini-live", "gemini-4-live-translate", "realtime").is_err());

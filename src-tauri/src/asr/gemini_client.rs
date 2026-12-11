@@ -5,12 +5,12 @@ use reqwest::header::HeaderMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{AsrConfig, AsrError};
+use super::{models::gemini_transcription, AsrConfig, AsrError};
 
 const GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com";
 const FILE_STATE_ACTIVE: &str = "ACTIVE";
 const FILE_STATE_PROCESSING: &str = "PROCESSING";
-const MAX_PROMPT_HOTWORDS: usize = 100;
+pub(super) const GENERAL_MODEL_MAX_HOTWORDS: usize = 100;
 
 pub(crate) fn transcription_languages(language: &str) -> Vec<&str> {
     match language {
@@ -21,29 +21,30 @@ pub(crate) fn transcription_languages(language: &str) -> Vec<&str> {
     }
 }
 
-pub(crate) fn transcription_vocabulary(config: &AsrConfig) -> Vec<String> {
-    cleaned_vocabulary(&config.hotwords)
-}
-
-fn cleaned_vocabulary(hotwords: &[String]) -> Vec<String> {
+pub(super) fn cleaned_vocabulary(hotwords: &[String], limit: usize) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     hotwords
         .iter()
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
         .filter(|s| seen.insert(s.to_string()))
-        .take(MAX_PROMPT_HOTWORDS)
+        .take(limit)
         .map(str::to_string)
         .collect()
 }
 
-fn build_transcribe_request(config: &AsrConfig, uri: &str, mime: &str) -> Value {
+fn build_transcribe_request(
+    config: &AsrConfig,
+    uri: &str,
+    mime: &str,
+    max_hotwords: usize,
+) -> Value {
     // https://ai.google.dev/gemini-api/docs/transcribe
     // Keep verbatim defaults: automatic rewriting belongs to the correction stage.
     let mut transcription = json!({
         "language_codes": transcription_languages(&config.gemini_language)
     });
-    let vocabulary = transcription_vocabulary(config);
+    let vocabulary = cleaned_vocabulary(&config.hotwords, max_hotwords);
     if !vocabulary.is_empty() {
         transcription["custom_vocabulary"] = json!(vocabulary);
     }
@@ -255,14 +256,9 @@ impl GeminiTranscriptionClient {
             if matches!(file.state.as_deref(), Some(FILE_STATE_PROCESSING)) {
                 file = self.wait_until_active(file).await?;
             }
-            if self.config.gemini_model.trim() == "gemini-3.5-transcribe"
-                || self
-                    .config
-                    .gemini_model
-                    .trim()
-                    .starts_with("gemini-3.5-transcribe-")
-            {
-                self.transcribe_interaction(&file).await
+            if let Some(transcription) = gemini_transcription("gemini", &self.config.gemini_model) {
+                self.transcribe_interaction(&file, transcription.max_hotwords)
+                    .await
             } else {
                 self.generate_transcript(&file).await
             }
@@ -361,7 +357,11 @@ impl GeminiTranscriptionClient {
         ))
     }
 
-    async fn transcribe_interaction(&self, file: &GeminiFile) -> Result<String, AsrError> {
+    async fn transcribe_interaction(
+        &self,
+        file: &GeminiFile,
+        max_hotwords: usize,
+    ) -> Result<String, AsrError> {
         let response = self
             .http
             .post(format!("{GEMINI_BASE_URL}/v1beta/interactions"))
@@ -372,6 +372,7 @@ impl GeminiTranscriptionClient {
                 &self.config,
                 &file.uri,
                 &file.mime_type,
+                max_hotwords,
             ))
             .send()
             .await
@@ -541,7 +542,7 @@ fn build_system_instruction(language: &str, hotwords: &[String]) -> String {
         }
     }
 
-    let prompt_hotwords = cleaned_vocabulary(hotwords);
+    let prompt_hotwords = cleaned_vocabulary(hotwords, GENERAL_MODEL_MAX_HOTWORDS);
 
     if !prompt_hotwords.is_empty() {
         lines.push(
@@ -636,7 +637,7 @@ mod tests {
         settings.asr_provider_type = "gemini".into();
         settings.dictionary_text = "NeverSpokenBrand".into();
         let config = AsrConfig::from(&settings);
-        let request = build_transcribe_request(&config, "files/test", "audio/wav");
+        let request = build_transcribe_request(&config, "files/test", "audio/wav", 100);
         assert!(request["generation_config"]["transcription_config"].get("custom_vocabulary").is_none());
         let prompt = build_system_instruction(&config.gemini_language, &config.hotwords);
         assert!(!prompt.contains("NeverSpokenBrand"));
@@ -706,10 +707,13 @@ mod tests {
     #[test]
     fn transcribe_request_uses_audio_and_bounded_deduplicated_vocabulary() {
         let mut config = AsrConfig::default();
-        config.gemini_model = "gemini-3.5-transcribe".into();
+        config.gemini_model = "gemini-transcribe-1".into();
         config.gemini_language = "zh-en".into();
         config.hotwords = vec![" VoiceX ".into(), "VoiceX".into(), "".into()];
-        let request = build_transcribe_request(&config, "files/test", "audio/ogg");
+        let limit = gemini_transcription("gemini", &config.gemini_model)
+            .unwrap()
+            .max_hotwords;
+        let request = build_transcribe_request(&config, "files/test", "audio/ogg", limit);
         assert_eq!(request["store"], false);
         assert_eq!(request["input"][0]["uri"], "files/test");
         assert_eq!(
@@ -720,7 +724,15 @@ mod tests {
             request["generation_config"]["transcription_config"]["custom_vocabulary"],
             json!(["VoiceX"])
         );
-        config.hotwords = (0..150).map(|i| format!("word{i}")).collect();
-        assert_eq!(transcription_vocabulary(&config).len(), 100);
+        config.hotwords = (0..1001).map(|i| format!("word{i}")).collect();
+        for (model, expected) in [("gemini-3.5-transcribe", 100), ("gemini-transcribe-1", 1000)] {
+            config.gemini_model = model.into();
+            let limit = gemini_transcription("gemini", model).unwrap().max_hotwords;
+            let request = build_transcribe_request(&config, "files/test", "audio/ogg", limit);
+            let terms = request["generation_config"]["transcription_config"]["custom_vocabulary"]
+                .as_array()
+                .unwrap();
+            assert_eq!(terms.len(), expected);
+        }
     }
 }

@@ -40,22 +40,29 @@ const postRecordingRefine = computed({
 })
 const modeOptions = computed(() => buildBatchCapableRecognitionModeOptions(t))
 const refineOptions = computed(() => buildPostRecordingBatchRefineOptions(t))
-const liveModelId = computed(() => findAsrModel('gemini-live', geminiLiveModel.value)?.id)
-const batchModelId = computed(() => findAsrModel('gemini', geminiModel.value)?.id)
-const isGemini4Live = computed(() => liveModelId.value === 'gemini-4-live')
-const isAudioLiveModel = computed(() => liveModelId.value === 'gemini-3.8-live' || isGemini4Live.value)
-const liveModelNote = computed(() => {
-  if (liveModelId.value === 'gemini-3.5-transcribe-live') return 'asr.geminiDedicatedLiveNote'
-  if (isGemini4Live.value) return 'asr.gemini4LiveNote'
-  return isAudioLiveModel.value ? 'asr.geminiAudioLiveNote' : 'asr.geminiCustomLiveNote'
+const liveModel = computed(() => findAsrModel('gemini-live', geminiLiveModel.value))
+const batchTranscription = computed(() => {
+  const model = findAsrModel('gemini', geminiModel.value)
+  return model?.provider === 'gemini' ? model.geminiTranscription : undefined
 })
-const batchModelNote = computed(() => batchModelId.value === 'gemini-3.5-transcribe'
-  ? 'asr.geminiDedicatedBatchNote' : 'asr.geminiGeneralBatchNote')
+const isGemini4Live = computed(() => liveModel.value?.id === 'gemini-4-live')
+const isAudioLiveModel = computed(() => liveModel.value?.id === 'gemini-3.8-live' || isGemini4Live.value)
+const liveModelNote = computed(() => {
+  const model = liveModel.value
+  if (model?.provider === 'gemini-live' && model.geminiTranscription) {
+    return t('asr.geminiDedicatedLiveNote', { minutes: model.maxRecordingMinutes, count: model.geminiTranscription.maxHotwords })
+  }
+  if (isGemini4Live.value) return t('asr.gemini4LiveNote')
+  return t(isAudioLiveModel.value ? 'asr.geminiAudioLiveNote' : 'asr.geminiCustomLiveNote')
+})
+const batchModelNote = computed(() => batchTranscription.value
+  ? t('asr.geminiDedicatedBatchNote', { count: batchTranscription.value.maxHotwords })
+  : t('asr.geminiGeneralBatchNote'))
 const languageNote = computed(() => {
   if (recognitionMode.value === 'realtime') {
     return isAudioLiveModel.value ? 'asr.geminiAudioLanguageNote' : 'asr.geminiLiveLanguageNote'
   }
-  return batchModelId.value === 'gemini-3.5-transcribe' ? 'asr.geminiTranscribeLanguageNote' : 'asr.geminiLanguageNote'
+  return batchTranscription.value ? 'asr.geminiTranscribeLanguageNote' : 'asr.geminiLanguageNote'
 })
 
 const geminiLanguage = computed({
@@ -84,13 +91,13 @@ const geminiLanguageOptions = computed(() => [
     <SettingRow :label="t('asr.recognitionMode')">
       <NSelect v-model:value="recognitionMode" :options="modeOptions" size="small" />
     </SettingRow>
-    <SettingRow v-if="recognitionMode === 'realtime'" :label="t('asr.openaiRealtimeModel')" :help="t(liveModelNote)">
+    <SettingRow v-if="recognitionMode === 'realtime'" :label="t('asr.openaiRealtimeModel')" :help="liveModelNote">
       <AsrModelSelect v-model:value="geminiLiveModel" provider="gemini-live" mode="realtime" />
     </SettingRow>
     <SettingRow v-if="recognitionMode === 'realtime'" :label="t('asr.postRecordingRefine')" :help="t('asr.geminiRefineNote')">
       <NSelect v-model:value="postRecordingRefine" :options="refineOptions" size="small" />
     </SettingRow>
-    <SettingRow v-if="recognitionMode === 'batch' || postRecordingRefine === 'batch_refine'" :label="t(recognitionMode === 'batch' ? 'asr.openaiBatchModel' : 'asr.refineModel')" :help="t(batchModelNote)">
+    <SettingRow v-if="recognitionMode === 'batch' || postRecordingRefine === 'batch_refine'" :label="t(recognitionMode === 'batch' ? 'asr.openaiBatchModel' : 'asr.refineModel')" :help="batchModelNote">
       <AsrModelSelect v-model:value="geminiModel" provider="gemini" mode="batch" />
     </SettingRow>
     <SettingRow :label="t('asr.languageHint')" :help="t(languageNote)">

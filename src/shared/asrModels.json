@@ -107,10 +107,24 @@
     },
     {
       "provider": "gemini",
+      "id": "gemini-transcribe-1",
+      "modes": ["batch"],
+      "geminiTranscription": { "maxHotwords": 1000 }
+    },
+    {
+      "provider": "gemini",
       "id": "gemini-3.5-transcribe",
       "modes": [
         "batch"
-      ]
+      ],
+      "geminiTranscription": { "maxHotwords": 100 }
+    },
+    {
+      "provider": "gemini-live",
+      "id": "gemini-transcribe-live-1",
+      "modes": ["realtime"],
+      "geminiTranscription": { "maxHotwords": 1000 },
+      "maxRecordingMinutes": 10
     },
     {
       "provider": "gemini-live",
@@ -145,7 +159,8 @@
       "modes": [
         "realtime"
       ],
-      "maxRecordingMinutes": 10
+      "maxRecordingMinutes": 10,
+      "geminiTranscription": { "maxHotwords": 100 }
     },
     {
       "provider": "soniox",
