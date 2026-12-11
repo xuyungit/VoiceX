@@ -146,8 +146,8 @@ enum SelfActivationOutcome {
     /// Activated without touching the activation policy.
     Activated,
     /// Activated after temporarily promoting VoiceX to a regular app; the
-    /// original policy must be restored on the main thread afterwards.
-    ActivatedWithPolicy(objc2_app_kit::NSApplicationActivationPolicy),
+    /// main window's current policy must be reapplied afterwards.
+    ActivatedWithPromotion,
     /// Every activation attempt was denied or ignored.
     Failed,
 }
@@ -211,11 +211,8 @@ fn run_on_main_thread_with_cleanup<T: Send + 'static>(
 ///
 /// A plain activation request comes first, but macOS 14+ denies
 /// self-activation while another app is frontmost unless the requester is a
-/// regular app — and VoiceX deliberately runs as an accessory app without
-/// Dock presence. The escalation therefore briefly promotes VoiceX to a
-/// regular app (the Dock icon flashes for the duration of the bounce),
-/// activates it, and reports the original policy so the caller can restore
-/// it once the round-trip finishes.
+/// regular app. When the main window is closed, the escalation briefly
+/// promotes VoiceX and the caller reconciles the policy after the bounce.
 #[cfg(target_os = "macos")]
 fn activate_self_on_main_thread() -> SelfActivationOutcome {
     use objc2_app_kit::{
@@ -236,8 +233,8 @@ fn activate_self_on_main_thread() -> SelfActivationOutcome {
 
     let mtm = unsafe { objc2::MainThreadMarker::new_unchecked() };
     let ns_app = NSApplication::sharedApplication(mtm);
-    let original_policy = ns_app.activationPolicy();
-    let promoted = ns_app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    let promoted = ns_app.activationPolicy() != NSApplicationActivationPolicy::Regular
+        && ns_app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     // Deprecated in macOS 14 in favor of `activate()` (called below), but
     // still the right call on older systems where `activate()` is absent.
     #[allow(deprecated)]
@@ -251,22 +248,25 @@ fn activate_self_on_main_thread() -> SelfActivationOutcome {
         promoted,
         activated
     );
-    if activated {
-        SelfActivationOutcome::ActivatedWithPolicy(original_policy)
+    if activated && promoted {
+        SelfActivationOutcome::ActivatedWithPromotion
+    } else if activated {
+        SelfActivationOutcome::Activated
     } else {
-        // The bounce is not going to happen; undo the promotion right away.
-        let _ = ns_app.setActivationPolicy(original_policy);
+        if promoted {
+            crate::tray::restore_main_window_activation_policy(&ns_app);
+        }
         SelfActivationOutcome::Failed
     }
 }
 
 /// Must run on the main thread. Reactivates the paste target so its
-/// clipboard bridge re-reads the Mac pasteboard, then restores the
-/// activation policy saved by `activate_self_on_main_thread`.
+/// clipboard bridge re-reads the Mac pasteboard. A temporary promotion ends
+/// with the latest main-window policy, including any user action during the bounce.
 #[cfg(target_os = "macos")]
 fn reactivate_target_on_main_thread(
     target_pid: u32,
-    policy_to_restore: Option<objc2_app_kit::NSApplicationActivationPolicy>,
+    promoted: bool,
 ) -> bool {
     use objc2_app_kit::{NSApplication, NSApplicationActivationOptions, NSRunningApplication};
 
@@ -290,10 +290,10 @@ fn reactivate_target_on_main_thread(
         );
     }
 
-    if let Some(policy) = policy_to_restore {
+    if promoted {
         let mtm = unsafe { objc2::MainThreadMarker::new_unchecked() };
         let ns_app = NSApplication::sharedApplication(mtm);
-        let _ = ns_app.setActivationPolicy(policy);
+        crate::tray::restore_main_window_activation_policy(&ns_app);
     }
 
     reactivated
@@ -937,20 +937,20 @@ impl TextInjector {
                 Ok(activate_self_on_main_thread())
             },
             move |activation| {
-                let policy = match activation {
-                    Ok(SelfActivationOutcome::ActivatedWithPolicy(policy)) => Some(policy),
-                    Ok(SelfActivationOutcome::Activated) => None,
+                let promoted = match activation {
+                    Ok(SelfActivationOutcome::ActivatedWithPromotion) => true,
+                    Ok(SelfActivationOutcome::Activated) => false,
                     _ => return,
                 };
-                reactivate_target_on_main_thread(target_pid, policy);
+                reactivate_target_on_main_thread(target_pid, promoted);
             },
             Duration::from_secs(2),
         );
-        let policy_to_restore = match activation {
+        let promoted = match activation {
             Some(Ok(SelfActivationOutcome::AlreadyActive | SelfActivationOutcome::Activated)) => {
-                None
+                false
             }
-            Some(Ok(SelfActivationOutcome::ActivatedWithPolicy(policy))) => Some(policy),
+            Some(Ok(SelfActivationOutcome::ActivatedWithPromotion)) => true,
             Some(Err(err)) => return Err(err),
             Some(Ok(SelfActivationOutcome::Failed)) | None => {
                 log::warn!("Focus round-trip: self-activation denied; pasting without confirmed bridge sync");
@@ -967,23 +967,18 @@ impl TextInjector {
         // Cleanup is deliberately not cancellation-gated. If this bounce put
         // VoiceX in front, finish the round-trip and restore its app policy.
         let returned = run_on_main_thread_blocking(
-            move || reactivate_target_on_main_thread(target_pid, policy_to_restore),
+            move || reactivate_target_on_main_thread(target_pid, promoted),
             Duration::from_secs(2),
         );
-        if returned.is_none() {
-            // The reactivation hop owns the policy restore; run a
-            // best-effort restore here since it never did.
-            if let Some(policy) = policy_to_restore {
-                let _ = run_on_main_thread_blocking(
-                    move || {
-                        use objc2_app_kit::NSApplication;
-                        let mtm = unsafe { objc2::MainThreadMarker::new_unchecked() };
-                        let ns_app = NSApplication::sharedApplication(mtm);
-                        let _ = ns_app.setActivationPolicy(policy);
-                    },
-                    Duration::from_secs(1),
-                );
-            }
+        if returned.is_none() && promoted {
+            let _ = run_on_main_thread_blocking(
+                || {
+                    let mtm = objc2::MainThreadMarker::new().expect("main-thread cleanup");
+                    let ns_app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+                    crate::tray::restore_main_window_activation_policy(&ns_app);
+                },
+                Duration::from_secs(1),
+            );
         }
 
         away?;

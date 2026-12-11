@@ -8,9 +8,9 @@
 //! `HUD_SHADOW_PAD` in from the window's edges, which leaves room for its
 //! CSS shadow.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "macos")]
 use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::thread::ThreadId;
 use std::time::Duration;
@@ -118,6 +118,7 @@ const DISPLAY_CHANGE_SETTLE: Duration = Duration::from_millis(500);
 #[cfg(any(target_os = "macos", test))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ScreenGeometry {
+    display_id: Option<u32>,
     x: i64,
     y: i64,
     width: i64,
@@ -145,11 +146,8 @@ struct PendingHudRequest {
 
 static MAIN_THREAD_ID: OnceLock<ThreadId> = OnceLock::new();
 static HUD_BUILDING: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "macos")]
 static HUD_WANTED_VISIBLE: AtomicBool = AtomicBool::new(false);
-#[cfg(target_os = "macos")]
-static HUD_RECREATE_PENDING: AtomicBool = AtomicBool::new(false);
-#[cfg(target_os = "macos")]
-static HUD_BUILT_SCREENS: Mutex<Option<Vec<ScreenGeometry>>> = Mutex::new(None);
 #[cfg(target_os = "macos")]
 static DISPLAY_CHANGE_GENERATION: AtomicU64 = AtomicU64::new(0);
 #[cfg(target_os = "macos")]
@@ -395,9 +393,8 @@ pub fn create_hud_window(app: &AppHandle) -> Result<(), HudError> {
     })
     .map_err(|e| HudError::CreateFailed(e.to_string()))?;
 
-    rx.recv().map_err(|_| {
-        HudError::CreateFailed("main-thread HUD creation channel dropped".into())
-    })?
+    rx.recv()
+        .map_err(|_| HudError::CreateFailed("main-thread HUD creation channel dropped".into()))?
 }
 
 fn build_hud_window_on_main(app: &AppHandle) -> Result<(), HudError> {
@@ -456,7 +453,10 @@ fn build_hud_window_on_main(app: &AppHandle) -> Result<(), HudError> {
     apply_platform_hud_appearance(app, &window, transparent)?;
     position_hud_window(&window, layout)?;
     #[cfg(target_os = "macos")]
-    record_macos_hud_screen_topology();
+    {
+        let mtm = objc2::MainThreadMarker::new().expect("HUD built on main thread");
+        LAST_SCREENS.set(Some(current_macos_screen_topology(mtm)));
+    }
 
     log::info!("HUD window created");
     Ok(())
@@ -504,18 +504,19 @@ fn reposition_hud_window(window: &tauri::WebviewWindow) -> Result<(), HudError> 
 }
 
 fn position_hud_window(window: &tauri::WebviewWindow, layout: HudLayout) -> Result<(), HudError> {
-    let width = layout.width;
-    let height = layout.height.clamp(HUD_MIN_HEIGHT, HUD_MAX_HEIGHT);
-
     // Track the screen the cursor is on: that is where the user is working.
     // Deliberately not `window.current_monitor()` — while hidden, the HUD
     // stays on whatever screen the system placed it at startup (usually the
     // one with the main settings window) and never follows the user.
     #[cfg(target_os = "macos")]
-    return position_hud_on_cursor_screen_macos(window, width, height);
+    return position_hud_on_cursor_screen_macos(window, layout);
 
     #[cfg(not(target_os = "macos"))]
-    position_hud_on_cursor_screen(window, width, height)
+    position_hud_on_cursor_screen(
+        window,
+        layout.width,
+        layout.height.clamp(HUD_MIN_HEIGHT, HUD_MAX_HEIGHT),
+    )
 }
 
 /// macOS: place the HUD at the bottom center of the screen nearest the
@@ -532,127 +533,94 @@ fn position_hud_window(window: &tauri::WebviewWindow, layout: HudLayout) -> Resu
 #[cfg(target_os = "macos")]
 fn position_hud_on_cursor_screen_macos(
     window: &tauri::WebviewWindow,
-    width: HudWidth,
-    height: f64,
+    layout: HudLayout,
 ) -> Result<(), HudError> {
-    use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSEvent, NSScreen, NSWindow};
-    use objc2_foundation::{NSPoint, NSRect, NSSize};
-
-    // `NSScreen::screens` must run on the main thread, and so should frame
-    // mutations. When the caller is already on the main thread (app setup or
-    // the `ScaleFactorChanged` window event), tauri inlines the closure, so
-    // the synchronous `recv` below cannot deadlock.
-    let win = window.clone();
-    let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
-
+    let (tx, rx) = mpsc::channel();
     window
         .run_on_main_thread(move || {
-            let fail = |msg: String| {
-                let _ = tx.send(Some(msg));
-            };
-
-            // run_on_main_thread guarantees we are on the main thread.
-            #[allow(clippy::undocumented_unsafe_blocks)]
-            let mtm = unsafe { MainThreadMarker::new_unchecked() };
-
-            // Cocoa global logical coordinates: origin at the main screen's
-            // bottom-left corner, y growing upwards. Pick the screen nearest
-            // to the cursor instead of an exact hit-test with a
-            // `mainScreen` fallback: `mouseLocation` can equal the frame's
-            // top/right bound (pointer on the menu-bar row of a secondary
-            // screen would miss), and `mainScreen` is indeterminate for an
-            // Accessory app whose HUD can never become the key window.
-            let mouse = NSEvent::mouseLocation();
-            let distance = |f: NSRect| -> f64 {
-                let dx = (f.origin.x - mouse.x)
-                    .max(0.0)
-                    .max(mouse.x - (f.origin.x + f.size.width));
-                let dy = (f.origin.y - mouse.y)
-                    .max(0.0)
-                    .max(mouse.y - (f.origin.y + f.size.height));
-                (dx * dx + dy * dy).sqrt()
-            };
-            let mut screen: Option<objc2::rc::Retained<NSScreen>> = None;
-            let mut best_distance = f64::INFINITY;
-            for candidate in NSScreen::screens(mtm).iter() {
-                let d = distance(candidate.frame());
-                if d < best_distance {
-                    best_distance = d;
-                    screen = Some(candidate.clone());
-                }
-            }
-
-            let Some(screen) = screen else {
-                log::warn!("HUD positioning skipped: no NSScreen available");
-                let _ = tx.send(None);
-                return;
-            };
-
-            let target_panel = MACOS_HUD_PANEL.with(|slot| slot.borrow().clone());
-            let fallback_ns_win;
-            let ns_win: &NSWindow = if let Some(ref panel) = target_panel {
-                panel
-            } else {
-                let ns_window_ptr = match win.ns_window() {
-                    Ok(ptr) => ptr,
-                    Err(e) => {
-                        fail(format!("ns_window unavailable: {e:?}"));
-                        return;
-                    }
-                };
-                #[allow(clippy::undocumented_unsafe_blocks)]
-                {
-                    fallback_ns_win = unsafe { &*(ns_window_ptr as *const NSWindow) };
-                }
-                fallback_ns_win
-            };
-
-            let frame = screen.frame();
-            let work_area = screen.visibleFrame();
-            let width = width
-                .resolve(frame.size.width)
-                .clamp(HUD_MIN_WIDTH, HUD_MAX_WIDTH);
-            let x = frame.origin.x + (frame.size.width - width) / 2.0;
-            // A bottom Dock raises visibleFrame's bottom edge; a screen with
-            // no bottom Dock has no reserved strip to leave beneath the HUD.
-            let bottom_margin = hud_bottom_margin(
-                work_area.origin.y - frame.origin.y,
-                work_area.size.height,
-                height,
-            );
-            let bottom_y = frame.origin.y + bottom_margin;
-
-            let current = ns_win.frame();
-            let size_changed = (current.size.width - width).abs() > 0.5
-                || (current.size.height - height).abs() > 0.5;
-            let position_changed =
-                (current.origin.x - x).abs() > 0.5 || (current.origin.y - bottom_y).abs() > 0.5;
-
-            if size_changed {
-                // display=true: the HUD may be visible right now (e.g. a
-                // `ScaleFactorChanged` mid-recording); skipping the redraw
-                // would leave one stale frame.
-                ns_win.setFrame_display(
-                    NSRect::new(NSPoint::new(x, bottom_y), NSSize::new(width, height)),
-                    true,
-                );
-            } else if position_changed {
-                // setFrameTopLeftPoint takes the top-left corner: bottom y
-                // plus the window height.
-                ns_win.setFrameTopLeftPoint(NSPoint::new(x, bottom_y + height));
-            }
-
-            let _ = tx.send(None);
+            let mtm = objc2::MainThreadMarker::new().expect("HUD layout on main thread");
+            let result = macos_hud_panel()
+                .ok_or_else(|| HudError::PositionFailed("HUD panel is missing".into()))
+                .map(|panel| position_macos_panel(mtm, &panel, layout));
+            let _ = tx.send(result);
         })
         .map_err(|e| HudError::PositionFailed(e.to_string()))?;
+    rx.recv()
+        .map_err(|_| HudError::PositionFailed("main-thread HUD positioning dropped".into()))?
+}
 
-    match rx.recv() {
-        Ok(Some(msg)) => Err(HudError::PositionFailed(msg)),
-        Ok(None) => Ok(()),
-        Err(_) => Err(HudError::PositionFailed(
-            "main-thread HUD positioning dropped".into(),
-        )),
+#[cfg(target_os = "macos")]
+fn position_macos_panel(mtm: objc2::MainThreadMarker, panel: &VoiceXHudPanel, layout: HudLayout) {
+    use objc2_app_kit::{NSEvent, NSScreen};
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+    // Cocoa global logical coordinates: origin at the main screen's
+    // bottom-left corner, y growing upwards. Pick the screen nearest
+    // to the cursor instead of an exact hit-test with a
+    // `mainScreen` fallback: `mouseLocation` can equal the frame's
+    // top/right bound (pointer on the menu-bar row of a secondary
+    // screen would miss), and `mainScreen` is indeterminate for an
+    // Accessory app whose HUD can never become the key window.
+    let mouse = NSEvent::mouseLocation();
+    let distance = |f: NSRect| -> f64 {
+        let dx = (f.origin.x - mouse.x)
+            .max(0.0)
+            .max(mouse.x - (f.origin.x + f.size.width));
+        let dy = (f.origin.y - mouse.y)
+            .max(0.0)
+            .max(mouse.y - (f.origin.y + f.size.height));
+        (dx * dx + dy * dy).sqrt()
+    };
+    let mut screen: Option<objc2::rc::Retained<NSScreen>> = None;
+    let mut best_distance = f64::INFINITY;
+    for candidate in NSScreen::screens(mtm).iter() {
+        let d = distance(candidate.frame());
+        if d < best_distance {
+            best_distance = d;
+            screen = Some(candidate.clone());
+        }
+    }
+
+    let Some(screen) = screen else {
+        log::warn!("HUD positioning skipped: no NSScreen available");
+        return;
+    };
+
+    let frame = screen.frame();
+    let work_area = screen.visibleFrame();
+    let height = layout.height.clamp(HUD_MIN_HEIGHT, HUD_MAX_HEIGHT);
+    let width = layout
+        .width
+        .resolve(frame.size.width)
+        .clamp(HUD_MIN_WIDTH, HUD_MAX_WIDTH);
+    let x = frame.origin.x + (frame.size.width - width) / 2.0;
+    // A bottom Dock raises visibleFrame's bottom edge; a screen with
+    // no bottom Dock has no reserved strip to leave beneath the HUD.
+    let bottom_margin = hud_bottom_margin(
+        work_area.origin.y - frame.origin.y,
+        work_area.size.height,
+        height,
+    );
+    let bottom_y = frame.origin.y + bottom_margin;
+
+    let current = panel.frame();
+    let size_changed =
+        (current.size.width - width).abs() > 0.5 || (current.size.height - height).abs() > 0.5;
+    let position_changed =
+        (current.origin.x - x).abs() > 0.5 || (current.origin.y - bottom_y).abs() > 0.5;
+
+    if size_changed {
+        // display=true: the HUD may be visible right now (e.g. a
+        // `ScaleFactorChanged` mid-recording); skipping the redraw
+        // would leave one stale frame.
+        panel.setFrame_display(
+            NSRect::new(NSPoint::new(x, bottom_y), NSSize::new(width, height)),
+            true,
+        );
+    } else if position_changed {
+        // setFrameTopLeftPoint takes the top-left corner: bottom y
+        // plus the window height.
+        panel.setFrameTopLeftPoint(NSPoint::new(x, bottom_y + height));
     }
 }
 
@@ -817,6 +785,14 @@ thread_local! {
     /// destroying the Tauri WebviewWindow or reloading the WebView.
     static MACOS_HUD_PANEL: std::cell::RefCell<Option<objc2::rc::Retained<VoiceXHudPanel>>> =
         const { std::cell::RefCell::new(None) };
+    static HUD_RECREATE_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LAST_SCREENS: std::cell::RefCell<Option<Vec<ScreenGeometry>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(target_os = "macos")]
+fn macos_hud_panel() -> Option<objc2::rc::Retained<VoiceXHudPanel>> {
+    MACOS_HUD_PANEL.with(|slot| slot.borrow().clone())
 }
 
 #[cfg(target_os = "macos")]
@@ -863,6 +839,9 @@ fn apply_macos_panel_flags(panel: &VoiceXHudPanel, force_space_refresh: bool) {
     // NSPanel defaults hidesOnDeactivate to true, which would hide the HUD
     // whenever another app is active.
     panel.setHidesOnDeactivate(false);
+    // Ordering this panel while VoiceX is hidden (Cmd+H) must leave the
+    // main window hidden and the user's foreground application alone.
+    panel.setCanHide(false);
     panel.setWorksWhenModal(true);
 
     let desired_behavior = macos_hud_collection_behavior();
@@ -891,7 +870,7 @@ fn attach_hud_to_macos_panel(
     use objc2_app_kit::NSView;
     use objc2_foundation::NSRect;
 
-    if let Some(existing) = MACOS_HUD_PANEL.with(|slot| slot.borrow().clone()) {
+    if let Some(existing) = macos_hud_panel() {
         return existing;
     }
 
@@ -936,8 +915,17 @@ fn current_macos_screen_topology(mtm: objc2::MainThreadMarker) -> Vec<ScreenGeom
     NSScreen::screens(mtm)
         .iter()
         .map(|screen| {
+            let display_id = screen
+                .deviceDescription()
+                .objectForKey(objc2_foundation::ns_string!("NSScreenNumber"))
+                .and_then(|value| value.downcast::<objc2_foundation::NSNumber>().ok())
+                .map(|number| number.as_u32());
+            if display_id.is_none() {
+                log::warn!("NSScreen did not report a display ID");
+            }
             let frame = screen.frame();
             ScreenGeometry {
+                display_id,
                 x: frame.origin.x.round() as i64,
                 y: frame.origin.y.round() as i64,
                 width: frame.size.width.round() as i64,
@@ -946,17 +934,6 @@ fn current_macos_screen_topology(mtm: objc2::MainThreadMarker) -> Vec<ScreenGeom
             }
         })
         .collect()
-}
-
-#[cfg(target_os = "macos")]
-fn record_macos_hud_screen_topology() {
-    if let Some(mtm) = objc2::MainThreadMarker::new() {
-        let screens = current_macos_screen_topology(mtm);
-        *HUD_BUILT_SCREENS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(screens);
-        HUD_RECREATE_PENDING.store(false, Ordering::Release);
-    }
 }
 
 /// Observe macOS display topology changes (clamshell open/close, monitor
@@ -985,30 +962,15 @@ pub fn register_display_change_observer(app: &AppHandle) {
         let app_for_task = handle.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(DISPLAY_CHANGE_SETTLE).await;
-            if DISPLAY_CHANGE_GENERATION.load(Ordering::Acquire) != generation {
-                return;
-            }
-            let app_for_main = app_for_task.clone();
-            let _ = app_for_task.run_on_main_thread(move || {
-                // Safe: run_on_main_thread guarantees we are on the main thread.
-                let mtm = unsafe { objc2::MainThreadMarker::new_unchecked() };
-                let current = current_macos_screen_topology(mtm);
-                let changed = {
-                    let guard = HUD_BUILT_SCREENS
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
-                    screen_topology_changed(guard.as_deref(), &current)
-                };
-                if !changed {
-                    return;
+            if let Err(err) = app_for_task.run_on_main_thread(move || {
+                if DISPLAY_CHANGE_GENERATION.load(Ordering::Acquire) == generation {
+                    let mtm = objc2::MainThreadMarker::new()
+                        .expect("display notification on main thread");
+                    handle_macos_display_change(mtm);
                 }
-                log::info!(
-                    "macOS display topology changed (screens={}); scheduling HUD Space refresh",
-                    current.len()
-                );
-                HUD_RECREATE_PENDING.store(true, Ordering::Release);
-                try_recreate_idle_hud_on_main(&app_for_main);
-            });
+            }) {
+                log::warn!("Failed to dispatch HUD display change: {err}");
+            }
         });
     });
 
@@ -1027,46 +989,57 @@ pub fn register_display_change_observer(app: &AppHandle) {
 }
 
 #[cfg(target_os = "macos")]
-fn try_recreate_idle_hud_on_main(_app: &AppHandle) {
+fn handle_macos_display_change(mtm: objc2::MainThreadMarker) {
+    let current = current_macos_screen_topology(mtm);
+    let screen_count = current.len();
+    let changed = LAST_SCREENS.with(|screens| {
+        let changed = screen_topology_changed(screens.borrow().as_deref(), &current);
+        screens.replace(Some(current));
+        changed
+    });
+    if !changed || screen_count == 0 {
+        return;
+    }
+    let Some(panel) = macos_hud_panel() else {
+        return;
+    };
+    log::info!("macOS display topology changed (screens={screen_count}); refreshing HUD");
+    HUD_RECREATE_PENDING.set(true);
+    if HUD_WANTED_VISIBLE.load(Ordering::Acquire) {
+        // The backing TaoWindow can stay on a different monitor. Lay out the
+        // actual panel now, even in the middle of dictation or a long read.
+        position_macos_panel(mtm, &panel, desired_layout());
+        verify_macos_hud_space(&panel, true);
+    } else if !panel.isVisible() {
+        replace_macos_hud_panel(mtm, &panel);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn replace_macos_hud_panel(
+    mtm: objc2::MainThreadMarker,
+    old_panel: &VoiceXHudPanel,
+) -> Option<objc2::rc::Retained<VoiceXHudPanel>> {
     use objc2_app_kit::NSView;
     use objc2_foundation::NSRect;
 
-    if !HUD_RECREATE_PENDING.load(Ordering::Acquire)
-        || HUD_WANTED_VISIBLE.load(Ordering::Acquire)
-        || HUD_BUILDING.load(Ordering::Acquire)
-    {
-        return;
-    }
-    let Some(mtm) = objc2::MainThreadMarker::new() else {
-        return;
+    let Some(content_view) = old_panel.contentView() else {
+        log::error!("Cannot move HUD to a new panel: content view missing");
+        return None;
     };
-
-    let old_panel = MACOS_HUD_PANEL.with(|slot| {
-        let borrow = slot.borrow();
-        let panel = borrow.as_ref()?;
-        if panel.isVisible() {
-            return None;
-        }
-        Some(panel.clone())
-    });
-    let Some(old_panel) = old_panel else {
-        return;
-    };
-
     let new_panel = create_macos_hud_panel(mtm, old_panel.frame());
-    if let Some(content_view) = old_panel.contentView() {
-        let placeholder = NSView::initWithFrame(mtm.alloc::<NSView>(), NSRect::ZERO);
-        old_panel.setContentView(Some(&placeholder));
-        new_panel.setContentView(Some(&content_view));
-    }
+    let placeholder = NSView::initWithFrame(mtm.alloc::<NSView>(), NSRect::ZERO);
+    old_panel.setContentView(Some(&placeholder));
+    new_panel.setContentView(Some(&content_view));
     old_panel.orderOut(None);
     old_panel.close();
 
     MACOS_HUD_PANEL.with(|slot| {
-        *slot.borrow_mut() = Some(new_panel);
+        *slot.borrow_mut() = Some(new_panel.clone());
     });
-    record_macos_hud_screen_topology();
-    log::info!("Swapped idle macOS HUD to a fresh NSPanel for updated display Spaces");
+    HUD_RECREATE_PENDING.set(false);
+    log::info!("Moved HUD to a fresh NSPanel for updated display Spaces");
+    Some(new_panel)
 }
 
 #[cfg(target_os = "macos")]
@@ -1086,66 +1059,86 @@ fn configure_macos_hud(window: &tauri::WebviewWindow) -> Result<(), HudError> {
     Ok(())
 }
 
+/// Check after AppKit has had a chance to order the window. A second check
+/// after replacement reports a persistent failure without looping.
+#[cfg(target_os = "macos")]
+fn verify_macos_hud_space(panel: &VoiceXHudPanel, can_replace: bool) {
+    let window_number = panel.windowNumber();
+    let check = block2::RcBlock::new(move || {
+        if !HUD_WANTED_VISIBLE.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(panel) = macos_hud_panel() else {
+            return;
+        };
+        if panel.windowNumber() != window_number || (panel.isVisible() && panel.isOnActiveSpace()) {
+            return;
+        }
+        HUD_RECREATE_PENDING.set(true);
+        if !can_replace {
+            log::warn!("Replacement HUD panel is still missing from the active Space");
+            return;
+        }
+        log::warn!("HUD missing from the active Space; replacing the panel for this presentation");
+        let mtm = objc2::MainThreadMarker::new().expect("HUD Space check on main queue");
+        if let Some(new_panel) = replace_macos_hud_panel(mtm, &panel) {
+            position_macos_panel(mtm, &new_panel, desired_layout());
+            if HUD_WANTED_VISIBLE.load(Ordering::Acquire) {
+                new_panel.orderFrontRegardless();
+                verify_macos_hud_space(&new_panel, false);
+            }
+        }
+    });
+    // The block captures only the window number and retry flag. Resolve the
+    // retained panel on the main queue so a hide or replacement wins first.
+    unsafe { objc2_foundation::NSOperationQueue::mainQueue().addOperationWithBlock(&check) };
+}
+
 /// Show the HUD window
 pub fn show_hud(app: &AppHandle) {
-    HUD_WANTED_VISIBLE.store(true, Ordering::Release);
-    let Some(window) = app.get_webview_window("hud") else {
-        return;
-    };
-
     #[cfg(target_os = "macos")]
     {
-        // Order our real NSPanel directly onto the active Space without
-        // calling `window.show()` (`makeKeyAndOrderFront:`), which does not
-        // reliably bring an inactive app's window onto another Space or over a
-        // full-screen Space.
-        if let Err(err) = window.with_webview(|webview| {
-            #[allow(clippy::undocumented_unsafe_blocks)]
-            let mtm = unsafe { objc2::MainThreadMarker::new_unchecked() };
-            #[allow(clippy::undocumented_unsafe_blocks)]
-            let tao_win: &objc2_app_kit::NSWindow =
-                unsafe { &*(webview.ns_window() as *const objc2_app_kit::NSWindow) };
-            let panel = attach_hud_to_macos_panel(mtm, tao_win);
-            panel.orderFrontRegardless();
-            if !panel.isOnActiveSpace() {
-                log::warn!(
-                    "macOS HUD panel is not on the active Space after orderFrontRegardless; marking for swap on hide"
-                );
-                HUD_RECREATE_PENDING.store(true, Ordering::Release);
+        HUD_WANTED_VISIBLE.store(true, Ordering::Release);
+        if let Err(err) = app.run_on_main_thread(|| {
+            if !HUD_WANTED_VISIBLE.load(Ordering::Acquire) {
+                return;
             }
+            let Some(panel) = macos_hud_panel() else {
+                log::warn!("Cannot show HUD: macOS panel is missing");
+                return;
+            };
+            panel.orderFrontRegardless();
+            verify_macos_hud_space(&panel, true);
         }) {
             log::warn!("Failed to order macOS HUD panel front: {err}");
         }
     }
-
     #[cfg(not(target_os = "macos"))]
-    {
+    if let Some(window) = app.get_webview_window("hud") {
         let _ = window.show();
     }
 }
 
 /// Hide the HUD window
 pub fn hide_hud(app: &AppHandle) {
-    HUD_WANTED_VISIBLE.store(false, Ordering::Release);
-
     #[cfg(target_os = "macos")]
     {
-        let handle = app.clone();
-        let _ = app.run_on_main_thread(move || {
+        HUD_WANTED_VISIBLE.store(false, Ordering::Release);
+        if let Err(err) = app.run_on_main_thread(|| {
             if HUD_WANTED_VISIBLE.load(Ordering::Acquire) {
                 return;
             }
-            MACOS_HUD_PANEL.with(|slot| {
-                if let Some(panel) = slot.borrow().as_ref() {
-                    panel.orderOut(None);
+            if let Some(panel) = macos_hud_panel() {
+                panel.orderOut(None);
+                if HUD_RECREATE_PENDING.get() {
+                    let mtm = objc2::MainThreadMarker::new().expect("HUD hide on main thread");
+                    replace_macos_hud_panel(mtm, &panel);
                 }
-            });
-            if HUD_RECREATE_PENDING.load(Ordering::Acquire) {
-                try_recreate_idle_hud_on_main(&handle);
             }
-        });
+        }) {
+            log::warn!("Failed to hide macOS HUD panel: {err}");
+        }
     }
-
     #[cfg(not(target_os = "macos"))]
     if let Some(window) = app.get_webview_window("hud") {
         let _ = window.hide();
@@ -1205,7 +1198,10 @@ mod tests {
 
     #[test]
     fn a_screen_share_leaves_the_shadow_margin_outside_the_capsule() {
-        assert_eq!(HudWidth::ScreenShare(0.5).resolve(1512.0), 756.0 + 2.0 * HUD_SHADOW_PAD);
+        assert_eq!(
+            HudWidth::ScreenShare(0.5).resolve(1512.0),
+            756.0 + 2.0 * HUD_SHADOW_PAD
+        );
         assert_eq!(HudWidth::Points(480.0).resolve(1512.0), 480.0);
     }
 
@@ -1227,6 +1223,7 @@ mod tests {
     #[test]
     fn screen_topology_detects_clamshell_and_monitor_changes() {
         let builtin = ScreenGeometry {
+            display_id: Some(1),
             x: 0,
             y: 0,
             width: 1728,
@@ -1234,6 +1231,7 @@ mod tests {
             scale_milli: 2000,
         };
         let external_secondary = ScreenGeometry {
+            display_id: Some(2),
             x: 0,
             y: 1117,
             width: 1920,
@@ -1241,6 +1239,7 @@ mod tests {
             scale_milli: 2000,
         };
         let external_primary = ScreenGeometry {
+            display_id: Some(2),
             x: 0,
             y: 0,
             width: 1920,
@@ -1255,5 +1254,22 @@ mod tests {
         assert!(!screen_topology_changed(Some(&dual), &dual));
         assert!(screen_topology_changed(Some(&dual), &single_external));
         assert!(screen_topology_changed(Some(&single_external), &dual));
+    }
+
+    #[test]
+    fn screen_topology_detects_a_different_display_with_identical_geometry() {
+        let first = ScreenGeometry {
+            display_id: Some(2),
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            scale_milli: 2000,
+        };
+        let replacement = ScreenGeometry {
+            display_id: Some(3),
+            ..first.clone()
+        };
+        assert!(screen_topology_changed(Some(&[first]), &[replacement]));
     }
 }

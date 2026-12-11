@@ -332,10 +332,15 @@ fn macos_activation_policy_for_main_window(
 }
 
 #[cfg(target_os = "macos")]
-fn set_macos_activation_policy(
-    ns_app: &objc2_app_kit::NSApplication,
-    policy: objc2_app_kit::NSApplicationActivationPolicy,
-) {
+thread_local! {
+    // Cmd+H and miniaturization keep the main window open. AppKit's
+    // isVisible() cannot distinguish those from our explicit close-to-tray.
+    static MAIN_WINDOW_OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn restore_main_window_activation_policy(ns_app: &objc2_app_kit::NSApplication) {
+    let policy = macos_activation_policy_for_main_window(MAIN_WINDOW_OPEN.get());
     if ns_app.activationPolicy() != policy && !ns_app.setActivationPolicy(policy) {
         log::warn!("Failed to set macOS activation policy to {:?}", policy);
     }
@@ -383,10 +388,14 @@ pub(crate) fn show_main_window(app: &AppHandle) {
             let ns_app = NSApplication::sharedApplication(mtm);
             // Promote to Regular while the main window is visible so VoiceX
             // appears in the Dock and Cmd+Tab cleanly.
-            set_macos_activation_policy(&ns_app, macos_activation_policy_for_main_window(true));
+            let was_open = MAIN_WINDOW_OPEN.replace(true);
+            restore_main_window_activation_policy(&ns_app);
             let _ = main_for_thread.unminimize();
             if let Err(err) = main_for_thread.show() {
                 log::warn!("Failed to show main window: {err}");
+                MAIN_WINDOW_OPEN.set(was_open);
+                restore_main_window_activation_policy(&ns_app);
+                return;
             }
             let _ = main_for_thread.set_focus();
             activate_macos_app(&ns_app);
@@ -415,12 +424,14 @@ pub(crate) fn hide_main_window(app: &AppHandle) {
             use objc2_app_kit::NSApplication;
             if let Err(err) = main_for_thread.hide() {
                 log::warn!("Failed to hide main window: {err}");
+                return;
             }
             let ns_app = NSApplication::sharedApplication(mtm);
             // Drop back to Accessory once the main window closes so VoiceX
             // leaves Cmd+Tab / Dock and stays purely in the menu bar with a
             // Space-following HUD.
-            set_macos_activation_policy(&ns_app, macos_activation_policy_for_main_window(false));
+            MAIN_WINDOW_OPEN.set(false);
+            restore_main_window_activation_policy(&ns_app);
         });
     }
 
