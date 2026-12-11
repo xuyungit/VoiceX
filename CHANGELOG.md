@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.22.2] - 2026-12-11
+
+### Added
+
+- Merge cross-version localized release notes in the About page and updater view so skipping multiple versions displays combined changes in the active UI language, alongside a refreshed About page layout.
+
+### Changed
+
+- Default new Qwen LLM configurations to `qwen4-35b-a3b` via the shared LLM model defaults.
+- Improve startup performance: defer HUD pre-creation until after the main window renders (keeping direct warmup on login launch) with non-blocking HUD display, version SQLite migrations via `PRAGMA user_version` for a zero-write startup fast path, and replace startup `reg.exe` / `ioreg` subprocesses with native Win32 and macOS IOKit lookups.
+- Refine the app icon to a warmer palette for better taskbar contrast.
+- Upgrade desktop runtime and security dependencies, including Tauri, updater installation hardening, bundled SQLite, HTTP/WebSocket/gRPC, audio/clipboard runtimes, and libopus 1.6.1 for recording.
+
+### Fixed
+
+- Release macOS CoreAudio streams cleanly after recording stops so the microphone is not held open.
+- Restore the 18pt macOS menu bar tray icon size.
+
 ## [0.22.1] - 2026-12-10
 
 ### Fixed
