@@ -164,6 +164,10 @@ async fn failed_checks_keep_the_offer_and_empty_manifests_clear_the_cache() {
         Err(tauri_plugin_updater::Error::TargetNotFound(
             "windows-x86_64".into(),
         )),
+        Err(tauri_plugin_updater::Error::TargetsNotFound(vec![
+            "windows-x86_64-nsis".into(),
+            "windows-x86_64".into(),
+        ])),
     ] {
         inner.offer(update.clone());
         inner.downloaded_package = Some(cached_package());
@@ -293,6 +297,56 @@ async fn mirror_redirect_is_blocked_and_fallback_does_not_receive_install_token(
     let request = fallback_request.await.unwrap();
     assert!(!request.contains(INSTALL_TOKEN_HEADER));
     assert!(!request.contains("referer:"));
+}
+
+#[tokio::test]
+async fn mirror_missing_current_platform_does_not_fall_back_to_github() {
+    let manifest_without_current_platform = serde_json::json!({
+        "version": "99.0.0",
+        "platforms": {
+            "other-os-arch": { "url": "https://example.com/VoiceX.bin", "signature": "signed" },
+        },
+    })
+    .to_string();
+    let (mirror, mirror_request) = serve_one(
+        "/latest.json?os=windows&arch=x86_64&v=0.22.2",
+        "200 OK".into(),
+        manifest_without_current_platform,
+    )
+    .await;
+    let (fallback, fallback_request) = serve_one(
+        "/latest.json",
+        "200 OK".into(),
+        serde_json::json!({
+            "version": "99.0.0",
+            "platforms": {},
+        })
+        .to_string(),
+    )
+    .await;
+    let app = mock_app();
+    // Do not set `.target(...)` so the updater uses default multi-target lookup,
+    // which returns `Error::TargetsNotFound` when the current platform is absent.
+    let err = check_mirror_then_fallback(
+        || app.updater_builder(),
+        mirror,
+        &[fallback],
+        Some(TEST_INSTALL_ID),
+    )
+    .await
+    .err()
+    .expect("missing current platform should return TargetsNotFound");
+    assert!(
+        matches!(err, tauri_plugin_updater::Error::TargetsNotFound(_)),
+        "expected TargetsNotFound, got {err:?}"
+    );
+    let request = mirror_request.await.unwrap();
+    assert!(request.starts_with("get /latest.json?os=windows&arch=x86_64&v=0.22.2 http/"));
+    assert!(
+        !fallback_request.is_finished(),
+        "fallback endpoint must not be queried when mirror manifest lacks current platform"
+    );
+    fallback_request.abort();
 }
 
 #[tokio::test]

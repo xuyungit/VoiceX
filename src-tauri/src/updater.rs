@@ -255,7 +255,11 @@ impl Inner {
                     cached: self.downloaded_package.clone(),
                 }))
             }
-            Ok(None) | Err(tauri_plugin_updater::Error::TargetNotFound(_)) => {
+            Ok(None)
+            | Err(
+                tauri_plugin_updater::Error::TargetNotFound(_)
+                | tauri_plugin_updater::Error::TargetsNotFound(_),
+            ) => {
                 // A platform may not have its package yet while a release is
                 // being published. Clear the old offer in that case too.
                 self.status.phase = Phase::UpToDate;
@@ -529,7 +533,10 @@ async fn check_mirror_then_fallback(
             }
             Ok(result)
         }
-        Err(err @ tauri_plugin_updater::Error::TargetNotFound(_)) => Err(err),
+        Err(
+            err @ (tauri_plugin_updater::Error::TargetNotFound(_)
+            | tauri_plugin_updater::Error::TargetsNotFound(_)),
+        ) => Err(err),
         Err(err) if !fallback.is_empty() => {
             log::warn!("Update mirror check failed: {err}; checking the next endpoint");
             builder()
@@ -1098,6 +1105,40 @@ mod tests {
         );
         assert_eq!(merged[1].notes.as_deref(), Some("Middle release"));
         assert_eq!(merged[2].notes.as_deref(), Some("Earlier intermediate"));
+    }
+
+    #[test]
+    fn missing_platform_target_errors_mark_up_to_date() {
+        for err in [
+            tauri_plugin_updater::Error::TargetNotFound("windows-x86_64".into()),
+            tauri_plugin_updater::Error::TargetsNotFound(vec![
+                "windows-x86_64-nsis".into(),
+                "windows-x86_64".into(),
+            ]),
+        ] {
+            let mut inner = enabled_inner();
+            inner.status.available = Some(AvailableUpdate {
+                version: "0.22.3".into(),
+                notes: None,
+                published_at: None,
+                releases: vec![],
+            });
+            inner.downloaded_package = Some(cached_package());
+            inner.status.downloaded = 3;
+            inner.status.total = Some(3);
+            inner.begin_check().unwrap();
+
+            assert!(inner
+                .finish_check_with_releases(Err(err), Some("0.22.3"), None)
+                .unwrap()
+                .is_none());
+            assert_eq!(inner.status.phase, Phase::UpToDate);
+            assert!(inner.status.available.is_none());
+            assert!(inner.status.error.is_none());
+            assert!(inner.downloaded_package.is_none());
+            assert_eq!(inner.status.downloaded, 0);
+            assert!(inner.status.total.is_none());
+        }
     }
 }
 
