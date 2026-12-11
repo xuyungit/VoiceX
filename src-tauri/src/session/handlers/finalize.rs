@@ -76,23 +76,30 @@ impl SessionController {
         state.injection_in_progress = false;
         if state.session_state == HotkeySessionState::Finalizing {
             match outcome {
-                InjectionOutcome::Failed => self.show_injection_failure(state),
-                InjectionOutcome::Dispatched | InjectionOutcome::NotAttempted => {
-                    self.hide_hud_and_reset_state(state)
+                InjectionOutcome::Failed => {
+                    self.show_final_notice(state, INJECTION_FAILED_CODE.into());
                 }
+                InjectionOutcome::Dispatched => {
+                    if let Some(message) = state.refinement_fallback_notice.take() {
+                        self.show_final_notice(state, message);
+                    } else {
+                        self.hide_hud_and_reset_state(state);
+                    }
+                }
+                InjectionOutcome::NotAttempted => self.hide_hud_and_reset_state(state),
             }
         } else if outcome == InjectionOutcome::Failed {
             log::warn!("Injection failed after its session moved on; nothing to report it on");
         }
     }
 
-    /// The final text did not reach the app it was meant for. It shows as an
-    /// error for as long as any other, and the HUD names it by a stable code
-    /// so it can say so in the UI language.
-    fn show_injection_failure(&self, state: &mut AppState) {
-        state.terminal_error_message = Some(INJECTION_FAILED_CODE.into());
+    /// History already owns the recording. Keep the final notice readable
+    /// until its timer expires or the user starts another recording.
+    fn show_final_notice(&self, state: &mut AppState, message: String) {
         self.cancel_audio_level_task();
-        self.emit_asr_error(INJECTION_FAILED_CODE);
+        self.emit_asr_error(&message);
+        state.terminal_error_message = Some(message);
+        state.terminal_asr_failure = None;
         self.schedule_error_cleanup();
     }
 
@@ -121,8 +128,8 @@ impl SessionController {
         }
         // If still correcting, defer hide/reset until correction finishes.
         if state.session_state == HotkeySessionState::Finalizing {
-            if !state.asr_stream_finished {
-                log::info!("Finalize hide deferred; ASR stream still active");
+            if state.audio_capture_started || !state.asr_stream_finished {
+                log::info!("Finalize hide deferred; waiting for recording or ASR stream to finish");
                 self.schedule_finalize_cleanup();
                 return;
             }

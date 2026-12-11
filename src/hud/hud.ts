@@ -9,6 +9,7 @@ import { type MicrophoneLevel, RecordingLevelMeter } from "./recordingLevel";
 const hudCapsule = document.getElementById("hudCapsule");
 const hudOverlay = document.getElementById("hudOverlay");
 const horizonMeter = document.getElementById("horizonMeter");
+const refineHorizon = document.getElementById("refineHorizon");
 const statusIcon = document.getElementById("statusIcon");
 const haloMeter = document.getElementById("haloMeter");
 const countdown = document.getElementById("countdown");
@@ -62,6 +63,7 @@ let currentMode:
   | "push_to_talk"
   | "hands_free"
   | "recognizing"
+  | "refining"
   | "correcting"
   // Selected-text reading. Two modes, not one, because a cloud engine takes
   // 300-700 ms to produce its first audio and that silence otherwise looks
@@ -87,8 +89,8 @@ let readingSource: "selection" | "clipboard" = "selection";
 /// standing still read as a broken widget rather than as silence.
 let lastLevelAt = 0;
 let openingSilenceDevice: string | null = null;
-// Stable error code from the backend, mapped to display text at render time.
-let currentErrorCode: string | null = null;
+// Independent of the transcript, which can still update while a notice is visible.
+let currentErrorMessage = "";
 let currentIntent: "assistant" | "translate_en" = "assistant";
 /// Fixed for a session by the backend: the window is sized to match.
 let hudPresentation: "stream" | "batch" | "compact_read" | "caption" = "stream";
@@ -347,9 +349,10 @@ const errorCodeMessages: Record<string, keyof typeof zhCN.hud> = {
   clipboard_unavailable: "readingClipboardUnavailable",
 };
 
-function errorCodeText() {
-  const key = currentErrorCode ? errorCodeMessages[currentErrorCode] : undefined;
-  return key ? t(key) : null;
+function errorText() {
+  return Object.prototype.hasOwnProperty.call(errorCodeMessages, currentErrorMessage)
+    ? t(errorCodeMessages[currentErrorMessage])
+    : currentErrorMessage;
 }
 
 function showIcon(name: keyof typeof icons) {
@@ -396,6 +399,7 @@ function currentCompactRead() {
 function applyWaveformVisibility(compactRead: boolean, hasVisibleText = false) {
   const silent = !silenceNotice.hidden;
   const showHorizon = showsStreamHorizon(hasVisibleText);
+  const showRefineHorizon = showsRefineHorizon(hasVisibleText);
   const showHalo = showsRecordingHalo(hasVisibleText);
   if (haloMeter) {
     const wasHidden = haloMeter.hidden;
@@ -417,6 +421,9 @@ function applyWaveformVisibility(compactRead: boolean, hasVisibleText = false) {
       paintHorizonMeter(lastMicActivity, now < recordingMeter.signalUntilMs);
     }
   }
+  if (refineHorizon) {
+    refineHorizon.hidden = silent || !showRefineHorizon;
+  }
   if (waveformBars) {
     const wasHidden = waveformBars.hidden;
     waveformBars.hidden = silent || !compactRead || !isReadingMode() || !hasRecentLevel();
@@ -433,6 +440,10 @@ function showsStreamHorizon(hasVisibleText: boolean) {
   return hudPresentation === "stream" && isRecordingMode() && hasVisibleText && silenceNotice.hidden;
 }
 
+function showsRefineHorizon(hasVisibleText: boolean) {
+  return hudPresentation === "stream" && currentMode === "refining" && hasVisibleText && silenceNotice.hidden;
+}
+
 function showsRecordingHalo(hasVisibleText: boolean) {
   return isDictationRecording() && !showsStreamHorizon(hasVisibleText);
 }
@@ -444,8 +455,9 @@ function setLayoutMode(compactRead: boolean, hasVisibleText: boolean) {
   document.body.classList.toggle("caption-mode", isCaptionMode());
 
   const streamHorizon = showsStreamHorizon(hasVisibleText);
+  const refineHorizonVisible = showsRefineHorizon(hasVisibleText);
   const textOnly = hasVisibleText && !compactRead && !isCaptionMode() &&
-    (streamHorizon || currentMode === "recognizing" || currentMode === "correcting" || currentMode === "idle");
+    (streamHorizon || refineHorizonVisible || currentMode === "recognizing" || currentMode === "correcting" || currentMode === "idle");
   document.body.classList.toggle("dictation-text-only", textOnly);
   if (statusIcon) {
     statusIcon.hidden =
@@ -460,7 +472,7 @@ function updateStatus(mode: typeof currentMode) {
   if (wasReading !== isReadingMode()) {
     renderIntentChip();
   }
-  document.body.classList.remove("recording", "recognizing", "correcting", "error");
+  document.body.classList.remove("recording", "recognizing", "refining", "correcting", "error");
 
   switch (mode) {
     case "push_to_talk":
@@ -470,6 +482,12 @@ function updateStatus(mode: typeof currentMode) {
       break;
     case "recognizing":
       document.body.classList.add("recognizing");
+      showIcon("wait");
+      statusIcon?.classList.remove("animating");
+      lastActiveIcon = "wait";
+      break;
+    case "refining":
+      document.body.classList.add("refining");
       showIcon("wait");
       statusIcon?.classList.remove("animating");
       lastActiveIcon = "wait";
@@ -718,15 +736,14 @@ function updateBatchPreview(hasText: boolean) {
 
 function renderTranscript() {
   const showError = currentMode === "error";
-  // An error is carried in the transcript slots whatever the layout.
   // Trim caption punctuation before measuring the displayed text.
-  const rawText =
-    isCaptionMode() && !showError
-      ? trimCaptionPunctuation(captionText)
-      : partialText || lastNonEmptyText;
-  // Only dictation has words still in flux.
+  const rawText = showError ? errorText()
+    : isCaptionMode() ? trimCaptionPunctuation(captionText)
+    : partialText || lastNonEmptyText;
+  // Only dictation has words still in flux; during post-recording refinement
+  // the entire streaming draft dims evenly as a single provisional snapshot.
   const pendingLength =
-    hudPresentation !== "stream" || showError
+    hudPresentation !== "stream" || showError || currentMode === "refining"
       ? 0
       : partialText
         ? partialText.length - partialCommitted
@@ -906,7 +923,7 @@ function handleTranscriptUpdate(
     return;
   }
 
-  if (currentMode === "correcting" && !trimmed) {
+  if ((currentMode === "correcting" || currentMode === "refining") && !trimmed) {
     renderTranscript();
     return;
   }
@@ -921,26 +938,12 @@ function handleTranscriptUpdate(
 }
 
 function handleErrorUpdate(message: string | undefined) {
-  const trimmed = (message || "").trim();
-
-  if (!trimmed) {
-    if (currentMode === "error") {
-      updateStatus("idle");
-    }
-    partialText = "";
-    lastNonEmptyText = "";
-    partialCommitted = 0;
-    lastNonEmptyCommitted = 0;
-    renderTranscript();
-    return;
+  currentErrorMessage = message?.trim() ?? "";
+  if (currentErrorMessage) {
+    updateStatus("error");
+  } else if (currentMode === "error") {
+    updateStatus("idle");
   }
-
-  partialText = trimmed;
-  lastNonEmptyText = trimmed;
-  partialCommitted = trimmed.length;
-  lastNonEmptyCommitted = trimmed.length;
-  updateStatus("error");
-  renderTranscript();
 }
 
 function updateCountdown(seconds?: number | null) {
@@ -1063,10 +1066,10 @@ async function initListeners() {
 
   await add(
     "state:recognizing",
-    (event: { payload?: { is_recognizing?: boolean } }) => {
+    (event: { payload?: { is_recognizing?: boolean; stage?: string | null } }) => {
       if (event.payload?.is_recognizing) {
-        updateStatus("recognizing");
-      } else if (currentMode === "recognizing") {
+        updateStatus(event.payload.stage === "refining" ? "refining" : "recognizing");
+      } else if (currentMode === "recognizing" || currentMode === "refining") {
         updateStatus("idle");
       }
     },
@@ -1088,10 +1091,7 @@ async function initListeners() {
   });
 
   await add("state:error", (event: { payload?: { message?: string } }) => {
-    currentErrorCode = event.payload?.message ?? null;
-    // Reading reports a stable code; dictation reports a human message. Map
-    // what we recognise and pass anything else through untouched.
-    handleErrorUpdate(errorCodeText() ?? event.payload?.message);
+    handleErrorUpdate(event.payload?.message);
   });
 
   await add(
@@ -1167,7 +1167,7 @@ async function initListeners() {
 
   await add("recognition:stopped", () => {
     if (!isCompactRead()) {
-      if (currentMode !== "correcting" && currentMode !== "error") {
+      if (currentMode !== "correcting" && currentMode !== "refining" && currentMode !== "error") {
         updateStatus("idle");
       }
     } else {

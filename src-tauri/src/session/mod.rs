@@ -25,15 +25,13 @@ use crate::{
         audio_manager::AudioManager,
         countdown_service::CountdownService,
         hud_service::HudService,
-        llm_service::{LlmCorrectionResult, LlmService},
     },
-    state::{AppState, HotkeySessionState, ProcessingIntent, TranslationTriggerMode},
+    state::{AppState, HotkeySessionState, TranslationTriggerMode},
 };
 
 const FINALIZE_HIDE_DELAY_MS: u64 = 1200;
 const ERROR_HIDE_DELAY_MS: u64 = 2500;
 const COUNTDOWN_THRESHOLD_SECS: u64 = 30;
-const MIN_CORRECTION_CHARS: usize = 5;
 const ASR_FINAL_WAIT_MS: u64 = 15_000;
 const AUDIO_INPUT_START_TIMEOUT: Duration = Duration::from_secs(5);
 const ASR_STARTUP_RETRY_MAX_ATTEMPTS: u32 = 3;
@@ -165,6 +163,34 @@ fn session_is_active(state: &AppState) -> bool {
         || state.is_correcting
         || state.injection_in_progress
         || state.asr_refinement_in_progress
+}
+
+pub(crate) fn resolve_hud_recognizing_stage(
+    state: &AppState,
+    is_batch: bool,
+) -> Option<crate::services::hud_service::RecognizingStage> {
+    if state.session_state != HotkeySessionState::Finalizing || state.is_correcting {
+        return None;
+    }
+    if state.asr_refinement_in_progress {
+        return Some(crate::services::hud_service::RecognizingStage::Refining);
+    }
+    // An early stream end can precede the queued AudioStopped/save result.
+    if state.audio_capture_started || !state.asr_stream_finished {
+        return Some(if is_batch {
+            crate::services::hud_service::RecognizingStage::Batch
+        } else {
+            crate::services::hud_service::RecognizingStage::Finalizing
+        });
+    }
+    None
+}
+
+pub(crate) fn should_emit_recognition_stopped(state: &AppState, is_batch: bool) -> bool {
+    state.session_state == HotkeySessionState::Finalizing
+        && state.asr_stream_finished
+        && resolve_hud_recognizing_stage(state, is_batch).is_none()
+        && !state.is_correcting
 }
 
 /// Owned by the session coordinator for the duration of one recording.
@@ -448,8 +474,11 @@ impl SessionController {
                     self.on_asr_startup_failed_state(state, reason);
                 }
             }
-            SessionMessage::CorrectingStart => self.on_correcting_start(state),
-            SessionMessage::CorrectingStop => self.on_correcting_stop(state),
+            SessionMessage::CorrectingStop { injection_epoch } => {
+                if self.injection_epoch.load(Ordering::SeqCst) == injection_epoch {
+                    self.on_correcting_stop(state);
+                }
+            }
             SessionMessage::ApplySettings {
                 hold_threshold_ms,
                 max_recording_minutes,
@@ -718,49 +747,6 @@ impl SessionController {
     /// Called when long-press threshold is reached while still held down.
     pub fn on_hold_threshold_reached(&self) {
         self.send_message(SessionMessage::HoldThresholdReached);
-    }
-
-    /// Apply LLM correction if enabled; returns LLM invocation details.
-    async fn correct_text_if_enabled(
-        &self,
-        text: &str,
-        intent: ProcessingIntent,
-    ) -> LlmCorrectionResult {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return LlmCorrectionResult {
-                text: text.to_string(),
-                invoked: false,
-                changed: false,
-            };
-        }
-        if intent == ProcessingIntent::Assistant && trimmed.chars().count() <= MIN_CORRECTION_CHARS
-        {
-            log::info!(
-                "LLM correction skipped for short text (len <= {}): {}",
-                MIN_CORRECTION_CHARS,
-                trimmed
-            );
-            return LlmCorrectionResult {
-                text: text.to_string(),
-                invoked: false,
-                changed: false,
-            };
-        }
-
-        // Reflect correcting flag via coordinator-managed state.
-        self.send_message(SessionMessage::CorrectingStart);
-        // Keep HUD text visible during correction by re-emitting the last transcript.
-        self.emit_transcript(trimmed, true);
-
-        let service = LlmService::new();
-        let result = service.correct_text_if_enabled(trimmed, intent).await;
-        if result.changed {
-            log::info!("LLM correction applied before injection");
-        }
-
-        self.send_message(SessionMessage::CorrectingStop);
-        result
     }
 
     pub(crate) fn show_hud(&self) {
@@ -1105,22 +1091,9 @@ impl SessionController {
             hud.emit_recording_style(recording_style_for_hud, is_batch);
             hud.emit_correcting(state.is_correcting);
             hud.emit_intent(state.intent);
-            let is_post_recording_batch_refine = state.asr_refinement_in_progress
-                && matches!(
-                    state.active_asr_refinement_provider,
-                    Some(crate::asr::AsrProviderType::ElevenLabs)
-                        | Some(crate::asr::AsrProviderType::GeminiLive)
-                        | Some(crate::asr::AsrProviderType::OpenAI)
-                        | Some(crate::asr::AsrProviderType::Qwen)
-                );
-            let is_recognizing = state.session_state == HotkeySessionState::Finalizing
-                && ((!state.asr_stream_finished && !state.is_correcting)
-                    || is_post_recording_batch_refine);
-            hud.emit_recognizing(is_recognizing);
-            if state.session_state == HotkeySessionState::Finalizing
-                && state.asr_stream_finished
-                && !state.is_correcting
-            {
+            let recognizing_stage = resolve_hud_recognizing_stage(state, is_batch);
+            hud.emit_recognizing(recognizing_stage);
+            if should_emit_recognition_stopped(state, is_batch) {
                 hud.emit_recognition_stopped();
             }
         }
@@ -1681,13 +1654,6 @@ impl SessionController {
         }
     }
 
-    fn on_correcting_start(&self, state: &mut AppState) {
-        // Keep HUD visible during correction; cancel pending auto-hide.
-        self.cancel_auto_hide();
-        state.is_correcting = true;
-        self.emit_state_from(state);
-    }
-
     fn on_correcting_stop(&self, state: &mut AppState) {
         state.is_correcting = false;
         self.emit_state_from(state);
@@ -2071,17 +2037,22 @@ mod tests {
     #[test]
     fn only_dispatched_input_is_confirmed_and_failed_input_is_shown() {
         use crate::injector::DispatchOutcome;
-        for (dispatch, error) in [
-            (DispatchOutcome::CommandsPosted, None),
-            (DispatchOutcome::PartialOrUncertain, Some("injection_failed")),
-            (DispatchOutcome::Failed { code: "clipboard_error" }, Some("injection_failed")),
-            (DispatchOutcome::CancelledBeforeDispatch, None),
+        let fallback = Some("精修失败，已保留实时结果");
+        for (dispatch, notice, error) in [
+            (DispatchOutcome::CommandsPosted, None, None),
+            (DispatchOutcome::PartialOrUncertain, None, Some("injection_failed")),
+            (DispatchOutcome::Failed { code: "clipboard_error" }, None, Some("injection_failed")),
+            (DispatchOutcome::CancelledBeforeDispatch, None, None),
+            (DispatchOutcome::CommandsPosted, fallback, fallback),
+            (DispatchOutcome::PartialOrUncertain, fallback, Some("injection_failed")),
+            (DispatchOutcome::CancelledBeforeDispatch, fallback, None),
         ] {
             let controller = SessionController::default();
             let mut state = AppState::new();
             state.handle_hotkey_pressed();
             state.transition_to_finalizing();
             state.injection_in_progress = true;
+            state.refinement_fallback_notice = notice.map(str::to_owned);
             let injection_version = state.final_version;
             controller.handle_message(
                 &mut state,
@@ -2108,6 +2079,13 @@ mod tests {
                 HotkeySessionState::Idle
             };
             assert_eq!(state.session_state, expected, "{dispatch:?}");
+            if notice.is_some() && error.is_some() {
+                controller.handle_message(&mut state, SessionMessage::FinalizeHideReady);
+                assert_eq!(state.terminal_error_message.as_deref(), error);
+                controller.handle_message(&mut state, SessionMessage::ErrorDisplayDone);
+                assert_eq!(state.session_state, HotkeySessionState::Idle);
+                assert!(state.refinement_fallback_notice.is_none());
+            }
         }
     }
 
@@ -2210,18 +2188,98 @@ mod tests {
 
     #[test]
     fn finished_asr_waits_for_the_recording_save_result() {
+        use crate::services::hud_service::RecognizingStage;
+        let controller = SessionController::default();
+        for provisional_path in [Some("active.opus".into()), None] {
+            let mut state = AppState::new();
+            controller.handle_audio_started_state(&mut state, 44_100, 1, provisional_path);
+            state.asr_stream_finished = true;
+            state.has_final_result = true;
+            state.session_final_text = "Test recording".into();
+            state.transition_to_finalizing();
+            controller.maybe_inject_final_state(&mut state);
+
+            assert_eq!(
+                resolve_hud_recognizing_stage(&state, false),
+                Some(RecognizingStage::Finalizing)
+            );
+            assert!(!should_emit_recognition_stopped(&state, false));
+            assert!(!state.injection_in_progress && !state.final_injected);
+            // Without a draft, a queued hide must still wait for the saved audio.
+            state.has_final_result = false;
+            controller.handle_message(&mut state, SessionMessage::FinalizeHideReady);
+            assert_eq!(state.session_state, HotkeySessionState::Finalizing);
+        }
+    }
+
+    #[test]
+    fn empty_final_superseding_correction_releases_hud_until_stream_completion() {
+        use crate::asr::AsrEvent;
+        use crate::services::hud_service::RecognizingStage;
+
+        for stream_already_finished in [false, true] {
+            let controller = SessionController::default();
+            let audio_epoch = controller.next_audio_epoch();
+            let mut state = AppState::new();
+            state.transition_to_finalizing();
+            // A previous final has already started the injection's LLM step.
+            state.asr_refinement_done = true;
+            state.has_final_result = true;
+            state.session_final_text = "先前的最终文本".into();
+            state.asr_stream_finished = stream_already_finished;
+            if !stream_already_finished {
+                controller.handle_audio_stopped_state(&mut state, None, None, Some(1_000));
+            }
+            state.injection_in_progress = true;
+            state.is_correcting = true;
+            let old_epoch = controller.injection_epoch.load(Ordering::SeqCst);
+
+            controller.handle_message(
+                &mut state,
+                SessionMessage::AsrEvent { audio_epoch, event: AsrEvent::committed(" ".into()) },
+            );
+            controller.handle_message(
+                &mut state,
+                SessionMessage::CorrectingStop { injection_epoch: old_epoch },
+            );
+            assert_ne!(controller.injection_epoch.load(Ordering::SeqCst), old_epoch);
+            assert!(!state.is_correcting && !state.injection_in_progress);
+            if !stream_already_finished {
+                assert_eq!(
+                    resolve_hud_recognizing_stage(&state, false),
+                    Some(RecognizingStage::Finalizing)
+                );
+                assert!(state.terminal_error_message.is_none());
+                assert!(controller.asr_final_timeout.lock().unwrap().is_some());
+                controller.handle_message(&mut state, SessionMessage::AsrFinalTimeout { audio_epoch });
+            }
+            assert_eq!(state.terminal_error_message.as_deref(), Some("未识别到有效语音。"));
+            controller.handle_message(&mut state, SessionMessage::FinalizeHideReady);
+            assert_eq!(state.session_state, HotkeySessionState::Finalizing);
+            controller.handle_message(&mut state, SessionMessage::ErrorDisplayDone);
+            assert_eq!(state.session_state, HotkeySessionState::Idle);
+            state.handle_hotkey_pressed();
+            assert!(state.is_recording);
+        }
+    }
+
+    #[test]
+    fn stale_correction_stop_leaves_the_current_hud_alone() {
         let controller = SessionController::default();
         let mut state = AppState::new();
-        state.session_state = HotkeySessionState::Finalizing;
-        controller.handle_audio_started_state(&mut state, 44_100, 1, Some("active.opus".into()));
-        state.has_final_result = true;
-        state.session_final_text = "Test recording".into();
-        state.asr_stream_finished = true;
-
-        controller.maybe_inject_final_state(&mut state);
-
-        assert!(!state.injection_in_progress);
-        assert!(!state.final_injected);
+        state.transition_to_finalizing();
+        state.is_correcting = true;
+        controller.injection_epoch.store(2, Ordering::SeqCst);
+        controller.handle_message(
+            &mut state,
+            SessionMessage::CorrectingStop { injection_epoch: 1 },
+        );
+        assert!(state.is_correcting);
+        controller.handle_message(
+            &mut state,
+            SessionMessage::CorrectingStop { injection_epoch: 2 },
+        );
+        assert!(!state.is_correcting);
     }
 
     #[test]
@@ -2397,5 +2455,60 @@ mod tests {
         assert_eq!(state.session_state, HotkeySessionState::Idle);
         assert!(!state.is_recording);
         assert!(!controller.is_current_audio_epoch(epoch));
+    }
+
+    #[test]
+    fn hud_recognizing_stage_keeps_refining_active_and_suppresses_recognition_stopped() {
+        use crate::asr::AsrProviderType;
+        use crate::services::hud_service::RecognizingStage;
+
+        let mut state = AppState::new();
+        state.transition_to_finalizing();
+
+        // Streaming tail flush before stream finishes.
+        assert_eq!(
+            resolve_hud_recognizing_stage(&state, false),
+            Some(RecognizingStage::Finalizing)
+        );
+        assert!(!should_emit_recognition_stopped(&state, false));
+
+        // Pure batch ASR before completion.
+        assert_eq!(
+            resolve_hud_recognizing_stage(&state, true),
+            Some(RecognizingStage::Batch)
+        );
+        assert!(!should_emit_recognition_stopped(&state, true));
+
+        // Post-recording refinement (all providers unified, including Coli):
+        // stream is already finished, yet HUD must remain in Refining and must
+        // NOT emit `recognition:stopped` (which would reset HUD back to idle).
+        state.asr_stream_finished = true;
+        for provider in [
+            AsrProviderType::Coli,
+            AsrProviderType::ElevenLabs,
+            AsrProviderType::GeminiLive,
+            AsrProviderType::OpenAI,
+            AsrProviderType::Qwen,
+        ] {
+            state.asr_refinement_in_progress = true;
+            state.active_asr_refinement_provider = Some(provider);
+            assert_eq!(
+                resolve_hud_recognizing_stage(&state, false),
+                Some(RecognizingStage::Refining)
+            );
+            assert!(!should_emit_recognition_stopped(&state, false));
+        }
+
+        // Refinement done -> LLM polishing active: neither refining nor stopped.
+        state.asr_refinement_in_progress = false;
+        state.active_asr_refinement_provider = None;
+        state.is_correcting = true;
+        assert_eq!(resolve_hud_recognizing_stage(&state, false), None);
+        assert!(!should_emit_recognition_stopped(&state, false));
+
+        // Polishing done -> recognition:stopped is now allowed.
+        state.is_correcting = false;
+        assert_eq!(resolve_hud_recognizing_stage(&state, false), None);
+        assert!(should_emit_recognition_stopped(&state, false));
     }
 }

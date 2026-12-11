@@ -6,6 +6,7 @@ use crate::{
         ColiAsrClient, ColiRefinementMode, ElevenLabsTranscriptionClient,
         GeminiTranscriptionClient, OpenAITranscriptionClient, QwenTranscriptionClient,
     },
+    services::llm_service::{LlmCorrectionResult, LlmService},
     state::{AppState, HotkeySessionState, ProcessingIntent},
 };
 
@@ -37,6 +38,7 @@ impl SessionController {
 
         if evt.is_final {
             let final_changed = merged_text.trim() != state.last_injected_text.trim();
+            let superseded_correction = state.injection_in_progress && state.is_correcting;
             // If a new final arrives while injection is in progress, cancel the in-flight one.
             if state.injection_in_progress {
                 self.injection_epoch
@@ -44,6 +46,8 @@ impl SessionController {
                 self.injection_cancel_flag
                     .store(true, std::sync::atomic::Ordering::SeqCst);
                 state.injection_in_progress = false;
+                // The old epoch's CorrectingStop can no longer clear this flag.
+                state.is_correcting = false;
                 state.final_injected = false;
             } else if final_changed {
                 state.final_injected = false;
@@ -55,10 +59,8 @@ impl SessionController {
             state.last_injected_text = merged_text.clone();
             state.has_final_result = true;
             state.asr_reconnect_in_progress = false;
-            // NOTE: do NOT set asr_stream_finished here — Google STT sends multiple
-            // is_final events per stream. The stream is only truly finished when
-            // on_asr_stream_finished_state is called via AsrStreamFinished message.
-            self.cancel_asr_final_timeout();
+            // A segment final does not close the stream. Keep the stop-time
+            // deadline armed until the stream finishes or the session exits.
             self.mark_asr_replay_checkpoint();
             // A debug trace, not an event: one final per sentence is the normal
             // rhythm of a read, and the length that matters is logged once, at
@@ -76,6 +78,13 @@ impl SessionController {
 
             // Treat ASR final as the end of recognition and proceed to injection.
             self.maybe_inject_final_state(state);
+            if superseded_correction
+                && !state.injection_in_progress
+                && !state.asr_refinement_in_progress
+                && state.terminal_error_message.is_none()
+            {
+                self.on_correcting_stop(state);
+            }
         } else {
             state.transcript_text = merged_text.clone();
             log::debug!(
@@ -310,7 +319,7 @@ impl SessionController {
             log::debug!("Inject skip: recording still running");
             return;
         }
-        if state.session_start.is_some() && state.session_audio_path.is_some() {
+        if state.audio_capture_started {
             // AudioStopped replaces the provisional path with the save result.
             log::debug!("Inject defer: waiting for recording to finalize");
             return;
@@ -387,6 +396,18 @@ impl SessionController {
         state.last_injected_text = text.clone();
         self.emit_transcript(&text, true);
         state.injection_in_progress = true;
+        let correction = match crate::storage::get_settings_cached() {
+            Ok(settings) => LlmService::for_dictation(settings, &text, intent),
+            Err(err) => {
+                log::warn!("LLM correction skipped (load settings failed): {}", err);
+                None
+            }
+        };
+        state.is_correcting = correction.is_some();
+        if state.is_correcting {
+            self.cancel_auto_hide();
+        }
+        self.emit_state_from(state);
         log::info!(
             "Inject attempt: len={}, default_mode={:?}, duration_ms={:?}, audio_path_set={}, version={}, recording_app={:?}",
             text.chars().count(),
@@ -420,7 +441,17 @@ impl SessionController {
                 return;
             }
 
-            let llm_result = controller.correct_text_if_enabled(&text, intent).await;
+            let llm_result = if let Some(correction) = correction {
+                let result = correction.correct(&text).await;
+                controller.send_message(SessionMessage::CorrectingStop { injection_epoch });
+                result
+            } else {
+                LlmCorrectionResult {
+                    text: text.clone(),
+                    invoked: false,
+                    changed: false,
+                }
+            };
             let llm_text = llm_result.text;
             let corrected_by_llm = llm_result.changed;
             let llm_invoked = llm_result.invoked;
@@ -698,14 +729,13 @@ impl SessionController {
             }
         };
 
+        self.cancel_auto_hide();
         state.asr_refinement_in_progress = true;
         state.active_asr_refinement_provider = Some(provider.as_asr_provider_type());
-        if provider.uses_recognizing_hud() {
-            state.session_asr_model_name = provider.streaming_model_name(&config);
-            self.emit_state_from(state);
-        } else {
-            self.send_message(SessionMessage::CorrectingStart);
+        if let Some(streaming_model) = provider.streaming_model_name(&config) {
+            state.session_asr_model_name = Some(streaming_model);
         }
+        self.emit_state_from(state);
         if !state.session_final_text.trim().is_empty() {
             self.emit_transcript(&state.session_final_text, true);
         }
@@ -841,18 +871,7 @@ impl SessionController {
             _ => log::warn!("ASR refinement returned no text without an active provider"),
         }
 
-        if matches!(
-            refinement_provider,
-            Some(AsrProviderType::ElevenLabs)
-                | Some(AsrProviderType::OpenAI)
-                | Some(AsrProviderType::Qwen)
-                | Some(AsrProviderType::GeminiLive)
-        ) {
-            self.emit_state_from(state);
-        } else {
-            self.send_message(SessionMessage::CorrectingStop);
-        }
-        self.maybe_inject_final_state(state);
+        self.finish_refinement(state);
     }
 
     pub fn on_asr_refinement_failed_state(&self, state: &mut AppState, reason: String) {
@@ -867,12 +886,14 @@ impl SessionController {
         );
         let message = provider.map(|provider| provider.failure_message_for_reason(state, &reason));
         if has_stream_fallback_result(state) {
-            if let Some(provider) = provider.filter(|provider| provider.uses_recognizing_hud()) {
-                state.session_asr_model_name = crate::storage::get_settings_cached()
+            if let Some(streaming_model) = provider.and_then(|provider| {
+                crate::storage::get_settings_cached()
                     .ok()
                     .and_then(|settings| {
                         provider.streaming_model_name_from_settings(settings.as_ref())
-                    });
+                    })
+            }) {
+                state.session_asr_model_name = Some(streaming_model);
             }
         }
         state.asr_refinement_in_progress = false;
@@ -890,15 +911,21 @@ impl SessionController {
             self.schedule_error_cleanup();
             return;
         }
-        if provider.is_some_and(|provider| provider.uses_recognizing_hud()) {
-            self.emit_state_from(state);
-        } else {
-            self.send_message(SessionMessage::CorrectingStop);
-        }
-        if let Some(message) = message {
-            self.emit_asr_error(&message);
-        }
+        // Present the notice after the fallback has finished injection.
+        state.refinement_fallback_notice = message;
+        self.finish_refinement(state);
+    }
+
+    fn finish_refinement(&self, state: &mut AppState) {
         self.maybe_inject_final_state(state);
+        if state.session_state == HotkeySessionState::Finalizing
+            && !state.injection_in_progress
+            && !state.is_correcting
+            && state.terminal_error_message.is_none()
+        {
+            self.emit_state_from(state);
+            self.schedule_finalize_cleanup();
+        }
     }
 
     // ── Batch ASR ───────────────────────────────────────────────────────
@@ -935,7 +962,7 @@ impl SessionController {
 
         // Show recognizing state in HUD.
         if let Some(hud) = self.hud_service() {
-            hud.emit_recognizing(true);
+            hud.emit_recognizing(Some(crate::services::hud_service::RecognizingStage::Batch));
         }
 
         let batch_epoch = self
@@ -989,7 +1016,7 @@ impl SessionController {
     ) {
         // Clear recognizing indicator.
         if let Some(hud) = self.hud_service() {
-            hud.emit_recognizing(false);
+            hud.emit_recognizing(None);
         }
 
         let trimmed = text.trim().to_string();
@@ -1027,7 +1054,7 @@ impl SessionController {
         log::warn!("Batch ASR failed: {}", reason);
 
         if let Some(hud) = self.hud_service() {
-            hud.emit_recognizing(false);
+            hud.emit_recognizing(None);
         }
 
         let provider = crate::storage::get_settings_cached()
@@ -1158,10 +1185,6 @@ impl PostRecordingRefineProvider {
             Self::OpenAI => "OPENAI_REFINE",
             Self::Qwen => "QWEN_REFINE",
         }
-    }
-
-    fn uses_recognizing_hud(self) -> bool {
-        !matches!(self, Self::Coli)
     }
 
     fn audio_path(self, state: &AppState) -> Option<PathBuf> {
@@ -1440,6 +1463,7 @@ mod tests {
     #[test]
     fn empty_refinement_reports_no_speech_and_keeps_available_stream_text() {
         for provider in [
+            PostRecordingRefineProvider::Coli,
             PostRecordingRefineProvider::Qwen,
             PostRecordingRefineProvider::ElevenLabs,
             PostRecordingRefineProvider::Gemini,
@@ -1472,10 +1496,10 @@ mod tests {
                     if has_stream_text {
                         assert!(state.has_final_result && state.terminal_error_message.is_none());
                         assert_eq!(state.session_final_text, "已有实时文本");
-                        assert!(provider
-                            .failure_message_for_reason(&state, &provider.empty_result_message())
+                        assert!(state.refinement_fallback_notice.as_deref().unwrap()
                             .contains("已保留实时结果"));
                     } else {
+                        assert!(state.refinement_fallback_notice.is_none());
                         let message = state.terminal_error_message.as_deref().unwrap();
                         assert!(message.contains("未识别到有效语音"));
                         assert!(!message.contains("失败"));

@@ -52,6 +52,29 @@ impl HudPresentation {
     }
 }
 
+/// Sub-stage of an in-flight ASR recognition wait, so the HUD can distinguish
+/// a brief streaming tail flush, full-recording batch ASR, and post-recording
+/// batch refinement over an existing streaming draft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecognizingStage {
+    /// Waiting for a streaming recognizer's final packet after key release.
+    Finalizing,
+    /// Full-recording batch ASR with no streaming transcript on screen.
+    Batch,
+    /// Post-recording batch ASR refinement over a streaming transcript.
+    Refining,
+}
+
+impl RecognizingStage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RecognizingStage::Finalizing => "finalizing",
+            RecognizingStage::Batch => "batch",
+            RecognizingStage::Refining => "refining",
+        }
+    }
+}
+
 /// HUD helper to centralize window show/hide and event emissions.
 #[derive(Clone)]
 pub struct HudService {
@@ -340,8 +363,11 @@ impl HudService {
         let _ = self.app_handle.emit("state:correcting", payload);
     }
 
-    pub fn emit_recognizing(&self, is_recognizing: bool) {
-        let payload = json!({ "is_recognizing": is_recognizing });
+    pub fn emit_recognizing(&self, stage: Option<RecognizingStage>) {
+        let payload = json!({
+            "is_recognizing": stage.is_some(),
+            "stage": stage.map(RecognizingStage::as_str),
+        });
         self.cache_event("state:recognizing", &payload);
         let _ = self.app_handle.emit("state:recognizing", payload);
     }
@@ -419,6 +445,7 @@ impl HudService {
     pub fn reset_display(&self) {
         self.emit_opening_silence(None);
         self.emit_countdown(None);
+        self.emit_recognizing(None);
         self.emit_correcting(false);
         self.emit_intent(ProcessingIntent::Assistant);
         self.emit_error(None);
@@ -429,7 +456,9 @@ impl HudService {
 
 #[cfg(test)]
 mod tests {
-    use super::{HudPresentation, HudSnapshot, ReadingKind, ReadingPhase, ReadingSource};
+    use super::{
+        HudPresentation, HudSnapshot, ReadingKind, ReadingPhase, ReadingSource, RecognizingStage,
+    };
     use serde_json::json;
 
     #[test]
@@ -463,5 +492,8 @@ mod tests {
         assert_eq!(HudPresentation::Batch.as_str(), "batch");
         assert_eq!(HudPresentation::CompactRead.as_str(), "compact_read");
         assert_eq!(HudPresentation::Caption.as_str(), "caption");
+        assert_eq!(RecognizingStage::Finalizing.as_str(), "finalizing");
+        assert_eq!(RecognizingStage::Batch.as_str(), "batch");
+        assert_eq!(RecognizingStage::Refining.as_str(), "refining");
     }
 }

@@ -14,11 +14,18 @@
          text, silence notice, countdown, chip.
          Each presentation shows the parts it needs (hud.css). -->
     <div class="hud-capsule" id="hudCapsule">
-      <!-- Non-layout overlay for the streaming bottom acoustic horizon. -->
+      <!-- Non-layout overlay for the streaming bottom acoustic horizon and post-recording refine cruise bar. -->
       <div class="hud-overlay" id="hudOverlay" aria-hidden="true">
         <div class="horizon-meter" id="horizonMeter" hidden>
           <span class="horizon-glow"></span>
           <span class="horizon-line"></span>
+        </div>
+        <div class="refine-horizon" id="refineHorizon" hidden>
+          <span class="refine-track"></span>
+          <span class="refine-beam">
+            <span class="refine-glow"></span>
+            <span class="refine-line"></span>
+          </span>
         </div>
       </div>
       <div class="status-icon" id="statusIcon">

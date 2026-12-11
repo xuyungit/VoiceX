@@ -6,14 +6,17 @@ use crate::{
     },
     services::history_service::HistoryService,
     state::ProcessingIntent,
-    storage,
 };
+use std::sync::Arc;
 
-/// Handles optional LLM correction, returning corrected text plus invocation metadata.
-#[derive(Clone, Default)]
-pub struct LlmService;
+/// One dictation's LLM request, using the settings selected at handoff.
+pub struct LlmService {
+    settings: Arc<AppSettings>,
+    intent: ProcessingIntent,
+}
 
 const LLM_HISTORY_LIMIT: u32 = 5;
+const MIN_CORRECTION_CHARS: usize = 5;
 
 /// `tts_llm_provider_key` value meaning "whatever the LLM page has active".
 pub const LLM_PROVIDER_FOLLOW: &str = "follow";
@@ -163,36 +166,33 @@ pub struct LlmCorrectionResult {
 }
 
 impl LlmService {
-    pub fn new() -> Self {
-        Self
-    }
-
-    pub async fn correct_text_if_enabled(
-        &self,
+    pub fn for_dictation(
+        settings: Arc<AppSettings>,
         text: &str,
         intent: ProcessingIntent,
-    ) -> LlmCorrectionResult {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return LlmCorrectionResult {
-                text: text.to_string(),
-                invoked: false,
-                changed: false,
-            };
-        }
-
-        let settings = match storage::get_settings_cached() {
-            Ok(s) => s,
-            Err(e) => {
-                log::warn!("LLM correction skipped (load settings failed): {}", e);
-                return LlmCorrectionResult {
-                    text: text.to_string(),
-                    invoked: false,
-                    changed: false,
-                };
-            }
+    ) -> Option<Self> {
+        let enabled = match intent {
+            ProcessingIntent::Assistant => settings.enable_llm_correction,
+            ProcessingIntent::TranslateEn => settings.translation_enabled,
         };
+        let trimmed = text.trim();
+        if !enabled || trimmed.is_empty() {
+            return None;
+        }
+        if intent == ProcessingIntent::Assistant && trimmed.chars().count() <= MIN_CORRECTION_CHARS {
+            log::info!(
+                "LLM correction skipped for short text (len <= {})",
+                MIN_CORRECTION_CHARS
+            );
+            return None;
+        }
+        Some(Self { settings, intent })
+    }
 
+    pub async fn correct(&self, text: &str) -> LlmCorrectionResult {
+        let trimmed = text.trim();
+        let settings = &self.settings;
+        let intent = self.intent;
         let client = LLMClient::with_http(
             build_llm_config_from_settings(settings.as_ref()),
             crate::llm::warm::session_client(),
@@ -200,13 +200,6 @@ impl LlmService {
 
         let (prompt_template, dictionary_text, history, prompt_options) = match intent {
             ProcessingIntent::Assistant => {
-                if !settings.enable_llm_correction {
-                    return LlmCorrectionResult {
-                        text: text.to_string(),
-                        invoked: false,
-                        changed: false,
-                    };
-                }
                 let history = if settings.enable_llm_history_context {
                     Some(HistoryService::new().get_recent_history(LLM_HISTORY_LIMIT))
                 } else {
@@ -219,24 +212,15 @@ impl LlmService {
                     PromptBuildOptions::default(),
                 )
             }
-            ProcessingIntent::TranslateEn => {
-                if !settings.translation_enabled {
-                    return LlmCorrectionResult {
-                        text: text.to_string(),
-                        invoked: false,
-                        changed: false,
-                    };
-                }
-                (
-                    settings.translation_prompt_template.clone(),
-                    String::new(),
-                    None,
-                    PromptBuildOptions {
-                        append_dictionary_if_missing: false,
-                        append_history_if_missing: false,
-                    },
-                )
-            }
+            ProcessingIntent::TranslateEn => (
+                settings.translation_prompt_template.clone(),
+                String::new(),
+                None,
+                PromptBuildOptions {
+                    append_dictionary_if_missing: false,
+                    append_history_if_missing: false,
+                },
+            ),
         };
 
         let correction_timeout = correction_timeout_for_text(trimmed);
@@ -309,6 +293,26 @@ impl LlmService {
 mod llm_key_tests {
     use super::*;
     use crate::commands::settings::CustomLlmEndpoint;
+
+    #[test]
+    fn correction_uses_the_settings_selected_at_handoff() {
+        use ProcessingIntent::{Assistant, TranslateEn};
+        let mut settings = Arc::new(AppSettings {
+            enable_llm_correction: true,
+            translation_enabled: true,
+            ..AppSettings::default()
+        });
+        let prepare = LlmService::for_dictation;
+        assert!(prepare(settings.clone(), " 一二三四五 ", Assistant).is_none());
+        assert!(prepare(settings.clone(), " ", TranslateEn).is_none());
+        assert!(prepare(settings.clone(), "译", TranslateEn).is_some());
+        let request = prepare(settings.clone(), " 一二三四五六 ", Assistant).unwrap();
+        Arc::make_mut(&mut settings).enable_llm_correction = false;
+        Arc::make_mut(&mut settings).translation_enabled = false;
+        assert!(request.settings.enable_llm_correction);
+        assert!(prepare(settings.clone(), "一二三四五六", Assistant).is_none());
+        assert!(prepare(settings, "译", TranslateEn).is_none());
+    }
 
     #[test]
     fn correction_translation_and_reading_share_the_volcengine_model() {

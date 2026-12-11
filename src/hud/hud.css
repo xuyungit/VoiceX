@@ -142,7 +142,8 @@ body.hud-translucent .hud-capsule {
 }
 
 /* Stage tint for compact reading waveform bars. */
-body.recognizing .hud-capsule {
+body.recognizing .hud-capsule,
+body.refining .hud-capsule {
     --bar: var(--hud-recognizing);
 }
 
@@ -220,6 +221,7 @@ body.correcting .icon-wait {
 /* Translation dictation (Scheme T2): express translate mode purely through soft
    champagne-gold optical light rather than an interior badge. */
 body.translate-intent.recognizing .icon-wait,
+body.translate-intent.refining .icon-wait,
 body.translate-intent.correcting .icon-wait {
     background: conic-gradient(
         from 0deg,
@@ -245,7 +247,8 @@ body.recognizing.dictation-text-only .text-area {
     to { opacity: 0.78; }
 }
 
-body.recognizing .status-icon {
+body.recognizing .status-icon,
+body.refining .status-icon {
     color: var(--hud-recognizing);
 }
 
@@ -289,6 +292,13 @@ body.error .status-icon {
     color: var(--hud-text);
     overflow: hidden;
     word-break: break-word;
+    transition: color 180ms ease;
+}
+
+/* Post-recording batch ASR refinement: gently soften the streaming draft to
+   signal it is being re-transcribed before finalization / LLM polishing. */
+body.refining.dictation-text-only .text-area {
+    color: rgba(255, 255, 255, 0.70);
 }
 
 body.batch-preview .text-area {
@@ -496,9 +506,128 @@ body.translate-intent .horizon-line {
     }
 }
 
+/* Post-recording batch ASR refinement: cruising light bar anchored to the same
+   bottom horizon slot, retaining each dictation mode's native optical color
+   (cool white for normal dictation, champagne-gold for translate dictation). */
+.refine-horizon {
+    position: absolute;
+    left: 50%;
+    bottom: 0;
+    transform: translateX(-50%);
+    width: min(calc(100% - 28px), 136px);
+    height: 12px;
+    pointer-events: none;
+    animation: refine-horizon-in 200ms ease-out both;
+}
+
+.refine-track {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 2.5px;
+    height: 1.5px;
+    border-radius: 99px;
+    background: linear-gradient(
+        90deg,
+        transparent 0%,
+        rgba(240, 244, 248, 0.14) 18%,
+        rgba(240, 244, 248, 0.14) 82%,
+        transparent 100%
+    );
+}
+
+.refine-beam {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    width: 42%;
+    height: 12px;
+    will-change: transform;
+    animation: refine-cruise 1.35s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite alternate;
+}
+
+.refine-glow {
+    position: absolute;
+    left: -10px;
+    right: -10px;
+    bottom: 0;
+    height: 11px;
+    background: radial-gradient(
+        ellipse 54% 100% at 50% 100%,
+        rgba(235, 244, 255, 0.36),
+        transparent 74%
+    );
+}
+
+.refine-line {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 2.5px;
+    height: 2px;
+    border-radius: 99px;
+    background: linear-gradient(
+        90deg,
+        transparent 0%,
+        rgba(240, 244, 248, 0.88) 20%,
+        #ffffff 50%,
+        rgba(240, 244, 248, 0.88) 80%,
+        transparent 100%
+    );
+}
+
+body.translate-intent .refine-track {
+    background: linear-gradient(
+        90deg,
+        transparent 0%,
+        rgba(238, 186, 82, 0.18) 18%,
+        rgba(238, 186, 82, 0.18) 82%,
+        transparent 100%
+    );
+}
+
+body.translate-intent .refine-glow {
+    background: radial-gradient(
+        ellipse 58% 100% at 50% 100%,
+        rgba(253, 230, 138, 0.54),
+        rgba(238, 186, 82, 0.16) 52%,
+        transparent 76%
+    );
+}
+
+body.translate-intent .refine-line {
+    background: linear-gradient(
+        90deg,
+        transparent 0%,
+        rgba(238, 186, 82, 0.92) 20%,
+        #f9d67a 44%,
+        #fffbeb 50%,
+        #f9d67a 56%,
+        rgba(238, 186, 82, 0.92) 80%,
+        transparent 100%
+    );
+}
+
+@keyframes refine-horizon-in {
+    from {
+        opacity: 0;
+    }
+}
+
+@keyframes refine-cruise {
+    from {
+        transform: translateX(0%);
+    }
+
+    to {
+        transform: translateX(138%);
+    }
+}
+
 .text-area[hidden],
 .halo-meter[hidden],
 .horizon-meter[hidden],
+.refine-horizon[hidden],
 .waveform-bars[hidden] {
     display: none !important;
 }
@@ -684,6 +813,7 @@ body.caption-mode .hud-capsule {
 body.caption-mode .status-icon,
 body.caption-mode .halo-meter,
 body.caption-mode .horizon-meter,
+body.caption-mode .refine-horizon,
 body.caption-mode .waveform-bars,
 body.caption-mode .countdown,
 body.caption-mode .intent-chip {
@@ -704,15 +834,22 @@ body.caption-mode .text-area {
 
 @media (prefers-reduced-motion: reduce) {
     .hud-capsule,
-    body.hud-exit .hud-capsule {
+    body.hud-exit .hud-capsule,
+    .text-area {
         transition: none;
     }
 
     .icon-wait,
     .horizon-meter,
+    .refine-horizon,
+    .refine-beam,
     body.recognizing.dictation-text-only .text-area,
     .status-icon.animating,
     body.correcting:not(.compact-read-mode):not(.caption-mode) .text-area {
         animation: none;
+    }
+
+    .refine-beam {
+        transform: translateX(69%);
     }
 }

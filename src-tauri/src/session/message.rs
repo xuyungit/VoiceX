@@ -75,8 +75,7 @@ pub enum SessionMessage {
         audio_epoch: u64,
         reason: String,
     },
-    CorrectingStart,
-    CorrectingStop,
+    CorrectingStop { injection_epoch: u64 },
     ApplySettings {
         hold_threshold_ms: u32,
         max_recording_minutes: u32,

@@ -129,6 +129,7 @@ pub struct AppState {
     pub(crate) asr_reconnect_prefix_text: String,
     pub(crate) asr_refinement_in_progress: bool,
     pub(crate) asr_refinement_done: bool,
+    pub(crate) refinement_fallback_notice: Option<String>,
     pub(crate) active_asr_refinement_provider: Option<AsrProviderType>,
 
     // Post-processing
@@ -195,6 +196,7 @@ impl AppState {
             asr_reconnect_prefix_text: String::new(),
             asr_refinement_in_progress: false,
             asr_refinement_done: false,
+            refinement_fallback_notice: None,
             active_asr_refinement_provider: None,
             remove_trailing_punctuation: true,
             short_sentence_threshold: 5,
@@ -259,6 +261,7 @@ impl AppState {
                 self.asr_reconnect_prefix_text.clear();
                 self.asr_refinement_in_progress = false;
                 self.asr_refinement_done = false;
+                self.refinement_fallback_notice = None;
                 self.active_asr_refinement_provider = None;
                 // TODO: Start recording and schedule hold threshold check
             }
@@ -430,6 +433,7 @@ impl AppState {
         self.asr_reconnect_prefix_text.clear();
         self.asr_refinement_in_progress = false;
         self.asr_refinement_done = false;
+        self.refinement_fallback_notice = None;
         self.active_asr_refinement_provider = None;
         self.gesture_press_started_at = None;
         self.double_tap_upgrade_deadline = None;
