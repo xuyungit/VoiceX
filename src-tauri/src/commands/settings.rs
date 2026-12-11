@@ -606,7 +606,7 @@ impl Default for AppSettings {
 
             llm_qwen_base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1".to_string(),
             llm_qwen_api_key: String::new(),
-            llm_qwen_model: "qwen3.5-flash".to_string(),
+            llm_qwen_model: crate::llm::default_qwen_model().to_string(),
             llm_qwen_reasoning_effort: None,
 
             llm_deepseek_base_url: crate::llm::default_deepseek_base_url().to_string(),
@@ -2920,6 +2920,14 @@ mod tests {
         assert_eq!(settings.llm_anthropic_base_url, "https://api.anthropic.com");
         assert_eq!(settings.llm_anthropic_api_key, "");
         assert_eq!(settings.llm_anthropic_model, "claude-haiku-5-5");
+    }
+
+    #[test]
+    fn settings_blob_without_qwen_model_uses_shared_default() {
+        let settings: AppSettings =
+            serde_json::from_str(r#"{"llmProviderType":"qwen"}"#).expect("blob must load");
+        assert_eq!(settings.llm_qwen_model, crate::llm::default_qwen_model());
+        assert_eq!(settings.llm_qwen_model, "qwen4-35b-a3b");
     }
 
     #[test]

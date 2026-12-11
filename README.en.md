@@ -317,7 +317,7 @@ Optionally have an LLM correct or translate the recognized text. Choose a provid
 |---|---|
 | Volcengine (Doubao) | `doubao-seed-2-0-mini-260428` |
 | OpenAI (or compatible) | `gpt-6-luna` |
-| Qwen (Model Studio) | `qwen3.5-flash` |
+| Qwen (Model Studio) | `qwen4-35b-a3b` |
 | DeepSeek | `deepseek-flash` |
 | Google Gemini | `gemini-3.5-flash-lite` |
 | Anthropic (Claude, or any compatible endpoint) | `claude-haiku-5-5` |

@@ -22,6 +22,9 @@ export function checkSettingsDefaults() {
     if (settings.llmOpenaiModel !== llmModels.openaiDefaultModel) {
       throw new Error('The settings UI must use the shared OpenAI default')
     }
+    if (settings.llmQwenModel !== llmModels.qwenDefaultModel || settings.llmQwenModel !== 'qwen4-35b-a3b') {
+      throw new Error('The settings UI must use the shared Qwen default')
+    }
     if (settings.llmDeepseekBaseUrl !== llmModels.deepseekBaseUrl || settings.llmDeepseekModel !== llmModels.deepseekDefaultModel || settings.llmDeepseekApiKey !== '') {
       throw new Error('DeepSeek must have independent credentials and the shared official defaults')
     }

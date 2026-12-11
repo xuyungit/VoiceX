@@ -317,7 +317,7 @@ VoiceX 提供两种内置本地离线识别引擎，音频均在本机识别、�
 |---|---|
 | 火山引擎（豆包） | `doubao-seed-2-0-mini-260428` |
 | OpenAI（或兼容接口） | `gpt-6-luna` |
-| 通义千问（百炼） | `qwen3.5-flash` |
+| 通义千问（百炼） | `qwen4-35b-a3b` |
 | DeepSeek | `deepseek-flash` |
 | Google Gemini | `gemini-3.5-flash-lite` |
 | Anthropic（Claude，也可填写兼容接口） | `claude-haiku-5-5` |

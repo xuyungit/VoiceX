@@ -12,6 +12,7 @@ struct ModelDefaults {
     openai_base_url: String,
     openai_regional_base_urls: Vec<String>,
     openai_default_model: String,
+    qwen_default_model: String,
     deepseek_base_url: String,
     deepseek_default_model: String,
     gemini_base_url: String,
@@ -42,6 +43,10 @@ pub fn default_openai_model() -> &'static str {
 
 pub fn default_openai_base_url() -> &'static str {
     &model_defaults().openai_base_url
+}
+
+pub fn default_qwen_model() -> &'static str {
+    &model_defaults().qwen_default_model
 }
 
 pub fn is_official_openai_base_url(base_url: &str) -> bool {

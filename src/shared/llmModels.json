@@ -15,6 +15,7 @@
     "https://ae.api.openai.com/v1"
   ],
   "openaiDefaultModel": "gpt-6-luna",
+  "qwenDefaultModel": "qwen4-35b-a3b",
   "deepseekBaseUrl": "https://api.deepseek.com",
   "deepseekDefaultModel": "deepseek-flash",
   "geminiBaseUrl": "https://generativelanguage.googleapis.com",

@@ -15,6 +15,7 @@ pub use config::{
     default_openai_base_url, default_openai_model, is_official_openai_base_url,
     replacement_for_previous_openai_default, OpenAiServiceTier,
 };
+pub use config::default_qwen_model;
 pub use config::{default_deepseek_base_url, default_deepseek_model};
 pub use config::{default_gemini_base_url, default_gemini_model, is_official_gemini_base_url};
 pub use provider::{create_provider, create_provider_for_config, LLMProvider, Message};

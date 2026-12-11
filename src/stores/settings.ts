@@ -495,7 +495,7 @@ const defaultSettings: AppSettings = {
 
     llmQwenBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     llmQwenApiKey: '',
-    llmQwenModel: 'qwen3.5-flash',
+    llmQwenModel: llmModels.qwenDefaultModel,
     llmQwenReasoningEffort: null,
 
     llmDeepseekBaseUrl: llmModels.deepseekBaseUrl,
