@@ -333,6 +333,46 @@ pub(crate) fn restore_macos_activation_policy(ns_app: &objc2_app_kit::NSApplicat
 }
 
 #[cfg(target_os = "macos")]
+fn macos_main_window_collection_behavior(
+    current: objc2_app_kit::NSWindowCollectionBehavior,
+) -> objc2_app_kit::NSWindowCollectionBehavior {
+    use objc2_app_kit::NSWindowCollectionBehavior;
+    // `MoveToActiveSpace` only relocates an NSWindow between normal desktop
+    // Spaces — when invoked from a native full-screen Space, WindowServer
+    // still schedules a Space switch back to whichever Space first hosted the
+    // window. `CanJoinAllSpaces | FullScreenAuxiliary` lets the main window
+    // open in place on both desktop and full-screen Spaces without forcing a
+    // Space switch. Strip mutually exclusive bits to avoid AppKit exceptions.
+    let mut behavior = current
+        & !(NSWindowCollectionBehavior::MoveToActiveSpace
+            | NSWindowCollectionBehavior::FullScreenPrimary
+            | NSWindowCollectionBehavior::FullScreenNone);
+    behavior |= NSWindowCollectionBehavior::CanJoinAllSpaces
+        | NSWindowCollectionBehavior::FullScreenAuxiliary;
+    behavior
+}
+
+#[cfg(target_os = "macos")]
+fn prepare_main_window_for_active_space(main: &tauri::WebviewWindow) {
+    let Ok(ns_win_ptr) = main.ns_window() else {
+        return;
+    };
+    #[allow(clippy::undocumented_unsafe_blocks)]
+    let ns_win: &objc2_app_kit::NSWindow =
+        unsafe { &*(ns_win_ptr as *const objc2_app_kit::NSWindow) };
+    let desired = macos_main_window_collection_behavior(ns_win.collectionBehavior());
+    if !ns_win.isVisible() {
+        // Clear cached bitmask before re-applying so AppKit re-registers the
+        // window's Space membership cleanly if Spaces changed while hidden.
+        ns_win.setCollectionBehavior(objc2_app_kit::NSWindowCollectionBehavior::Default);
+    }
+    ns_win.setCollectionBehavior(desired);
+    if ns_win.isVisible() && !ns_win.isOnActiveSpace() {
+        ns_win.orderOut(None);
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn activate_macos_app(ns_app: &objc2_app_kit::NSApplication) {
     #[allow(deprecated)]
     ns_app.activateIgnoringOtherApps(true);
@@ -377,6 +417,7 @@ pub(crate) fn show_main_window(app: &AppHandle) {
             // across full-screen Spaces. Users who pin VoiceX to the Dock still
             // reopen and focus the main window via `RunEvent::Reopen`.
             restore_macos_activation_policy(&ns_app);
+            prepare_main_window_for_active_space(&main_for_thread);
             let _ = main_for_thread.unminimize();
             if let Err(err) = main_for_thread.show() {
                 log::warn!("Failed to show main window: {err}");
@@ -520,5 +561,22 @@ mod tests {
             macos_default_activation_policy(),
             NSApplicationActivationPolicy::Accessory
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_main_window_behavior_joins_all_spaces_without_conflicting_flags() {
+        use objc2_app_kit::NSWindowCollectionBehavior;
+
+        let conflicting = NSWindowCollectionBehavior::MoveToActiveSpace
+            | NSWindowCollectionBehavior::FullScreenPrimary
+            | NSWindowCollectionBehavior::FullScreenNone;
+
+        let behavior = macos_main_window_collection_behavior(conflicting);
+        assert!(behavior.contains(NSWindowCollectionBehavior::CanJoinAllSpaces));
+        assert!(behavior.contains(NSWindowCollectionBehavior::FullScreenAuxiliary));
+        assert!(!behavior.contains(NSWindowCollectionBehavior::MoveToActiveSpace));
+        assert!(!behavior.contains(NSWindowCollectionBehavior::FullScreenPrimary));
+        assert!(!behavior.contains(NSWindowCollectionBehavior::FullScreenNone));
     }
 }
