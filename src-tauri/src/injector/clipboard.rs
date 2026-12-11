@@ -169,10 +169,20 @@ impl FocusSnapshot {
     }
 
     fn is_other_app(self, target_pid: u32, self_pid: u32) -> bool {
-        !self.is_self(self_pid)
-            && self
-                .frontmost_pid
-                .is_some_and(|pid| pid != target_pid && pid != self_pid)
+        self.frontmost_pid
+            .is_some_and(|pid| pid != target_pid && pid != self_pid)
+    }
+
+    fn mismatch(self, target_pid: u32, self_pid: u32) -> InjectorError {
+        let detail = if !self.is_other_app(target_pid, self_pid) && self.is_self(self_pid) {
+            format!("VoiceX (pid {self_pid}) holds focus instead of target pid {target_pid}")
+        } else {
+            format!(
+                "foreground pid {:?}, expected target pid {target_pid}",
+                self.frontmost_pid
+            )
+        };
+        InjectorError::FocusTargetMismatch(detail)
     }
 }
 
@@ -212,15 +222,7 @@ fn verify_paste_destination(
     if snapshot.is_target(target_pid, self_pid) {
         return Ok(());
     }
-    if snapshot.is_self(self_pid) {
-        return Err(InjectorError::FocusTargetMismatch(format!(
-            "VoiceX (pid {self_pid}) still holds focus instead of target pid {target_pid}"
-        )));
-    }
-    Err(InjectorError::FocusTargetMismatch(format!(
-        "foreground app changed to pid {:?} (expected target pid {target_pid})",
-        snapshot.frontmost_pid
-    )))
+    Err(snapshot.mismatch(target_pid, self_pid))
 }
 
 /// Wait on the worker thread until `condition` holds on a freshly sampled
@@ -251,12 +253,189 @@ fn wait_for_focus_condition(
     }
 }
 
-/// Result of issuing a non-blocking self-activation request on the main thread.
 #[cfg(target_os = "macos")]
-#[derive(Debug, Clone, Copy)]
-struct SelfActivationRequest {
-    already_active: bool,
-    promoted: bool,
+#[derive(Debug)]
+enum SelfActivationRequest {
+    Activate,
+    AlreadyActive,
+    FocusChanged(FocusSnapshot),
+}
+
+#[cfg(target_os = "macos")]
+fn self_activation_request(
+    focus: FocusSnapshot,
+    target_pid: u32,
+    self_pid: u32,
+    retry: bool,
+) -> SelfActivationRequest {
+    if focus.is_target(target_pid, self_pid) {
+        SelfActivationRequest::Activate
+    } else if retry && !focus.is_other_app(target_pid, self_pid) && focus.is_self(self_pid) {
+        // The first request took effect between its last poll and this retry.
+        SelfActivationRequest::AlreadyActive
+    } else {
+        SelfActivationRequest::FocusChanged(focus)
+    }
+}
+
+/// The paste destination stays fixed during the bounce. The app to give focus
+/// back to can change if the user switches away while AppKit has a request.
+#[cfg(target_os = "macos")]
+struct BridgeActivation {
+    target_pid: u32,
+    return_pid: u32,
+    pending: bool,
+    restore_policy: bool,
+    bounced: bool,
+}
+
+#[cfg(target_os = "macos")]
+impl BridgeActivation {
+    fn new(target_pid: u32) -> Self {
+        Self {
+            target_pid,
+            return_pid: target_pid,
+            pending: false,
+            restore_policy: false,
+            bounced: false,
+        }
+    }
+
+    fn acquire(
+        &mut self,
+        guard: &InjectionGuard,
+        self_pid: u32,
+        mut request: impl FnMut(bool) -> Result<Option<SelfActivationRequest>, InjectorError>,
+        mut read_focus: impl FnMut() -> Option<FocusSnapshot>,
+    ) -> Result<bool, InjectorError> {
+        let target_pid = self.target_pid;
+        for (retry, timeout_ms) in [
+            (false, FOCUS_ROUNDTRIP_ACCESSORY_ACTIVATE_TIMEOUT_MS),
+            (true, FOCUS_ROUNDTRIP_PROMOTED_ACTIVATE_TIMEOUT_MS),
+        ] {
+            guard.check_cancelled()?;
+            match request(retry)? {
+                Some(SelfActivationRequest::Activate) => {
+                    self.pending = true;
+                    self.restore_policy |= retry;
+                }
+                Some(SelfActivationRequest::AlreadyActive) => {
+                    self.pending = false;
+                    self.bounced = true;
+                    return Ok(true);
+                }
+                Some(SelfActivationRequest::FocusChanged(focus)) => {
+                    self.note_foreground(focus, self_pid);
+                    return Err(focus.mismatch(target_pid, self_pid));
+                }
+                None => {
+                    log::warn!("Focus round-trip: main thread did not acknowledge activation");
+                    return Ok(false);
+                }
+            }
+            let (_, last) = wait_for_focus_condition(
+                guard,
+                Duration::from_millis(timeout_ms),
+                &mut read_focus,
+                |snap| snap.is_other_app(target_pid, self_pid) || snap.is_self(self_pid),
+            )?;
+            if let Some(snap) = last {
+                if snap.is_other_app(target_pid, self_pid) {
+                    self.note_foreground(snap, self_pid);
+                    return Err(snap.mismatch(target_pid, self_pid));
+                }
+                if snap.is_self(self_pid) {
+                    self.pending = false;
+                    self.bounced = true;
+                    log::info!(
+                        "Focus round-trip: self-activation confirmed (retried={})",
+                        self.restore_policy
+                    );
+                    return Ok(true);
+                }
+            }
+        }
+        // A polling timeout does not withdraw an acknowledged AppKit request.
+        Ok(false)
+    }
+
+    fn note_foreground(&mut self, snap: FocusSnapshot, self_pid: u32) {
+        if let Some(pid) = snap.frontmost_pid.filter(|&pid| pid != self_pid) {
+            self.return_pid = pid;
+        }
+    }
+
+    /// Keep watching an outstanding request under the injection lock. Restore
+    /// Accessory on the first sample so a late activation can be handled
+    /// without extending the temporary Regular promotion.
+    fn finish(
+        &mut self,
+        self_pid: u32,
+        acquired: bool,
+        pending_window: Duration,
+        mut read_focus: impl FnMut(bool) -> Option<FocusSnapshot>,
+        mut hand_back: impl FnMut(u32, bool, bool) -> Option<TargetReactivationRequest>,
+    ) -> Option<TargetReactivationRequest> {
+        if acquired {
+            return hand_back(self.return_pid, true, self.restore_policy);
+        }
+        if !self.pending {
+            return None;
+        }
+
+        let mut restore_policy = self.restore_policy;
+        let mut handover = None;
+        let (_, last_snapshot) = wait_for_focus_condition(
+            &InjectionGuard::default(),
+            pending_window,
+            || {
+                let snapshot = read_focus(restore_policy);
+                if snapshot.is_some() {
+                    restore_policy = false;
+                }
+                snapshot
+            },
+            |snap| {
+                // An explicit third-party PID outweighs a stale active flag,
+                // even after that app became the handback recipient.
+                if snap.is_other_app(self.target_pid, self_pid) || !snap.is_self(self_pid) {
+                    self.note_foreground(snap, self_pid);
+                    return false;
+                }
+                handover = hand_back(self.return_pid, true, false);
+                // The native handback samples again. If it sees an external
+                // app, our earlier sample may have been a stale active flag.
+                match handover {
+                    Some(TargetReactivationRequest::SkippedOtherApp(Some(pid))) => {
+                        self.return_pid = pid;
+                        false
+                    }
+                    Some(
+                        TargetReactivationRequest::Requested
+                        | TargetReactivationRequest::AlreadyOnTarget,
+                    ) => {
+                        // Either our explicit handback or the first-sample
+                        // Accessory demotion returned focus after VoiceX was
+                        // observed active — the target completed a bounce.
+                        self.bounced = true;
+                        true
+                    }
+                    Some(
+                        TargetReactivationRequest::Denied
+                        | TargetReactivationRequest::TargetNotRunning,
+                    ) => true,
+                    _ => false,
+                }
+            },
+        )
+        .expect("focus cleanup is independent of injection cancellation");
+        self.pending = false;
+        if last_snapshot.is_none() {
+            // Let native cleanup recheck focus and policy if sampling failed.
+            return hand_back(self.return_pid, false, self.restore_policy);
+        }
+        handover
+    }
 }
 
 /// Result of issuing a non-blocking target reactivation request on the main thread.
@@ -289,15 +468,6 @@ pub(super) fn run_on_main_thread_blocking<T: Send + 'static>(
     f: impl FnOnce() -> T + Send + 'static,
     timeout: Duration,
 ) -> Option<T> {
-    run_on_main_thread_with_cleanup(f, drop, timeout)
-}
-
-#[cfg(target_os = "macos")]
-fn run_on_main_thread_with_cleanup<T: Send + 'static>(
-    f: impl FnOnce() -> T + Send + 'static,
-    abandoned: impl FnOnce(T) + Send + 'static,
-    timeout: Duration,
-) -> Option<T> {
     if objc2::MainThreadMarker::new().is_some() {
         return Some(f());
     }
@@ -305,7 +475,7 @@ fn run_on_main_thread_with_cleanup<T: Send + 'static>(
     super::guard::dispatch_and_wait(
         |task| app.run_on_main_thread(task).map_err(|_| ()),
         f,
-        abandoned,
+        drop,
         timeout,
     )
 }
@@ -328,51 +498,85 @@ fn read_focus_snapshot_inline(mtm: objc2::MainThreadMarker) -> FocusSnapshot {
 
 #[cfg(target_os = "macos")]
 fn read_focus_snapshot_from_worker() -> Option<FocusSnapshot> {
+    sample_bridge_focus(false)
+}
+
+#[cfg(target_os = "macos")]
+fn sample_bridge_focus(restore_policy: bool) -> Option<FocusSnapshot> {
     run_on_main_thread_blocking(
-        || {
+        move || {
             let mtm = unsafe { objc2::MainThreadMarker::new_unchecked() };
+            if restore_policy {
+                let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+                crate::tray::restore_macos_activation_policy(&app);
+            }
             read_focus_snapshot_inline(mtm)
         },
         Duration::from_millis(500),
     )
 }
 
-/// Must run on the main thread. Issues a self-activation request and returns
-/// immediately without blocking the AppKit run loop so `isActive` /
-/// `frontmostApplication` can update on the next run-loop turn.
+/// A rendezvous hands ownership of cleanup to the worker *before* AppKit is
+/// asked to activate. If the worker times out, a queued callback can no longer
+/// start a bounce. The worker holds the injection lock through cleanup.
 #[cfg(target_os = "macos")]
-fn request_self_activation_on_main_thread(promote_to_regular: bool) -> SelfActivationRequest {
+fn request_bridge_activation(
+    guard: &InjectionGuard,
+    target_pid: u32,
+    retry: bool,
+) -> Result<Option<SelfActivationRequest>, InjectorError> {
+    if objc2::MainThreadMarker::new().is_some() {
+        return Err(InjectorError::PasteCommandFailed(
+            "Clipboard bridge activation requires an injection worker".into(),
+        ));
+    }
+    let Some(app) = super::MAIN_THREAD_APP.get() else {
+        return Ok(None);
+    };
+    let guard = guard.clone();
+    let (tx, rx) = std::sync::mpsc::sync_channel(0);
+    if let Err(err) = app.run_on_main_thread(move || {
+        let mtm = objc2::MainThreadMarker::new().expect("activation requires the main thread");
+        let request = guard.check_cancelled().map(|()| {
+            self_activation_request(
+                read_focus_snapshot_inline(mtm),
+                target_pid,
+                std::process::id(),
+                retry,
+            )
+        });
+        let activate = matches!(request, Ok(SelfActivationRequest::Activate));
+        // Once the rendezvous hands `Activate` to the worker, the worker owns
+        // cleanup for an issued activation; do not re-check cancellation after
+        // `tx.send` or the worker will wait for an activation that never ran.
+        if tx.send(request).is_ok() && activate {
+            activate_self_on_main_thread(mtm, retry);
+        }
+    }) {
+        log::warn!("Cannot schedule clipboard bridge activation: {err}");
+        return Ok(None);
+    }
+    rx.recv_timeout(Duration::from_secs(2)).ok().transpose()
+}
+
+#[cfg(target_os = "macos")]
+fn activate_self_on_main_thread(mtm: objc2::MainThreadMarker, retry: bool) {
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy,
         NSRunningApplication,
     };
-
-    let mtm = unsafe { objc2::MainThreadMarker::new_unchecked() };
     let ns_app = NSApplication::sharedApplication(mtm);
-    let current = NSRunningApplication::currentApplication();
-    if ns_app.isActive() || current.isActive() {
-        return SelfActivationRequest {
-            already_active: true,
-            promoted: false,
-        };
+    if retry && ns_app.activationPolicy() != NSApplicationActivationPolicy::Regular {
+        if !ns_app.setActivationPolicy(NSApplicationActivationPolicy::Regular) {
+            log::warn!("Focus round-trip: could not promote VoiceX for activation");
+        }
     }
-
-    let promoted = promote_to_regular
-        && ns_app.activationPolicy() != NSApplicationActivationPolicy::Regular
-        && ns_app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-
-    let _ = current.activateWithOptions(NSApplicationActivationOptions::empty());
-    // Deprecated in macOS 14 in favor of `activate()` (called below), but
-    // still needed on older systems and when activating an Accessory app.
+    let _ = NSRunningApplication::currentApplication()
+        .activateWithOptions(NSApplicationActivationOptions::empty());
     #[allow(deprecated)]
     ns_app.activateIgnoringOtherApps(true);
     if macos_at_least(14) {
         ns_app.activate();
-    }
-
-    SelfActivationRequest {
-        already_active: false,
-        promoted,
     }
 }
 
@@ -385,7 +589,7 @@ fn request_target_reactivation_on_main_thread(
     target_pid: u32,
     self_pid: u32,
     self_activated: bool,
-    promoted: bool,
+    restore_policy: bool,
 ) -> TargetReactivationRequest {
     use objc2_app_kit::{NSApplication, NSApplicationActivationOptions, NSRunningApplication};
 
@@ -418,7 +622,7 @@ fn request_target_reactivation_on_main_thread(
         TargetReactivationRequest::SkippedOtherApp(snapshot.frontmost_pid)
     };
 
-    if promoted {
+    if restore_policy {
         crate::tray::restore_macos_activation_policy(&ns_app);
     }
 
@@ -929,9 +1133,11 @@ impl TextInjector {
 
                 // 4. Recheck after the wait, before sending any paste keys.
                 self.guard.wait_until_ready()?;
-                self.guard.check_before_event()?;
-                ensure_pasteboard_unchanged(&pasteboard, written_change_count)?;
-                self.verify_focus_roundtrip_destination()?;
+                self.check_paste_before_dispatch(
+                    &pasteboard,
+                    written_change_count,
+                    read_focus_snapshot_from_worker,
+                )?;
                 self.send_paste_command()
             })();
 
@@ -1072,161 +1278,94 @@ impl TextInjector {
             target_pid
         );
 
-        let guard = self.guard.clone();
-        let attempt1 = run_on_main_thread_with_cleanup(
-            move || {
-                guard.check_cancelled()?;
-                Ok(request_self_activation_on_main_thread(false))
-            },
-            move |outcome| {
-                if let Ok(req) = outcome {
-                    request_target_reactivation_on_main_thread(
-                        target_pid,
-                        self_pid,
-                        true,
-                        req.promoted,
-                    );
-                }
-            },
-            Duration::from_secs(2),
+        let mut activation = BridgeActivation::new(target_pid);
+        let acquire = activation.acquire(
+            &self.guard,
+            self_pid,
+            |retry| request_bridge_activation(&self.guard, target_pid, retry),
+            read_focus_snapshot_from_worker,
         );
 
-        let mut promoted = false;
-        let mut activated = match attempt1 {
-            Some(Ok(req)) if req.already_active => true,
-            Some(Ok(_)) => {
-                match wait_for_focus_condition(
-                    &self.guard,
-                    Duration::from_millis(FOCUS_ROUNDTRIP_ACCESSORY_ACTIVATE_TIMEOUT_MS),
-                    read_focus_snapshot_from_worker,
-                    |snap| snap.is_self(self_pid),
-                ) {
-                    Ok((true, _)) => {
-                        log::info!(
-                            "Focus round-trip: Accessory self-activation succeeded (no policy promotion)"
-                        );
-                        true
-                    }
-                    Ok((false, _)) => false,
-                    Err(err) => {
-                        self.cleanup_focus_roundtrip(target_pid, self_pid, false, false);
-                        return Err(err);
-                    }
-                }
+        let activated = matches!(acquire, Ok(true));
+        let away = acquire.and_then(|active| {
+            if active {
+                self.guard
+                    .sleep(Duration::from_millis(CLIPBOARD_FOCUS_ROUNDTRIP_AWAY_MS))
+            } else {
+                Ok(())
             }
-            Some(Err(err)) => return Err(err),
-            None => {
-                log::warn!("Focus round-trip: main thread did not accept initial activation request");
-                return self
-                    .guard
-                    .sleep(Duration::from_millis(self.pre_paste_delay_ms));
-            }
-        };
+        });
 
-        if !activated {
-            let guard = self.guard.clone();
-            let attempt2 = run_on_main_thread_with_cleanup(
-                move || {
-                    guard.check_cancelled()?;
-                    Ok(request_self_activation_on_main_thread(true))
-                },
-                move |outcome| {
-                    if let Ok(req) = outcome {
-                        request_target_reactivation_on_main_thread(
-                            target_pid,
-                            self_pid,
-                            true,
-                            req.promoted,
-                        );
-                    }
-                },
-                Duration::from_secs(2),
-            );
-
-            match attempt2 {
-                Some(Ok(req)) => {
-                    promoted = req.promoted;
-                    if req.already_active {
-                        activated = true;
-                    } else {
-                        match wait_for_focus_condition(
-                            &self.guard,
-                            Duration::from_millis(FOCUS_ROUNDTRIP_PROMOTED_ACTIVATE_TIMEOUT_MS),
-                            read_focus_snapshot_from_worker,
-                            |snap| snap.is_self(self_pid),
-                        ) {
-                            Ok((matched, _)) => {
-                                activated = matched;
-                            }
-                            Err(err) => {
-                                self.cleanup_focus_roundtrip(target_pid, self_pid, false, promoted);
-                                return Err(err);
-                            }
-                        }
-                    }
-                    log::info!(
-                        "Focus round-trip: promoted-to-Regular self-activation (policy_changed={}, active={})",
-                        promoted,
-                        activated
-                    );
-                }
-                Some(Err(err)) => {
-                    self.cleanup_focus_roundtrip(target_pid, self_pid, false, false);
-                    return Err(err);
-                }
-                None => {
-                    log::warn!("Focus round-trip: main thread did not accept promoted activation request");
-                    self.cleanup_focus_roundtrip(target_pid, self_pid, false, false);
-                    return self
-                        .guard
-                        .sleep(Duration::from_millis(self.pre_paste_delay_ms));
-                }
-            }
-        }
-
-        let away = if activated {
-            self.guard
-                .sleep(Duration::from_millis(CLIPBOARD_FOCUS_ROUNDTRIP_AWAY_MS))
+        // When acquisition timed out, watch for late focus during the ordinary
+        // pre-paste delay. An aborted injection still gets its cleanup window.
+        let pre_paste_delay = Duration::from_millis(self.pre_paste_delay_ms);
+        let cleanup_started = std::time::Instant::now();
+        let pending_window = if away.is_err() {
+            Duration::from_millis(FOCUS_ROUNDTRIP_REACTIVATE_TIMEOUT_MS)
         } else {
-            Ok(())
+            pre_paste_delay
         };
-
-        // Cleanup is deliberately not cancellation-gated. Always return focus
-        // if VoiceX acquired it (including late delivery after a poll timeout)
-        // and restore Accessory policy.
-        let reactivation = self.cleanup_focus_roundtrip(target_pid, self_pid, activated, promoted);
-        away?;
-
-        let needs_target_wait = matches!(
+        let reactivation = activation.finish(
+            self_pid,
+            activated,
+            pending_window,
+            sample_bridge_focus,
+            |pid, acquired, restore_policy| {
+                self.cleanup_focus_roundtrip(pid, self_pid, acquired, restore_policy)
+            },
+        );
+        let return_pid = activation.return_pid;
+        let mut skipped_other_app = match reactivation {
+            Some(TargetReactivationRequest::SkippedOtherApp(pid)) => Some(pid),
+            _ => None,
+        };
+        let should_wait_for_target = !matches!(
+            reactivation,
+            Some(TargetReactivationRequest::SkippedOtherApp(_))
+        ) && (matches!(
             reactivation,
             Some(TargetReactivationRequest::Requested | TargetReactivationRequest::Denied)
-        ) || promoted;
-
-        if needs_target_wait {
-            let (returned, last_snap) = wait_for_focus_condition(
-                &self.guard,
+        ) || (activated && activation.restore_policy));
+        if should_wait_for_target {
+            // Let an issued handover finish before releasing the injection lock,
+            // even if cancellation has already ruled out sending any paste.
+            let (_, last_snap) = wait_for_focus_condition(
+                &InjectionGuard::default(),
                 Duration::from_millis(FOCUS_ROUNDTRIP_REACTIVATE_TIMEOUT_MS),
                 read_focus_snapshot_from_worker,
-                |snap| snap.is_target(target_pid, self_pid),
+                |snap| {
+                    snap.is_target(return_pid, self_pid) || snap.is_other_app(return_pid, self_pid)
+                },
             )?;
-            if !returned {
-                log::warn!(
-                    "Focus round-trip: target reactivation was not confirmed (request={:?}, last_focus={:?})",
-                    reactivation,
-                    last_snap
-                );
+            if !last_snap.is_some_and(|snap| snap.is_target(return_pid, self_pid)) {
+                log::warn!("Focus round-trip: target reactivation was not confirmed (request={reactivation:?}, last_focus={last_snap:?})");
+                if let Some(snap) = last_snap.filter(|s| s.is_other_app(return_pid, self_pid)) {
+                    skipped_other_app = Some(snap.frontmost_pid);
+                }
             }
         }
+        away?;
+        self.guard.check_cancelled()?;
+        if let Some(other_pid) = skipped_other_app {
+            return Err(InjectorError::FocusTargetMismatch(format!(
+                "foreground app changed to pid {other_pid:?} during activation (expected pid {target_pid})"
+            )));
+        }
+        if return_pid != target_pid {
+            return Err(InjectorError::FocusTargetMismatch(format!(
+                "foreground app changed to pid {return_pid} during activation (expected pid {target_pid})"
+            )));
+        }
 
-        if activated || matches!(reactivation, Some(TargetReactivationRequest::Requested)) {
+        if activation.bounced {
             self.guard
                 .sleep(Duration::from_millis(CLIPBOARD_FOCUS_ROUNDTRIP_RETURN_MS))
         } else {
             log::warn!(
-                "Focus round-trip: self-activation was not confirmed; waiting bridge delay before verifying destination"
+                "Focus round-trip: self-activation was not confirmed; verifying destination after the bridge delay"
             );
             self.guard
-                .sleep(Duration::from_millis(self.pre_paste_delay_ms))
+                .sleep(pre_paste_delay.saturating_sub(cleanup_started.elapsed()))
         }
     }
 
@@ -1236,7 +1375,7 @@ impl TextInjector {
         target_pid: u32,
         self_pid: u32,
         self_activated: bool,
-        promoted: bool,
+        restore_policy: bool,
     ) -> Option<TargetReactivationRequest> {
         let reactivation = run_on_main_thread_blocking(
             move || {
@@ -1244,25 +1383,31 @@ impl TextInjector {
                     target_pid,
                     self_pid,
                     self_activated,
-                    promoted,
+                    restore_policy,
                 )
             },
             Duration::from_secs(2),
         );
-        if reactivation.is_none() && promoted {
+        if reactivation.is_none() && restore_policy {
             restore_accessory_policy_best_effort();
         }
         reactivation
     }
 
     #[cfg(target_os = "macos")]
-    fn verify_focus_roundtrip_destination(&self) -> Result<(), InjectorError> {
-        let Some(target_pid) = self.focus_roundtrip_pid else {
-            return Ok(());
-        };
-        let self_pid = std::process::id();
-        let snapshot = read_focus_snapshot_from_worker();
-        verify_paste_destination(snapshot, target_pid, self_pid)
+    fn check_paste_before_dispatch(
+        &self,
+        pasteboard: &NSPasteboard,
+        written_change_count: isize,
+        read_focus: impl FnOnce() -> Option<FocusSnapshot>,
+    ) -> Result<(), InjectorError> {
+        if let Some(target_pid) = self.focus_roundtrip_pid {
+            verify_paste_destination(read_focus(), target_pid, std::process::id())?;
+        }
+        // The foreground lookup can block. Recheck ownership and cancellation
+        // after it, at the last boundary before posting the shortcut.
+        ensure_pasteboard_unchanged(pasteboard, written_change_count)?;
+        self.guard.check_before_event()
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -1715,6 +1860,368 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    mod bridge_timing {
+        use super::*;
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+
+        const VOICEX: u32 = 11;
+        const REMOTE: u32 = 22;
+        const EDITOR: u32 = 33;
+        const CLEANUP_WINDOW: Duration =
+            Duration::from_millis(FOCUS_ROUNDTRIP_REACTIVATE_TIMEOUT_MS);
+
+        fn focus(pid: u32) -> FocusSnapshot {
+            FocusSnapshot {
+                self_active: pid == VOICEX,
+                frontmost_pid: Some(pid),
+            }
+        }
+
+        #[test]
+        fn paste_rechecks_cancellation_and_new_copies_after_the_foreground_lookup() {
+            autoreleasepool(|_| {
+                let board = NSPasteboard::pasteboardWithUniqueName();
+                let revision = write_pasteboard_text(&board, "dictation", false).unwrap();
+                let cancelled = Arc::new(AtomicBool::new(false));
+                let flag = cancelled.clone();
+                let target = std::process::id() + 1;
+                let injector = TextInjector::new()
+                    .with_focus_roundtrip_target(Some(target))
+                    .with_guard(InjectionGuard::new(move || flag.load(Ordering::Acquire)));
+                let on_target = FocusSnapshot {
+                    self_active: false,
+                    frontmost_pid: Some(target),
+                };
+                let result = injector.check_paste_before_dispatch(&board, revision, || {
+                    cancelled.store(true, Ordering::Release);
+                    Some(on_target)
+                });
+                assert!(matches!(result, Err(InjectorError::Cancelled)));
+
+                cancelled.store(false, Ordering::Release);
+                let result = injector.check_paste_before_dispatch(&board, revision, || {
+                    write_pasteboard_text(&board, "new copy", false).unwrap();
+                    Some(on_target)
+                });
+                assert!(matches!(result, Err(InjectorError::ClipboardError(_))));
+                assert_eq!(
+                    unsafe { board.stringForType(NSPasteboardTypeString) }
+                        .unwrap()
+                        .to_string(),
+                    "new copy"
+                );
+                board.clearContents();
+            });
+        }
+
+        #[test]
+        fn switching_apps_during_activation_stops_retry_and_returns_late_focus_to_the_editor() {
+            let mut activation = BridgeActivation::new(REMOTE);
+            let result = activation.acquire(
+                &InjectionGuard::default(),
+                VOICEX,
+                |retry| {
+                    assert!(
+                        !retry,
+                        "must not issue another activation after observing the editor"
+                    );
+                    Ok(Some(SelfActivationRequest::Activate))
+                },
+                || {
+                    Some(FocusSnapshot {
+                        self_active: true,
+                        ..focus(EDITOR)
+                    })
+                },
+            );
+            assert!(matches!(result, Err(InjectorError::FocusTargetMismatch(_))));
+
+            let mut pending = [focus(EDITOR), focus(VOICEX)].into_iter();
+            let handover = activation.finish(
+                VOICEX,
+                false,
+                CLEANUP_WINDOW,
+                |_| pending.next(),
+                |pid, acquired, restore_policy| {
+                    assert_eq!(pid, EDITOR);
+                    assert!(acquired);
+                    assert!(!restore_policy);
+                    Some(TargetReactivationRequest::Requested)
+                },
+            );
+            assert_eq!(handover, Some(TargetReactivationRequest::Requested));
+        }
+
+        #[test]
+        fn both_native_requests_check_the_live_foreground_before_activation() {
+            for retry in [false, true] {
+                assert!(matches!(
+                    self_activation_request(focus(REMOTE), REMOTE, VOICEX, retry),
+                    SelfActivationRequest::Activate
+                ));
+                assert!(matches!(
+                    self_activation_request(focus(EDITOR), REMOTE, VOICEX, retry),
+                    SelfActivationRequest::FocusChanged(_)
+                ));
+            }
+            assert!(matches!(
+                self_activation_request(focus(VOICEX), REMOTE, VOICEX, true),
+                SelfActivationRequest::AlreadyActive
+            ));
+        }
+
+        #[test]
+        fn cancellation_before_self_becomes_active_still_completes_the_handover() {
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let flag = cancelled.clone();
+            let guard = InjectionGuard::new(move || flag.load(Ordering::Acquire));
+            let mut activation = BridgeActivation::new(REMOTE);
+            let result = activation.acquire(
+                &guard,
+                VOICEX,
+                |retry| {
+                    assert!(!retry);
+                    Ok(Some(SelfActivationRequest::Activate))
+                },
+                || {
+                    cancelled.store(true, Ordering::Release);
+                    Some(focus(REMOTE))
+                },
+            );
+            assert!(matches!(result, Err(InjectorError::Cancelled)));
+            let mut pending = [focus(REMOTE), focus(VOICEX)].into_iter();
+            let handover = activation.finish(
+                VOICEX,
+                false,
+                CLEANUP_WINDOW,
+                |_| pending.next(),
+                |pid, acquired, _| {
+                    assert_eq!(pid, REMOTE);
+                    assert!(
+                        acquired,
+                        "hand back only after the pending activation takes effect"
+                    );
+                    Some(TargetReactivationRequest::Requested)
+                },
+            );
+            assert_eq!(handover, Some(TargetReactivationRequest::Requested));
+            assert!(matches!(
+                guard.check_cancelled(),
+                Err(InjectorError::Cancelled)
+            ));
+        }
+
+        #[test]
+        fn exhausted_activation_restores_accessory_on_the_first_cleanup_sample() {
+            let mut activation = BridgeActivation::new(REMOTE);
+            let mut retries = Vec::new();
+            let result = activation.acquire(
+                &InjectionGuard::default(),
+                VOICEX,
+                |retry| {
+                    retries.push(retry);
+                    Ok(Some(SelfActivationRequest::Activate))
+                },
+                || Some(focus(REMOTE)),
+            );
+            assert!(!result.unwrap());
+            assert_eq!(retries, vec![false, true]);
+
+            let mut restored = false;
+            let handover = activation.finish(
+                VOICEX,
+                false,
+                Duration::ZERO,
+                |restore_policy| {
+                    assert!(restore_policy);
+                    restored = true;
+                    Some(focus(REMOTE))
+                },
+                |_, _, _| panic!("the remote app kept focus"),
+            );
+            assert!(restored);
+            assert_eq!(handover, None);
+        }
+
+        #[test]
+        fn late_activation_after_timeout_returns_focus_to_the_remote_app() {
+            for retry_acknowledged in [true, false] {
+                let mut activation = BridgeActivation::new(REMOTE);
+                let acquired = activation
+                    .acquire(
+                        &InjectionGuard::default(),
+                        VOICEX,
+                        |retry| {
+                            Ok((!retry || retry_acknowledged)
+                                .then_some(SelfActivationRequest::Activate))
+                        },
+                        || Some(focus(REMOTE)),
+                    )
+                    .unwrap();
+                assert!(!acquired);
+
+                let frontmost = std::cell::Cell::new(REMOTE);
+                let mut pending = [REMOTE, VOICEX].into_iter();
+                let handover = activation.finish(
+                    VOICEX,
+                    acquired,
+                    Duration::from_millis(CLIPBOARD_BRIDGE_PRE_PASTE_DELAY_MS),
+                    |restore_policy| {
+                        let pid = pending.next()?;
+                        assert_eq!(restore_policy, retry_acknowledged && pid == REMOTE);
+                        frontmost.set(pid);
+                        Some(focus(pid))
+                    },
+                    |pid, acquired, _| {
+                        assert_eq!(pid, REMOTE);
+                        if should_reactivate_target(
+                            acquired,
+                            Some(focus(frontmost.get())),
+                            pid,
+                            VOICEX,
+                        ) {
+                            frontmost.set(pid);
+                            Some(TargetReactivationRequest::Requested)
+                        } else {
+                            Some(TargetReactivationRequest::AlreadyOnTarget)
+                        }
+                    },
+                );
+                assert_eq!(handover, Some(TargetReactivationRequest::Requested));
+                assert!(pending.next().is_none());
+                verify_paste_destination(Some(focus(frontmost.get())), REMOTE, VOICEX).unwrap();
+            }
+        }
+
+        #[test]
+        fn stale_self_active_while_the_editor_is_frontmost_waits_for_the_real_activation() {
+            let mut activation = BridgeActivation::new(REMOTE);
+            let editor_with_stale_flag = FocusSnapshot {
+                self_active: true,
+                ..focus(EDITOR)
+            };
+            let acquired = activation.acquire(
+                &InjectionGuard::default(),
+                VOICEX,
+                |_| Ok(Some(SelfActivationRequest::Activate)),
+                || Some(editor_with_stale_flag),
+            );
+            assert!(matches!(
+                acquired,
+                Err(InjectorError::FocusTargetMismatch(_))
+            ));
+
+            let frontmost = std::cell::Cell::new(EDITOR);
+            let mut pending = [editor_with_stale_flag, focus(EDITOR), focus(VOICEX)].into_iter();
+            let handover = activation.finish(
+                VOICEX,
+                false,
+                CLEANUP_WINDOW,
+                |_| {
+                    let snapshot = pending.next()?;
+                    frontmost.set(snapshot.frontmost_pid.unwrap());
+                    Some(snapshot)
+                },
+                |pid, acquired, _| {
+                    assert_eq!(pid, EDITOR);
+                    assert_eq!(frontmost.get(), VOICEX, "the editor still has focus");
+                    assert!(should_reactivate_target(
+                        acquired,
+                        Some(focus(frontmost.get())),
+                        pid,
+                        VOICEX
+                    ));
+                    frontmost.set(pid);
+                    Some(TargetReactivationRequest::Requested)
+                },
+            );
+            assert_eq!(handover, Some(TargetReactivationRequest::Requested));
+            assert_eq!(frontmost.get(), EDITOR);
+        }
+
+        #[test]
+        fn finish_recognizes_self_active_before_frontmost_pid_catches_up() {
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let flag = cancelled.clone();
+            let guard = InjectionGuard::new(move || flag.load(Ordering::Acquire));
+            let mut activation = BridgeActivation::new(REMOTE);
+            let result = activation.acquire(
+                &guard,
+                VOICEX,
+                |_| Ok(Some(SelfActivationRequest::Activate)),
+                || {
+                    cancelled.store(true, Ordering::Release);
+                    Some(focus(REMOTE))
+                },
+            );
+            assert!(matches!(result, Err(InjectorError::Cancelled)));
+
+            let mut polls = 0;
+            let handover = activation.finish(
+                VOICEX,
+                false,
+                CLEANUP_WINDOW,
+                |_| {
+                    polls += 1;
+                    Some(FocusSnapshot {
+                        self_active: true,
+                        frontmost_pid: Some(REMOTE),
+                    })
+                },
+                |pid, acquired, _| {
+                    assert_eq!(pid, REMOTE);
+                    assert!(acquired);
+                    Some(TargetReactivationRequest::Requested)
+                },
+            );
+            assert_eq!(polls, 1);
+            assert_eq!(handover, Some(TargetReactivationRequest::Requested));
+            assert!(activation.bounced);
+        }
+
+        #[test]
+        fn late_activation_returned_by_policy_restore_stops_polling_and_marks_bounce() {
+            let mut activation = BridgeActivation::new(REMOTE);
+            let acquired = activation
+                .acquire(
+                    &InjectionGuard::default(),
+                    VOICEX,
+                    |_| Ok(Some(SelfActivationRequest::Activate)),
+                    || Some(focus(REMOTE)),
+                )
+                .unwrap();
+            assert!(!acquired);
+            assert!(!activation.bounced);
+
+            let mut polls = 0;
+            let handover = activation.finish(
+                VOICEX,
+                acquired,
+                Duration::from_millis(CLIPBOARD_BRIDGE_PRE_PASTE_DELAY_MS),
+                |restore_policy| {
+                    polls += 1;
+                    assert!(restore_policy);
+                    // VoiceX became active right as Accessory demotion ran.
+                    Some(focus(VOICEX))
+                },
+                |pid, acquired, restore_policy| {
+                    assert_eq!(pid, REMOTE);
+                    assert!(acquired);
+                    assert!(!restore_policy);
+                    // Demotion already returned focus to REMOTE before handback sampled.
+                    Some(TargetReactivationRequest::AlreadyOnTarget)
+                },
+            );
+            assert_eq!(polls, 1);
+            assert_eq!(handover, Some(TargetReactivationRequest::AlreadyOnTarget));
+            assert!(activation.bounced);
+        }
+    }
+
     #[test]
     fn focus_roundtrip_cleanup_returns_focus_even_after_late_self_activation() {
         let self_pid = 35984;
@@ -1858,12 +2365,7 @@ mod tests {
 
         let cancelled = InjectionGuard::new(|| true);
         assert!(matches!(
-            wait_for_focus_condition(
-                &cancelled,
-                Duration::from_secs(5),
-                || None,
-                |_| false
-            ),
+            wait_for_focus_condition(&cancelled, Duration::from_secs(5), || None, |_| false),
             Err(InjectorError::Cancelled)
         ));
     }
