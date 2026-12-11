@@ -831,8 +831,8 @@ fn apply_macos_panel_flags(panel: &VoiceXHudPanel, force_space_refresh: bool) {
     use objc2_app_kit::NSWindowCollectionBehavior;
 
     // NonactivatingPanel is only honored by a real NSPanel; it lets the HUD
-    // float across Spaces and over full-screen apps even when the main window
-    // is open (Regular activation policy) without activating VoiceX or
+    // float across Spaces and over full-screen apps (even with the main window
+    // open or during brief activation bounces) without activating VoiceX or
     // stealing keyboard focus.
     panel.setStyleMask(macos_hud_style_mask());
     panel.setFloatingPanel(true);

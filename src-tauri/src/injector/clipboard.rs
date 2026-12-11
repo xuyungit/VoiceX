@@ -254,7 +254,7 @@ fn activate_self_on_main_thread() -> SelfActivationOutcome {
         SelfActivationOutcome::Activated
     } else {
         if promoted {
-            crate::tray::restore_main_window_activation_policy(&ns_app);
+            crate::tray::restore_macos_activation_policy(&ns_app);
         }
         SelfActivationOutcome::Failed
     }
@@ -293,7 +293,7 @@ fn reactivate_target_on_main_thread(
     if promoted {
         let mtm = unsafe { objc2::MainThreadMarker::new_unchecked() };
         let ns_app = NSApplication::sharedApplication(mtm);
-        crate::tray::restore_main_window_activation_policy(&ns_app);
+        crate::tray::restore_macos_activation_policy(&ns_app);
     }
 
     reactivated
@@ -975,7 +975,7 @@ impl TextInjector {
                 || {
                     let mtm = objc2::MainThreadMarker::new().expect("main-thread cleanup");
                     let ns_app = objc2_app_kit::NSApplication::sharedApplication(mtm);
-                    crate::tray::restore_main_window_activation_policy(&ns_app);
+                    crate::tray::restore_macos_activation_policy(&ns_app);
                 },
                 Duration::from_secs(1),
             );

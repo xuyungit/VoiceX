@@ -570,9 +570,11 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
 
-    // Start in Accessory policy before tao runs `applicationDidFinishLaunching:`
-    // so login launches stay silent in the menu bar without bouncing the Dock.
-    // Showing the main window promotes to Regular; closing it returns to Accessory.
+    // Keep Accessory policy from startup onward (before tao runs
+    // `applicationDidFinishLaunching:`) so VoiceX stays silent on login, has no
+    // home Space, and keeps its menu bar item and HUD accessible across
+    // full-screen Spaces. Clicking a pinned Dock icon still opens the main
+    // window via `RunEvent::Reopen`.
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
