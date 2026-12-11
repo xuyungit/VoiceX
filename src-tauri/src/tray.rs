@@ -319,27 +319,116 @@ fn run_off_main_thread(app: &AppHandle, action: impl FnOnce(&TtsController) + Se
     tauri::async_runtime::spawn_blocking(move || action(&tts));
 }
 
+#[cfg(target_os = "macos")]
+fn macos_activation_policy_for_main_window(
+    visible: bool,
+) -> objc2_app_kit::NSApplicationActivationPolicy {
+    use objc2_app_kit::NSApplicationActivationPolicy;
+    if visible {
+        NSApplicationActivationPolicy::Regular
+    } else {
+        NSApplicationActivationPolicy::Accessory
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn set_macos_activation_policy(
+    ns_app: &objc2_app_kit::NSApplication,
+    policy: objc2_app_kit::NSApplicationActivationPolicy,
+) {
+    if ns_app.activationPolicy() != policy && !ns_app.setActivationPolicy(policy) {
+        log::warn!("Failed to set macOS activation policy to {:?}", policy);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn activate_macos_app(ns_app: &objc2_app_kit::NSApplication) {
+    #[allow(deprecated)]
+    ns_app.activateIgnoringOtherApps(true);
+    if objc2_foundation::NSProcessInfo::processInfo()
+        .operatingSystemVersion()
+        .majorVersion
+        >= 14
+    {
+        ns_app.activate();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn run_on_macos_main_thread(
+    app: &AppHandle,
+    task: impl FnOnce(objc2::MainThreadMarker) + Send + 'static,
+) {
+    if let Some(mtm) = objc2::MainThreadMarker::new() {
+        task(mtm);
+    } else if let Err(err) = app.run_on_main_thread(move || {
+        // Safe: run_on_main_thread guarantees we are on the main thread.
+        let mtm = unsafe { objc2::MainThreadMarker::new_unchecked() };
+        task(mtm);
+    }) {
+        log::warn!("Failed to dispatch macOS main-thread window task: {err}");
+    }
+}
+
 pub(crate) fn show_main_window(app: &AppHandle) {
     let Some(main) = app.get_webview_window("main") else {
         return;
     };
-    let _ = main.show();
-    let _ = main.unminimize();
-    let _ = main.set_focus();
 
-    // Under Accessory policy the app has no Dock presence,
-    // so we must explicitly activate it to bring the window
-    // to the foreground.
     #[cfg(target_os = "macos")]
     {
-        let _ = main.run_on_main_thread(|| {
-            use objc2::MainThreadMarker;
+        let main_for_thread = main.clone();
+        run_on_macos_main_thread(app, move |mtm| {
             use objc2_app_kit::NSApplication;
-            // Safe: run_on_main_thread guarantees we are on the main thread.
-            let mtm = unsafe { MainThreadMarker::new_unchecked() };
             let ns_app = NSApplication::sharedApplication(mtm);
-            ns_app.activate();
+            // Promote to Regular while the main window is visible so VoiceX
+            // appears in the Dock and Cmd+Tab cleanly.
+            set_macos_activation_policy(&ns_app, macos_activation_policy_for_main_window(true));
+            let _ = main_for_thread.unminimize();
+            if let Err(err) = main_for_thread.show() {
+                log::warn!("Failed to show main window: {err}");
+            }
+            let _ = main_for_thread.set_focus();
+            activate_macos_app(&ns_app);
         });
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = main.unminimize();
+        if let Err(err) = main.show() {
+            log::warn!("Failed to show main window: {err}");
+        }
+        let _ = main.set_focus();
+    }
+}
+
+pub(crate) fn hide_main_window(app: &AppHandle) {
+    let Some(main) = app.get_webview_window("main") else {
+        return;
+    };
+
+    #[cfg(target_os = "macos")]
+    {
+        let main_for_thread = main.clone();
+        run_on_macos_main_thread(app, move |mtm| {
+            use objc2_app_kit::NSApplication;
+            if let Err(err) = main_for_thread.hide() {
+                log::warn!("Failed to hide main window: {err}");
+            }
+            let ns_app = NSApplication::sharedApplication(mtm);
+            // Drop back to Accessory once the main window closes so VoiceX
+            // leaves Cmd+Tab / Dock and stays purely in the menu bar with a
+            // Space-following HUD.
+            set_macos_activation_policy(&ns_app, macos_activation_policy_for_main_window(false));
+        });
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Err(err) = main.hide() {
+            log::warn!("Failed to hide main window: {err}");
+        }
     }
 }
 
@@ -428,5 +517,20 @@ mod tests {
             button_state: tauri::tray::MouseButtonState::Up,
         };
         assert!(!should_open_main_window(&left_single_click, true));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_activation_policy_tracks_main_window_visibility() {
+        use objc2_app_kit::NSApplicationActivationPolicy;
+
+        assert_eq!(
+            macos_activation_policy_for_main_window(true),
+            NSApplicationActivationPolicy::Regular
+        );
+        assert_eq!(
+            macos_activation_policy_for_main_window(false),
+            NSApplicationActivationPolicy::Accessory
+        );
     }
 }

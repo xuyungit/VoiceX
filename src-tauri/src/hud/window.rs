@@ -9,6 +9,8 @@
 //! CSS shadow.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(target_os = "macos")]
+use std::sync::atomic::AtomicU64;
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::thread::ThreadId;
 use std::time::Duration;
@@ -110,6 +112,29 @@ fn hud_transparent_from_settings() -> bool {
 
 const DEFERRED_WARMUP_TIMEOUT: Duration = Duration::from_millis(2500);
 const DEFERRED_WARMUP_SETTLE: Duration = Duration::from_millis(300);
+#[cfg(target_os = "macos")]
+const DISPLAY_CHANGE_SETTLE: Duration = Duration::from_millis(500);
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScreenGeometry {
+    x: i64,
+    y: i64,
+    width: i64,
+    height: i64,
+    scale_milli: i64,
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn screen_topology_changed(
+    previous: Option<&[ScreenGeometry]>,
+    current: &[ScreenGeometry],
+) -> bool {
+    match previous {
+        Some(prev) => prev != current,
+        None => false,
+    }
+}
 
 type HudReadyCallback = Box<dyn FnOnce(Result<(), HudError>) + Send>;
 
@@ -120,6 +145,15 @@ struct PendingHudRequest {
 
 static MAIN_THREAD_ID: OnceLock<ThreadId> = OnceLock::new();
 static HUD_BUILDING: AtomicBool = AtomicBool::new(false);
+static HUD_WANTED_VISIBLE: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "macos")]
+static HUD_RECREATE_PENDING: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "macos")]
+static HUD_BUILT_SCREENS: Mutex<Option<Vec<ScreenGeometry>>> = Mutex::new(None);
+#[cfg(target_os = "macos")]
+static DISPLAY_CHANGE_GENERATION: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_os = "macos")]
+static DISPLAY_OBSERVER_REGISTERED: AtomicBool = AtomicBool::new(false);
 static PENDING_HUD_REQUESTS: Mutex<Vec<PendingHudRequest>> = Mutex::new(Vec::new());
 static WARMUP_SCHEDULED: AtomicBool = AtomicBool::new(false);
 static MAIN_WINDOW_READY: AtomicBool = AtomicBool::new(false);
@@ -391,7 +425,10 @@ fn build_hud_window_on_main(app: &AppHandle) -> Result<(), HudError> {
     // `shadow(false)` also avoids the 1px white border Tauri draws on
     // undecorated Windows windows.
     #[cfg(target_os = "macos")]
-    let builder = builder.transparent(true).shadow(false);
+    let builder = builder
+        .transparent(true)
+        .shadow(false)
+        .visible_on_all_workspaces(true);
 
     #[cfg(target_os = "windows")]
     let builder = builder
@@ -413,9 +450,13 @@ fn build_hud_window_on_main(app: &AppHandle) -> Result<(), HudError> {
         .set_ignore_cursor_events(true)
         .map_err(|e| HudError::PlatformConfigFailed(e.to_string()))?;
 
-    // Position at the bottom center of the screen under the cursor
-    position_hud_window(&window, layout)?;
+    // Configure the platform container first (on macOS this attaches the
+    // WebView into a real non-activating NSPanel), then position it on the
+    // screen under the cursor.
     apply_platform_hud_appearance(app, &window, transparent)?;
+    position_hud_window(&window, layout)?;
+    #[cfg(target_os = "macos")]
+    record_macos_hud_screen_topology();
 
     log::info!("HUD window created");
     Ok(())
@@ -548,15 +589,24 @@ fn position_hud_on_cursor_screen_macos(
                 return;
             };
 
-            let ns_window_ptr = match win.ns_window() {
-                Ok(ptr) => ptr,
-                Err(e) => {
-                    fail(format!("ns_window unavailable: {e:?}"));
-                    return;
+            let target_panel = MACOS_HUD_PANEL.with(|slot| slot.borrow().clone());
+            let fallback_ns_win;
+            let ns_win: &NSWindow = if let Some(ref panel) = target_panel {
+                panel
+            } else {
+                let ns_window_ptr = match win.ns_window() {
+                    Ok(ptr) => ptr,
+                    Err(e) => {
+                        fail(format!("ns_window unavailable: {e:?}"));
+                        return;
+                    }
+                };
+                #[allow(clippy::undocumented_unsafe_blocks)]
+                {
+                    fallback_ns_win = unsafe { &*(ns_window_ptr as *const NSWindow) };
                 }
+                fallback_ns_win
             };
-            #[allow(clippy::undocumented_unsafe_blocks)]
-            let ns_win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
 
             let frame = screen.frame();
             let work_area = screen.visibleFrame();
@@ -732,35 +782,304 @@ pub fn set_hud_size(app: &AppHandle, width: HudWidth, height: f64) -> Result<(),
 }
 
 #[cfg(target_os = "macos")]
-fn configure_macos_hud(window: &tauri::WebviewWindow) -> Result<(), HudError> {
-    use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior};
+objc2::define_class!(
+    // Real NSPanel subclass allocated cleanly from birth (never via
+    // `object_setClass` on a TaoWindow, which breaks AppKit's internal KVO
+    // observers on macOS 27 during `-[NSWindow dealloc]`).
+    #[unsafe(super(
+        objc2_app_kit::NSPanel,
+        objc2_app_kit::NSWindow,
+        objc2_app_kit::NSResponder,
+        objc2_foundation::NSObject
+    ))]
+    #[thread_kind = objc2::MainThreadOnly]
+    #[name = "VoiceXHudPanel"]
+    struct VoiceXHudPanel;
 
+    impl VoiceXHudPanel {
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_become_key_window(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method(canBecomeMainWindow))]
+        fn can_become_main_window(&self) -> bool {
+            false
+        }
+    }
+);
+
+#[cfg(target_os = "macos")]
+thread_local! {
+    /// The real non-activating NSPanel hosting the HUD WKWebView on the main
+    /// thread. Keeping the WebView inside a real NSPanel lets us swap to a
+    /// fresh NSPanel (new CGWindowID) on display reconfiguration without
+    /// destroying the Tauri WebviewWindow or reloading the WebView.
+    static MACOS_HUD_PANEL: std::cell::RefCell<Option<objc2::rc::Retained<VoiceXHudPanel>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(target_os = "macos")]
+fn create_macos_hud_panel(
+    mtm: objc2::MainThreadMarker,
+    frame: objc2_foundation::NSRect,
+) -> objc2::rc::Retained<VoiceXHudPanel> {
+    use objc2::rc::Retained;
+    use objc2_app_kit::{NSBackingStoreType, NSColor};
+
+    #[allow(clippy::undocumented_unsafe_blocks)]
+    let panel: Retained<VoiceXHudPanel> = unsafe {
+        let alloc = mtm.alloc::<VoiceXHudPanel>().set_ivars(());
+        objc2::msg_send![
+            super(alloc),
+            initWithContentRect: frame,
+            styleMask: macos_hud_style_mask(),
+            backing: NSBackingStoreType::Buffered,
+            defer: false,
+        ]
+    };
+
+    #[allow(clippy::undocumented_unsafe_blocks)]
+    unsafe {
+        panel.setReleasedWhenClosed(false);
+    }
+    panel.setOpaque(false);
+    panel.setBackgroundColor(Some(&NSColor::clearColor()));
+    panel.setHasShadow(false);
+    apply_macos_panel_flags(&panel, false);
+    panel
+}
+
+#[cfg(target_os = "macos")]
+fn apply_macos_panel_flags(panel: &VoiceXHudPanel, force_space_refresh: bool) {
+    use objc2_app_kit::NSWindowCollectionBehavior;
+
+    // NonactivatingPanel is only honored by a real NSPanel; it lets the HUD
+    // float across Spaces and over full-screen apps even when the main window
+    // is open (Regular activation policy) without activating VoiceX or
+    // stealing keyboard focus.
+    panel.setStyleMask(macos_hud_style_mask());
+    panel.setFloatingPanel(true);
+    // NSPanel defaults hidesOnDeactivate to true, which would hide the HUD
+    // whenever another app is active.
+    panel.setHidesOnDeactivate(false);
+    panel.setWorksWhenModal(true);
+
+    let desired_behavior = macos_hud_collection_behavior();
+    if force_space_refresh && !panel.isVisible() {
+        // Clear before re-applying so AppKit does not short-circuit when its
+        // cached bitmask already matches after a display or Space transition.
+        panel.setCollectionBehavior(NSWindowCollectionBehavior::Default);
+    }
+    panel.setCollectionBehavior(desired_behavior);
+
+    // Set level after `setFloatingPanel(true)` (which resets level to
+    // NSFloatingWindowLevel = 3). Level 999 floats just below screensaver
+    // level (1000) and above full-screen apps.
+    panel.setLevel(999);
+
+    // Click-through HUD: never intercept mouse interactions from the currently
+    // focused app underneath.
+    panel.setIgnoresMouseEvents(true);
+}
+
+#[cfg(target_os = "macos")]
+fn attach_hud_to_macos_panel(
+    mtm: objc2::MainThreadMarker,
+    tao_win: &objc2_app_kit::NSWindow,
+) -> objc2::rc::Retained<VoiceXHudPanel> {
+    use objc2_app_kit::NSView;
+    use objc2_foundation::NSRect;
+
+    if let Some(existing) = MACOS_HUD_PANEL.with(|slot| slot.borrow().clone()) {
+        return existing;
+    }
+
+    let panel = create_macos_hud_panel(mtm, tao_win.frame());
+    if let Some(content_view) = tao_win.contentView() {
+        let placeholder = NSView::initWithFrame(mtm.alloc::<NSView>(), NSRect::ZERO);
+        tao_win.setContentView(Some(&placeholder));
+        panel.setContentView(Some(&content_view));
+    }
+    // Keep the backing TaoWindow permanently ordered out so only our real
+    // NSPanel ever appears on screen.
+    tao_win.orderOut(None);
+
+    MACOS_HUD_PANEL.with(|slot| {
+        *slot.borrow_mut() = Some(panel.clone());
+    });
+    panel
+}
+
+#[cfg(target_os = "macos")]
+fn macos_hud_style_mask() -> objc2_app_kit::NSWindowStyleMask {
+    use objc2_app_kit::NSWindowStyleMask;
+    NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel
+}
+
+#[cfg(target_os = "macos")]
+fn macos_hud_collection_behavior() -> objc2_app_kit::NSWindowCollectionBehavior {
+    use objc2_app_kit::NSWindowCollectionBehavior;
+    // CanJoinAllSpaces: appear on every desktop Space
+    // FullScreenAuxiliary: float over native full-screen Spaces
+    // Stationary: ignore Exposé / Mission Control space transitions
+    // IgnoresCycle: stay out of Cmd+Tab / window cycling
+    NSWindowCollectionBehavior::CanJoinAllSpaces
+        | NSWindowCollectionBehavior::FullScreenAuxiliary
+        | NSWindowCollectionBehavior::Stationary
+        | NSWindowCollectionBehavior::IgnoresCycle
+}
+
+#[cfg(target_os = "macos")]
+fn current_macos_screen_topology(mtm: objc2::MainThreadMarker) -> Vec<ScreenGeometry> {
+    use objc2_app_kit::NSScreen;
+    NSScreen::screens(mtm)
+        .iter()
+        .map(|screen| {
+            let frame = screen.frame();
+            ScreenGeometry {
+                x: frame.origin.x.round() as i64,
+                y: frame.origin.y.round() as i64,
+                width: frame.size.width.round() as i64,
+                height: frame.size.height.round() as i64,
+                scale_milli: (screen.backingScaleFactor() * 1000.0).round() as i64,
+            }
+        })
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn record_macos_hud_screen_topology() {
+    if let Some(mtm) = objc2::MainThreadMarker::new() {
+        let screens = current_macos_screen_topology(mtm);
+        *HUD_BUILT_SCREENS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(screens);
+        HUD_RECREATE_PENDING.store(false, Ordering::Release);
+    }
+}
+
+/// Observe macOS display topology changes (clamshell open/close, monitor
+/// connect/disconnect, primary display reassignment) and recreate the hidden
+/// HUD panel once WindowServer settles.
+///
+/// When displays reconfigure, macOS tears down and rebuilds Spaces; WindowServer
+/// can drop an existing hidden window's `CanJoinAllSpaces` subscription even
+/// though AppKit still reports the cached bitmask. Recreating the idle panel
+/// binds a fresh `CGWindowID` to the new display's Spaces with zero flicker.
+#[cfg(target_os = "macos")]
+pub fn register_display_change_observer(app: &AppHandle) {
+    use std::ptr::NonNull;
+
+    use block2::RcBlock;
+    use objc2_app_kit::NSApplicationDidChangeScreenParametersNotification;
+    use objc2_foundation::{NSNotification, NSNotificationCenter, NSOperationQueue};
+
+    if DISPLAY_OBSERVER_REGISTERED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+
+    let handle = app.clone();
+    let block = RcBlock::new(move |_notification: NonNull<NSNotification>| {
+        let generation = DISPLAY_CHANGE_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+        let app_for_task = handle.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(DISPLAY_CHANGE_SETTLE).await;
+            if DISPLAY_CHANGE_GENERATION.load(Ordering::Acquire) != generation {
+                return;
+            }
+            let app_for_main = app_for_task.clone();
+            let _ = app_for_task.run_on_main_thread(move || {
+                // Safe: run_on_main_thread guarantees we are on the main thread.
+                let mtm = unsafe { objc2::MainThreadMarker::new_unchecked() };
+                let current = current_macos_screen_topology(mtm);
+                let changed = {
+                    let guard = HUD_BUILT_SCREENS
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    screen_topology_changed(guard.as_deref(), &current)
+                };
+                if !changed {
+                    return;
+                }
+                log::info!(
+                    "macOS display topology changed (screens={}); scheduling HUD Space refresh",
+                    current.len()
+                );
+                HUD_RECREATE_PENDING.store(true, Ordering::Release);
+                try_recreate_idle_hud_on_main(&app_for_main);
+            });
+        });
+    });
+
+    unsafe {
+        let center = NSNotificationCenter::defaultCenter();
+        let main_queue = NSOperationQueue::mainQueue();
+        let observer = center.addObserverForName_object_queue_usingBlock(
+            Some(NSApplicationDidChangeScreenParametersNotification),
+            None,
+            Some(&main_queue),
+            &block,
+        );
+        // Process-lifetime observer: intentionally retained until exit.
+        std::mem::forget(observer);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn try_recreate_idle_hud_on_main(_app: &AppHandle) {
+    use objc2_app_kit::NSView;
+    use objc2_foundation::NSRect;
+
+    if !HUD_RECREATE_PENDING.load(Ordering::Acquire)
+        || HUD_WANTED_VISIBLE.load(Ordering::Acquire)
+        || HUD_BUILDING.load(Ordering::Acquire)
+    {
+        return;
+    }
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return;
+    };
+
+    let old_panel = MACOS_HUD_PANEL.with(|slot| {
+        let borrow = slot.borrow();
+        let panel = borrow.as_ref()?;
+        if panel.isVisible() {
+            return None;
+        }
+        Some(panel.clone())
+    });
+    let Some(old_panel) = old_panel else {
+        return;
+    };
+
+    let new_panel = create_macos_hud_panel(mtm, old_panel.frame());
+    if let Some(content_view) = old_panel.contentView() {
+        let placeholder = NSView::initWithFrame(mtm.alloc::<NSView>(), NSRect::ZERO);
+        old_panel.setContentView(Some(&placeholder));
+        new_panel.setContentView(Some(&content_view));
+    }
+    old_panel.orderOut(None);
+    old_panel.close();
+
+    MACOS_HUD_PANEL.with(|slot| {
+        *slot.borrow_mut() = Some(new_panel);
+    });
+    record_macos_hud_screen_topology();
+    log::info!("Swapped idle macOS HUD to a fresh NSPanel for updated display Spaces");
+}
+
+#[cfg(target_os = "macos")]
+fn configure_macos_hud(window: &tauri::WebviewWindow) -> Result<(), HudError> {
     window
         .with_webview(move |webview| {
             #[allow(clippy::undocumented_unsafe_blocks)]
-            unsafe {
-                let ns_window_ptr: *mut std::ffi::c_void = webview.ns_window();
-                let ns_win: &NSWindow = &*(ns_window_ptr as *const NSWindow);
-
-                // canJoinAllSpaces: appear on every Space simultaneously
-                // fullScreenAuxiliary: appear alongside full-screen apps
-                // ignoresCycle: don't appear in Cmd+Tab / Mission Control
-                ns_win.setCollectionBehavior(
-                    NSWindowCollectionBehavior::CanJoinAllSpaces
-                        | NSWindowCollectionBehavior::FullScreenAuxiliary
-                        | NSWindowCollectionBehavior::IgnoresCycle,
-                );
-
-                // Use a high window level (1000) to float above full-screen apps.
-                // NSFloatingWindowLevel (3) is too low for full-screen contexts.
-                // kCGMaximumWindowLevelKey is 2147483631, macOS screensaver level
-                // is 1000 — we use just below that.
-                ns_win.setLevel(999);
-
-                // Click-through HUD: never intercept mouse interactions from the
-                // currently focused app underneath.
-                ns_win.setIgnoresMouseEvents(true);
-            }
+            let mtm = unsafe { objc2::MainThreadMarker::new_unchecked() };
+            #[allow(clippy::undocumented_unsafe_blocks)]
+            let tao_win: &objc2_app_kit::NSWindow =
+                unsafe { &*(webview.ns_window() as *const objc2_app_kit::NSWindow) };
+            let panel = attach_hud_to_macos_panel(mtm, tao_win);
+            apply_macos_panel_flags(&panel, true);
         })
         .map_err(|e| HudError::PlatformConfigFailed(format!("{e:?}")))?;
 
@@ -769,13 +1088,65 @@ fn configure_macos_hud(window: &tauri::WebviewWindow) -> Result<(), HudError> {
 
 /// Show the HUD window
 pub fn show_hud(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("hud") {
+    HUD_WANTED_VISIBLE.store(true, Ordering::Release);
+    let Some(window) = app.get_webview_window("hud") else {
+        return;
+    };
+
+    #[cfg(target_os = "macos")]
+    {
+        // Order our real NSPanel directly onto the active Space without
+        // calling `window.show()` (`makeKeyAndOrderFront:`), which does not
+        // reliably bring an inactive app's window onto another Space or over a
+        // full-screen Space.
+        if let Err(err) = window.with_webview(|webview| {
+            #[allow(clippy::undocumented_unsafe_blocks)]
+            let mtm = unsafe { objc2::MainThreadMarker::new_unchecked() };
+            #[allow(clippy::undocumented_unsafe_blocks)]
+            let tao_win: &objc2_app_kit::NSWindow =
+                unsafe { &*(webview.ns_window() as *const objc2_app_kit::NSWindow) };
+            let panel = attach_hud_to_macos_panel(mtm, tao_win);
+            panel.orderFrontRegardless();
+            if !panel.isOnActiveSpace() {
+                log::warn!(
+                    "macOS HUD panel is not on the active Space after orderFrontRegardless; marking for swap on hide"
+                );
+                HUD_RECREATE_PENDING.store(true, Ordering::Release);
+            }
+        }) {
+            log::warn!("Failed to order macOS HUD panel front: {err}");
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
         let _ = window.show();
     }
 }
 
 /// Hide the HUD window
 pub fn hide_hud(app: &AppHandle) {
+    HUD_WANTED_VISIBLE.store(false, Ordering::Release);
+
+    #[cfg(target_os = "macos")]
+    {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if HUD_WANTED_VISIBLE.load(Ordering::Acquire) {
+                return;
+            }
+            MACOS_HUD_PANEL.with(|slot| {
+                if let Some(panel) = slot.borrow().as_ref() {
+                    panel.orderOut(None);
+                }
+            });
+            if HUD_RECREATE_PENDING.load(Ordering::Acquire) {
+                try_recreate_idle_hud_on_main(&handle);
+            }
+        });
+    }
+
+    #[cfg(not(target_os = "macos"))]
     if let Some(window) = app.get_webview_window("hud") {
         let _ = window.hide();
     }
@@ -836,5 +1207,53 @@ mod tests {
     fn a_screen_share_leaves_the_shadow_margin_outside_the_capsule() {
         assert_eq!(HudWidth::ScreenShare(0.5).resolve(1512.0), 756.0 + 2.0 * HUD_SHADOW_PAD);
         assert_eq!(HudWidth::Points(480.0).resolve(1512.0), 480.0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_hud_uses_nonactivating_panel_and_all_spaces_flags() {
+        use objc2_app_kit::{NSWindowCollectionBehavior, NSWindowStyleMask};
+
+        let style = macos_hud_style_mask();
+        assert!(style.contains(NSWindowStyleMask::NonactivatingPanel));
+
+        let behavior = macos_hud_collection_behavior();
+        assert!(behavior.contains(NSWindowCollectionBehavior::CanJoinAllSpaces));
+        assert!(behavior.contains(NSWindowCollectionBehavior::FullScreenAuxiliary));
+        assert!(behavior.contains(NSWindowCollectionBehavior::Stationary));
+        assert!(behavior.contains(NSWindowCollectionBehavior::IgnoresCycle));
+    }
+
+    #[test]
+    fn screen_topology_detects_clamshell_and_monitor_changes() {
+        let builtin = ScreenGeometry {
+            x: 0,
+            y: 0,
+            width: 1728,
+            height: 1117,
+            scale_milli: 2000,
+        };
+        let external_secondary = ScreenGeometry {
+            x: 0,
+            y: 1117,
+            width: 1920,
+            height: 1080,
+            scale_milli: 2000,
+        };
+        let external_primary = ScreenGeometry {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            scale_milli: 2000,
+        };
+
+        let dual = [builtin.clone(), external_secondary.clone()];
+        let single_external = [external_primary];
+
+        assert!(!screen_topology_changed(None, &dual));
+        assert!(!screen_topology_changed(Some(&dual), &dual));
+        assert!(screen_topology_changed(Some(&dual), &single_external));
+        assert!(screen_topology_changed(Some(&single_external), &dual));
     }
 }

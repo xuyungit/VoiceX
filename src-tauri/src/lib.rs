@@ -346,6 +346,12 @@ pub fn run() {
         // interfere with rdev's low-level keyboard hook when the main window is focused.
         .device_event_filter(tauri::DeviceEventFilter::Always)
         .plugin(tauri_plugin_opener::init());
+    #[cfg(target_os = "macos")]
+    {
+        // Keep silent login launches from stealing focus during AppKit startup;
+        // showing the main window explicitly activates the app.
+        builder = builder.activate_ignoring_other_apps(false);
+    }
     if debug_data_dir_override().is_none() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // A login launch that finds VoiceX already running stays quiet.
@@ -354,7 +360,8 @@ pub fn run() {
             }
         }));
     }
-    builder
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut app = builder
         .manage(audio::AudioService::default())
         .manage(AsrDebugService::default())
         .manage(HotkeyManager::default())
@@ -369,7 +376,7 @@ pub fn run() {
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
-                    let _ = window.hide();
+                    tray::hide_main_window(window.app_handle());
                 }
                 #[cfg(target_os = "windows")]
                 if let tauri::WindowEvent::ThemeChanged(_) = event {
@@ -402,25 +409,12 @@ pub fn run() {
                 return Err(err);
             }
 
-            // Accessory policy: no Dock icon, no "home Space".
-            // This lets the HUD window appear on whichever Space is active.
-            // Main window is accessible via the tray icon menu.
-            #[cfg(target_os = "macos")]
-            {
-                use objc2::MainThreadMarker;
-                use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
-                // setup() is always called on the main thread; use the safe check.
-                let mtm = MainThreadMarker::new().expect("Tauri setup must run on the main thread");
-                let ns_app = NSApplication::sharedApplication(mtm);
-                ns_app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-                log::info!("macOS activation policy set to Accessory");
-            }
-
             // App handle for dispatching main-thread AppKit work from the
             // injector (pasteboard focus round-trip).
             #[cfg(target_os = "macos")]
             {
                 let _ = injector::MAIN_THREAD_APP.set(app.handle().clone());
+                hud::register_display_change_observer(app.handle());
             }
 
             if let Err(e) = init_app(app) {
@@ -574,9 +568,23 @@ pub fn run() {
             commands::history_translation::cancel_history_translation,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building tauri application")
-        .run(|_app, event| {
-            if let tauri::RunEvent::Exit = event {
+        .expect("error while building tauri application");
+
+    // Start in Accessory policy before tao runs `applicationDidFinishLaunching:`
+    // so login launches stay silent in the menu bar without bouncing the Dock.
+    // Showing the main window promotes to Regular; closing it returns to Accessory.
+    #[cfg(target_os = "macos")]
+    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+    app.run(|app, event| {
+        #[cfg(not(target_os = "macos"))]
+        let _ = app;
+        match event {
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => {
+                tray::show_main_window(app);
+            }
+            tauri::RunEvent::Exit => {
                 // Release cached local ASR / VAD models before process exit so
                 // ggml-metal static destructors do not assert on live Metal buffers.
                 asr::transcribe_local_client::shutdown_before_exit();
@@ -584,7 +592,9 @@ pub fn run() {
                 // a muted output is given back here.
                 audio::output_mute::release_before_exit(std::time::Duration::from_secs(2));
             }
-        });
+            _ => {}
+        }
+    });
 }
 
 #[cfg(test)]
@@ -600,5 +610,18 @@ mod tests {
 
         assert_eq!((light_img.width(), light_img.height()), (64, 64));
         assert_eq!((dark_img.width(), dark_img.height()), (64, 64));
+    }
+
+    #[test]
+    fn macos_info_plist_enables_lsuielement() {
+        let plist = include_str!("../Info.plist");
+        let key_pos = plist
+            .find("<key>LSUIElement</key>")
+            .expect("Info.plist must declare LSUIElement so macOS does not promote Accessory launches to Regular on reopen");
+        let after_key = plist[key_pos + "<key>LSUIElement</key>".len()..].trim_start();
+        assert!(
+            after_key.starts_with("<true/>"),
+            "LSUIElement must be set to <true/> in Info.plist"
+        );
     }
 }
