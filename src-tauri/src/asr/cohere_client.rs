@@ -1,8 +1,9 @@
 use std::path::Path;
 
-use reqwest::multipart::{Form, Part};
+use reqwest::multipart::Form;
 use serde::Deserialize;
 
+use super::audio_upload::{read_audio_file, MultipartUpload};
 use super::{AsrConfig, AsrError};
 
 const COHERE_TRANSCRIPTIONS_URL: &str = "https://api.cohere.com/v2/audio/transcriptions";
@@ -32,11 +33,7 @@ impl CohereTranscriptionClient {
             ));
         }
 
-        let filename = multipart_filename(path);
-        let mime = mime_type_for_filename(&filename);
-        let bytes = tokio::fs::read(path)
-            .await
-            .map_err(|e| AsrError::ConnectionFailed(format!("Failed to read audio file: {}", e)))?;
+        let bytes = read_audio_file(path).await?;
 
         log::info!(
             "Starting Cohere transcription (model={}, language={}, file={}, bytes={})",
@@ -46,10 +43,7 @@ impl CohereTranscriptionClient {
             bytes.len()
         );
 
-        let file_part = Part::bytes(bytes)
-            .file_name(filename)
-            .mime_str(mime)
-            .map_err(|e| AsrError::ProtocolError(format!("Invalid MIME type: {}", e)))?;
+        let file_part = MultipartUpload::Cohere.part(path, bytes)?;
         let form = Form::new()
             .text("model", self.config.cohere_model.clone())
             .text("language", self.config.cohere_language.clone())
@@ -83,35 +77,5 @@ impl CohereTranscriptionClient {
             .map_err(|e| AsrError::ProtocolError(format!("Invalid response JSON: {}", e)))?;
 
         Ok(parsed.text.trim().to_string())
-    }
-}
-
-fn multipart_filename(path: &Path) -> String {
-    let raw_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or("audio.wav");
-
-    if raw_name.ends_with(".opus") {
-        return raw_name.trim_end_matches(".opus").to_string() + ".ogg";
-    }
-
-    raw_name.to_string()
-}
-
-fn mime_type_for_filename(filename: &str) -> &'static str {
-    match filename
-        .rsplit('.')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "flac" => "audio/flac",
-        "mp3" | "mpeg" | "mpga" => "audio/mpeg",
-        "ogg" | "opus" => "audio/ogg",
-        "wav" => "audio/wav",
-        _ => "application/octet-stream",
     }
 }

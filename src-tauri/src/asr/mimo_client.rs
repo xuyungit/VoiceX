@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 
+use super::audio_upload::{common_mime_type, extension};
 use super::audio_utils::wav_to_pcm16_mono_16k;
 use super::{AsrConfig, AsrError};
 
@@ -196,7 +197,8 @@ fn prepare_audio(path: &Path) -> Result<PreparedAudio, AsrError> {
     // base64. 16 kHz mono WAV crosses that at ~4 min, so compress everything to
     // 16 kHz mono MP3 (~0.36 MB/min) to keep multi-minute recordings well under
     // the cap.
-    match extension(path).as_deref() {
+    let ext = extension(path);
+    match ext.as_deref() {
         Some("opus" | "ogg") => {
             let pcm = crate::asr::ogg_decoder::decode_ogg_opus_to_pcm16k(path)
                 .map_err(AsrError::ProtocolError)?;
@@ -215,26 +217,23 @@ fn prepare_audio(path: &Path) -> Result<PreparedAudio, AsrError> {
                 .map_err(|e| AsrError::ProtocolError(format!("MiMo WAV fallback: {e}")))?;
             encode_pcm16_mono_16k(&pcm)
         }
-        // Already an accepted compressed format — send as-is.
-        Some("mp3" | "mpeg" | "mpga") => {
+        // Pass compressed files and unknown containers through for server validation.
+        other => {
             let bytes = std::fs::read(path).map_err(|e| {
-                AsrError::ConnectionFailed(format!("Failed to read audio file: {}", e))
+                AsrError::ConnectionFailed(format!("Failed to read audio file: {e}"))
             })?;
             Ok(PreparedAudio {
-                mime_type: "audio/mpeg",
+                mime_type: mimo_mime_type(other),
                 bytes,
             })
         }
-        // Unknown container — best effort, let the server validate it.
-        _ => {
-            let bytes = std::fs::read(path).map_err(|e| {
-                AsrError::ConnectionFailed(format!("Failed to read audio file: {}", e))
-            })?;
-            Ok(PreparedAudio {
-                mime_type: mime_type_for_path(path),
-                bytes,
-            })
-        }
+    }
+}
+
+fn mimo_mime_type(ext: Option<&str>) -> &'static str {
+    match ext {
+        Some("m4a" | "mp4") => "audio/mp4",
+        _ => common_mime_type(ext),
     }
 }
 
@@ -389,23 +388,6 @@ fn normalize_language(language: &str) -> String {
         "auto".to_string()
     } else {
         language.to_string()
-    }
-}
-
-fn extension(path: &Path) -> Option<String> {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .map(|ext| ext.to_ascii_lowercase())
-}
-
-fn mime_type_for_path(path: &Path) -> &'static str {
-    match extension(path).as_deref() {
-        Some("wav") => "audio/wav",
-        Some("mp3" | "mpeg" | "mpga") => "audio/mpeg",
-        Some("flac") => "audio/flac",
-        Some("m4a" | "mp4") => "audio/mp4",
-        Some("ogg" | "opus") => "audio/ogg",
-        _ => "application/octet-stream",
     }
 }
 

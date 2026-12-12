@@ -8,6 +8,7 @@ use reqwest::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::audio_upload::{audio_filename, common_mime_type, extension};
 use super::{models::gemini_transcription, AsrConfig, AsrError};
 
 const GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com";
@@ -443,18 +444,14 @@ fn json_error(stage: &str, error: serde_json::Error) -> AsrError {
 }
 
 fn prepare_upload(path: &Path) -> Result<PreparedUpload, AsrError> {
-    let filename = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or("audio.wav")
-        .to_string();
+    let filename = audio_filename(path, "audio.wav");
+    let ext = extension(path);
 
-    if matches!(extension(path).as_deref(), Some("opus" | "ogg")) {
+    if matches!(ext.as_deref(), Some("opus" | "ogg")) {
         let pcm = crate::asr::ogg_decoder::decode_ogg_opus_to_pcm16k(path)
             .map_err(AsrError::ProtocolError)?;
         return Ok(PreparedUpload {
-            display_name: replace_extension(&filename, "wav"),
+            display_name: replace_extension(filename, "wav"),
             mime_type: "audio/wav",
             bytes: pcm16_to_wav_bytes(16_000, 1, &pcm),
         });
@@ -463,8 +460,8 @@ fn prepare_upload(path: &Path) -> Result<PreparedUpload, AsrError> {
     let bytes = std::fs::read(path)
         .map_err(|e| AsrError::ConnectionFailed(format!("Failed to read audio file: {}", e)))?;
     Ok(PreparedUpload {
-        display_name: filename,
-        mime_type: mime_type_for_path(path),
+        display_name: filename.to_string(),
+        mime_type: common_mime_type(ext.as_deref()),
         bytes,
     })
 }
@@ -578,26 +575,10 @@ fn normalize_language_hint(language: &str) -> GeminiLanguageHint {
     }
 }
 
-fn extension(path: &Path) -> Option<String> {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .map(|ext| ext.to_ascii_lowercase())
-}
-
 fn replace_extension(filename: &str, ext: &str) -> String {
     match filename.rsplit_once('.') {
         Some((base, _)) if !base.is_empty() => format!("{}.{}", base, ext),
         _ => format!("{}.{}", filename, ext),
-    }
-}
-
-fn mime_type_for_path(path: &Path) -> &'static str {
-    match extension(path).as_deref() {
-        Some("wav") => "audio/wav",
-        Some("mp3" | "mpeg" | "mpga") => "audio/mpeg",
-        Some("flac") => "audio/flac",
-        Some("ogg" | "opus") => "audio/ogg",
-        _ => "application/octet-stream",
     }
 }
 

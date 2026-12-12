@@ -1,8 +1,9 @@
 use std::path::Path;
 
-use reqwest::multipart::{Form, Part};
+use reqwest::multipart::Form;
 use serde::Deserialize;
 
+use super::audio_upload::{read_audio_file, MultipartUpload};
 use super::{AsrConfig, AsrError};
 
 pub struct OpenAITranscriptionClient {
@@ -30,11 +31,7 @@ impl OpenAITranscriptionClient {
             ));
         }
 
-        let filename = multipart_filename(path);
-        let mime = mime_type_for_filename(&filename);
-        let bytes = tokio::fs::read(path)
-            .await
-            .map_err(|e| AsrError::ConnectionFailed(format!("Failed to read audio file: {}", e)))?;
+        let bytes = read_audio_file(path).await?;
 
         super::models::validate_model("openai", &self.config.openai_asr_model, "batch")
             .map_err(AsrError::ProtocolError)?;
@@ -55,10 +52,7 @@ impl OpenAITranscriptionClient {
             bytes.len()
         );
 
-        let file_part = Part::bytes(bytes)
-            .file_name(filename)
-            .mime_str(mime)
-            .map_err(|e| AsrError::ProtocolError(format!("Invalid MIME type: {}", e)))?;
+        let file_part = MultipartUpload::OpenAI.part(path, bytes)?;
 
         let mut form = Form::new()
             .text("model", self.config.openai_asr_model.clone())
@@ -235,38 +229,6 @@ pub(crate) fn build_transcription_prompt(base_prompt: &str, hotwords: &[String])
     }
 
     sections.join("\n\n")
-}
-
-fn multipart_filename(path: &Path) -> String {
-    let raw_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or("audio.wav");
-
-    if raw_name.ends_with(".opus") {
-        return raw_name.trim_end_matches(".opus").to_string() + ".ogg";
-    }
-
-    raw_name.to_string()
-}
-
-fn mime_type_for_filename(filename: &str) -> &'static str {
-    match filename
-        .rsplit('.')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "flac" => "audio/flac",
-        "mp3" | "mpeg" | "mpga" => "audio/mpeg",
-        "m4a" => "audio/mp4",
-        "ogg" | "opus" => "audio/ogg",
-        "wav" => "audio/wav",
-        "webm" => "audio/webm",
-        _ => "application/octet-stream",
-    }
 }
 
 #[cfg(test)]

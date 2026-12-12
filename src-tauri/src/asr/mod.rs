@@ -4,6 +4,7 @@
 //! Qwen realtime ASR, Gemini/Cohere/OpenAI/ElevenLabs audio transcription, and local `coli`
 //! offline ASR.
 
+mod audio_upload;
 pub mod audio_utils;
 pub(crate) mod baidu_client;
 mod client;

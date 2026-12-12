@@ -1,9 +1,10 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use reqwest::multipart::{Form, Part};
+use reqwest::multipart::Form;
 use serde::Deserialize;
 
+use super::audio_upload::{read_audio_file, MultipartUpload};
 use super::{AsrConfig, AsrError};
 
 const ELEVENLABS_TRANSCRIPTIONS_URL: &str = "https://api.elevenlabs.io/v1/speech-to-text";
@@ -52,11 +53,7 @@ impl ElevenLabsTranscriptionClient {
             ));
         }
 
-        let filename = multipart_filename(path);
-        let mime = mime_type_for_filename(&filename);
-        let bytes = tokio::fs::read(path)
-            .await
-            .map_err(|e| AsrError::ConnectionFailed(format!("Failed to read audio file: {}", e)))?;
+        let bytes = read_audio_file(path).await?;
 
         let keyterms = cleaned_elevenlabs_keyterms(
             &self.config.hotwords,
@@ -76,10 +73,7 @@ impl ElevenLabsTranscriptionClient {
             keyterms.len()
         );
 
-        let file_part = Part::bytes(bytes)
-            .file_name(filename)
-            .mime_str(mime)
-            .map_err(|e| AsrError::ProtocolError(format!("Invalid MIME type: {}", e)))?;
+        let file_part = MultipartUpload::ElevenLabs.part(path, bytes)?;
 
         let mut form = Form::new()
             .text("model_id", self.config.elevenlabs_batch_model.clone())
@@ -211,45 +205,9 @@ fn format_elevenlabs_error(status: u16, body: &[u8]) -> String {
     format!("ElevenLabs HTTP {}: {}", status, body_text)
 }
 
-fn multipart_filename(path: &Path) -> String {
-    let raw_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or("audio.ogg");
-
-    if raw_name.ends_with(".opus") {
-        return raw_name.trim_end_matches(".opus").to_string() + ".ogg";
-    }
-
-    raw_name.to_string()
-}
-
-fn mime_type_for_filename(filename: &str) -> &'static str {
-    match filename
-        .rsplit('.')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "flac" => "audio/flac",
-        "mp3" | "mpeg" | "mpga" => "audio/mpeg",
-        "m4a" => "audio/mp4",
-        "ogg" | "opus" => "audio/ogg",
-        "wav" => "audio/wav",
-        "webm" => "audio/webm",
-        _ => "application/octet-stream",
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{
-        cleaned_elevenlabs_keyterms, format_elevenlabs_error, multipart_filename,
-        ELEVENLABS_MAX_KEYTERMS,
-    };
-    use std::path::Path;
+    use super::{cleaned_elevenlabs_keyterms, format_elevenlabs_error, ELEVENLABS_MAX_KEYTERMS};
 
     #[test]
     fn keyterms_are_trimmed_deduped_and_filtered() {
@@ -291,15 +249,6 @@ mod tests {
             result.last().map(String::as_str),
             Some(format!("term-{}", ELEVENLABS_MAX_KEYTERMS - 1).as_str())
         );
-    }
-
-    #[test]
-    fn multipart_filename_converts_opus_to_ogg() {
-        assert_eq!(
-            multipart_filename(Path::new("/tmp/audio.opus")),
-            "audio.ogg"
-        );
-        assert_eq!(multipart_filename(Path::new("/tmp/audio.ogg")), "audio.ogg");
     }
 
     #[test]

@@ -4,6 +4,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use serde_json::{json, Value};
 
+use super::audio_upload::{audio_filename, mime_type_for_filename, read_audio_file};
 use super::funasr_client::{build_instant_vocabulary, language_hints, qwen_endpoint, qwen_host};
 use super::models::{qwen_audio_protocol, QwenAudioProtocol};
 use super::{AsrConfig, AsrError};
@@ -30,11 +31,9 @@ impl QwenTranscriptionClient {
             ));
         }
 
-        let filename = audio_filename(path);
-        let mime = mime_type_for_filename(&filename);
-        let bytes = tokio::fs::read(path)
-            .await
-            .map_err(|e| AsrError::ConnectionFailed(format!("Failed to read audio file: {}", e)))?;
+        let filename = audio_filename(path, "audio.wav");
+        let mime = mime_type_for_filename(filename);
+        let bytes = read_audio_file(path).await?;
 
         let uses_qwen_audio_api = qwen_audio_flash_batch_model(&self.config.qwen_batch_model);
         let endpoint = qwen_batch_endpoint(
@@ -53,7 +52,7 @@ impl QwenTranscriptionClient {
         let bias_text = crate::asr::qwen_client::build_corpus_text(&self.config.hotwords);
 
         let body = if uses_qwen_audio_api {
-            build_qwen_audio_flash_body(&self.config, &filename, data_uri, &bias_text)
+            build_qwen_audio_flash_body(&self.config, filename, data_uri, &bias_text)
         } else {
             build_legacy_qwen_body(&self.config, data_uri, &bias_text)
         };
@@ -233,32 +232,6 @@ fn qwen_batch_endpoint(raw_url: &str, workspace: Option<&str>) -> Result<String,
         "/compatible-mode/v1/chat/completions"
     };
     Ok(format!("{scheme}://{host}{path}"))
-}
-
-fn audio_filename(path: &Path) -> String {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or("audio.wav")
-        .to_string()
-}
-
-fn mime_type_for_filename(filename: &str) -> &'static str {
-    match filename
-        .rsplit('.')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "flac" => "audio/flac",
-        "mp3" | "mpeg" | "mpga" => "audio/mpeg",
-        "m4a" => "audio/mp4",
-        "ogg" | "opus" => "audio/ogg",
-        "wav" => "audio/wav",
-        "webm" => "audio/webm",
-        _ => "application/octet-stream",
-    }
 }
 
 fn audio_format_for_filename(filename: &str) -> &'static str {
