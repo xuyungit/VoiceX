@@ -194,26 +194,6 @@ export const useHistoryStore = defineStore('history', () => {
     const newestFirst = (a: HistoryRecord, b: HistoryRecord) =>
         a.timestamp === b.timestamp ? (a.id < b.id ? 1 : -1) : (a.timestamp < b.timestamp ? 1 : -1)
 
-    const formatStats = (source: UsageStats) => {
-        const totalDurationMs = source?.totalDurationMs ?? 0
-        const totalCharacters = source?.totalCharacters ?? 0
-        const totalMinutes = Math.floor(totalDurationMs / 60000)
-        const hours = Math.floor(totalMinutes / 60)
-        const minutes = totalMinutes % 60
-
-        return {
-            totalTime: hours > 0 ? `${hours}小时${minutes}分钟` : `${minutes}分钟`,
-            totalCharacters: totalCharacters.toLocaleString(),
-            averageSpeed: totalMinutes > 0
-                ? Math.round(totalCharacters / totalMinutes)
-                : 0
-        }
-    }
-
-    // Computed: formatted stats
-    const formattedStats = computed(() => formatStats(stats.value))
-    const formattedLocalStats = computed(() => formatStats(localStats.value))
-
     async function loadStats() {
         // Notify the mounted page once, without waiting for either total.
         const revision = ++statsRevision.value
@@ -503,8 +483,6 @@ export const useHistoryStore = defineStore('history', () => {
         dailyActivity,
         modelStats,
         setSearch,
-        formattedStats,
-        formattedLocalStats,
         loadStats,
         loadOverviewPanels,
         setAppUsageRange,
