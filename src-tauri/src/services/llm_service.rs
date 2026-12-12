@@ -165,6 +165,67 @@ pub struct LlmCorrectionResult {
     pub changed: bool,
 }
 
+/// The caller selects the endpoint and decides whether to run correction.
+/// Translation must never inherit the dictation dictionary or recent text.
+pub(crate) struct CorrectionRequest<'a> {
+    text: &'a str,
+    prompt: &'a str,
+    dictionary: &'a str,
+    history: Option<Vec<String>>,
+    options: PromptBuildOptions,
+    pub(crate) timeout: std::time::Duration,
+}
+
+impl<'a> CorrectionRequest<'a> {
+    pub(crate) fn new(settings: &'a AppSettings, text: &'a str, intent: ProcessingIntent) -> Self {
+        let text = text.trim();
+        let (prompt, dictionary, history, options) = match intent {
+            ProcessingIntent::Assistant => (
+                settings.llm_prompt_template.as_str(),
+                settings.dictionary_text.as_str(),
+                settings.enable_llm_history_context.then(|| {
+                    HistoryService::new().get_recent_history(LLM_HISTORY_LIMIT)
+                }),
+                PromptBuildOptions::default(),
+            ),
+            ProcessingIntent::TranslateEn => (
+                settings.translation_prompt_template.as_str(),
+                "",
+                None,
+                PromptBuildOptions {
+                    append_dictionary_if_missing: false,
+                    append_history_if_missing: false,
+                },
+            ),
+        };
+        Self {
+            text,
+            prompt,
+            dictionary,
+            history,
+            options,
+            timeout: correction_timeout_for_text(text),
+        }
+    }
+
+    pub(crate) async fn send(
+        &self,
+        client: &LLMClient,
+    ) -> Result<Result<String, crate::llm::LLMError>, tokio::time::error::Elapsed> {
+        tokio::time::timeout(
+            self.timeout,
+            client.correct(
+                self.text,
+                self.prompt,
+                self.dictionary,
+                self.history.as_deref(),
+                self.options,
+            ),
+        )
+        .await
+    }
+}
+
 impl LlmService {
     pub fn for_dictation(
         settings: Arc<AppSettings>,
@@ -190,59 +251,19 @@ impl LlmService {
     }
 
     pub async fn correct(&self, text: &str) -> LlmCorrectionResult {
-        let trimmed = text.trim();
-        let settings = &self.settings;
         let intent = self.intent;
         let client = LLMClient::with_http(
-            build_llm_config_from_settings(settings.as_ref()),
+            build_llm_config_from_settings(&self.settings),
             crate::llm::warm::session_client(),
         );
-
-        let (prompt_template, dictionary_text, history, prompt_options) = match intent {
-            ProcessingIntent::Assistant => {
-                let history = if settings.enable_llm_history_context {
-                    Some(HistoryService::new().get_recent_history(LLM_HISTORY_LIMIT))
-                } else {
-                    None
-                };
-                (
-                    settings.llm_prompt_template.clone(),
-                    settings.dictionary_text.clone(),
-                    history,
-                    PromptBuildOptions::default(),
-                )
-            }
-            ProcessingIntent::TranslateEn => (
-                settings.translation_prompt_template.clone(),
-                String::new(),
-                None,
-                PromptBuildOptions {
-                    append_dictionary_if_missing: false,
-                    append_history_if_missing: false,
-                },
-            ),
-        };
-
-        let correction_timeout = correction_timeout_for_text(trimmed);
+        let request = CorrectionRequest::new(&self.settings, text, intent);
         let started_at = std::time::Instant::now();
-        let input_chars = trimmed.chars().count();
-
-        let result = tokio::time::timeout(
-            correction_timeout,
-            client.correct(
-                trimmed,
-                &prompt_template,
-                &dictionary_text,
-                history.as_deref(),
-                prompt_options,
-            ),
-        )
-        .await;
-
+        let input_chars = request.text.chars().count();
+        let result = request.send(&client).await;
         let elapsed_ms = started_at.elapsed().as_millis();
         match result {
             Ok(Ok(corrected)) => {
-                let changed = corrected.trim() != trimmed;
+                let changed = corrected.trim() != request.text;
                 log::info!(
                     "LLM correction done intent={:?} elapsed={}ms input_chars={} output_chars={} changed={}",
                     intent,
@@ -276,7 +297,7 @@ impl LlmService {
                     "LLM correction timed out intent={:?} after {}ms (limit={}s) input_chars={}; using original text",
                     intent,
                     elapsed_ms,
-                    correction_timeout.as_secs(),
+                    request.timeout.as_secs(),
                     input_chars
                 );
                 LlmCorrectionResult {
@@ -293,6 +314,34 @@ impl LlmService {
 mod llm_key_tests {
     use super::*;
     use crate::commands::settings::CustomLlmEndpoint;
+
+    #[test]
+    fn correction_and_translation_share_limits_but_keep_context_separate() {
+        let mut settings = AppSettings {
+            llm_prompt_template: "纠错".into(),
+            translation_prompt_template: "翻译".into(),
+            dictionary_text: "词条".into(),
+            enable_llm_history_context: false,
+            ..Default::default()
+        };
+        let text = format!(" {} ", "词".repeat(120));
+        let assistant = CorrectionRequest::new(&settings, &text, ProcessingIntent::Assistant);
+        assert_eq!((assistant.prompt, assistant.dictionary), ("纠错", "词条"));
+        assert!(assistant.options.append_dictionary_if_missing);
+        assert!(assistant.options.append_history_if_missing);
+        assert!(assistant.history.is_none());
+        assert_eq!(assistant.text, text.trim());
+        assert_eq!(assistant.timeout.as_secs(), 10);
+
+        settings.enable_llm_history_context = true;
+        let translation = CorrectionRequest::new(&settings, &text, ProcessingIntent::TranslateEn);
+        assert_eq!((translation.prompt, translation.dictionary), ("翻译", ""));
+        assert!(!translation.options.append_dictionary_if_missing);
+        assert!(!translation.options.append_history_if_missing);
+        assert!(translation.history.is_none());
+        assert_eq!(translation.text, text.trim());
+        assert_eq!(translation.timeout.as_secs(), 10);
+    }
 
     #[test]
     fn correction_uses_the_settings_selected_at_handoff() {

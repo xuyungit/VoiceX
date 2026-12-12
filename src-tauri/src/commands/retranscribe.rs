@@ -16,9 +16,10 @@ use crate::foreground_app::{
 use crate::injector::{
     inject_serialized_with_resolver, InjectionGuard, TextInjectionMode, TextInjector,
 };
-use crate::llm::{correction_timeout_for_text, LLMClient, PromptBuildOptions};
+use crate::llm::LLMClient;
 use crate::services::{
-    history_service::HistoryService, llm_service::build_llm_config_from_settings,
+    history_service::HistoryService,
+    llm_service::{build_llm_config_from_settings, CorrectionRequest},
     post_processing_service::PostProcessingService,
 };
 use crate::state::ProcessingIntent;
@@ -368,17 +369,17 @@ async fn run_transcription_pipeline(
         HistoryService::resolve_asr_model_name(settings).unwrap_or_else(|| "Unknown".to_string())
     });
 
-    let llm_or_asr_text = llm_text.clone().unwrap_or_else(|| asr_text.clone());
+    let llm_or_asr_text = llm_text.as_deref().unwrap_or(&asr_text);
     let final_text = if intent == ProcessingIntent::Assistant {
         PostProcessingService::process(
-            &llm_or_asr_text,
+            llm_or_asr_text,
             settings.remove_trailing_punctuation,
             settings.short_sentence_threshold,
             settings.remove_blank_lines,
             &settings.replacement_rules,
         )
     } else {
-        llm_or_asr_text
+        llm_or_asr_text.to_owned()
     };
 
     Ok(PipelineResult {
@@ -410,47 +411,9 @@ async fn run_llm_correction(
 
     let client = LLMClient::new(build_llm_config_from_settings(settings));
 
-    let (prompt_template, dictionary_text, history, prompt_options) = match intent {
-        ProcessingIntent::Assistant => {
-            let history = if settings.enable_llm_history_context {
-                Some(HistoryService::new().get_recent_history(5))
-            } else {
-                None
-            };
-            (
-                settings.llm_prompt_template.clone(),
-                settings.dictionary_text.clone(),
-                history,
-                PromptBuildOptions::default(),
-            )
-        }
-        ProcessingIntent::TranslateEn => (
-            settings.translation_prompt_template.clone(),
-            String::new(),
-            None,
-            PromptBuildOptions {
-                append_dictionary_if_missing: false,
-                append_history_if_missing: false,
-            },
-        ),
-    };
-
+    let request = CorrectionRequest::new(settings, asr_text, intent);
     let llm_model_name = HistoryService::resolve_llm_model_name(settings);
-
-    let correction_timeout = correction_timeout_for_text(asr_text);
-
-    match tokio::time::timeout(
-        correction_timeout,
-        client.correct(
-            asr_text.trim(),
-            &prompt_template,
-            &dictionary_text,
-            history.as_deref(),
-            prompt_options,
-        ),
-    )
-    .await
-    {
+    match request.send(&client).await {
         Ok(Ok(corrected)) => (Some(corrected), llm_model_name),
         Ok(Err(err)) => {
             log::warn!("Re-transcribe LLM correction failed: {}", err);
@@ -459,7 +422,7 @@ async fn run_llm_correction(
         Err(_) => {
             log::warn!(
                 "Re-transcribe LLM correction timed out after {}s",
-                correction_timeout.as_secs()
+                request.timeout.as_secs()
             );
             (None, llm_model_name)
         }
@@ -472,5 +435,30 @@ pub fn cancel_retranscribe() {
     if let Some(token) = store.as_ref() {
         token.cancel();
         log::info!("Re-transcribe cancelled by user");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn manual_correction_respects_the_request_even_for_short_text() {
+        let settings = AppSettings {
+            llm_provider_type: "openai".into(),
+            llm_openai_api_key: String::new(),
+            llm_openai_model: "manual".into(),
+            enable_llm_correction: false,
+            enable_llm_history_context: false,
+            ..Default::default()
+        };
+        // Missing credentials fail locally. A requested attempt keeps the
+        // selected model for the replay receipt even when there is no result.
+        let intent = ProcessingIntent::Assistant;
+        assert_eq!(run_llm_correction("短句", &settings, false, intent).await, (None, None));
+        assert_eq!(
+            run_llm_correction("短句", &settings, true, intent).await,
+            (None, Some("OpenAI / manual".into()))
+        );
     }
 }
