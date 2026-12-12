@@ -967,7 +967,7 @@ const enUS = {
     modelNote: 'Uses the stable version by default, but you can switch to a snapshot for comparison.',
     languageHint: 'Language hint',
     languageHintNote: 'For example `zh`, `en`, or `ja`. Leave empty to rely on automatic language detection, which works better for bilingual speech.',
-    maxRecordingDurationProviderCapNote: 'The current mode supports up to {minutes} minutes per recording. If you set a longer value here, recording will still stop at {minutes} minutes.',
+    maxRecordingDurationProviderCapNote: 'Recording stops automatically at or just before the {minutes}-minute limit for this mode.',
     localColiConfiguration: 'Local coli configuration',
     localColiConfigurationSub: '`coli` runs offline recognition through a local CLI. With VAD enabled, it segments on pauses and performs steadily; without VAD, the HUD can show live partials, but long recordings cost more performance.',
     detectionStatus: 'Detection status',

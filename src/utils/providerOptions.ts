@@ -228,8 +228,13 @@ export function resolveQwenRecordingHardLimitMinutes(
 }
 
 export function resolveAsrRecordingHardLimitMinutes(
-  settings: Pick<AppSettings, 'asrProviderType' | 'qwenAsrRecognitionMode' | 'qwenAsrPostRecordingRefine' | 'geminiRecognitionMode' | 'geminiLiveModel'>
+  settings: Pick<AppSettings,
+    'asrProviderType' | 'tencentAsrModel' | 'geminiRecognitionMode' | 'geminiLiveModel' |
+    'qwenAsrRecognitionMode' | 'qwenAsrPostRecordingRefine'>
 ): number | null {
+  if (settings.asrProviderType === 'tencent') {
+    return findAsrModel('tencent', settings.tencentAsrModel)?.maxRecordingMinutes ?? null
+  }
   if (settings.asrProviderType === 'gemini' && settings.geminiRecognitionMode === 'realtime') {
     return findAsrModel('gemini-live', settings.geminiLiveModel)?.maxRecordingMinutes ?? null
   }

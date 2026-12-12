@@ -1619,6 +1619,44 @@ mod tests {
     use super::*;
     use crate::state::HotkeySessionState;
 
+    #[test]
+    fn recording_limits_match_input_settings() {
+        #[derive(serde::Deserialize)]
+        struct Cases {
+            limit: Option<u32>,
+            durations: Vec<(u32, u32)>,
+            settings: Vec<crate::commands::settings::AppSettings>,
+        }
+
+        let cases: Vec<Cases> = serde_json::from_str(include_str!(
+            "../../../src/shared/recordingLimits.spec.json"
+        ))
+        .unwrap();
+        let controller = SessionController::default();
+        for group in cases {
+            for mut settings in group.settings {
+                for &(configured, effective) in &group.durations {
+                    settings.max_recording_minutes = configured;
+                    let mut state = AppState::new();
+                    state.bind_dictation(Arc::new(settings.clone()));
+                    let asr = state.session_asr().unwrap();
+                    assert_eq!(
+                        asr.max_recording_minutes_limit(),
+                        group.limit,
+                        "{:?}",
+                        asr.provider_type
+                    );
+                    assert_eq!(
+                        controller.effective_max_recording_minutes(&state),
+                        effective,
+                        "{:?} configured for {configured} minutes",
+                        asr.provider_type
+                    );
+                }
+            }
+        }
+    }
+
     fn batch_capture_started(audio_epoch: u64, path: &str) -> SessionMessage {
         let (_, receiver) = tokio::sync::mpsc::channel(1);
         let (_, level_receiver) = tokio::sync::mpsc::channel(1);

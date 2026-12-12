@@ -1,0 +1,38 @@
+[
+  {
+    "limit": 5,
+    "durations": [[0, 5], [1, 1], [5, 5], [10, 5], [30, 5]],
+    "settings": [
+      { "asrProviderType": "tencent", "tencentAsrModel": "Hy-ASR-3.0-preview" },
+      { "asrProviderType": "qwen", "qwenAsrRecognitionMode": "batch" },
+      { "asrProviderType": "qwen", "qwenAsrRecognitionMode": "realtime", "qwenAsrPostRecordingRefine": true }
+    ]
+  },
+  {
+    "limit": null,
+    "durations": [[0, 0], [1, 1], [5, 5], [10, 10], [30, 30]],
+    "settings": [
+      { "asrProviderType": "tencent", "tencentAsrModel": "16k_zh_en_2.0" },
+      { "asrProviderType": "gemini", "geminiRecognitionMode": "realtime", "geminiLiveModel": "gemini-4-live" },
+      { "asrProviderType": "gemini", "geminiRecognitionMode": "batch", "geminiLiveModel": "gemini-3.5-transcribe-live" },
+      { "asrProviderType": "qwen", "qwenAsrRecognitionMode": "realtime", "qwenAsrPostRecordingRefine": false }
+    ]
+  },
+  {
+    "limit": 10,
+    "durations": [[0, 10], [1, 1], [5, 5], [10, 10], [30, 10]],
+    "settings": [
+      { "asrProviderType": "gemini", "geminiRecognitionMode": "realtime", "geminiLiveModel": "gemini-3.5-transcribe-live" }
+    ]
+  },
+  {
+    "limit": 30,
+    "durations": [[0, 30], [1, 1], [5, 5], [10, 10], [30, 30], [60, 30]],
+    "settings": [{ "asrProviderType": "stepaudio" }]
+  },
+  {
+    "limit": 2,
+    "durations": [[0, 2], [1, 1], [2, 2], [5, 2], [10, 2], [30, 2]],
+    "settings": [{ "asrProviderType": "deepseek" }]
+  }
+]

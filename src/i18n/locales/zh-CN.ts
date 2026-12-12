@@ -967,7 +967,7 @@ const zhCN = {
     modelNote: '默认使用稳定版，也可以切换到快照版做对比。',
     languageHint: '语言提示',
     languageHintNote: '例如 `zh`、`en`、`ja`。默认留空，依赖服务自动语种检测，更适合中英混说。',
-    maxRecordingDurationProviderCapNote: '当前模式最多支持 {minutes} 分钟录音；如果这里设置更长，录音会在 {minutes} 分钟时自动停止。',
+    maxRecordingDurationProviderCapNote: '当前模式单次录音最长 {minutes} 分钟，接近上限时会自动停止。',
     localColiConfiguration: '本地 coli 配置',
     localColiConfigurationSub: '`coli` 通过本地 CLI 跑离线识别。开启 VAD 后按语音停顿分段，性能稳定；关闭 VAD 时 HUD 可实时出 partial，但长录音性能会下降。',
     detectionStatus: '检测状态',
