@@ -176,27 +176,13 @@ pub fn read_selection(
 
     probe.used_clipboard_fallback = true;
     let target = copy_target.ok_or(SelectionError::ForegroundChanged)?;
-    let copied = match clipboard::read_via_copy(request, target) {
-        Ok(copied) => copied,
-        // A copy that changes nothing is indistinguishable from an empty
-        // selection at the clipboard level; trust UI Automation when it
-        // already said the selection was empty.
-        Err(SelectionError::CopyTimeout) if uia_reported_empty => {
-            return Err(SelectionError::NoSelection)
-        }
-        Err(err) => return Err(err),
-    };
-
-    if !copied.restored {
-        log::warn!("Clipboard was not restored after the copy fallback");
-    }
-
-    let text = normalize_text(&copied.text);
-    if text.is_empty() {
-        return Err(SelectionError::NoSelection);
-    }
-
-    finish(text, SelectionSource::ClipboardCopy, Some(copied.restored))
+    let copied =
+        super::copy::finish_copy(clipboard::read_via_copy(request, target), uia_reported_empty)?;
+    finish(
+        copied.text,
+        SelectionSource::ClipboardCopy,
+        Some(copied.restored),
+    )
 }
 
 /// Record what UI Automation said about the focused control. Control

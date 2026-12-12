@@ -17,24 +17,6 @@ pub(super) fn check_copy_target(
     Ok(())
 }
 
-/// A silent timeout can mean an empty selection. A change first observed
-/// after the deadline is ambiguous and must not trigger clipboard reading.
-pub(super) fn poll_copy(
-    before: u32,
-    current: u32,
-    expired: bool,
-) -> Result<Option<u32>, SelectionError> {
-    if current == 0 || (expired && current != before) {
-        return Err(SelectionError::ClipboardSnapshotRefused(
-            "unattributed clipboard change after Ctrl+C".into(),
-        ));
-    }
-    if expired {
-        return Err(SelectionError::CopyTimeout);
-    }
-    Ok((current != before).then_some(current))
-}
-
 /// The first change after Ctrl+C may also come from another application.
 /// Refuse ambiguous data before reading it or restoring an older snapshot.
 pub(super) fn check_copy_result(
@@ -186,21 +168,6 @@ mod tests {
                 Err(SelectionError::ForegroundChanged)
             ));
         }
-    }
-
-    #[test]
-    fn a_late_change_is_neither_a_copy_result_nor_an_empty_selection() {
-        assert_eq!(poll_copy(9, 9, false).unwrap(), None);
-        assert_eq!(poll_copy(9, 10, false).unwrap(), Some(10));
-        assert!(matches!(
-            poll_copy(9, 9, true),
-            Err(SelectionError::CopyTimeout)
-        ));
-        assert!(matches!(
-            poll_copy(9, 10, true),
-            Err(SelectionError::ClipboardSnapshotRefused(_))
-        ));
-        assert!(poll_copy(9, 0, false).is_err());
     }
 
     #[test]

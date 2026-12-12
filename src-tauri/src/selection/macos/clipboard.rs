@@ -3,44 +3,24 @@
 //!
 //! Only a change seen within the copy deadline can be a result. Once the
 //! request ends, the next change may be the user's own copy.
-
+//!
 //! Fail-closed contract (plan §3.4): if any declared pasteboard type cannot be
 //! captured, the fallback is refused outright rather than clobbering the user's
 //! clipboard and hoping the restore works.
-
-use std::thread;
-use std::time::{Duration, Instant};
 
 use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation};
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
 
 use crate::mac_pasteboard::{PasteboardSnapshot, Unrestorable};
+use crate::selection::copy::{
+    wait_for_copy, wait_for_modifier_release, CopyReadOutcome, MAX_SNAPSHOT_BYTES,
+};
 use crate::selection::{SelectionError, SelectionRequest};
 
 /// Physical keycodes for a layout-independent Command+C.
 const MACOS_COMMAND_KEYCODE: u16 = 55;
 const MACOS_C_KEYCODE: u16 = 8;
-
-/// How long the target application gets to answer the copy (plan §4.3).
-const COPY_TIMEOUT_MS: u64 = 300;
-const COPY_POLL_INTERVAL_MS: u64 = 10;
-
-/// How long we wait for the user to let go of the hotkey before synthesizing a
-/// copy. Posting Cmd-C while Option is physically down delivers Option+Cmd+C to
-/// the target application, which is somebody else's shortcut.
-///
-/// Generous on purpose: lingering on the chord while waiting for the read to
-/// audibly start is entirely natural, and at 800 ms it was the main way a
-/// Safari read failed (`modifiers_held`). The HUD shows "preparing" for the
-/// whole wait, and the wait itself is cancellable, so a long ceiling costs
-/// nothing when the user lets go promptly.
-const MODIFIER_RELEASE_TIMEOUT_MS: u64 = 3_000;
-const MODIFIER_POLL_INTERVAL_MS: u64 = 10;
-
-/// Total snapshot budget. Beyond this we refuse rather than hold (and rewrite)
-/// very large clipboard payloads.
-const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
 
 #[allow(non_snake_case)]
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -55,23 +35,6 @@ const MODIFIER_FLAG_MASK: u64 = 0x0010_0000 | 0x0008_0000 | 0x0004_0000 | 0x0002
 fn modifiers_held() -> bool {
     let flags = unsafe { CGEventSourceFlagsState(K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION) };
     flags & MODIFIER_FLAG_MASK != 0
-}
-
-fn wait_for_modifier_release(request: &SelectionRequest) -> Result<(), SelectionError> {
-    let deadline = Instant::now() + Duration::from_millis(MODIFIER_RELEASE_TIMEOUT_MS);
-    while modifiers_held() {
-        // Cancellation must win over the wait: this is where a stop hotkey or
-        // Escape lands while the user is still holding the chord, and a wait
-        // that cannot be interrupted would hold the session for seconds.
-        if request.is_cancelled() {
-            return Err(SelectionError::Cancelled);
-        }
-        if Instant::now() >= deadline {
-            return Err(SelectionError::ModifiersHeld);
-        }
-        thread::sleep(Duration::from_millis(MODIFIER_POLL_INTERVAL_MS));
-    }
-    Ok(())
 }
 
 /// Reason a type could not be captured, for the structured error.
@@ -93,16 +56,11 @@ fn ensure_revision(board: &NSPasteboard, expected: isize) -> Result<(), Selectio
     Ok(())
 }
 
-pub struct CopyReadOutcome {
-    pub text: String,
-    pub restored: bool,
-}
-
 pub fn read_via_copy(
     request: &SelectionRequest,
     expected_pid: u32,
 ) -> Result<CopyReadOutcome, SelectionError> {
-    wait_for_modifier_release(request)?;
+    wait_for_modifier_release(|| request.is_cancelled(), modifiers_held)?;
     let check_target = || {
         let current = crate::foreground_app::detect_foreground_app(&request.app)
             .map_err(|_| SelectionError::NoForegroundApp)?;
@@ -151,25 +109,12 @@ fn copy_on(
     }
     post()?;
 
-    let deadline = Instant::now() + Duration::from_millis(COPY_TIMEOUT_MS);
-    let observed = loop {
-        if cancelled() {
-            return Err(SelectionError::Cancelled);
-        }
-        let revision = board.changeCount();
-        if Instant::now() >= deadline {
-            check_target()?;
-            // Only an unchanged board can mean an empty selection. Refuse
-            // a late change so it cannot be read as fallback clipboard text.
-            ensure_revision(board, before)?;
-            return Err(SelectionError::CopyTimeout);
-        }
-        if revision != before {
-            break revision;
-        }
-        thread::sleep(Duration::from_millis(COPY_POLL_INTERVAL_MS));
-    };
-
+    let observed = wait_for_copy(
+        before,
+        || Some(board.changeCount()),
+        cancelled,
+        &check_target,
+    )?;
     check_target()?;
     ensure_revision(board, observed)?;
     let text = unsafe { board.stringForType(NSPasteboardTypeString) }
@@ -227,6 +172,7 @@ mod tests {
     use crate::mac_pasteboard::with_test_pasteboard;
     use objc2_foundation::NSString;
     use std::cell::Cell;
+    use std::{thread, time::Duration};
 
     fn write(board: &NSPasteboard, text: &str) {
         board.clearContents();

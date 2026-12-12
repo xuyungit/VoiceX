@@ -9,7 +9,6 @@ use formats::{plan_formats, FormatPlan};
 pub(crate) use native::*;
 use std::time::Duration;
 
-pub(crate) const SELECTION_MAX_BYTES: usize = 32 * 1024 * 1024;
 const CF_UNICODETEXT: u32 = 13;
 const SNAPSHOT_TIME_BUDGET: Duration = Duration::from_millis(1500);
 
@@ -138,6 +137,7 @@ mod tests {
     use std::cell::Cell;
 
     const TEXT: u32 = 13;
+    const TEST_BUDGET: usize = 1024;
     const FILES: u32 = 15;
     const HTML: u32 = 0xc001;
     const RTF: u32 = 0xc002;
@@ -147,7 +147,7 @@ mod tests {
         let capture = |formats: &[u32]| {
             ClipboardSnapshot::capture_with(
                 formats,
-                SELECTION_MAX_BYTES,
+                TEST_BUDGET,
                 || Duration::ZERO,
                 |format, _| {
                     if format == TEXT {
@@ -181,10 +181,10 @@ mod tests {
         let mut calls = 0;
         let snapshot = ClipboardSnapshot::capture_with(
             &listed,
-            SELECTION_MAX_BYTES,
+            TEST_BUDGET,
             || Duration::ZERO,
             |format, remaining| {
-                assert_eq!(remaining, SELECTION_MAX_BYTES - calls * 4);
+                assert_eq!(remaining, TEST_BUDGET - calls * 4);
                 calls += 1;
                 Ok(format.to_le_bytes().to_vec())
             },
@@ -215,7 +215,7 @@ mod tests {
         let clock = Cell::new(Duration::ZERO);
         let result = ClipboardSnapshot::capture_with(
             &[TEXT],
-            SELECTION_MAX_BYTES,
+            TEST_BUDGET,
             || clock.get(),
             |_, _| {
                 clock.set(SNAPSHOT_TIME_BUDGET + Duration::from_millis(1));

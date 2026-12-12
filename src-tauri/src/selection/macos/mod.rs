@@ -170,30 +170,13 @@ pub fn read_selection(
     }
 
     probe.used_clipboard_fallback = true;
-    let copied = match clipboard::read_via_copy(request, app_pid) {
-        Ok(copied) => copied,
-        // A copy that changes nothing is indistinguishable from an empty
-        // selection at the pasteboard level; trust the Accessibility layer when
-        // it already told us the selection was empty.
-        Err(SelectionError::CopyTimeout) if ax_reported_empty => {
-            return Err(SelectionError::NoSelection)
-        }
-        Err(err) => return Err(err),
-    };
-
-    if !copied.restored {
-        // The user's clipboard now holds the copied selection. Loud on purpose:
-        // reported up through the outcome so it lands in the structured log
-        // rather than only in a debug line nobody reads.
-        log::warn!("Clipboard was not restored after the copy fallback");
-    }
-
-    let text = normalize_text(&copied.text);
-    if text.is_empty() {
-        return Err(SelectionError::NoSelection);
-    }
-
-    finish(text, SelectionSource::ClipboardCopy, Some(copied.restored))
+    let copied =
+        super::copy::finish_copy(clipboard::read_via_copy(request, app_pid), ax_reported_empty)?;
+    finish(
+        copied.text,
+        SelectionSource::ClipboardCopy,
+        Some(copied.restored),
+    )
 }
 
 /// Drop the U+FFFC placeholders WebKit emits for replaced elements.
