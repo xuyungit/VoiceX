@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::commands::settings::ReplacementRule;
@@ -106,24 +107,30 @@ impl PostProcessingService {
         if remove_punctuation {
             let without_punctuation = Self::trim_trailing_punctuation(&processed);
             if without_punctuation.chars().count() <= threshold as usize {
-                processed = without_punctuation;
+                processed.truncate(without_punctuation.len());
             }
         }
 
-        // 2. Keyword Substitution
+        // Rules run in order. Only a replacement invalidates the normalized text.
+        let mut exact_key = None;
         for rule in rules {
-            match &rule.matcher {
+            processed = match &rule.matcher {
                 CompiledReplacementMatcher::Exact { key } => {
-                    // Compare the spoken content only, so "keyword。" from a long
-                    // sentence (not stripped above) still matches.
-                    if Self::exact_match_key(&processed) == *key {
-                        processed = rule.replacement.clone();
+                    let current =
+                        exact_key.get_or_insert_with(|| Self::exact_match_key(&processed));
+                    if current != key {
+                        continue;
                     }
+                    rule.replacement.clone()
                 }
                 CompiledReplacementMatcher::Regex(re) => {
-                    processed = re.replace_all(&processed, &rule.replacement).to_string();
+                    match re.replace_all(&processed, &rule.replacement) {
+                        Cow::Borrowed(_) => continue,
+                        Cow::Owned(next) => next,
+                    }
                 }
-            }
+            };
+            exact_key = None;
         }
 
         if remove_blank_lines {
@@ -144,25 +151,13 @@ impl PostProcessingService {
             .to_lowercase()
     }
 
-    fn trim_trailing_punctuation(text: &str) -> String {
+    fn trim_trailing_punctuation(text: &str) -> &str {
         let punctuation = [
             '。', '？', '！', '，', '、', '；', '：', '“', '”', '‘', '’', '（', '）', '《', '》',
             '.', '?', '!', ',', ';', ':', '"', '\'', '(', ')', '[', ']', '{', '}',
         ];
 
-        let mut result = text.to_string();
-        while !result.is_empty() {
-            if let Some(last_char) = result.chars().last() {
-                if punctuation.contains(&last_char) {
-                    result.pop();
-                } else {
-                    break;
-                }
-            } else {
-                break;
-            }
-        }
-        result
+        text.trim_end_matches(punctuation)
     }
 }
 
@@ -197,6 +192,34 @@ mod tests {
         let processed = PostProcessingService::process("Hello WORLD", false, 5, false, &rules);
 
         assert_eq!(processed, "Hello VoiceX");
+    }
+
+    #[test]
+    fn ordered_replacements_refresh_exact_matches_after_each_change() {
+        let rules = [
+            rule("unrelated", "miss", "exact"),
+            rule("absent", "miss", "contains"),
+            rule(r"([0-9]+)号", "NO.$1", "regex"),
+            rule("no.12", "下一个！", "exact"),
+            rule("下一个", "完成", "exact"),
+        ];
+        assert_eq!(
+            PostProcessingService::process("12号。", false, 5, false, &rules),
+            "完成"
+        );
+    }
+
+    #[test]
+    fn empty_text_still_runs_patterns_that_match_empty_input() {
+        let rules = [rule("^$", "补全", "regex")];
+        assert_eq!(
+            PostProcessingService::process("", true, 5, false, &rules),
+            "补全"
+        );
+        assert_eq!(
+            PostProcessingService::process("？！", true, 5, false, &rules),
+            "补全"
+        );
     }
 
     #[test]
