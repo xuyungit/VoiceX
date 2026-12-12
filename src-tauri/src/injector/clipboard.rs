@@ -1678,28 +1678,38 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    fn with_test_pasteboard(test: fn(&NSPasteboard)) {
+        // AppKit can crash while updating its type cache during concurrent reads,
+        // even when each test uses a separately named pasteboard.
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = LOCK.lock().unwrap();
+        autoreleasepool(|_| {
+            let board = NSPasteboard::pasteboardWithUniqueName();
+            test(&board);
+            board.clearContents();
+        });
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn pasteboard_write_retains_its_own_revision_for_both_write_modes() {
-        autoreleasepool(|_| {
-            let pasteboard = NSPasteboard::pasteboardWithUniqueName();
+        with_test_pasteboard(|pasteboard| {
             for transient in [false, true] {
                 let before = pasteboard.changeCount();
-                let written = write_pasteboard_text(&pasteboard, "识别文本 😀", transient).unwrap();
+                let written = write_pasteboard_text(pasteboard, "识别文本 😀", transient).unwrap();
                 assert_ne!(written, before);
                 assert_eq!(written, pasteboard.changeCount());
-                verify_pasteboard_text(&pasteboard, "识别文本 😀", written).unwrap();
+                verify_pasteboard_text(pasteboard, "识别文本 😀", written).unwrap();
             }
-            pasteboard.clearContents();
         });
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn a_later_copy_of_identical_text_does_not_pass_write_verification() {
-        autoreleasepool(|_| {
-            let pasteboard = NSPasteboard::pasteboardWithUniqueName();
+        with_test_pasteboard(|pasteboard| {
             let text = "相同的文字";
-            let written = write_pasteboard_text(&pasteboard, text, true).unwrap();
+            let written = write_pasteboard_text(pasteboard, text, true).unwrap();
 
             // A new copy owns a new revision even when the text is identical.
             pasteboard.clearContents();
@@ -1708,18 +1718,16 @@ mod tests {
             });
             let later_copy = pasteboard.changeCount();
             assert_ne!(written, later_copy);
-            let err = verify_pasteboard_text(&pasteboard, text, written).unwrap_err();
+            let err = verify_pasteboard_text(pasteboard, text, written).unwrap_err();
             assert!(err.to_string().contains("Clipboard changed"));
             assert_eq!(pasteboard.changeCount(), later_copy);
-            pasteboard.clearContents();
         });
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn aborted_paste_cleanup_restores_formats_but_preserves_a_newer_copy() {
-        autoreleasepool(|_| {
-            let pasteboard = NSPasteboard::pasteboardWithUniqueName();
+        with_test_pasteboard(|pasteboard| {
             let extra_type = NSString::from_str("com.voicex.guard-test");
             let item = NSPasteboardItem::new();
             assert!(
@@ -1735,10 +1743,10 @@ mod tests {
             pasteboard.clearContents();
             assert!(pasteboard.writeObjects(&NSArray::from_slice(&writable)));
             let backup =
-                PasteboardSnapshot::capture(&pasteboard, 4096, Unrestorable::Refuse).unwrap();
+                PasteboardSnapshot::capture(pasteboard, 4096, Unrestorable::Refuse).unwrap();
 
-            let written = write_pasteboard_text(&pasteboard, "dictated", true).unwrap();
-            restore_pasteboard_if_unchanged(&pasteboard, &backup, written);
+            let written = write_pasteboard_text(pasteboard, "dictated", true).unwrap();
+            restore_pasteboard_if_unchanged(pasteboard, &backup, written);
             assert_eq!(
                 unsafe { pasteboard.stringForType(NSPasteboardTypeString) }
                     .unwrap()
@@ -1756,14 +1764,14 @@ mod tests {
                 [0, 1, 2]
             );
 
-            let written = write_pasteboard_text(&pasteboard, "dictated", true).unwrap();
+            let written = write_pasteboard_text(pasteboard, "dictated", true).unwrap();
             pasteboard.clearContents();
             assert!(unsafe {
                 pasteboard
                     .setString_forType(&NSString::from_str("new copy"), NSPasteboardTypeString)
             });
             let user_revision = pasteboard.changeCount();
-            restore_pasteboard_if_unchanged(&pasteboard, &backup, written);
+            restore_pasteboard_if_unchanged(pasteboard, &backup, written);
             assert_eq!(pasteboard.changeCount(), user_revision);
             assert_eq!(
                 unsafe { pasteboard.stringForType(NSPasteboardTypeString) }
@@ -1771,7 +1779,6 @@ mod tests {
                     .to_string(),
                 "new copy"
             );
-            pasteboard.clearContents();
         });
     }
 
@@ -1820,9 +1827,8 @@ mod tests {
 
         #[test]
         fn paste_rechecks_cancellation_and_new_copies_after_the_foreground_lookup() {
-            autoreleasepool(|_| {
-                let board = NSPasteboard::pasteboardWithUniqueName();
-                let revision = write_pasteboard_text(&board, "dictation", false).unwrap();
+            with_test_pasteboard(|board| {
+                let revision = write_pasteboard_text(board, "dictation", false).unwrap();
                 let cancelled = Arc::new(AtomicBool::new(false));
                 let flag = cancelled.clone();
                 let target = std::process::id() + 1;
@@ -1833,15 +1839,15 @@ mod tests {
                     self_active: false,
                     frontmost_pid: Some(target),
                 };
-                let result = injector.check_paste_before_dispatch(&board, revision, || {
+                let result = injector.check_paste_before_dispatch(board, revision, || {
                     cancelled.store(true, Ordering::Release);
                     Some(on_target)
                 });
                 assert!(matches!(result, Err(InjectorError::Cancelled)));
 
                 cancelled.store(false, Ordering::Release);
-                let result = injector.check_paste_before_dispatch(&board, revision, || {
-                    write_pasteboard_text(&board, "new copy", false).unwrap();
+                let result = injector.check_paste_before_dispatch(board, revision, || {
+                    write_pasteboard_text(board, "new copy", false).unwrap();
                     Some(on_target)
                 });
                 assert!(matches!(result, Err(InjectorError::ClipboardError(_))));
@@ -1851,7 +1857,6 @@ mod tests {
                         .to_string(),
                     "new copy"
                 );
-                board.clearContents();
             });
         }
 
