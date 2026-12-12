@@ -1,6 +1,6 @@
 //! Audio capture service
 //!
-//! Captures microphone input, emits 100ms PCM chunks, and persists compressed
+//! Captures microphone input, emits PCM chunks averaging 100 ms, and persists compressed
 //! recordings to disk.
 
 use std::{
@@ -703,8 +703,7 @@ impl AudioCaptureService {
         let input_channels = config.channels;
         let device_name = device_name(&device).unwrap_or_default();
 
-        let chunk_bytes = pcm_chunk_bytes(config.sample_rate, self.config.chunk_ms);
-        let chunker = AudioChunker::new(chunk_bytes);
+        let chunker = AudioChunker::mono_pcm16(config.sample_rate, self.config.chunk_ms);
 
         let file_sink = if let Some(dir) = recordings_dir {
             Some(OggOpusSink::create(dir, config.sample_rate)?)
@@ -955,7 +954,7 @@ impl AudioCaptureService {
         let worker = AudioCaptureWorker::new(
             tx,
             level_tx,
-            AudioChunker::new(pcm_chunk_bytes(sample_rate, self.config.chunk_ms)),
+            AudioChunker::mono_pcm16(sample_rate, self.config.chunk_ms),
             None,
             None,
             false,
@@ -1253,19 +1252,6 @@ fn windows_input_buffer_size(sample_rate: u32, session_protocol: Option<u16>) ->
     }
 }
 
-fn pcm_chunk_bytes(sample_rate: u32, chunk_ms: u32) -> usize {
-    // At 44.1 kHz each 100 ms block must contain 4,410 mono samples.
-    // Rounding bytes per millisecond loses precision before packetization.
-    let milli_samples = u64::from(sample_rate) * u64::from(chunk_ms);
-    if milli_samples.is_multiple_of(1_000) {
-        return (milli_samples / 1_000) as usize * size_of::<i16>();
-    }
-
-    // Preserve packet timing for fractional frames (e.g. 11,025 Hz). Simply
-    // flooring 1,102.5 to 1,102 worsens drift for 8 and 24 kHz clients.
-    (sample_rate as usize * size_of::<i16>() / 1_000) * chunk_ms as usize
-}
-
 fn is_debug_wav_enabled() -> bool {
     std::env::var("VOICEX_DEBUG_WAV")
         .map(|value| {
@@ -1505,24 +1491,31 @@ mod opus_finalization_tests {
     }
 
     #[test]
-    fn asr_capture_sends_complete_100ms_chunks_and_the_exact_stop_tail() {
-        for rate in [44_100, 48_000, 22_050, 88_200, 16_000] {
+    fn asr_capture_sends_complete_chunks_and_the_exact_stop_tail() {
+        for rate in [44_100, 48_000, 22_050, 88_200, 16_000, 11_025] {
+            let frames = rate as usize / 10;
+            let sizes = if rate == 11_025 {
+                // Stop 900 frames into the longer second packet.
+                vec![882, 1_323, 882, 900]
+            } else {
+                vec![frames, frames, 17]
+            };
+            let input: Vec<i16> = (0..sizes.iter().sum::<usize>()).map(|i| i as i16).collect();
             let mut capture = AudioCaptureService::new();
             capture.config.sample_rate = rate;
-            let frames = rate as usize / 10;
-            let input: Vec<i16> = (0..2 * frames + 17).map(|i| i as i16).collect();
             let mut handle = capture.start_synthetic_capture(&input).unwrap();
             capture.stop().unwrap();
 
-            for expected in input.chunks(frames) {
+            let mut received = Vec::new();
+            for samples in sizes {
                 let chunk = handle.receiver.blocking_recv().unwrap();
-                assert_eq!(chunk.len() / 2, expected.len(), "sample rate {rate}");
-                assert!(chunk
-                    .iter()
-                    .copied()
-                    .eq(expected.iter().flat_map(|s| s.to_le_bytes())));
+                assert_eq!(chunk.len(), samples * 2, "sample rate {rate}");
+                received.extend(chunk);
             }
             assert!(handle.receiver.blocking_recv().is_none());
+            assert!(received
+                .into_iter()
+                .eq(input.into_iter().flat_map(i16::to_le_bytes)));
         }
     }
 
@@ -1531,7 +1524,6 @@ mod opus_finalization_tests {
         let dir =
             std::env::temp_dir().join(format!("voicex-worker-test-{}", uuid::Uuid::new_v4()));
         let sample_rate = 16_000u32;
-        let chunk_bytes = pcm_chunk_bytes(sample_rate, 100); // 3200 bytes = 1600 samples
         let (tx, mut rx) = mpsc::channel(32);
         let (level_tx, mut level_rx) = mpsc::channel(32);
         let (raw_tx, raw_rx) = std_mpsc::channel();
@@ -1542,7 +1534,7 @@ mod opus_finalization_tests {
         let worker = AudioCaptureWorker::new(
             tx,
             level_tx,
-            AudioChunker::new(chunk_bytes),
+            AudioChunker::mono_pcm16(sample_rate, 100),
             Some(sink),
             None,
             true,
