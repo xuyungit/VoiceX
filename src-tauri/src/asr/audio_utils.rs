@@ -39,62 +39,58 @@ pub fn downmix_to_mono(pcm: &[u8], channels: u16) -> Vec<u8> {
         return pcm.to_vec();
     }
 
-    let samples: Vec<i16> = pcm
-        .chunks_exact(2)
-        .map(|b| i16::from_le_bytes([b[0], b[1]]))
-        .collect();
-    let frames = samples.len() / ch;
-    let mut out = Vec::with_capacity(frames * 2);
-    for f in 0..frames {
-        let mut sum: i32 = 0;
-        for c in 0..ch {
-            sum += samples[f * ch + c] as i32;
-        }
-        let avg = (sum / ch as i32).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-        out.extend_from_slice(&avg.to_le_bytes());
+    let mut out = Vec::with_capacity(pcm.len() / ch);
+    for frame in pcm.chunks_exact(ch * 2) {
+        let sum: i32 = frame
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| i32::from(i16::from_le_bytes(pair)))
+            .sum();
+        out.extend_from_slice(&((sum / ch as i32) as i16).to_le_bytes());
     }
     out
+}
+
+/// Preserve the linear interpolation and PCM16 rounding used by the ASR
+/// clients. A caller can consume samples directly in its final format.
+pub(super) fn resampled_pcm16(
+    chunk: &[u8],
+    src_rate: u32,
+    dst_rate: u32,
+) -> impl ExactSizeIterator<Item = i16> + '_ {
+    let samples = chunk.as_chunks::<2>().0;
+    let ratio = src_rate as f32 / dst_rate as f32;
+    // At 48 -> 16 kHz, for example, every position is an exact sample.
+    let stride = (src_rate / dst_rate) as usize;
+    let exact = src_rate.is_multiple_of(dst_rate);
+    let target_len = if exact {
+        samples.len() / stride
+    } else {
+        (samples.len() as f32 / ratio).floor() as usize
+    };
+
+    (0..target_len).map(move |i| {
+        if exact {
+            return i16::from_le_bytes(samples[i * stride]);
+        }
+        let pos = i as f32 * ratio;
+        let idx = (pos.floor() as usize).min(samples.len() - 1);
+        let frac = pos.fract();
+        let a = i16::from_le_bytes(samples[idx]);
+        let b = i16::from_le_bytes(samples[(idx + 1).min(samples.len() - 1)]);
+        (a as f32 * (1.0 - frac) + b as f32 * frac).round() as i16
+    })
 }
 
 fn resample_pcm(chunk: &[u8], src_rate: u32, dst_rate: u32) -> Vec<u8> {
     if src_rate == dst_rate {
         return chunk.to_vec();
     }
-
-    if chunk.len() < 2 {
-        return Vec::new();
-    }
-
-    let mut samples: Vec<i16> = Vec::with_capacity(chunk.len() / 2);
-    for pair in chunk.chunks_exact(2) {
-        samples.push(i16::from_le_bytes([pair[0], pair[1]]));
-    }
-
-    let ratio = src_rate as f32 / dst_rate as f32;
-    let target_len = ((samples.len() as f32) / ratio).floor() as usize;
-    if target_len == 0 || samples.is_empty() {
-        return Vec::new();
-    }
-
-    let mut resampled: Vec<i16> = Vec::with_capacity(target_len);
-    let last_index = samples.len() - 1;
-    for i in 0..target_len {
-        let src_pos = i as f32 * ratio;
-        let idx = src_pos.floor() as usize;
-        let frac = src_pos - idx as f32;
-        let s0 = samples[idx];
-        let s1 = if idx + 1 <= last_index {
-            samples[idx + 1]
-        } else {
-            samples[last_index]
-        };
-        let interp = (s0 as f32) * (1.0 - frac) + (s1 as f32) * frac;
-        resampled.push(interp.round() as i16);
-    }
-
-    let mut bytes = Vec::with_capacity(resampled.len() * 2);
-    for s in resampled {
-        bytes.extend_from_slice(&s.to_le_bytes());
+    let samples = resampled_pcm16(chunk, src_rate, dst_rate);
+    let mut bytes = Vec::with_capacity(samples.len() * 2);
+    for sample in samples {
+        bytes.extend_from_slice(&sample.to_le_bytes());
     }
     bytes
 }
@@ -139,15 +135,47 @@ pub(crate) fn wav_to_pcm16_mono_16k(bytes: &[u8]) -> Result<Vec<u8>, String> {
     }
     let data = data.ok_or("missing data chunk")?;
 
-    let mono = if channels > 1 {
-        downmix_to_mono(data, channels)
-    } else {
-        data.to_vec()
-    };
-    let pcm16k = if sample_rate != 16_000 {
-        resample_to_16k(&mono, sample_rate)
-    } else {
-        mono
-    };
-    Ok(pcm16k)
+    if sample_rate == 16_000 {
+        return Ok(downmix_to_mono(data, channels));
+    }
+    if channels == 1 {
+        return Ok(resample_to_16k(data, sample_rate));
+    }
+    Ok(resample_to_16k(
+        &downmix_to_mono(data, channels),
+        sample_rate,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pcm(samples: &[i16]) -> Vec<u8> {
+        samples.iter().flat_map(|s| s.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn resampling_keeps_complete_frames_and_signed_interpolation() {
+        let input = pcm(&[-32_768, -1, 0, 32_767, 1, 0, 5]);
+        assert_eq!(resample_to_16k(&input, 48_000), pcm(&[-32_768, 32_767]));
+        assert_eq!(resample_to_8k(&input, 48_000), pcm(&[-32_768]));
+        assert_eq!(resample_to_24k(&input, 48_000), pcm(&[-32_768, 0, 1]));
+        assert_eq!(
+            resample_to_16k(&pcm(&[-3, 0, 3]), 8_000),
+            pcm(&[-3, -2, 0, 2, 3, 3])
+        );
+        assert_eq!(
+            resample_to_16k(&pcm(&[0, 0, 0, 160, 0, 0]), 44_100),
+            pcm(&[0, 121])
+        );
+        assert!(resample_to_16k(&[0], 48_000).is_empty());
+    }
+
+    #[test]
+    fn downmix_uses_only_whole_frames_and_truncates_towards_zero() {
+        let bytes = pcm(&[-32_768, 32_767, -100, -101, 4, 6, 99]);
+        assert_eq!(downmix_to_mono(&bytes, 2), pcm(&[0, -100, 5]));
+        assert_eq!(downmix_to_mono(&bytes, 1), bytes);
+    }
 }

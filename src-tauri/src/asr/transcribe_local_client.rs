@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use libloading::Library;
 use tokio_util::sync::CancellationToken;
 
-use super::audio_utils::resample_to_16k;
+use super::audio_utils::{downmix_to_mono, resampled_pcm16};
 use super::config::AsrConfig;
 use super::protocol::AsrError;
 use super::transcribe_models::{self, TranscribeModels};
@@ -1443,7 +1443,7 @@ fn decode_audio_to_f32_16k(path: &Path) -> Result<Vec<f32>, AsrError> {
             path.display()
         ))
     })?;
-    Ok(pcm16le_bytes_to_f32(&pcm_bytes))
+    Ok(pcm16le_bytes_to_f32_16k(&pcm_bytes, 16_000))
 }
 
 fn decode_wav_to_f32_16k(bytes: &[u8]) -> Result<Vec<f32>, AsrError> {
@@ -1493,36 +1493,19 @@ fn decode_wav_to_f32_16k(bytes: &[u8]) -> Result<Vec<f32>, AsrError> {
         )));
     }
 
-    if sr == 16_000 && ch == 1 {
-        return Ok(pcm16le_bytes_to_f32(raw));
-    }
-
-    let mono_bytes: Vec<u8> = if ch == 1 {
-        raw.to_vec()
+    let mono;
+    let samples = if ch == 1 {
+        raw
     } else {
-        let frame_bytes = (ch as usize) * 2;
-        raw.chunks_exact(frame_bytes)
-            .flat_map(|frame| {
-                let sum: i32 = frame
-                    .chunks_exact(2)
-                    .map(|c| i16::from_le_bytes([c[0], c[1]]) as i32)
-                    .sum();
-                ((sum / ch as i32) as i16).to_le_bytes()
-            })
-            .collect()
+        mono = downmix_to_mono(raw, ch);
+        &mono
     };
-    let pcm_16k = if sr == 16_000 {
-        mono_bytes
-    } else {
-        resample_to_16k(&mono_bytes, sr)
-    };
-    Ok(pcm16le_bytes_to_f32(&pcm_16k))
+    Ok(pcm16le_bytes_to_f32_16k(samples, sr))
 }
 
-fn pcm16le_bytes_to_f32(bytes: &[u8]) -> Vec<f32> {
-    bytes
-        .chunks_exact(2)
-        .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
+fn pcm16le_bytes_to_f32_16k(bytes: &[u8], rate: u32) -> Vec<f32> {
+    resampled_pcm16(bytes, rate, 16_000)
+        .map(|sample| f32::from(sample) / 32768.0)
         .collect()
 }
 
@@ -1556,6 +1539,20 @@ mod tests {
             vendor.join(subdir),
             vendor.join(transcribe_models::VAD_MODEL_FILENAME),
         )
+    }
+
+    #[test]
+    fn local_pcm_matches_the_shared_signed_16k_samples() {
+        let bytes = (-257i16..257)
+            .flat_map(i16::to_le_bytes)
+            .collect::<Vec<_>>();
+        for rate in [8_000, 12_000, 16_000, 24_000, 44_100, 48_000, 96_000] {
+            let expected = crate::asr::audio_utils::resample_to_16k(&bytes, rate)
+                .chunks_exact(2)
+                .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0)
+                .collect::<Vec<_>>();
+            assert_eq!(pcm16le_bytes_to_f32_16k(&bytes, rate), expected);
+        }
     }
 
     #[test]
