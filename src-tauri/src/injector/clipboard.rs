@@ -7,10 +7,6 @@ use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation, EventField
 #[cfg(target_os = "macos")]
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 #[cfg(target_os = "windows")]
-use enigo::Direction;
-#[cfg(target_os = "windows")]
-use enigo::Key as EnigoKey;
-#[cfg(target_os = "windows")]
 use enigo::{Enigo, Keyboard, Settings};
 #[cfg(target_os = "macos")]
 use objc2::rc::autoreleasepool;
@@ -25,12 +21,12 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSString};
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 use rdev::{simulate, EventType, Key};
-#[cfg(not(target_os = "macos"))]
-use std::borrow::Cow;
 use std::thread;
 use std::time::Duration;
 
 use super::receipt::DispatchTracker;
+#[cfg(target_os = "windows")]
+use super::windows_paste;
 use super::InjectionGuard;
 #[cfg(target_os = "macos")]
 use crate::mac_pasteboard::{PasteboardSnapshot, Unrestorable};
@@ -867,112 +863,79 @@ impl TextInjectionMode {
     }
 }
 
-/// Write `text` to the clipboard through arboard. `keep_out_of_history` keeps
-/// it out of the Windows clipboard history (Win+V) and cloud sync; the broader
-/// "ignore this" format for clipboard monitors is left off, since
-/// clipboard-bridging tools are monitors too.
-#[cfg(not(target_os = "macos"))]
-fn set_clipboard_text(
-    clipboard: &mut Clipboard,
-    text: &str,
-    keep_out_of_history: bool,
-) -> Result<(), arboard::Error> {
-    #[cfg(target_os = "windows")]
-    {
-        if keep_out_of_history {
-            use arboard::SetExtWindows;
-            return clipboard
-                .set()
-                .exclude_from_history()
-                .exclude_from_cloud()
-                .text(text);
-        }
-    }
-    #[cfg(not(target_os = "windows"))]
-    let _ = keep_out_of_history;
-    clipboard.set_text(text)
-}
+#[cfg(target_os = "windows")]
+type ClipboardRevision = u32;
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+type ClipboardRevision = String;
 
 /// Backup of clipboard content before injection
 /// Supports text and image formats (the two main formats arboard can handle)
 #[cfg(not(target_os = "macos"))]
 enum ClipboardBackup {
     Text(String),
-    Image {
-        width: usize,
-        height: usize,
-        bytes: Vec<u8>,
-    },
+    Image(ImageData<'static>),
     None,
 }
 
 #[cfg(not(target_os = "macos"))]
 impl ClipboardBackup {
     /// Save current clipboard content (tries text first, then image)
-    fn save(clipboard: &mut Clipboard) -> Self {
-        // Try text first (most common case)
-        if let Ok(text) = clipboard.get_text() {
-            if !text.is_empty() {
-                return ClipboardBackup::Text(text);
-            }
+    fn save(clipboard: &mut Clipboard) -> Result<Self, InjectorError> {
+        match clipboard.get_text() {
+            Ok(text) if !text.is_empty() => return Ok(Self::Text(text)),
+            Ok(_) | Err(arboard::Error::ContentNotAvailable) => {}
+            Err(err) => return Err(InjectorError::ClipboardError(err.to_string())),
         }
-
-        // Try image
-        if let Ok(img) = clipboard.get_image() {
-            return ClipboardBackup::Image {
-                width: img.width,
-                height: img.height,
-                bytes: img.bytes.into_owned(),
-            };
+        match clipboard.get_image() {
+            Ok(img) => Ok(Self::Image(img)),
+            Err(arboard::Error::ContentNotAvailable) => Ok(Self::None),
+            Err(err) => Err(InjectorError::ClipboardError(err.to_string())),
         }
-
-        ClipboardBackup::None
     }
 
-    /// Restore clipboard content. The user's content goes back without a new
-    /// Windows clipboard-history entry: it already has one from when they
-    /// copied it, and the restore is not a copy of theirs.
-    fn restore(self, clipboard: &mut Clipboard) {
-        match self {
-            ClipboardBackup::Text(text) => {
-                if let Err(e) = set_clipboard_text(clipboard, &text, true) {
-                    log::warn!("Failed to restore clipboard text: {}", e);
+    /// On Windows arboard opens the clipboard in set()/clear_with() and
+    /// holds it until the operation completes. Check the sequence *after*
+    /// opening so a copy made while waiting for that lock wins too.
+    fn restore_if_unchanged(self, clipboard: &mut Clipboard, revision: ClipboardRevision) {
+        #[cfg(target_os = "windows")]
+        let unchanged =
+            || windows_paste::owns_clipboard(revision, crate::win_clipboard::sequence_number());
+        #[cfg(not(target_os = "windows"))]
+        if clipboard.get_text().as_ref().ok() != Some(&revision) {
+            return;
+        }
+
+        let result = if matches!(self, Self::None) {
+            let clear = clipboard.clear_with();
+            #[cfg(target_os = "windows")]
+            if !unchanged() {
+                return;
+            }
+            clear.default()
+        } else {
+            let writer = clipboard.set();
+            #[cfg(target_os = "windows")]
+            let writer = {
+                use arboard::SetExtWindows;
+                if !unchanged() {
+                    return;
                 }
+                writer.exclude_from_history().exclude_from_cloud()
+            };
+            match self {
+                Self::Text(text) => writer.text(text),
+                Self::Image(img) => writer.image(img),
+                Self::None => unreachable!(),
             }
-            ClipboardBackup::Image {
-                width,
-                height,
-                bytes,
-            } => {
-                let img_data = ImageData {
-                    width,
-                    height,
-                    bytes: Cow::Owned(bytes),
-                };
-                #[cfg(target_os = "windows")]
-                let restored = {
-                    use arboard::SetExtWindows;
-                    clipboard
-                        .set()
-                        .exclude_from_history()
-                        .exclude_from_cloud()
-                        .image(img_data)
-                };
-                #[cfg(not(target_os = "windows"))]
-                let restored = clipboard.set_image(img_data);
-                if let Err(e) = restored {
-                    log::warn!("Failed to restore clipboard image: {}", e);
-                }
-            }
-            ClipboardBackup::None => {
-                // Nothing to restore; optionally clear clipboard
-                let _ = clipboard.clear();
-            }
+        };
+        if let Err(err) = result {
+            log::warn!("Failed to restore clipboard after injection: {err}");
         }
     }
 }
 
 /// Text injector for inserting recognized text into applications
+#[derive(Clone)]
 pub struct TextInjector {
     mode: TextInjectionMode,
     pre_paste_delay_ms: u64,
@@ -1072,8 +1035,9 @@ impl TextInjector {
         if text.is_empty() {
             return Ok(());
         }
-        self.guard.wait_until_ready()?;
-        self.inject_ready(text)
+        self.clone()
+            .with_guard(self.guard.for_dispatch()?)
+            .inject_ready(text)
     }
 
     pub(super) fn inject_ready(&self, text: &str) -> Result<(), InjectorError> {
@@ -1190,71 +1154,84 @@ impl TextInjector {
         let mut clipboard =
             Clipboard::new().map_err(|e| InjectorError::ClipboardError(e.to_string()))?;
 
-        // 1. Save current clipboard content (text or image)
-        let backup = ClipboardBackup::save(&mut clipboard);
-        log::debug!(
-            "Clipboard backup: {}",
-            match &backup {
-                ClipboardBackup::Text(t) => format!("text ({} chars)", t.len()),
-                ClipboardBackup::Image { width, height, .. } =>
-                    format!("image ({}x{})", width, height),
-                ClipboardBackup::None => "none".to_string(),
+        #[cfg(target_os = "windows")]
+        let before = crate::win_clipboard::sequence_number();
+        // A busy clipboard is not an empty one. A bridge never restores, so
+        // avoid fetching its potentially large or delayed previous payload.
+        let backup = (!self.skip_clipboard_restore)
+            .then(|| ClipboardBackup::save(&mut clipboard))
+            .transpose()?;
+
+        let writer = clipboard.set();
+        #[cfg(target_os = "windows")]
+        let writer = {
+            use arboard::SetExtWindows;
+            // The clipboard may change during a slow image backup or while
+            // waiting to acquire the writer. Don't overwrite a newer copy.
+            self.check_windows_paste(before)?;
+            if self.skip_clipboard_restore {
+                writer
+            } else {
+                writer.exclude_from_history().exclude_from_cloud()
             }
-        );
-
-        // 2. Set new text. Clipboard-bridge targets get it without the
-        // history exclusion; see `set_clipboard_text`.
-        set_clipboard_text(&mut clipboard, text, !self.skip_clipboard_restore)
+        };
+        writer
+            .text(text)
             .map_err(|e| InjectorError::ClipboardError(e.to_string()))?;
-        self.verify_clipboard_text(&mut clipboard, text)?;
+        #[cfg(target_os = "windows")]
+        let written = crate::win_clipboard::sequence_number();
+        #[cfg(not(target_os = "windows"))]
+        let written = text.to_owned();
+        let pasted = (|| {
+            self.verify_clipboard_text(&mut clipboard, text)?;
+            self.guard
+                .sleep(Duration::from_millis(self.pre_paste_delay_ms))?;
+            #[cfg(target_os = "windows")]
+            {
+                use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_V;
+                let shortcut = crate::win_clipboard::ClipboardShortcut::new(VK_V);
+                self.check_windows_paste(written)?;
+                self.tracked_input(|| shortcut.post().map_err(InjectorError::PasteCommandFailed))
+            }
+            #[cfg(not(target_os = "windows"))]
+            self.send_paste_command()
+        })();
 
-        // 3. Give the target a chance to observe the new clipboard content.
-        // Clipboard-bridge targets get a focus round-trip, which forces the
-        // announcement; plain targets just wait out the pre-paste delay.
-        if !self.run_focus_roundtrip_if_configured()? && self.pre_paste_delay_ms > 0 {
-            thread::sleep(Duration::from_millis(self.pre_paste_delay_ms));
+        if let Some(backup) = backup {
+            // A partial native call may already have delivered Ctrl+V. Give
+            // the target its usual time to consume the text in that case.
+            if matches!(pasted, Ok(()) | Err(InjectorError::PasteCommandFailed(_))) {
+                self.schedule_clipboard_restore(backup, written);
+            } else if clipboard.get_text().is_ok_and(|current| current == text) {
+                // On failure before dispatch, undo only our verified write.
+                backup.restore_if_unchanged(&mut clipboard, written);
+            }
         }
+        pasted
+    }
 
-        // 4. Send paste command
-        self.send_paste_command()?;
-
-        // 5. Schedule the clipboard restore off the injection critical path.
-        // The restore itself still waits `restore_delay_ms` for the target to
-        // consume the pasted payload, but blocking here would delay injection
-        // completion (and with it InjectDone / the HUD) by that whole delay
-        // on every pasteboard injection.
-        if self.skip_clipboard_restore {
-            log::debug!(
-                "Skipping clipboard restore for this target (configured as a variable-latency clipboard bridge)"
-            );
-        } else {
-            self.schedule_clipboard_restore(backup, text);
-        }
-
-        log::debug!("Injected {} characters via pasteboard", text.len());
-        Ok(())
+    #[cfg(target_os = "windows")]
+    fn check_windows_paste(&self, sequence: u32) -> Result<(), InjectorError> {
+        windows_paste::check(
+            &self.guard,
+            self.guard.paste_target,
+            sequence,
+            windows_paste::Target::current,
+            crate::win_clipboard::sequence_number,
+        )
     }
 
     /// Perform the activate-self → reactivate-target focus bounce if a
     /// round-trip target is configured. Returns `true` when a round-trip ran
     /// (its return wait replaces the plain pre-paste delay).
+    #[cfg(target_os = "macos")]
     fn run_focus_roundtrip_if_configured(&self) -> Result<bool, InjectorError> {
         let Some(target_pid) = self.focus_roundtrip_pid else {
             return Ok(false);
         };
 
-        #[cfg(target_os = "macos")]
-        {
-            self.focus_roundtrip_before_paste(target_pid)?;
-            Ok(true)
-        }
-
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = target_pid;
-            log::debug!("Focus round-trip is macOS-only; ignoring the configured target");
-            Ok(false)
-        }
+        self.focus_roundtrip_before_paste(target_pid)?;
+        Ok(true)
     }
 
     /// Bounce focus through VoiceX so the target's clipboard bridge re-reads
@@ -1436,7 +1413,10 @@ impl TextInjector {
                 }
             }
 
-            thread::sleep(Duration::from_millis(CLIPBOARD_WRITE_VERIFY_INTERVAL_MS));
+            if attempt + 1 < CLIPBOARD_WRITE_VERIFY_RETRIES {
+                self.guard
+                    .sleep(Duration::from_millis(CLIPBOARD_WRITE_VERIFY_INTERVAL_MS))?;
+            }
         }
 
         Err(InjectorError::ClipboardError(
@@ -1448,15 +1428,14 @@ impl TextInjector {
     ///
     /// The delay gives the paste target time to read the injected payload
     /// before we put the user's previous content back. The restore only fires
-    /// if the clipboard still holds the injected text, so anything the user
+    /// if the clipboard still belongs to this paste, so anything the user
     /// copied in the meantime wins. The thread re-acquires the global
     /// injection lock (see `inject_serialized`) before touching the clipboard
     /// so the restore cannot interleave with a newer injection's
     /// write → verify → paste sequence.
     #[cfg(not(target_os = "macos"))]
-    fn schedule_clipboard_restore(&self, backup: ClipboardBackup, injected_text: &str) {
+    fn schedule_clipboard_restore(&self, backup: ClipboardBackup, revision: ClipboardRevision) {
         let delay = Duration::from_millis(self.restore_delay_ms);
-        let injected_text = injected_text.to_string();
         thread::spawn(move || {
             thread::sleep(delay);
             let _guard = super::INJECTION_MUTEX
@@ -1469,31 +1448,8 @@ impl TextInjector {
                     return;
                 }
             };
-            Self::restore_clipboard_if_unchanged(&mut clipboard, backup, &injected_text);
+            backup.restore_if_unchanged(&mut clipboard, revision);
         });
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    fn restore_clipboard_if_unchanged(
-        clipboard: &mut Clipboard,
-        backup: ClipboardBackup,
-        injected_text: &str,
-    ) {
-        match clipboard.get_text() {
-            Ok(current) if current == injected_text => backup.restore(clipboard),
-            Ok(current) => {
-                log::info!(
-                    "Skipping clipboard restore because clipboard changed after injection ({} chars)",
-                    current.chars().count()
-                );
-            }
-            Err(err) => {
-                log::info!(
-                    "Skipping clipboard restore because clipboard is no longer readable after injection: {}",
-                    err
-                );
-            }
-        }
     }
 
     fn inject_via_typing(&self, text: &str) -> Result<(), InjectorError> {
@@ -1552,30 +1508,11 @@ impl TextInjector {
         }
     }
 
+    #[cfg(not(target_os = "windows"))]
     fn send_paste_command(&self) -> Result<(), InjectorError> {
         #[cfg(target_os = "macos")]
         {
             return self.send_paste_command_macos();
-        }
-
-        #[cfg(target_os = "windows")]
-        {
-            let mut enigo = Enigo::new(&Settings::default()).map_err(|e| {
-                InjectorError::PasteCommandFailed(format!("Failed to create Enigo: {e}"))
-            })?;
-            self.tracked_input(|| {
-                enigo
-                    .key(EnigoKey::Control, Direction::Press)
-                    .map_err(|e| InjectorError::PasteCommandFailed(format!("{e}")))?;
-                enigo
-                    .key(EnigoKey::V, Direction::Click)
-                    .map_err(|e| InjectorError::PasteCommandFailed(format!("{e}")))?;
-                enigo
-                    .key(EnigoKey::Control, Direction::Release)
-                    .map_err(|e| InjectorError::PasteCommandFailed(format!("{e}")))?;
-                Ok(())
-            })?;
-            return Ok(());
         }
 
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]

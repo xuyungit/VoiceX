@@ -1076,6 +1076,9 @@ impl AudioCaptureService {
                     (*s as f32 / u16::MAX as f32) * 2.0 - 1.0
                 })
             }
+            SampleFormat::I24 => {
+                Self::build_typed_stream::<cpal::I24, _>(device, config, producer, i24_to_f32)
+            }
             SampleFormat::I32 => {
                 Self::build_typed_stream::<i32, _>(device, config, producer, |s| {
                     *s as f32 / i32::MAX as f32
@@ -1137,6 +1140,11 @@ impl AudioCaptureService {
 
         Ok(stream)
     }
+}
+
+// CPAL has already aligned WASAPI's 24 significant bits in the I24 value.
+fn i24_to_f32(sample: &cpal::I24) -> f32 {
+    cpal::Sample::to_sample(*sample)
 }
 
 fn process_input<T, F>(data: &[T], channels: usize, producer: &mut CallbackProducer, to_f32: F)
@@ -1525,6 +1533,35 @@ mod opus_finalization_tests {
         let decoded = crate::asr::ogg_decoder::decode_ogg_opus_to_pcm16k(&path).unwrap();
         assert!(!decoded.is_empty());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn i24_input_preserves_signal_level_and_checks_silence_before_downmix() {
+        let (tx, rx) = std_mpsc::channel();
+        let state = Arc::new(CallbackState::new(8_000));
+        let (mut producer, notice) = CallbackProducer::new(tx, state, "Mic".into());
+        let sample = |value| cpal::I24::new(value).unwrap();
+        process_input(&vec![sample(0); 8_000 * 5], 1, &mut producer, i24_to_f32);
+        assert_eq!(notice.borrow().as_deref(), Some("Mic"));
+        assert!(
+            matches!(rx.try_recv(), Ok(WorkerCommand::Frame(pcm)) if pcm.iter().all(|&s| s == 0))
+        );
+
+        process_input(&[sample(1), sample(-1)], 2, &mut producer, i24_to_f32);
+        assert!(notice.borrow().is_none());
+        assert!(matches!(rx.try_recv(), Ok(WorkerCommand::Frame(pcm)) if pcm == [0]));
+
+        let data = [
+            sample(-8_388_608),
+            sample(-4_194_304),
+            sample(4_194_304),
+            sample(8_388_607),
+        ];
+        process_input(&data, 1, &mut producer, i24_to_f32);
+        let WorkerCommand::Frame(pcm) = rx.try_recv().unwrap() else {
+            panic!("expected PCM")
+        };
+        assert_eq!(pcm, [-32767, -16383, 16383, 32766]);
     }
 
     #[test]

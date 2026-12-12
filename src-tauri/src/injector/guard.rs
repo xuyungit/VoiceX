@@ -1,7 +1,6 @@
 //! Preconditions for sending input, without reading the destination's text.
 
 use std::sync::Arc;
-#[cfg(any(target_os = "macos", test))]
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
@@ -11,7 +10,6 @@ use core_graphics::event_source::CGEventSourceStateID;
 
 use super::InjectorError;
 
-#[cfg(any(target_os = "macos", test))]
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 #[cfg(target_os = "macos")]
 const MODIFIER_RELEASE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -36,6 +34,8 @@ extern "C" {
 #[derive(Clone)]
 pub struct InjectionGuard {
     cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
+    #[cfg(target_os = "windows")]
+    pub(super) paste_target: Option<super::windows_paste::Target>,
 }
 
 impl Default for InjectionGuard {
@@ -48,6 +48,8 @@ impl InjectionGuard {
     pub fn new(cancelled: impl Fn() -> bool + Send + Sync + 'static) -> Self {
         Self {
             cancelled: Arc::new(cancelled),
+            #[cfg(target_os = "windows")]
+            paste_target: None,
         }
     }
 
@@ -72,6 +74,17 @@ impl InjectionGuard {
             return Err(InjectorError::ModifiersHeld);
         }
         Ok(())
+    }
+
+    /// Bind the destination after queueing, just before resolving per-app
+    /// settings. Focus during recording does not constrain the destination.
+    pub(super) fn for_dispatch(&self) -> Result<Self, InjectorError> {
+        self.wait_until_ready()?;
+        Ok(Self {
+            cancelled: self.cancelled.clone(),
+            #[cfg(target_os = "windows")]
+            paste_target: super::windows_paste::Target::current(),
+        })
     }
 
     pub(super) fn wait_until_ready(&self) -> Result<(), InjectorError> {
@@ -113,7 +126,6 @@ impl InjectionGuard {
     }
 
     /// Keep waits cancellable, including while a clipboard bridge cycles focus.
-    #[cfg(any(target_os = "macos", test))]
     pub(super) fn sleep(&self, duration: Duration) -> Result<(), InjectorError> {
         let deadline = Instant::now() + duration;
         loop {

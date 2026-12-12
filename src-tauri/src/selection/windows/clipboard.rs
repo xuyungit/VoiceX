@@ -18,7 +18,6 @@
 //! clipboard, so there is no window between the two for a clipboard manager
 //! to write into — the window macOS has to check `changeCount` across.
 
-use std::mem::size_of;
 use std::ptr::null_mut;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -28,9 +27,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     DeleteEnhMetaFile, GetEnhMetaFileBits, SetEnhMetaFileBits,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN,
-    VK_SHIFT,
+    GetAsyncKeyState, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 
 use crate::selection::windows_rules::{accumulate_snapshot_bytes, plan_formats, FormatPlan};
@@ -274,7 +271,9 @@ pub fn read_via_copy(
     // is itself a clipboard write and moves the number.
     let sequence_before = sequence_number();
 
-    post_copy_shortcut()?;
+    crate::win_clipboard::ClipboardShortcut::new(VK_C)
+        .post()
+        .map_err(SelectionError::Internal)?;
 
     let deadline = Instant::now() + Duration::from_millis(COPY_TIMEOUT_MS);
     loop {
@@ -360,52 +359,4 @@ fn watch_for_late_copy(snapshot: ClipboardSnapshot, sequence_before: u32) {
     if let Err(err) = spawned {
         log::warn!("Could not watch for a late copy; the clipboard may hold the selection: {err}");
     }
-}
-
-/// One keyboard event for `SendInput`. The scan code goes along with the
-/// virtual key: applications that look at scan codes (remote-desktop clients,
-/// some Java and game-engine UIs) otherwise see a key with no physical
-/// identity.
-fn key_input(key: VIRTUAL_KEY, up: bool) -> INPUT {
-    let scan = unsafe { MapVirtualKeyW(u32::from(key), MAPVK_VK_TO_VSC) } as u16;
-    INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: key,
-                wScan: scan,
-                dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
-                time: 0,
-                dwExtraInfo: 0,
-            },
-        },
-    }
-}
-
-/// Ctrl+C by virtual key, so it is Copy on every keyboard layout: Dvorak and
-/// AZERTY move the C key, but accelerators match on `VK_C`, not on position.
-/// One `SendInput` call keeps the four events contiguous — nothing the user
-/// types can land between them.
-fn post_copy_shortcut() -> Result<(), SelectionError> {
-    let inputs = [
-        key_input(VK_CONTROL, false),
-        key_input(VK_C, false),
-        key_input(VK_C, true),
-        key_input(VK_CONTROL, true),
-    ];
-    let sent = unsafe {
-        SendInput(
-            inputs.len() as u32,
-            inputs.as_ptr(),
-            size_of::<INPUT>() as i32,
-        )
-    };
-    if sent as usize != inputs.len() {
-        return Err(SelectionError::Internal(format!(
-            "SendInput delivered {sent} of {} key events (error {})",
-            inputs.len(),
-            unsafe { GetLastError() }
-        )));
-    }
-    Ok(())
 }

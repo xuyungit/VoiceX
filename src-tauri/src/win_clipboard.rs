@@ -1,16 +1,12 @@
-//! Direct Win32 clipboard access for the reading feature.
-//!
-//! `arboard` covers plain text and images, which is all the dictation injector
-//! needs. Reading needs what it hides: the clipboard sequence number (how the
-//! copy fallback knows a copy landed), every format on the clipboard (what a
-//! fail-closed snapshot has to capture), and whether one particular registered
-//! format is present (how a password manager marks a secret). Both callers —
-//! `selection`'s copy fallback and `tts::clipboard_text` — go through here.
+//! Shared Windows clipboard access and shortcuts for reading and dictation.
+//! The clipboard sequence number identifies changes even for identical text.
+//! Selection also needs a complete snapshot of the available formats.
 //!
 //! The clipboard is a single, system-wide lock: whoever has it open blocks
 //! everyone else, so [`OpenClipboard`] is held only as long as a scope needs
 //! it and opening retries briefly instead of failing on the first refusal.
 
+use std::mem::size_of;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -22,6 +18,10 @@ use windows_sys::Win32::System::DataExchange::{
 };
 use windows_sys::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+    MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_CONTROL,
 };
 
 /// `CF_UNICODETEXT`. Spelled out rather than imported so this module and the
@@ -211,5 +211,68 @@ pub fn alloc_global(bytes: &[u8]) -> Result<HGLOBAL, String> {
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer, bytes.len());
         GlobalUnlock(memory);
         Ok(memory)
+    }
+}
+
+/// One keyboard event for `SendInput`. The scan code goes along with the
+/// virtual key: applications that look at scan codes (remote-desktop clients,
+/// some Java and game-engine UIs) otherwise see a key with no physical
+/// identity.
+fn key_input(key: VIRTUAL_KEY, up: bool) -> INPUT {
+    let scan = unsafe { MapVirtualKeyW(u32::from(key), MAPVK_VK_TO_VSC) } as u16;
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: key,
+                wScan: scan,
+                dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+/// Prepare the whole shortcut before checking the paste destination. A single
+/// SendInput call keeps user keystrokes out of the middle of Ctrl+C or Ctrl+V.
+pub struct ClipboardShortcut([INPUT; 4]);
+
+impl ClipboardShortcut {
+    pub fn new(key: VIRTUAL_KEY) -> Self {
+        Self([
+            key_input(VK_CONTROL, false),
+            key_input(key, false),
+            key_input(key, true),
+            key_input(VK_CONTROL, true),
+        ])
+    }
+
+    pub fn post(self) -> Result<(), String> {
+        let count = self.0.len() as u32;
+        let sent = unsafe { SendInput(count, self.0.as_ptr(), size_of::<INPUT>() as i32) };
+        if sent != count {
+            let error = unsafe { GetLastError() };
+            // Only release keys whose key-down was accepted. Never retry
+            // the shortcut itself: the target may already have acted on it.
+            let release = match sent {
+                1 | 3 => &self.0[3..],
+                2 => &self.0[2..],
+                _ => &[],
+            };
+            if !release.is_empty() {
+                let pending = release.len() as u32;
+                let released = unsafe {
+                    SendInput(pending, release.as_ptr(), size_of::<INPUT>() as i32)
+                };
+                if released != pending {
+                    log::warn!("SendInput released {released} of {pending} pending clipboard shortcut keys");
+                }
+            }
+            return Err(format!(
+                "SendInput delivered {sent} of {count} key events (error {error})"
+            ));
+        }
+        Ok(())
     }
 }

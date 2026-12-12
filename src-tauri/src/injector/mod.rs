@@ -3,6 +3,8 @@
 mod clipboard;
 mod guard;
 mod receipt;
+#[cfg(any(target_os = "windows", test))]
+mod windows_paste;
 
 pub use clipboard::{InjectorError, TextInjectionMode, TextInjector};
 pub use guard::InjectionGuard;
@@ -75,14 +77,14 @@ pub fn inject_serialized_with_resolver(
         if text.is_empty() {
             return Ok(());
         }
-        guard.wait_until_ready()?;
+        let guard = guard.for_dispatch()?;
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         crate::post_edit::coordinator::dispatch_boundary();
-        let injector = resolve().with_guard(guard.clone());
+        let injector = resolve();
         // Foreground-app lookup may wait on the main thread. Cancellation
         // during that lookup must also prevent native Windows input.
         guard.check_cancelled()?;
-        injector.inject_ready(text)
+        injector.with_guard(guard).inject_ready(text)
     })
 }
 
@@ -98,16 +100,16 @@ pub fn inject_serialized_with_receipt(
         if text.is_empty() {
             return Err(InjectorError::EmptyText);
         }
-        guard.wait_until_ready()?;
+        let guard = guard.for_dispatch()?;
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         crate::post_edit::coordinator::dispatch_boundary();
         let (injector, resolved_app) = resolve();
         tracker.resolved_app(resolved_app);
-        let injector = injector
-            .with_guard(guard.clone())
-            .with_dispatch_tracker(tracker.clone());
         guard.check_cancelled()?;
-        injector.inject_ready(text)
+        injector
+            .with_guard(guard)
+            .with_dispatch_tracker(tracker.clone())
+            .inject_ready(text)
     });
     if let Err(ref error) = result {
         log::warn!("Text injection failed: {}", error);
