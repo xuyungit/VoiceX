@@ -134,6 +134,19 @@ fn main() {
         }
     }
 
+    // Preserve the Rust &str constants without parsing JSON on settings reads.
+    println!("cargo:rerun-if-changed=../src/shared/defaultPrompts.json");
+    let prompts: serde_json::Value =
+        serde_json::from_str(include_str!("../src/shared/defaultPrompts.json"))
+            .expect("invalid defaultPrompts.json");
+    for key in ["assistant", "translation", "ttsTranslate", "ttsPreprocess"] {
+        let text = prompts[key]["zh"]
+            .as_str()
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_else(|| panic!("missing default prompt {key}.zh"));
+        fs::write(out_dir.join(format!("{key}.zh.txt")), text).unwrap();
+    }
+
     println!("cargo:rerun-if-changed=icons/");
     println!("cargo:rerun-if-changed=proto/");
 }

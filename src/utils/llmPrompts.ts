@@ -1,7 +1,7 @@
 import PROMPTS from '../shared/defaultPrompts.json'
 import type { ResolvedLocale } from '../i18n'
 
-export type PromptKind = 'assistant' | 'translation' | 'ttsTranslate' | 'ttsPreprocess'
+export type PromptKind = keyof typeof PROMPTS
 
 export function getDefaultPrompt(kind: PromptKind, locale: ResolvedLocale): string {
   const pair = PROMPTS[kind]
