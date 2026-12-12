@@ -276,7 +276,6 @@ function installFixture(usage) {
           return items
         }
         case 'get_model_usage_stats': return buildDemoModelStats(args.scope || 'all')
-        case 'get_overview_devices': return structuredClone(demoDevices)
         case 'get_app_icons': return {}
         case 'autostart_status': return autostartState
         case 'autostart_set': autostartState = args.enabled ? 'enabled' : 'disabled'; return autostartState

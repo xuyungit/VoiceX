@@ -1,7 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import type { OverviewDeviceSyncInfo } from './history'
 
 export interface SyncState {
     lastSeq: number
@@ -15,6 +14,14 @@ export interface SyncState {
 export interface SyncStateResponse {
     state: SyncState
     deviceId: string
+}
+
+interface OverviewDeviceSyncInfo {
+    deviceId: string
+    deviceName: string
+    platform: string
+    isLocal: boolean
+    lastSyncedAt: string | null
 }
 
 export interface SyncV2StatusSnapshot {

@@ -4,7 +4,7 @@ use crate::services::sync_service::SyncService;
 use crate::storage::{
     AppUsageRange, AppUsageStat, DailyActivityResponse, HistoryRecord, HistoryRecordType, UsageStats,
 };
-use crate::sync_v2::store::{ModelUsageResponse, OverviewDeviceSyncInfo, OverviewScope};
+use crate::sync_v2::store::{ModelUsageResponse, OverviewScope};
 use tauri::State;
 
 /// Allocate a search generation and cancel older reads without touching the writer.
@@ -182,20 +182,6 @@ pub async fn get_model_usage_stats(
                 range,
                 today,
             )
-        })
-        .map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-/// List known synced devices and their most recent sync time for Overview.
-#[tauri::command]
-pub async fn get_overview_devices() -> Result<Vec<OverviewDeviceSyncInfo>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let device_id = crate::storage::get_or_create_device_id().map_err(|e| e.to_string())?;
-        crate::storage::with_db(|conn| {
-            crate::sync_v2::store::get_overview_devices_in(conn, &device_id)
         })
         .map_err(|e| e.to_string())
     })

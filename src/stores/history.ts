@@ -24,14 +24,6 @@ export interface ModelUsageResponse {
     undatedCount: number
 }
 
-export interface OverviewDeviceSyncInfo {
-    deviceId: string
-    deviceName: string
-    platform: string
-    isLocal: boolean
-    lastSyncedAt: string | null
-}
-
 export interface HistoryRecord {
     id: string
     timestamp: string
@@ -156,7 +148,6 @@ export const useHistoryStore = defineStore('history', () => {
     const allAppsForFilter = ref<AppUsageStat[]>([])
     const dailyActivity = ref<DailyActivityResponse | null>(null)
     const modelStats = ref(emptyModelStats())
-    const overviewDevices = ref<OverviewDeviceSyncInfo[]>([])
 
     // A panel can reuse its pending or completed request until a refresh or
     // range change. A failed load can be retried on the next visit.
@@ -202,25 +193,6 @@ export const useHistoryStore = defineStore('history', () => {
     const serverRowCount = () => records.value.filter(record => !extras.has(record.id)).length
     const newestFirst = (a: HistoryRecord, b: HistoryRecord) =>
         a.timestamp === b.timestamp ? (a.id < b.id ? 1 : -1) : (a.timestamp < b.timestamp ? 1 : -1)
-
-    // Computed: group records by date
-    const recordsByDate = computed(() => {
-        const groups: Record<string, HistoryRecord[]> = {}
-
-        for (const record of records.value) {
-            const date = new Date(record.timestamp).toLocaleDateString('zh-CN', {
-                year: 'numeric',
-                month: 'long',
-                day: 'numeric'
-            })
-            if (!groups[date]) {
-                groups[date] = []
-            }
-            groups[date].push(record)
-        }
-
-        return groups
-    })
 
     const formatStats = (source: UsageStats) => {
         const totalDurationMs = source?.totalDurationMs ?? 0
@@ -345,14 +317,6 @@ export const useHistoryStore = defineStore('history', () => {
         } catch (error) {
             request.failed()
             console.error('Failed to load model usage stats:', error)
-        }
-    }
-
-    async function loadOverviewDevices() {
-        try {
-            overviewDevices.value = await invoke<OverviewDeviceSyncInfo[]>('get_overview_devices')
-        } catch (error) {
-            console.error('Failed to load overview devices:', error)
         }
     }
 
@@ -520,10 +484,6 @@ export const useHistoryStore = defineStore('history', () => {
         await navigator.clipboard.writeText(text)
     }
 
-    const hasOriginal = (record: HistoryRecord) => {
-        return !!(record.originalText && record.originalText.length > 0)
-    }
-
     return {
         records,
         stats,
@@ -546,9 +506,7 @@ export const useHistoryStore = defineStore('history', () => {
         allAppsForFilter,
         dailyActivity,
         modelStats,
-        overviewDevices,
         setSearch,
-        recordsByDate,
         formattedStats,
         formattedLocalStats,
         loadStats,
@@ -559,13 +517,11 @@ export const useHistoryStore = defineStore('history', () => {
         loadAllAppsForFilter,
         loadDailyActivity,
         loadModelStats,
-        loadOverviewDevices,
         setOverviewScope,
         loadHistory,
         deleteRecord,
         setFinalText,
-        copyText,
-        hasOriginal
+        copyText
     }
 })
 
