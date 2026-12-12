@@ -116,7 +116,6 @@ pub struct AppState {
     // Control flags
     is_hotkey_down: bool,
     hands_free_stop_armed: bool,
-    did_receive_audio: bool,
 
     // Configuration
     pub(crate) hold_threshold_ms: u64,
@@ -180,7 +179,6 @@ impl AppState {
             terminal_asr_failure: None,
             is_hotkey_down: false,
             hands_free_stop_armed: false,
-            did_receive_audio: false,
             hold_threshold_ms: 1000,
             max_recording_minutes: 5,
             max_recording_countdown: None,
@@ -448,7 +446,6 @@ impl AppState {
         self.terminal_asr_failure = None;
         self.is_hotkey_down = false;
         self.hands_free_stop_armed = false;
-        self.did_receive_audio = false;
         self.max_recording_countdown = None;
         self.final_injected = false;
         self.has_final_result = false;

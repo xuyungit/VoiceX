@@ -71,9 +71,6 @@ impl AsrEvent {
 /// ASR error types
 #[derive(Debug, thiserror::Error)]
 pub enum AsrError {
-    #[error("Not connected to ASR service")]
-    NotConnected,
-
     #[error("Connection failed: {0}")]
     ConnectionFailed(String),
 
@@ -159,7 +156,6 @@ pub struct AsrFailure {
     pub technical_message: String,
     pub display_message: String,
     pub retryable: bool,
-    pub retry_after_ms: Option<u64>,
 }
 
 impl AsrError {
@@ -187,7 +183,6 @@ impl AsrError {
 
     pub fn root_message(&self) -> String {
         match self.root_cause() {
-            Self::NotConnected => "Not connected to ASR service".to_string(),
             Self::ConnectionFailed(message)
             | Self::ServerError(message)
             | Self::ProtocolError(message)
@@ -225,7 +220,6 @@ impl AsrFailure {
             technical_message: reason.into(),
             display_message: build_display_message(provider, phase, AsrFailureKind::Config),
             retryable: false,
-            retry_after_ms: None,
         }
     }
 
@@ -234,7 +228,7 @@ impl AsrFailure {
         let technical_message = error.root_message();
         let lower = technical_message.to_lowercase();
 
-        let (kind, retryable, retry_after_ms) = classify_failure(error.root_cause(), &lower);
+        let (kind, retryable) = classify_failure(error.root_cause(), &lower);
         let display_message = format_display_message(provider, phase, kind, &lower);
 
         Self {
@@ -244,14 +238,13 @@ impl AsrFailure {
             technical_message,
             display_message,
             retryable,
-            retry_after_ms,
         }
     }
 
     pub fn from_raw_reason(provider: AsrProviderType, phase: AsrPhase, reason: &str) -> Self {
         let technical_message = reason.to_string();
         let lower = technical_message.to_lowercase();
-        let (kind, retryable, retry_after_ms) = classify_message(&lower, false);
+        let (kind, retryable) = classify_message(&lower, false);
         let display_message = format_display_message(provider, phase, kind, &lower);
 
         Self {
@@ -261,7 +254,6 @@ impl AsrFailure {
             technical_message,
             display_message,
             retryable,
-            retry_after_ms,
         }
     }
 }
@@ -317,17 +309,16 @@ fn format_display_message(
     }
 }
 
-fn classify_failure(error: &AsrError, lower: &str) -> (AsrFailureKind, bool, Option<u64>) {
+fn classify_failure(error: &AsrError, lower: &str) -> (AsrFailureKind, bool) {
     match error {
-        AsrError::NotConnected => (AsrFailureKind::NetworkTransient, true, None),
-        AsrError::FinalTranscriptTimeout(_) => (AsrFailureKind::FinalTranscriptTimeout, false, None),
-        AsrError::CompressionFailed(_) => (AsrFailureKind::Protocol, false, None),
+        AsrError::FinalTranscriptTimeout(_) => (AsrFailureKind::FinalTranscriptTimeout, false),
+        AsrError::CompressionFailed(_) => (AsrFailureKind::Protocol, false),
         AsrError::ProtocolError(_) => {
-            let (kind, retryable, retry_after_ms) = classify_message(lower, false);
+            let (kind, retryable) = classify_message(lower, false);
             if kind == AsrFailureKind::Unknown {
-                (AsrFailureKind::Protocol, false, None)
+                (AsrFailureKind::Protocol, false)
             } else {
-                (kind, retryable, retry_after_ms)
+                (kind, retryable)
             }
         }
         AsrError::ConnectionFailed(_) => classify_message(lower, true),
@@ -339,12 +330,12 @@ fn classify_failure(error: &AsrError, lower: &str) -> (AsrFailureKind, bool, Opt
 fn classify_message(
     lower: &str,
     assume_network_for_connection_errors: bool,
-) -> (AsrFailureKind, bool, Option<u64>) {
+) -> (AsrFailureKind, bool) {
     // File/decode diagnostics can be wrapped in a provider's "ASR failed" prefix.
     // They must not become provider capability/network errors (or HTTP codes
     // accidentally extracted from a filename).
     if is_audio_read_error(lower) || is_audio_decode_error(lower) {
-        return (AsrFailureKind::AudioFile, false, None);
+        return (AsrFailureKind::AudioFile, false);
     }
     let status = http_status(lower);
     if lower.contains("proxy")
@@ -362,21 +353,21 @@ fn classify_message(
                 ],
             ))
     {
-        return (AsrFailureKind::Config, false, None);
+        return (AsrFailureKind::Config, false);
     }
 
     // Numeric codes are meaningful only in an explicit status field, never in
     // a request ID, URL, duration or arbitrary provider diagnostic text.
     match status {
-        Some(401 | 403) => return (AsrFailureKind::Auth, false, None),
-        Some(402 | 429) => return (AsrFailureKind::RateLimited, true, None),
-        Some(413) => return (AsrFailureKind::AudioLimitExceeded, false, None),
-        Some(500 | 502 | 503 | 504) => return (AsrFailureKind::ProviderUnavailable, true, None),
+        Some(401 | 403) => return (AsrFailureKind::Auth, false),
+        Some(402 | 429) => return (AsrFailureKind::RateLimited, true),
+        Some(413) => return (AsrFailureKind::AudioLimitExceeded, false),
+        Some(500 | 502 | 503 | 504) => return (AsrFailureKind::ProviderUnavailable, true),
         _ => {}
     }
 
     if is_empty_result_lower(lower) {
-        return (AsrFailureKind::EmptyResult, false, None);
+        return (AsrFailureKind::EmptyResult, false);
     }
 
     if (lower.contains("audio duration") && lower.contains("exceeds")) || contains_any(
@@ -393,7 +384,7 @@ fn classify_message(
             "exceeds maximum",
         ],
     ) {
-        return (AsrFailureKind::AudioLimitExceeded, false, None);
+        return (AsrFailureKind::AudioLimitExceeded, false);
     }
 
     if contains_any(
@@ -414,7 +405,7 @@ fn classify_message(
             "invalid access token",
         ],
     ) {
-        return (AsrFailureKind::Auth, false, None);
+        return (AsrFailureKind::Auth, false);
     }
 
     if contains_any(
@@ -441,7 +432,7 @@ fn classify_message(
             "不支持当前",
         ],
     ) {
-        return (AsrFailureKind::Config, false, None);
+        return (AsrFailureKind::Config, false);
     }
 
     if contains_any(
@@ -467,7 +458,7 @@ fn classify_message(
             "arrearage",
         ],
     ) {
-        return (AsrFailureKind::RateLimited, true, None);
+        return (AsrFailureKind::RateLimited, true);
     }
 
     if contains_any(
@@ -484,7 +475,7 @@ fn classify_message(
             "stayed in processing for too long",
         ],
     ) {
-        return (AsrFailureKind::ProviderUnavailable, true, None);
+        return (AsrFailureKind::ProviderUnavailable, true);
     }
 
     if contains_any(
@@ -511,7 +502,7 @@ fn classify_message(
         ],
     ) || assume_network_for_connection_errors
     {
-        return (AsrFailureKind::NetworkTransient, true, None);
+        return (AsrFailureKind::NetworkTransient, true);
     }
 
     if contains_any(
@@ -523,10 +514,10 @@ fn classify_message(
             "not available on windows",
         ],
     ) {
-        return (AsrFailureKind::Unsupported, false, None);
+        return (AsrFailureKind::Unsupported, false);
     }
 
-    (AsrFailureKind::Unknown, false, None)
+    (AsrFailureKind::Unknown, false)
 }
 
 fn build_display_message(
