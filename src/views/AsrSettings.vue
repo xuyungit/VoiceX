@@ -87,10 +87,7 @@ watch(() => [
   onCleanup(() => window.clearTimeout(timer))
 })
 
-onMounted(() => {
-  refreshColiStatus()
-  refreshSonioxDebugStatus()
-})
+onMounted(refreshColiStatus)
 
 // --- Provider selection ---
 // The `qwen-asr` CLI this provider drives builds against Accelerate/vDSP by
@@ -112,26 +109,25 @@ const asrProviderType = computed({
   }
 })
 
-const isVolcengine = computed(() => settingsStore.settings.asrProviderType === 'volcengine')
-const isGoogle = computed(() => settingsStore.settings.asrProviderType === 'google')
-const isFunAsr = computed(() => settingsStore.settings.asrProviderType === 'funasr')
-const isQwen = computed(() => settingsStore.settings.asrProviderType === 'qwen')
-const isGemini = computed(() => settingsStore.settings.asrProviderType === 'gemini')
-const isCohere = computed(() => settingsStore.settings.asrProviderType === 'cohere')
-const isDeepSeek = computed(() => settingsStore.settings.asrProviderType === 'deepseek')
-const isOpenAI = computed(() => settingsStore.settings.asrProviderType === 'openai')
-const isElevenLabs = computed(() => settingsStore.settings.asrProviderType === 'elevenlabs')
-const isSoniox = computed(() => settingsStore.settings.asrProviderType === 'soniox')
-const isStepAudio = computed(() => settingsStore.settings.asrProviderType === 'stepaudio')
-const isMimo = computed(() => settingsStore.settings.asrProviderType === 'mimo')
-const localEngine = computed(() => {
-  if (asrProviderType.value === 'qwen-local') return 'qwen'
-  if (asrProviderType.value === 'transcribe-local') return 'transcribe'
-  return null
-})
-const isColi = computed(() => settingsStore.settings.asrProviderType === 'coli')
-const diagnosticsEnabled = computed(() => settingsStore.settings.enableDiagnostics)
+// Coli and the two managed engines take provider-specific props.
+const providerPanels = {
+  volcengine: AsrVolcengineSettings,
+  google: AsrGoogleSettings,
+  funasr: AsrFunAsrSettings,
+  qwen: AsrQwenSettings,
+  gemini: AsrGeminiSettings,
+  cohere: AsrCohereSettings,
+  deepseek: AsrDeepSeekSettings,
+  baidu: AsrBaiduSettings,
+  tencent: AsrTencentSettings,
+  openai: AsrOpenAISettings,
+  elevenlabs: AsrElevenLabsSettings,
+  soniox: AsrSonioxSettings,
+  stepaudio: AsrStepAudioSettings,
+  mimo: AsrMimoSettings
+}
 
+const showSonioxDebug = computed(() => asrProviderType.value === 'soniox' && settingsStore.settings.enableDiagnostics)
 const dictionaryPolicy = computed(() => ASR_DICTIONARY_POLICIES[asrProviderType.value])
 const tencentHotwordLimit = computed(() =>
   findAsrModel('tencent', settingsStore.settings.tencentAsrModel)?.maxHotwords
@@ -144,12 +140,6 @@ const dictionaryEnabled = computed({
   })
 })
 
-watch([diagnosticsEnabled, isSoniox], ([enabled, soniox]) => {
-  if (enabled && soniox) {
-    refreshSonioxDebugStatus()
-  }
-})
-
 const providerOptions = computed(() => {
   const coliDetected = coliStatus.value?.available ?? false
   const coliLabel = coliDetected
@@ -160,23 +150,23 @@ const providerOptions = computed(() => {
 
   return buildAsrProviderOptions(t, {
     coliLabel,
-    coliDisabled: !coliDetected && settingsStore.settings.asrProviderType !== 'coli',
+    coliDisabled: !coliDetected && asrProviderType.value !== 'coli',
     qwenLocalLabel: qwenLocalUnsupported ? t('asr.providerQwenLocalUnsupported') : undefined,
     // Still selectable if it somehow already is the provider — a config synced
     // from a Mac can name it — so the picker keeps showing what is in effect.
     qwenLocalDisabled:
-      qwenLocalUnsupported && settingsStore.settings.asrProviderType !== 'qwen-local'
+      qwenLocalUnsupported && asrProviderType.value !== 'qwen-local'
   })
 })
 
 // Reachable only through a synced or hand-edited config; the picker cannot get
 // here on its own.
 const showQwenLocalUnsupportedWarning = computed(
-  () => qwenLocalUnsupported && settingsStore.settings.asrProviderType === 'qwen-local'
+  () => qwenLocalUnsupported && asrProviderType.value === 'qwen-local'
 )
 
 const showColiUnavailableWarning = computed(() =>
-  settingsStore.settings.asrProviderType === 'coli' &&
+  asrProviderType.value === 'coli' &&
   !coliStatusLoading.value &&
   !!coliStatus.value &&
   !coliStatus.value.available
@@ -255,24 +245,23 @@ function toggleProbeAudioPlayback() {
   return probeAudio.togglePlayback('probe')
 }
 
-async function refreshSonioxDebugStatus() {
-  if (!diagnosticsEnabled.value) {
-    sonioxDebugStatus.value = null
-    sonioxDebugError.value = ''
-    return
-  }
+watch(showSonioxDebug, async (visible, _previous, onCleanup) => {
+  sonioxDebugStatus.value = null
+  sonioxDebugError.value = ''
+  if (!visible) return
 
+  let active = true
+  onCleanup(() => { active = false })
   try {
-    sonioxDebugStatus.value = await invoke<SonioxDebugHarnessStatus>('get_soniox_debug_harness_status')
-    sonioxDebugError.value = ''
-    sonioxFaultMode.value = sonioxDebugStatus.value.faultMode ?? 'none'
-    if (sonioxDebugStatus.value.mockScenario) {
-      sonioxMockScenario.value = sonioxDebugStatus.value.mockScenario
-    }
+    const status = await invoke<SonioxDebugHarnessStatus>('get_soniox_debug_harness_status')
+    if (!active) return
+    sonioxDebugStatus.value = status
+    sonioxFaultMode.value = status.faultMode ?? 'none'
+    if (status.mockScenario) sonioxMockScenario.value = status.mockScenario
   } catch (error) {
-    sonioxDebugError.value = error instanceof Error ? error.message : String(error)
+    if (active) sonioxDebugError.value = error instanceof Error ? error.message : String(error)
   }
-}
+}, { immediate: true })
 
 async function startSonioxMockServer() {
   sonioxDebugLoading.value = true
@@ -376,7 +365,7 @@ async function clearSonioxDebugOverrides() {
         :disabled="dictionaryPolicy.channel === 'unsupported'">
         <template #status>
           <span>{{ t(`asr.dictionaryChannel_${dictionaryPolicy.channel}`) }}</span>
-          <span v-if="isGemini">{{ t('asr.dictionaryGeminiNote') }}</span>
+          <span v-if="asrProviderType === 'gemini'">{{ t('asr.dictionaryGeminiNote') }}</span>
           <span v-if="asrProviderType === 'tencent' && tencentHotwordLimit">
             {{ t('asr.dictionaryTencentNote', { count: tencentHotwordLimit }) }}
           </span>
@@ -394,30 +383,21 @@ async function clearSonioxDebugOverrides() {
     </SettingsSection>
 
     <!-- Provider-specific configuration -->
-    <AsrVolcengineSettings v-if="isVolcengine" />
-    <AsrGoogleSettings v-if="isGoogle" />
-    <AsrFunAsrSettings v-if="isFunAsr" />
-    <AsrQwenSettings v-if="isQwen" />
-    <AsrGeminiSettings v-if="isGemini" />
-    <AsrCohereSettings v-if="isCohere" />
-    <AsrDeepSeekSettings v-if="isDeepSeek" />
-    <AsrBaiduSettings v-if="asrProviderType === 'baidu'" />
-    <AsrTencentSettings v-if="asrProviderType === 'tencent'" />
-    <AsrOpenAISettings v-if="isOpenAI" />
-    <AsrElevenLabsSettings v-if="isElevenLabs" />
-    <AsrSonioxSettings v-if="isSoniox" />
-    <AsrStepAudioSettings v-if="isStepAudio" />
-    <AsrMimoSettings v-if="isMimo" />
-    <AsrLocalSettings v-if="localEngine" :key="localEngine" :engine="localEngine" />
     <AsrColiSettings
-      v-if="isColi"
+      v-if="asrProviderType === 'coli'"
       :coli-status="coliStatus"
       :coli-status-loading="coliStatusLoading"
       :coli-status-error="coliStatusError"
       @refresh="refreshColiStatus"
     />
+    <AsrLocalSettings
+      v-else-if="asrProviderType === 'qwen-local' || asrProviderType === 'transcribe-local'"
+      :key="asrProviderType"
+      :engine="asrProviderType === 'qwen-local' ? 'qwen' : 'transcribe'"
+    />
+    <component v-else :is="providerPanels[asrProviderType]" />
 
-    <SettingsSection v-if="isSoniox && diagnosticsEnabled" :title="t('asr.sonioxDebugTitle')" :help="t('asr.sonioxDebugSub')">
+    <SettingsSection v-if="showSonioxDebug" :title="t('asr.sonioxDebugTitle')" :help="t('asr.sonioxDebugSub')">
       <SettingRow stacked :label="t('asr.sonioxDebugMockServer')" :help="t('asr.sonioxDebugMockServerNote')">
         <div class="debug-actions">
           <NSelect
