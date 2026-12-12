@@ -48,7 +48,7 @@ const previewError = ref('')
 // the delegate existed there was no such event, which is why this used to be
 // two buttons instead of one toggle.
 const previewSpeaking = ref(false)
-let unlistenPreviewEnded: UnlistenFn | undefined
+const unlistenPreviewEnded = ref<UnlistenFn>()
 let disposed = false
 
 const DIAGNOSE_COUNTDOWN_S = 5
@@ -78,7 +78,7 @@ const volcTtsModel = useSetting('volcTtsModel')
 
 watch(source, () => {
   if (previewSpeaking.value) void stopPreview()
-  previewError.value = ''
+  if (unlistenPreviewEnded.value) previewError.value = ''
 })
 
 const isVolcengine = computed(() => settingsStore.settings.ttsProviderType === 'volcengine')
@@ -208,6 +208,7 @@ async function togglePreview() {
     return
   }
 
+  const engine = source.value
   previewLoading.value = true
   previewSpeaking.value = true
   previewError.value = ''
@@ -215,9 +216,11 @@ async function togglePreview() {
     // The backend reads the voice parameters from the store, so the debounced
     // save has to land before the preview starts or it auditions stale values.
     await settingsStore.forceSaveSettings()
-    if (!previewSpeaking.value) return
+    // A save can finish after navigation or an engine switch.
+    if (disposed || !previewSpeaking.value) return
     await invoke('preview_tts', { text: t('reading.previewText') })
   } catch (error) {
+    if (disposed || source.value !== engine) return
     const message = error instanceof Error ? error.message : String(error)
     previewError.value = message === 'tts_busy' ? t('reading.previewBusy') : message
     previewSpeaking.value = false
@@ -268,17 +271,21 @@ async function runDiagnostics() {
 }
 
 onMounted(async () => {
-  const stop = await listen<string | null>('tts:preview_ended', (event) => {
-    previewSpeaking.value = false
-    if (event.payload) previewError.value = event.payload
-  })
-  if (disposed) stop()
-  else unlistenPreviewEnded = stop
+  try {
+    const stop = await listen<string | null>('tts:preview_ended', (event) => {
+      previewSpeaking.value = false
+      if (event.payload) previewError.value = event.payload
+    })
+    if (disposed) stop()
+    else unlistenPreviewEnded.value = stop
+  } catch (error) {
+    previewError.value = error instanceof Error ? error.message : String(error)
+  }
 })
 
 onBeforeUnmount(() => {
   disposed = true
-  unlistenPreviewEnded?.()
+  unlistenPreviewEnded.value?.()
   if (diagnoseTimer !== null) {
     clearInterval(diagnoseTimer)
     diagnoseTimer = null
@@ -497,7 +504,7 @@ onBeforeUnmount(() => {
         <SettingRow :label="t('reading.preview')" :help="t('reading.previewNote')">
             <NButton
               :loading="previewLoading"
-              :disabled="!systemVoiceSupported && !isCloud"
+              :disabled="settingsStore.isLoading || !unlistenPreviewEnded"
               :type="previewSpeaking ? 'default' : 'primary'"
               secondary
               size="small"
