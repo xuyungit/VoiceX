@@ -2770,6 +2770,10 @@ pub enum StorageError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync_v2::store::{
+        get_app_usage_stats_scoped_in, get_daily_activity_scoped_in, get_overview_usage_stats_in,
+        OverviewScope,
+    };
 
     fn search_conn() -> Connection {
         let conn = recording_conn();
@@ -3493,42 +3497,19 @@ mod tests {
     }
 
     fn daily_stats_conn() -> Connection {
-        let conn = recording_conn();
-        conn.execute_batch(
-            "ALTER TABLE device_usage_stats ADD COLUMN total_duration_ms INTEGER DEFAULT 0;
-             ALTER TABLE device_usage_stats ADD COLUMN total_characters INTEGER DEFAULT 0;
-             ALTER TABLE device_usage_stats ADD COLUMN llm_correction_count INTEGER DEFAULT 0;
-             ALTER TABLE device_usage_stats ADD COLUMN last_updated TEXT;
-             CREATE TABLE IF NOT EXISTS user_config (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS daily_usage_stats (
-                 device_id TEXT NOT NULL,
-                 local_date TEXT NOT NULL,
-                 feature_kind TEXT NOT NULL,
-                 platform TEXT NOT NULL,
-                 app_key TEXT NOT NULL,
-                 app_name TEXT NOT NULL,
-                 usage_count INTEGER NOT NULL DEFAULT 0,
-                 total_characters INTEGER NOT NULL DEFAULT 0,
-                 total_duration_ms INTEGER NOT NULL DEFAULT 0,
-                 llm_count INTEGER NOT NULL DEFAULT 0,
-                 last_used_at TEXT NOT NULL,
-                 PRIMARY KEY (device_id, local_date, feature_kind, platform, app_key)
-             );",
-        )
-        .unwrap();
-        crate::sync_v2::store::init_schema(&conn).unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        migrate_schema(&conn).unwrap();
         conn
     }
 
     #[test]
     fn pre_pair_local_writes_and_outbox_handoff_share_the_database_boundary() {
         let conn = daily_stats_conn();
-        conn.execute_batch("ALTER TABLE history_record ADD COLUMN edited_text TEXT;
-            ALTER TABLE history_record ADD COLUMN edit_source TEXT;
-            ALTER TABLE history_record ADD COLUMN edited_at TEXT;
-            CREATE TABLE sync_outbox(event_id TEXT PRIMARY KEY,event_type TEXT,record_id TEXT,payload TEXT,created_at TEXT);
-            CREATE TABLE sync_state(id INTEGER PRIMARY KEY,current_server_id TEXT,current_account_id TEXT);
-            INSERT INTO sync_state VALUES(1,'s','a');").unwrap();
+        conn.execute(
+            "UPDATE sync_state SET current_server_id = 's', current_account_id = 'a' WHERE id = 1",
+            [],
+        )
+        .unwrap();
         let settings = serde_json::json!({"syncEnabled":true,"syncToken":"fixture","syncSharedSecret":"fixture",
             "syncServerUrl":"http://local","syncDeviceName":"device-a"});
         conn.execute(
@@ -3540,7 +3521,6 @@ mod tests {
             |id| insert_history_record_with_stats_conn(&conn, &recording(id), false, true).unwrap();
         insert("during-handshake");
         insert("deleted-during-handshake");
-        crate::post_edit::records::create_schema(&conn).unwrap();
         delete_history_record_conn(&conn, "deleted-during-handshake", true).unwrap();
         let tx = conn.unchecked_transaction().unwrap();
         crate::sync_v2::store::upsert_sync_space_tx(
@@ -3592,8 +3572,6 @@ mod tests {
         for table in ["device_usage_stats", "daily_usage_stats"] {
             for update_account in [false, true] {
                 let conn = daily_stats_conn();
-                // The one-time backfill has already run, as it would at startup.
-                migrate_daily_usage_stats(&conn).unwrap();
                 conn.execute_batch(&format!(
                     "CREATE TRIGGER reject_stats BEFORE INSERT ON {table}
                      BEGIN SELECT RAISE(ABORT, 'test stats failure'); END;"
@@ -3624,8 +3602,14 @@ mod tests {
                 assert!(!persist().unwrap());
                 migrate_daily_usage_stats(&conn).unwrap();
                 let today = Local::now().date_naive();
-                let apps =
-                    get_app_usage_stats_in(&conn, "device-a", AppUsageRange::All, today).unwrap();
+                let apps = get_app_usage_stats_scoped_in(
+                    &conn,
+                    "device-a",
+                    OverviewScope::Local,
+                    AppUsageRange::All,
+                    today,
+                )
+                .unwrap();
                 assert_eq!(apps.len(), 1);
                 assert_eq!(
                     (
@@ -3670,7 +3654,13 @@ mod tests {
         synced.source_device_id = Some("other-device".into());
         insert_history_record_with_stats_conn(&conn, &synced, false, false).unwrap();
 
-        let activity = get_daily_activity_in(&conn, "device-a", Local::now().date_naive()).unwrap();
+        let activity = get_daily_activity_scoped_in(
+            &conn,
+            "device-a",
+            OverviewScope::Local,
+            Local::now().date_naive(),
+        )
+        .unwrap();
         assert_eq!(activity.days.len(), 1);
         assert_eq!(activity.days[0].usage_count, 1);
         assert_eq!(activity.days[0].total_characters, 5);
@@ -3681,7 +3671,13 @@ mod tests {
             })
             .unwrap();
         assert_eq!(device_rows, 1);
-        let remote = get_daily_activity_in(&conn, "other-device", Local::now().date_naive()).unwrap();
+        let remote = get_daily_activity_scoped_in(
+            &conn,
+            "other-device",
+            OverviewScope::Local,
+            Local::now().date_naive(),
+        )
+        .unwrap();
         assert!(remote.days.is_empty());
     }
 
@@ -3770,23 +3766,68 @@ mod tests {
         )
         .unwrap();
 
-        let today_stats = get_app_usage_stats_in(&conn, "dev-1", AppUsageRange::Today, today).unwrap();
+        let local_apps = |range| {
+            get_app_usage_stats_scoped_in(&conn, "dev-1", OverviewScope::Local, range, today).unwrap()
+        };
+        let today_stats = local_apps(AppUsageRange::Today);
         assert_eq!(today_stats.len(), 1);
         assert_eq!(today_stats[0].app_key, "com.todesktop.cursor");
         assert_eq!(today_stats[0].usage_count, 3);
 
-        let week_stats = get_app_usage_stats_in(&conn, "dev-1", AppUsageRange::Week, today).unwrap();
+        let week_stats = local_apps(AppUsageRange::Week);
         assert_eq!(week_stats.len(), 2);
         assert_eq!(week_stats[0].app_key, "com.tencent.xinWeChat");
         assert_eq!(week_stats[1].app_key, "com.todesktop.cursor");
 
-        let all_stats = get_app_usage_stats_in(&conn, "dev-1", AppUsageRange::All, today).unwrap();
+        let all_stats = local_apps(AppUsageRange::All);
         assert_eq!(all_stats.len(), 2);
         assert_eq!(all_stats[0].app_key, "com.todesktop.cursor");
         assert_eq!(all_stats[0].usage_count, 5);
         assert_eq!(all_stats[0].total_characters, 400);
         // Latest timestamped display name wins.
         assert_eq!(all_stats[0].app_name, "Cursor");
+    }
+
+    #[test]
+    fn all_devices_group_apps_by_platform_and_keep_legacy_totals_undated() {
+        let conn = daily_stats_conn();
+        let today = NaiveDate::from_ymd_opt(2026, 11, 18).unwrap();
+        conn.execute_batch(
+            "UPDATE usage_stats SET total_recording_count = 99;
+             INSERT INTO device_usage_stats (device_id, total_recording_count, tts_read_count)
+             VALUES ('a', 2, 1), ('b', 7, 2);
+             INSERT INTO sync_legacy_baseline (space_id, recording_count, tts_read_count, created_at)
+             VALUES ('old', 5, 4, '2026-11-01');
+             INSERT INTO daily_usage_stats (device_id, local_date, feature_kind, platform, app_key,
+                 app_name, usage_count, last_used_at) VALUES
+             ('a', '2026-11-18', 'dictation', 'macos', 'editor', 'Old', 2, '2026-11-18T10:00:00Z'),
+             ('b', '2026-11-18', 'dictation', 'macos', 'editor', 'Editor', 3, '2026-11-18T11:00:00Z'),
+             ('b', '2026-11-18', 'dictation', 'windows', 'editor', 'Editor', 4, '2026-11-18T12:00:00Z');",
+        )
+        .unwrap();
+        set_summary_count_in(&conn, "a", 1).unwrap();
+        set_summary_count_in(&conn, "b", 2).unwrap();
+        let apps = |id, scope| {
+            get_app_usage_stats_scoped_in(&conn, id, scope, AppUsageRange::Month, today).unwrap()
+        };
+        let all = apps("a", OverviewScope::All);
+        assert_eq!(all.len(), 2);
+        assert_eq!((all[0].platform.as_str(), all[0].usage_count), ("macos", 5));
+        assert_eq!(
+            (all[1].platform.as_str(), all[1].usage_count),
+            ("windows", 4)
+        );
+        assert!(all.iter().all(|app| app.app_name == "Editor"));
+        assert_eq!(apps("a", OverviewScope::Local)[0].usage_count, 2);
+        assert!(apps("empty", OverviewScope::Local).is_empty());
+
+        let activity = get_daily_activity_scoped_in(&conn, "a", OverviewScope::All, today).unwrap();
+        assert_eq!(activity.days.len(), 1);
+        assert_eq!(activity.days[0].usage_count, 9);
+        assert_eq!((activity.prior_count, activity.undated_count), (0, 5));
+        let totals = get_overview_usage_stats_in(&conn, "a", OverviewScope::All).unwrap();
+        assert_eq!(totals.total_recording_count, 14);
+        assert_eq!((totals.tts.read_count, totals.tts.summary_count), (7, 3));
     }
 
     #[test]
@@ -3840,7 +3881,8 @@ mod tests {
         )
         .unwrap();
 
-        let activity = get_daily_activity_in(&conn, "dev-1", today).unwrap();
+        let activity =
+            get_daily_activity_scoped_in(&conn, "dev-1", OverviewScope::Local, today).unwrap();
         assert_eq!(activity.end_date, "2026-11-18");
         assert_eq!(activity.prior_count, 10);
         assert_eq!(activity.prior_characters, 1000);
@@ -3858,7 +3900,8 @@ mod tests {
             [],
         )
         .unwrap();
-        let reconciled = get_daily_activity_in(&conn, "dev-1", today).unwrap();
+        let reconciled =
+            get_daily_activity_scoped_in(&conn, "dev-1", OverviewScope::Local, today).unwrap();
         assert_eq!(reconciled.prior_count, 10);
         assert_eq!(reconciled.prior_characters, 1000);
         assert_eq!(reconciled.prior_duration_ms, 40000);
@@ -3890,7 +3933,8 @@ mod tests {
         )
         .unwrap();
         let today = NaiveDate::from_ymd_opt(2026, 11, 16).unwrap();
-        let activity = get_daily_activity_in(&conn, "dev-local", today).unwrap();
+        let activity =
+            get_daily_activity_scoped_in(&conn, "dev-local", OverviewScope::Local, today).unwrap();
         assert_eq!(
             (
                 activity.prior_count,
@@ -3909,7 +3953,8 @@ mod tests {
         );
 
         conn.execute("UPDATE device_usage_stats SET total_recording_count = 0, total_characters = 0, total_duration_ms = 0", []).unwrap();
-        let activity = get_daily_activity_in(&conn, "dev-local", today).unwrap();
+        let activity =
+            get_daily_activity_scoped_in(&conn, "dev-local", OverviewScope::Local, today).unwrap();
         assert_eq!(
             (
                 activity.undated_count,
@@ -3924,8 +3969,14 @@ mod tests {
     #[test]
     fn migrate_daily_usage_stats_backfills_once_and_skips_failures_and_reads() {
         let conn = daily_stats_conn();
+        // Simulate a device whose history predates the first daily backfill.
+        conn.execute(
+            "DELETE FROM user_config WHERE key = ?1",
+            [DAILY_USAGE_BACKFILL_KEY],
+        )
+        .unwrap();
         conn.execute_batch(
-            "INSERT INTO user_config (key, value) VALUES ('sync_device_id', 'dev-local');
+            "UPDATE user_config SET value = 'dev-local' WHERE key = 'sync_device_id';
              INSERT INTO history_record (id, timestamp, text, duration_ms, llm_invoked, mode, error_code, source_device_id) VALUES
              ('ok1', '2026-11-15T10:00:00Z', 'hello', 1000, 1, 'assistant_raw', 0, 'dev-local'),
              ('ok_legacy', '2026-11-15T10:02:00Z', 'legacy', 800, 0, 'assistant_raw', 0, NULL),
@@ -4077,7 +4128,6 @@ mod tests {
 
     #[test]
     fn summary_preserves_overview_on_an_existing_v1_database() {
-        use crate::sync_v2::store::{get_overview_usage_stats_in, OverviewScope};
         let conn = Connection::open_in_memory().unwrap();
         migrate_to_v1(&conn).unwrap();
         write_user_version(&conn, 1).unwrap();
@@ -4137,6 +4187,23 @@ mod tests {
             )
             .unwrap();
         assert_eq!(recording_count, 1);
+
+        let id = get_or_create_device_id_conn(&conn).unwrap();
+        let local = || get_overview_usage_stats_in(&conn, &id, OverviewScope::Local).unwrap();
+        assert_eq!(local().total_recording_count, 0);
+        let seeded = get_local_usage_stats_conn(&conn, &id).unwrap();
+        assert_eq!(
+            (seeded.total_recording_count, seeded.total_characters),
+            (1, 5)
+        );
+        assert_eq!(local().total_recording_count, 1);
+        let today = NaiveDate::from_ymd_opt(2026, 4, 3).unwrap();
+        for scope in [OverviewScope::Local, OverviewScope::All] {
+            let activity = get_daily_activity_scoped_in(&conn, &id, scope, today).unwrap();
+            assert_eq!(activity.days.len(), 1);
+            assert_eq!(activity.days[0].usage_count, 1);
+            assert_eq!(activity.undated_count, 0);
+        }
 
         // Second run hits the fast path cleanly without altering user_version.
         migrate_schema(&conn).unwrap();
