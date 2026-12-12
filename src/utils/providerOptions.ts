@@ -1,4 +1,4 @@
-import { ASR_MODELS, findAsrModel } from './asrModels'
+import { findAsrModel } from './asrModels'
 import type { AppSettings } from '../stores/settings'
 import { isWindows } from './platform'
 
@@ -79,14 +79,6 @@ const COLI_LANGUAGE_LABEL_KEYS: Array<{ key: string; value: ColiLanguage }> = [
   { key: 'asr.coliLanguageKorean', value: 'ko' },
   { key: 'asr.coliLanguageCantonese', value: 'yue' }
 ]
-
-export const ELEVENLABS_REALTIME_MODEL_OPTIONS = ASR_MODELS
-  .filter(model => model.provider === 'elevenlabs' && model.modes.includes('realtime'))
-  .map(model => ({ label: model.id, value: model.id }))
-
-export const ELEVENLABS_BATCH_MODEL_OPTIONS = ASR_MODELS
-  .filter(model => model.provider === 'elevenlabs' && model.modes.includes('batch'))
-  .map(model => ({ label: model.id, value: model.id }))
 
 export function asrProviderLabel(
   provider: AsrProviderValue, t: Translate, format: 'full' | 'short' = 'full'
