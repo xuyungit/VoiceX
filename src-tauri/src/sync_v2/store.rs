@@ -13,7 +13,7 @@ use voicex_sync_protocol::{EditKind, LlmUsageState, SyncDomain};
 
 use crate::services::history_service::{HISTORY_ERROR_NONE, HISTORY_MODE_TRANSLATE_READ};
 use crate::storage::{
-    AppUsageRange, AppUsageStat, DailyActivityPoint, DailyActivityResponse, HistoryRecord,
+    ensure_column, AppUsageRange, AppUsageStat, DailyActivityPoint, DailyActivityResponse, HistoryRecord,
     StorageError, TtsCounters, UsageStats, FEATURE_KIND_DICTATION, UNTRACKED_APP_KEY,
 };
 use crate::sync_v2::hlc::{Hlc, HlcClock};
@@ -129,47 +129,24 @@ fn sql_err(err: rusqlite::Error) -> StorageError {
     StorageError::QueryFailed(err.to_string())
 }
 
-fn ensure_column_in(
-    conn: &Connection,
-    table: &str,
-    column: &str,
-    definition: &str,
-) -> Result<(), StorageError> {
-    let mut stmt = conn
-        .prepare(&format!("PRAGMA table_info({table})"))
-        .map_err(sql_err)?;
-    let exists = stmt
-        .query_map([], |row| row.get::<_, String>(1))
-        .map_err(sql_err)?
-        .any(|name| name.map(|n| n == column).unwrap_or(false));
-    if !exists {
-        conn.execute(
-            &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
-            [],
-        )
-        .map_err(sql_err)?;
-    }
-    Ok(())
-}
-
 /// Create Sync v2 tables/columns and run one-time idempotent local backfills.
 pub fn init_schema(conn: &Connection) -> Result<(), StorageError> {
     super::knowledge::init(conn)?;
-    ensure_column_in(
+    ensure_column(
         conn,
         "device_usage_stats",
         "ai_correction_count",
         "INTEGER NOT NULL DEFAULT 0",
     )?;
-    ensure_column_in(
+    ensure_column(
         conn,
         "history_record",
         "sync_eligible",
         "INTEGER NOT NULL DEFAULT 0",
     )?;
-    ensure_column_in(conn, "history_record", "sync_space_id", "TEXT")?;
-    ensure_column_in(conn, "history_record", "active_edit_id", "TEXT")?;
-    ensure_column_in(
+    ensure_column(conn, "history_record", "sync_space_id", "TEXT")?;
+    ensure_column(conn, "history_record", "active_edit_id", "TEXT")?;
+    ensure_column(
         conn,
         "history_record",
         "has_edit_conflict",
@@ -304,20 +281,20 @@ pub fn init_schema(conn: &Connection) -> Result<(), StorageError> {
     )
     .map_err(sql_err)?;
 
-    ensure_column_in(
+    ensure_column(
         conn,
         "sync_spaces",
         "scope_version",
         "INTEGER NOT NULL DEFAULT 1",
     )?;
-    ensure_column_in(
+    ensure_column(
         conn,
         "sync_spaces",
         "acked_scope_version",
         "INTEGER NOT NULL DEFAULT 1",
     )?;
 
-    ensure_column_in(conn, "sync_spaces", "retry_at_ms", "INTEGER")?;
+    ensure_column(conn, "sync_spaces", "retry_at_ms", "INTEGER")?;
 
     backfill_daily_model_usage_and_corrections(conn)
 }

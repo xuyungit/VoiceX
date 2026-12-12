@@ -170,7 +170,7 @@ pub fn create_schema(conn: &Connection) -> Result<(), StorageError> {
     )
     .map_err(sql)?;
     // `manual` lets the upsert protect a hand-edited entry from observers.
-    add_column(conn, "manual", "INTEGER NOT NULL DEFAULT 0")?;
+    storage::ensure_column(conn, "post_edit_record", "manual", "INTEGER NOT NULL DEFAULT 0")?;
     migrate_text_to_dictations(conn)
 }
 
@@ -207,21 +207,6 @@ fn metadata(record: &Record) -> Result<String, StorageError> {
         fields.remove("editedText");
     }
     serde_json::to_string(&value).map_err(json)
-}
-
-fn add_column(conn: &Connection, column: &str, definition: &str) -> Result<(), StorageError> {
-    let exists = conn
-        .prepare("SELECT 1 FROM pragma_table_info('post_edit_record') WHERE name=?1")
-        .and_then(|mut stmt| stmt.exists([column]))
-        .map_err(sql)?;
-    if !exists {
-        conn.execute(
-            &format!("ALTER TABLE post_edit_record ADD COLUMN {column} {definition}"),
-            [],
-        )
-        .map_err(sql)?;
-    }
-    Ok(())
 }
 
 pub fn init(app: &tauri::AppHandle) -> Result<(), StorageError> {

@@ -2381,32 +2381,28 @@ fn set_user_config_value_in(conn: &Connection, key: &str, value: &str) -> Result
     Ok(())
 }
 
+/// Table, column and definition are schema constants, never user data.
+/// Match SQLite's case-insensitive identifiers without hiding inspection errors.
 pub(crate) fn ensure_column(
     conn: &Connection,
     table: &str,
     column: &str,
     definition: &str,
 ) -> Result<(), StorageError> {
-    let mut stmt = conn
-        .prepare(&format!("PRAGMA table_info({})", table))
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
-    let rows = stmt
-        .query_map([], |row| row.get::<_, String>(1))
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
-
-    for row in rows {
-        if let Ok(name) = row {
-            if name == column {
-                return Ok(());
-            }
-        }
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2 COLLATE NOCASE)",
+            [table, column],
+            |row| row.get(0),
+        )
+        .map_err(|e| StorageError::QueryFailed(format!("Inspect {table}.{column}: {e}")))?;
+    if !exists {
+        conn.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
+            [],
+        )
+        .map_err(|e| StorageError::QueryFailed(format!("Add {table}.{column}: {e}")))?;
     }
-
-    conn.execute(
-        &format!("ALTER TABLE {} ADD COLUMN {} {}", table, column, definition),
-        [],
-    )
-    .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
     Ok(())
 }
 
@@ -3919,6 +3915,46 @@ mod tests {
         assert_eq!(local.tts.summary_count, 2);
         assert_eq!(overview(OverviewScope::Local).tts.summary_count, 2);
         assert_eq!(read_user_version(&conn).unwrap(), 1);
+    }
+
+    #[test]
+    fn existing_columns_follow_sqlite_identifier_case_and_keep_their_values() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE post_edit_record (MANUAL INTEGER NOT NULL, id TEXT PRIMARY KEY);
+             INSERT INTO post_edit_record VALUES (1, 'old');",
+        )
+        .unwrap();
+        ensure_column(&conn, "post_edit_record", "manual", "INTEGER NOT NULL DEFAULT 0")
+            .unwrap();
+        let manual: i64 = conn
+            .query_row("SELECT manual FROM post_edit_record", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(manual, 1);
+    }
+
+    #[test]
+    fn a_rejected_column_reports_its_target_and_allows_migration_retry() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+            AuthAction::AlterTable { table_name: "post_edit_record", .. } => Authorization::Deny,
+            _ => Authorization::Allow,
+        }))
+        .unwrap();
+        let err = migrate_schema(&conn).unwrap_err();
+        assert_eq!(read_user_version(&conn).unwrap(), 0);
+        assert!(
+            matches!(err, StorageError::QueryFailed(ref msg) if msg.contains("post_edit_record.manual")),
+            "{err}"
+        );
+
+        conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>).unwrap();
+        migrate_schema(&conn).unwrap();
+        assert_eq!(read_user_version(&conn).unwrap(), CURRENT_SCHEMA_VERSION);
+        conn.prepare("SELECT manual FROM post_edit_record").unwrap();
+        conn.prepare("SELECT retry_at_ms FROM sync_spaces").unwrap();
     }
 
     #[test]
