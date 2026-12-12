@@ -540,11 +540,10 @@ async fn run_streaming_asr(
         }
     });
 
-    let events: Arc<Mutex<Vec<AsrEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let events_clone = events.clone();
-    let on_event = move |evt: AsrEvent| {
-        let mut lock = events_clone.lock().unwrap();
-        lock.push(evt);
+    let transcript = Arc::new(FileTranscript::default());
+    let on_event = {
+        let transcript = Arc::clone(&transcript);
+        move |event| transcript.record(event)
     };
 
     let history = if config.enable_context {
@@ -650,32 +649,54 @@ async fn run_streaming_asr(
         }
     };
 
-    if cancel.is_cancelled() {
-        return Err("转录已取消".into());
-    }
-
-    result.map_err(|e| format!("ASR 流式识别失败: {}", e))?;
-
-    let events = events.lock().unwrap();
-    let text = extract_final_text(&events)?;
     Ok(AsrTranscriptionOutcome {
-        text,
+        text: transcript.finish(&cancel, result)?,
         model_name: streaming_model_name(config),
     })
 }
 
-fn extract_final_text(events: &[AsrEvent]) -> Result<String, String> {
-    if let Some(evt) = events.iter().rev().find(|e| e.definite) {
-        return Ok(evt.text.clone());
-    }
-    if let Some(evt) = events.iter().rev().find(|e| e.is_final) {
-        return Ok(evt.text.clone());
-    }
-    if let Some(evt) = events.last() {
-        return Ok(evt.text.clone());
+/// File streams report cumulative text. Keep only the last event at the
+/// strongest level seen so far, including when that event has empty text.
+#[derive(Default)]
+struct FileTranscript {
+    best: Mutex<Option<AsrEvent>>,
+}
+
+impl FileTranscript {
+    fn record(&self, event: AsrEvent) {
+        fn priority(event: &AsrEvent) -> u8 {
+            if event.definite {
+                2
+            } else {
+                u8::from(event.is_final)
+            }
+        }
+
+        let mut best = self.best.lock().unwrap();
+        if best
+            .as_ref()
+            .is_none_or(|prev| priority(&event) >= priority(prev))
+        {
+            *best = Some(event);
+        }
     }
 
-    Err("ASR 未返回任何结果".into())
+    fn finish(
+        &self,
+        cancel: &CancellationToken,
+        result: Result<(), super::AsrError>,
+    ) -> Result<String, String> {
+        if cancel.is_cancelled() {
+            return Err("转录已取消".into());
+        }
+        result.map_err(|e| format!("ASR 流式识别失败: {}", e))?;
+        self.best
+            .lock()
+            .unwrap()
+            .take()
+            .map(|event| event.text)
+            .ok_or_else(|| "ASR 未返回任何结果".into())
+    }
 }
 
 fn streaming_model_name(config: &AsrConfig) -> Option<String> {
@@ -711,5 +732,72 @@ fn streaming_model_name(config: &AsrConfig) -> Option<String> {
         }
         AsrProviderType::Volcengine => Some("Volcengine / bigmodel_async".to_string()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_transcript_matches_reverse_search_for_all_short_flag_sequences() {
+        let cancel = CancellationToken::new();
+        for len in 0..=7 {
+            for flags in 0..4_u32.pow(len) {
+                let transcript = FileTranscript::default();
+                let mut events = Vec::new();
+                for index in 0..len {
+                    let bits = flags >> (2 * index);
+                    let mut event = AsrEvent::interim(index.to_string(), 0);
+                    event.definite = bits & 1 != 0;
+                    event.is_final = bits & 2 != 0;
+                    transcript.record(event.clone());
+                    events.push(event);
+                }
+                let expected = events
+                    .iter()
+                    .rev()
+                    .find(|e| e.definite)
+                    .or_else(|| events.iter().rev().find(|e| e.is_final))
+                    .or_else(|| events.last())
+                    .map(|e| e.text.clone())
+                    .ok_or_else(|| "ASR 未返回任何结果".to_string());
+                assert_eq!(
+                    transcript.finish(&cancel, Ok(())),
+                    expected,
+                    "{len} {flags}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn late_interim_cannot_replace_an_empty_committed_result() {
+        let transcript = FileTranscript::default();
+        transcript.record(AsrEvent::committed("初稿".into()));
+        transcript.record(AsrEvent::committed(String::new()));
+        transcript.record(AsrEvent::interim("迟到的草稿".into(), 0));
+        assert_eq!(
+            transcript.finish(&CancellationToken::new(), Ok(())),
+            Ok(String::new())
+        );
+    }
+
+    #[test]
+    fn file_cancellation_and_transport_failure_take_precedence_over_partial_text() {
+        let cancel = CancellationToken::new();
+        let transcript = FileTranscript::default();
+        transcript.record(AsrEvent::interim("未完成".into(), 0));
+        let failed = || Err(crate::asr::AsrError::ConnectionFailed("offline".into()));
+        assert_eq!(
+            transcript.finish(&cancel, failed()).unwrap_err(),
+            "ASR 流式识别失败: Connection failed: offline"
+        );
+        cancel.cancel();
+        transcript.record(AsrEvent::committed("迟到的结果".into()));
+        assert_eq!(
+            transcript.finish(&cancel, failed()).unwrap_err(),
+            "转录已取消"
+        );
     }
 }
