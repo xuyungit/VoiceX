@@ -4,7 +4,7 @@ import AsrModelSelect from './AsrModelSelect.vue'
 import { findAsrModel, openAiModelForMode } from '../../utils/asrModels'
 import { NInput, NSelect } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
-import { useSettingsStore } from '../../stores/settings'
+import { useSetting, useSettingsStore } from '../../stores/settings'
 import {
   buildOpenAiPostRecordingRefineOptions,
   buildOpenAiRecognitionModeOptions,
@@ -16,10 +16,7 @@ import SettingRow from '../settings/SettingRow.vue'
 const settingsStore = useSettingsStore()
 const { t } = useI18n()
 
-const openaiAsrApiKey = computed({
-  get: () => settingsStore.settings.openaiAsrApiKey,
-  set: (v: string) => settingsStore.updateSetting('openaiAsrApiKey', v)
-})
+const openaiAsrApiKey = useSetting('openaiAsrApiKey')
 
 const openaiAsrMode = computed({
   get: () => settingsStore.settings.openaiAsrMode,
@@ -42,37 +39,12 @@ const openaiAsrPostRecordingRefine = computed({
   )
 })
 
-const openaiAsrModel = computed({
-  get: () => settingsStore.settings.openaiAsrModel,
-  set: (v: string) => settingsStore.updateSetting('openaiAsrModel', v)
-})
-
-const openaiAsrRefineModel = computed({
-  get: () => settingsStore.settings.openaiAsrRefineModel,
-  set: (v: string) => settingsStore.updateSetting('openaiAsrRefineModel', v)
-})
-
-const openaiAsrBaseUrl = computed({
-  get: () => settingsStore.settings.openaiAsrBaseUrl,
-  set: (v: string) => settingsStore.updateSetting('openaiAsrBaseUrl', v)
-})
-
-const openaiAsrLanguage = computed({
-  get: () => settingsStore.settings.openaiAsrLanguage,
-  set: (v: string) => settingsStore.updateSetting('openaiAsrLanguage', v)
-})
-
-const openaiAsrPrompt = computed({
-  get: () => settingsStore.settings.openaiAsrPrompt,
-  set: (v: string) => settingsStore.updateSetting('openaiAsrPrompt', v)
-})
-
-const openaiAsrDelay = computed({
-  get: () => settingsStore.settings.openaiAsrDelay,
-  set: (v: '' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh') =>
-    settingsStore.updateSetting('openaiAsrDelay', v)
-})
-
+const openaiAsrModel = useSetting('openaiAsrModel')
+const openaiAsrRefineModel = useSetting('openaiAsrRefineModel')
+const openaiAsrBaseUrl = useSetting('openaiAsrBaseUrl')
+const openaiAsrLanguage = useSetting('openaiAsrLanguage')
+const openaiAsrPrompt = useSetting('openaiAsrPrompt')
+const openaiAsrDelay = useSetting('openaiAsrDelay')
 
 const openaiDelayOptions = computed(() => [
   { label: t('asr.openaiDelayDefault'), value: '' },

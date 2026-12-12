@@ -6,7 +6,7 @@ import transcribeAsrModels from '../shared/transcribeAsrModels.json'
 import readingLimits from '../shared/readingLimits.json'
 import type { SummaryDetail } from '../utils/summaryReading'
 import { defineStore, acceptHMRUpdate } from 'pinia'
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import type { UiLanguage } from '../i18n'
 import type { UiTheme } from '../theme'
@@ -844,6 +844,15 @@ export const useSettingsStore = defineStore('settings', () => {
         stopHotwordSyncScheduler
     }
 })
+
+// For fields that need no validation, conversion or changes to other settings.
+export function useSetting<K extends keyof AppSettings>(key: K) {
+    const store = useSettingsStore()
+    return computed<AppSettings[K]>({
+        get: () => store.settings[key],
+        set: value => store.updateSetting(key, value)
+    })
+}
 
 if (import.meta.hot) {
     import.meta.hot.accept(acceptHMRUpdate(useSettingsStore, import.meta.hot))

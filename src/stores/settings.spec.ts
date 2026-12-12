@@ -2,9 +2,31 @@ import { createPinia, disposePinia } from 'pinia'
 import { createServer, type ViteDevServer } from 'vite'
 import llmModels from '../shared/llmModels.json'
 import asrModels from '../shared/asrModels.json'
-import { useSettingsStore } from './settings'
+import { useSetting, useSettingsStore } from './settings'
 import { buildReasoningEffortOptions, llmProviderLabel, selectedLlmLabel } from '../utils/llmOptions'
 import { asrProviderLabel, buildAsrProviderOptions } from '../utils/providerOptions'
+
+export function checkSettingBinding() {
+  const pinia = createPinia()
+  try {
+    const store = useSettingsStore(pinia)
+    const language = useSetting('openaiAsrLanguage')
+    const prompt = useSetting('openaiAsrPrompt')
+    store.updateSetting('openaiAsrLanguage', 'zh')
+    if (language.value !== 'zh') throw new Error('Binding missed a store update')
+
+    const writes: string[] = []
+    store.$onAction(({ name, args }) => {
+      if (name === 'updateSetting') writes.push(args[0])
+    })
+    prompt.value = '  draft  '
+    if (writes.join() !== 'openaiAsrPrompt' || store.settings.openaiAsrPrompt !== '  draft  ' || language.value !== 'zh') {
+      throw new Error('A binding must pass the unmodified value to its own setting exactly once')
+    }
+  } finally {
+    disposePinia(pinia)
+  }
+}
 
 export function checkOverviewProviderLabels() {
   const pinia = createPinia()
