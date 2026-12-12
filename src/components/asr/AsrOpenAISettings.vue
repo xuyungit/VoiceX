@@ -120,7 +120,3 @@ const openaiPostRecordingRefineOptions = computed(() => buildOpenAiPostRecording
     </SettingRow>
   </SettingsSection>
 </template>
-
-<style scoped>
-@import '../../styles/asr-settings.css';
-</style>

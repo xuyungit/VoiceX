@@ -159,5 +159,52 @@ const batchRefineDisabled = computed(() => coliRecognitionMode.value === 'batch'
 </template>
 
 <style scoped>
-@import '../../styles/asr-settings.css';
+.field-value {
+  width: 100%;
+  min-width: 0;
+  color: var(--color-text-secondary);
+  text-align: right;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: var(--font-xs);
+  word-break: break-all;
+}
+
+.pill-group {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--spacing-sm);
+  width: 100%;
+}
+
+.status-pill,
+.mini-pill {
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: var(--color-bg-tertiary);
+  font-size: var(--font-xs);
+  color: var(--color-text-secondary);
+}
+
+.status-pill {
+  min-width: 96px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.status-pill.online,
+.mini-pill.ready {
+  color: var(--color-success);
+  border-color: color-mix(in srgb, var(--color-success) 35%, var(--color-border));
+  background: color-mix(in srgb, var(--color-success) 10%, var(--color-bg-secondary));
+}
+
+.status-pill.offline {
+  color: var(--color-warning);
+  border-color: color-mix(in srgb, var(--color-warning) 35%, var(--color-border));
+  background: color-mix(in srgb, var(--color-warning) 10%, var(--color-bg-secondary));
+}
 </style>

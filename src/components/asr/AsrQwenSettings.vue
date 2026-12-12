@@ -278,8 +278,6 @@ const showQwenRecordingLimitNotice = computed(() =>
 </template>
 
 <style scoped>
-@import '../../styles/asr-settings.css';
-
 .endpoint-preview {
   color: var(--color-text-tertiary);
   font-size: var(--font-xs);

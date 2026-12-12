@@ -48,7 +48,3 @@ const sonioxMaxEndpointDelayMs = useSetting('sonioxMaxEndpointDelayMs')
     </SettingRow>
   </SettingsSection>
 </template>
-
-<style scoped>
-@import '../../styles/asr-settings.css';
-</style>

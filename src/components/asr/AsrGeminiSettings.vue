@@ -92,7 +92,3 @@ const geminiLanguageOptions = computed(() => [
     </SettingRow>
   </SettingsSection>
 </template>
-
-<style scoped>
-@import '../../styles/asr-settings.css';
-</style>

@@ -492,7 +492,13 @@ async function clearSonioxDebugOverrides() {
 </template>
 
 <style scoped>
-@import '../styles/asr-settings.css';
+/* FunASR and Qwen render capability tags inside SettingRow slots. */
+:deep(.capability-tags) {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
 
 .debug-actions {
   display: flex;

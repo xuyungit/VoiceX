@@ -127,7 +127,6 @@ onBeforeUnmount(dispose)
 </template>
 
 <style scoped>
-@import '../../styles/asr-settings.css';
 .model-notice { padding: 10px 0; color: var(--color-text-secondary); font-size: var(--font-sm); }
 .is-error { color: var(--color-error); }
 .download-progress { flex: 1; min-width: 180px; }
