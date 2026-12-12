@@ -454,32 +454,21 @@ fn macos_at_least(major: isize) -> bool {
 /// when the main-thread dispatcher is unavailable or the main thread is
 /// stuck for longer than `timeout`.
 #[cfg(target_os = "macos")]
-pub(super) fn run_on_main_thread_blocking<T: Send + 'static>(
-    f: impl FnOnce() -> T + Send + 'static,
+fn run_on_main_thread_blocking<T: Send + 'static>(
+    f: impl FnOnce(objc2::MainThreadMarker) -> T + Send + 'static,
     timeout: Duration,
 ) -> Option<T> {
-    if objc2::MainThreadMarker::new().is_some() {
-        return Some(f());
-    }
-    let app = super::MAIN_THREAD_APP.get()?;
-    super::guard::dispatch_and_wait(
-        |task| app.run_on_main_thread(task).map_err(|_| ()),
-        f,
-        drop,
-        timeout,
-    )
+    crate::mac_main_thread::run(super::MAIN_THREAD_APP.get(), Some(timeout), f).ok()
 }
 
 #[cfg(target_os = "macos")]
 fn read_focus_snapshot_inline(mtm: objc2::MainThreadMarker) -> FocusSnapshot {
-    use objc2_app_kit::{NSApplication, NSRunningApplication, NSWorkspace};
+    use objc2_app_kit::{NSApplication, NSRunningApplication};
 
     let ns_app = NSApplication::sharedApplication(mtm);
     let current = NSRunningApplication::currentApplication();
     let self_active = ns_app.isActive() || current.isActive();
-    let frontmost_pid = NSWorkspace::sharedWorkspace()
-        .frontmostApplication()
-        .map(|app| app.processIdentifier() as u32);
+    let frontmost_pid = crate::foreground_app::frontmost_pid();
     FocusSnapshot {
         self_active,
         frontmost_pid,
@@ -494,8 +483,7 @@ fn read_focus_snapshot_from_worker() -> Option<FocusSnapshot> {
 #[cfg(target_os = "macos")]
 fn sample_bridge_focus(restore_policy: bool) -> Option<FocusSnapshot> {
     run_on_main_thread_blocking(
-        move || {
-            let mtm = unsafe { objc2::MainThreadMarker::new_unchecked() };
+        move |mtm| {
             if restore_policy {
                 let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
                 crate::tray::restore_macos_activation_policy(&app);
@@ -576,6 +564,7 @@ fn activate_self_on_main_thread(mtm: objc2::MainThreadMarker, retry: bool) {
 /// promoted. Returns immediately so the run loop can process the handover.
 #[cfg(target_os = "macos")]
 fn request_target_reactivation_on_main_thread(
+    mtm: objc2::MainThreadMarker,
     target_pid: u32,
     self_pid: u32,
     self_activated: bool,
@@ -583,7 +572,6 @@ fn request_target_reactivation_on_main_thread(
 ) -> TargetReactivationRequest {
     use objc2_app_kit::{NSApplication, NSApplicationActivationOptions, NSRunningApplication};
 
-    let mtm = unsafe { objc2::MainThreadMarker::new_unchecked() };
     let ns_app = NSApplication::sharedApplication(mtm);
     let snapshot = read_focus_snapshot_inline(mtm);
 
@@ -622,8 +610,7 @@ fn request_target_reactivation_on_main_thread(
 #[cfg(target_os = "macos")]
 fn restore_accessory_policy_best_effort() {
     let _ = run_on_main_thread_blocking(
-        || {
-            let mtm = objc2::MainThreadMarker::new().expect("main-thread cleanup");
+        |mtm| {
             let ns_app = objc2_app_kit::NSApplication::sharedApplication(mtm);
             crate::tray::restore_macos_activation_policy(&ns_app);
         },
@@ -1322,8 +1309,9 @@ impl TextInjector {
         restore_policy: bool,
     ) -> Option<TargetReactivationRequest> {
         let reactivation = run_on_main_thread_blocking(
-            move || {
+            move |mtm| {
                 request_target_reactivation_on_main_thread(
+                    mtm,
                     target_pid,
                     self_pid,
                     self_activated,

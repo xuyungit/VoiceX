@@ -141,33 +141,6 @@ impl InjectionGuard {
     }
 }
 
-/// Bound the lifetime of queued main-thread work. A rendezvous cannot leave
-/// a successful activation buffered after its receiver has timed out; an
-/// undeliverable result is undone on the same thread that performed the work.
-#[cfg(any(target_os = "macos", test))]
-pub(super) fn dispatch_and_wait<T: Send + 'static>(
-    dispatch: impl FnOnce(Box<dyn FnOnce() + Send>) -> Result<(), ()>,
-    work: impl FnOnce() -> T + Send + 'static,
-    abandoned: impl FnOnce(T) + Send + 'static,
-    timeout: Duration,
-) -> Option<T> {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    let (tx, rx) = std::sync::mpsc::sync_channel(0);
-    let queued = Arc::new(AtomicBool::new(true));
-    let callback_queued = queued.clone();
-    dispatch(Box::new(move || {
-        if callback_queued.swap(false, Ordering::SeqCst) {
-            if let Err(std::sync::mpsc::SendError(result)) = tx.send(work()) {
-                abandoned(result);
-            }
-        }
-    }))
-    .ok()?;
-    let result = rx.recv_timeout(timeout).ok();
-    queued.store(false, Ordering::SeqCst);
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,73 +241,5 @@ mod tests {
             Err(InjectorError::Cancelled)
         ));
         assert!(started.elapsed() < Duration::from_secs(1));
-    }
-
-    #[test]
-    fn expired_queued_focus_work_never_runs() {
-        let ran = Arc::new(AtomicBool::new(false));
-        let work_ran = ran.clone();
-        let (tx, rx) = std::sync::mpsc::channel();
-        assert_eq!(
-            dispatch_and_wait(
-                |task| {
-                    tx.send(task).unwrap();
-                    Ok(())
-                },
-                move || {
-                    work_ran.store(true, Ordering::SeqCst);
-                },
-                |_| panic!("unstarted work needs no cleanup"),
-                Duration::ZERO,
-            ),
-            None
-        );
-        rx.recv().unwrap()();
-        assert!(!ran.load(Ordering::SeqCst));
-    }
-
-    #[test]
-    fn abandoned_running_focus_work_cleans_up_on_its_dispatch_thread() {
-        let (started_tx, started_rx) = std::sync::mpsc::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let (cleaned_tx, cleaned_rx) = std::sync::mpsc::channel();
-        let result = dispatch_and_wait(
-            |task| {
-                std::thread::spawn(task);
-                // The work has already started before the receive timeout.
-                started_rx.recv().unwrap();
-                Ok(())
-            },
-            move || {
-                let thread = std::thread::current().id();
-                started_tx.send(()).unwrap();
-                release_rx.recv().unwrap();
-                (42, thread)
-            },
-            move |(value, thread)| {
-                assert_eq!(thread, std::thread::current().id());
-                cleaned_tx.send(value).unwrap();
-            },
-            Duration::ZERO,
-        );
-        assert!(result.is_none());
-        release_tx.send(()).unwrap();
-        assert_eq!(cleaned_rx.recv_timeout(Duration::from_secs(1)).unwrap(), 42);
-    }
-
-    #[test]
-    fn completed_focus_work_delivers_its_result_without_cleanup() {
-        assert_eq!(
-            dispatch_and_wait(
-                |task| {
-                    std::thread::spawn(task);
-                    Ok(())
-                },
-                || 42,
-                |_| panic!("delivered work must remain in effect"),
-                Duration::from_secs(1),
-            ),
-            Some(42)
-        );
     }
 }

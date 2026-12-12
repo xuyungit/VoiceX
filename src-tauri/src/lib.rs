@@ -17,6 +17,8 @@ pub mod llm;
 mod logging;
 #[cfg(target_os = "macos")]
 mod mac_ax;
+#[cfg(any(target_os = "macos", test))]
+mod mac_main_thread;
 #[cfg(target_os = "macos")]
 mod mac_modifiers;
 #[cfg(target_os = "macos")]

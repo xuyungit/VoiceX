@@ -62,12 +62,12 @@ pub fn read_via_copy(
 ) -> Result<CopyReadOutcome, SelectionError> {
     wait_for_modifier_release(|| request.is_cancelled(), modifiers_held)?;
     let check_target = || {
-        let current = crate::foreground_app::detect_foreground_app(&request.app)
+        let current = crate::foreground_app::detect_foreground_pid(&request.app)
             .map_err(|_| SelectionError::NoForegroundApp)?;
         if request.is_cancelled() {
             return Err(SelectionError::Cancelled);
         }
-        if current.process_id != expected_pid {
+        if current != expected_pid {
             return Err(SelectionError::ForegroundChanged);
         }
         if crate::mac_ax::secure_event_input_enabled() {

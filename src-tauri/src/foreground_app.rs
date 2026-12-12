@@ -297,29 +297,36 @@ pub fn match_text_injection_override<'a>(
 }
 
 #[cfg(target_os = "macos")]
+pub(crate) use macos::{detect_foreground_pid, frontmost_application, frontmost_pid};
+
+#[cfg(target_os = "macos")]
 mod macos {
-    use std::sync::mpsc::sync_channel;
+    use super::{process_name_from_path, AppHandle, ForegroundAppInfo};
+    use crate::mac_main_thread;
+    use objc2::rc::Retained;
+    use objc2_app_kit::{NSRunningApplication, NSWorkspace};
 
-    use objc2_app_kit::NSWorkspace;
-    use tauri::AppHandle;
+    // Always query again. The post-edit worker calls this from its own
+    // autorelease pool before and after resolving the focused element.
+    pub(crate) fn frontmost_application() -> Option<Retained<NSRunningApplication>> {
+        NSWorkspace::sharedWorkspace().frontmostApplication()
+    }
 
-    use crate::foreground_app::{process_name_from_path, ForegroundAppInfo};
+    pub(crate) fn frontmost_pid() -> Option<u32> {
+        frontmost_application().map(|app| app.processIdentifier() as u32)
+    }
 
-    pub fn detect_foreground_app(app: &AppHandle) -> Result<ForegroundAppInfo, String> {
-        let (tx, rx) = sync_channel(1);
-        app.run_on_main_thread(move || {
-            let _ = tx.send(read_frontmost_app());
-        })
-        .map_err(|err| format!("Failed to query frontmost app on the main thread: {err}"))?;
+    pub(crate) fn detect_foreground_pid(app: &AppHandle) -> Result<u32, String> {
+        mac_main_thread::run(Some(app), None, |_| frontmost_pid())?
+            .ok_or_else(|| "No frontmost macOS application is available".to_string())
+    }
 
-        rx.recv()
-            .map_err(|err| format!("Failed to receive frontmost app info: {err}"))?
+    pub(super) fn detect_foreground_app(app: &AppHandle) -> Result<ForegroundAppInfo, String> {
+        mac_main_thread::run(Some(app), None, |_| read_frontmost_app())?
     }
 
     fn read_frontmost_app() -> Result<ForegroundAppInfo, String> {
-        let workspace = NSWorkspace::sharedWorkspace();
-        let app = workspace
-            .frontmostApplication()
+        let app = frontmost_application()
             .ok_or_else(|| "No frontmost macOS application is available".to_string())?;
 
         let display_name = app.localizedName().map(|name| name.to_string());

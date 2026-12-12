@@ -1146,9 +1146,7 @@ fn same_frontmost(pid: u32) -> Result<(), ReadError> {
 fn frontmost_app(
     pid: u32,
 ) -> Result<objc2::rc::Retained<objc2_app_kit::NSRunningApplication>, ReadError> {
-    let current = objc2_app_kit::NSWorkspace::sharedWorkspace()
-        .frontmostApplication()
-        .ok_or(ReadError::TargetChanged)?;
+    let current = crate::foreground_app::frontmost_application().ok_or(ReadError::TargetChanged)?;
     if current.processIdentifier() as u32 != pid {
         return Err(ReadError::TargetChanged);
     }
