@@ -1,3 +1,4 @@
+import { effectScope } from 'vue'
 import { useHistoryPlayback } from './historyPlayback'
 
 function check(condition: boolean, message: string) {
@@ -28,6 +29,8 @@ export async function checkHistoryPlayback() {
 
   class FakeAudio {
     onended: (() => void) | null = null
+    onerror: (() => void) | null = null
+    error = { message: 'decode failed' }
     active = false
     constructor(readonly src: string) { players.push(this) }
     play() {
@@ -56,7 +59,8 @@ export async function checkHistoryPlayback() {
     return url
   }
   URL.revokeObjectURL = url => { liveUrls.delete(url) }
-  const playback = useHistoryPlayback(error => errors.push(error))
+  const scope = effectScope()
+  const playback = scope.run(() => useHistoryPlayback(error => errors.push(error)))!
   const toggle = (id: string) => {
     const done = playback.togglePlayback(id)
     return { done, read: reads[reads.length - 1] }
@@ -82,7 +86,7 @@ export async function checkHistoryPlayback() {
     check(players.length === 1 && playback.playingId.value === null, 'Clicking a loading row again must cancel it')
 
     const leaving = toggle('A')
-    // History calls this on unmount, including while a file is loading.
+    // Cancelling while the IPC read is still pending must invalidate the bytes.
     playback.stopPlayback()
     leaving.read.resolve(new ArrayBuffer(1))
     await leaving.done
@@ -105,10 +109,12 @@ export async function checkHistoryPlayback() {
     await slowStarted.promise
     const oldPlayer = players[players.length - 1]
     const queuedEnd = oldPlayer.onended!
+    const queuedError = oldPlayer.onerror!
     const replacement = toggle('D')
     replacement.read.resolve([6])
     await replacement.done
     queuedEnd()
+    queuedError()
     pendingPlay.reject(new Error('Playback interrupted'))
     await slow.done
     check(!oldPlayer.active && activeCount() === 1, 'Replacing audio must pause the previous player')
@@ -127,8 +133,23 @@ export async function checkHistoryPlayback() {
     await failed.done
     check(errors[0] === failure && errors.length === 1, 'Current playback failures must remain visible')
     check(playback.playingId.value === null && activeCount() === 0 && liveUrls.size === 0, 'Playback failures must clean up audio and URLs')
+
+    const decoding = toggle('F')
+    decoding.read.resolve([8])
+    await decoding.done
+    const broken = players[players.length - 1]
+    broken.onerror!()
+    check(errors[1] === 'decode failed' && !broken.active && !broken.onerror && !broken.onended,
+      'Media errors should be reported once and detach both handlers')
+
+    const leavingPage = toggle('G')
+    scope.stop()
+    leavingPage.read.resolve([9])
+    await leavingPage.done
+    check(!playback.loading.value && activeCount() === 0 && liveUrls.size === 0,
+      'Unmount must invalidate a pending read and release all playback resources')
   } finally {
-    playback.stopPlayback()
+    scope.stop()
     URL.createObjectURL = originalCreate
     URL.revokeObjectURL = originalRevoke
     if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)

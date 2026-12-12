@@ -226,7 +226,6 @@ onMounted(() => window.addEventListener('keydown', onFindShortcut))
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onFindShortcut)
   clearTimeout(searchTimer)
-  stopPlayback()
 })
 
 function loadMore() {

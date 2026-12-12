@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { NButton, NSelect, NSwitch, NTooltip } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
@@ -7,6 +7,7 @@ import { useSettingsStore } from '../stores/settings'
 import type { LocalAsrStatus } from '../types/asr'
 import { buildAsrProviderOptions, type AsrProviderValue as ProviderValue } from '../utils/providerOptions'
 import { isWindows } from '../utils/platform'
+import { useAudioPlayback } from '../utils/audioPlayback'
 import { ASR_DICTIONARY_POLICIES, isAsrDictionaryEnabled } from '../utils/asrDictionary'
 import { findAsrModel } from '../utils/asrModels'
 import AsrVolcengineSettings from '../components/asr/AsrVolcengineSettings.vue'
@@ -52,34 +53,39 @@ interface SonioxDebugHarnessStatus {
 const coliStatus = ref<LocalAsrStatus | null>(null)
 const coliStatusLoading = ref(false)
 const coliStatusError = ref('')
-let coliStatusRefreshTimer: number | null = null
+let disposed = false
+let coliStatusRequest = 0
+
+onBeforeUnmount(() => {
+  disposed = true
+  coliStatusRequest++
+})
 
 async function refreshColiStatus() {
+  const request = ++coliStatusRequest
   coliStatusLoading.value = true
   coliStatusError.value = ''
   try {
-    coliStatus.value = await invoke<LocalAsrStatus>('probe_local_asr', {
+    const status = await invoke<LocalAsrStatus>('probe_local_asr', {
       commandPath: settingsStore.settings.coliCommandPath.trim() || null,
       sensevoiceModelPath: settingsStore.settings.coliSensevoiceModelPath.trim() || null
     })
+    if (request === coliStatusRequest) coliStatus.value = status
   } catch (error) {
+    if (request !== coliStatusRequest) return
     coliStatusError.value = error instanceof Error ? error.message : String(error)
   } finally {
-    coliStatusLoading.value = false
+    if (request === coliStatusRequest) coliStatusLoading.value = false
   }
 }
 
 watch(() => [
   settingsStore.settings.coliCommandPath,
   settingsStore.settings.coliSensevoiceModelPath
-], () => {
-  if (coliStatusRefreshTimer !== null) {
-    clearTimeout(coliStatusRefreshTimer)
-  }
-  coliStatusRefreshTimer = window.setTimeout(() => {
-    refreshColiStatus()
-    coliStatusRefreshTimer = null
-  }, 350)
+], (_, __, onCleanup) => {
+  coliStatusRequest++
+  const timer = window.setTimeout(refreshColiStatus, 350)
+  onCleanup(() => window.clearTimeout(timer))
 })
 
 onMounted(() => {
@@ -177,10 +183,16 @@ const showColiUnavailableWarning = computed(() =>
 const providerProbeLoading = ref(false)
 const providerProbeResult = ref<AsrProviderProbeResult | null>(null)
 const providerProbeError = ref('')
-const probeAudioLoading = ref(false)
-const isProbeAudioPlaying = ref(false)
-const probeAudioPlayer = ref<HTMLAudioElement | null>(null)
-const probeAudioUrl = ref<string | null>(null)
+const probeAudioError = ref('')
+const probeAudio = useAudioPlayback(
+  () => invoke<number[]>('load_provider_probe_audio'),
+  error => {
+    probeAudioError.value = (error instanceof Error ? error.message : String(error ?? '')) ||
+      t('history.playbackFailedTitle')
+  }
+)
+const probeAudioLoading = probeAudio.loading
+const isProbeAudioPlaying = computed(() => probeAudio.playingId.value !== null && !probeAudioLoading.value)
 const sonioxDebugLoading = ref(false)
 const sonioxDebugStatus = ref<SonioxDebugHarnessStatus | null>(null)
 const sonioxDebugError = ref('')
@@ -216,66 +228,29 @@ const probeLabel = computed(() => {
   return result.recognitionTimeMs !== null ? `${verdict} · ${result.recognitionTimeMs} ms` : verdict
 })
 
-const probeErrorMessage = computed(() => providerProbeError.value || providerProbeResult.value?.errorMessage || '')
+const probeErrorMessage = computed(() => probeAudioError.value || providerProbeError.value || providerProbeResult.value?.errorMessage || '')
 
 async function runProviderProbe() {
   providerProbeLoading.value = true
   providerProbeError.value = ''
+  probeAudioError.value = ''
   try {
     await settingsStore.forceSaveSettings()
-    providerProbeResult.value = await invoke<AsrProviderProbeResult>('probe_current_asr_provider')
+    if (disposed) return
+    const result = await invoke<AsrProviderProbeResult>('probe_current_asr_provider')
+    if (!disposed) providerProbeResult.value = result
   } catch (error) {
+    if (disposed) return
     providerProbeResult.value = null
     providerProbeError.value = error instanceof Error ? error.message : String(error)
   } finally {
-    providerProbeLoading.value = false
+    if (!disposed) providerProbeLoading.value = false
   }
 }
 
-async function toggleProbeAudioPlayback() {
-  if (isProbeAudioPlaying.value) {
-    stopProbeAudioPlayback()
-    return
-  }
-
-  probeAudioLoading.value = true
-  try {
-    stopProbeAudioPlayback()
-    const bytes = await invoke<number[]>('load_provider_probe_audio')
-    const buffer = new Uint8Array(bytes)
-    const url = URL.createObjectURL(new Blob([buffer], { type: 'audio/ogg' }))
-    probeAudioUrl.value = url
-
-    const audio = new Audio(url)
-    probeAudioPlayer.value = audio
-    audio.onended = () => {
-      stopProbeAudioPlayback()
-    }
-    audio.onerror = () => {
-      stopProbeAudioPlayback()
-    }
-
-    await audio.play()
-    isProbeAudioPlaying.value = true
-  } catch (error) {
-    stopProbeAudioPlayback()
-    providerProbeError.value = error instanceof Error ? error.message : String(error)
-  } finally {
-    probeAudioLoading.value = false
-  }
-}
-
-function stopProbeAudioPlayback() {
-  if (probeAudioPlayer.value) {
-    probeAudioPlayer.value.pause()
-    probeAudioPlayer.value.currentTime = 0
-    probeAudioPlayer.value = null
-  }
-  isProbeAudioPlaying.value = false
-  if (probeAudioUrl.value) {
-    URL.revokeObjectURL(probeAudioUrl.value)
-    probeAudioUrl.value = null
-  }
+function toggleProbeAudioPlayback() {
+  probeAudioError.value = ''
+  return probeAudio.togglePlayback('probe')
 }
 
 async function refreshSonioxDebugStatus() {
