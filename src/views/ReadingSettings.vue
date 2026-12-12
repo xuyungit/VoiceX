@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { NButton, NInput, NSelect, NSlider, NSwitch, useMessage } from 'naive-ui'
+import { NButton, NInput, NSelect, NSwitch, useMessage } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
 import { createCopyText } from '../utils/clipboard'
 import { useRouter } from 'vue-router'
@@ -10,30 +9,19 @@ import { useSetting, useSettingsStore } from '../stores/settings'
 import { buildLlmProviderOptions, selectedLlmLabel } from '../utils/llmOptions'
 import { getDefaultPrompt, isBuiltInDefaultPrompt } from '../utils/llmPrompts'
 import { detailMarker, summaryDetails, summaryPrompts, summaryTemplateState } from '../utils/summaryReading'
-import ReadingPrompt from '../components/settings/ReadingPrompt.vue'
 import { isMacOS, isWindows } from '../utils/platform'
-import {
-  SEED_TTS_2, seedTtsModels, buildTtsProviderOptions,
-  aliyunModelSpec, buildAliyunModelOptions
-} from '../utils/ttsOptions'
+import { SEED_TTS_2 } from '../utils/ttsOptions'
 import { useReadingVoices } from '../utils/readingVoices'
 import readingOptions from '../shared/readingOptions.json'
-import ReadingVoicePicker from '../components/settings/ReadingVoicePicker.vue'
 import readingLimits from '../shared/readingLimits.json'
 import SettingsSection from '../components/settings/SettingsSection.vue'
 import SettingRow from '../components/settings/SettingRow.vue'
-import HelpTip from '../components/settings/HelpTip.vue'
+import ReadingEngineSettings from '../components/settings/ReadingEngineSettings.vue'
 import ReadingHotkeys from '../components/settings/ReadingHotkeys.vue'
+import ReadingPrompt from '../components/settings/ReadingPrompt.vue'
+import ReadingVoicePicker from '../components/settings/ReadingVoicePicker.vue'
 
-// The engine's own default rate, i.e. where the 1x mark sits on the stored
-// 0..1 scale. Everything the sliders show is a multiple of it.
-const DEFAULT_RATE = 0.5
-
-// Two different platform questions. Reading text out of other applications is
-// implemented for macOS and Windows; the local system voice exists only on
-// macOS, so elsewhere reading needs one of the network engines.
 const selectionReadingSupported = isMacOS || isWindows
-const systemVoiceSupported = isMacOS
 
 const settingsStore = useSettingsStore()
 const { t, locale } = useI18n()
@@ -41,15 +29,8 @@ const copyText = createCopyText(useMessage(), t)
 const router = useRouter()
 
 const voiceList = useReadingVoices(locale)
-const { source, controls, isEdge, isSeed3, isCloud, error: voicesError, unavailable: showSystemVoiceUnsupported } = voiceList
-const previewLoading = ref(false)
-const previewError = ref('')
-// Speech is in progress. Known because the backend reports the end now; before
-// the delegate existed there was no such event, which is why this used to be
-// two buttons instead of one toggle.
-const previewSpeaking = ref(false)
-const unlistenPreviewEnded = ref<UnlistenFn>()
-let disposed = false
+const { source, isSeed3 } = voiceList
+const volcTtsResourceId = useSetting('volcTtsResourceId')
 
 const DIAGNOSE_COUNTDOWN_S = 5
 const diagnoseCountdown = ref(0)
@@ -57,84 +38,6 @@ const diagnoseReport = ref<string>('')
 const diagnoseError = ref('')
 let diagnoseTimer: number | null = null
 const showAdvanced = ref(false)
-
-const providerOptions = computed(() =>
-  buildTtsProviderOptions(t).map((option) =>
-    option.value === 'system' && !systemVoiceSupported
-      ? {
-          ...option,
-          label: t('reading.providerSystemUnsupported'),
-          // Still selectable if it already is the provider — the default
-          // setting names it — so the picker keeps showing what is in effect.
-          disabled: settingsStore.settings.ttsProviderType !== 'system'
-        }
-      : option
-  )
-)
-
-const ttsProviderType = useSetting('ttsProviderType')
-const aliyunTtsModel = useSetting('aliyunTtsModel')
-const volcTtsModel = useSetting('volcTtsModel')
-
-watch(source, () => {
-  if (previewSpeaking.value) void stopPreview()
-  if (unlistenPreviewEnded.value) previewError.value = ''
-})
-
-const isVolcengine = computed(() => settingsStore.settings.ttsProviderType === 'volcengine')
-const isAliyun = computed(() => settingsStore.settings.ttsProviderType === 'aliyun')
-const isMimo = computed(() => settingsStore.settings.ttsProviderType === 'mimo')
-const isDeepSeek = computed(() => settingsStore.settings.ttsProviderType === 'deepseek')
-const isAzure = computed(() => settingsStore.settings.ttsProviderType === 'azure')
-// Empty id is the `say` path (Siri / Spoken Content). Compact AVSpeech voices
-// are everything else in the picker; pitch and volume only exist there.
-const isSystemDefaultVoice = computed(
-  () => !isCloud.value && !settingsStore.settings.systemTtsVoiceId
-)
-
-const aliyunModelOptions = computed(() => buildAliyunModelOptions(t))
-
-const volcTtsPitchV3 = useSetting('volcTtsPitchV3')
-const volcTtsInstructionV3 = useSetting('volcTtsInstructionV3')
-const volcTtsApiKey = useSetting('volcTtsApiKey')
-const volcTtsResourceId = useSetting('volcTtsResourceId')
-const aliyunTtsApiKey = useSetting('aliyunTtsApiKey')
-const deepseekApiKey = useSetting('llmDeepseekApiKey')
-const mimoTtsApiKey = useSetting('mimoTtsApiKey')
-const aliyunTtsInstruction = useSetting('aliyunTtsInstruction')
-
-const aliyunAcceptsInstruction = computed(() => aliyunModelSpec(settingsStore.settings.aliyunTtsModel).instruction)
-
-const mimoTtsInstruction = useSetting('mimoTtsInstruction')
-const azureTtsApiKey = useSetting('azureTtsApiKey')
-const azureTtsRegion = useSetting('azureTtsRegion')
-
-const rateMultiplier = computed({
-  get: () => {
-    const key = controls.value.rate
-    return key && round2(settingsStore.settings[key] / DEFAULT_RATE)
-  },
-  set: (value: number) => {
-    const key = controls.value.rate
-    if (key) settingsStore.updateSetting(key, clamp(value * DEFAULT_RATE, 0, 1))
-  }
-})
-
-const volumePercent = computed({
-  get: () => Math.round(settingsStore.settings[controls.value.volume] * 100),
-  set: (value: number) => settingsStore.updateSetting(controls.value.volume, clamp(value / 100, 0, 1))
-})
-
-const edgePitchHz = computed({
-  get: () => settingsStore.settings.edgeTtsPitchHz,
-  set: (value: number) => settingsStore.updateSetting('edgeTtsPitchHz', Math.round(clamp(value, -100, 100)))
-})
-
-// Compact system voices use a multiplier; Edge uses a separate Hz offset.
-const pitchMultiplier = computed({
-  get: () => round2(settingsStore.settings.systemTtsPitch),
-  set: (value: number) => settingsStore.updateSetting('systemTtsPitch', clamp(value, 0.5, 2))
-})
 
 const clipboardFallback = useSetting('ttsClipboardFallback')
 
@@ -181,7 +84,6 @@ const translateTargetLanguage = useSetting('ttsTranslateTargetLanguage')
 const translatePromptTemplate = useSetting('ttsTranslatePromptTemplate')
 const translateCopyToClipboard = useSetting('ttsTranslateCopyToClipboard')
 const translateSaveHistory = useSetting('ttsTranslateSaveHistory')
-const captionsEnabled = useSetting('ttsCaptionsEnabled')
 const ttsLlmProviderKey = useSetting('ttsLlmProviderKey')
 const preprocessEnabled = useSetting('ttsPreprocessEnabled')
 const preprocessPromptTemplate = useSetting('ttsPreprocessPromptTemplate')
@@ -193,52 +95,6 @@ const llmProviderOptions = computed(() => [
   { label: t('reading.llmFollow'), value: 'follow' },
   ...buildLlmProviderOptions(t, settingsStore.settings.llmCustomEndpoints)
 ])
-
-function clamp(value: number, min: number, max: number) {
-  return Math.min(max, Math.max(min, value))
-}
-
-function round2(value: number) {
-  return Math.round(value * 100) / 100
-}
-
-async function togglePreview() {
-  if (previewSpeaking.value) {
-    await stopPreview()
-    return
-  }
-
-  const engine = source.value
-  previewLoading.value = true
-  previewSpeaking.value = true
-  previewError.value = ''
-  try {
-    // The backend reads the voice parameters from the store, so the debounced
-    // save has to land before the preview starts or it auditions stale values.
-    await settingsStore.forceSaveSettings()
-    // A save can finish after navigation or an engine switch.
-    if (disposed || !previewSpeaking.value) return
-    await invoke('preview_tts', { text: t('reading.previewText') })
-  } catch (error) {
-    if (disposed || source.value !== engine) return
-    const message = error instanceof Error ? error.message : String(error)
-    previewError.value = message === 'tts_busy' ? t('reading.previewBusy') : message
-    previewSpeaking.value = false
-  } finally {
-    previewLoading.value = false
-  }
-}
-
-async function stopPreview() {
-  // Cleared here rather than waiting for the event: the button must respond to
-  // the click, not to the round trip.
-  previewSpeaking.value = false
-  try {
-    await invoke('stop_tts')
-  } catch (error) {
-    console.error('Failed to stop speech', error)
-  }
-}
 
 async function runDiagnostics() {
   diagnoseError.value = ''
@@ -270,22 +126,7 @@ async function runDiagnostics() {
   }
 }
 
-onMounted(async () => {
-  try {
-    const stop = await listen<string | null>('tts:preview_ended', (event) => {
-      previewSpeaking.value = false
-      if (event.payload) previewError.value = event.payload
-    })
-    if (disposed) stop()
-    else unlistenPreviewEnded.value = stop
-  } catch (error) {
-    previewError.value = error instanceof Error ? error.message : String(error)
-  }
-})
-
 onBeforeUnmount(() => {
-  disposed = true
-  unlistenPreviewEnded.value?.()
   if (diagnoseTimer !== null) {
     clearInterval(diagnoseTimer)
     diagnoseTimer = null
@@ -316,212 +157,7 @@ onBeforeUnmount(() => {
       </SettingRow>
     </SettingsSection>
 
-    <SettingsSection :title="t('reading.provider')" :help="t('reading.providerSub')">
-      <SettingRow :label="t('reading.ttsProvider')">
-        <NSelect
-          v-model:value="ttsProviderType"
-          :options="providerOptions"
-          :aria-label="t('reading.ttsProvider')"
-          size="small"
-        />
-      </SettingRow>
-
-      <div v-if="showSystemVoiceUnsupported" class="settings-callout">
-        {{ t('reading.systemVoiceUnsupported') }}
-      </div>
-
-      <SettingRow v-if="isEdge" :label="t('reading.edgeConnection')" :help="t('reading.edgeConnectionNote')">
-      </SettingRow>
-
-      <template v-if="isVolcengine">
-        <SettingRow :label="t('reading.volcModel')" :help="t('reading.volcModelNote')">
-          <NSelect
-            v-model:value="volcTtsModel"
-            :options="seedTtsModels"
-            :aria-label="t('reading.volcModel')"
-            size="small"
-          />
-        </SettingRow>
-        <SettingRow :label="t('reading.volcApiKey')" :help="t('reading.volcApiKeyNote')">
-          <NInput
-            v-model:value="volcTtsApiKey"
-            type="password"
-            show-password-on="click"
-            size="small"
-            :placeholder="t('reading.volcApiKeyPlaceholder')"
-          />
-        </SettingRow>
-        <SettingRow v-if="isSeed3" :label="t('reading.volcStyle')" :help="t('reading.volcStyleNote')">
-          <NInput v-model:value="volcTtsInstructionV3" size="small" />
-        </SettingRow>
-      </template>
-
-      <template v-if="isAliyun">
-        <SettingRow :label="t('reading.aliyunApiKey')" :help="t('reading.aliyunApiKeyNote')">
-          <NInput
-            v-model:value="aliyunTtsApiKey"
-            type="password"
-            show-password-on="click"
-            size="small"
-            placeholder="sk-..."
-          />
-        </SettingRow>
-        <SettingRow :label="t('reading.aliyunModel')" :help="t('reading.aliyunModelNote')">
-          <NSelect
-            v-model:value="aliyunTtsModel"
-            :options="aliyunModelOptions"
-            size="small"
-          />
-        </SettingRow>
-        <SettingRow v-if="aliyunAcceptsInstruction" :label="t('reading.aliyunInstruction')" :help="t('reading.aliyunInstructionNote')">
-          <NInput
-            v-model:value="aliyunTtsInstruction"
-            size="small"
-            :placeholder="t('reading.aliyunInstructionPlaceholder')"
-          />
-        </SettingRow>
-      </template>
-
-      <template v-if="isDeepSeek">
-        <SettingRow :label="t('reading.deepseekApiKey')" :help="t('reading.deepseekApiKeyNote')">
-          <NInput v-model:value="deepseekApiKey" type="password" show-password-on="click" size="small" placeholder="sk-..." />
-        </SettingRow>
-      </template>
-
-      <template v-if="isMimo">
-        <SettingRow :label="t('reading.mimoApiKey')" :help="t('reading.mimoApiKeyNote')">
-          <NInput
-            v-model:value="mimoTtsApiKey"
-            type="password"
-            show-password-on="click"
-            size="small"
-            :placeholder="t('reading.mimoApiKeyPlaceholder')"
-          />
-        </SettingRow>
-        <SettingRow :label="t('reading.mimoInstruction')" :help="t('reading.mimoInstructionNote')">
-          <NInput
-            v-model:value="mimoTtsInstruction"
-            size="small"
-            :placeholder="t('reading.mimoInstructionPlaceholder')"
-          />
-        </SettingRow>
-      </template>
-
-      <template v-if="isAzure">
-        <SettingRow :label="t('reading.azureApiKey')" :help="t('reading.azureApiKeyNote')">
-          <NInput
-            v-model:value="azureTtsApiKey"
-            type="password"
-            show-password-on="click"
-            size="small"
-            :placeholder="t('reading.azureApiKeyPlaceholder')"
-          />
-        </SettingRow>
-        <SettingRow :label="t('reading.azureRegion')" :help="t('reading.azureRegionNote')">
-          <NInput
-            v-model:value="azureTtsRegion"
-            size="small"
-            placeholder="eastus"
-          />
-        </SettingRow>
-      </template>
-
-      <!-- The voice and its delivery parameters sit under the engine that
-           owns them: the list is per engine (per model on Alibaba Cloud),
-           the ids do not carry across, and which sliders exist is the
-           engine's call. They used to be a card of their own two cards
-           further down, which hid that the two pickers move together. -->
-      <!-- Nothing below works without an engine; the warning above says
-           what to do instead. -->
-      <template v-if="!showSystemVoiceUnsupported">
-        <h3 class="settings-subhead">
-          <span>{{ t('reading.voice') }}</span>
-          <HelpTip :text="t('reading.voiceSub')" />
-        </h3>
-
-        <ReadingVoicePicker :list="voiceList" />
-
-        <div v-if="voicesError" class="settings-callout is-error">
-          {{ t('reading.voiceLoadFailed') }} — {{ voicesError }}
-        </div>
-
-        <SettingRow v-if="rateMultiplier !== null" :label="t('reading.rate')">
-          <div class="control-group">
-            <NSlider
-              v-model:value="rateMultiplier"
-              :min="0.5"
-              :max="2"
-              :step="0.05"
-              :disabled="!systemVoiceSupported && !isCloud"
-              class="slider"
-            />
-            <span class="slider-value">{{ rateMultiplier.toFixed(2) }}x</span>
-          </div>
-        </SettingRow>
-
-        <SettingRow v-if="!isCloud && !isSystemDefaultVoice" :label="t('reading.pitch')">
-          <div class="control-group">
-            <NSlider
-              v-model:value="pitchMultiplier"
-              :min="0.5"
-              :max="2"
-              :step="0.05"
-              :disabled="!systemVoiceSupported"
-              class="slider"
-            />
-            <span class="slider-value">{{ pitchMultiplier.toFixed(2) }}x</span>
-          </div>
-        </SettingRow>
-
-        <SettingRow v-if="isSeed3" :label="t('reading.pitch')">
-          <div class="control-group">
-            <NSlider v-model:value="volcTtsPitchV3" :min="-12" :max="12" :step="1" class="slider" />
-            <span class="slider-value">{{ volcTtsPitchV3 > 0 ? '+' : '' }}{{ volcTtsPitchV3 }}</span>
-          </div>
-        </SettingRow>
-
-        <SettingRow v-if="isEdge" :label="t('reading.pitch')" :help="t('reading.edgePitchNote')">
-          <div class="control-group">
-            <NSlider v-model:value="edgePitchHz" :min="-100" :max="100" :step="5" class="slider" />
-            <span class="slider-value">{{ edgePitchHz > 0 ? '+' : '' }}{{ edgePitchHz }} Hz</span>
-          </div>
-        </SettingRow>
-
-        <SettingRow v-if="!isSystemDefaultVoice" :label="t('reading.volume')" :help="isCloud ? t('reading.volumeCloudNote') : undefined">
-          <div class="control-group">
-            <NSlider
-              v-model:value="volumePercent"
-              :min="0"
-              :max="100"
-              :step="5"
-              :disabled="!systemVoiceSupported && !isCloud"
-              class="slider"
-            />
-            <span class="slider-value">{{ volumePercent }}%</span>
-          </div>
-        </SettingRow>
-
-        <SettingRow :label="t('reading.preview')" :help="t('reading.previewNote')">
-            <NButton
-              :loading="previewLoading"
-              :disabled="settingsStore.isLoading || !unlistenPreviewEnded"
-              :type="previewSpeaking ? 'default' : 'primary'"
-              secondary
-              size="small"
-              @click="togglePreview"
-            >
-              {{ previewSpeaking ? t('reading.previewStop') : t('reading.preview') }}
-            </NButton>
-        </SettingRow>
-
-        <div v-if="previewError" class="settings-callout is-error">
-          {{ t('reading.previewFailed') }} — {{ previewError }}
-        </div>
-      </template>
-      <SettingRow :label="t('reading.captions')" :help="t(isEdge ? 'reading.edgeCaptionsNote' : 'reading.captionsNote')">
-        <NSwitch v-model:value="captionsEnabled" />
-      </SettingRow>
-    </SettingsSection>
+    <ReadingEngineSettings :voice-list="voiceList" />
 
     <SettingsSection :title="t('reading.readingModel')">
       <SettingRow :label="t('reading.llmProvider')" :help="t('reading.llmProviderNote')">
@@ -658,7 +294,7 @@ onBeforeUnmount(() => {
         </NButton>
       </template>
       <template v-if="showAdvanced">
-        <SettingRow v-if="isVolcengine && !isSeed3" :label="t('reading.volcResourceId')" :help="t('reading.volcResourceIdNote')">
+        <SettingRow v-if="source.provider === 'volcengine' && !isSeed3" :label="t('reading.volcResourceId')" :help="t('reading.volcResourceIdNote')">
           <NInput v-model:value="volcTtsResourceId" size="small" :placeholder="SEED_TTS_2" />
         </SettingRow>
         <SettingRow :label="t('reading.clipboardFallback')" :help="clipboardFallbackNote">
@@ -703,24 +339,6 @@ onBeforeUnmount(() => {
 
 .inline-link {
   vertical-align: baseline;
-}
-
-.settings-subhead {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.slider {
-  flex: 1;
-}
-
-.slider-value {
-  width: 56px;
-  text-align: right;
-  font-size: var(--font-xs);
-  color: var(--color-text-secondary);
-  font-variant-numeric: tabular-nums;
 }
 
 .advanced-chevron {

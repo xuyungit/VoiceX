@@ -14,9 +14,47 @@ export const TTS_PROVIDERS = [
 ] as const
 
 export type TtsProviderValue = typeof TTS_PROVIDERS[number]['value']
-export function buildTtsProviderOptions(t: (key: string) => string) {
-  return TTS_PROVIDERS.map(({ value, labelKey }) => ({ value, label: t(labelKey) }))
+export function buildTtsProviderOptions(t: (key: string) => string, systemSupported: boolean, current: TtsProviderValue) {
+  return TTS_PROVIDERS.map(({ value, labelKey }) => {
+    if (value === 'system' && !systemSupported) {
+      // An existing macOS choice must remain visible on Windows.
+      return { value, label: t('reading.providerSystemUnsupported'), disabled: current !== 'system' }
+    }
+    return { value, label: t(labelKey) }
+  })
 }
+
+type ApiKeyField = {
+  field: Extract<keyof AppSettings, `${string}ApiKey`>
+  label: string
+  help: string
+  placeholder: string | null
+}
+
+export const TTS_API_KEYS = {
+  system: null,
+  edge: null,
+  volcengine: {
+    field: 'volcTtsApiKey', label: 'reading.volcApiKey',
+    help: 'reading.volcApiKeyNote', placeholder: 'reading.volcApiKeyPlaceholder',
+  },
+  aliyun: {
+    field: 'aliyunTtsApiKey', label: 'reading.aliyunApiKey',
+    help: 'reading.aliyunApiKeyNote', placeholder: null,
+  },
+  mimo: {
+    field: 'mimoTtsApiKey', label: 'reading.mimoApiKey',
+    help: 'reading.mimoApiKeyNote', placeholder: 'reading.mimoApiKeyPlaceholder',
+  },
+  deepseek: {
+    field: 'llmDeepseekApiKey', label: 'reading.deepseekApiKey',
+    help: 'reading.deepseekApiKeyNote', placeholder: null,
+  },
+  azure: {
+    field: 'azureTtsApiKey', label: 'reading.azureApiKey',
+    help: 'reading.azureApiKeyNote', placeholder: 'reading.azureApiKeyPlaceholder',
+  },
+} as const satisfies Record<TtsProviderValue, ApiKeyField | null>
 
 export const SEED_TTS_2 = 'seed-tts-2.0'
 export const SEED_TTS_3 = 'doubao-seed-tts-3.0'

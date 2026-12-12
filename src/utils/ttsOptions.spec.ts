@@ -1,5 +1,5 @@
 import {
-  buildAliyunModelOptions, readingControls, readingVoiceSource, translationVoiceKey,
+  buildAliyunModelOptions, buildTtsProviderOptions, TTS_API_KEYS, readingControls, readingVoiceSource, translationVoiceKey,
   SEED_TTS_2, SEED_TTS_3, TTS_PROVIDERS,
 } from './ttsOptions'
 import readingOptions from '../shared/readingOptions.json'
@@ -35,4 +35,19 @@ export function checkAliyunPicker() {
     if (!options.some(option => option.value === id)) throw new Error('Missing model ' + id)
   }
   if (voices.size !== options.length) throw new Error('Aliyun models must not share voice fields')
+}
+
+export function checkReadingProviderChoices() {
+  const system = (mac: boolean, selected: 'edge' | 'system') =>
+    buildTtsProviderOptions(key => key, mac, selected).find(option => option.value === 'system')!
+  if (system(true, 'edge').disabled || !system(false, 'edge').disabled || system(false, 'system').disabled) {
+    throw new Error('Windows must display a saved system choice but not offer it when switching engines')
+  }
+  for (const { value } of TTS_PROVIDERS) {
+    const key = TTS_API_KEYS[value]
+    const expected = value === 'deepseek' ? 'llmDeepseekApiKey'
+      : value === 'volcengine' ? 'volcTtsApiKey'
+      : value === 'system' || value === 'edge' ? undefined : value + 'TtsApiKey'
+    if (key?.field !== expected) throw new Error('Wrong API credential for ' + value)
+  }
 }
