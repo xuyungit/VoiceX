@@ -128,7 +128,7 @@ pub(super) fn available_space(path: &Path) -> Result<u64, String> {
         return Err(std::io::Error::last_os_error().to_string());
     }
     let info = unsafe { info.assume_init() };
-    Ok(info.f_bavail as u64 * info.f_frsize as u64)
+    Ok(u64::from(info.f_bavail) * info.f_frsize)
 }
 
 #[cfg(target_os = "windows")]

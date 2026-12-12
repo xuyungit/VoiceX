@@ -1,6 +1,7 @@
 //! VoiceX-owned Qwen models. No remote catalog or model updater: identities,
 //! revisions and checksums ship with the app.
 
+use super::model_state::ModelState;
 use super::model_storage::{
     available_space, metadata_len, prepare_download, remove_directory, ModelFiles,
 };
@@ -161,21 +162,7 @@ struct Service {
     work_gate: crate::work_gate::WorkGate,
     inner: Mutex<Inner>,
 }
-#[derive(Default)]
-struct Inner {
-    initialized: bool,
-    engine_available: bool,
-    files: HashMap<String, ModelFiles>,
-    job: Option<Job>,
-    states: HashMap<String, (Phase, Option<String>, u64)>,
-    leases: HashMap<String, usize>,
-    source: Source,
-}
-struct Job {
-    id: String,
-    cancel: CancellationToken,
-    done: CancellationToken,
-}
+type Inner = ModelState<Source>;
 
 pub struct ModelLease {
     manager: ManagedModels,
@@ -363,40 +350,11 @@ impl ManagedModels {
 
     fn snapshot(&self) -> Status {
         let state = self.0.inner.lock().unwrap();
-        let mut models = Vec::new();
-        for spec in &catalog().models {
-            let files = state.files.get(&spec.id).cloned().unwrap_or_default();
-            let default_phase = if files.error.is_some() {
-                Phase::Error
-            } else if files.downloaded_bytes > 0 {
-                Phase::Paused
-            } else if files.installed {
-                Phase::Ready
-            } else {
-                Phase::Missing
-            };
-            let (mut phase, error, speed) =
-                state
-                    .states
-                    .get(&spec.id)
-                    .cloned()
-                    .unwrap_or((default_phase, None, 0));
-            if files.error.is_some() && !state.job.as_ref().is_some_and(|job| job.id == spec.id) {
-                phase = Phase::Error;
-            }
-            models.push(ModelStatus {
-                id: spec.id.clone(),
-                label: spec.label.clone(),
-                phase,
-                installed: files.installed,
-                download_bytes: spec.files.iter().map(|f| f.bytes).sum(),
-                downloaded_bytes: files.downloaded_bytes,
-                disk_bytes: files.disk_bytes(),
-                speed_bytes_per_second: speed,
-                in_use: state.leases.get(&spec.id).copied().unwrap_or(0) > 0,
-                error: error.or(files.error),
-            });
-        }
+        let models = catalog()
+            .models
+            .iter()
+            .map(|spec| state.status(&spec.id, &spec.label, &spec.files))
+            .collect();
         Status {
             supported: supported(),
             platform: std::env::consts::OS,
@@ -416,94 +374,57 @@ impl ManagedModels {
     }
     fn progress(&self, id: &str, phase: Phase, speed: u64, downloaded: u64) {
         let mut state = self.0.inner.lock().unwrap();
-        state
-            .files
-            .entry(id.into())
-            .or_default()
-            .record_progress(downloaded);
-        state.states.insert(id.into(), (phase, None, speed));
+        state.progress(id, phase, speed, downloaded);
         drop(state);
         self.emit();
     }
     pub async fn start(&self, id: &str, source: Source, restart: bool) -> Result<(), String> {
         self.engine()?;
         let spec = model(id)?;
-        let cancel = CancellationToken::new();
-        let done = CancellationToken::new();
-        {
+        let started = {
             let mut state = self.0.inner.lock().unwrap();
             if !state.initialized {
                 self.refresh_locked(&mut state)?;
             }
-            if state.job.is_some() {
-                return Err("download_in_progress".into());
-            }
-            let prepared = prepare_download(
-                &self.staging(id),
-                &spec.files,
-                spec.required_space(),
-                restart,
-                || available_space(&self.0.root),
-            );
-            if let Err(error) = prepared {
-                if restart {
-                    // Cleanup may have succeeded even when too little space was freed.
-                    self.refresh_model(&mut state, id)?;
-                    if state.files[id].downloaded_bytes == 0 {
-                        state.states.remove(id);
+            state.begin_download(id, source, |state| {
+                let prepared = prepare_download(
+                    &self.staging(id),
+                    &spec.files,
+                    spec.required_space(),
+                    restart,
+                    || available_space(&self.0.root),
+                );
+                if prepared.is_ok() || restart {
+                    self.refresh_model(state, id)?;
+                    if restart && state.files[id].downloaded_bytes == 0 {
+                        state.clear_status(id);
                     }
-                    drop(state);
-                    self.emit();
                 }
-                return Err(error);
-            }
-            self.refresh_model(&mut state, id)?;
-            write_json(&self.0.root.join("source.json"), &source)?;
-            state.source = source;
-            state
-                .states
-                .insert(id.into(), (Phase::Downloading, None, 0));
-            state.job = Some(Job {
-                id: id.into(),
-                cancel: cancel.clone(),
-                done: done.clone(),
-            });
+                prepared?;
+                write_json(&self.0.root.join("source.json"), &source)
+            })
+        };
+        // A restart can clear partial files even if too little space was freed.
+        if started.is_ok() || restart {
+            self.emit();
         }
-        self.emit();
+        let cancel = started?;
         let manager = self.clone();
         tauri::async_runtime::spawn(async move {
             let result = manager.download(spec, source, &cancel).await;
             {
                 let mut state = manager.0.inner.lock().unwrap();
                 let result = manager.refresh_locked(&mut state).and(result);
-                state.job = None;
-                let status = match result {
-                    Ok(()) => (Phase::Ready, None, 0),
-                    Err(_) if cancel.is_cancelled() => (Phase::Paused, None, 0),
-                    Err(error) => {
-                        log::warn!("Local model {} download failed: {error}", spec.id);
-                        (Phase::Error, Some(error), 0)
-                    }
-                };
-                state.states.insert(spec.id.clone(), status);
+                state.finish_download(result);
             }
-            done.cancel();
             manager.emit();
         });
         Ok(())
     }
     pub async fn pause(&self, id: &str) -> Result<(), String> {
         model(id)?;
-        let done = {
-            let mut state = self.0.inner.lock().unwrap();
-            let Some(job) = &state.job else { return Ok(()) };
-            if job.id != id {
-                return Ok(());
-            }
-            job.cancel.cancel();
-            let done = job.done.clone();
-            state.states.insert(id.into(), (Phase::Pausing, None, 0));
-            done
+        let Some(done) = self.0.inner.lock().unwrap().pause(id) else {
+            return Ok(());
         };
         self.emit();
         done.cancelled().await;
@@ -518,7 +439,7 @@ impl ManagedModels {
         if !state.initialized {
             self.refresh_locked(&mut state)?;
         }
-        if state.job.as_ref().is_some_and(|job| job.id == id) {
+        if state.downloading(id) {
             return Err("download_in_progress".into());
         }
         if !partial_only && state.leases.get(id).copied().unwrap_or(0) > 0 {
@@ -529,7 +450,7 @@ impl ManagedModels {
             remove_directory(&self.directory(id))?;
         }
         remove_directory(&self.staging(id))?;
-        state.states.remove(id);
+        state.clear_status(id);
         self.refresh_model(&mut state, id)?;
         drop(state);
         self.emit();
@@ -541,10 +462,7 @@ impl ManagedModels {
         if !state.initialized {
             self.refresh_locked(&mut state)?;
         }
-        if matches!(
-            state.states.get(id).map(|s| s.0),
-            Some(Phase::WaitingForIdle)
-        ) {
+        if state.waiting_for_idle(id) {
             return Err("model_in_use".into());
         }
         if !self.installed(spec)? {
@@ -572,10 +490,7 @@ impl ManagedModels {
         if !state.initialized {
             self.refresh_locked(&mut state)?;
         }
-        if matches!(
-            state.states.get(id).map(|s| s.0),
-            Some(Phase::WaitingForIdle)
-        ) {
+        if state.waiting_for_idle(id) {
             return Err("model_in_use".into());
         }
         let files = state.files.get(id).expect("initialized model metadata");
@@ -725,13 +640,7 @@ mod tests {
             service.lease(&spec.id).err().unwrap(),
             "model_not_installed"
         );
-        service
-            .0
-            .inner
-            .lock()
-            .unwrap()
-            .states
-            .insert(spec.id.clone(), (Phase::WaitingForIdle, None, 0));
+        service.progress(&spec.id, Phase::WaitingForIdle, 0, 0);
         let error = service.check_ready(&spec.id).unwrap_err();
         assert_eq!(error, "model_in_use");
         assert!(!recognition_error_message(&error).contains("Download"));
@@ -751,12 +660,13 @@ mod tests {
             fs::create_dir_all(service.staging(&spec.id)).unwrap();
             fs::write(service.staging(&spec.id).join("config.json"), b"partial").unwrap();
         }
-        let cancel = CancellationToken::new();
-        service.0.inner.lock().unwrap().job = Some(Job {
-            id: b.id.clone(),
-            cancel: cancel.clone(),
-            done: CancellationToken::new(),
-        });
+        let cancel = service
+            .0
+            .inner
+            .lock()
+            .unwrap()
+            .begin_download(&b.id, Source::default(), |_| Ok(()))
+            .unwrap();
         service.pause(&a.id).await.unwrap();
         service.remove(&a.id, true).unwrap();
         assert!(service.installed(a).unwrap());
@@ -767,10 +677,7 @@ mod tests {
             fs::read(service.staging(&b.id).join("config.json")).unwrap(),
             b"partial"
         );
-        assert_eq!(
-            service.0.inner.lock().unwrap().job.as_ref().unwrap().id,
-            b.id
-        );
+        assert!(service.0.inner.lock().unwrap().downloading(&b.id));
     }
 
     #[tokio::test]
