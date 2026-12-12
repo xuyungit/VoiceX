@@ -1,5 +1,6 @@
 //! DeepSeek WebSocket TTS. Each piece requires an explicit successful finish.
 use super::cloud_backend::{CloudProvider, CloudRead, ReadSlot};
+use super::cloud_playback;
 use super::playback::negotiate_sample_rate;
 #[cfg(test)]
 use super::TtsBackend;
@@ -72,28 +73,18 @@ impl CloudProvider for DeepSeekBackend {
             &token,
             "voicex-tts-deepseek",
             "failed to spawn playback",
-            move |rx, token, read| super::mimo::run_playback(rx, device_rate, gain, token, read),
+            move |rx, token, read| cloud_playback::run_pcm(rx, device_rate, gain, token, read),
         )?;
         tauri::async_runtime::spawn(async move {
             for piece in pieces.iter() {
-                if token.is_cancelled() {
+                let Some(piece_tx) = CloudRead::open_piece(&tx, &token) else {
                     break;
-                }
-                let (piece_tx, piece_rx) = mpsc::channel();
-                if tx.send(piece_rx).is_err() {
-                    break;
-                }
+                };
                 let outcome = stream_piece(&key, &voice, piece, &piece_tx, &token).await;
-                if let Err(error) = outcome {
-                    if !token.is_cancelled() {
-                        if let Ok(mut slot) = read.error.lock() {
-                            *slot = Some(error);
-                        }
-                    }
-                    drop(piece_tx);
+                // DeepSeek ends a cancelled WebSocket read without a provider error.
+                if token.is_cancelled() || !read.finish_piece(piece_tx, outcome.map(|()| true)) {
                     break;
                 }
-                drop(piece_tx);
             }
             drop(tx);
         });

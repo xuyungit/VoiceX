@@ -304,10 +304,9 @@ impl CloudProvider for EdgeBackend {
                 if !wait_for_request_window(index, &read.playback, &token).await {
                     break;
                 }
-                let (audio_tx, audio_rx) = mpsc::channel();
-                if tx.send(audio_rx).is_err() {
+                let Some(audio_tx) = CloudRead::open_piece(&tx, &token) else {
                     break;
-                }
+                };
                 let synthesis = Synthesis {
                     text: piece,
                     voice: &voice,
@@ -318,15 +317,7 @@ impl CloudProvider for EdgeBackend {
                     caption_limit,
                 };
                 let outcome = stream_with_retry(&synthesis, &audio_tx, &token, &clock).await;
-                // Publish the failure before closing the audio channel: the
-                // sink must not mistake a truncated response for completion.
-                if let Err(detail) = &outcome {
-                    if let Ok(mut slot) = read.error.lock() {
-                        *slot = Some(detail.clone());
-                    }
-                }
-                drop(audio_tx);
-                if !matches!(outcome, Ok(true)) {
+                if !read.finish_piece(audio_tx, outcome) {
                     break;
                 }
             }
