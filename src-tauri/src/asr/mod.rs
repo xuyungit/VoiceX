@@ -15,6 +15,7 @@ pub mod models;
 pub mod managed_models;
 mod model_download;
 mod model_install;
+mod model_manager;
 mod model_state;
 mod model_storage;
 pub mod elevenlabs_client;

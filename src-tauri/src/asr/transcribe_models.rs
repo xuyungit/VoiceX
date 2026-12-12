@@ -4,37 +4,22 @@
 //! mirrors are transport only. Stored separately from `qwen3-asr` so macOS users can
 //! keep and A/B test both local engines side by side.
 
-use super::model_install::{write_json, Installation};
-use super::model_state::ModelState;
-use super::model_storage::{available_space, prepare_download, remove_directory, ModelFiles};
+use super::model_manager::{self, LeaseGuard, LocalModel, ModelInfo, ModelManager};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
-    fs,
-    path::PathBuf,
-    sync::{Arc, Mutex, OnceLock},
-    time::Duration,
+    path::{Path, PathBuf},
+    sync::OnceLock,
 };
-use tauri::{AppHandle, Emitter, Manager};
-use tokio_util::sync::CancellationToken;
+use tauri::{AppHandle, Manager};
 
-use super::managed_models::{ModelFile, ModelStatus, Phase};
+pub use super::model_manager::Engine;
+use super::model_manager::ModelFile;
+pub type Catalog = model_manager::Catalog<ModelSpec>;
+pub type TranscribeStatus = model_manager::Status<TranscribeSource>;
+pub type TranscribeModels = ModelManager<ModelSpec>;
 
-const EVENT: &str = "transcribe-models:updated";
 static GLOBAL: OnceLock<TranscribeModels> = OnceLock::new();
 static CATALOG: OnceLock<Catalog> = OnceLock::new();
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Catalog {
-    pub engine: Engine,
-    pub models: Vec<ModelSpec>,
-}
-
-#[derive(Deserialize)]
-pub struct Engine {
-    pub version: String,
-}
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -47,14 +32,6 @@ pub struct ModelSpec {
     pub files: Vec<ModelFile>,
 }
 
-impl ModelSpec {
-    pub(super) fn required_space(&self) -> u64 {
-        let total: u64 = self.files.iter().map(|file| file.bytes).sum();
-        // GGUF weights are memory-mapped without an INT8 sidecar cache.
-        total + 64 * 1024 * 1024
-    }
-}
-
 pub fn catalog() -> &'static Catalog {
     CATALOG.get_or_init(|| {
         serde_json::from_str(include_str!("../../../src/shared/transcribeAsrModels.json"))
@@ -63,20 +40,7 @@ pub fn catalog() -> &'static Catalog {
 }
 
 pub fn default_model() -> String {
-    catalog()
-        .models
-        .first()
-        .expect("bundled transcribe.cpp model catalog is not empty")
-        .id
-        .clone()
-}
-
-fn model(id: &str) -> Result<&'static ModelSpec, String> {
-    catalog()
-        .models
-        .iter()
-        .find(|m| m.id == id)
-        .ok_or_else(|| "unknown_model".into())
+    TranscribeModels::default_model()
 }
 
 pub fn supported() -> bool {
@@ -130,120 +94,62 @@ pub enum TranscribeSource {
     Huggingface,
 }
 
-impl TranscribeSource {
-    fn url(self, spec: &ModelSpec, file: &ModelFile) -> String {
-        match self {
-            Self::HfMirror => format!(
+impl LocalModel for ModelSpec {
+    type Source = TranscribeSource;
+    const EVENT: &'static str = "transcribe-models:updated";
+    const PREFERENCE_ERROR: &'static str = "Transcribe download preference";
+
+    fn catalog() -> &'static Catalog {
+        catalog()
+    }
+
+    fn supported() -> bool {
+        supported()
+    }
+
+    fn engine_available(engine: &Path) -> bool {
+        engine.join(main_library_name()).is_file()
+    }
+
+    fn info(&self) -> ModelInfo<'_> {
+        ModelInfo {
+            id: &self.id,
+            label: &self.label,
+            revision: &self.revision,
+            files: &self.files,
+        }
+    }
+
+    fn required_space(&self) -> u64 {
+        let total: u64 = self.files.iter().map(|file| file.bytes).sum();
+        // GGUF weights are memory-mapped without an INT8 sidecar cache.
+        total + 64 * 1024 * 1024
+    }
+
+    fn url(&self, source: Self::Source, file: &ModelFile) -> String {
+        match source {
+            TranscribeSource::HfMirror => format!(
                 "https://hf-mirror.com/{}/resolve/{}/{}",
-                spec.repository, spec.huggingface_revision, file.name
+                self.repository, self.huggingface_revision, file.name
             ),
-            Self::Huggingface => format!(
+            TranscribeSource::Huggingface => format!(
                 "https://huggingface.co/{}/resolve/{}/{}",
-                spec.repository, spec.huggingface_revision, file.name
+                self.repository, self.huggingface_revision, file.name
             ),
         }
     }
+
+    fn evict(id: &str) {
+        super::transcribe_local_client::evict_model_cache(Some(id));
+    }
 }
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TranscribeStatus {
-    pub supported: bool,
-    pub platform: &'static str,
-    pub architecture: &'static str,
-    pub engine_available: bool,
-    pub engine_version: String,
-    pub source: TranscribeSource,
-    pub models: Vec<ModelStatus>,
-}
-
-#[derive(Clone)]
-pub struct TranscribeModels(Arc<Service>);
-
-struct Service {
-    root: PathBuf,
-    engine_dir: PathBuf,
-    app: Option<AppHandle>,
-    work_gate: crate::work_gate::WorkGate,
-    inner: Mutex<Inner>,
-}
-
-type Inner = ModelState<TranscribeSource>;
 
 pub struct TranscribeModelLease {
-    manager: TranscribeModels,
-    id: String,
+    _guard: LeaseGuard<ModelSpec>,
     pub model_file: PathBuf,
 }
 
-impl Drop for TranscribeModelLease {
-    fn drop(&mut self) {
-        let mut state = self.manager.0.inner.lock().unwrap();
-        if let Err(error) = self.manager.refresh_model(&mut state, &self.id) {
-            log::warn!("Cannot refresh transcribe local model after recognition: {error}");
-            state.files.entry(self.id.clone()).or_default().error = Some(error);
-        }
-        *state
-            .leases
-            .get_mut(&self.id)
-            .expect("active transcribe model lease") -= 1;
-        drop(state);
-        self.manager.emit();
-    }
-}
-
 impl TranscribeModels {
-    pub fn open(root: PathBuf, engine_dir: PathBuf) -> Result<Self, String> {
-        let manager = Self::new(root, engine_dir);
-        manager.refresh_storage()?;
-        Ok(manager)
-    }
-
-    fn new(root: PathBuf, engine_dir: PathBuf) -> Self {
-        Self(Arc::new(Service {
-            root,
-            engine_dir,
-            app: None,
-            work_gate: Default::default(),
-            inner: Mutex::new(Inner::default()),
-        }))
-    }
-
-    fn refresh_storage(&self) -> Result<(), String> {
-        let mut state = self.0.inner.lock().unwrap();
-        self.refresh_locked(&mut state)
-    }
-
-    fn refresh_locked(&self, state: &mut Inner) -> Result<(), String> {
-        if !state.initialized {
-            self.prepare_storage(state)?;
-        }
-        let mut files = HashMap::new();
-        for spec in &catalog().models {
-            files.insert(spec.id.clone(), self.read_model_files(spec)?);
-        }
-        state.files = files;
-        state.engine_available =
-            supported() && self.0.engine_dir.join(main_library_name()).is_file();
-        state.initialized = true;
-        Ok(())
-    }
-
-    fn prepare_storage(&self, state: &mut Inner) -> Result<(), String> {
-        let root = &self.0.root;
-        fs::create_dir_all(root.join(".downloads")).map_err(|e| e.to_string())?;
-        for spec in &catalog().models {
-            self.installation(spec).recover()?;
-        }
-        state.source = match fs::read(root.join("source.json")) {
-            Ok(data) => serde_json::from_slice(&data)
-                .map_err(|e| format!("Transcribe download preference: {e}"))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => TranscribeSource::default(),
-            Err(e) => return Err(e.to_string()),
-        };
-        Ok(())
-    }
-
     pub fn init(app: &AppHandle) -> Result<(), String> {
         let engine_dir = if cfg!(debug_assertions) {
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -255,16 +161,14 @@ impl TranscribeModels {
                 .map_err(|e| e.to_string())?
                 .join("transcribe-cpp")
         };
-        let mut manager = Self::new(
+        let manager = Self::desktop(
+            app,
             app.path()
                 .app_data_dir()
                 .map_err(|e| e.to_string())?
                 .join("models/transcribe-cpp"),
             engine_dir,
         );
-        let service = Arc::get_mut(&mut manager.0).expect("new transcribe model service");
-        service.work_gate = app.state::<crate::updater::UpdateService>().work_gate();
-        service.app = Some(app.clone());
         GLOBAL
             .set(manager.clone())
             .map_err(|_| "Transcribe models already initialized")?;
@@ -279,13 +183,7 @@ impl TranscribeModels {
     }
 
     pub fn engine_dir(&self) -> Result<PathBuf, String> {
-        if !supported() {
-            return Err("unsupported_platform".into());
-        }
-        if !self.0.engine_dir.join(main_library_name()).is_file() {
-            return Err("bundled_engine_missing".into());
-        }
-        Ok(self.0.engine_dir.clone())
+        self.checked_engine().map(Path::to_path_buf)
     }
 
     pub fn vad_model_path(&self) -> Result<PathBuf, String> {
@@ -305,271 +203,16 @@ impl TranscribeModels {
         Err("bundled_engine_missing".into())
     }
 
-    fn directory(&self, id: &str) -> PathBuf {
-        self.0.root.join(id)
-    }
-
-    fn staging(&self, id: &str) -> PathBuf {
-        self.0.root.join(".downloads").join(id)
-    }
-
-    fn installation<'a>(&'a self, spec: &'a ModelSpec) -> Installation<'a> {
-        Installation {
-            root: &self.0.root,
-            id: &spec.id,
-            revision: &spec.revision,
-            files: &spec.files,
-        }
-    }
-    fn installed(&self, spec: &ModelSpec) -> Result<bool, String> {
-        self.installation(spec).installed()
-    }
-
-    fn read_model_files(&self, spec: &ModelSpec) -> Result<ModelFiles, String> {
-        ModelFiles::read(
-            &self.directory(&spec.id),
-            &self.staging(&spec.id),
-            &spec.files,
-            self.installed(spec),
-        )
-    }
-
-    fn refresh_model(&self, state: &mut Inner, id: &str) -> Result<(), String> {
-        state
-            .files
-            .insert(id.to_owned(), self.read_model_files(model(id)?)?);
-        Ok(())
-    }
-
-    pub fn status(&self) -> Result<TranscribeStatus, String> {
-        if supported() {
-            self.refresh_storage()?;
-        }
-        Ok(self.snapshot())
-    }
-
-    fn snapshot(&self) -> TranscribeStatus {
-        let state = self.0.inner.lock().unwrap();
-        let models = catalog()
-            .models
-            .iter()
-            .map(|spec| state.status(&spec.id, &spec.label, &spec.files))
-            .collect();
-        TranscribeStatus {
-            supported: supported(),
-            platform: std::env::consts::OS,
-            architecture: std::env::consts::ARCH,
-            engine_available: state.engine_available,
-            engine_version: catalog().engine.version.clone(),
-            source: state.source,
-            models,
-        }
-    }
-
-    fn emit(&self) {
-        if let Some(app) = &self.0.app {
-            if let Err(e) = app.emit(EVENT, self.snapshot()) {
-                log::warn!("Transcribe model status event failed: {e}");
-            }
-        }
-    }
-
-    fn progress(&self, id: &str, phase: Phase, speed: u64, downloaded: u64) {
-        let mut state = self.0.inner.lock().unwrap();
-        state.progress(id, phase, speed, downloaded);
-        drop(state);
-        self.emit();
-    }
-
-    pub async fn start(
-        &self,
-        id: &str,
-        source: TranscribeSource,
-        restart: bool,
-    ) -> Result<(), String> {
-        self.engine_dir()?;
-        let spec = model(id)?;
-        let started = {
-            let mut state = self.0.inner.lock().unwrap();
-            if !state.initialized {
-                self.refresh_locked(&mut state)?;
-            }
-            state.begin_download(id, source, |state| {
-                let prepared = prepare_download(
-                    &self.staging(id),
-                    &spec.files,
-                    spec.required_space(),
-                    restart,
-                    || available_space(&self.0.root),
-                );
-                if prepared.is_ok() || restart {
-                    self.refresh_model(state, id)?;
-                    if restart && state.files[id].downloaded_bytes == 0 {
-                        state.clear_status(id);
-                    }
-                }
-                prepared?;
-                write_json(&self.0.root.join("source.json"), &source)
-            })
-        };
-        // A restart can clear partial files even if too little space was freed.
-        if started.is_ok() || restart {
-            self.emit();
-        }
-        let cancel = started?;
-        let manager = self.clone();
-        tauri::async_runtime::spawn(async move {
-            let result = manager.download(spec, source, &cancel).await;
-            {
-                let mut state = manager.0.inner.lock().unwrap();
-                let result = manager.refresh_locked(&mut state).and(result);
-                state.finish_download(result);
-            }
-            manager.emit();
-        });
-        Ok(())
-    }
-
-    pub async fn pause(&self, id: &str) -> Result<(), String> {
-        model(id)?;
-        let Some(done) = self.0.inner.lock().unwrap().pause(id) else {
-            return Ok(());
-        };
-        self.emit();
-        done.cancelled().await;
-        Ok(())
-    }
-
-    pub fn remove(&self, id: &str, partial_only: bool) -> Result<(), String> {
-        if !supported() {
-            return Err("unsupported_platform".into());
-        }
-        let spec = model(id)?;
-        let mut state = self.0.inner.lock().unwrap();
-        if !state.initialized {
-            self.refresh_locked(&mut state)?;
-        }
-        if state.downloading(id) {
-            return Err("download_in_progress".into());
-        }
-        if !partial_only && state.leases.get(id).copied().unwrap_or(0) > 0 {
-            return Err("model_in_use".into());
-        }
-        let _work = self.0.work_gate.try_work().ok_or("update_installing")?;
-        if !partial_only {
-            // Release any memory-mapped GGUF handle before deleting (required on Windows).
-            super::transcribe_local_client::evict_model_cache(Some(id));
-            self.installation(spec).remove()?;
-        }
-        remove_directory(&self.staging(id))?;
-        state.clear_status(id);
-        self.refresh_model(&mut state, id)?;
-        drop(state);
-        self.emit();
-        Ok(())
-    }
-
     pub fn lease(&self, id: &str) -> Result<TranscribeModelLease, String> {
-        let spec = model(id)?;
+        let spec = Self::model(id)?;
         let primary_file = spec
             .files
             .first()
             .ok_or_else(|| "unknown_model".to_string())?;
-        let mut state = self.0.inner.lock().unwrap();
-        if !state.initialized {
-            self.refresh_locked(&mut state)?;
-        }
-        if state.waiting_for_idle(id) {
-            return Err("model_in_use".into());
-        }
-        if !self.installed(spec)? {
-            return Err("model_not_installed".into());
-        }
-        let files = state.files.entry(id.into()).or_default();
-        files.installed = true;
-        files.error = None;
-        *state.leases.entry(id.into()).or_default() += 1;
-        drop(state);
-        self.emit();
         Ok(TranscribeModelLease {
-            manager: self.clone(),
-            id: id.into(),
+            _guard: self.acquire(spec)?,
             model_file: self.directory(id).join(&primary_file.name),
         })
-    }
-
-    pub fn check_ready(&self, id: &str) -> Result<(), String> {
-        self.engine_dir()?;
-        model(id)?;
-        let mut state = self.0.inner.lock().unwrap();
-        if !state.initialized {
-            self.refresh_locked(&mut state)?;
-        }
-        if state.waiting_for_idle(id) {
-            return Err("model_in_use".into());
-        }
-        let files = state.files.get(id).expect("initialized model metadata");
-        if let Some(error) = &files.error {
-            return Err(error.clone());
-        }
-        if !files.installed {
-            return Err("model_not_installed".into());
-        }
-        Ok(())
-    }
-
-    async fn download(
-        &self,
-        spec: &ModelSpec,
-        source: TranscribeSource,
-        cancel: &CancellationToken,
-    ) -> Result<(), String> {
-        super::model_download::download_files(
-            &self.staging(&spec.id),
-            &spec.files,
-            |file| source.url(spec, file),
-            cancel,
-            |phase, speed, bytes| self.progress(&spec.id, phase, speed, bytes),
-        )
-        .await?;
-        self.publish_when_idle(spec, cancel).await
-    }
-
-    async fn publish_when_idle(
-        &self,
-        spec: &ModelSpec,
-        cancel: &CancellationToken,
-    ) -> Result<(), String> {
-        self.progress(
-            &spec.id,
-            Phase::WaitingForIdle,
-            0,
-            spec.files.iter().map(|f| f.bytes).sum(),
-        );
-        loop {
-            if cancel.is_cancelled() {
-                return Err("cancelled".into());
-            }
-            {
-                let mut state = self.0.inner.lock().unwrap();
-                if state.leases.get(&spec.id).copied().unwrap_or(0) == 0 {
-                    if let Some(_work) = self.0.work_gate.try_work() {
-                        self.publish(spec)?;
-                        self.refresh_model(&mut state, &spec.id)?;
-                        return Ok(());
-                    }
-                }
-            }
-            tokio::select! {
-                _ = cancel.cancelled() => return Err("cancelled".into()),
-                _ = tokio::time::sleep(Duration::from_millis(100)) => {}
-            }
-        }
-    }
-
-    fn publish(&self, spec: &ModelSpec) -> Result<(), String> {
-        self.installation(spec)
-            .publish(|| super::transcribe_local_client::evict_model_cache(Some(&spec.id)))
     }
 }
 
@@ -577,6 +220,9 @@ impl TranscribeModels {
 mod tests {
     use super::*;
     use crate::asr::model_storage::stage_files;
+    use crate::asr::{model_install::write_json, model_manager::Phase};
+    use std::{fs, time::Duration};
+    use tokio_util::sync::CancellationToken;
 
     #[tokio::test(start_paused = true)]
     async fn replacement_waits_for_every_gguf_lease_and_the_updater() {
@@ -667,8 +313,8 @@ mod tests {
     fn source_urls_point_to_hf_mirror_and_huggingface() {
         let spec = &catalog().models[0];
         let file = &spec.files[0];
-        let mirror = TranscribeSource::HfMirror.url(spec, file);
-        let hf = TranscribeSource::Huggingface.url(spec, file);
+        let mirror = spec.url(TranscribeSource::HfMirror, file);
+        let hf = spec.url(TranscribeSource::Huggingface, file);
         assert!(
             mirror.starts_with("https://hf-mirror.com/handy-computer/Qwen3-ASR-0.6B-gguf/resolve/")
         );

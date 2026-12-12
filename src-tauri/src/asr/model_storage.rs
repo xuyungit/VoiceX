@@ -1,7 +1,7 @@
 //! Disk accounting for local ASR models. Installed files and resumable downloads
 //! live in separate directories. Only the latter can be reclaimed on restart.
 
-use super::managed_models::ModelFile;
+use super::model_manager::ModelFile;
 use std::{fs, path::Path};
 
 #[derive(Clone, Default)]
@@ -177,7 +177,7 @@ pub(super) fn stage_files(staging: &Path, files: &[ModelFile]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::asr::{managed_models, transcribe_models};
+    use crate::asr::{managed_models, model_manager::LocalModel, transcribe_models};
 
     #[test]
     fn both_catalogs_reserve_room_for_new_resumed_and_restarted_downloads() {

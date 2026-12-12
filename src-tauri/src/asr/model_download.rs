@@ -10,7 +10,7 @@ use std::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 
-use super::managed_models::{ModelFile, Phase};
+use super::model_manager::{ModelFile, Phase};
 
 fn client() -> Result<reqwest::Client, String> {
     crate::network::with_rustls(reqwest::Client::builder())

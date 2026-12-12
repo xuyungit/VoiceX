@@ -1,6 +1,6 @@
 //! Only verified downloads reach publication. The receipt and file sizes are
 //! the same fast checks used when acquiring a model for recognition.
-use super::managed_models::ModelFile;
+use super::model_manager::ModelFile;
 use super::model_storage::{metadata_len, remove_directory};
 use serde::Serialize;
 use std::fs;

@@ -1,6 +1,6 @@
 //! Each engine owns a separate instance behind its own mutex. Status events
 //! only read cached data, even while a new model is being verified.
-use super::managed_models::{ModelFile, ModelStatus, Phase};
+use super::model_manager::{ModelFile, ModelStatus, Phase};
 use super::model_storage::ModelFiles;
 use std::collections::HashMap;
 use tokio_util::sync::CancellationToken;
