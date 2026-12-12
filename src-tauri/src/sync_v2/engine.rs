@@ -132,6 +132,29 @@ fn app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+/// The sync API borrows a synchronous connection through a unit-returning
+/// callback. Take the operation once and return only an owned result, so the
+/// database lock never needs to cross a network await.
+fn with_db_value<T>(
+    with_conn: &impl Fn(&dyn Fn(&Connection) -> Result<(), StorageError>) -> Result<(), StorageError>,
+    operation: impl FnOnce(&Connection) -> Result<T, StorageError>,
+) -> Result<T, StorageError> {
+    use std::cell::Cell;
+
+    let operation = Cell::new(Some(operation));
+    let result = Cell::new(None);
+    with_conn(&|conn| {
+        let run = operation.take().ok_or_else(|| {
+            StorageError::QueryFailed("Sync database callback invoked twice".into())
+        })?;
+        result.set(Some(run(conn)?));
+        Ok(())
+    })?;
+    result
+        .into_inner()
+        .ok_or_else(|| StorageError::QueryFailed("Sync database callback was not invoked".into()))
+}
+
 /// Pair this installation with a v2 server using a one-time pairing code and
 /// either an existing recovery key (to join an existing space) or a freshly
 /// generated one (for the first device in a new space).
@@ -155,21 +178,18 @@ where
     let endpoint = server_url.trim().trim_end_matches('/');
     transport.check_server_url(endpoint)?;
     let proof = creds.pairing_proof(endpoint, device_id)?;
-    let legacy_space = Mutex::new(None::<String>);
-    with_conn(&|conn| {
-        *legacy_space.lock().unwrap() = conn
+    let legacy_space: Option<String> = with_db_value(&with_conn, |conn| {
+        conn
             .query_row(
                 "SELECT space_id FROM sync_spaces WHERE server_url=?1 AND device_id=?2
              ORDER BY is_active DESC, updated_at DESC LIMIT 1",
                 params![endpoint, device_id],
                 |r| r.get(0),
             )
-            .optional()?;
-        Ok(())
+            .optional()
+            .map_err(StorageError::from)
     })?;
     let previous_device_token = legacy_space
-        .into_inner()
-        .unwrap()
         .map(|space| creds.get(&space))
         .transpose()?
         .flatten()
@@ -225,12 +245,7 @@ where
     )?;
 
     let effective_edits = scope_history && scope_edits;
-    let grants = std::cell::Cell::new(0);
-    with_conn(&|conn| {
-        grants.set(super::knowledge::mask(conn, &space_id)?);
-        Ok(())
-    })?;
-    let grants = grants.get();
+    let grants = with_db_value(&with_conn, |conn| super::knowledge::mask(conn, &space_id))?;
     transport
         .update_device(
             &redeem.device_token,
@@ -364,12 +379,7 @@ where
     F: Fn(&dyn Fn(&Connection) -> Result<(), StorageError>) -> Result<(), StorageError>,
     T: SyncTransport,
 {
-    let space_slot: Mutex<Option<SyncSpaceRecord>> = Mutex::new(None);
-    with_conn(&|conn| {
-        *space_slot.lock().unwrap() = active_space_in(conn)?;
-        Ok(())
-    })?;
-    let Some(space) = space_slot.into_inner().unwrap() else {
+    let Some(space) = with_db_value(&with_conn, active_space_in)? else {
         return Err(SyncEngineError::InvalidState(
             "No active Sync v2 space configured".into(),
         ));
@@ -444,12 +454,7 @@ where
     F: Fn(&dyn Fn(&Connection) -> Result<(), StorageError>) -> Result<(), StorageError>,
     T: SyncTransport,
 {
-    let space_slot: Mutex<Option<SyncSpaceRecord>> = Mutex::new(None);
-    with_conn(&|conn| {
-        *space_slot.lock().unwrap() = active_space_in(conn)?;
-        Ok(())
-    })?;
-    let Some(space) = space_slot.into_inner().unwrap() else {
+    let Some(space) = with_db_value(&with_conn, active_space_in)? else {
         return Ok(SyncCycleSummary::default());
     };
     if space.status == "disabled" || space.status == "revoked" {
@@ -549,23 +554,14 @@ fn estimate_submission_json_bytes(sub: &EnvelopeSubmission) -> usize {
     )
 }
 
-fn current_scope_version_in<F>(with_conn: &F, space_id: &str) -> Result<Option<i64>, SyncEngineError>
-where
-    F: Fn(&dyn Fn(&Connection) -> Result<(), StorageError>) -> Result<(), StorageError>,
-{
-    let slot: Mutex<Option<i64>> = Mutex::new(None);
-    with_conn(&|conn| {
-        let ver: Option<i64> = conn
-            .query_row(
-                "SELECT scope_version FROM sync_spaces WHERE space_id = ?1 AND is_active = 1",
-                params![space_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        *slot.lock().unwrap() = ver;
-        Ok(())
-    })?;
-    Ok(slot.into_inner().unwrap())
+fn active_scope_version(conn: &Connection, space_id: &str) -> Result<Option<i64>, StorageError> {
+    conn.query_row(
+        "SELECT scope_version FROM sync_spaces WHERE space_id = ?1 AND is_active = 1",
+        [space_id],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(StorageError::from)
 }
 
 async fn run_sync_cycle_inner<F, T>(
@@ -584,12 +580,15 @@ where
     let mut summary = SyncCycleSummary::default();
     let mut non_fatal_oversized_errors: Vec<String> = Vec::new();
     let cycle_scope_version = space.scope_version;
-    let knowledge_scopes = std::cell::Cell::new(0u8);
-    with_conn(&|c| {
-        knowledge_scopes.set(super::knowledge::mask(c, &space.space_id)?);
-        Ok(())
+    let knowledge_scopes = with_db_value(with_conn, |conn| {
+        super::knowledge::mask(conn, &space.space_id)
     })?;
-    let knowledge_scopes = knowledge_scopes.get();
+    let scope_is_current = || {
+        with_db_value(with_conn, |conn| {
+            active_scope_version(conn, &space.space_id)
+        })
+        .map(|version| version == Some(cycle_scope_version))
+    };
 
     // 1. Refresh account & devices metadata + verify key_check_tag
     let account = transport.get_account(device_token).await?;
@@ -650,8 +649,7 @@ where
             .iter()
             .any(|d| d.device_id == space.device_id && d.knowledge_scopes != knowledge_scopes)
     {
-        let dev_name_slot: Mutex<String> = Mutex::new(space.device_id.clone());
-        with_conn(&|conn| {
+        let device_name = with_db_value(with_conn, |conn| {
             let name: Option<String> = conn
                 .query_row(
                     "SELECT device_name FROM sync_devices WHERE space_id = ?1 AND device_id = ?2 LIMIT 1",
@@ -659,12 +657,10 @@ where
                     |r| r.get(0),
                 )
                 .optional()?;
-            if let Some(n) = name.filter(|s| !s.trim().is_empty()) {
-                *dev_name_slot.lock().unwrap() = n;
-            }
-            Ok(())
+            Ok(name
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| space.device_id.clone()))
         })?;
-        let device_name = dev_name_slot.into_inner().unwrap();
         let effective_edits = space.scope_history && space.scope_edits;
         let accepted = transport
             .update_device(
@@ -700,17 +696,16 @@ where
         "own_stats_reconciled:{}:{}",
         space.space_id, space.device_id
     );
-    let reconciled = Mutex::new(false);
-    with_conn(&|conn| {
-        *reconciled.lock().unwrap() = conn
+    let reconciled: bool = with_db_value(with_conn, |conn| {
+        conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM user_config WHERE key=?1)",
                 [&baseline_key],
                 |r| r.get(0),
-            )?;
-        Ok(())
+            )
+            .map_err(StorageError::from)
     })?;
-    if !reconciled.into_inner().unwrap() {
+    if !reconciled {
         let mut cursor = 0;
         let mut own = Vec::new();
         loop {
@@ -776,8 +771,7 @@ where
     }
 
     // 2. Push dirty local stats shards (`local_revision > acked_revision`) in size- and count-bounded batches (S9)
-    let dirty_shards: Mutex<Vec<(String, i64, StatsShardPayload)>> = Mutex::new(Vec::new());
-    with_conn(&|conn| {
+    let dirty_shards = with_db_value(with_conn, |conn| {
         let mut stmt = conn
             .prepare(
                 "SELECT shard_key, local_revision
@@ -791,7 +785,7 @@ where
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
-        let mut list = dirty_shards.lock().unwrap();
+        let mut list = Vec::with_capacity(rows.len());
         for (shard_key, rev) in rows {
             if shard_key == "totals" {
                 let payload = build_local_totals_shard_in(conn, &space.device_id, rev)?;
@@ -801,10 +795,9 @@ where
                 list.push((shard_key, rev, StatsShardPayload::DailyMonth(payload)));
             }
         }
-        Ok(())
+        Ok(list)
     })?;
 
-    let dirty_shards = dirty_shards.into_inner().unwrap();
     if !dirty_shards.is_empty() {
         let mut prepared_stats: Vec<(EnvelopeSubmission, String, i64, usize)> =
             Vec::with_capacity(dirty_shards.len());
@@ -903,12 +896,10 @@ where
     //    verifying `scope_version` before mutating queue or sending (S5, S9).
     let scope = space.scope_config();
     loop {
-        if current_scope_version_in(with_conn, &space.space_id)? != Some(cycle_scope_version) {
+        if !scope_is_current()? {
             break;
         }
-        let batch_slot: Mutex<Vec<(String, String, String, String, String, bool)>> =
-            Mutex::new(Vec::new());
-        with_conn(&|conn| {
+        let batch = with_db_value(with_conn, |conn| {
             let mut stmt = conn
                 .prepare(
                     "SELECT o.op_id, o.domain, o.op_type, o.record_id, o.payload_json,
@@ -933,10 +924,8 @@ where
                     ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
-            *batch_slot.lock().unwrap() = rows;
-            Ok(())
+            Ok(rows)
         })?;
-        let batch = batch_slot.into_inner().unwrap();
         if batch.is_empty() {
             break;
         }
@@ -1005,26 +994,18 @@ where
 
         if !disallowed_ids.is_empty() {
             // S5: Re-verify scope_version inside the write transaction before dropping ops.
-            let scope_changed = std::sync::atomic::AtomicBool::new(false);
-            with_conn(&|conn| {
+            let scope_changed = with_db_value(with_conn, |conn| {
                 let tx = conn.unchecked_transaction()?;
-                let current_ver: Option<i64> = tx
-                    .query_row(
-                        "SELECT scope_version FROM sync_spaces WHERE space_id = ?1 AND is_active = 1",
-                        params![space.space_id],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                if current_ver != Some(cycle_scope_version) {
-                    scope_changed.store(true, std::sync::atomic::Ordering::Relaxed);
-                    return Ok(());
+                if active_scope_version(&tx, &space.space_id)? != Some(cycle_scope_version) {
+                    return Ok(true);
                 }
                 for op_id in &disallowed_ids {
                     tx.execute("DELETE FROM sync_outbox_ops WHERE op_id = ?1", params![op_id])?;
                 }
-                tx.commit().map_err(StorageError::from)
+                tx.commit()?;
+                Ok(false)
             })?;
-            if scope_changed.load(std::sync::atomic::Ordering::Relaxed) {
+            if scope_changed {
                 break;
             }
         }
@@ -1040,7 +1021,7 @@ where
         let mut p_idx = 0;
         let mut aborted_for_scope_change = false;
         while p_idx < prepared_ops.len() {
-            if current_scope_version_in(with_conn, &space.space_id)? != Some(cycle_scope_version) {
+            if !scope_is_current()? {
                 aborted_for_scope_change = true;
                 break;
             }
@@ -1191,20 +1172,14 @@ where
             SyncDomain::Stats => space.stats_cursor,
             SyncDomain::History => space.history_cursor,
             SyncDomain::Edits => space.edits_cursor,
-            _ => {
-                let cursor = std::cell::Cell::new(0);
-                with_conn(&|c| {
-                    cursor.set(
-                        c.query_row(
-                            "SELECT cursor FROM knowledge_scope WHERE space=? AND domain=?",
-                            params![space.space_id, domain.as_str()],
-                            |r| r.get(0),
-                        )?,
-                    );
-                    Ok(())
-                })?;
-                cursor.get()
-            }
+            _ => with_db_value(with_conn, |conn| {
+                conn.query_row(
+                    "SELECT cursor FROM knowledge_scope WHERE space=? AND domain=?",
+                    params![space.space_id, domain.as_str()],
+                    |r| r.get(0),
+                )
+                .map_err(StorageError::from)
+            })?,
         };
         let cursor_col = match domain {
             SyncDomain::Stats => "stats_cursor",
@@ -1942,6 +1917,32 @@ mod tests {
         AccountInfoResponse, DeviceInfo, EnvelopeItem, EnvelopeResult, PairRedeemResponse,
         PullEnvelopesResponse, PushEnvelopesResponse,
     };
+
+    #[test]
+    fn sync_database_adapter_distinguishes_missing_rows_and_failed_callbacks() {
+        let conn = Connection::open_in_memory().unwrap();
+        let db = |f: &dyn Fn(&Connection) -> Result<(), StorageError>| f(&conn);
+        assert_eq!(with_db_value(&db, |_| Ok(None::<String>)).unwrap(), None);
+        let err = with_db_value(&db, |_| Err::<(), _>(StorageError::NotInitialized)).unwrap_err();
+        assert!(matches!(err, StorageError::NotInitialized));
+        assert!(with_db_value(&|_| Ok(()), |_| Ok(1)).is_err());
+        assert!(with_db_value(
+            &|f| {
+                f(&conn)?;
+                f(&conn)
+            },
+            |_| Ok(1)
+        )
+        .is_err());
+        let failure = with_db_value(
+            &|f| {
+                f(&conn)?;
+                Err(StorageError::NotInitialized)
+            },
+            |_| Ok(1),
+        );
+        assert!(matches!(failure, Err(StorageError::NotInitialized)));
+    }
 
     /// Deterministic in-memory v2 server transport implementing exact server
     /// semantics (single-use pairing, revocation, idempotent op_id, monotonic
