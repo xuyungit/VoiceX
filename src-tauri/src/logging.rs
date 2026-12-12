@@ -8,12 +8,13 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
+pub(crate) const LOG_FILE_NAME: &str = "voicex.log";
 const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
 
 /// Keep diagnostics for GUI launches too, while retaining terminal output.
 pub fn init(directory: &Path) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(directory)?;
-    let writer = DiagnosticWriter::new(directory.join("voicex.log"), MAX_LOG_BYTES)?;
+    let writer = DiagnosticWriter::new(directory.join(LOG_FILE_NAME), MAX_LOG_BYTES)?;
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
         .write_style(env_logger::WriteStyle::Never)
         .target(env_logger::Target::Pipe(Box::new(writer)))

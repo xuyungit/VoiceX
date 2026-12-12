@@ -26,7 +26,16 @@ pub fn get_build_info() -> BuildInfo {
 #[tauri::command]
 pub fn open_logs_dir(app: tauri::AppHandle) -> Result<(), String> {
     let dir = app.path().app_log_dir().map_err(|e| e.to_string())?;
-    app.opener()
-        .open_path(dir.to_string_lossy().to_string(), None::<&str>)
-        .map_err(|e| e.to_string())
+    // macOS treats the log directory (com.voicex.app) as an application bundle.
+    // Reveal the log in Finder so the system doesn't try to launch the directory.
+    #[cfg(target_os = "macos")]
+    let result = app
+        .opener()
+        .reveal_item_in_dir(dir.join(crate::logging::LOG_FILE_NAME));
+    #[cfg(not(target_os = "macos"))]
+    let result = app
+        .opener()
+        .open_path(dir.to_string_lossy().to_string(), None::<&str>);
+
+    result.map_err(|e| e.to_string())
 }
