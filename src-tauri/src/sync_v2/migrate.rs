@@ -214,10 +214,6 @@ struct LocalEditEntry {
     metadata: Option<EditMetadataPayload>,
 }
 
-fn sql_err(err: rusqlite::Error) -> StorageError {
-    StorageError::QueryFailed(err.to_string())
-}
-
 fn open_ro(path: &Path) -> Result<Connection, StorageError> {
     Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| StorageError::ConnectionFailed(format!("{}: {e}", path.display())))
@@ -312,7 +308,7 @@ pub fn init_v2_server_schema(conn: &Connection) -> Result<(), StorageError> {
         );
         "#,
     )
-    .map_err(sql_err)
+    .map_err(StorageError::from)
 }
 
 /// Run the deterministic v1 -> v2 migration on read-only backups and produce
@@ -323,15 +319,13 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
     let server_id: String = srv_ro
         .query_row("SELECT server_id FROM server_info WHERE id = 1", [], |r| {
             r.get(0)
-        })
-        .map_err(sql_err)?;
+        })?;
     let (account_id, account_created_at): (String, String) = srv_ro
         .query_row(
             "SELECT account_id, created_at FROM accounts LIMIT 1",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .map_err(sql_err)?;
+        )?;
     let space_id = selfhost_space_id(&server_id, &account_id);
 
     let master_key = match cfg.recovery_key.as_deref() {
@@ -352,8 +346,7 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
                 "SELECT device_id, device_name, COALESCE(platform, ''), COALESCE(app_version, ''),
                         created_at, last_seen_at
                  FROM devices WHERE account_id = ?1",
-            )
-            .map_err(sql_err)?;
+            )?;
         let rows = stmt
             .query_map(params![account_id], |r| {
                 Ok(V1DeviceMeta {
@@ -364,10 +357,9 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
                     created_at: r.get(4)?,
                     last_seen_at: r.get(5)?,
                 })
-            })
-            .map_err(sql_err)?;
+            })?;
         for row in rows {
-            let d = row.map_err(sql_err)?;
+            let d = row?;
             devices_by_id.insert(d.device_id.clone(), d);
         }
     }
@@ -380,8 +372,7 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
             params![account_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
-        .optional()
-        .map_err(sql_err)?
+        .optional()?
         .unwrap_or((0, 0, 0));
 
     let mut tts_by_device: BTreeMap<String, TtsTotalsPayload> = BTreeMap::new();
@@ -390,8 +381,7 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
             .prepare(
                 "SELECT device_id, read_count, translate_count, characters, duration_ms, llm_count
                  FROM device_tts_stats WHERE account_id = ?1",
-            )
-            .map_err(sql_err)?;
+            )?;
         let rows = stmt
             .query_map(params![account_id], |r| {
                 Ok((
@@ -405,10 +395,9 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
                         llm_count: r.get(5)?,
                     },
                 ))
-            })
-            .map_err(sql_err)?;
+            })?;
         for row in rows {
-            let (dev_id, tts) = row.map_err(sql_err)?;
+            let (dev_id, tts) = row?;
             tts_by_device.insert(dev_id, tts);
         }
     }
@@ -435,8 +424,7 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
                  FROM events
                  WHERE account_id = ?1 AND type IN ('history.upsert', 'history.delete')
                  ORDER BY seq ASC",
-            )
-            .map_err(sql_err)?;
+            )?;
         let rows = stmt
             .query_map(params![account_id], |r| {
                 Ok((
@@ -446,10 +434,9 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
                 ))
-            })
-            .map_err(sql_err)?;
+            })?;
         for row in rows {
-            let (ev_type, dev_id, rid_opt, payload_str, created_at) = row.map_err(sql_err)?;
+            let (ev_type, dev_id, rid_opt, payload_str, created_at) = row?;
             if ev_type == "history.delete" {
                 let rid = rid_opt.or_else(|| {
                     serde_json::from_str::<Value>(&payload_str)
@@ -578,8 +565,7 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
                 "SELECT value FROM user_config WHERE key = 'sync_device_id' LIMIT 1",
                 [],
                 |r| r.get(0),
-            )
-            .map_err(sql_err)?;
+            )?;
         device_id_by_input_idx.push(dev_id.clone());
 
         // Check local device_usage_stats for full lifetime reconciliation & TTS comparison (M1)
@@ -611,8 +597,7 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
                     ))
                 },
             )
-            .optional()
-            .map_err(sql_err)?
+            .optional()?
         {
             local_device_raw_totals.insert(dev_id.clone(), local_dict);
             let entry = tts_by_device.entry(dev_id.clone()).or_default();
@@ -631,16 +616,14 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
                     "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_outbox')",
                     [],
                     |r| Ok(r.get::<_, i32>(0)? != 0),
-                )
-                .map_err(sql_err)?;
+                )?;
             if has_outbox {
                 let mut stmt = dev_ro
                     .prepare(
                         "SELECT event_type, record_id, payload, created_at
                          FROM sync_outbox
                          ORDER BY created_at ASC, event_id ASC",
-                    )
-                    .map_err(sql_err)?;
+                    )?;
                 let rows = stmt
                     .query_map([], |r| {
                         Ok((
@@ -649,10 +632,9 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
                             r.get::<_, String>(2)?,
                             r.get::<_, String>(3)?,
                         ))
-                    })
-                    .map_err(sql_err)?;
+                    })?;
                 for row in rows {
-                    let (ev_type, rid_opt, payload_str, ts) = row.map_err(sql_err)?;
+                    let (ev_type, rid_opt, payload_str, ts) = row?;
                     let rid = rid_opt
                         .filter(|s| !s.trim().is_empty())
                         .or_else(|| {
@@ -695,8 +677,7 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
                             target_app_platform, target_app_key, target_app_name,
                             edited_text, edit_source, edited_at
                      FROM history_record",
-                )
-                .map_err(sql_err)?;
+                )?;
             let rows = stmt
                 .query_map([], |r| {
                     Ok((
@@ -720,8 +701,7 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
                         r.get::<_, Option<String>>(17)?,
                         r.get::<_, Option<String>>(18)?,
                     ))
-                })
-                .map_err(sql_err)?;
+                })?;
 
             for row in rows {
                 let (
@@ -744,7 +724,7 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
                     edited_text,
                     edit_source,
                     edited_at,
-                ) = row.map_err(sql_err)?;
+                ) = row?;
 
                 if error_code != HISTORY_ERROR_NONE || !is_final || mode == HISTORY_MODE_TRANSLATE_READ {
                     continue;
@@ -816,8 +796,7 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
                                 params![id],
                                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
                             )
-                            .optional()
-                            .map_err(sql_err)?
+                            .optional()?
                             .map(|(pe_id, payload)| {
                                 let meta = serde_json::from_str::<Value>(&payload).ok().map(|v| {
                                     EditMetadataPayload {
@@ -1005,18 +984,16 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
     init_v2_server_schema(&srv_v2)?;
 
     let now = Utc::now().to_rfc3339();
-    let tx = srv_v2.unchecked_transaction().map_err(sql_err)?;
+    let tx = srv_v2.unchecked_transaction()?;
     tx.execute(
         "INSERT INTO server_info (id, server_id) VALUES (1, ?1)",
         params![server_id],
-    )
-    .map_err(sql_err)?;
+    )?;
     tx.execute(
         "INSERT INTO accounts (account_id, label, next_seq, key_check_tag, used_bytes, created_at)
          VALUES (?1, ?2, 0, ?3, 0, ?4)",
         params![account_id, cfg.account_label, key_check_tag, account_created_at],
-    )
-    .map_err(sql_err)?;
+    )?;
 
     // Ensure every device appearing in totals or TTS exists in `devices`
     let mut all_device_ids: BTreeSet<String> = devices_by_id.keys().cloned().collect();
@@ -1094,8 +1071,7 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
                 created,
                 last_seen
             ],
-        )
-        .map_err(sql_err)?;
+        )?;
     }
 
     let mut seq: i64 = 0;
@@ -1148,8 +1124,7 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
                 byte_size,
                 created_at
             ],
-        )
-        .map_err(sql_err)?;
+        )?;
 
         if let Some(shard_key) = shard_key_opt {
             tx.execute(
@@ -1169,8 +1144,7 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
                     byte_size,
                     created_at
                 ],
-            )
-            .map_err(sql_err)?;
+            )?;
         }
         Ok(seq)
     };
@@ -1363,9 +1337,8 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
     tx.execute(
         "UPDATE accounts SET next_seq = ?2, used_bytes = ?3 WHERE account_id = ?1",
         params![account_id, seq, used_bytes],
-    )
-    .map_err(sql_err)?;
-    tx.commit().map_err(sql_err)?;
+    )?;
+    tx.commit()?;
 
     // 7. Upgrade each device's output DB copy via Online Backup + in-place v2 schema & state
     for (idx, input) in cfg.device_inputs.iter().enumerate() {
@@ -1382,15 +1355,15 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
             let src = open_ro(&input.db_path)?;
             let mut dst = Connection::open(&input.out_db_path)
                 .map_err(|e| StorageError::ConnectionFailed(e.to_string()))?;
-            let backup = rusqlite::backup::Backup::new(&src, &mut dst).map_err(sql_err)?;
-            backup.run_to_completion(200, std::time::Duration::from_millis(5), None).map_err(sql_err)?;
+            let backup = rusqlite::backup::Backup::new(&src, &mut dst)?;
+            backup.run_to_completion(200, std::time::Duration::from_millis(5), None)?;
         }
 
         let dev_v2 = Connection::open(&input.out_db_path)
             .map_err(|e| StorageError::ConnectionFailed(e.to_string()))?;
         init_schema(&dev_v2)?;
 
-        let dtx = dev_v2.unchecked_transaction().map_err(sql_err)?;
+        let dtx = dev_v2.unchecked_transaction()?;
         upsert_sync_space_tx(
             &dtx,
             &space_id,
@@ -1426,8 +1399,7 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
                     meta.map(|m| m.last_seen_at.as_str()),
                     now,
                 ],
-            )
-            .map_err(sql_err)?;
+            )?;
         }
 
         // Read this device's configured text retention policy (default 0 = keep all).
@@ -1437,8 +1409,7 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
                 [],
                 |r| r.get::<_, String>(0),
             )
-            .optional()
-            .map_err(sql_err)?
+            .optional()?
             .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
             .and_then(|v| v.get("textRetentionDays").and_then(Value::as_u64))
             .map(|n| n as u32)
@@ -1457,8 +1428,7 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
                     "UPDATE sync_stats_shards SET local_revision = 1, acked_revision = 1
                      WHERE space_id = ?1 AND device_id = ?2 AND shard_key = 'totals'",
                     params![space_id, dev_id],
-                )
-                .map_err(sql_err)?;
+                )?;
             }
         }
         for dp in &daily_payloads {
@@ -1469,8 +1439,7 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
                     "UPDATE sync_stats_shards SET local_revision = 1, acked_revision = 1
                      WHERE space_id = ?1 AND device_id = ?2 AND shard_key = ?3",
                     params![space_id, dev_id, sk],
-                )
-                .map_err(sql_err)?;
+                )?;
             }
         }
         let dev_stats_cursor = stats_end_seq;
@@ -1483,8 +1452,7 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
                      FROM envelopes
                      WHERE account_id = ?1 AND domain = ?2 AND superseded = 0
                      ORDER BY seq ASC",
-                )
-                .map_err(sql_err)?;
+                )?;
             let rows = stmt
                 .query_map(params![account_id, domain.as_str()], |r| {
                     Ok((
@@ -1495,11 +1463,10 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
                         r.get::<_, String>(4)?,
                         r.get::<_, String>(5)?,
                     ))
-                })
-                .map_err(sql_err)?;
+                })?;
             let mut last_seq = 0i64;
             for row in rows {
-                let (env_seq, op_id, object_id, revision, nonce, ciphertext) = row.map_err(sql_err)?;
+                let (env_seq, op_id, object_id, revision, nonce, ciphertext) = row?;
                 let plaintext = decrypt_envelope(
                     &master_key,
                     EnvelopeContext {
@@ -1539,16 +1506,14 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
             "INSERT INTO user_config (key, value) VALUES (?1, '1')
              ON CONFLICT(key) DO UPDATE SET value = '1'",
             params![format!("v1_outbox_handoff_done:{space_id}")],
-        )
-        .map_err(sql_err)?;
+        )?;
 
         dtx.execute(
             "UPDATE sync_spaces
              SET stats_cursor = ?2, history_cursor = ?3, edits_cursor = ?4, last_sync_at = ?5, updated_at = ?5
              WHERE space_id = ?1",
             params![space_id, dev_stats_cursor, dev_history_cursor, dev_edits_cursor, now],
-        )
-        .map_err(sql_err)?;
+        )?;
         // Disable legacy v1 sync flag in app_settings on the upgraded DB copy so
         // the client runs exclusively on Sync v2 after cutover.
         if let Some(raw_settings) = dtx
@@ -1557,8 +1522,7 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
                 [],
                 |r| r.get::<_, String>(0),
             )
-            .optional()
-            .map_err(sql_err)?
+            .optional()?
         {
             if let Ok(mut val) = serde_json::from_str::<Value>(&raw_settings) {
                 if let Some(obj) = val.as_object_mut() {
@@ -1567,13 +1531,12 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
                         dtx.execute(
                             "UPDATE user_config SET value = ?1 WHERE key = 'app_settings'",
                             params![updated],
-                        )
-                        .map_err(sql_err)?;
+                        )?;
                     }
                 }
             }
         }
-        dtx.commit().map_err(sql_err)?;
+        dtx.commit()?;
     }
 
     // 8. Build reconciliation report (secret-free: recovery_key returned separately in MigrationOutcome)
@@ -1699,15 +1662,13 @@ pub fn verify_server_v2_replay(
     let server_id: String = srv
         .query_row("SELECT server_id FROM server_info WHERE id = 1", [], |r| {
             r.get(0)
-        })
-        .map_err(sql_err)?;
+        })?;
     let (account_id, stored_key_check): (String, Option<String>) = srv
         .query_row(
             "SELECT account_id, key_check_tag FROM accounts LIMIT 1",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .map_err(sql_err)?;
+        )?;
     let space_id = selfhost_space_id(&server_id, &account_id);
     let master_key = MasterKey::from_recovery_key(recovery_key)
         .map_err(|e| StorageError::InvalidInput(e.to_string()))?;
@@ -1721,7 +1682,7 @@ pub fn verify_server_v2_replay(
     }
 
     // Build a clean in-memory client DB simulating a brand-new machine joining v2.
-    let client = Connection::open_in_memory().map_err(sql_err)?;
+    let client = Connection::open_in_memory()?;
     client
         .execute_batch(
             r#"
@@ -1792,8 +1753,7 @@ pub fn verify_server_v2_replay(
             CREATE TABLE user_config (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE device_registry (device_id TEXT PRIMARY KEY, device_name TEXT NOT NULL, updated_at TEXT NOT NULL);
             "#,
-        )
-        .map_err(sql_err)?;
+        )?;
     crate::post_edit::records::create_schema(&client)?;
     init_schema(&client)?;
     upsert_sync_space_tx(
@@ -1816,8 +1776,7 @@ pub fn verify_server_v2_replay(
              FROM envelopes
              WHERE account_id = ?1 AND superseded = 0
              ORDER BY seq ASC",
-        )
-        .map_err(sql_err)?;
+        )?;
     let rows = stmt
         .query_map(params![account_id], |r| {
             Ok((
@@ -1828,13 +1787,12 @@ pub fn verify_server_v2_replay(
                 r.get::<_, String>(4)?,
                 r.get::<_, String>(5)?,
             ))
-        })
-        .map_err(sql_err)?;
+        })?;
 
-    let tx = client.unchecked_transaction().map_err(sql_err)?;
+    let tx = client.unchecked_transaction()?;
     let mut envelopes_decrypted = 0usize;
     for row in rows {
-        let (op_id, domain_str, object_id, revision, nonce, ciphertext) = row.map_err(sql_err)?;
+        let (op_id, domain_str, object_id, revision, nonce, ciphertext) = row?;
         let domain: SyncDomain = domain_str
             .parse()
             .map_err(|e: String| StorageError::QueryFailed(e))?;
@@ -1879,29 +1837,25 @@ pub fn verify_server_v2_replay(
             }
         }
     }
-    tx.commit().map_err(sql_err)?;
+    tx.commit()?;
 
     let replayed_history_count = client
-        .query_row("SELECT COUNT(*) FROM history_record", [], |r| r.get(0))
-        .map_err(sql_err)?;
+        .query_row("SELECT COUNT(*) FROM history_record", [], |r| r.get(0))?;
     let replayed_tombstone_count = client
-        .query_row("SELECT COUNT(*) FROM history_tombstones", [], |r| r.get(0))
-        .map_err(sql_err)?;
+        .query_row("SELECT COUNT(*) FROM history_tombstones", [], |r| r.get(0))?;
     let deleted_ids_resurrected = client
         .query_row(
             "SELECT COUNT(*) FROM history_record h
              JOIN history_tombstones t ON t.record_id = h.id",
             [],
             |r| r.get(0),
-        )
-        .map_err(sql_err)?;
+        )?;
     let translate_read_leaked = client
         .query_row(
             "SELECT COUNT(*) FROM history_record WHERE mode = ?1",
             params![HISTORY_MODE_TRANSLATE_READ],
             |r| r.get(0),
-        )
-        .map_err(sql_err)?;
+        )?;
     let totals = get_overview_usage_stats_in(&client, "fresh-verify-device", OverviewScope::All)?;
 
     Ok(ReplayVerificationReport {
@@ -1980,39 +1934,32 @@ fn snapshot_device_db(conn: &Connection, space_id: &str, device_id: &str) -> Res
             params![device_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
-        .optional()
-        .map_err(sql_err)?
+        .optional()?
         .unwrap_or((0, 0, 0, 0));
     let history_record_count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM history_record", [], |r| r.get(0))
-        .map_err(sql_err)?;
+        .query_row("SELECT COUNT(*) FROM history_record", [], |r| r.get(0))?;
     let (oldest_history_timestamp, newest_history_timestamp): (Option<String>, Option<String>) = conn
         .query_row(
             "SELECT MIN(timestamp), MAX(timestamp) FROM history_record",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .map_err(sql_err)?;
+        )?;
     let edited_text_count: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM history_record WHERE edited_text IS NOT NULL AND edited_text != ''",
             [],
             |r| r.get(0),
-        )
-        .map_err(sql_err)?;
+        )?;
     let edit_versions_count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM history_edit_versions", [], |r| r.get(0))
-        .map_err(sql_err)?;
+        .query_row("SELECT COUNT(*) FROM history_edit_versions", [], |r| r.get(0))?;
     let edit_conflict_count: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM history_record WHERE COALESCE(has_edit_conflict, 0) != 0",
             [],
             |r| r.get(0),
-        )
-        .map_err(sql_err)?;
+        )?;
     let tombstone_count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM history_tombstones", [], |r| r.get(0))
-        .map_err(sql_err)?;
+        .query_row("SELECT COUNT(*) FROM history_tombstones", [], |r| r.get(0))?;
     let (totals_local_revision, totals_acked_revision): (i64, i64) = conn
         .query_row(
             "SELECT local_revision, acked_revision FROM sync_stats_shards
@@ -2020,8 +1967,7 @@ fn snapshot_device_db(conn: &Connection, space_id: &str, device_id: &str) -> Res
             params![space_id, device_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .optional()
-        .map_err(sql_err)?
+        .optional()?
         .unwrap_or((0, 0));
 
     Ok(DeviceRepairSnapshot {
@@ -2051,8 +1997,7 @@ pub fn run_forward_repair(cfg: &ForwardRepairConfig) -> Result<ForwardRepairRepo
 
     let srv = open_ro(&cfg.server_v2_db)?;
     let server_id: String = srv
-        .query_row("SELECT server_id FROM server_info WHERE id = 1", [], |r| r.get(0))
-        .map_err(sql_err)?;
+        .query_row("SELECT server_id FROM server_info WHERE id = 1", [], |r| r.get(0))?;
 
     let output = &cfg.out_device_db;
     let file_error = |e: std::io::Error| StorageError::FileOpFailed(e.to_string());
@@ -2096,8 +2041,7 @@ pub fn run_forward_repair(cfg: &ForwardRepairConfig) -> Result<ForwardRepairRepo
     let mut snapshot = open_existing_rw(tmp.path())?;
     backup_database(&open_ro(&cfg.in_device_db)?, &mut snapshot)?;
     snapshot
-        .pragma_update(None, "journal_mode", "DELETE")
-        .map_err(sql_err)?;
+        .pragma_update(None, "journal_mode", "DELETE")?;
     let report = repair_device_snapshot(cfg, &srv, &server_id, &master_key, snapshot)?;
     if output.exists() {
         // SQLite's backup transaction also handles an existing destination in WAL mode.
@@ -2110,14 +2054,13 @@ pub fn run_forward_repair(cfg: &ForwardRepairConfig) -> Result<ForwardRepairRepo
 }
 
 fn open_existing_rw(path: &Path) -> Result<Connection, StorageError> {
-    Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(sql_err)
+    Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(StorageError::from)
 }
 
 fn backup_database(source: &Connection, destination: &mut Connection) -> Result<(), StorageError> {
-    rusqlite::backup::Backup::new(source, destination)
-        .map_err(sql_err)?
+    rusqlite::backup::Backup::new(source, destination)?
         .run_to_completion(200, std::time::Duration::from_millis(5), None)
-        .map_err(sql_err)
+        .map_err(StorageError::from)
 }
 
 fn repair_device_snapshot(
@@ -2127,7 +2070,7 @@ fn repair_device_snapshot(
     master_key: &MasterKey,
     dev: Connection,
 ) -> Result<ForwardRepairReport, StorageError> {
-    let tx = dev.unchecked_transaction().map_err(sql_err)?;
+    let tx = dev.unchecked_transaction()?;
     init_schema(&tx)?;
 
     let space = active_space_in(&dev)?
@@ -2147,8 +2090,7 @@ fn repair_device_snapshot(
             "SELECT key_check_tag FROM accounts WHERE account_id = ?1",
             params![space.account_id],
             |r| r.get(0),
-        )
-        .map_err(sql_err)?;
+        )?;
     if stored_tag.as_deref() != Some(expected_tag.as_str()) {
         return Err(StorageError::InvalidInput(
             "recovery key does not match server key_check_tag".into(),
@@ -2163,8 +2105,7 @@ fn repair_device_snapshot(
             [],
             |r| r.get::<_, String>(0),
         )
-        .optional()
-        .map_err(sql_err)?
+        .optional()?
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
         .and_then(|v| v.get("textRetentionDays").and_then(Value::as_u64))
         .map(|n| n as u32)
@@ -2191,16 +2132,14 @@ fn repair_device_snapshot(
                  FROM device_usage_stats WHERE device_id = ?1",
                 params![space.device_id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .map_err(sql_err)?;
+            )?;
         let (init_rec, init_chars, init_dur, init_llm): (i64, i64, i64, i64) = init_v2
             .query_row(
                 "SELECT total_recording_count, total_characters, total_duration_ms, llm_correction_count
                  FROM device_usage_stats WHERE device_id = ?1",
                 params![space.device_id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .map_err(sql_err)?;
+            )?;
 
         // Deduct legacy `translate_read` rows attributed to this device from v1_local_raw
         let mut tr_ids = BTreeSet::new();
@@ -2210,8 +2149,7 @@ fn repair_device_snapshot(
                 .prepare(
                     "SELECT device_id, record_id, payload FROM events
                      WHERE account_id = ?1 AND type = 'history.upsert'",
-                )
-                .map_err(sql_err)?;
+                )?;
             let rows = stmt
                 .query_map(params![space.account_id], |r| {
                     Ok((
@@ -2219,10 +2157,9 @@ fn repair_device_snapshot(
                         r.get::<_, Option<String>>(1)?,
                         r.get::<_, String>(2)?,
                     ))
-                })
-                .map_err(sql_err)?;
+                })?;
             for row in rows {
-                let (ev_dev, rid_opt, payload_str) = row.map_err(sql_err)?;
+                let (ev_dev, rid_opt, payload_str) = row?;
                 let Ok(v) = serde_json::from_str::<Value>(&payload_str) else {
                     continue;
                 };
@@ -2271,8 +2208,7 @@ fn repair_device_snapshot(
             params![baseline_flag_key],
             |r| r.get::<_, String>(0),
         )
-        .optional()
-        .map_err(sql_err)?
+        .optional()?
         .as_deref()
         == Some("1");
 
@@ -2294,15 +2230,13 @@ fn repair_device_snapshot(
                 delta_llm,
                 now
             ],
-        )
-        .map_err(sql_err)?;
+        )?;
         bump_local_stats_shard_tx(&tx, &space.space_id, &space.device_id, "totals")?;
         tx.execute(
             "INSERT INTO user_config (key, value) VALUES (?1, '1')
              ON CONFLICT(key) DO UPDATE SET value = '1'",
             params![baseline_flag_key],
-        )
-        .map_err(sql_err)?;
+        )?;
     }
 
     // 2. Replay all active `edits` envelopes FIRST so the 69 migrated edits land with their
@@ -2316,8 +2250,7 @@ fn repair_device_snapshot(
                  FROM envelopes
                  WHERE account_id = ?1 AND domain = 'edits' AND superseded = 0
                  ORDER BY seq ASC",
-            )
-            .map_err(sql_err)?;
+            )?;
         let rows = stmt
             .query_map(params![space.account_id], |r| {
                 Ok((
@@ -2328,10 +2261,9 @@ fn repair_device_snapshot(
                     r.get::<_, String>(4)?,
                     r.get::<_, String>(5)?,
                 ))
-            })
-            .map_err(sql_err)?;
+            })?;
         for row in rows {
-            let (env_seq, op_id, object_id, revision, nonce, ciphertext) = row.map_err(sql_err)?;
+            let (env_seq, op_id, object_id, revision, nonce, ciphertext) = row?;
             let plaintext = decrypt_envelope(
                 &master_key,
                 EnvelopeContext {
@@ -2365,8 +2297,7 @@ fn repair_device_snapshot(
                  FROM envelopes
                  WHERE account_id = ?1 AND domain = 'history' AND superseded = 0
                  ORDER BY seq ASC",
-            )
-            .map_err(sql_err)?;
+            )?;
         let rows = stmt
             .query_map(params![space.account_id], |r| {
                 Ok((
@@ -2377,10 +2308,9 @@ fn repair_device_snapshot(
                     r.get::<_, String>(4)?,
                     r.get::<_, String>(5)?,
                 ))
-            })
-            .map_err(sql_err)?;
+            })?;
         for row in rows {
-            let (env_seq, op_id, object_id, revision, nonce, ciphertext) = row.map_err(sql_err)?;
+            let (env_seq, op_id, object_id, revision, nonce, ciphertext) = row?;
             let plaintext = decrypt_envelope(
                 &master_key,
                 EnvelopeContext {
@@ -2418,21 +2348,18 @@ fn repair_device_snapshot(
     // 5. Align `sync_devices.last_synced_at` with server `devices.last_seen_at` (N1)
     {
         let mut stmt = srv
-            .prepare("SELECT device_id, last_seen_at FROM devices WHERE account_id = ?1")
-            .map_err(sql_err)?;
+            .prepare("SELECT device_id, last_seen_at FROM devices WHERE account_id = ?1")?;
         let rows = stmt
             .query_map(params![space.account_id], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })
-            .map_err(sql_err)?;
+            })?;
         for row in rows {
-            let (d_id, last_seen) = row.map_err(sql_err)?;
+            let (d_id, last_seen) = row?;
             tx.execute(
                 "UPDATE sync_devices SET last_synced_at = ?3, updated_at = ?4
                  WHERE space_id = ?1 AND device_id = ?2",
                 params![space.space_id, d_id, last_seen, now],
-            )
-            .map_err(sql_err)?;
+            )?;
         }
     }
 
@@ -2443,8 +2370,7 @@ fn repair_device_snapshot(
              updated_at = ?4
          WHERE space_id = ?1",
         params![space.space_id, max_history_seq, max_edits_seq, now],
-    )
-    .map_err(sql_err)?;
+    )?;
 
     let deleted_ids_resurrected: i64 = dev
         .query_row(
@@ -2452,15 +2378,13 @@ fn repair_device_snapshot(
              JOIN history_tombstones t ON t.record_id = h.id AND t.space_id = ?1",
             params![space.space_id],
             |r| r.get(0),
-        )
-        .map_err(sql_err)?;
+        )?;
     let translate_read_leaked: i64 = dev
         .query_row(
             "SELECT COUNT(*) FROM history_record WHERE mode = ?1 AND sync_eligible = 1",
             params![HISTORY_MODE_TRANSLATE_READ],
             |r| r.get(0),
-        )
-        .map_err(sql_err)?;
+        )?;
     let after = snapshot_device_db(&dev, &space.space_id, &space.device_id)?;
 
     if deleted_ids_resurrected != 0 || translate_read_leaked != 0 {
@@ -2468,7 +2392,7 @@ fn repair_device_snapshot(
             "repair validation failed: {deleted_ids_resurrected} resurrected records, {translate_read_leaked} shared translate-and-read records"
         )));
     }
-    tx.commit().map_err(sql_err)?;
+    tx.commit()?;
 
     Ok(ForwardRepairReport {
         space_id: space.space_id,

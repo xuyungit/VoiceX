@@ -127,10 +127,6 @@ pub enum RemoteApplyOutcome {
     StagedWithoutBaseRecord,
 }
 
-fn sql_err(err: rusqlite::Error) -> StorageError {
-    StorageError::QueryFailed(err.to_string())
-}
-
 /// Create Sync v2 tables/columns and run one-time idempotent local backfills.
 pub fn init_schema(conn: &Connection) -> Result<(), StorageError> {
     super::knowledge::init(conn)?;
@@ -280,8 +276,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), StorageError> {
             created_at TEXT NOT NULL
         );
         "#,
-    )
-    .map_err(sql_err)?;
+    )?;
 
     ensure_column(
         conn,
@@ -318,8 +313,7 @@ fn backfill_daily_model_usage_and_corrections(conn: &Connection) -> Result<(), S
     let has_history: bool = conn
         .query_row("SELECT EXISTS(SELECT 1 FROM history_record LIMIT 1)", [], |r| {
             Ok(r.get::<_, i32>(0)? != 0)
-        })
-        .map_err(sql_err)?;
+        })?;
     if !has_history {
         return set_user_config_value_in(conn, DAILY_MODEL_BACKFILL_KEY, "1");
     }
@@ -327,8 +321,7 @@ fn backfill_daily_model_usage_and_corrections(conn: &Connection) -> Result<(), S
     let transaction = conn
         .is_autocommit()
         .then(|| conn.unchecked_transaction())
-        .transpose()
-        .map_err(sql_err)?;
+        .transpose()?;
     let local_device_id = get_or_create_device_id_conn(conn)?;
 
     let mut local_ai_corrections: i64 = 0;
@@ -340,8 +333,7 @@ fn backfill_daily_model_usage_and_corrections(conn: &Connection) -> Result<(), S
                  FROM history_record
                  WHERE error_code = ?1 AND mode != ?2
                    AND (source_device_id = ?3 OR source_device_id IS NULL OR source_device_id = '')",
-            )
-            .map_err(sql_err)?;
+            )?;
         let rows = stmt
             .query_map(
                 params![HISTORY_ERROR_NONE, HISTORY_MODE_TRANSLATE_READ, local_device_id],
@@ -356,12 +348,11 @@ fn backfill_daily_model_usage_and_corrections(conn: &Connection) -> Result<(), S
                         row.get::<_, Option<String>>(6)?,
                     ))
                 },
-            )
-            .map_err(sql_err)?;
+            )?;
 
         for row in rows {
             let (ts, text, duration_ms, llm_invoked, ai_corr, asr_model, llm_model) =
-                row.map_err(sql_err)?;
+                row?;
             if ai_corr {
                 local_ai_corrections += 1;
             }
@@ -388,13 +379,12 @@ fn backfill_daily_model_usage_and_corrections(conn: &Connection) -> Result<(), S
          SET ai_correction_count = MAX(ai_correction_count, ?1)
          WHERE device_id = ?2",
         params![local_ai_corrections, local_device_id],
-    )
-    .map_err(sql_err)?;
+    )?;
 
     set_user_config_value_in(conn, DAILY_MODEL_BACKFILL_KEY, "1")?;
 
     if let Some(tx) = transaction {
-        tx.commit().map_err(sql_err)?;
+        tx.commit()?;
     }
     Ok(())
 }
@@ -441,8 +431,7 @@ pub fn upsert_daily_model_usage_stats_tx(
             i64::from(ai_correction_applied),
             last_used_at,
         ],
-    )
-    .map_err(sql_err)?;
+    )?;
     Ok(())
 }
 
@@ -482,7 +471,7 @@ pub fn active_space_in(conn: &Connection) -> Result<Option<SyncSpaceRecord>, Sto
         },
     )
     .optional()
-    .map_err(sql_err)
+    .map_err(StorageError::from)
 }
 
 /// Register or activate a sync space without deleting pending outbox entries of
@@ -507,8 +496,7 @@ pub fn upsert_sync_space_tx(
         conn.execute(
             "UPDATE sync_spaces SET is_active = 0, updated_at = ?1 WHERE space_id != ?2 AND is_active = 1",
             params![now, space_id],
-        )
-        .map_err(sql_err)?;
+        )?;
     }
     conn.execute(
         "INSERT INTO sync_spaces (
@@ -542,8 +530,7 @@ pub fn upsert_sync_space_tx(
             key_check_tag,
             now,
         ],
-    )
-    .map_err(sql_err)?;
+    )?;
     Ok(())
 }
 
@@ -568,8 +555,7 @@ pub fn update_sync_scope_tx(
                 })
             },
         )
-        .optional()
-        .map_err(sql_err)?
+        .optional()?
         .ok_or_else(|| StorageError::NotFound(space_id.to_string()))?;
 
     let effective_edits = sync_history && sync_edits;
@@ -587,15 +573,13 @@ pub fn update_sync_scope_tx(
                     "DELETE FROM sync_outbox_ops
                      WHERE space_id = ?1 AND domain = 'history' AND op_type != 'history.delete'",
                     params![space_id],
-                )
-                .map_err(sql_err)?;
+                )?;
             }
             SyncDomain::Edits => {
                 conn.execute(
                     "DELETE FROM sync_outbox_ops WHERE space_id = ?1 AND domain = 'edits'",
                     params![space_id],
-                )
-                .map_err(sql_err)?;
+                )?;
             }
             SyncDomain::Stats
             | SyncDomain::Dictionary
@@ -617,8 +601,7 @@ pub fn update_sync_scope_tx(
             i32::from(effective_edits),
             Utc::now().to_rfc3339()
         ],
-    )
-    .map_err(sql_err)?;
+    )?;
     Ok(())
 }
 
@@ -634,8 +617,7 @@ pub fn ack_sync_scope_version_tx(
          SET acked_scope_version = MAX(acked_scope_version, ?2), updated_at = ?3
          WHERE space_id = ?1",
         params![space_id, acked_version, Utc::now().to_rfc3339()],
-    )
-    .map_err(sql_err)?;
+    )?;
     Ok(())
 }
 
@@ -656,8 +638,7 @@ pub fn tick_hlc_tx(
         conn.execute(
             "UPDATE sync_spaces SET last_hlc = ?2, updated_at = ?3 WHERE space_id = ?1",
             params![space.space_id, wire, Utc::now().to_rfc3339()],
-        )
-        .map_err(sql_err)?;
+        )?;
     }
     Ok(wire)
 }
@@ -677,8 +658,7 @@ pub fn observe_hlc_tx(
             params![space_id],
             |row| row.get(0),
         )
-        .optional()
-        .map_err(sql_err)?;
+        .optional()?;
     let persisted = current_hlc.as_deref().and_then(|s| s.parse::<Hlc>().ok());
     let mut clock = HlcClock::new(device_id, persisted.as_ref())
         .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
@@ -694,8 +674,7 @@ pub fn observe_hlc_tx(
     conn.execute(
         "UPDATE sync_spaces SET last_hlc = ?2, updated_at = ?3 WHERE space_id = ?1",
         params![space_id, clock.last_hlc().to_wire_string(), Utc::now().to_rfc3339()],
-    )
-    .map_err(sql_err)?;
+    )?;
     Ok(())
 }
 
@@ -716,16 +695,14 @@ pub fn bump_local_stats_shard_tx(
             local_revision = sync_stats_shards.local_revision + 1,
             updated_at = excluded.updated_at",
         params![space_id, device_id, shard_key, now],
-    )
-    .map_err(sql_err)?;
+    )?;
     let rev: i64 = conn
         .query_row(
             "SELECT local_revision FROM sync_stats_shards
              WHERE space_id = ?1 AND device_id = ?2 AND shard_key = ?3",
             params![space_id, device_id, shard_key],
             |row| row.get(0),
-        )
-        .map_err(sql_err)?;
+        )?;
     Ok(rev)
 }
 
@@ -754,8 +731,7 @@ pub fn on_local_history_inserted_tx(
              SET ai_correction_count = ai_correction_count + 1
              WHERE device_id = ?1",
             params![device_id],
-        )
-        .map_err(sql_err)?;
+        )?;
     }
 
     upsert_daily_model_usage_stats_tx(
@@ -794,8 +770,7 @@ pub fn on_local_history_inserted_tx(
         conn.execute(
             "UPDATE history_record SET sync_eligible = 1, sync_space_id = ?2 WHERE id = ?1",
             params![record.id, space.space_id],
-        )
-        .map_err(sql_err)?;
+        )?;
 
         let op = HistoryOpPayload::Create(HistoryCreatePayload {
             schema: PAYLOAD_SCHEMA_V1,
@@ -846,8 +821,7 @@ fn load_edit_nodes_in(conn: &Connection, record_id: &str) -> Result<Vec<EditVers
              FROM history_edit_versions
              WHERE record_id = ?1
              ORDER BY hlc DESC, edit_id DESC",
-        )
-        .map_err(sql_err)?;
+        )?;
     let rows = stmt
         .query_map(params![record_id], |row| {
             Ok((
@@ -859,13 +833,12 @@ fn load_edit_nodes_in(conn: &Connection, record_id: &str) -> Result<Vec<EditVers
                 row.get::<_, String>(5)?,
                 row.get::<_, Option<String>>(6)?,
             ))
-        })
-        .map_err(sql_err)?;
+        })?;
 
     let mut nodes = Vec::new();
     for row in rows {
         let (edit_id, source_device_id, kind_str, parents_json, hlc, edited_at, final_text) =
-            row.map_err(sql_err)?;
+            row?;
         let edit_kind: EditKind = kind_str
             .parse()
             .map_err(|e: String| StorageError::QueryFailed(e))?;
@@ -902,8 +875,7 @@ pub fn ensure_legacy_edit_seeded_tx(
             "SELECT EXISTS(SELECT 1 FROM history_edit_versions WHERE record_id = ?1 LIMIT 1)",
             params![record_id],
             |r| Ok(r.get::<_, i32>(0)? != 0),
-        )
-        .map_err(sql_err)?;
+        )?;
     if has_versions {
         return Ok(false);
     }
@@ -916,8 +888,7 @@ pub fn ensure_legacy_edit_seeded_tx(
             params![record_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
-        .optional()
-        .map_err(sql_err)?;
+        .optional()?;
     let Some((timestamp, Some(edited_text), edit_source, edited_at_opt)) = row else {
         return Ok(false);
     };
@@ -1000,13 +971,11 @@ pub fn ensure_legacy_edit_seeded_tx(
             metadata_json,
             now,
         ],
-    )
-    .map_err(sql_err)?;
+    )?;
     conn.execute(
         "UPDATE history_record SET active_edit_id = COALESCE(active_edit_id, ?2) WHERE id = ?1",
         params![record_id, edit_id],
-    )
-    .map_err(sql_err)?;
+    )?;
     Ok(true)
 }
 
@@ -1023,13 +992,10 @@ pub fn seed_all_legacy_local_edits_tx(conn: &Connection) -> Result<usize, Storag
                    AND NOT EXISTS (
                        SELECT 1 FROM history_edit_versions v WHERE v.record_id = h.id
                    )",
-            )
-            .map_err(sql_err)?;
+            )?;
         let rows = stmt
-            .query_map([], |r| r.get::<_, String>(0))
-            .map_err(sql_err)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(sql_err)?;
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
         rows
     };
 
@@ -1068,8 +1034,7 @@ pub fn handoff_v1_outbox_to_v2_tx(
           WHERE key GLOB 'v1_outbox_handoff_done:*' AND value='1')",
             [],
             |r| r.get(0),
-        )
-        .map_err(sql_err)?;
+        )?;
     if done {
         return Ok(V1OutboxHandoffSummary {
             already_completed: true,
@@ -1082,14 +1047,12 @@ pub fn handoff_v1_outbox_to_v2_tx(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_outbox')",
             [],
             |r| Ok(r.get::<_, i32>(0)? != 0),
-        )
-        .map_err(sql_err)?;
+        )?;
 
     let mut summary = V1OutboxHandoffSummary::default();
     if has_v1_outbox {
         let pending: bool = conn
-            .query_row("SELECT EXISTS(SELECT 1 FROM sync_outbox)", [], |r| r.get(0))
-            .map_err(sql_err)?;
+            .query_row("SELECT EXISTS(SELECT 1 FROM sync_outbox)", [], |r| r.get(0))?;
         if !pending {
             return Ok(summary);
         }
@@ -1098,15 +1061,14 @@ pub fn handoff_v1_outbox_to_v2_tx(
              SELECT 'v1_outbox_source_space', 'selfhost:' || current_server_id || ':' || current_account_id
              FROM sync_state WHERE id=1 AND length(current_server_id)>0 AND length(current_account_id)>0",
             [],
-        ).map_err(sql_err)?;
+        )?;
         let source: Option<String> = conn
             .query_row(
                 "SELECT value FROM user_config WHERE key='v1_outbox_source_space'",
                 [],
                 |r| r.get(0),
             )
-            .optional()
-            .map_err(sql_err)?;
+            .optional()?;
         match source {
             Some(source) if source == space_id => {}
             Some(_) => return Ok(summary), // Preserve it for its authenticated source.
@@ -1122,8 +1084,7 @@ pub fn handoff_v1_outbox_to_v2_tx(
                     "SELECT event_type, record_id, payload, created_at
                      FROM sync_outbox
                      ORDER BY created_at ASC, event_id ASC",
-                )
-                .map_err(sql_err)?;
+                )?;
             let rows = stmt
                 .query_map([], |r| {
                     Ok((
@@ -1132,10 +1093,8 @@ pub fn handoff_v1_outbox_to_v2_tx(
                         r.get::<_, String>(2)?,
                         r.get::<_, String>(3)?,
                     ))
-                })
-                .map_err(sql_err)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(sql_err)?;
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
             rows
         };
 
@@ -1185,23 +1144,19 @@ pub fn handoff_v1_outbox_to_v2_tx(
                  ON CONFLICT(space_id, record_id) DO UPDATE SET
                     hlc = CASE WHEN excluded.hlc > history_tombstones.hlc THEN excluded.hlc ELSE history_tombstones.hlc END",
                 params![space_id, record_id, device_id, hlc, deleted_at],
-            )
-            .map_err(sql_err)?;
+            )?;
             conn.execute(
                 "DELETE FROM history_edit_versions WHERE record_id = ?1",
                 params![record_id],
-            )
-            .map_err(sql_err)?;
+            )?;
             conn.execute(
                 "DELETE FROM history_record WHERE id = ?1",
                 params![record_id],
-            )
-            .map_err(sql_err)?;
+            )?;
             conn.execute(
                 "DELETE FROM sync_outbox_ops WHERE space_id = ?1 AND record_id = ?2 AND op_type != 'history.delete'",
                 params![space_id, record_id],
-            )
-            .map_err(sql_err)?;
+            )?;
             let op = HistoryOpPayload::Delete(HistoryDeletePayload {
                 schema: PAYLOAD_SCHEMA_V1,
                 record_id: record_id.clone(),
@@ -1256,8 +1211,7 @@ pub fn handoff_v1_outbox_to_v2_tx(
                         ))
                     },
                 )
-                .optional()
-                .map_err(sql_err)?;
+                .optional()?;
             let Some((
                 timestamp,
                 text,
@@ -1286,8 +1240,7 @@ pub fn handoff_v1_outbox_to_v2_tx(
             conn.execute(
                 "UPDATE history_record SET sync_eligible = 1, sync_space_id = ?2 WHERE id = ?1",
                 params![record_id, space_id],
-            )
-            .map_err(sql_err)?;
+            )?;
             let src_dev = source_device_id
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| device_id.to_string());
@@ -1326,8 +1279,7 @@ pub fn handoff_v1_outbox_to_v2_tx(
         "INSERT INTO user_config (key, value) VALUES (?1, '1')
          ON CONFLICT(key) DO UPDATE SET value = '1'",
         params![flag_key],
-    )
-    .map_err(sql_err)?;
+    )?;
     Ok(summary)
 }
 
@@ -1350,13 +1302,10 @@ pub fn import_existing_edits_tx(
                        SELECT 1 FROM history_edit_versions v
                        WHERE v.record_id = h.id AND v.is_shared = 1
                    )",
-            )
-            .map_err(sql_err)?;
+            )?;
         let rows = stmt
-            .query_map(params![space.space_id], |r| r.get::<_, String>(0))
-            .map_err(sql_err)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(sql_err)?;
+            .query_map(params![space.space_id], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
         rows
     };
 
@@ -1380,8 +1329,7 @@ pub fn import_existing_edits_tx(
                      FROM history_edit_versions
                      WHERE record_id = ?1 AND is_shared = 0
                      ORDER BY hlc ASC, edit_id ASC",
-                )
-                .map_err(sql_err)?;
+                )?;
             let rows = stmt
                 .query_map(params![record_id], |r| {
                     Ok((
@@ -1394,10 +1342,8 @@ pub fn import_existing_edits_tx(
                         r.get(6)?,
                         r.get(7)?,
                     ))
-                })
-                .map_err(sql_err)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(sql_err)?;
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
             rows
         };
 
@@ -1423,8 +1369,7 @@ pub fn import_existing_edits_tx(
                  SET is_shared = 1, space_id = ?2
                  WHERE edit_id = ?1",
                 params![edit_id, space.space_id],
-            )
-            .map_err(sql_err)?;
+            )?;
             let op = HistoryOpPayload::Edit(HistoryEditPayload {
                 schema: PAYLOAD_SCHEMA_V1,
                 edit_id: edit_id.clone(),
@@ -1486,8 +1431,7 @@ fn project_resolved_edits_to_history_tx(
             resolved.active_edit_id,
             i32::from(resolved.has_conflict()),
         ],
-    )
-    .map_err(sql_err)?;
+    )?;
     Ok(resolved)
 }
 
@@ -1544,8 +1488,7 @@ pub fn on_local_edit_applied_with_parents_tx(
                 ))
             },
         )
-        .optional()
-        .map_err(sql_err)?;
+        .optional()?;
     let Some((mode, error_code, is_final, sync_eligible, record_space)) = row else {
         return Ok(());
     };
@@ -1618,8 +1561,7 @@ pub fn on_local_edit_applied_with_parents_tx(
             i32::from(should_share),
             now,
         ],
-    )
-    .map_err(sql_err)?;
+    )?;
 
     project_resolved_edits_to_history_tx(conn, record_id)?;
 
@@ -1665,15 +1607,13 @@ pub fn on_local_history_deleted_tx(
             params![record_id],
             |r| Ok((r.get::<_, i32>(0)? != 0, r.get(1)?)),
         )
-        .optional()
-        .map_err(sql_err)?;
+        .optional()?;
     let (sync_eligible, record_space) = rec_meta.unwrap_or((false, None));
 
     conn.execute(
         "DELETE FROM history_edit_versions WHERE record_id = ?1",
         params![record_id],
-    )
-    .map_err(sql_err)?;
+    )?;
 
     if !is_user_delete {
         return Ok(());
@@ -1700,16 +1640,14 @@ pub fn on_local_history_deleted_tx(
          ON CONFLICT(space_id, record_id) DO UPDATE SET
             hlc = CASE WHEN excluded.hlc > history_tombstones.hlc THEN excluded.hlc ELSE history_tombstones.hlc END",
         params![space.space_id, record_id, device_id, hlc, now],
-    )
-    .map_err(sql_err)?;
+    )?;
 
     // Cancel any unsent create/edit for this record before enqueueing the delete tombstone.
     conn.execute(
         "DELETE FROM sync_outbox_ops
          WHERE space_id = ?1 AND record_id = ?2 AND op_type != 'history.delete'",
         params![space.space_id, record_id],
-    )
-    .map_err(sql_err)?;
+    )?;
 
     let op = HistoryOpPayload::Delete(HistoryDeletePayload {
         schema: PAYLOAD_SCHEMA_V1,
@@ -1753,8 +1691,7 @@ fn enqueue_outbox_op_tx(
             payload_json,
             Utc::now().to_rfc3339(),
         ],
-    )
-    .map_err(sql_err)?;
+    )?;
     Ok(())
 }
 
@@ -1793,8 +1730,7 @@ pub fn build_local_totals_shard_in(
                 ))
             },
         )
-        .optional()
-        .map_err(sql_err)?;
+        .optional()?;
 
     let (dictation, tts) = row.unwrap_or_default();
     Ok(StatsTotalsPayload {
@@ -1822,8 +1758,7 @@ pub fn build_local_daily_month_shard_in(
              FROM daily_usage_stats
              WHERE device_id = ?1 AND local_date LIKE ?2
              ORDER BY local_date ASC, feature_kind ASC, platform ASC, app_key ASC",
-        )
-        .map_err(sql_err)?;
+        )?;
     let app_rows = app_stmt
         .query_map(params![device_id, like_prefix], |r| {
             Ok(DailyAppStatPayload {
@@ -1838,10 +1773,8 @@ pub fn build_local_daily_month_shard_in(
                 llm_count: r.get(8)?,
                 last_used_at: r.get(9)?,
             })
-        })
-        .map_err(sql_err)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(sql_err)?;
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
 
     let mut model_stmt = conn
         .prepare(
@@ -1850,8 +1783,7 @@ pub fn build_local_daily_month_shard_in(
              FROM daily_model_usage_stats
              WHERE device_id = ?1 AND local_date LIKE ?2
              ORDER BY local_date ASC, asr_model_name ASC, llm_state ASC, llm_model_name ASC",
-        )
-        .map_err(sql_err)?;
+        )?;
     let model_rows = model_stmt
         .query_map(params![device_id, like_prefix], |r| {
             let state_str: String = r.get(2)?;
@@ -1866,10 +1798,8 @@ pub fn build_local_daily_month_shard_in(
                 total_duration_ms: r.get(6)?,
                 ai_correction_count: r.get(7)?,
             })
-        })
-        .map_err(sql_err)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(sql_err)?;
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
 
     Ok(StatsDailyMonthPayload {
         schema: PAYLOAD_SCHEMA_V1,
@@ -1896,8 +1826,7 @@ pub fn apply_remote_stats_totals_tx(
             params![space_id, payload.device_id],
             |r| r.get(0),
         )
-        .optional()
-        .map_err(sql_err)?
+        .optional()?
         .unwrap_or(0);
 
     if !should_accept_stats_revision(current_rev, payload.revision) {
@@ -1938,10 +1867,8 @@ pub fn apply_remote_stats_totals_tx(
             payload.tts.llm_count.max(0),
             payload.updated_at,
         ],
-    )
-    .map_err(sql_err)?;
-    crate::storage::set_summary_count_in(conn, &payload.device_id, payload.tts.summary_count)
-        .map_err(sql_err)?;
+    )?;
+    crate::storage::set_summary_count_in(conn, &payload.device_id, payload.tts.summary_count)?;
 
     conn.execute(
         "INSERT INTO sync_stats_shards (
@@ -1952,8 +1879,7 @@ pub fn apply_remote_stats_totals_tx(
             last_synced_at = excluded.last_synced_at,
             updated_at = excluded.updated_at",
         params![space_id, payload.device_id, payload.revision, now],
-    )
-    .map_err(sql_err)?;
+    )?;
 
     // N1: Use remote shard `updated_at` (never receiver's local clock) and advance monotonically.
     conn.execute(
@@ -1965,8 +1891,7 @@ pub fn apply_remote_stats_totals_tx(
              updated_at = ?4
          WHERE space_id = ?1 AND device_id = ?2",
         params![space_id, payload.device_id, payload.updated_at, now],
-    )
-    .map_err(sql_err)?;
+    )?;
     Ok(true)
 }
 
@@ -1984,8 +1909,7 @@ pub fn apply_remote_stats_daily_month_tx(
             params![space_id, payload.device_id, shard_key],
             |r| r.get(0),
         )
-        .optional()
-        .map_err(sql_err)?
+        .optional()?
         .unwrap_or(0);
 
     if !should_accept_stats_revision(current_rev, payload.revision) {
@@ -1996,13 +1920,11 @@ pub fn apply_remote_stats_daily_month_tx(
     conn.execute(
         "DELETE FROM daily_usage_stats WHERE device_id = ?1 AND local_date LIKE ?2",
         params![payload.device_id, like_prefix],
-    )
-    .map_err(sql_err)?;
+    )?;
     conn.execute(
         "DELETE FROM daily_model_usage_stats WHERE device_id = ?1 AND local_date LIKE ?2",
         params![payload.device_id, like_prefix],
-    )
-    .map_err(sql_err)?;
+    )?;
 
     for row in &payload.app_rows {
         conn.execute(
@@ -2023,8 +1945,7 @@ pub fn apply_remote_stats_daily_month_tx(
                 row.llm_count.max(0),
                 row.last_used_at,
             ],
-        )
-        .map_err(sql_err)?;
+        )?;
     }
 
     for row in &payload.model_rows {
@@ -2045,8 +1966,7 @@ pub fn apply_remote_stats_daily_month_tx(
                 row.ai_correction_count.max(0),
                 payload.updated_at,
             ],
-        )
-        .map_err(sql_err)?;
+        )?;
     }
 
     let now = Utc::now().to_rfc3339();
@@ -2059,8 +1979,7 @@ pub fn apply_remote_stats_daily_month_tx(
             last_synced_at = excluded.last_synced_at,
             updated_at = excluded.updated_at",
         params![space_id, payload.device_id, shard_key, payload.revision, now],
-    )
-    .map_err(sql_err)?;
+    )?;
 
     Ok(true)
 }
@@ -2085,8 +2004,7 @@ pub fn apply_remote_history_op_tx(
                     params![del.record_id],
                     |r| r.get::<_, Option<String>>(0),
                 )
-                .optional()
-                .map_err(sql_err)?
+                .optional()?
                 .flatten()
                 .filter(|p| !p.trim().is_empty())
             {
@@ -2094,8 +2012,7 @@ pub fn apply_remote_history_op_tx(
                     "INSERT OR IGNORE INTO sync_pending_audio_deletes (path, created_at)
                      VALUES (?1, ?2)",
                     params![audio_path, Utc::now().to_rfc3339()],
-                )
-                .map_err(sql_err)?;
+                )?;
             }
             conn.execute(
                 "INSERT INTO history_tombstones (space_id, record_id, deleted_by_device_id, hlc, deleted_at)
@@ -2103,24 +2020,20 @@ pub fn apply_remote_history_op_tx(
                  ON CONFLICT(space_id, record_id) DO UPDATE SET
                     hlc = CASE WHEN excluded.hlc > history_tombstones.hlc THEN excluded.hlc ELSE history_tombstones.hlc END",
                 params![space_id, del.record_id, del.source_device_id, del.hlc, del.deleted_at],
-            )
-            .map_err(sql_err)?;
+            )?;
             conn.execute(
                 "DELETE FROM history_edit_versions WHERE record_id = ?1",
                 params![del.record_id],
-            )
-            .map_err(sql_err)?;
+            )?;
             crate::post_edit::records::delete_source(conn, &del.record_id)?;
             conn.execute(
                 "DELETE FROM history_record WHERE id = ?1",
                 params![del.record_id],
-            )
-            .map_err(sql_err)?;
+            )?;
             conn.execute(
                 "DELETE FROM sync_outbox_ops WHERE space_id = ?1 AND record_id = ?2 AND op_type != 'history.delete'",
                 params![space_id, del.record_id],
-            )
-            .map_err(sql_err)?;
+            )?;
             Ok(RemoteApplyOutcome::Applied)
         }
         HistoryOpPayload::Create(create) => {
@@ -2130,8 +2043,7 @@ pub fn apply_remote_history_op_tx(
                     params![space_id, create.record_id],
                     |_| Ok(true),
                 )
-                .optional()
-                .map_err(sql_err)?
+                .optional()?
                 .unwrap_or(false);
             if tombstoned {
                 return Ok(RemoteApplyOutcome::IgnoredTombstoned);
@@ -2172,8 +2084,7 @@ pub fn apply_remote_history_op_tx(
                         create.target_app_name,
                         space_id,
                     ],
-                )
-                .map_err(sql_err)?;
+                )?;
 
             if inserted == 0 {
                 // Preserve any legacy v1 edited_text before re-projecting versions.
@@ -2182,8 +2093,7 @@ pub fn apply_remote_history_op_tx(
                 conn.execute(
                     "UPDATE history_record SET sync_eligible = 1, sync_space_id = ?2 WHERE id = ?1",
                     params![create.record_id, space_id],
-                )
-                .map_err(sql_err)?;
+                )?;
                 project_resolved_edits_to_history_tx(conn, &create.record_id)?;
                 return Ok(RemoteApplyOutcome::IgnoredDuplicate);
             }
@@ -2200,8 +2110,7 @@ pub fn apply_remote_history_op_tx(
                     params![space_id, edit.record_id],
                     |_| Ok(true),
                 )
-                .optional()
-                .map_err(sql_err)?
+                .optional()?
                 .unwrap_or(false);
             if tombstoned {
                 return Ok(RemoteApplyOutcome::IgnoredTombstoned);
@@ -2217,8 +2126,7 @@ pub fn apply_remote_history_op_tx(
                     params![edit.record_id],
                     |r| r.get(0),
                 )
-                .optional()
-                .map_err(sql_err)?
+                .optional()?
                 .flatten();
             let is_same_device_identical_migrated = edit.source_device_id == local_device_id
                 && edit.final_text.is_some()
@@ -2259,8 +2167,7 @@ pub fn apply_remote_history_op_tx(
                     meta_json,
                     Utc::now().to_rfc3339(),
                 ],
-            )
-            .map_err(sql_err)?;
+            )?;
 
             let base_exists: bool = conn
                 .query_row(
@@ -2268,8 +2175,7 @@ pub fn apply_remote_history_op_tx(
                     params![edit.record_id],
                     |_| Ok(true),
                 )
-                .optional()
-                .map_err(sql_err)?
+                .optional()?
                 .unwrap_or(false);
             if !base_exists {
                 return Ok(RemoteApplyOutcome::StagedWithoutBaseRecord);
@@ -2286,13 +2192,10 @@ pub fn apply_remote_history_op_tx(
 pub fn flush_pending_audio_deletes_in(conn: &Connection) -> Result<usize, StorageError> {
     let paths: Vec<String> = {
         let mut stmt = conn
-            .prepare("SELECT path FROM sync_pending_audio_deletes ORDER BY created_at ASC")
-            .map_err(sql_err)?;
+            .prepare("SELECT path FROM sync_pending_audio_deletes ORDER BY created_at ASC")?;
         let rows = stmt
-            .query_map([], |r| r.get::<_, String>(0))
-            .map_err(sql_err)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(sql_err)?;
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
         rows
     };
 
@@ -2303,16 +2206,14 @@ pub fn flush_pending_audio_deletes_in(conn: &Connection) -> Result<usize, Storag
                 conn.execute(
                     "DELETE FROM sync_pending_audio_deletes WHERE path = ?1",
                     params![path],
-                )
-                .map_err(sql_err)?;
+                )?;
                 deleted += 1;
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 conn.execute(
                     "DELETE FROM sync_pending_audio_deletes WHERE path = ?1",
                     params![path],
-                )
-                .map_err(sql_err)?;
+                )?;
             }
             Err(err) => {
                 log::warn!(
@@ -2359,8 +2260,7 @@ fn uses_v2_device_aggregation(conn: &Connection) -> Result<bool, StorageError> {
             )",
             [],
             |r| Ok(r.get::<_, i32>(0)? != 0),
-        )
-        .map_err(sql_err)?;
+        )?;
     Ok(has_v2)
 }
 
@@ -2375,7 +2275,7 @@ pub fn get_overview_usage_stats_in(
         return Ok(read_device_usage_stats_in(conn, local_device_id)?.unwrap_or_default());
     }
 
-    let summaries = crate::storage::summary_count_in(conn, None).map_err(sql_err)?;
+    let summaries = crate::storage::summary_count_in(conn, None)?;
     if !uses_v2_device_aggregation(conn)? {
         // Pre-migration v1 DB: preserve existing account-wide row in `usage_stats`.
         return conn
@@ -2386,7 +2286,7 @@ pub fn get_overview_usage_stats_in(
                 [],
                 |row| UsageStats::from_totals_row(row, summaries),
             )
-            .map_err(sql_err);
+            .map_err(StorageError::from);
     }
 
     let mut stats = conn
@@ -2403,8 +2303,7 @@ pub fn get_overview_usage_stats_in(
              FROM device_usage_stats",
             [],
             |row| UsageStats::from_totals_row(row, summaries),
-        )
-        .map_err(sql_err)?;
+        )?;
 
     // Ungrouped SUM always returns a row, including an empty baseline.
     let baseline = conn
@@ -2421,8 +2320,7 @@ pub fn get_overview_usage_stats_in(
              FROM sync_legacy_baseline",
             [],
             |row| UsageStats::from_totals_row(row, 0),
-        )
-        .map_err(sql_err)?;
+        )?;
 
     stats.total_duration_ms += baseline.total_duration_ms;
     stats.total_characters += baseline.total_characters;
@@ -2477,7 +2375,7 @@ pub fn get_app_usage_stats_scoped_in(
         bind_values.push(since.into());
     }
 
-    let mut stmt = conn.prepare(&sql).map_err(sql_err)?;
+    let mut stmt = conn.prepare(&sql)?;
     let rows = stmt
         .query_map(rusqlite::params_from_iter(bind_values), |row| {
             Ok((
@@ -2490,13 +2388,12 @@ pub fn get_app_usage_stats_scoped_in(
                 row.get::<_, i64>(6)?,
                 row.get::<_, String>(7)?,
             ))
-        })
-        .map_err(sql_err)?;
+        })?;
 
     let mut grouped: HashMap<(String, String), AppUsageStat> = HashMap::new();
     for row in rows {
         let (platform, app_key, app_name, count, chars, duration_ms, llm_count, last_used_at) =
-            row.map_err(sql_err)?;
+            row?;
         let entry = grouped
             .entry((platform.clone(), app_key.clone()))
             .or_insert_with(|| AppUsageStat {
@@ -2553,8 +2450,7 @@ pub fn get_daily_activity_scoped_in(
                  WHERE device_id = ?1 AND feature_kind = ?2 AND local_date < ?3",
                 params![local_device_id, FEATURE_KIND_DICTATION, start_str],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .map_err(sql_err)?,
+            )?,
         OverviewScope::All => conn
             .query_row(
                 "SELECT COALESCE(SUM(usage_count), 0),
@@ -2564,8 +2460,7 @@ pub fn get_daily_activity_scoped_in(
                  WHERE feature_kind = ?1 AND local_date < ?2",
                 params![FEATURE_KIND_DICTATION, start_str],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .map_err(sql_err)?,
+            )?,
     };
 
     let days = match scope {
@@ -2578,16 +2473,13 @@ pub fn get_daily_activity_scoped_in(
                      WHERE device_id = ?1 AND feature_kind = ?2
                        AND local_date >= ?3 AND local_date <= ?4
                      GROUP BY local_date ORDER BY local_date ASC",
-                )
-                .map_err(sql_err)?;
+                )?;
             let rows = stmt
                 .query_map(
                     params![local_device_id, FEATURE_KIND_DICTATION, start_str, end_str],
                     map_daily_point,
-                )
-                .map_err(sql_err)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(sql_err)?;
+                )?
+                .collect::<Result<Vec<_>, _>>()?;
             rows
         }
         OverviewScope::All => {
@@ -2599,16 +2491,13 @@ pub fn get_daily_activity_scoped_in(
                      WHERE feature_kind = ?1
                        AND local_date >= ?2 AND local_date <= ?3
                      GROUP BY local_date ORDER BY local_date ASC",
-                )
-                .map_err(sql_err)?;
+                )?;
             let rows = stmt
                 .query_map(
                     params![FEATURE_KIND_DICTATION, start_str, end_str],
                     map_daily_point,
-                )
-                .map_err(sql_err)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(sql_err)?;
+                )?
+                .collect::<Result<Vec<_>, _>>()?;
             rows
         }
     };
@@ -2671,7 +2560,7 @@ pub fn get_model_usage_stats_scoped_in(
         bind_values.push(since.clone().into());
     }
 
-    let mut stmt = conn.prepare(&sql).map_err(sql_err)?;
+    let mut stmt = conn.prepare(&sql)?;
     let rows = stmt
         .query_map(rusqlite::params_from_iter(bind_values), |row| {
             Ok((
@@ -2683,8 +2572,7 @@ pub fn get_model_usage_stats_scoped_in(
                 row.get::<_, i64>(5)?,
                 row.get::<_, i64>(6)?,
             ))
-        })
-        .map_err(sql_err)?;
+        })?;
 
     let mut asr_map: HashMap<String, ModelUsageItem> = HashMap::new();
     let mut llm_map: HashMap<String, ModelUsageItem> = HashMap::new();
@@ -2695,7 +2583,7 @@ pub fn get_model_usage_stats_scoped_in(
 
     for row in rows {
         let (asr, llm_state, llm_model, count, chars, duration_ms, ai_corr) =
-            row.map_err(sql_err)?;
+            row?;
         total_dictations += count;
 
         if asr.trim().is_empty() {
@@ -2784,8 +2672,7 @@ pub fn get_overview_devices_in(
                  GROUP BY d.device_id
                  ORDER BY CASE WHEN d.device_id = ?2 THEN 0 ELSE 1 END,
                           last_synced_at DESC, d.device_name ASC",
-            )
-            .map_err(sql_err)?;
+            )?;
         let rows = stmt
             .query_map(params![space.space_id, local_device_id], |r| {
                 let device_id: String = r.get(0)?;
@@ -2796,10 +2683,8 @@ pub fn get_overview_devices_in(
                     platform: r.get(2)?,
                     last_synced_at: r.get(3)?,
                 })
-            })
-            .map_err(sql_err)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(sql_err)?;
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
         return Ok(rows);
     }
 
@@ -2809,8 +2694,7 @@ pub fn get_overview_devices_in(
             "SELECT device_id, device_name, updated_at
              FROM device_registry
              ORDER BY CASE WHEN device_id = ?1 THEN 0 ELSE 1 END, updated_at DESC",
-        )
-        .map_err(sql_err)?;
+        )?;
     let rows = stmt
         .query_map(params![local_device_id], |r| {
             let device_id: String = r.get(0)?;
@@ -2821,10 +2705,8 @@ pub fn get_overview_devices_in(
                 platform: String::new(),
                 last_synced_at: r.get(2)?,
             })
-        })
-        .map_err(sql_err)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(sql_err)?;
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
 }
 

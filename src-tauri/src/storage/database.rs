@@ -88,12 +88,12 @@ const CURRENT_SCHEMA_VERSION: i32 = 1;
 
 fn read_user_version(conn: &Connection) -> Result<i32, StorageError> {
     conn.query_row("PRAGMA user_version", [], |row| row.get(0))
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))
+        .map_err(StorageError::from)
 }
 
 fn write_user_version(conn: &Connection, version: i32) -> Result<(), StorageError> {
     conn.execute_batch(&format!("PRAGMA user_version = {version};"))
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))
+        .map_err(StorageError::from)
 }
 
 /// Ensure the database schema and one-time backfills are up to date for
@@ -241,7 +241,7 @@ fn migrate_to_v1(conn: &Connection) -> Result<(), StorageError> {
 
         INSERT OR IGNORE INTO sync_state (id, last_seq, status)
         VALUES (1, 0, 'disabled');
-    "#).map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+    "#)?;
 
     ensure_column(
         conn,
@@ -302,8 +302,7 @@ fn migrate_to_v1(conn: &Connection) -> Result<(), StorageError> {
          );
          CREATE INDEX IF NOT EXISTS daily_usage_stats_date_idx
              ON daily_usage_stats(device_id, feature_kind, local_date);",
-    )
-    .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+    )?;
 
     migrate_recording_counts(conn)?;
     migrate_daily_usage_stats(conn)?;
@@ -324,24 +323,20 @@ fn migrate_to_v1(conn: &Connection) -> Result<(), StorageError> {
 /// Keep counted IDs after text deletion so event replay cannot count them again.
 fn migrate_recording_counts(conn: &Connection) -> Result<(), StorageError> {
     let tx = conn
-        .unchecked_transaction()
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
-    tx.execute_batch("CREATE TABLE IF NOT EXISTS counted_recordings (record_id TEXT PRIMARY KEY);")
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        .unchecked_transaction()?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS counted_recordings (record_id TEXT PRIMARY KEY);")?;
     tx.execute(
         "INSERT OR IGNORE INTO counted_recordings (record_id)
          SELECT id FROM history_record WHERE error_code = ?1 AND mode != ?2",
         params![HISTORY_ERROR_NONE, HISTORY_MODE_TRANSLATE_READ],
-    )
-    .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+    )?;
     // Preserve lifetime totals when older history has already been deleted.
     tx.execute(
         "UPDATE usage_stats SET total_recording_count =
              MAX(total_recording_count, (SELECT COUNT(*) FROM counted_recordings))
          WHERE id = 1",
         [],
-    )
-    .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+    )?;
     tx.execute(
         "UPDATE device_usage_stats SET total_recording_count = MAX(total_recording_count, (
              SELECT COUNT(*) FROM history_record
@@ -350,10 +345,9 @@ fn migrate_recording_counts(conn: &Connection) -> Result<(), StorageError> {
                     OR source_device_id IS NULL OR source_device_id = '')
          ))",
         params![HISTORY_ERROR_NONE, HISTORY_MODE_TRANSLATE_READ],
-    )
-    .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+    )?;
     tx.commit()
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))
+        .map_err(StorageError::from)
 }
 
 fn count_recording_conn(conn: &Connection, record: &HistoryRecord) -> Result<(), StorageError> {
@@ -364,14 +358,12 @@ fn count_recording_conn(conn: &Connection, record: &HistoryRecord) -> Result<(),
         .execute(
             "INSERT OR IGNORE INTO counted_recordings (record_id) VALUES (?1)",
             params![record.id],
-        )
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        )?;
     if counted == 1 {
         conn.execute(
             "UPDATE usage_stats SET total_recording_count = total_recording_count + 1 WHERE id = 1",
             [],
-        )
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        )?;
     }
     Ok(())
 }
@@ -711,13 +703,11 @@ pub(super) fn search_history_in(
     let mut values: Vec<rusqlite::types::Value> = vec![limit.into(), offset.into()];
     values.extend(filter_values);
     let mut stmt = conn
-        .prepare(&sql)
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        .prepare(&sql)?;
     let rows = stmt
-        .query_map(rusqlite::params_from_iter(values), map_history_record_row)
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        .query_map(rusqlite::params_from_iter(values), map_history_record_row)?;
     rows.collect::<Result<Vec<_>, _>>()
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))
+        .map_err(StorageError::from)
 }
 
 pub(super) fn count_history_in(
@@ -732,7 +722,7 @@ pub(super) fn count_history_in(
         rusqlite::params_from_iter(values),
         |row| row.get(0),
     )
-    .map_err(|e| StorageError::QueryFailed(e.to_string()))
+    .map_err(StorageError::from)
 }
 
 /// Get history records, newest first, unfiltered.
@@ -759,12 +749,10 @@ pub fn get_history_since(
              LIMIT ?1 OFFSET ?2"
         );
         let mut stmt = conn
-            .prepare(&sql)
-            .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+            .prepare(&sql)?;
 
         let records = stmt
-            .query_map(params![limit, offset, trimmed], map_history_record_row)
-            .map_err(|e| StorageError::QueryFailed(e.to_string()))?
+            .query_map(params![limit, offset, trimmed], map_history_record_row)?
             .filter_map(|r| r.ok())
             .collect();
 
@@ -804,14 +792,12 @@ pub fn get_history_for_device_since(
                  LIMIT ?1 OFFSET ?2"
             );
             let mut stmt = conn
-                .prepare(&sql)
-                .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+                .prepare(&sql)?;
             let rows = stmt
                 .query_map(
                     params![limit, offset, value, device_id],
                     map_history_record_row,
-                )
-                .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+                )?;
             let records: Vec<HistoryRecord> = rows.filter_map(|r| r.ok()).collect();
             records
         } else {
@@ -824,11 +810,9 @@ pub fn get_history_for_device_since(
                  LIMIT ?1 OFFSET ?2"
             );
             let mut stmt = conn
-                .prepare(&sql)
-                .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+                .prepare(&sql)?;
             let rows = stmt
-                .query_map(params![limit, offset, device_id], map_history_record_row)
-                .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+                .query_map(params![limit, offset, device_id], map_history_record_row)?;
             let records: Vec<HistoryRecord> = rows.filter_map(|r| r.ok()).collect();
             records
         };
@@ -874,8 +858,7 @@ fn insert_history_record_with_stats_conn(
     update_local_stats: bool,
 ) -> Result<bool, StorageError> {
     let tx = conn
-        .unchecked_transaction()
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        .unchecked_transaction()?;
     let inserted = tx.execute(
             "INSERT OR IGNORE INTO history_record (
                 id, timestamp, text, original_text, ai_correction_applied, llm_invoked, mode, duration_ms, audio_path, is_final, error_code, error_message, source_device_id, asr_model_name, llm_model_name, target_app_platform, target_app_key, target_app_name
@@ -900,8 +883,7 @@ fn insert_history_record_with_stats_conn(
                 record.target_app_key,
                 record.target_app_name,
             ],
-        )
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        )?;
 
     if inserted == 1 {
         count_recording_conn(&tx, record)?;
@@ -920,8 +902,7 @@ fn insert_history_record_with_stats_conn(
             }
         }
     }
-    tx.commit()
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+    tx.commit()?;
     Ok(inserted == 1)
 }
 
@@ -937,7 +918,7 @@ fn history_record_mode_in(conn: &Connection, id: &str) -> Result<Option<String>,
         |row| row.get::<_, String>(0),
     )
     .optional()
-    .map_err(|e| StorageError::QueryFailed(e.to_string()))
+    .map_err(StorageError::from)
 }
 
 /// Delete a history record
@@ -965,7 +946,7 @@ pub fn latest_dictation_text(device_id: &str) -> Result<Option<String>, StorageE
             |row| row.get::<_, String>(0),
         )
         .optional()
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))
+        .map_err(StorageError::from)
     })
 }
 
@@ -978,7 +959,7 @@ pub fn history_audio_path(id: &str) -> Result<Option<String>, StorageError> {
             |row| row.get::<_, Option<String>>(0),
         )
         .optional()
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))
+        .map_err(StorageError::from)
     })?
     .flatten();
     Ok(path.filter(|path| !path.trim().is_empty()))
@@ -1003,8 +984,7 @@ fn delete_history_record_conn(
     warn_on_missing: bool,
 ) -> Result<(), StorageError> {
     let tx = conn
-        .unchecked_transaction()
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        .unchecked_transaction()?;
     if warn_on_missing
         && legacy_outbox_enabled(&tx)?
         && history_record_mode_in(&tx, id)?.as_deref() != Some(HISTORY_MODE_TRANSLATE_READ)
@@ -1012,8 +992,7 @@ fn delete_history_record_conn(
         tx.execute(
             "DELETE FROM sync_outbox WHERE event_type='history.upsert' AND record_id=?1",
             [id],
-        )
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        )?;
         tx.execute(
             "INSERT INTO sync_outbox(event_id,event_type,record_id,payload,created_at)
                     VALUES (?1,'history.delete',?2,?3,?4)",
@@ -1023,19 +1002,17 @@ fn delete_history_record_conn(
                 serde_json::json!({"recordId":id}).to_string(),
                 Utc::now().to_rfc3339()
             ],
-        )
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        )?;
     }
     crate::post_edit::records::delete_source(&tx, id)?;
     crate::sync_v2::store::on_local_history_deleted_tx(&tx, id, warn_on_missing)?;
     let affected = tx
-        .execute("DELETE FROM history_record WHERE id = ?1", params![id])
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        .execute("DELETE FROM history_record WHERE id = ?1", params![id])?;
     if affected == 0 && warn_on_missing {
         log::warn!("History delete: record not found id={}", id);
     }
     tx.commit()
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))
+        .map_err(StorageError::from)
 }
 
 fn remove_audio_file_if_needed(path: &str) -> Result<(), StorageError> {
@@ -1064,8 +1041,7 @@ fn seed_device_usage_stats_if_missing_conn(
             params![device_id],
             |row| row.get(0),
         )
-        .optional()
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        .optional()?;
     if exists.is_some() {
         return Ok(None);
     }
@@ -1090,8 +1066,7 @@ fn seed_device_usage_stats_if_missing_conn(
             ],
             // Reading has no history rows to reconstruct its totals from.
             |row| UsageStats::from_dictation_row(row, TtsCounters::default()),
-        )
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        )?;
 
     conn.execute(
         "INSERT INTO device_usage_stats
@@ -1105,8 +1080,7 @@ fn seed_device_usage_stats_if_missing_conn(
             stats.total_recording_count.max(0),
             Utc::now().to_rfc3339()
         ],
-    )
-    .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+    )?;
 
     Ok(Some(stats))
 }
@@ -1135,7 +1109,7 @@ pub(crate) fn read_device_usage_stats_in(
             |row| UsageStats::from_totals_row(row, summary_count_in(conn, Some(device_id))?),
         )
         .optional()
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))
+        .map_err(StorageError::from)
 }
 
 fn get_local_usage_stats_conn(
@@ -1173,8 +1147,7 @@ pub fn set_usage_stats(stats: &UsageStats) -> Result<(), StorageError> {
                 stats.llm_correction_count.max(0),
                 Utc::now().to_rfc3339(),
             ],
-        )
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        )?;
         Ok(())
     })
 }
@@ -1189,11 +1162,9 @@ pub fn cleanup_history_retention(
         let cutoff = (now - Duration::days(text_retention_days as i64)).to_rfc3339();
         let expired_ids: Vec<String> = with_db(|conn| {
             let mut stmt = conn
-                .prepare("SELECT id FROM history_record WHERE timestamp < ?1")
-                .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+                .prepare("SELECT id FROM history_record WHERE timestamp < ?1")?;
             let rows = stmt
-                .query_map(params![cutoff], |row| row.get::<_, String>(0))
-                .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+                .query_map(params![cutoff], |row| row.get::<_, String>(0))?;
             Ok(rows.filter_map(|r| r.ok()).collect())
         })?;
 
@@ -1214,8 +1185,7 @@ pub fn cleanup_history_retention(
                      WHERE timestamp < ?1
                        AND audio_path IS NOT NULL
                        AND TRIM(audio_path) != ''",
-                )
-                .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+                )?;
             let rows = stmt
                 .query_map(params![cutoff], |row| {
                     Ok((
@@ -1223,8 +1193,7 @@ pub fn cleanup_history_retention(
                         row.get::<_, String>(1)?,
                         row.get::<_, i32>(2)?,
                     ))
-                })
-                .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+                })?;
             Ok(rows.filter_map(|r| r.ok()).collect())
         })?;
 
@@ -1243,8 +1212,7 @@ pub fn cleanup_history_retention(
                 conn.execute(
                     "UPDATE history_record SET audio_path = NULL WHERE id = ?1",
                     params![&id],
-                )
-                .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+                )?;
                 Ok(())
             }) {
                 log::warn!(
@@ -1289,8 +1257,7 @@ fn increment_usage_stats_conn(
              last_updated = ?4
          WHERE id = 1",
         params![dur, chars, llm, Utc::now().to_rfc3339()],
-    )
-    .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+    )?;
 
     Ok(())
 }
@@ -1327,8 +1294,7 @@ fn increment_device_usage_stats_conn(
              last_updated = ?4
          WHERE device_id = ?5",
         params![dur, chars, llm, now, device_id],
-    )
-    .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+    )?;
     Ok(())
 }
 
@@ -1383,8 +1349,7 @@ pub fn set_account_tts_stats(counters: &TtsCounters) -> Result<(), StorageError>
                 c.llm_count,
                 Utc::now().to_rfc3339(),
             ],
-        )
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        )?;
         Ok(())
     })
 }
@@ -1413,8 +1378,7 @@ pub fn increment_account_tts_stats(delta: &TtsCounters) -> Result<(), StorageErr
                 d.llm_count,
                 Utc::now().to_rfc3339(),
             ],
-        )
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        )?;
         Ok(())
     })
 }
@@ -1448,8 +1412,7 @@ fn increment_device_tts_stats_in(
     now: &str,
 ) -> Result<TtsCounters, StorageError> {
     let tx = conn
-        .unchecked_transaction()
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        .unchecked_transaction()?;
     tx.execute(
         "UPDATE device_usage_stats
          SET tts_read_count = tts_read_count + ?1,
@@ -1468,14 +1431,11 @@ fn increment_device_tts_stats_in(
             now,
             device_id,
         ],
-    )
-    .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+    )?;
 
     if d.summary_count > 0 {
-        let count = summary_count_in(&tx, Some(device_id))
-            .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
-        set_summary_count_in(&tx, device_id, count + d.summary_count)
-            .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        let count = summary_count_in(&tx, Some(device_id))?;
+        set_summary_count_in(&tx, device_id, count + d.summary_count)?;
     }
     crate::sync_v2::store::on_local_tts_incremented_tx(&tx, device_id)?;
 
@@ -1486,11 +1446,9 @@ fn increment_device_tts_stats_in(
              FROM device_usage_stats WHERE device_id = ?1",
             params![device_id],
             |row| TtsCounters::from_row(row, 0, summary_count_in(&tx, Some(device_id))?),
-        )
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        )?;
 
-    tx.commit()
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+    tx.commit()?;
 
     Ok(counters)
 }
@@ -1510,8 +1468,7 @@ pub fn get_device_tts_stats(device_id: &str) -> Result<TtsCounters, StorageError
                 params![trimmed],
                 |row| TtsCounters::from_row(row, 0, summary_count_in(conn, Some(trimmed))?),
             )
-            .optional()
-            .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+            .optional()?;
         Ok(counters.unwrap_or_default())
     })
 }
@@ -1637,8 +1594,7 @@ fn upsert_daily_usage_stats_conn(
             llm_count.max(0),
             last_used_at,
         ],
-    )
-    .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+    )?;
     Ok(())
 }
 
@@ -1652,8 +1608,7 @@ fn migrate_daily_usage_stats(conn: &Connection) -> Result<(), StorageError> {
 
     let local_device_id = get_or_create_device_id_conn(conn)?;
     let tx = conn
-        .unchecked_transaction()
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        .unchecked_transaction()?;
 
     {
         let mut stmt = tx
@@ -1663,8 +1618,7 @@ fn migrate_daily_usage_stats(conn: &Connection) -> Result<(), StorageError> {
                  FROM history_record
                  WHERE error_code = ?1 AND mode != ?2
                    AND (source_device_id = ?3 OR source_device_id IS NULL OR source_device_id = '')",
-            )
-            .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+            )?;
         let rows = stmt
             .query_map(
                 params![HISTORY_ERROR_NONE, HISTORY_MODE_TRANSLATE_READ, local_device_id],
@@ -1679,8 +1633,7 @@ fn migrate_daily_usage_stats(conn: &Connection) -> Result<(), StorageError> {
                         row.get::<_, Option<String>>(6)?,
                     ))
                 },
-            )
-            .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+            )?;
 
         for row in rows {
             let (
@@ -1691,7 +1644,7 @@ fn migrate_daily_usage_stats(conn: &Connection) -> Result<(), StorageError> {
                 target_platform,
                 target_key,
                 target_name,
-            ) = row.map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+            ) = row?;
 
             let Some(local_date) = local_history_date(&timestamp) else {
                 continue;
@@ -1735,7 +1688,7 @@ fn migrate_daily_usage_stats(conn: &Connection) -> Result<(), StorageError> {
 
     set_user_config_value_in(&tx, DAILY_USAGE_BACKFILL_KEY, "1")?;
     tx.commit()
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))
+        .map_err(StorageError::from)
 }
 
 fn increment_local_usage_stats_for_record_conn(
@@ -1926,8 +1879,7 @@ fn update_settings_in(
     edit: impl FnOnce(&mut AppSettings, &mut KnowledgeFields) -> bool,
 ) -> Result<(AppSettings, bool), StorageError> {
     let tx = conn
-        .unchecked_transaction()
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        .unchecked_transaction()?;
     let mut latest = read_settings_for_update(&tx)?;
     let mut before = base.unwrap_or_else(|| KnowledgeFields::from(&latest));
     if !edit(&mut latest, &mut before) {
@@ -1937,7 +1889,7 @@ fn update_settings_in(
     write_settings_in(&tx, &latest)?;
     cache.write_through(latest.clone(), || {
         tx.commit()
-            .map_err(|e| StorageError::QueryFailed(e.to_string()))
+            .map_err(StorageError::from)
     })?;
     Ok((latest, true))
 }
@@ -2062,8 +2014,7 @@ pub fn backfill_source_device_id(device_id: &str) -> Result<(), StorageError> {
         conn.execute(
             "UPDATE history_record SET source_device_id = ?1 WHERE source_device_id IS NULL OR source_device_id = ''",
             params![device_id],
-        )
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        )?;
         Ok(())
     })
 }
@@ -2078,8 +2029,7 @@ pub fn upsert_device_registry(device_id: &str, device_name: &str) -> Result<(), 
              VALUES (?1, ?2, ?3)
              ON CONFLICT(device_id) DO UPDATE SET device_name = excluded.device_name, updated_at = excluded.updated_at",
             params![device_id, device_name, Utc::now().to_rfc3339()],
-        )
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        )?;
         Ok(())
     })
 }
@@ -2087,8 +2037,7 @@ pub fn upsert_device_registry(device_id: &str, device_name: &str) -> Result<(), 
 pub fn get_sync_state() -> Result<SyncState, StorageError> {
     with_db(|conn| {
         let mut stmt = conn
-            .prepare("SELECT last_seq, last_sync_at, last_error, status, current_server_id, current_account_id FROM sync_state WHERE id = 1")
-            .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+            .prepare("SELECT last_seq, last_sync_at, last_error, status, current_server_id, current_account_id FROM sync_state WHERE id = 1")?;
 
         let state = stmt
             .query_row([], |row| {
@@ -2100,8 +2049,7 @@ pub fn get_sync_state() -> Result<SyncState, StorageError> {
                     current_server_id: row.get(4)?,
                     current_account_id: row.get(5)?,
                 })
-            })
-            .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+            })?;
 
         Ok(state)
     })
@@ -2119,8 +2067,7 @@ pub fn set_sync_state(state: &SyncState) -> Result<(), StorageError> {
                 state.current_server_id,
                 state.current_account_id,
             ],
-        )
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        )?;
         Ok(())
     })
 }
@@ -2162,7 +2109,7 @@ pub fn ensure_sync_server_state(
             },
         )
         .optional()
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))
+        .map_err(StorageError::from)
     })?;
 
     if let Some(state) = existing {
@@ -2173,8 +2120,7 @@ pub fn ensure_sync_server_state(
         conn.execute(
             "INSERT INTO sync_server_state (server_id, account_id, last_seq, usage_seq, seeded_at, last_sync_at) VALUES (?1, ?2, 0, 0, NULL, NULL)",
             params![server_id, account_id],
-        )
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        )?;
         Ok(())
     })?;
 
@@ -2203,8 +2149,7 @@ pub fn set_sync_server_state(state: &SyncServerState) -> Result<(), StorageError
                 state.seeded_at,
                 state.last_sync_at
             ],
-        )
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        )?;
         Ok(())
     })
 }
@@ -2236,8 +2181,7 @@ pub fn enqueue_outbox_event(
             "INSERT OR IGNORE INTO sync_outbox (event_id, event_type, record_id, payload, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![event_id, event_type, record_id, payload_str, created_at],
-        )
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        )?;
         Ok(())
     })
 }
@@ -2250,8 +2194,7 @@ pub fn get_outbox_events(limit: u32) -> Result<Vec<OutboxEvent>, StorageError> {
                  FROM sync_outbox
                  ORDER BY created_at ASC
                  LIMIT ?1",
-            )
-            .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+            )?;
 
         let rows = stmt
             .query_map(params![limit], |row| {
@@ -2265,8 +2208,7 @@ pub fn get_outbox_events(limit: u32) -> Result<Vec<OutboxEvent>, StorageError> {
                     payload,
                     created_at: row.get(4)?,
                 })
-            })
-            .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+            })?;
 
         Ok(rows.filter_map(|r| r.ok()).collect())
     })
@@ -2287,11 +2229,9 @@ pub fn delete_outbox_events(event_ids: &[String]) -> Result<(), StorageError> {
         );
 
         let mut stmt = conn
-            .prepare(&sql)
-            .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+            .prepare(&sql)?;
         let params: Vec<&str> = event_ids.iter().map(|s| s.as_str()).collect();
-        stmt.execute(rusqlite::params_from_iter(params))
-            .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        stmt.execute(rusqlite::params_from_iter(params))?;
         Ok(())
     })
 }
@@ -2305,8 +2245,7 @@ pub fn delete_outbox_upsert_for_record(record_id: &str) -> Result<(), StorageErr
         conn.execute(
             "DELETE FROM sync_outbox WHERE event_type = 'history.upsert' AND record_id = ?1",
             params![trimmed],
-        )
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        )?;
         Ok(())
     })
 }
@@ -2344,7 +2283,7 @@ pub(crate) fn get_user_config_value_in(
         |row| row.get(0),
     )
     .optional()
-    .map_err(|e| StorageError::QueryFailed(e.to_string()))
+    .map_err(StorageError::from)
 }
 
 fn set_user_config_value(key: &str, value: &str) -> Result<(), StorageError> {
@@ -2360,8 +2299,7 @@ pub(crate) fn set_user_config_value_in(
         "INSERT INTO user_config (key, value) VALUES (?1, ?2)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         params![key, value],
-    )
-    .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+    )?;
     Ok(())
 }
 
@@ -2415,6 +2353,12 @@ pub enum StorageError {
 
     #[error("File operation failed: {0}")]
     FileOpFailed(String),
+}
+
+impl From<rusqlite::Error> for StorageError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::QueryFailed(error.to_string())
+    }
 }
 
 #[cfg(test)]

@@ -132,10 +132,6 @@ fn app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-fn sql_err(e: rusqlite::Error) -> StorageError {
-    StorageError::QueryFailed(e.to_string())
-}
-
 /// Pair this installation with a v2 server using a one-time pairing code and
 /// either an existing recovery key (to join an existing space) or a freshly
 /// generated one (for the first device in a new space).
@@ -168,8 +164,7 @@ where
                 params![endpoint, device_id],
                 |r| r.get(0),
             )
-            .optional()
-            .map_err(sql_err)?;
+            .optional()?;
         Ok(())
     })?;
     let previous_device_token = legacy_space
@@ -262,7 +257,7 @@ where
     let tag_owned = key_check_tag.clone();
 
     with_conn(&|conn| {
-        let tx = conn.unchecked_transaction().map_err(sql_err)?;
+        let tx = conn.unchecked_transaction()?;
         upsert_sync_space_tx(
             &tx,
             &space_id_owned,
@@ -294,8 +289,7 @@ where
                 app_version(),
                 now
             ],
-        )
-        .map_err(sql_err)?;
+        )?;
 
         // Ensure local totals shard & any existing local months are marked dirty to publish on first sync.
         let has_totals_shard: bool = tx
@@ -304,8 +298,7 @@ where
                 params![space_id_owned, dev_id_owned],
                 |_| Ok(true),
             )
-            .optional()
-            .map_err(sql_err)?
+            .optional()?
             .unwrap_or(false);
         if !has_totals_shard {
             bump_local_stats_shard_tx(&tx, &space_id_owned, &dev_id_owned, "totals")?;
@@ -319,13 +312,10 @@ where
                      UNION
                      SELECT DISTINCT substr(local_date, 1, 7) FROM daily_model_usage_stats
                      WHERE device_id = ?1 AND length(local_date) >= 7",
-                )
-                .map_err(sql_err)?;
+                )?;
             let rows = stmt
-                .query_map(params![dev_id_owned], |r| r.get::<_, String>(0))
-                .map_err(sql_err)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(sql_err)?;
+                .query_map(params![dev_id_owned], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
             rows
         };
         for month in months {
@@ -336,8 +326,7 @@ where
                     params![space_id_owned, dev_id_owned, shard_key],
                     |_| Ok(true),
                 )
-                .optional()
-                .map_err(sql_err)?
+                .optional()?
                 .unwrap_or(false);
             if !exists {
                 bump_local_stats_shard_tx(&tx, &space_id_owned, &dev_id_owned, &shard_key)?;
@@ -349,7 +338,7 @@ where
         seed_all_legacy_local_edits_tx(&tx)?;
         handoff_v1_outbox_to_v2_tx(&tx, &space_id_owned, &dev_id_owned, scope_history)?;
 
-        tx.commit().map_err(sql_err)
+        tx.commit().map_err(StorageError::from)
     })?;
 
     Ok(PairSuccessResult {
@@ -510,8 +499,7 @@ where
                     "UPDATE sync_spaces SET status='waiting', last_error=NULL, retry_at_ms=?2,
                               updated_at=?3 WHERE space_id=?1",
                     params![space.space_id, deadline, Utc::now().to_rfc3339()],
-                )
-                .map_err(sql_err)?;
+                )?;
                 Ok(())
             })?;
             Err(err)
@@ -544,14 +532,12 @@ where
             conn.execute(
                 "UPDATE sync_spaces SET status = ?2, retry_at_ms = NULL, last_error = ?3, last_sync_at = ?4, updated_at = ?4 WHERE space_id = ?1",
                 params![space_id, status, last_error, now],
-            )
-            .map_err(sql_err)?;
+            )?;
         } else {
             conn.execute(
                 "UPDATE sync_spaces SET status = ?2, retry_at_ms = NULL, last_error = ?3, updated_at = ?4 WHERE space_id = ?1",
                 params![space_id, status, last_error, now],
-            )
-            .map_err(sql_err)?;
+            )?;
         }
         Ok(())
     })
@@ -575,8 +561,7 @@ where
                 params![space_id],
                 |r| r.get(0),
             )
-            .optional()
-            .map_err(sql_err)?;
+            .optional()?;
         *slot.lock().unwrap() = ver;
         Ok(())
     })?;
@@ -618,7 +603,7 @@ where
     let devices_clone = account.devices.clone();
     let space_id = space.space_id.clone();
     with_conn(&|conn| {
-        let tx = conn.unchecked_transaction().map_err(sql_err)?;
+        let tx = conn.unchecked_transaction()?;
         let now = Utc::now().to_rfc3339();
         for d in &devices_clone {
             // N1: Always advance `last_synced_at` monotonically from server's authoritative `last_seen_at`.
@@ -646,17 +631,15 @@ where
                     d.revoked_at,
                     now
                 ],
-            )
-            .map_err(sql_err)?;
+            )?;
             tx.execute(
                 "INSERT INTO device_registry (device_id, device_name, updated_at)
                  VALUES (?1, ?2, ?3)
                  ON CONFLICT(device_id) DO UPDATE SET device_name = excluded.device_name, updated_at = excluded.updated_at",
                 params![d.device_id, d.device_name, now],
-            )
-            .map_err(sql_err)?;
+            )?;
         }
-        tx.commit().map_err(sql_err)
+        tx.commit().map_err(StorageError::from)
     })?;
 
     // 1.5 (S6): If local scope was updated while offline (`scope_version > acked_scope_version`),
@@ -675,8 +658,7 @@ where
                     params![space.space_id, space.device_id],
                     |r| r.get(0),
                 )
-                .optional()
-                .map_err(sql_err)?;
+                .optional()?;
             if let Some(n) = name.filter(|s| !s.trim().is_empty()) {
                 *dev_name_slot.lock().unwrap() = n;
             }
@@ -708,9 +690,9 @@ where
         let sid = space.space_id.clone();
         let ver = space.scope_version;
         with_conn(&|conn| {
-            let tx = conn.unchecked_transaction().map_err(sql_err)?;
+            let tx = conn.unchecked_transaction()?;
             ack_sync_scope_version_tx(&tx, &sid, ver)?;
-            tx.commit().map_err(sql_err)
+            tx.commit().map_err(StorageError::from)
         })?;
     }
 
@@ -725,8 +707,7 @@ where
                 "SELECT EXISTS(SELECT 1 FROM user_config WHERE key=?1)",
                 [&baseline_key],
                 |r| r.get(0),
-            )
-            .map_err(sql_err)?;
+            )?;
         Ok(())
     })?;
     if !reconciled.into_inner().unwrap() {
@@ -782,16 +763,15 @@ where
             cursor = page.next_cursor;
         }
         with_conn(&|conn| {
-            let tx = conn.unchecked_transaction().map_err(sql_err)?;
+            let tx = conn.unchecked_transaction()?;
             for shard in &own {
                 super::stats_baseline::reconcile(&tx, &space.space_id, &space.device_id, shard)?;
             }
             tx.execute(
                 "INSERT OR REPLACE INTO user_config(key,value) VALUES (?1,'1')",
                 [&baseline_key],
-            )
-            .map_err(sql_err)?;
-            tx.commit().map_err(sql_err)
+            )?;
+            tx.commit().map_err(StorageError::from)
         })?;
     }
 
@@ -804,15 +784,12 @@ where
                  FROM sync_stats_shards
                  WHERE space_id = ?1 AND device_id = ?2 AND local_revision > acked_revision
                  ORDER BY shard_key ASC",
-            )
-            .map_err(sql_err)?;
+            )?;
         let rows = stmt
             .query_map(params![space.space_id, space.device_id], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-            })
-            .map_err(sql_err)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(sql_err)?;
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
 
         let mut list = dirty_shards.lock().unwrap();
         for (shard_key, rev) in rows {
@@ -894,15 +871,14 @@ where
                 .await?;
 
             with_conn(&|conn| {
-                let tx = conn.unchecked_transaction().map_err(sql_err)?;
+                let tx = conn.unchecked_transaction()?;
                 let now = Utc::now().to_rfc3339();
                 for res in &resp.results {
                     if matches!(
                         res.status,
                         EnvelopeStatus::Duplicate | EnvelopeStatus::StaleIgnored
                     ) {
-                        tx.execute("DELETE FROM user_config WHERE key=?1", [&baseline_key])
-                            .map_err(sql_err)?;
+                        tx.execute("DELETE FROM user_config WHERE key=?1", [&baseline_key])?;
                     }
                     if res.status == EnvelopeStatus::Accepted {
                         if let Some((_, shard_key, rev)) =
@@ -913,12 +889,11 @@ where
                                  SET acked_revision = MAX(acked_revision, ?4), last_synced_at = ?5, updated_at = ?5
                                  WHERE space_id = ?1 AND device_id = ?2 AND shard_key = ?3",
                                 params![space.space_id, space.device_id, shard_key, rev, now],
-                            )
-                            .map_err(sql_err)?;
+                            )?;
                         }
                     }
                 }
-                tx.commit().map_err(sql_err)
+                tx.commit().map_err(StorageError::from)
             })?;
             summary.stats_pushed += resp.results.len();
         }
@@ -945,8 +920,7 @@ where
                        AND (o.last_error IS NULL OR o.last_error NOT LIKE 'oversized:%')
                      ORDER BY o.created_at ASC, o.op_id ASC
                      LIMIT ?2",
-                )
-                .map_err(sql_err)?;
+                )?;
             let rows = stmt
                 .query_map(params![space.space_id, PUSH_BATCH_SIZE as i64], |r| {
                     Ok((
@@ -957,10 +931,8 @@ where
                         r.get::<_, String>(4)?,
                         r.get::<_, i32>(5)? != 0,
                     ))
-                })
-                .map_err(sql_err)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(sql_err)?;
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
             *batch_slot.lock().unwrap() = rows;
             Ok(())
         })?;
@@ -1020,15 +992,14 @@ where
 
         if !oversized_ops.is_empty() {
             with_conn(&|conn| {
-                let tx = conn.unchecked_transaction().map_err(sql_err)?;
+                let tx = conn.unchecked_transaction()?;
                 for (op_id, err_text) in &oversized_ops {
                     tx.execute(
                         "UPDATE sync_outbox_ops SET attempt_count = attempt_count + 1, last_error = ?2 WHERE op_id = ?1",
                         params![op_id, err_text],
-                    )
-                    .map_err(sql_err)?;
+                    )?;
                 }
-                tx.commit().map_err(sql_err)
+                tx.commit().map_err(StorageError::from)
             })?;
         }
 
@@ -1036,24 +1007,22 @@ where
             // S5: Re-verify scope_version inside the write transaction before dropping ops.
             let scope_changed = std::sync::atomic::AtomicBool::new(false);
             with_conn(&|conn| {
-                let tx = conn.unchecked_transaction().map_err(sql_err)?;
+                let tx = conn.unchecked_transaction()?;
                 let current_ver: Option<i64> = tx
                     .query_row(
                         "SELECT scope_version FROM sync_spaces WHERE space_id = ?1 AND is_active = 1",
                         params![space.space_id],
                         |r| r.get(0),
                     )
-                    .optional()
-                    .map_err(sql_err)?;
+                    .optional()?;
                 if current_ver != Some(cycle_scope_version) {
                     scope_changed.store(true, std::sync::atomic::Ordering::Relaxed);
                     return Ok(());
                 }
                 for op_id in &disallowed_ids {
-                    tx.execute("DELETE FROM sync_outbox_ops WHERE op_id = ?1", params![op_id])
-                        .map_err(sql_err)?;
+                    tx.execute("DELETE FROM sync_outbox_ops WHERE op_id = ?1", params![op_id])?;
                 }
-                tx.commit().map_err(sql_err)
+                tx.commit().map_err(StorageError::from)
             })?;
             if scope_changed.load(std::sync::atomic::Ordering::Relaxed) {
                 break;
@@ -1100,7 +1069,7 @@ where
             match push_res {
                 Ok(resp) => {
                     with_conn(&|conn| {
-                        let tx = conn.unchecked_transaction().map_err(sql_err)?;
+                        let tx = conn.unchecked_transaction()?;
                         for r in &resp.results {
                             if matches!(
                                 r.status,
@@ -1109,11 +1078,10 @@ where
                                 tx.execute(
                                     "DELETE FROM sync_outbox_ops WHERE op_id = ?1",
                                     params![r.op_id],
-                                )
-                                .map_err(sql_err)?;
+                                )?;
                             }
                         }
-                        tx.commit().map_err(sql_err)
+                        tx.commit().map_err(StorageError::from)
                     })?;
                     summary.ops_pushed += resp.results.len();
                 }
@@ -1123,13 +1091,12 @@ where
                     non_fatal_oversized_errors.push(err_text.clone());
                     let op_id = sent_ids[0].clone();
                     let _ = with_conn(&|conn| {
-                        let tx = conn.unchecked_transaction().map_err(sql_err)?;
+                        let tx = conn.unchecked_transaction()?;
                         tx.execute(
                             "UPDATE sync_outbox_ops SET attempt_count = attempt_count + 1, last_error = ?2 WHERE op_id = ?1",
                             params![op_id, err_text],
-                        )
-                        .map_err(sql_err)?;
-                        tx.commit().map_err(sql_err)
+                        )?;
+                        tx.commit().map_err(StorageError::from)
                     });
                 }
                 Err(TransportError::PayloadTooLarge(_)) if sub_batch.len() > 1 => {
@@ -1147,7 +1114,7 @@ where
                         {
                             Ok(resp) => {
                                 with_conn(&|conn| {
-                                    let tx = conn.unchecked_transaction().map_err(sql_err)?;
+                                    let tx = conn.unchecked_transaction()?;
                                     for r in &resp.results {
                                         if matches!(
                                             r.status,
@@ -1156,11 +1123,10 @@ where
                                             tx.execute(
                                                 "DELETE FROM sync_outbox_ops WHERE op_id = ?1",
                                                 params![r.op_id],
-                                            )
-                                            .map_err(sql_err)?;
+                                            )?;
                                         }
                                     }
-                                    tx.commit().map_err(sql_err)
+                                    tx.commit().map_err(StorageError::from)
                                 })?;
                                 summary.ops_pushed += resp.results.len();
                             }
@@ -1168,25 +1134,23 @@ where
                                 let err_text = format!("{OVERSIZED_ERROR_PREFIX} {msg}");
                                 non_fatal_oversized_errors.push(err_text.clone());
                                 let _ = with_conn(&|conn| {
-                                    let tx = conn.unchecked_transaction().map_err(sql_err)?;
+                                    let tx = conn.unchecked_transaction()?;
                                     tx.execute(
                                         "UPDATE sync_outbox_ops SET attempt_count = attempt_count + 1, last_error = ?2 WHERE op_id = ?1",
                                         params![solo_id, err_text],
-                                    )
-                                    .map_err(sql_err)?;
-                                    tx.commit().map_err(sql_err)
+                                    )?;
+                                    tx.commit().map_err(StorageError::from)
                                 });
                             }
                             Err(err) => {
                                 let err_text = err.to_string();
                                 let _ = with_conn(&|conn| {
-                                    let tx = conn.unchecked_transaction().map_err(sql_err)?;
+                                    let tx = conn.unchecked_transaction()?;
                                     tx.execute(
                                         "UPDATE sync_outbox_ops SET attempt_count = attempt_count + 1, last_error = ?2 WHERE op_id = ?1",
                                         params![solo_id, err_text],
-                                    )
-                                    .map_err(sql_err)?;
-                                    tx.commit().map_err(sql_err)
+                                    )?;
+                                    tx.commit().map_err(StorageError::from)
                                 });
                                 return Err(SyncEngineError::Transport(err));
                             }
@@ -1196,15 +1160,14 @@ where
                 Err(err) => {
                     let err_text = err.to_string();
                     let _ = with_conn(&|conn| {
-                        let tx = conn.unchecked_transaction().map_err(sql_err)?;
+                        let tx = conn.unchecked_transaction()?;
                         for op_id in &sent_ids {
                             tx.execute(
                                 "UPDATE sync_outbox_ops SET attempt_count = attempt_count + 1, last_error = ?2 WHERE op_id = ?1",
                                 params![op_id, err_text],
-                            )
-                            .map_err(sql_err)?;
+                            )?;
                         }
-                        tx.commit().map_err(sql_err)
+                        tx.commit().map_err(StorageError::from)
                     });
                     return Err(SyncEngineError::Transport(err));
                 }
@@ -1236,8 +1199,7 @@ where
                             "SELECT cursor FROM knowledge_scope WHERE space=? AND domain=?",
                             params![space.space_id, domain.as_str()],
                             |r| r.get(0),
-                        )
-                        .map_err(sql_err)?,
+                        )?,
                     );
                     Ok(())
                 })?;
@@ -1315,7 +1277,7 @@ where
 
             let next_cursor = page.next_cursor;
             with_conn(&|conn| {
-                let tx = conn.unchecked_transaction().map_err(sql_err)?;
+                let tx = conn.unchecked_transaction()?;
                 for shard in &decrypted_stats {
                     match shard {
                         StatsShardPayload::Totals(t) => {
@@ -1344,8 +1306,8 @@ where
                         super::knowledge::project(&tx, &space.space_id, domain, &mut settings)?;
                         storage::write_settings_in(&tx, &settings)?;
                     }
-                    tx.execute("UPDATE knowledge_scope SET cursor=MAX(cursor,?) WHERE space=? AND domain=?",params![next_cursor,space.space_id,domain.as_str()]).map_err(sql_err)?;
-                    tx.commit().map_err(sql_err)?;
+                    tx.execute("UPDATE knowledge_scope SET cursor=MAX(cursor,?) WHERE space=? AND domain=?",params![next_cursor,space.space_id,domain.as_str()])?;
+                    tx.commit()?;
                     if !knowledge_ops.is_empty() {
                         storage::invalidate_settings_cache();
                         KNOWLEDGE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1357,9 +1319,8 @@ where
                         "UPDATE sync_spaces SET {cursor_col} = MAX({cursor_col}, ?2), updated_at = ?3 WHERE space_id = ?1"
                     ),
                     params![space.space_id, next_cursor, Utc::now().to_rfc3339()],
-                )
-                .map_err(sql_err)?;
-                tx.commit().map_err(sql_err)
+                )?;
+                tx.commit().map_err(StorageError::from)
             })?;
 
             // S8: Clean up local audio files for any remote deletions applied in this page.
@@ -1411,9 +1372,9 @@ pub fn import_existing_edits_in(conn: &Connection) -> Result<usize, StorageError
         ));
     }
 
-    let tx = conn.unchecked_transaction().map_err(sql_err)?;
+    let tx = conn.unchecked_transaction()?;
     let imported = import_existing_edits_tx(&tx, &space)?;
-    tx.commit().map_err(sql_err)?;
+    tx.commit()?;
     Ok(imported)
 }
 
@@ -1441,11 +1402,10 @@ pub fn resolve_edit_conflict_with_parents_in(
             params![record_id],
             |r| r.get(0),
         )
-        .optional()
-        .map_err(sql_err)?
+        .optional()?
         .ok_or_else(|| StorageError::NotFound(record_id.to_string()))?;
 
-    let tx = conn.unchecked_transaction().map_err(sql_err)?;
+    let tx = conn.unchecked_transaction()?;
     let edit_id = uuid::Uuid::new_v4().to_string();
     let now = Utc::now().to_rfc3339();
     match chosen_text.filter(|t| *t != output) {
@@ -1474,7 +1434,7 @@ pub fn resolve_edit_conflict_with_parents_in(
             )?;
         }
     }
-    tx.commit().map_err(sql_err)
+    tx.commit().map_err(StorageError::from)
 }
 
 pub fn get_status_snapshot_in(
@@ -1512,16 +1472,14 @@ pub fn get_status_snapshot_in(
                 WHERE k.space=o.space_id AND k.domain=o.domain AND k.enabled=1))",
             params![space.space_id],
             |r| r.get(0),
-        )
-        .map_err(sql_err)?;
+        )?;
     let pending_stats_count: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM sync_stats_shards
              WHERE space_id = ?1 AND device_id = ?2 AND local_revision > acked_revision",
             params![space.space_id, space.device_id],
             |r| r.get(0),
-        )
-        .map_err(sql_err)?;
+        )?;
 
     let devices = if space.scope_config().enabled {
         get_overview_devices_in(conn, device_id)?
@@ -1608,7 +1566,7 @@ pub fn reconcile_startup_device_identity_in(
             |r| r.get::<_, String>(0),
         )
         .optional()
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?
+        .map_err(StorageError::from)?
         .filter(|s| !s.trim().is_empty())
         .or_else(|| active_space_in(conn).ok().flatten().map(|s| s.device_id));
 
@@ -1619,14 +1577,14 @@ pub fn reconcile_startup_device_identity_in(
     if !id_store.exists() {
         let mut stmt = conn
             .prepare("SELECT space_id FROM sync_spaces WHERE device_id=?1")
-            .map_err(sql_err)?;
+            .map_err(StorageError::from)?;
         let spaces = stmt
             .query_map(params![db_device_id], |r| r.get::<_, String>(0))
-            .map_err(sql_err)?;
+            .map_err(StorageError::from)?;
         let creds = CredentialStore::in_data_dir(data_dir);
         for space in spaces {
             db_only_clone = true;
-            if creds.get(&space.map_err(sql_err)?)?.is_some() {
+            if creds.get(&space.map_err(StorageError::from)?)?.is_some() {
                 db_only_clone = false;
                 break;
             }
@@ -1648,25 +1606,25 @@ pub fn reconcile_startup_device_identity_in(
         return Ok(resolved);
     }
 
-    let tx = conn.unchecked_transaction().map_err(sql_err)?;
+    let tx = conn.unchecked_transaction().map_err(StorageError::from)?;
     tx.execute(
         "INSERT INTO user_config (key, value) VALUES ('sync_device_id', ?1)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         params![resolved.device_id],
     )
-    .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+    .map_err(StorageError::from)?;
 
     if resolved.rotated_for_new_install {
         let mut stmt = tx
             .prepare("SELECT space_id,server_url,device_id FROM sync_spaces WHERE device_id != ?1")
-            .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+            .map_err(StorageError::from)?;
         let mismatched_spaces: Vec<(String, String, String)> = stmt
             .query_map(params![resolved.device_id], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })
-            .map_err(|e| StorageError::QueryFailed(e.to_string()))?
+            .map_err(StorageError::from)?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+            .map_err(StorageError::from)?;
 
         if !mismatched_spaces.is_empty() {
             let now = Utc::now().to_rfc3339();
@@ -1679,7 +1637,7 @@ pub fn reconcile_startup_device_identity_in(
                  WHERE device_id != ?1",
                 params![resolved.device_id, now],
             )
-            .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+            .map_err(StorageError::from)?;
 
             let creds = CredentialStore::in_data_dir(data_dir);
             for (space_id, url, device) in mismatched_spaces {
@@ -1687,17 +1645,17 @@ pub fn reconcile_startup_device_identity_in(
                     "DELETE FROM sync_outbox_ops WHERE space_id=? AND op_type='knowledge.change'",
                     [&space_id],
                 )
-                .map_err(sql_err)?;
+                .map_err(StorageError::from)?;
                 for table in ["knowledge_scope", "knowledge_versions", "knowledge_parents"] {
                     tx.execute(&format!("DELETE FROM {table} WHERE space=?"), [&space_id])
-                        .map_err(sql_err)?;
+                        .map_err(StorageError::from)?;
                 }
                 creds.remove(&space_id, &url, &device)?;
             }
         }
     }
 
-    tx.commit().map_err(sql_err)?;
+    tx.commit().map_err(StorageError::from)?;
     Ok(resolved)
 }
 

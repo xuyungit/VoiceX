@@ -11,9 +11,6 @@ use voicex_sync_protocol::SyncDomain;
 
 type Result<T> = std::result::Result<T, StorageError>;
 type Entries = BTreeMap<String, Item>;
-fn sql(e: rusqlite::Error) -> StorageError {
-    StorageError::QueryFailed(e.to_string())
-}
 fn json(e: serde_json::Error) -> StorageError {
     StorageError::SerializeFailed(e.to_string())
 }
@@ -154,19 +151,16 @@ pub fn init(conn: &Connection) -> Result<()> {
         PRIMARY KEY(space,domain,item,id));
         CREATE TABLE IF NOT EXISTS knowledge_parents(
         space TEXT NOT NULL,domain TEXT NOT NULL,item TEXT NOT NULL,id TEXT NOT NULL,
-        PRIMARY KEY(space,domain,item,id));").map_err(sql)
+        PRIMARY KEY(space,domain,item,id));").map_err(StorageError::from)
 }
 pub fn mask(c: &Connection, space: &str) -> Result<u8> {
     let mut stmt = c
-        .prepare("SELECT domain FROM knowledge_scope WHERE space=? AND enabled=1")
-        .map_err(sql)?;
+        .prepare("SELECT domain FROM knowledge_scope WHERE space=? AND enabled=1")?;
     let mut mask = 0;
     for row in stmt
-        .query_map([space], |r| r.get::<_, String>(0))
-        .map_err(sql)?
+        .query_map([space], |r| r.get::<_, String>(0))?
     {
-        let d: SyncDomain = row
-            .map_err(sql)?
+        let d: SyncDomain = row?
             .parse()
             .map_err(StorageError::InvalidInput)?;
         mask |= d.knowledge_bit();
@@ -176,15 +170,15 @@ pub fn mask(c: &Connection, space: &str) -> Result<u8> {
 fn heads(c: &Connection, space: &str, d: SyncDomain) -> Result<BTreeMap<String, Vec<Version>>> {
     let mut stmt=c.prepare("SELECT item,id,value FROM knowledge_versions v WHERE space=? AND domain=?
         AND NOT EXISTS(SELECT 1 FROM knowledge_parents p WHERE p.space=v.space AND p.domain=v.domain AND p.item=v.item AND p.id=v.id)
-        ORDER BY item,id").map_err(sql)?;
+        ORDER BY item,id")?;
     let mut map = BTreeMap::<String, Vec<Version>>::new();
-    let mut rows = stmt.query(params![space, d.as_str()]).map_err(sql)?;
-    while let Some(row) = rows.next().map_err(sql)? {
-        map.entry(row.get(0).map_err(sql)?)
+    let mut rows = stmt.query(params![space, d.as_str()])?;
+    while let Some(row) = rows.next()? {
+        map.entry(row.get(0)?)
             .or_default()
             .push(Version {
-                id: row.get(1).map_err(sql)?,
-                value: serde_json::from_str(&row.get::<_, String>(2).map_err(sql)?)
+                id: row.get(1)?,
+                value: serde_json::from_str(&row.get::<_, String>(2)?)
                     .map_err(json)?,
             });
     }
@@ -220,14 +214,12 @@ pub fn apply(c: &Connection, space: &str, d: SyncDomain, id: &str, op: &Change) 
     c.execute(
         "INSERT OR IGNORE INTO knowledge_versions VALUES(?1,?2,?3,?4,?5)",
         args,
-    )
-    .map_err(sql)?;
+    )?;
     for parent in &op.parents {
         c.execute(
             "INSERT OR IGNORE INTO knowledge_parents VALUES(?,?,?,?)",
             params![space, d.as_str(), op.key, parent],
-        )
-        .map_err(sql)?;
+        )?;
     }
     Ok(())
 }
@@ -237,7 +229,7 @@ fn enqueue(c: &Connection, space: &str, d: SyncDomain, op: Change) -> Result<()>
     apply(c, space, d, &id, &op)?;
     // The relay sees random IDs only, including for dictionary words and rule patterns.
     c.execute("INSERT INTO sync_outbox_ops(op_id,space_id,domain,op_type,record_id,payload_json,created_at)
-        VALUES(?1,?2,?3,'knowledge.change',?1,?4,?5)",params![id,space,d.as_str(),payload,chrono::Utc::now().to_rfc3339()]).map_err(sql)?;
+        VALUES(?1,?2,?3,'knowledge.change',?1,?4,?5)",params![id,space,d.as_str(),payload,chrono::Utc::now().to_rfc3339()])?;
     Ok(())
 }
 fn equivalent(a: &Option<Item>, b: &Option<Item>) -> bool {
@@ -433,8 +425,7 @@ pub fn set_enabled(c: &Connection, space: &str, d: SyncDomain, enabled: bool) ->
             params![space, d.as_str()],
             |r| r.get::<_, bool>(0),
         )
-        .optional()
-        .map_err(sql)?;
+        .optional()?;
     if old.unwrap_or(false) == enabled {
         return Ok(());
     }
@@ -448,12 +439,11 @@ pub fn set_enabled(c: &Connection, space: &str, d: SyncDomain, enabled: bool) ->
         }
         diff(c, space, d, &before, &KnowledgeFields::from(&s).entries(d))?;
     }
-    c.execute("INSERT INTO knowledge_scope(space,domain,enabled) VALUES(?,?,?) ON CONFLICT(space,domain) DO UPDATE SET enabled=excluded.enabled",params![space,d.as_str(),enabled]).map_err(sql)?;
+    c.execute("INSERT INTO knowledge_scope(space,domain,enabled) VALUES(?,?,?) ON CONFLICT(space,domain) DO UPDATE SET enabled=excluded.enabled",params![space,d.as_str(),enabled])?;
     c.execute(
         "UPDATE sync_spaces SET scope_version=scope_version+1 WHERE space_id=?",
         [space],
-    )
-    .map_err(sql)?;
+    )?;
     Ok(())
 }
 pub fn resolve(

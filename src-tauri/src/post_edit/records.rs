@@ -132,9 +132,6 @@ pub struct RecordPage {
     pub save_error: Option<String>,
 }
 
-fn sql(error: rusqlite::Error) -> StorageError {
-    StorageError::QueryFailed(error.to_string())
-}
 fn json(error: serde_json::Error) -> StorageError {
     StorageError::QueryFailed(error.to_string())
 }
@@ -167,8 +164,7 @@ pub fn create_schema(conn: &Connection) -> Result<(), StorageError> {
             is_shared INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL
          );",
-    )
-    .map_err(sql)?;
+    )?;
     // `manual` lets the upsert protect a hand-edited entry from observers.
     storage::ensure_column(conn, "post_edit_record", "manual", "INTEGER NOT NULL DEFAULT 0")?;
     migrate_text_to_dictations(conn)
@@ -196,7 +192,7 @@ fn migrate_text_to_dictations(conn: &Connection) -> Result<(), StorageError> {
          UPDATE post_edit_record SET payload = json_remove(payload, '$.originalText', '$.editedText')
          WHERE json_type(payload, '$.editedText') IS NOT NULL OR json_type(payload, '$.originalText') IS NOT NULL;",
     )
-    .map_err(sql)
+    .map_err(StorageError::from)
 }
 
 /// The stored payload: capture details only, never the text.
@@ -217,8 +213,7 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), StorageError> {
                 [SETTINGS_KEY],
                 |r| r.get(0),
             )
-            .optional()
-            .map_err(sql)?;
+            .optional()?;
         value
             .map(|value| serde_json::from_str(&value).map_err(json))
             .transpose()
@@ -264,8 +259,7 @@ pub fn set_mode(mode: Mode) -> Result<Settings, StorageError> {
             "INSERT INTO user_config(key,value) VALUES (?1,?2)
              ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             params![SETTINGS_KEY, value],
-        )
-        .map_err(sql)?;
+        )?;
         Ok(())
     })?;
     policy.generation = policy.generation.wrapping_add(1);
@@ -299,8 +293,7 @@ fn cleanup(conn: &Connection) -> Result<(), StorageError> {
     conn.execute(
         "DELETE FROM post_edit_deleted WHERE timestamp < ?1",
         [&cutoff],
-    )
-    .map_err(sql)?;
+    )?;
     Ok(())
 }
 
@@ -333,13 +326,12 @@ pub(super) fn insert(conn: &Connection, record: &Record) -> Result<bool, Storage
             id=excluded.id, timestamp=excluded.timestamp, payload=excluded.payload
             WHERE excluded.timestamp > post_edit_record.timestamp AND post_edit_record.manual = 0",
         params![record.id, record.record_id, record.timestamp, payload, record.original_text],
-    ).map_err(sql)?;
+    )?;
     if count > 0 {
         conn.execute(
             "UPDATE history_record SET edited_text=?2, edit_source='observed', edited_at=?3 WHERE id=?1",
             params![record.record_id, record.edited_text, record.last_observed_at],
-        )
-        .map_err(sql)?;
+        )?;
     }
     Ok(count > 0)
 }
@@ -364,7 +356,7 @@ pub fn set_final_text_with_parents(
     let records_enabled = policy.settings.mode == Mode::Records;
     let result = storage::with_db(|conn| {
         let now = Utc::now();
-        let tx = conn.unchecked_transaction().map_err(sql)?;
+        let tx = conn.unchecked_transaction()?;
         let result = apply_final_text(&tx, source_id, text, records_enabled, now)?;
         let edit_id = uuid::Uuid::new_v4().to_string();
         let edited_at = timestamp(now);
@@ -394,7 +386,7 @@ pub fn set_final_text_with_parents(
                 )?;
             }
         }
-        tx.commit().map_err(sql)?;
+        tx.commit()?;
         Ok(result)
     })?;
     drop(policy);
@@ -416,8 +408,7 @@ fn apply_final_text(
             [source_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
-        .optional()
-        .map_err(sql)?
+        .optional()?
         .ok_or_else(|| StorageError::NotFound(source_id.into()))?;
     let entry: Option<Record> = conn
         .query_row(
@@ -425,16 +416,14 @@ fn apply_final_text(
             [source_id],
             |r| r.get::<_, String>(0),
         )
-        .optional()
-        .map_err(sql)?
+        .optional()?
         .map(|payload| serde_json::from_str(&payload).map_err(json))
         .transpose()?;
     if text == output {
         conn.execute(
             "UPDATE history_record SET edited_text=NULL, edit_source=NULL, edited_at=NULL WHERE id=?1",
             [source_id],
-        )
-        .map_err(sql)?;
+        )?;
         // Reverting is an explicit "no edit": the tombstone also stops an
         // observer still running for this dictation from recreating one.
         if let Some(entry) = &entry {
@@ -446,8 +435,7 @@ fn apply_final_text(
     conn.execute(
         "UPDATE history_record SET edited_text=?2, edit_source='manual', edited_at=?3 WHERE id=?1",
         params![source_id, text, now_text],
-    )
-    .map_err(sql)?;
+    )?;
     let edited = FinalText {
         edited_text: Some(text.to_string()),
     };
@@ -458,8 +446,7 @@ fn apply_final_text(
             conn.execute(
                 "DELETE FROM post_edit_deleted WHERE kind='source' AND id=?1",
                 [source_id],
-            )
-            .map_err(sql)?;
+            )?;
             let at = chrono::DateTime::parse_from_rfc3339(&at)
                 .map(|at| timestamp(at.with_timezone(&Utc)))
                 .unwrap_or_else(|_| now_text.clone());
@@ -501,8 +488,7 @@ fn apply_final_text(
          VALUES (?1,?2,?3,?4,1)
          ON CONFLICT(source_id) DO UPDATE SET id=excluded.id, payload=excluded.payload, manual=1",
         params![record.id, record.record_id, record.timestamp, metadata(&record)?],
-    )
-    .map_err(sql)?;
+    )?;
     Ok(edited)
 }
 
@@ -512,7 +498,7 @@ pub fn save(ticket: CaptureTicket, record: &Record) -> Result<(), StorageError> 
         return Ok(());
     }
     let result = storage::with_db(|conn| {
-        let tx = conn.unchecked_transaction().map_err(sql)?;
+        let tx = conn.unchecked_transaction()?;
         cleanup(&tx)?;
         let inserted = insert(&tx, record)?;
         if inserted {
@@ -533,7 +519,7 @@ pub fn save(ticket: CaptureTicket, record: &Record) -> Result<(), StorageError> 
                 Some(meta),
             )?;
         }
-        tx.commit().map_err(sql)?;
+        tx.commit()?;
         Ok(inserted)
     });
     match &result {
@@ -570,8 +556,7 @@ fn list_in(conn: &Connection, limit: u32, offset: u32) -> Result<Vec<ListedRecor
              JOIN history_record h ON h.id = p.source_id
              WHERE h.edited_text IS NOT NULL
              ORDER BY p.timestamp DESC, p.id DESC LIMIT ?1 OFFSET ?2",
-        )
-        .map_err(sql)?;
+        )?;
     let rows = stmt
         .query_map(params![limit.clamp(1, 100), offset], |r| {
             Ok((
@@ -582,11 +567,10 @@ fn list_in(conn: &Connection, limit: u32, offset: u32) -> Result<Vec<ListedRecor
                 r.get(4)?,
                 r.get(5)?,
             ))
-        })
-        .map_err(sql)?;
+        })?;
     rows.map(|row| {
         let (payload, original, edited, target_app_platform, target_app_key, active_edit_id) =
-            row.map_err(sql)?;
+            row?;
         let mut record: Record = serde_json::from_str(&payload).map_err(json)?;
         record.original_text = original;
         record.edited_text = edited;
@@ -605,14 +589,13 @@ fn delete(conn: &Connection, kind: &str, id: &str) -> Result<(), StorageError> {
         "INSERT INTO post_edit_deleted(kind,id,timestamp) VALUES (?1,?2,?3)
          ON CONFLICT(kind,id) DO UPDATE SET timestamp=excluded.timestamp",
         params![kind, id, timestamp(Utc::now())],
-    )
-    .map_err(sql)?;
+    )?;
     let query = if kind == "source" {
         "DELETE FROM post_edit_record WHERE source_id=?1"
     } else {
         "DELETE FROM post_edit_record WHERE id=?1"
     };
-    conn.execute(query, [id]).map_err(sql)?;
+    conn.execute(query, [id])?;
     Ok(())
 }
 /// Called inside the history-deletion transaction, including sync deletions.
@@ -623,7 +606,7 @@ pub fn delete_source(conn: &Connection, id: &str) -> Result<(), StorageError> {
 /// output VoiceX produced, the same as restoring the original by hand.
 pub fn delete_record(id: &str, source: Option<&str>) -> Result<(), StorageError> {
     let source = storage::with_db(|conn| {
-        let tx = conn.unchecked_transaction().map_err(sql)?;
+        let tx = conn.unchecked_transaction()?;
         let source = discard_edit(&tx, id, source)?;
         if let Some(ref source_id) = source {
             let edit_id = uuid::Uuid::new_v4().to_string();
@@ -638,7 +621,7 @@ pub fn delete_record(id: &str, source: Option<&str>) -> Result<(), StorageError>
                 None,
             )?;
         }
-        tx.commit().map_err(sql)?;
+        tx.commit()?;
         Ok(source)
     })?;
     changed();
@@ -661,15 +644,13 @@ fn discard_edit(
                 [id],
                 |row| row.get(0),
             )
-            .optional()
-            .map_err(sql)?,
+            .optional()?,
     };
     if let Some(source) = &source {
         conn.execute(
             "UPDATE history_record SET edited_text=NULL, edit_source=NULL, edited_at=NULL WHERE id=?1",
             [source],
-        )
-        .map_err(sql)?;
+        )?;
     }
     delete_comparison(conn, id, source.as_deref())?;
     Ok(source)
@@ -686,8 +667,7 @@ fn delete_comparison(
             [id],
             |row| row.get(0),
         )
-        .optional()
-        .map_err(sql)?;
+        .optional()?;
     delete(conn, "record", id)?;
     // The UI also supplies the dictation ID: its displayed injection may have
     // been replaced by a newer final before the delete command reaches SQLite.

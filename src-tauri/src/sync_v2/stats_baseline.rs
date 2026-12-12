@@ -15,7 +15,6 @@ pub(super) fn reconcile(
     device: &str,
     incoming: &StatsShardPayload,
 ) -> Result<(), StorageError> {
-    let sql = |e: rusqlite::Error| StorageError::QueryFailed(e.to_string());
     let (key, revision) = match incoming {
         StatsShardPayload::Totals(t) => ("totals".into(), t.revision),
         StatsShardPayload::DailyMonth(d) => (format!("daily:{}", d.month), d.revision),
@@ -26,8 +25,7 @@ pub(super) fn reconcile(
         "UPDATE sync_stats_shards SET remote_revision=0
          WHERE space_id=?1 AND device_id=?2 AND shard_key=?3",
         params![space, device, key],
-    )
-    .map_err(sql)?;
+    )?;
     let differs = match incoming {
         StatsShardPayload::Totals(remote) => {
             let mut local = build_local_totals_shard_in(conn, device, revision)?;
@@ -106,8 +104,7 @@ pub(super) fn reconcile(
         "UPDATE sync_stats_shards SET local_revision=MAX(local_revision, ?4), acked_revision=?5
          WHERE space_id=?1 AND device_id=?2 AND shard_key=?3",
         params![space, device, key, next, revision],
-    )
-    .map_err(sql)?;
+    )?;
     Ok(())
 }
 
