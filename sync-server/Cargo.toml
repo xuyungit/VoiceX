@@ -33,7 +33,6 @@ socket2 = "0.6"
 sqlx = { version = "0.9", features = ["runtime-tokio", "tls-rustls-ring-webpki", "sqlite"] }
 thiserror = "1"
 tokio = { version = "1", features = ["full"] }
-tokio-stream = "0.1"
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.5", features = ["trace", "limit"] }
 tracing = "0.1"
