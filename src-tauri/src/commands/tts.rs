@@ -254,3 +254,26 @@ pub async fn translate_selection_hotkey_status(
 ) -> Result<ReadSelectionStatus, String> {
     Ok(manager.translate_selection_status())
 }
+
+/// Summaries can be enabled in the tray without reserving a global key.
+#[tauri::command]
+pub async fn apply_summary_selection_hotkey(
+    manager: State<'_, HotkeyManager>,
+    config: Option<String>,
+    enabled: bool,
+) -> Result<ReadSelectionStatus, String> {
+    let binding = if enabled && cfg!(any(target_os = "macos", target_os = "windows")) {
+        config.as_deref().and_then(HotkeyConfiguration::from_storage)
+    } else {
+        None
+    };
+    manager.set_summary_selection_config(binding);
+    Ok(manager.summary_selection_status())
+}
+
+#[tauri::command]
+pub async fn summary_selection_hotkey_status(
+    manager: State<'_, HotkeyManager>,
+) -> Result<ReadSelectionStatus, String> {
+    Ok(manager.summary_selection_status())
+}

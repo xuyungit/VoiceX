@@ -1,12 +1,12 @@
 //! The tray menu: the menu-bar extra on macOS, the notification-area icon on
 //! Windows.
 //!
-//! Besides showing the window and quitting, it offers the two selected-text
+//! Besides showing the window and quitting, it offers the selected-text
 //! reads, for when there is a mouse at hand and no keyboard. They read the
 //! selection of the application the user was in before opening the menu —
 //! which on Windows is no longer in front by then (see
 //! [`crate::selection::SelectionTarget::BeforeTrayMenu`]). While a read is
-//! under way, the two reads give way to a single item that stops it.
+//! under way, the reads give way to a single item that stops it.
 //!
 //! When a check has found a newer version, an item at the top leads to it.
 //!
@@ -29,6 +29,7 @@ const TRAY_ID: &str = "main";
 
 const READ_SELECTION: &str = "read_selection";
 const TRANSLATE_SELECTION: &str = "translate_selection";
+const SUMMARY_SELECTION: &str = "summary_selection";
 const STOP_READING: &str = "stop_reading";
 const COPY_LAST_DICTATION: &str = "copy_last_dictation";
 const SHOW_MAIN_WINDOW: &str = "show_main_window";
@@ -46,6 +47,7 @@ struct MenuSpec {
     /// of the menu, the way its hotkey is left unbound.
     read: bool,
     translate: bool,
+    summary: bool,
 }
 
 struct MenuState {
@@ -79,7 +81,7 @@ pub fn apply_macos_icon_size(app: &AppHandle) -> Result<(), Box<dyn std::error::
 
 /// Build the menu for `settings` and attach it to the tray icon. Called at
 /// startup and whenever a setting it depends on changes: the UI language,
-/// and the two reading switches.
+/// and the reading switches.
 ///
 /// The menu itself is built on the main thread, like every rebuild that
 /// follows the reading session, so that the last build to run always sees
@@ -92,6 +94,7 @@ pub fn apply_menu(app: &AppHandle, settings: &AppSettings) -> Result<(), String>
         locale: resolve_ui_locale(&settings.ui_language),
         read: SELECTION_READING_SUPPORTED && settings.tts_enabled,
         translate: SELECTION_READING_SUPPORTED && settings.tts_translate_enabled,
+        summary: SELECTION_READING_SUPPORTED && settings.tts_summary_enabled,
     };
     {
         let mut slot = MENU_STATE.lock().map_err(|err| err.to_string())?;
@@ -156,7 +159,11 @@ fn attach_menu(app: &AppHandle, spec: &MenuSpec, reading_active: bool) -> Result
     let reading_ids: Vec<&str> = if reading_active {
         vec![STOP_READING]
     } else {
-        [(spec.read, READ_SELECTION), (spec.translate, TRANSLATE_SELECTION)]
+        [
+            (spec.read, READ_SELECTION),
+            (spec.translate, TRANSLATE_SELECTION),
+            (spec.summary, SUMMARY_SELECTION),
+        ]
             .into_iter()
             .filter_map(|(offered, id)| offered.then_some(id))
             .collect()
@@ -197,6 +204,7 @@ fn item_key(id: &str) -> Option<ItemKey> {
     let (macos_accelerator, windows_access_key) = match id {
         READ_SELECTION => ("Cmd+R", 'R'),
         TRANSLATE_SELECTION => ("Cmd+T", 'T'),
+        SUMMARY_SELECTION => ("Cmd+Y", 'Y'),
         // ⌘. is how macOS stops things.
         STOP_READING => ("Cmd+Period", 'S'),
         COPY_LAST_DICTATION => ("Cmd+C", 'C'),
@@ -253,6 +261,7 @@ pub fn handle_menu_event(app: &AppHandle, id: &str) {
         TRANSLATE_SELECTION => {
             run_off_main_thread(app, |tts| tts.handle_menu_read(ReadKind::Translate))
         }
+        SUMMARY_SELECTION => run_off_main_thread(app, |tts| tts.handle_menu_read(ReadKind::Summary)),
         STOP_READING => run_off_main_thread(app, |tts| tts.handle_menu_stop()),
         COPY_LAST_DICTATION => copy_last_dictation(),
         SHOW_MAIN_WINDOW => show_main_window(app),
@@ -490,6 +499,7 @@ mod tests {
         let ids = [
             READ_SELECTION,
             TRANSLATE_SELECTION,
+            SUMMARY_SELECTION,
             STOP_READING,
             COPY_LAST_DICTATION,
             SHOW_MAIN_WINDOW,

@@ -34,6 +34,7 @@ enum HookEvent {
     /// Translate-and-read hotkey: same selection path, one LLM call before
     /// the engine.
     TranslateSelectionPressed,
+    SummarySelectionPressed,
     /// Escape while reading aloud. Kept separate from `EscapePressed` so the
     /// dictation cancel path is untouched.
     ReadSelectionEscape,
@@ -92,6 +93,7 @@ struct DiagSnapshot {
     read_match: bool,
     read_latched: bool,
     translate_match: bool,
+    summary_match: bool,
     suspended: u32,
 }
 
@@ -150,7 +152,7 @@ fn authoritative_modifiers() -> (u32, Option<bool>) {
     (bits, None)
 }
 
-/// State of a reading binding (read or translate), as the settings page sees
+/// State of a reading binding, as the settings page sees
 /// it.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -162,8 +164,8 @@ pub struct ReadSelectionStatus {
     /// Bound but suppressed because it duplicates the dictation hotkey.
     pub conflicts_with_dictation: bool,
     /// Bound but suppressed because it duplicates the plain reading hotkey.
-    /// Only the translate binding can report this.
     pub conflicts_with_reading: bool,
+    pub conflicts_with_translation: bool,
     pub display: Option<String>,
 }
 
@@ -174,6 +176,7 @@ impl ReadSelectionStatus {
             enabled: false,
             conflicts_with_dictation: false,
             conflicts_with_reading: false,
+            conflicts_with_translation: false,
             display: None,
         }
     }
@@ -258,6 +261,7 @@ pub struct HotkeyManager {
     active_enabled: Arc<AtomicBool>,
     read_selection: ActionBinding,
     translate_selection: ActionBinding,
+    summary_selection: ActionBinding,
     suspension_count: Arc<AtomicU32>,
     listener_started: Arc<AtomicBool>,
     /// Whether the system-level hook is installed right now. On macOS it is
@@ -386,6 +390,7 @@ impl HotkeyManager {
             active_enabled: Arc::new(AtomicBool::new(false)),
             read_selection: ActionBinding::new(),
             translate_selection: ActionBinding::new(),
+            summary_selection: ActionBinding::new(),
             suspension_count: Arc::new(AtomicU32::new(0)),
             listener_started: Arc::new(AtomicBool::new(false)),
             listener_active: Arc::new(AtomicBool::new(false)),
@@ -416,6 +421,7 @@ impl HotkeyManager {
         let active_enabled = self.active_enabled.clone();
         let read_selection = self.read_selection.clone();
         let translate_selection = self.translate_selection.clone();
+        let summary_selection = self.summary_selection.clone();
         let suspension_count = self.suspension_count.clone();
         let recording_sender = self.recording_sender.clone();
         let swallow_escape = self.swallow_escape.clone();
@@ -440,6 +446,7 @@ impl HotkeyManager {
             // release is eaten too and key repeat does not re-fire it.
             let read_selection_key: RefCell<Option<Key>> = RefCell::new(None);
             let translate_selection_key: RefCell<Option<Key>> = RefCell::new(None);
+            let summary_selection_key: RefCell<Option<Key>> = RefCell::new(None);
             let (hook_tx, hook_rx) = mpsc::channel::<HookEvent>();
             #[cfg(target_os = "macos")]
             let tap_events = hook_tx.clone();
@@ -488,6 +495,11 @@ impl HotkeyManager {
                         HookEvent::TranslateSelectionPressed => {
                             if let Some(controller) = worker_tts.as_ref() {
                                 controller.handle_translate_selection_hotkey();
+                            }
+                        }
+                        HookEvent::SummarySelectionPressed => {
+                            if let Some(controller) = worker_tts.as_ref() {
+                                controller.handle_summary_selection_hotkey();
                             }
                         }
                         HookEvent::ReadSelectionEscape => {
@@ -550,7 +562,7 @@ impl HotkeyManager {
                                 "{} key={} tracked_mods={:#06x} actual_mods={:#06x} \
                                  before_sync_mods={:#06x} repaired={} \
                                  tracked_fn={} actual_fn={} desynced={} dict_match={} \
-                                 read_match={} read_latched={} translate_match={} suspended={}",
+                                 read_match={} read_latched={} translate_match={} summary_match={} suspended={}",
                                 tag,
                                 diag.key_code,
                                 diag.tracked_mods,
@@ -564,6 +576,7 @@ impl HotkeyManager {
                                 diag.read_match,
                                 diag.read_latched,
                                 diag.translate_match,
+                                diag.summary_match,
                                 diag.suspended,
                             );
                         }
@@ -692,6 +705,8 @@ impl HotkeyManager {
                                 read_selection.is_enabled() && read_selection.matches(&snapshot);
                             let translate_selection_match = translate_selection.is_enabled()
                                 && translate_selection.matches(&snapshot);
+                            let summary_selection_match = summary_selection.is_enabled()
+                                && summary_selection.matches(&snapshot);
 
                             // Diagnostics for the modifier-state desync class of
                             // bug: whenever a key goes down that looks like a
@@ -730,7 +745,9 @@ impl HotkeyManager {
                                         || (read_selection_match
                                             && read_selection_key.borrow().is_none())
                                         || (translate_selection_match
-                                            && translate_selection_key.borrow().is_none());
+                                            && translate_selection_key.borrow().is_none())
+                                        || (summary_selection_match
+                                            && summary_selection_key.borrow().is_none());
                                     let _ = hook_tx.send(HookEvent::Diag(DiagSnapshot {
                                         key_code: cfg.key_code,
                                         tracked_mods: snapshot.modifiers,
@@ -745,6 +762,7 @@ impl HotkeyManager {
                                         read_match: read_selection_match,
                                         read_latched: read_selection_key.borrow().is_some(),
                                         translate_match: translate_selection_match,
+                                        summary_match: summary_selection_match,
                                         suspended: suspension_count.load(Ordering::SeqCst),
                                     }));
                                 }
@@ -778,32 +796,28 @@ impl HotkeyManager {
                                     let _ = hook_tx.send(HookEvent::Pressed(cfg));
                                 }
                                 suppress = true;
-                            } else if read_selection_match
-                                && suspension_count.load(Ordering::SeqCst) == 0
-                            {
-                                // Fire once per physical press; key repeat while
-                                // held must not re-trigger the action.
-                                if read_selection_key.borrow().is_none() {
-                                    *read_selection_key.borrow_mut() = Some(key);
-                                    #[cfg(target_os = "windows")]
-                                    if super::menu_mask::needs_mask(snapshot.modifiers) {
-                                        mask.request();
+                            } else if suspension_count.load(Ordering::SeqCst) == 0 {
+                                // Keep the binding priority and suppress repeats until physical key-up.
+                                let action = if read_selection_match {
+                                    Some((&read_selection_key, HookEvent::ReadSelectionPressed))
+                                } else if translate_selection_match {
+                                    Some((&translate_selection_key, HookEvent::TranslateSelectionPressed))
+                                } else if summary_selection_match {
+                                    Some((&summary_selection_key, HookEvent::SummarySelectionPressed))
+                                } else {
+                                    None
+                                };
+                                if let Some((latch, event)) = action {
+                                    if latch.borrow().is_none() {
+                                        *latch.borrow_mut() = Some(key);
+                                        #[cfg(target_os = "windows")]
+                                        if super::menu_mask::needs_mask(snapshot.modifiers) {
+                                            mask.request();
+                                        }
+                                        let _ = hook_tx.send(event);
                                     }
-                                    let _ = hook_tx.send(HookEvent::ReadSelectionPressed);
+                                    suppress = true;
                                 }
-                                suppress = true;
-                            } else if translate_selection_match
-                                && suspension_count.load(Ordering::SeqCst) == 0
-                            {
-                                if translate_selection_key.borrow().is_none() {
-                                    *translate_selection_key.borrow_mut() = Some(key);
-                                    #[cfg(target_os = "windows")]
-                                    if super::menu_mask::needs_mask(snapshot.modifiers) {
-                                        mask.request();
-                                    }
-                                    let _ = hook_tx.send(HookEvent::TranslateSelectionPressed);
-                                }
-                                suppress = true;
                             }
                         }
                     }
@@ -851,7 +865,7 @@ impl HotkeyManager {
                         // Swallow the matching release so the target app never
                         // sees a stray key-up for a hotkey whose press we ate.
                         // Cleared regardless of suspension to avoid a stuck latch.
-                        for latch in [&read_selection_key, &translate_selection_key] {
+                        for latch in [&read_selection_key, &translate_selection_key, &summary_selection_key] {
                             let latched = *latch.borrow();
                             if latched == Some(key) {
                                 *latch.borrow_mut() = None;
@@ -935,6 +949,11 @@ impl HotkeyManager {
         self.refresh_reading_bindings();
     }
 
+    pub fn set_summary_selection_config(&self, config: Option<HotkeyConfiguration>) {
+        self.summary_selection.set_requested(config);
+        self.refresh_reading_bindings();
+    }
+
     /// What actually happened to the reading binding, for the settings page.
     ///
     /// The binding can be off for two very different reasons — the user turned
@@ -950,6 +969,7 @@ impl HotkeyManager {
             enabled: self.read_selection.is_enabled(),
             conflicts_with_dictation: self.conflicts_with_dictation(&config),
             conflicts_with_reading: false,
+            conflicts_with_translation: false,
             display: Some(config.display_string()),
         }
     }
@@ -968,13 +988,28 @@ impl HotkeyManager {
             // page shows one explanation rather than two for the same key.
             conflicts_with_reading: !conflicts_with_dictation
                 && self.read_selection.is_active_binding(&config),
+            conflicts_with_translation: false,
             display: Some(config.display_string()),
         }
     }
 
-    /// Re-apply both reading bindings in priority order, disabling each one
+    pub fn summary_selection_status(&self) -> ReadSelectionStatus {
+        let Some(config) = self.summary_selection.requested() else {
+            return ReadSelectionStatus::unbound();
+        };
+        ReadSelectionStatus {
+            bound: true,
+            enabled: self.summary_selection.is_enabled(),
+            conflicts_with_dictation: self.conflicts_with_dictation(&config),
+            conflicts_with_reading: self.read_selection.is_active_binding(&config),
+            conflicts_with_translation: self.translate_selection.is_active_binding(&config),
+            display: Some(config.display_string()),
+        }
+    }
+
+    /// Re-apply reading bindings in priority order, disabling each one
     /// that collides with a binding checked before it: dictation, then read,
-    /// then translate — the same order the hook tests them in.
+    /// then translate and summary — the same order the hook tests them in.
     ///
     /// An identical binding would make the later action unreachable with no
     /// sign of why. Refusing it loudly beats swallowing the key and doing
@@ -1012,6 +1047,17 @@ impl HotkeyManager {
             }
             Some(cfg) => self.translate_selection.activate(&cfg),
             None => self.translate_selection.deactivate(),
+        }
+
+        match self.summary_selection.requested() {
+            Some(cfg) if self.conflicts_with_dictation(&cfg)
+                || self.read_selection.is_active_binding(&cfg)
+                || self.translate_selection.is_active_binding(&cfg) => {
+                log::warn!("Summary shortcut ({}) already in use", cfg.display_string());
+                self.summary_selection.deactivate();
+            }
+            Some(cfg) => self.summary_selection.activate(&cfg),
+            None => self.summary_selection.deactivate(),
         }
     }
 
@@ -1328,7 +1374,7 @@ mod tests {
         assert!(!read_selection_enabled(&manager));
     }
 
-    // --- translate-and-read: third binding, lowest priority ---
+    // --- translate-and-read: third binding ---
 
     fn manager_with_all_three_defaults() -> HotkeyManager {
         let manager = HotkeyManager::new();
@@ -1338,6 +1384,24 @@ mod tests {
             HotkeyConfiguration::default_translate_selection(),
         ));
         manager
+    }
+
+    #[test]
+    fn summary_yields_to_every_existing_action_and_recovers() {
+        let m = manager_with_all_three_defaults();
+        assert!(!m.summary_selection_status().bound);
+        m.set_summary_selection_config(Some(HotkeyConfiguration::default_primary()));
+        assert!(m.summary_selection_status().conflicts_with_dictation);
+        m.set_summary_selection_config(Some(HotkeyConfiguration::default_read_selection()));
+        assert!(m.summary_selection_status().conflicts_with_reading);
+        m.set_summary_selection_config(Some(HotkeyConfiguration::default_translate_selection()));
+        let status = m.summary_selection_status();
+        assert!(status.conflicts_with_translation && !status.enabled);
+        assert!(m.translate_selection_status().enabled);
+        m.set_translate_selection_config(None);
+        assert!(m.summary_selection_status().enabled);
+        m.set_summary_selection_config(None);
+        assert!(!m.summary_selection_status().enabled);
     }
 
     #[test]

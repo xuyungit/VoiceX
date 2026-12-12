@@ -340,6 +340,11 @@ function installFixture(usage) {
         case 'get_recent_target_apps': return []
         case 'get_output_mute_status': return { revision: 0, recording: false, support: 'supported', pendingRestores: [], recoveryError: null }
         case 'get_post_edit_test_status': return { enabled: false, status: 'disabled', reason: 'none', nativeCode: null }
+        case 'summary_selection_hotkey_status':
+        case 'apply_summary_selection_hotkey': {
+          const bound = Boolean(args.config && args.enabled)
+          return { bound, enabled: bound, conflictsWithDictation: false, conflictsWithReading: false, conflictsWithTranslation: false, display: null }
+        }
         case 'read_selection_hotkey_status':
         case 'translate_selection_hotkey_status':
         case 'apply_translate_selection_hotkey': return { bound: true, enabled: true, conflictsWithDictation: false, conflictsWithReading: false, display: null }
@@ -354,6 +359,13 @@ function installFixture(usage) {
         case 'plugin:window|set_theme': return
         case 'hud_ready': {
           const hudMode = params.get('hud')
+          if (hudMode === 'summary') {
+            const phase = params.get('phase') || 'summarizing'
+            emit('state:hud_presentation', { mode: params.get('mode') || 'compact_read' })
+            emit('state:reading', { phase, kind: 'summary', source: params.get('source') || 'selection', part: 2, total: 5 })
+            if (phase === 'speaking') emit('state:caption', { text: english ? 'Two tests still need review.' : '还有两项测试需要复核。' })
+            return
+          }
           if (hudMode === 'reading') {
             emit('state:hud_presentation', { mode: 'caption' })
             emit('state:reading', { phase: 'speaking', kind: 'read', source: 'selection' })

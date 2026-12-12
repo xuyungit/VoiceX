@@ -1,10 +1,8 @@
 //! The LLM stage that sits between reading the selection and speaking it.
 //!
-//! Two features share it. Translate-and-read fills the prompt with the
-//! language pair and speaks the translation; plain reading with preprocessing
-//! on sends the template unchanged and speaks the cleaned-up text. Both go
-//! through [`run_llm_stage`], which is the only place the reading pipeline
-//! talks to the LLM, so the timeout, cancellation and error mapping exist once.
+//! Translation and preprocessing each call [`run_llm_stage`] once. Summary
+//! reading uses [`complete_with_timeout`] directly to keep one client, its
+//! own deadline and size-error classification across a whole document.
 //!
 //! Deliberately separate from dictation's correction path: that one injects
 //! the dictionary, recent history and a "原文：" prefix, none of which belongs
@@ -16,12 +14,13 @@ use crate::llm::{correction_timeout_for_text, LLMClient, LLMConfig, LLMError};
 
 use super::{log_event, CancelToken};
 
-/// Shared with the settings UI. Zero means unlimited for either reading mode.
+/// Shared with the settings UI. Zero means unlimited for all reading modes.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadingLimits {
     pub default_read_max_chars: usize,
     pub default_translate_max_chars: usize,
+    pub default_summary_max_chars: usize,
     pub max_chars_options: Vec<usize>,
 }
 
@@ -129,6 +128,8 @@ pub fn fill_translate_prompt(template: &str, source_code: &str, target_code: &st
 /// detail goes to the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LlmStageError {
+    /// Stable HUD code only. Never include the document or a service response.
+    Summary(&'static str),
     /// The chosen provider has no API key.
     NotConfigured,
     /// The selection exceeds the configured reading limit.
@@ -153,6 +154,7 @@ pub enum LlmStageError {
 impl LlmStageError {
     pub fn code(&self) -> &'static str {
         match self {
+            LlmStageError::Summary(code) => code,
             LlmStageError::NotConfigured => "llm_not_configured",
             LlmStageError::TooLong { .. } => "text_too_long",
             LlmStageError::Timeout(_) => "llm_timeout",
@@ -166,6 +168,7 @@ impl LlmStageError {
 impl std::fmt::Display for LlmStageError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            LlmStageError::Summary(code) => f.write_str(code),
             LlmStageError::NotConfigured => write!(f, "the selected LLM provider has no API key"),
             LlmStageError::TooLong { chars, limit } => write!(
                 f,
@@ -260,8 +263,17 @@ pub(crate) fn run_llm_stage_attempt(
     if !config.is_valid() {
         return Err(LlmAttemptError::Stage(LlmStageError::NotConfigured));
     }
-    let client = LLMClient::new(config);
+    let client = LLMClient::new(config).without_content_logging();
+    complete_with_timeout(&client, system_prompt, text, token, timeout)
+}
 
+pub(super) fn complete_with_timeout(
+    client: &LLMClient,
+    system_prompt: &str,
+    text: &str,
+    token: &CancelToken,
+    timeout: Duration,
+) -> Result<String, LlmAttemptError> {
     tauri::async_runtime::block_on(async {
         tokio::select! {
             // `biased` so a session already cancelled on entry is reported as

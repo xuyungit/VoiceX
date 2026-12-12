@@ -589,21 +589,24 @@ const TTS_COUNTER_COLUMNS: [&str; 5] = [
 pub struct TtsCounters {
     pub read_count: i64,
     pub translate_count: i64,
+    #[serde(default)]
+    pub summary_count: i64,
     pub characters: i64,
     pub duration_ms: i64,
     pub llm_count: i64,
 }
 
 impl TtsCounters {
-    /// Read the five counters starting at `offset` in a row that selected
+    /// Read the counters starting at `offset` in a row that selected
     /// them in `TTS_COUNTER_COLUMNS` order.
-    fn from_row(row: &rusqlite::Row, offset: usize) -> rusqlite::Result<Self> {
+    pub(crate) fn from_row(row: &rusqlite::Row, offset: usize, summary_count: i64) -> rusqlite::Result<Self> {
         Ok(Self {
             read_count: row.get(offset)?,
             translate_count: row.get(offset + 1)?,
             characters: row.get(offset + 2)?,
             duration_ms: row.get(offset + 3)?,
             llm_count: row.get(offset + 4)?,
+            summary_count,
         })
     }
 
@@ -611,6 +614,7 @@ impl TtsCounters {
         Self {
             read_count: self.read_count.max(0),
             translate_count: self.translate_count.max(0),
+            summary_count: self.summary_count.max(0),
             characters: self.characters.max(0),
             duration_ms: self.duration_ms.max(0),
             llm_count: self.llm_count.max(0),
@@ -1082,7 +1086,7 @@ pub fn get_usage_stats() -> Result<UsageStats, StorageError> {
                     total_characters: row.get(1)?,
                     llm_correction_count: row.get(2)?,
                     total_recording_count: row.get(3)?,
-                    tts: TtsCounters::from_row(row, 4)?,
+                    tts: TtsCounters::from_row(row, 4, summary_count_in(conn, None)?)?,
                 })
             })
             .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
@@ -1187,7 +1191,7 @@ fn get_local_usage_stats_conn(conn: &Connection, device_id: &str) -> Result<Usag
                     total_characters: row.get(1)?,
                     llm_correction_count: row.get(2)?,
                     total_recording_count: row.get(3)?,
-                    tts: TtsCounters::from_row(row, 4)?,
+                    tts: TtsCounters::from_row(row, 4, summary_count_in(conn, Some(device_id))?)?,
                 })
             },
         )
@@ -1391,6 +1395,32 @@ fn increment_device_usage_stats_conn(
     Ok(())
 }
 
+// Summary counts have no legacy account baseline. Keep one absolute count
+// per device in the existing key/value store so 0.22.3 can still open the
+// same database. Only rows belonging to known devices contribute to totals.
+pub(crate) fn summary_count_in(conn: &Connection, device: Option<&str>) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(CAST(c.value AS INTEGER)), 0)
+         FROM device_usage_stats d JOIN user_config c ON c.key = 'tts.summary.' || d.device_id
+         WHERE ?1 IS NULL OR d.device_id = ?1",
+        params![device],
+        |row| row.get(0),
+    )
+}
+
+// Called inside the same transaction as the other device totals. A legacy
+// peer omitting the field must not erase an already received lifetime count.
+pub(crate) fn set_summary_count_in(conn: &Connection, device: &str, count: i64) -> rusqlite::Result<()> {
+    if count > 0 {
+        conn.execute(
+            "INSERT INTO user_config(key, value) VALUES ('tts.summary.' || ?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = MAX(CAST(value AS INTEGER), ?2)",
+            params![device, count],
+        )?;
+    }
+    Ok(())
+}
+
 /// Overwrite the account-wide reading counters with the server's totals.
 ///
 /// The server sums every device's last report, so this is an absolute value,
@@ -1471,48 +1501,61 @@ pub fn increment_device_tts_stats(
     let d = delta.clamped();
     let now = Utc::now().to_rfc3339();
 
-    with_db(|conn| {
-        let tx = conn
-            .unchecked_transaction()
+    with_db(|conn| increment_device_tts_stats_in(conn, trimmed, &d, &now))
+}
+
+fn increment_device_tts_stats_in(
+    conn: &Connection,
+    device_id: &str,
+    d: &TtsCounters,
+    now: &str,
+) -> Result<TtsCounters, StorageError> {
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+    tx.execute(
+        "UPDATE device_usage_stats
+         SET tts_read_count = tts_read_count + ?1,
+             tts_translate_count = tts_translate_count + ?2,
+             tts_characters = tts_characters + ?3,
+             tts_duration_ms = tts_duration_ms + ?4,
+             tts_llm_count = tts_llm_count + ?5,
+             last_updated = ?6
+         WHERE device_id = ?7",
+        params![
+            d.read_count,
+            d.translate_count,
+            d.characters,
+            d.duration_ms,
+            d.llm_count,
+            now,
+            device_id,
+        ],
+    )
+    .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+
+    if d.summary_count > 0 {
+        let count = summary_count_in(&tx, Some(device_id))
             .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
-        tx.execute(
-            "UPDATE device_usage_stats
-             SET tts_read_count = tts_read_count + ?1,
-                 tts_translate_count = tts_translate_count + ?2,
-                 tts_characters = tts_characters + ?3,
-                 tts_duration_ms = tts_duration_ms + ?4,
-                 tts_llm_count = tts_llm_count + ?5,
-                 last_updated = ?6
-             WHERE device_id = ?7",
-            params![
-                d.read_count,
-                d.translate_count,
-                d.characters,
-                d.duration_ms,
-                d.llm_count,
-                now,
-                trimmed,
-            ],
+        set_summary_count_in(&tx, device_id, count + d.summary_count)
+            .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+    }
+    crate::sync_v2::store::on_local_tts_incremented_tx(&tx, device_id)?;
+
+    let counters = tx
+        .query_row(
+            "SELECT tts_read_count, tts_translate_count, tts_characters,
+                    tts_duration_ms, tts_llm_count
+             FROM device_usage_stats WHERE device_id = ?1",
+            params![device_id],
+            |row| TtsCounters::from_row(row, 0, summary_count_in(&tx, Some(device_id))?),
         )
         .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
 
-        crate::sync_v2::store::on_local_tts_incremented_tx(&tx, trimmed)?;
+    tx.commit()
+        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
 
-        let counters = tx
-            .query_row(
-                "SELECT tts_read_count, tts_translate_count, tts_characters,
-                        tts_duration_ms, tts_llm_count
-                 FROM device_usage_stats WHERE device_id = ?1",
-                params![trimmed],
-                |row| TtsCounters::from_row(row, 0),
-            )
-            .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
-
-        tx.commit()
-            .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
-
-        Ok(counters)
-    })
+    Ok(counters)
 }
 
 /// This device's reading totals, as the sync service uploads them.
@@ -1528,7 +1571,7 @@ pub fn get_device_tts_stats(device_id: &str) -> Result<TtsCounters, StorageError
                         tts_duration_ms, tts_llm_count
                  FROM device_usage_stats WHERE device_id = ?1",
                 params![trimmed],
-                |row| TtsCounters::from_row(row, 0),
+                |row| TtsCounters::from_row(row, 0, summary_count_in(conn, Some(trimmed))?),
             )
             .optional()
             .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
@@ -3784,6 +3827,36 @@ mod tests {
         assert_ne!(first, sync_id);
         let parsed = Uuid::parse_str(&first).unwrap();
         assert_eq!(parsed.get_version_num(), 4);
+    }
+
+    #[test]
+    fn summary_preserves_overview_on_an_existing_v1_database() {
+        use crate::sync_v2::store::{get_overview_usage_stats_in, OverviewScope};
+        let conn = Connection::open_in_memory().unwrap();
+        migrate_to_v1(&conn).unwrap();
+        write_user_version(&conn, 1).unwrap();
+        conn.execute_batch(
+            "UPDATE usage_stats SET total_recording_count=18, tts_read_count=6, tts_translate_count=4;
+             INSERT INTO device_usage_stats(device_id,total_recording_count,tts_read_count,tts_translate_count)
+             VALUES('local',12,3,2);",
+        ).unwrap();
+        migrate_schema(&conn).unwrap();
+        let overview = |scope| get_overview_usage_stats_in(&conn, "local", scope).unwrap();
+        let all = overview(OverviewScope::All);
+        assert_eq!((all.total_recording_count, all.tts.read_count, all.tts.translate_count), (18, 6, 4));
+        assert_eq!(all.tts.summary_count, 0);
+
+        let delta = TtsCounters { summary_count: 1, characters: 55, llm_count: 3, ..Default::default() };
+        for i in 1..=2 {
+            let totals = increment_device_tts_stats_in(&conn, "local", &delta, "2026-12-12").unwrap();
+            assert_eq!((totals.summary_count, totals.characters, totals.llm_count), (i, 55*i, 3*i));
+            assert_eq!(overview(OverviewScope::All).tts.summary_count, i);
+        }
+        let local = get_local_usage_stats_conn(&conn, "local").unwrap();
+        assert_eq!((local.total_recording_count, local.tts.read_count, local.tts.translate_count), (12, 3, 2));
+        assert_eq!(local.tts.summary_count, 2);
+        assert_eq!(overview(OverviewScope::Local).tts.summary_count, 2);
+        assert_eq!(read_user_version(&conn).unwrap(), 1);
     }
 
     #[test]

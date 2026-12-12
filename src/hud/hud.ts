@@ -69,16 +69,14 @@ let currentMode:
   // 300-700 ms to produce its first audio and that silence otherwise looks
   // exactly like the hotkey having done nothing.
   | "reading_prepare"
-  // The LLM stage before speech: translation, or preprocessing of a plain
-  // read. The wand is the only signal in compact presentation, so it gets a
-  // mode of its own rather than a flag on prepare.
+  // The same waiting state covers translation, summary and cleanup.
   | "reading_translate"
   | "reading_speak"
   | "error" = "idle";
-/// What the current read is. Decides the chip: a translate-and-read session
-/// keeps its green "翻译朗读" label through every phase, a plain read (even
-/// one that is being preprocessed by the LLM) stays "朗读".
-let readingKind: "read" | "translate" = "read";
+/// Mode and source are visible before speech begins.
+let readingKind: "read" | "translate" | "summary" = "read";
+let summaryPhase = "";
+let summaryProgress = "";
 /// Where the current read's text came from. A read that fell back to the
 /// clipboard says so on the chip: it looks exactly like a read of the
 /// selection otherwise, and the two can hold different text. Can change once
@@ -341,6 +339,16 @@ const errorCodeMessages: Record<string, keyof typeof zhCN.hud> = {
   llm_not_configured: "readingLlmNotConfigured",
   llm_failed: "readingLlmFailed",
   llm_timeout: "readingLlmTimeout",
+  summary_not_configured: "summaryNotConfigured",
+  summary_timeout: "summaryTimeout",
+  summary_failed: "summaryFailed",
+  summary_insufficient: "summaryInsufficient",
+  summary_header: "summaryHeader",
+  summary_template: "summaryTemplate",
+  summary_echo: "summaryEcho",
+  summary_context: "summaryContext",
+  summary_invalid: "summaryInvalid",
+  summary_truncated: "summaryTruncated",
   text_too_long: "readingTextTooLong",
   // No readable selection, and the clipboard read in its place failed too.
   clipboard_empty: "readingClipboardEmpty",
@@ -350,6 +358,13 @@ const errorCodeMessages: Record<string, keyof typeof zhCN.hud> = {
 };
 
 function errorText() {
+  const overLimit = /^summary_limit:(\d+):(\d+)$/.exec(currentErrorMessage);
+  if (overLimit) {
+    return t("summaryLimit").replace("{chars}", overLimit[1]).replace("{limit}", overLimit[2]);
+  }
+  if (readingKind === "summary" && ["backend", "start_timeout"].includes(currentErrorMessage)) {
+    return t("summaryVoiceFailed");
+  }
   return Object.prototype.hasOwnProperty.call(errorCodeMessages, currentErrorMessage)
     ? t(errorCodeMessages[currentErrorMessage])
     : currentErrorMessage;
@@ -785,18 +800,30 @@ function renderTranscript() {
 /// the icon is the state, and the capsule stays a small pill until words
 /// arrive. A read's caption names its phase, because before the first
 /// sentence there is nothing else on screen.
+function summaryLabel() {
+  let label: string = t("summaryChip");
+  if (summaryPhase === "short") label = t("summaryShort");
+  if (summaryPhase === "summarizing") label = t("summaryGenerating");
+  if (summaryPhase === "extracting") label = t("summaryExtracting") + summaryProgress;
+  if (summaryPhase === "merging") label = t("summaryMerging");
+  return readingSource === "clipboard" ? label + " · " + t("summarySource") : label;
+}
+
 function placeholderText() {
   if (currentMode === "error") return t("error");
   if (!isCaptionMode()) return "";
+  if (currentMode === "reading_speak") return "";
+  if (readingKind === "summary" && isReadingMode()) return summaryLabel();
   switch (currentMode) {
     case "reading_prepare":
-      return t("readingPrepare");
+      if (readingKind === "translate") {
+        return t(readingSource === "clipboard" ? "translateClipboardChip" : "translateReadChip");
+      }
+      return t(readingSource === "clipboard" ? "readingClipboardChip" : "readingPrepare");
     case "reading_translate":
       return readingKind === "translate"
         ? t("readingTranslating")
         : t("readingPreprocessing");
-    case "reading_speak":
-      return t("reading");
     // The read is over with no caption to keep: it was stopped before its
     // first sentence, or its error just cleared. The window is on its way
     // out and there is nothing to announce.
@@ -968,16 +995,20 @@ function updateIntent(intent?: string) {
 
 /// The chip and optical accent that signal what the HUD is currently doing.
 ///
-/// Reading keeps a compact chip so selected text and clipboard sources stay
-/// distinct. Dictation shows no interior chip at all (which would shift as the
-/// centered capsule grows); translation mode is expressed purely through the
-/// warm champagne-gold optical light (`body.translate-intent`).
+/// Show the mode and source only while preparing. During playback every
+/// mode leaves the full caption width available for the spoken text.
 function renderIntentChip() {
   if (!intentChip) return;
 
   if (isReadingMode()) {
     document.body.classList.remove("translate-intent");
-    if (readingKind === "translate") {
+    if (currentMode === "reading_speak") {
+      intentChip.textContent = "";
+      intentChip.classList.remove("translate");
+    } else if (readingKind === "summary") {
+      intentChip.textContent = summaryLabel();
+      intentChip.classList.remove("translate");
+    } else if (readingKind === "translate") {
       intentChip.textContent = t(
         readingSource === "clipboard" ? "translateClipboardChip" : "translateReadChip",
       );
@@ -1096,15 +1127,18 @@ async function initListeners() {
 
   await add(
     "state:reading",
-    (event: { payload?: { phase?: string; kind?: string; source?: string } }) => {
+    (event: { payload?: { phase?: string; kind?: string; source?: string; part?: number; total?: number } }) => {
     const phase = event.payload?.phase;
     // The kind arrives with every phase of a session; it is set before the
     // status so the chip drawn by updateStatus is already the right one.
-    readingKind = event.payload?.kind === "translate" ? "translate" : "read";
+    const kind = event.payload?.kind;
+    readingKind = kind === "translate" || kind === "summary" ? kind : "read";
+    summaryPhase = phase ?? "";
+    summaryProgress = phase === "extracting" ? " " + event.payload?.part + "/" + event.payload?.total : "";
     readingSource = event.payload?.source === "clipboard" ? "clipboard" : "selection";
-    if (phase === "preparing") {
+    if (phase === "preparing" || phase === "short") {
       updateStatus("reading_prepare");
-    } else if (phase === "translating") {
+    } else if (phase === "translating" || phase === "summarizing" || phase === "extracting" || phase === "merging") {
       updateStatus("reading_translate");
     } else if (phase === "speaking") {
       updateStatus("reading_speak");

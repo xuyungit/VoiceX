@@ -42,6 +42,7 @@ pub(super) fn reconcile(
             let r = &remote.tts;
             t.read_count = t.read_count.max(r.read_count);
             t.translate_count = t.translate_count.max(r.translate_count);
+            t.summary_count = t.summary_count.max(r.summary_count);
             t.characters = t.characters.max(r.characters);
             t.duration_ms = t.duration_ms.max(r.duration_ms);
             t.llm_count = t.llm_count.max(r.llm_count);

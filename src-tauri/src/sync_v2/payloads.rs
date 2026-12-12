@@ -112,6 +112,8 @@ pub struct DictationTotalsPayload {
 pub struct TtsTotalsPayload {
     pub read_count: i64,
     pub translate_count: i64,
+    #[serde(default)]
+    pub summary_count: i64,
     pub characters: i64,
     pub duration_ms: i64,
     pub llm_count: i64,

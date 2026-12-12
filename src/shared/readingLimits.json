@@ -1,5 +1,6 @@
 {
   "defaultReadMaxChars": 0,
   "defaultTranslateMaxChars": 16000,
+  "defaultSummaryMaxChars": 32000,
   "maxCharsOptions": [4000, 8000, 16000, 32000, 128000]
 }

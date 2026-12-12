@@ -317,6 +317,13 @@ pub fn init_app(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     } else {
         log::info!("Translate-and-read is switched off in settings");
     }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    if persisted_settings.tts_summary_enabled {
+        manager.set_summary_selection_config(
+            persisted_settings.tts_summary_hotkey_config.as_deref()
+                .and_then(HotkeyConfiguration::from_storage),
+        );
+    }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     log::info!("Selected-text reading is not available on this platform yet");
 
@@ -490,6 +497,8 @@ pub fn run() {
             commands::tts::read_selection_hotkey_status,
             commands::tts::apply_translate_selection_hotkey,
             commands::tts::translate_selection_hotkey_status,
+            commands::tts::apply_summary_selection_hotkey,
+            commands::tts::summary_selection_hotkey_status,
             commands::tts::diagnose_selection,
             commands::settings::get_settings,
             commands::settings::get_recent_target_apps,

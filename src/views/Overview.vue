@@ -190,6 +190,7 @@ const readingHeadline = computed<Stat[]>(() => [
 const readingDetails = computed<Stat[]>(() => [
   { label: t('overview.plainReadCount'), total: formatCount(tts.value.readCount || 0), local: formatCount(localTts.value.readCount || 0) },
   { label: t('overview.translateReadCount'), total: formatCount(tts.value.translateCount || 0), local: formatCount(localTts.value.translateCount || 0) },
+  { label: t('overview.summaryReadCount'), total: formatCount(tts.value.summaryCount || 0), local: formatCount(localTts.value.summaryCount || 0) },
   { label: t('overview.readAiCalls'), total: formatCount(tts.value.llmCount || 0), local: formatCount(localTts.value.llmCount || 0) },
 ])
 

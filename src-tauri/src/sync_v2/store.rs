@@ -1854,6 +1854,7 @@ pub fn build_local_totals_shard_in(
                     TtsTotalsPayload {
                         read_count: r.get(5)?,
                         translate_count: r.get(6)?,
+                        summary_count: crate::storage::summary_count_in(conn, Some(device_id))?,
                         characters: r.get(7)?,
                         duration_ms: r.get(8)?,
                         llm_count: r.get(9)?,
@@ -2008,6 +2009,8 @@ pub fn apply_remote_stats_totals_tx(
         ],
     )
     .map_err(sql_err)?;
+    crate::storage::set_summary_count_in(conn, &payload.device_id, payload.tts.summary_count)
+        .map_err(sql_err)?;
 
     conn.execute(
         "INSERT INTO sync_stats_shards (
@@ -2441,6 +2444,7 @@ pub fn get_overview_usage_stats_in(
         return read_device_usage_stats_in(conn, local_device_id);
     }
 
+    let summaries = crate::storage::summary_count_in(conn, None).map_err(sql_err)?;
     if !uses_v2_device_aggregation(conn)? {
         // Pre-migration v1 DB: preserve existing account-wide row in `usage_stats`.
         return conn
@@ -2455,13 +2459,7 @@ pub fn get_overview_usage_stats_in(
                         total_characters: row.get(1)?,
                         llm_correction_count: row.get(2)?,
                         total_recording_count: row.get(3)?,
-                        tts: TtsCounters {
-                            read_count: row.get(4)?,
-                            translate_count: row.get(5)?,
-                            characters: row.get(6)?,
-                            duration_ms: row.get(7)?,
-                            llm_count: row.get(8)?,
-                        },
+                        tts: TtsCounters::from_row(row, 4, summaries)?,
                     })
                 },
             )
@@ -2487,13 +2485,7 @@ pub fn get_overview_usage_stats_in(
                     total_characters: row.get(1)?,
                     llm_correction_count: row.get(2)?,
                     total_recording_count: row.get(3)?,
-                    tts: TtsCounters {
-                        read_count: row.get(4)?,
-                        translate_count: row.get(5)?,
-                        characters: row.get(6)?,
-                        duration_ms: row.get(7)?,
-                        llm_count: row.get(8)?,
-                    },
+                    tts: TtsCounters::from_row(row, 4, summaries)?,
                 })
             },
         )
@@ -2518,13 +2510,7 @@ pub fn get_overview_usage_stats_in(
                     total_characters: row.get(1)?,
                     llm_correction_count: row.get(2)?,
                     total_recording_count: row.get(3)?,
-                    tts: TtsCounters {
-                        read_count: row.get(4)?,
-                        translate_count: row.get(5)?,
-                        characters: row.get(6)?,
-                        duration_ms: row.get(7)?,
-                        llm_count: row.get(8)?,
-                    },
+                    tts: TtsCounters::from_row(row, 4, 0)?,
                 })
             },
         )
@@ -2562,13 +2548,7 @@ fn read_device_usage_stats_in(
                     total_characters: row.get(1)?,
                     llm_correction_count: row.get(2)?,
                     total_recording_count: row.get(3)?,
-                    tts: TtsCounters {
-                        read_count: row.get(4)?,
-                        translate_count: row.get(5)?,
-                        characters: row.get(6)?,
-                        duration_ms: row.get(7)?,
-                        llm_count: row.get(8)?,
-                    },
+                    tts: TtsCounters::from_row(row, 4, crate::storage::summary_count_in(conn, Some(device_id))?)?,
                 })
             },
         )
@@ -3238,6 +3218,7 @@ mod tests {
             tts: TtsTotalsPayload {
                 read_count: 3,
                 translate_count: 1,
+                summary_count: 2,
                 characters: 400,
                 duration_ms: 12000,
                 llm_count: 2,
@@ -3262,6 +3243,19 @@ mod tests {
         assert_eq!(all.total_recording_count, 102); // 1 (mac-dev) + 101 (win-dev)
         assert_eq!(all.total_characters, 5055);
         assert_eq!(all.tts.read_count, 3);
+        assert_eq!(all.tts.summary_count, 2);
+        assert_eq!(local.tts.summary_count, 0);
+        let totals = build_local_totals_shard_in(&conn, "win-dev", 101).unwrap();
+        assert_eq!(totals.tts.summary_count, 2);
+        // A device may run an older client after publishing new totals.
+        let mut legacy = serde_json::to_value(&rev101).unwrap();
+        legacy["revision"] = serde_json::json!(102);
+        legacy["tts"].as_object_mut().unwrap().remove("summaryCount");
+        let old: StatsTotalsPayload = serde_json::from_value(legacy).unwrap();
+        assert_eq!(old.tts.summary_count, 0);
+        assert!(apply_remote_stats_totals_tx(&conn, "selfhost:srv:acc", &old).unwrap());
+        let all = get_overview_usage_stats_in(&conn, "mac-dev", OverviewScope::All).unwrap();
+        assert_eq!(all.tts.summary_count, 2);
     }
 
     #[test]

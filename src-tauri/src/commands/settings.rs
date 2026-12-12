@@ -241,6 +241,12 @@ pub struct AppSettings {
     pub tts_clipboard_when_no_selection: bool,
     /// Maximum input characters for plain reading; zero means unlimited.
     pub tts_read_max_chars: usize,
+    pub tts_summary_enabled: bool,
+    pub tts_summary_hotkey_config: Option<String>,
+    pub tts_summary_max_chars: usize,
+    pub tts_summary_detail: crate::tts::summary::Detail,
+    /// None follows the built-in template for the current UI language.
+    pub tts_summary_prompt_template: Option<String>,
 
     // Translate-and-read: one LLM call between the selection and the engine.
     // Prefixed `tts_translate_*` to stay apart from dictation's
@@ -259,8 +265,8 @@ pub struct AppSettings {
     pub tts_translate_copy_to_clipboard: bool,
     pub tts_translate_save_history: bool,
     /// Which LLM the reading features call: `follow` (the LLM page's active
-    /// provider), a provider name, or `custom:<id>`. Shared by translate-and-
-    /// read and the plain-reading preprocessor.
+    /// provider), a provider name, or `custom:<id>`. Shared by translation,
+    /// summary and the plain-reading preprocessor.
     pub tts_llm_provider_key: String,
     /// Plain reading sends the text through the LLM first (format cleanup,
     /// no translation). Off by default: it adds a round trip before speech.
@@ -637,6 +643,11 @@ impl Default for AppSettings {
             tts_clipboard_fallback: true,
             tts_clipboard_when_no_selection: true,
             tts_read_max_chars: llm_stage::reading_limits().default_read_max_chars,
+            tts_summary_enabled: false,
+            tts_summary_hotkey_config: None,
+            tts_summary_max_chars: llm_stage::reading_limits().default_summary_max_chars,
+            tts_summary_detail: crate::tts::summary::Detail::Standard,
+            tts_summary_prompt_template: None,
 
             tts_translate_enabled: true,
             tts_translate_hotkey_config: None,
@@ -1570,6 +1581,8 @@ pub fn save_settings(
         && !limits.max_chars_options.contains(&settings.tts_read_max_chars))
         || (settings.tts_translate_max_chars != 0
             && !limits.max_chars_options.contains(&settings.tts_translate_max_chars))
+        || (settings.tts_summary_max_chars != 0
+            && !limits.max_chars_options.contains(&settings.tts_summary_max_chars))
     {
         return Err("Reading length must use one of the available character limits".to_string());
     }
@@ -1583,7 +1596,8 @@ pub fn save_settings(
     let ui_language_changed = settings.ui_language != current_settings.ui_language;
     let tray_menu_changed = ui_language_changed
         || settings.tts_enabled != current_settings.tts_enabled
-        || settings.tts_translate_enabled != current_settings.tts_translate_enabled;
+        || settings.tts_translate_enabled != current_settings.tts_translate_enabled
+        || settings.tts_summary_enabled != current_settings.tts_summary_enabled;
     if text_changed {
         settings.local_hotword_updated_at = chrono::Utc::now().to_rfc3339();
         log::info!(
@@ -2455,6 +2469,11 @@ mod tests {
 
         assert!(!settings.tts_enabled, "existing values survive");
         assert!(settings.tts_translate_enabled);
+        assert!(!settings.tts_summary_enabled);
+        assert_eq!(settings.tts_summary_max_chars, 32_000);
+        assert!(settings.tts_summary_hotkey_config.is_none());
+        assert!(settings.tts_summary_prompt_template.is_none());
+        assert_eq!(settings.tts_summary_detail, crate::tts::summary::Detail::Standard);
         assert!(settings.tts_translate_hotkey_config.is_none());
         assert_eq!(settings.tts_translate_source_language, "auto");
         assert_eq!(settings.tts_translate_target_language, "en");

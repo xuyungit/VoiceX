@@ -114,6 +114,7 @@ pub enum ReadKind {
     Read,
     /// Translate the text with the LLM, then speak the translation.
     Translate,
+    Summary,
 }
 
 /// Where a read's text came from. Orthogonal to [`ReadKind`]: everything
@@ -183,6 +184,7 @@ impl ReadKind {
         match self {
             ReadKind::Read => "read_selection",
             ReadKind::Translate => "translate_selection",
+            ReadKind::Summary => "summary_selection",
         }
     }
 
@@ -190,6 +192,7 @@ impl ReadKind {
         match self {
             ReadKind::Read => ReadingKind::Read,
             ReadKind::Translate => ReadingKind::Translate,
+            ReadKind::Summary => ReadingKind::Summary,
         }
     }
 }
@@ -197,7 +200,7 @@ impl ReadKind {
 /// What the LLM stage handed back for speaking.
 struct StagedText {
     text: String,
-    llm_invoked: bool,
+    llm_calls: i64,
 }
 
 /// Whether `provider` names one of the network backends. The controller asks
@@ -389,11 +392,12 @@ impl TtsController {
     /// text came from the clipboard, for the same reason.
     fn spawn_hud_driver(
         &self,
+        token: super::CancelToken,
         kind: ReadKind,
         from_clipboard: Arc<AtomicBool>,
         backend: Arc<dyn TtsBackend>,
         failure: Arc<Mutex<Option<String>>>,
-        llm_busy: Arc<AtomicBool>,
+        stage_phase: Arc<Mutex<ReadingPhase>>,
         captions: bool,
     ) {
         let Some(hud) = self.hud() else { return };
@@ -435,16 +439,11 @@ impl TtsController {
                 let mut shown = ReadingPhase::Preparing;
                 let mut shown_source = ReadingSource::Selection;
                 let mut caption: Option<SpeechProgress> = None;
-                while session.is_active() {
+                while !token.is_cancelled() {
+                    let stage = *stage_phase.lock().unwrap();
                     let phase = match backend.status() {
                         TtsStatus::Speaking => ReadingPhase::Speaking,
-                        // The engine is idle both while the selection is
-                        // read and while the LLM works; only the read worker
-                        // knows which, and it says so through the flag.
-                        TtsStatus::Idle if llm_busy.load(Ordering::SeqCst) => {
-                            ReadingPhase::Translating
-                        }
-                        TtsStatus::Idle => ReadingPhase::Preparing,
+                        _ => stage,
                     };
                     // The source changes at most once, when the selection
                     // turns out to be unreadable and the clipboard is read.
@@ -474,6 +473,11 @@ impl TtsController {
                     thread::sleep(HUD_POLL);
                 }
 
+                // A second read may have started inside a single HUD poll.
+                // Never clear its caption or replay the previous error over it.
+                if session.is_active() {
+                    return;
+                }
                 hud.emit_reading(hud_kind, source_of(&from_clipboard), None);
                 // Dictation already owns the window. Hiding here would take the
                 // recording HUD down a moment after it appeared, and the next
@@ -808,8 +812,12 @@ impl TtsController {
         self.handle_request(ReadKind::Translate, ReadTrigger::Hotkey);
     }
 
+    pub fn handle_summary_selection_hotkey(&self) {
+        self.handle_request(ReadKind::Summary, ReadTrigger::Hotkey);
+    }
+
     /// A reading item in the tray menu was chosen. Same single-click
-    /// semantics as the hotkey; the menu greys both items out while a read
+    /// semantics as the hotkey; the menu hides the reading items while a read
     /// is active, so the stop branch is only reached by a click that races
     /// a read starting.
     ///
@@ -836,7 +844,7 @@ impl TtsController {
         }
     }
 
-    /// Either reading request while a session is active stops it, whichever
+    /// Any reading request while a session is active stops it, whichever
     /// kind started it: the user wants silence, not a second read queued
     /// behind the first.
     fn handle_request(&self, kind: ReadKind, trigger: ReadTrigger) {
@@ -1007,14 +1015,15 @@ impl TtsController {
         let stats_token = token.clone();
         self.set_active_backend(Some(backend.clone()));
         let failure: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-        let llm_busy = Arc::new(AtomicBool::new(false));
+        let stage_phase = Arc::new(Mutex::new(ReadingPhase::Preparing));
         let from_clipboard = Arc::new(AtomicBool::new(false));
         self.spawn_hud_driver(
+            token.clone(),
             kind,
             from_clipboard.clone(),
             backend.clone(),
             failure.clone(),
-            llm_busy.clone(),
+            stage_phase.clone(),
             captions,
         );
         let app_for_history = app.clone();
@@ -1088,7 +1097,7 @@ impl TtsController {
                             settings.as_ref(),
                             original.clone(),
                             &token,
-                            &llm_busy,
+                            &stage_phase,
                         ) {
                             Ok(staged) => staged,
                             Err(LlmStageError::Cancelled) => {
@@ -1107,12 +1116,20 @@ impl TtsController {
                                 // does: a hotkey that does nothing at all is
                                 // the worst outcome.
                                 if let Ok(mut slot) = failure.lock() {
-                                    *slot = Some(err.code().to_string());
+                                    *slot = Some(match (kind, err) {
+                                        (ReadKind::Summary, LlmStageError::TooLong { chars, limit }) => {
+                                            format!("summary_limit:{chars}:{limit}")
+                                        }
+                                        (_, err) => err.code().to_string(),
+                                    });
                                 }
                                 token.finish();
                                 return;
                             }
                         };
+                        if token.is_cancelled() {
+                            return;
+                        }
                         if kind == ReadKind::Translate {
                             if let Some(settings) = settings.as_ref() {
                                 retain_translation(
@@ -1131,14 +1148,12 @@ impl TtsController {
                                 ("source", source.as_str().to_string()),
                                 ("backend", backend.name().to_string()),
                                 ("chars", chars.to_string()),
-                                ("llm", staged.llm_invoked.to_string()),
+                                ("llm", (staged.llm_calls > 0).to_string()),
+                                ("llm_calls", staged.llm_calls.to_string()),
                             ],
                         );
-                        // No length gate on the plain path: a cloud backend
-                        // splits an oversized selection into per-request
-                        // pieces itself, so the whole selection is read rather
-                        // than a truncated prefix of it. (Translate has its
-                        // own cap, applied before the LLM call.)
+                        // Input limits were checked before staging. The speech
+                        // backend may still split the finished script into pieces.
                         let mut request = match settings {
                             Some(settings) => voice_request(&settings, staged.text),
                             None => TtsRequest::plain(staged.text),
@@ -1150,7 +1165,7 @@ impl TtsController {
                             Ok(()) => record_read(
                                 kind,
                                 chars,
-                                staged.llm_invoked,
+                                staged.llm_calls,
                                 sync_owns_totals,
                                 &stats_token,
                                 &app_for_stats,
@@ -1215,12 +1230,13 @@ fn stage_text(
     settings: Option<&AppSettings>,
     text: String,
     token: &super::CancelToken,
-    llm_busy: &AtomicBool,
+    stage_phase: &Mutex<ReadingPhase>,
 ) -> Result<StagedText, LlmStageError> {
     if let Some(settings) = settings {
         let limit = match kind {
             ReadKind::Read => settings.tts_read_max_chars,
             ReadKind::Translate => settings.tts_translate_max_chars,
+            ReadKind::Summary => settings.tts_summary_max_chars,
         };
         if limit != 0 {
             let chars = text.chars().count();
@@ -1239,6 +1255,18 @@ fn stage_text(
         }
     }
     match kind {
+        ReadKind::Summary => {
+            if token.is_cancelled() {
+                return Err(LlmStageError::Cancelled);
+            }
+            let settings = settings.ok_or(LlmStageError::Summary("summary_not_configured"))?;
+            if super::summary::direct(&text) {
+                *stage_phase.lock().unwrap() = ReadingPhase::Short;
+                return Ok(StagedText { text, llm_calls: 0 });
+            }
+            let (text, llm_calls) = super::summary::generate(settings, &text, token, stage_phase)?;
+            Ok(StagedText { text, llm_calls })
+        }
         ReadKind::Translate => {
             let Some(settings) = settings else {
                 log_event(
@@ -1253,10 +1281,10 @@ fn stage_text(
                 &settings.tts_translate_target_language,
             );
             let config = build_llm_config_for_key(settings, &settings.tts_llm_provider_key);
-            run_stage("translate", config, &prompt, &text, token, llm_busy).map(|translated| {
+            run_stage("translate", config, &prompt, &text, token, stage_phase).map(|translated| {
                 StagedText {
                     text: translated,
-                    llm_invoked: true,
+                    llm_calls: 1,
                 }
             })
         }
@@ -1264,7 +1292,7 @@ fn stage_text(
             let Some(settings) = settings.filter(|s| s.tts_preprocess_enabled) else {
                 return Ok(StagedText {
                     text,
-                    llm_invoked: false,
+                    llm_calls: 0,
                 });
             };
             let config = build_llm_config_for_key(settings, &settings.tts_llm_provider_key);
@@ -1274,16 +1302,16 @@ fn stage_text(
                 &settings.tts_preprocess_prompt_template,
                 &text,
                 token,
-                llm_busy,
+                stage_phase,
             ) {
                 Ok(cleaned) => Ok(StagedText {
                     text: cleaned,
-                    llm_invoked: true,
+                    llm_calls: 1,
                 }),
                 Err(LlmStageError::Cancelled) => Err(LlmStageError::Cancelled),
                 Err(_) => Ok(StagedText {
                     text,
-                    llm_invoked: false,
+                    llm_calls: 0,
                 }),
             }
         }
@@ -1296,12 +1324,12 @@ fn run_stage(
     prompt: &str,
     text: &str,
     token: &super::CancelToken,
-    llm_busy: &AtomicBool,
+    stage_phase: &Mutex<ReadingPhase>,
 ) -> Result<String, LlmStageError> {
-    llm_busy.store(true, Ordering::SeqCst);
+    *stage_phase.lock().unwrap() = ReadingPhase::Translating;
     let started = std::time::Instant::now();
     let result = llm_stage::run_llm_stage(config, prompt, text, token);
-    llm_busy.store(false, Ordering::SeqCst);
+    *stage_phase.lock().unwrap() = ReadingPhase::Preparing;
     llm_stage::log_stage_result(
         stage,
         text.chars().count(),
@@ -1416,20 +1444,20 @@ fn retain_translation(settings: &AppSettings, source: &str, translated: &str, ap
 fn record_read(
     kind: ReadKind,
     characters: i64,
-    llm_invoked: bool,
+    llm_calls: i64,
     sync_owns_totals: bool,
     token: &super::CancelToken,
     app: &AppHandle,
 ) {
     let spoken_for = wait_for_read_to_end(token);
 
-    let translate = kind == ReadKind::Translate;
     let delta = TtsCounters {
-        read_count: i64::from(!translate),
-        translate_count: i64::from(translate),
+        read_count: i64::from(kind == ReadKind::Read),
+        translate_count: i64::from(kind == ReadKind::Translate),
+        summary_count: i64::from(kind == ReadKind::Summary),
         characters,
         duration_ms: spoken_for.as_millis() as i64,
-        llm_count: i64::from(llm_invoked),
+        llm_count: llm_calls,
     };
     log_event(
         "speak_end",
@@ -2193,10 +2221,60 @@ mod tests {
     }
 
     #[test]
+    fn summary_checks_the_source_limit_then_bypasses_both_models_for_short_prose() {
+        let slot = SessionSlot::default();
+        let token = slot.claim();
+        let phase = std::sync::Mutex::new(super::ReadingPhase::Preparing);
+        let mut settings = AppSettings::default();
+        settings.tts_preprocess_enabled = true;
+        let text = "周五改为线上，时间不变。";
+        let read = |settings: &AppSettings, input: &str|
+            stage_text(ReadKind::Summary, Some(settings), input.into(), &token, &phase);
+        settings.tts_summary_max_chars = text.chars().count();
+        assert!(matches!(read(&settings, &format!("{text} ")), Err(LlmStageError::TooLong { .. })));
+        let short = read(&settings, text).unwrap();
+        assert_eq!(short.text, text);
+        assert_eq!(short.llm_calls, 0);
+        assert_eq!(*phase.lock().unwrap(), super::ReadingPhase::Short);
+        settings.tts_summary_max_chars = 0;
+        assert_eq!(read(&settings, "甲\t6.1\n乙\t5.3").err(), Some(LlmStageError::Summary("summary_not_configured")));
+        token.finish();
+        assert_eq!(read(&settings, text).err(), Some(LlmStageError::Cancelled));
+    }
+
+    // Manual integration probe. Only the explicitly named fixture enters
+    // the reading pipeline. Never take text from a real selection or history.
+    #[test]
+    #[ignore = "requires VOICEX_DB and VOICEX_SUMMARY_SAMPLE, uses configured LLM"]
+    fn live_summary_stage() {
+        use rusqlite::{Connection, OpenFlags};
+        let db = Connection::open_with_flags(
+            std::env::var("VOICEX_DB").unwrap(), OpenFlags::SQLITE_OPEN_READ_ONLY,
+        ).unwrap();
+        let json: String = db.query_row(
+            "SELECT value FROM user_config WHERE key = 'app_settings'", [], |row| row.get(0),
+        ).unwrap();
+        let mut settings: AppSettings = serde_json::from_str(&json).unwrap();
+        if let Ok(detail) = std::env::var("VOICEX_SUMMARY_DETAIL") {
+            settings.tts_summary_detail = serde_json::from_value(serde_json::Value::String(detail)).unwrap();
+        }
+        let sample = std::env::var("VOICEX_SUMMARY_SAMPLE").unwrap();
+        let text = std::fs::read_to_string(sample).unwrap();
+        let slot = SessionSlot::default();
+        let token = slot.claim();
+        let phase = std::sync::Mutex::new(super::ReadingPhase::Preparing);
+        let result = stage_text(ReadKind::Summary, Some(&settings), text, &token, &phase).unwrap();
+        eprintln!("calls={} chars={}", result.llm_calls, result.text.chars().count());
+        if let Ok(output) = std::env::var("VOICEX_SUMMARY_OUTPUT") {
+            std::fs::write(output, result.text).unwrap();
+        }
+    }
+
+    #[test]
     fn an_oversized_selection_is_refused_before_any_llm_call() {
         let slot = SessionSlot::default();
         let token = slot.claim();
-        let busy = AtomicBool::new(false);
+        let busy = std::sync::Mutex::new(super::ReadingPhase::Preparing);
         let settings = AppSettings::default();
         let limit = settings.tts_translate_max_chars;
         let text = "字".repeat(limit + 1);
@@ -2269,7 +2347,7 @@ mod tests {
     fn translate_without_an_api_key_is_not_configured() {
         let slot = SessionSlot::default();
         let token = slot.claim();
-        let busy = AtomicBool::new(false);
+        let busy = std::sync::Mutex::new(super::ReadingPhase::Preparing);
         let settings = AppSettings::default();
         let result = stage_text(
             ReadKind::Translate,
@@ -2280,7 +2358,7 @@ mod tests {
         );
         assert_eq!(result.err(), Some(LlmStageError::NotConfigured));
         assert!(
-            !busy.load(Ordering::SeqCst),
+            *busy.lock().unwrap() == super::ReadingPhase::Preparing,
             "the busy flag never leaks past the stage"
         );
     }
@@ -2289,7 +2367,7 @@ mod tests {
     fn plain_reading_passes_the_text_through_when_preprocessing_is_off() {
         let slot = SessionSlot::default();
         let token = slot.claim();
-        let busy = AtomicBool::new(false);
+        let busy = std::sync::Mutex::new(super::ReadingPhase::Preparing);
         let settings = AppSettings::default();
         assert!(!settings.tts_preprocess_enabled);
         let staged = stage_text(
@@ -2301,7 +2379,7 @@ mod tests {
         )
         .expect("no LLM involved");
         assert_eq!(staged.text, "raw");
-        assert!(!staged.llm_invoked);
+        assert!(staged.llm_calls == 0);
     }
 
     #[test]
@@ -2310,7 +2388,7 @@ mod tests {
         // is the failure that needs no network to reproduce.
         let slot = SessionSlot::default();
         let token = slot.claim();
-        let busy = AtomicBool::new(false);
+        let busy = std::sync::Mutex::new(super::ReadingPhase::Preparing);
         let mut settings = AppSettings::default();
         settings.tts_preprocess_enabled = true;
         let staged = stage_text(
@@ -2322,7 +2400,7 @@ mod tests {
         )
         .expect("falls back to the raw text");
         assert_eq!(staged.text, "raw");
-        assert!(!staged.llm_invoked);
+        assert!(staged.llm_calls == 0);
     }
 
     #[test]
@@ -2330,7 +2408,7 @@ mod tests {
         let slot = SessionSlot::default();
         let token = slot.claim();
         slot.release();
-        let busy = AtomicBool::new(false);
+        let busy = std::sync::Mutex::new(super::ReadingPhase::Preparing);
         let mut settings = AppSettings::default();
         settings.tts_preprocess_enabled = true;
         settings.llm_volcengine_api_key = "key".to_string();

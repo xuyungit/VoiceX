@@ -98,6 +98,10 @@ pub enum ReadingPhase {
     /// The LLM stage (translation or preprocessing) is in flight. Shown
     /// distinctly because it is the one wait that can run for seconds.
     Translating,
+    Summarizing,
+    Extracting(usize, usize),
+    Merging,
+    Short,
     /// Audio is actually coming out.
     Speaking,
 }
@@ -107,6 +111,10 @@ impl ReadingPhase {
         match self {
             ReadingPhase::Preparing => "preparing",
             ReadingPhase::Translating => "translating",
+            ReadingPhase::Summarizing => "summarizing",
+            ReadingPhase::Extracting(..) => "extracting",
+            ReadingPhase::Merging => "merging",
+            ReadingPhase::Short => "short",
             ReadingPhase::Speaking => "speaking",
         }
     }
@@ -118,6 +126,7 @@ impl ReadingPhase {
 pub enum ReadingKind {
     Read,
     Translate,
+    Summary,
 }
 
 impl ReadingKind {
@@ -125,6 +134,7 @@ impl ReadingKind {
         match self {
             ReadingKind::Read => "read",
             ReadingKind::Translate => "translate",
+            ReadingKind::Summary => "summary",
         }
     }
 }
@@ -409,11 +419,15 @@ impl HudService {
         source: ReadingSource,
         phase: Option<ReadingPhase>,
     ) {
-        let payload = json!({
+        let mut payload = json!({
             "phase": phase.map(ReadingPhase::as_str),
             "kind": kind.as_str(),
             "source": source.as_str(),
         });
+        if let Some(ReadingPhase::Extracting(index, total)) = phase {
+            payload["part"] = json!(index);
+            payload["total"] = json!(total);
+        }
         self.cache_event("state:reading", &payload);
         let _ = self.app_handle.emit("state:reading", payload.clone());
         let _ = self.app_handle.emit_to("hud", "state:reading", payload);

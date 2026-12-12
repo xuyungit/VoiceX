@@ -4,6 +4,7 @@ import llmModels from '../shared/llmModels.json'
 import localAsrModels from '../shared/localAsrModels.json'
 import transcribeAsrModels from '../shared/transcribeAsrModels.json'
 import readingLimits from '../shared/readingLimits.json'
+import type { SummaryDetail } from '../utils/summaryReading'
 import { defineStore, acceptHMRUpdate } from 'pinia'
 import { ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
@@ -212,6 +213,11 @@ export interface AppSettings {
     ttsClipboardWhenNoSelection: boolean
     /** Maximum input characters for plain reading; zero means unlimited. */
     ttsReadMaxChars: number
+    ttsSummaryEnabled: boolean
+    ttsSummaryHotkeyConfig: string | null
+    ttsSummaryMaxChars: number
+    ttsSummaryDetail: SummaryDetail
+    ttsSummaryPromptTemplate: string | null
 
     // Translate-and-read: one LLM call between the selection and the engine.
     // `ttsTranslate*` is deliberately not `translation*` — that prefix belongs
@@ -528,6 +534,11 @@ const defaultSettings: AppSettings = {
     ttsClipboardFallback: true,
     ttsClipboardWhenNoSelection: true,
     ttsReadMaxChars: readingLimits.defaultReadMaxChars,
+    ttsSummaryEnabled: false,
+    ttsSummaryHotkeyConfig: null,
+    ttsSummaryMaxChars: readingLimits.defaultSummaryMaxChars,
+    ttsSummaryDetail: 'standard',
+    ttsSummaryPromptTemplate: null,
 
     ttsTranslateEnabled: true,
     ttsTranslateHotkeyConfig: null,

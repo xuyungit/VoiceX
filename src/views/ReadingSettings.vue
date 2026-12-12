@@ -7,8 +7,10 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useSettingsStore } from '../stores/settings'
 import { formatHotkey } from '../utils/hotkey'
-import { buildLlmProviderOptions } from '../utils/llmOptions'
-import { getDefaultPrompt } from '../utils/llmPrompts'
+import { buildLlmProviderOptions, selectedLlmLabel } from '../utils/llmOptions'
+import { getDefaultPrompt, isBuiltInDefaultPrompt } from '../utils/llmPrompts'
+import { detailMarker, summaryDetails, summaryPrompts, summaryTemplateState } from '../utils/summaryReading'
+import ReadingPrompt from '../components/settings/ReadingPrompt.vue'
 import { isMacOS, isWindows } from '../utils/platform'
 import { SEED_TTS_2, SEED_TTS_3, seedTtsModels, buildTtsProviderOptions, type SeedTtsModel, type TtsProviderValue as ProviderValue } from '../utils/ttsOptions'
 import {
@@ -34,8 +36,8 @@ interface ReadSelectionStatus {
   bound: boolean
   enabled: boolean
   conflictsWithDictation: boolean
-  /** Lost to the plain reading key. Only ever set on the translate binding. */
   conflictsWithReading: boolean
+  conflictsWithTranslation: boolean
   display: string | null
 }
 
@@ -73,6 +75,9 @@ const hotkeyStatus = ref<ReadSelectionStatus | null>(null)
 const isRecording = ref(false)
 const translateHotkeyStatus = ref<ReadSelectionStatus | null>(null)
 const isRecordingTranslate = ref(false)
+const summaryHotkeyStatus = ref<ReadSelectionStatus | null>(null)
+const isRecordingSummary = ref(false)
+const recordingHotkey = computed(() => isRecording.value || isRecordingTranslate.value || isRecordingSummary.value)
 const previewLoading = ref(false)
 const previewError = ref('')
 // Speech is in progress. Known because the backend reports the end now; before
@@ -475,6 +480,70 @@ const translateEnabled = computed({
   }
 })
 
+const summaryEnabled = computed({
+  get: () => settingsStore.settings.ttsSummaryEnabled,
+  set: (value: boolean) => {
+    settingsStore.updateSetting('ttsSummaryEnabled', value)
+    void applySummaryHotkey()
+  }
+})
+const summaryDefault = computed(() => summaryPrompts(locale.value).template)
+const summaryTemplate = computed({
+  get: () => settingsStore.settings.ttsSummaryPromptTemplate ?? summaryDefault.value,
+  set: (value: string) => settingsStore.updateSetting('ttsSummaryPromptTemplate', value === summaryDefault.value ? null : value)
+})
+const summaryState = computed(() => summaryTemplateState(summaryTemplate.value))
+const summaryBinding = computed(() => settingsStore.settings.ttsSummaryHotkeyConfig)
+const summaryConflict = computed(() => {
+  const status = summaryHotkeyStatus.value
+  if (status?.conflictsWithDictation) return t('reading.summaryConflictDictation')
+  if (status?.conflictsWithReading) return t('reading.summaryConflictRead')
+  if (status?.conflictsWithTranslation) return t('reading.summaryConflictTranslate')
+  return ''
+})
+const summaryHint = computed(() => {
+  if (summaryState.value === 'custom') return t('reading.detailCustom')
+  if (summaryState.value !== 'linked') return t('reading.promptInvalid')
+  return t('reading.detailHints.' + settingsStore.settings.ttsSummaryDetail)
+})
+
+async function refreshSummaryStatus() {
+  try {
+    summaryHotkeyStatus.value = await invoke<ReadSelectionStatus>('summary_selection_hotkey_status')
+  } catch (error) {
+    console.error('Failed to read summary hotkey status', error)
+  }
+}
+
+async function applySummaryHotkey() {
+  try {
+    summaryHotkeyStatus.value = await invoke<ReadSelectionStatus>('apply_summary_selection_hotkey', {
+      config: summaryBinding.value,
+      enabled: summaryEnabled.value
+    })
+  } catch (error) {
+    console.error('Failed to apply summary hotkey', error)
+  }
+}
+
+async function recordSummaryHotkey() {
+  isRecordingSummary.value = true
+  try {
+    const result = await invoke<{ storage: string }>('record_hotkey')
+    settingsStore.updateSetting('ttsSummaryHotkeyConfig', result.storage)
+    await applySummaryHotkey()
+  } catch (error) {
+    console.error('Hotkey record failed', error)
+  } finally {
+    isRecordingSummary.value = false
+  }
+}
+
+async function clearSummaryHotkey() {
+  settingsStore.updateSetting('ttsSummaryHotkeyConfig', null)
+  await applySummaryHotkey()
+}
+
 const translateSourceLanguage = computed({
   get: () => settingsStore.settings.ttsTranslateSourceLanguage,
   set: (value: string) => settingsStore.updateSetting('ttsTranslateSourceLanguage', value)
@@ -522,6 +591,7 @@ const preprocessPromptTemplate = computed({
 
 // The same list as the LLM page, plus "follow": credentials and model names
 // stay there, this page only picks which one reading uses.
+const activeReadingModel = computed(() => selectedLlmLabel(t, settingsStore.settings, ttsLlmProviderKey.value))
 const llmProviderOptions = computed(() => [
   { label: t('reading.llmFollow'), value: 'follow' },
   ...buildLlmProviderOptions(t, settingsStore.settings.llmCustomEndpoints)
@@ -607,6 +677,7 @@ async function applyTranslateHotkey() {
   } catch (error) {
     console.error('Failed to apply the translate hotkey', error)
   }
+  await refreshSummaryStatus()
 }
 
 async function refreshTranslateHotkeyStatus() {
@@ -637,14 +708,6 @@ async function resetTranslateHotkey() {
   await applyTranslateHotkey()
 }
 
-function resetTranslatePrompt() {
-  translatePromptTemplate.value = getDefaultPrompt('ttsTranslate', resolvedLocale.value)
-}
-
-function resetPreprocessPrompt() {
-  preprocessPromptTemplate.value = getDefaultPrompt('ttsPreprocess', resolvedLocale.value)
-}
-
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value))
 }
@@ -664,7 +727,7 @@ async function applyHotkey() {
   }
   // Reading outranks translate, so this may have taken the translate key
   // away or handed it back.
-  await refreshTranslateHotkeyStatus()
+  await Promise.all([refreshTranslateHotkeyStatus(), refreshSummaryStatus()])
 }
 
 async function startRecording() {
@@ -804,7 +867,7 @@ onMounted(async () => {
   } catch (error) {
     console.error('Failed to read the reading hotkey status', error)
   }
-  await refreshTranslateHotkeyStatus()
+  await Promise.all([refreshTranslateHotkeyStatus(), refreshSummaryStatus()])
   unlistenPreviewEnded = await listen<string | null>('tts:preview_ended', (event) => {
     previewSpeaking.value = false
     if (event.payload) previewError.value = event.payload
@@ -835,11 +898,6 @@ onBeforeUnmount(() => {
          are independent of the engine, which follows as one card together
          with everything that belongs to it. -->
     <SettingsSection :title="t('reading.general')" :help="t('reading.generalSub')">
-      <!-- Both ways of triggering a read, one row each with its own switch.
-           The two keys compete with each other (reading outranks translate)
-           and with dictation, so they and their conflict warnings are read
-           side by side. What a translate-and-read then does with the text is
-           its own card further down. -->
       <SettingRow class="wide-control" :label="t('reading.hotkey')" :help="hotkeyNote">
         <HotkeyField
           :value="isRecording ? t('reading.pressHotkey') : displayHotkey ?? ''"
@@ -848,7 +906,7 @@ onBeforeUnmount(() => {
           @clear="resetHotkey"
         />
         <NButton
-          :disabled="isRecording || !ttsEnabled || !selectionReadingSupported"
+          :disabled="recordingHotkey || !ttsEnabled || !selectionReadingSupported"
           size="small"
           @click="startRecording"
         >
@@ -869,7 +927,7 @@ onBeforeUnmount(() => {
           @clear="resetTranslateHotkey"
         />
         <NButton
-          :disabled="isRecordingTranslate || !translateEnabled || !selectionReadingSupported"
+          :disabled="recordingHotkey || !translateEnabled || !selectionReadingSupported"
           size="small"
           @click="startRecordingTranslate"
         >
@@ -885,8 +943,19 @@ onBeforeUnmount(() => {
         {{ t('reading.translateHotkeyConflictReading') }}
       </div>
 
-      <!-- Applies to both keys above, so it sits under them rather than in
-           either key's own card. -->
+      <SettingRow class="wide-control" :label="t('reading.summaryTitle')" :help="t('reading.summaryHotkeyNote')">
+        <HotkeyField
+          :value="isRecordingSummary ? t('reading.pressHotkey') : formatHotkey(summaryBinding) ?? t('reading.trayOnly')"
+          :empty="!summaryBinding" :recording="isRecordingSummary" :clearable="!!summaryBinding"
+          @clear="clearSummaryHotkey"
+        />
+        <NButton :disabled="recordingHotkey || !summaryEnabled || !selectionReadingSupported" size="small" @click="recordSummaryHotkey">
+          {{ t('reading.record') }}
+        </NButton>
+        <NSwitch v-model:value="summaryEnabled" :disabled="!selectionReadingSupported" />
+      </SettingRow>
+      <div v-if="summaryConflict" class="settings-callout">{{ summaryConflict }}</div>
+
       <SettingRow :label="t('reading.clipboardWhenNoSelection')" :help="t('reading.clipboardWhenNoSelectionNote')">
         <NSwitch
           v-model:value="clipboardWhenNoSelection"
@@ -1157,12 +1226,29 @@ onBeforeUnmount(() => {
           {{ t('reading.previewFailed') }} — {{ previewError }}
         </div>
       </template>
+      <SettingRow :label="t('reading.captions')" :help="t(isEdge ? 'reading.edgeCaptionsNote' : 'reading.captionsNote')">
+        <NSwitch v-model:value="captionsEnabled" />
+      </SettingRow>
     </SettingsSection>
 
-    <!-- Translate-and-read: what happens to the text between the key and the
-         voice. Its switch and hotkey are in the first card next to the plain
-         reading key; its LLM and prompt live here, not on the LLM page,
-         because nothing but reading ever uses them. -->
+    <SettingsSection :title="t('reading.readingModel')">
+      <SettingRow :label="t('reading.llmProvider')" :help="t('reading.llmProviderNote')">
+        <template #status>
+          <div>
+            <div class="reading-model">{{ activeReadingModel }}</div>
+            <NButton text size="tiny" class="inline-link" @click="router.push('/llm-settings')">
+              {{ t('reading.llmProviderLink') }}
+            </NButton>
+          </div>
+        </template>
+        <NSelect
+          v-model:value="ttsLlmProviderKey"
+          :options="llmProviderOptions"
+          size="small"
+        />
+      </SettingRow>
+    </SettingsSection>
+
     <SettingsSection :title="t('reading.lengthTitle')" :help="t('reading.lengthNote')">
       <SettingRow :label="t('reading.readMaxChars')" :help="t('reading.readMaxCharsNote')">
         <NSelect v-model:value="readMaxChars" :options="readingLengthOptions" size="small" />
@@ -1170,6 +1256,28 @@ onBeforeUnmount(() => {
       <SettingRow :label="t('reading.translateMaxChars')" :help="t('reading.translateMaxCharsNote')">
         <NSelect v-model:value="translateMaxChars" :options="readingLengthOptions" size="small" />
       </SettingRow>
+      <SettingRow :label="t('reading.summaryMaxChars')" :help="t('reading.summaryMaxCharsNote')">
+        <NSelect :value="settingsStore.settings.ttsSummaryMaxChars" :options="readingLengthOptions" size="small"
+          @update:value="settingsStore.updateSetting('ttsSummaryMaxChars', $event)" />
+      </SettingRow>
+    </SettingsSection>
+
+    <SettingsSection :title="t('reading.summaryTitle')" :help="t('reading.summaryHelp')">
+      <SettingRow :label="t('reading.detailLevel')">
+        <template #status>{{ summaryHint }}</template>
+        <div class="summary-levels" role="group" :aria-label="t('reading.detailLevel')">
+          <button v-for="level in summaryDetails" :key="level" type="button"
+            :aria-pressed="settingsStore.settings.ttsSummaryDetail === level"
+            :disabled="summaryState !== 'linked'"
+            @click="settingsStore.updateSetting('ttsSummaryDetail', level)">
+            {{ t('reading.details.' + level) }}
+          </button>
+        </div>
+      </SettingRow>
+      <ReadingPrompt v-model="summaryTemplate" :label="t('reading.summaryPrompt')"
+        :help="t('reading.summaryPromptNote', { marker: detailMarker })"
+        :default-text="summaryDefault" :customized="settingsStore.settings.ttsSummaryPromptTemplate !== null"
+        :detail="settingsStore.settings.ttsSummaryDetail" />
     </SettingsSection>
 
     <SettingsSection :title="t('reading.translateTitle')" :help="t('reading.translateSub')">
@@ -1185,21 +1293,6 @@ onBeforeUnmount(() => {
         <NSelect
           v-model:value="translateTargetLanguage"
           :options="languageOptions"
-          size="small"
-        />
-      </SettingRow>
-
-      <SettingRow :label="t('reading.llmProvider')" :help="t('reading.llmProviderNote')">
-        <template #status>
-          <div>
-            <NButton text size="tiny" class="inline-link" @click="router.push('/llm-settings')">
-              {{ t('reading.llmProviderLink') }}
-            </NButton>
-          </div>
-        </template>
-        <NSelect
-          v-model:value="ttsLlmProviderKey"
-          :options="llmProviderOptions"
           size="small"
         />
       </SettingRow>
@@ -1234,22 +1327,10 @@ onBeforeUnmount(() => {
         <NSwitch v-model:value="translateSaveHistory" />
       </SettingRow>
 
-      <SettingRow :label="t('reading.captions')" :help="t(isEdge ? 'reading.edgeCaptionsNote' : 'reading.captionsNote')">
-        <NSwitch v-model:value="captionsEnabled" />
-      </SettingRow>
-
-      <div class="prompt-block">
-        <div class="prompt-header">
-          <div class="prompt-label">
-            <span>{{ t('reading.translatePrompt') }}</span>
-            <HelpTip :text="t('reading.translatePromptNote', { limit: translateMaxChars === 0 ? t('reading.lengthUnlimited') : translateMaxChars })" />
-          </div>
-          <NButton size="small" quaternary @click="resetTranslatePrompt">
-            {{ t('reading.resetPrompt') }}
-          </NButton>
-        </div>
-        <NInput v-model:value="translatePromptTemplate" type="textarea" :rows="10" />
-      </div>
+      <ReadingPrompt v-model="translatePromptTemplate" :label="t('reading.translatePrompt')"
+        :help="t('reading.translatePromptNote', { limit: translateMaxChars === 0 ? t('reading.lengthUnlimited') : translateMaxChars })"
+        :default-text="getDefaultPrompt('ttsTranslate', resolvedLocale)"
+        :customized="!translatePromptTemplate.trim() || !isBuiltInDefaultPrompt('ttsTranslate', translatePromptTemplate)" />
     </SettingsSection>
 
     <SettingsSection :title="t('reading.preprocessTitle')" :help="t('reading.preprocessSub')">
@@ -1257,15 +1338,9 @@ onBeforeUnmount(() => {
         <NSwitch v-model:value="preprocessEnabled" />
       </SettingRow>
 
-      <div v-if="preprocessEnabled" class="prompt-block">
-        <div class="prompt-header">
-          <div class="prompt-label">{{ t('reading.preprocessPrompt') }}</div>
-          <NButton size="small" quaternary @click="resetPreprocessPrompt">
-            {{ t('reading.resetPrompt') }}
-          </NButton>
-        </div>
-        <NInput v-model:value="preprocessPromptTemplate" type="textarea" :rows="8" />
-      </div>
+      <ReadingPrompt v-model="preprocessPromptTemplate" :label="t('reading.preprocessPrompt')"
+        :help="t('reading.preprocessEnabledNote')" :default-text="getDefaultPrompt('ttsPreprocess', resolvedLocale)"
+        :customized="!preprocessPromptTemplate.trim() || !isBuiltInDefaultPrompt('ttsPreprocess', preprocessPromptTemplate)" />
     </SettingsSection>
 
     <SettingsSection v-if="settingsStore.settings.enableDiagnostics" :title="t('reading.diagnostics')" :help="t('reading.diagnosticsSub')">
@@ -1323,27 +1398,35 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.prompt-block {
-  display: flex;
-  flex-direction: column;
-  gap: var(--spacing-sm);
-  padding-top: 12px;
-  border-top: 1px solid var(--color-divider);
+.summary-levels {
+  display: inline-flex;
+  gap: 2px;
+  background: var(--color-bg-hover);
+  padding: 3px;
+  border-radius: var(--radius-sm);
 }
 
-.prompt-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--spacing-md);
+.summary-levels button {
+  padding: 4px 12px;
+  font-size: var(--font-sm);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-secondary);
+  cursor: pointer;
 }
 
-.prompt-label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 500;
+.summary-levels button[aria-pressed="true"] {
+  background: var(--color-field-bg);
   color: var(--color-text-primary);
+  box-shadow: 0 1px 3px #0002;
+}
+
+.summary-levels button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.reading-model {
+  overflow-wrap: anywhere;
 }
 
 .inline-link {

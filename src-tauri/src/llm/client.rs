@@ -55,6 +55,7 @@ pub struct LLMClient {
     config: LLMConfig,
     http: Client,
     provider: Box<dyn LLMProvider>,
+    log_content: bool,
 }
 
 impl LLMClient {
@@ -70,7 +71,14 @@ impl LLMClient {
             config,
             http,
             provider,
+            log_content: true,
         }
+    }
+
+    /// Selected documents must stay out of logs, including debug/diagnostic logs.
+    pub(crate) fn without_content_logging(mut self) -> Self {
+        self.log_content = false;
+        self
     }
 
     /// Correct text using LLM
@@ -102,7 +110,11 @@ impl LLMClient {
 
         let system_prompt = build_system_prompt(prompt_template, dictionary_text, history, options);
         let user_message = format!("原文：\n{}", text);
-        self.dispatch(&system_prompt, &user_message).await
+        let result = self.dispatch(&system_prompt, &user_message).await?;
+        if self.log_content {
+            log_response_text(&result.text);
+        }
+        Ok(result)
     }
 
     /// One system prompt, one user message, the reply. The reading features
@@ -117,9 +129,11 @@ impl LLMClient {
         if !self.config.is_valid() {
             return Err(LLMError::InvalidConfig("Missing API key".to_string()));
         }
-        self.dispatch(system_prompt, user_message)
-            .await
-            .map(|completion| completion.text)
+        let result = self.dispatch(system_prompt, user_message).await?;
+        if self.log_content {
+            log_response_text(&result.text);
+        }
+        Ok(result.text)
     }
 
     async fn dispatch(
@@ -288,7 +302,7 @@ impl LLMClient {
         let request_body =
             serde_json::to_vec(payload).map_err(|e| LLMError::InvalidRequest(e.to_string()))?;
         let body_preview = String::from_utf8_lossy(&request_body);
-        let llm_diag = llm_diag_enabled();
+        let llm_diag = self.log_content && llm_diag_enabled();
 
         log::info!(
             "LLM request provider={} model={} api_mode={:?} endpoint={}",
@@ -305,8 +319,10 @@ impl LLMClient {
             log::info!("LLM diag request auth={auth}");
             log::info!("LLM diag request body: {}", preview(&body_preview));
         }
-        log::debug!("LLM request auth={auth}");
-        log::debug!("LLM request body: {}", body_preview);
+        if self.log_content {
+            log::debug!("LLM request auth={auth}");
+            log::debug!("LLM request body: {}", body_preview);
+        }
 
         let started_at = Instant::now();
         let mut req_builder = self
@@ -374,7 +390,9 @@ impl LLMClient {
         if llm_diag {
             log::info!("LLM diag response body: {}", preview(&body_text));
         }
-        log::debug!("LLM response body: {}", body_text);
+        if self.log_content {
+            log::debug!("LLM response body: {}", body_text);
+        }
 
         if !status.is_success() {
             return Err(LLMError::HttpStatus {
@@ -627,7 +645,6 @@ fn anthropic_reply_text(parsed: AnthropicResponse) -> Result<String, LLMError> {
         .trim()
         .to_string();
     let result = (!text.is_empty()).then_some(text);
-    log_response_text(&result);
     result.ok_or(LLMError::EmptyResponse)
 }
 
@@ -742,7 +759,6 @@ fn extract_chat_response_text(parsed: &ChatResponse) -> Option<String> {
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string());
 
-    log_response_text(&content);
     content
 }
 
@@ -763,7 +779,6 @@ fn extract_gemini_response_text(parsed: &GeminiResponse) -> Option<String> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
-    log_response_text(&content);
     content
 }
 
@@ -782,7 +797,6 @@ fn extract_responses_output(output: Option<&[ResponsesOutputItem]>) -> Option<St
         .to_string();
 
     let result = (!text.is_empty()).then_some(text);
-    log_response_text(&result);
     result
 }
 
@@ -939,7 +953,6 @@ fn parse_responses_sse_with_usage(body: &str) -> Result<(Option<String>, LlmUsag
     } else {
         Some(delta_output.trim().to_string())
     };
-    log_response_text(&result);
     Ok((result, usage))
 }
 
@@ -961,11 +974,7 @@ fn extract_responses_output_from_value(value: &Value) -> Option<String> {
         .and_then(extract_responses_output_from_value)
 }
 
-fn log_response_text(text: &Option<String>) {
-    let Some(text) = text else {
-        return;
-    };
-
+fn log_response_text(text: &str) {
     if llm_diag_enabled() {
         log::info!("LLM diag response text: {}", preview(text));
     }

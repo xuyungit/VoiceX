@@ -95,6 +95,7 @@ export const finalText = (record: HistoryRecord) => record.editedText ?? record.
 export interface TtsCounters {
     readCount: number
     translateCount: number
+    summaryCount: number
     characters: number
     durationMs: number
     llmCount: number
@@ -111,6 +112,7 @@ export interface UsageStats {
 const emptyTtsCounters = (): TtsCounters => ({
     readCount: 0,
     translateCount: 0,
+    summaryCount: 0,
     characters: 0,
     durationMs: 0,
     llmCount: 0

@@ -15,7 +15,7 @@ English | [中文](./README.md)
   <img src="assets/screenshots/hud-waiting.png" alt="VoiceX waiting HUD: ice-blue dual-arc soft halo while waiting for recognition" width="80" />
 </p>
 
-VoiceX is a cross-platform voice workspace for your desktop: dictate, translate, and listen in any app. Press a hotkey and speak; the recognized text (optionally corrected or translated by an LLM) is typed into the app you are using and kept in your history. In the other direction, it reads selected text aloud, optionally translating it first.
+VoiceX is a cross-platform voice workspace for your desktop: dictate, translate, and listen in any app. Press a hotkey and speak; the recognized text (optionally corrected or translated by an LLM) is typed into the app you are using and kept in your history. In the other direction, it reads selected text aloud, optionally translating or summarizing it first.
 
 Screenshots show the current interface. Overview core totals use real cumulative statistics; the 52-week activity grid, app breakdown, history, device names, and other settings are demo data, with no personal dictations or API keys.
 
@@ -26,7 +26,7 @@ Screenshots show the current interface. Overview core totals use real cumulative
 - **One hotkey, three gestures** — tap for hands-free dictation, hold for push-to-talk, double-tap to translate.
 - **Unified luminous HUD** — a compact always-on-top capsule with calm optical feedback: a hollow soft halo expands with your voice while recording, gives way to a centered bottom acoustic horizon once streaming words appear (white for confirmed, grey for pending), shifts to an ice-blue dual-arc halo while waiting for recognition, and fades out cleanly once typed.
 - **LLM post-processing** — optionally have an LLM correct or translate the result, with customizable prompts that use your dictionary.
-- **Read and translate-and-read** — select text in any app; one hotkey reads it aloud, another translates it first, with sentence-by-sentence captions.
+- **Read aloud** — listen to the original, a translation or a summary of text selected in any app, with sentence-by-sentence captions.
 - **Smart text input** — paste through the clipboard (your clipboard is restored afterwards) or simulate typing, configurable per app.
 - **History & statistics** — browse every dictation by date, edit the final text, replay audio, and re-transcribe with another engine.
 - **Cross-device sync** — a self-hosted sync server shares history across your computers.
@@ -127,7 +127,7 @@ The hold threshold and double-tap window are adjustable. Press **Escape** at any
 
 **Mute while recording** (optional, off by default): enable it under Input → Microphone to mute the default system output while you dictate and restore it afterwards. Only the mute switch changes, not the volume, and players keep playing, so music no longer leaks into the microphone. Devices that were already muted are left alone; outputs that cannot be muted by software (such as HDMI on macOS) are flagged on the settings page.
 
-## Reading and translate-and-read
+## Reading, translation and summaries
 
 Select text in **any application** and press a hotkey to hear it:
 
@@ -135,8 +135,13 @@ Select text in **any application** and press a hotkey to hear it:
 |---|---|
 | **⌥⌘R** Read (Windows: Ctrl + Alt + Win + R) | Reads the selection aloud |
 | **⌥⌘T** Translate and read (Windows: Ctrl + Alt + Win + T) | An LLM translates the selection into the target language (English by default), then it is read aloud. Text already in the target language is tidied, not translated |
+| **Read summary** (off by default, no shortcut assigned) | Enable in Reading settings, then choose **Read Summary** in the tray or assign a shortcut. Short, plain messages are read directly. Articles, tables and technical reports are summarized first |
 
-Press either reading key again, or **Escape**, to stop. You can also choose **Read Aloud** or **Read Translation** from the tray menu; while reading, the menu offers **Stop Reading** instead.
+All three modes prefer the selection. If there is no selection or the app cannot provide it, VoiceX can use the current clipboard text when enabled. The HUD indicates the source before playback. Press any reading shortcut, **Escape**, or **Stop Reading** in the tray to stop generation or playback.
+
+**Read summary** defaults to Standard, retaining main points, evidence and important qualifications. Choose Brief or Detailed to change the depth. If a model rejects a long input for exceeding its context limit, VoiceX may extract facts in parts before preparing one script. A failed summary stops playback. Check important figures against the original as models can miss details.
+
+All three prompt editors start collapsed. Expand **Summary prompt** to edit the full template, preview it or restore the default. Keep `{{DETAIL}}` to include the selected level or remove it to control length yourself. For documents split into parts the template governs the final script. Summary templates stay on this device.
 
 Engines that report progress show each sentence as a large caption:
 
@@ -151,7 +156,7 @@ Engines that report progress show each sentence as a large caption:
   </picture>
 </p>
 
-Translate-and-read has its own target language, LLM, and voice options, plus switches for copying translations, keeping history, and showing captions:
+Translation, summaries and tidying share the reading LLM. The caption switch is in the speech engine settings. Translation has its own target language, voice, clipboard and history settings.
 
 <p align="center">
   <picture>
@@ -162,10 +167,10 @@ Translate-and-read has its own target language, LLM, and voice options, plus swi
 
 | | Detail |
 |---|---|
-| **What is read** | The selected text, read directly where possible; otherwise VoiceX simulates a copy and restores your clipboard afterwards (the "compatibility mode" Safari and VS Code need). With nothing selected, the clipboard's text is read instead and the HUD says so. Password fields and content a password manager hides are never read |
+| **What is read** | The selected text, read directly where possible; otherwise VoiceX simulates a copy and restores your clipboard afterwards (the "compatibility mode" Safari and VS Code need). Password fields and content a password manager hides are never read |
 | **Captions** | On by default, up to two lines, above the Dock or taskbar. The system voice reports no progress, so it shows the compact HUD instead |
-| **Translate and read** | Its own LLM choice and optional voices per target language. A failed translation is reported on the HUD and **never falls back to reading the untranslated text**. Source and translation are kept in local history by default (no audio, not synced), and the translation can also be copied to the clipboard |
-| **Length limit** | Set separately for plain reading and translate-and-read under **Reading length**: unlimited, or 4K–128K characters (spaces and line breaks count; 1K = 1000 characters). Plain reading is unlimited by default, translate-and-read 16K. Text over the limit is reported on the HUD rather than truncated; tidy-before-reading uses the plain-reading limit |
+| **Translate and read** | Optional voices per target language. A failed translation is reported on the HUD and **never falls back to reading the untranslated text**. Source and translation are kept in local history by default (no audio, not synced), and the translation can also be copied to the clipboard |
+| **Length limit** | Set each mode’s input limit under **Reading length**. Choose unlimited or 4K–128K characters (spaces and line breaks count; 1K = 1000 characters). The defaults are unlimited for plain reading, 16K for translation and 32K for summaries. Text over the limit is reported on the HUD rather than truncated; tidy-before-reading uses the plain-reading limit |
 | **Tidy before reading** (optional) | An LLM strips Markdown, HTML markup, and links first so only the prose is read; tables copied from web pages are read as sentences. If tidying fails, the original is read |
 | **Yields to dictation** | Starting dictation stops reading, so the microphone never records the speech |
 
@@ -207,10 +212,10 @@ The output defaults to the input filename plus `.mp3` (such as `notes.md.mp3`); 
 
 ### Where the text goes
 
-- On macOS the default **system voice runs entirely on your Mac**; the text never leaves it. On Windows the default Edge online speech sends the text to Microsoft's online service.
+- On macOS the default **system voice synthesizes speech on your Mac**. On Windows the default Edge online speech sends the text to Microsoft's online service.
 - With a cloud engine selected, **the text being read is sent to that provider** for synthesis; the settings page says so.
-- Translate-and-read and tidy-before-reading also send the text to the chosen LLM provider.
-- Plain reads store **no** text or audio. Translate-and-read keeps the source and translation in local history by default (this can be switched off), never uploaded by sync. Logs record lengths, the target app, and error codes, never the text.
+- Translation, summaries and tidying send the selection or current clipboard text to the reading LLM. Cloud voices receive the generated script. Short direct reads skip the LLM and send the original to the selected voice.
+- Plain reads and summaries store **no** text or audio. Translate-and-read keeps the source and translation in local history by default (this can be switched off), never uploaded by sync. Logs record lengths, the target app, and error codes, never the text.
 
 ## Speech recognition engines
 

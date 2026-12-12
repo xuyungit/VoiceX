@@ -26,6 +26,7 @@ pub mod mac_system;
 pub mod mimo;
 pub mod playback;
 pub mod render;
+pub mod summary;
 pub mod volcengine;
 
 use std::sync::atomic::{AtomicU64, Ordering};

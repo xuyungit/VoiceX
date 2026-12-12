@@ -1,4 +1,4 @@
-import type { CustomLlmEndpoint } from '../stores/settings'
+import type { AppSettings, CustomLlmEndpoint } from '../stores/settings'
 import llmModels from '../shared/llmModels.json'
 
 type ProviderOption<T extends string> = {
@@ -20,6 +20,15 @@ type Translate = (key: string) => string
 
 export const LLM_PROVIDER_VALUES = ['volcengine', 'openai', 'qwen', 'deepseek', 'gemini', 'anthropic', 'custom'] as const
 export type LlmProviderValue = typeof LLM_PROVIDER_VALUES[number]
+
+export const LLM_MODEL_FIELDS = {
+  volcengine: 'llmVolcengineModel',
+  openai: 'llmOpenaiModel',
+  qwen: 'llmQwenModel',
+  deepseek: 'llmDeepseekModel',
+  gemini: 'llmGeminiModel',
+  anthropic: 'llmAnthropicModel'
+} as const satisfies Record<Exclude<LlmProviderValue, 'custom'>, keyof AppSettings>
 
 export const LLM_API_MODE_VALUES = ['chat_completions', 'responses', 'gemini'] as const
 export type LlmApiModeValue = typeof LLM_API_MODE_VALUES[number]
@@ -126,6 +135,21 @@ export function providerSelectionKey(
   const active = endpoints.find((endpoint) => endpoint.id === activeEndpointId)
   const id = active?.id ?? endpoints[0]?.id ?? ''
   return `${CUSTOM_ENDPOINT_PREFIX}${id}`
+}
+
+/** The model actually used by a selection, including a named endpoint or Follow. */
+export function selectedLlmLabel(t: Translate, settings: AppSettings, selection: string): string {
+  const key = !selection || selection === 'follow'
+    ? providerSelectionKey(settings.llmProviderType, settings.llmCustomEndpoints, settings.llmActiveCustomEndpointId)
+    : selection
+  const builtin = BUILTIN_PROVIDER_LABEL_KEYS.find(item => item.value === key)
+  if (builtin) {
+    return [t(builtin.key), settings[LLM_MODEL_FIELDS[builtin.value]]].filter(Boolean).join(' · ')
+  }
+  const endpoint = settings.llmCustomEndpoints.find(item => CUSTOM_ENDPOINT_PREFIX + item.id === key)
+  return endpoint
+    ? [endpoint.name.trim() || t('llm.customEndpointUnnamed'), endpoint.model].filter(Boolean).join(' · ')
+    : ''
 }
 
 export function buildLlmApiModeOptions(t: Translate): Array<ProviderOption<LlmApiModeValue>> {

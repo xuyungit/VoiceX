@@ -3,13 +3,39 @@ import { createServer, type ViteDevServer } from 'vite'
 import llmModels from '../shared/llmModels.json'
 import asrModels from '../shared/asrModels.json'
 import { useSettingsStore } from './settings'
-import { buildReasoningEffortOptions } from '../utils/llmOptions'
+import { buildReasoningEffortOptions, selectedLlmLabel } from '../utils/llmOptions'
 import { buildAsrProviderOptions } from '../utils/providerOptions'
+
+export function checkReadingModelLabel() {
+  const pinia = createPinia()
+  try {
+    const { settings } = useSettingsStore(pinia)
+    const label = (key: string) => selectedLlmLabel(name => name, settings, key)
+    settings.llmProviderType = 'qwen'
+    if (!label('follow').includes(settings.llmQwenModel) || !label('openai').includes(settings.llmOpenaiModel)) {
+      throw new Error('Reading settings should resolve the selected model')
+    }
+    settings.llmCustomEndpoints = [{
+      id: 'local', name: 'Local', model: 'test-model', apiMode: 'chat_completions',
+      apiKey: 'secret', baseUrl: '', reasoningEffort: '', extraBody: ''
+    }]
+    if (label('custom:local') !== 'Local · test-model' || label('custom:deleted') !== '') {
+      throw new Error('A named endpoint should display only its name and model')
+    }
+  } finally {
+    disposePinia(pinia)
+  }
+}
 
 export function checkSettingsDefaults() {
   const pinia = createPinia()
   try {
     const { settings } = useSettingsStore(pinia)
+    if (settings.ttsSummaryEnabled || settings.ttsSummaryHotkeyConfig !== null ||
+      settings.ttsSummaryMaxChars !== 32000 || settings.ttsSummaryDetail !== 'standard' ||
+      settings.ttsSummaryPromptTemplate !== null) {
+      throw new Error('Summary reading should be opt-in, unbound, and use the built-in standard prompt')
+    }
     if (settings.ttsProviderType !== 'system') {
       throw new Error('Read aloud must default to the system voice on macOS')
     }

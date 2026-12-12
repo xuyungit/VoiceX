@@ -401,6 +401,7 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
                 Ok((
                     r.get::<_, String>(0)?,
                     TtsTotalsPayload {
+                        summary_count: 0, // v1 had no summary mode
                         read_count: r.get(1)?,
                         translate_count: r.get(2)?,
                         characters: r.get(3)?,
@@ -604,6 +605,7 @@ pub fn run_migration(cfg: &MigrationConfig) -> Result<MigrationOutcome, StorageE
                             ai_correction_count: 0,
                         },
                         TtsTotalsPayload {
+                            summary_count: 0, // v1 had no summary mode
                             read_count: r.get(4)?,
                             translate_count: r.get(5)?,
                             characters: r.get(6)?,

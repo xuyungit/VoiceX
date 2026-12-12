@@ -421,6 +421,7 @@ async fn put_tts_usage(
         "deviceId": device_id,
         "readCount": totals.read_count,
         "translateCount": totals.translate_count,
+        "summaryCount": totals.summary_count,
         "characters": totals.characters,
         "durationMs": totals.duration_ms,
         "llmCount": totals.llm_count,

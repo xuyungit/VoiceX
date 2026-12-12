@@ -14,6 +14,7 @@ import {
   buildReasoningEffortOptions,
   isOfficialOpenAiBaseUrl,
   providerSelectionKey,
+  LLM_MODEL_FIELDS,
   ADD_CUSTOM_ENDPOINT_VALUE,
   CUSTOM_ENDPOINT_PREFIX,
   type LlmProviderValue
@@ -319,12 +320,12 @@ const llmProbeError = ref('')
 
 const isOfficialOpenai = computed(() => isOfficialOpenAiBaseUrl(llmOpenaiBaseUrl.value))
 const builtInModels = {
-  volcengine: { field: 'llmVolcengineModel', baseUrl: llmVolcengineBaseUrl, apiKey: llmVolcengineApiKey },
-  openai: { field: 'llmOpenaiModel', baseUrl: llmOpenaiBaseUrl, apiKey: llmOpenaiApiKey },
-  qwen: { field: 'llmQwenModel', baseUrl: llmQwenBaseUrl, apiKey: llmQwenApiKey },
-  deepseek: { field: 'llmDeepseekModel', baseUrl: llmDeepseekBaseUrl, apiKey: llmDeepseekApiKey },
-  gemini: { field: 'llmGeminiModel', baseUrl: llmModels.geminiBaseUrl, apiKey: llmGeminiApiKey },
-  anthropic: { field: 'llmAnthropicModel', baseUrl: llmAnthropicBaseUrl, apiKey: llmAnthropicApiKey }
+  volcengine: { field: LLM_MODEL_FIELDS.volcengine, baseUrl: llmVolcengineBaseUrl, apiKey: llmVolcengineApiKey },
+  openai: { field: LLM_MODEL_FIELDS.openai, baseUrl: llmOpenaiBaseUrl, apiKey: llmOpenaiApiKey },
+  qwen: { field: LLM_MODEL_FIELDS.qwen, baseUrl: llmQwenBaseUrl, apiKey: llmQwenApiKey },
+  deepseek: { field: LLM_MODEL_FIELDS.deepseek, baseUrl: llmDeepseekBaseUrl, apiKey: llmDeepseekApiKey },
+  gemini: { field: LLM_MODEL_FIELDS.gemini, baseUrl: llmModels.geminiBaseUrl, apiKey: llmGeminiApiKey },
+  anthropic: { field: LLM_MODEL_FIELDS.anthropic, baseUrl: llmAnthropicBaseUrl, apiKey: llmAnthropicApiKey }
 } as const
 
 const selectedModel = computed({
