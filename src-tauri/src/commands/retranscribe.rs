@@ -10,17 +10,16 @@ use tokio_util::sync::CancellationToken;
 
 use crate::asr::{transcribe_audio_path, transcribe_audio_path_detailed, AsrConfig};
 use crate::commands::settings::AppSettings;
-use crate::foreground_app::{
-    detect_foreground_app, is_clipboard_bridge_target, match_text_injection_override,
-};
+use crate::foreground_app::detect_foreground_app;
 use crate::injector::{
-    inject_serialized_with_resolver, InjectionGuard, TextInjectionMode, TextInjector,
+    inject_serialized_with_resolver, InjectionGuard, TextInjectionMode,
 };
 use crate::llm::LLMClient;
 use crate::services::{
     history_service::HistoryService,
     llm_service::{build_llm_config_from_settings, CorrectionRequest},
     post_processing_service::PostProcessingService,
+    text_injection_service::InjectionOptions,
 };
 use crate::state::ProcessingIntent;
 use crate::storage;
@@ -179,29 +178,12 @@ pub async fn replay_history_injection(
         }
         crate::app_icons::record_foreground_app_async(&target_app);
 
-        let matched_override =
-            match_text_injection_override(&target_app, &settings.text_injection_overrides);
-        let injection_mode = matched_override
-            .map(|override_item| TextInjectionMode::from_str(&override_item.mode))
-            .unwrap_or_else(|| TextInjectionMode::from_str(&settings.text_injection_mode));
-        // Only overrides explicitly marked `skip_clipboard_restore` (targets that
-        // bridge the clipboard over a variable-latency channel, e.g. remote-desktop
-        // clients) keep the injected text on the clipboard; ordinary override
-        // targets get the normal backup → paste → restore behavior.
-        let skip_clipboard_restore_for_override = matched_override
-            .map(|override_item| override_item.skip_clipboard_restore)
-            .unwrap_or(false);
-        let clipboard_bridge =
-            is_clipboard_bridge_target(&target_app, skip_clipboard_restore_for_override);
-        // Clipboard-bridge targets additionally need the focus round-trip:
-        // their Mac-side client only announces the clipboard when it becomes
-        // active again, so we bounce activation through VoiceX before pasting
-        // (macOS only; injectors on other platforms ignore the pid).
-        let focus_roundtrip_pid = if skip_clipboard_restore_for_override {
-            Some(target_app.process_id)
-        } else {
-            None
-        };
+        let (options, matched_override) = InjectionOptions::for_app(
+            Some(&target_app),
+            TextInjectionMode::from_str(&settings.text_injection_mode),
+            &settings.text_injection_overrides,
+        );
+        let injection_mode = options.mode;
 
         log::info!(
             "Replay injection target captured: display_name={:?}, process_name={:?}, bundle_id={:?}, pid={}, mode={:?}, override_match={:?}, clipboard_bridge={}",
@@ -210,8 +192,8 @@ pub async fn replay_history_injection(
             target_app.bundle_id,
             target_app.process_id,
             injection_mode,
-            matched_override.map(|override_item| override_item.app_name.clone()),
-            clipboard_bridge
+            matched_override,
+            options.clipboard_bridge
         );
         log::info!(
             "Replay injecting final text (len={}, intent={:?})",
@@ -223,11 +205,7 @@ pub async fn replay_history_injection(
         let injection_cancel = cancel.clone();
         let guard = InjectionGuard::new(move || injection_cancel.is_cancelled());
         tauri::async_runtime::spawn_blocking(move || {
-            inject_serialized_with_resolver(&final_text, guard, || {
-                TextInjector::with_mode(injection_mode, skip_clipboard_restore_for_override)
-                    .with_clipboard_bridge(clipboard_bridge)
-                    .with_focus_roundtrip_target(focus_roundtrip_pid)
-            })
+            inject_serialized_with_resolver(&final_text, guard, || options.injector())
         })
         .await
         .map_err(|err| format!("注入任务失败: {err}"))?

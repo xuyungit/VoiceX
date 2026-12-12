@@ -7,6 +7,7 @@ use crate::{
         refinement::PostRecordingRefineProvider,
     },
     services::llm_service::{LlmCorrectionResult, LlmService},
+    services::text_injection_service::{InjectionOptions, TextInjectionService},
     state::{AppState, HotkeySessionState, ProcessingIntent},
 };
 
@@ -387,7 +388,6 @@ impl SessionController {
         let text = state.session_final_text.clone();
         let default_mode =
             crate::injector::TextInjectionMode::from_str(&settings.text_injection_mode);
-        let text_injection_overrides = settings.text_injection_overrides.clone();
         let duration_ms = state.session_duration_ms;
         let audio_path = state
             .session_audio_path
@@ -437,7 +437,7 @@ impl SessionController {
         state.transcript_text = text.clone();
         self.emit_transcript(&text, true);
         state.injection_in_progress = true;
-        let correction = LlmService::for_dictation(settings, &text, intent);
+        let correction = LlmService::for_dictation(settings.clone(), &text, intent);
         state.is_correcting = correction.is_some();
         if state.is_correcting {
             self.cancel_auto_hide();
@@ -550,7 +550,7 @@ impl SessionController {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             let (post_edit_tx, post_edit_rx) = std::sync::mpsc::sync_channel(1);
             let inject_handle =
-                crate::services::text_injection_service::TextInjectionService::new()
+                TextInjectionService::new()
                     .inject_background_guarded(
                         final_text.clone(),
                         injection_guard,
@@ -571,36 +571,11 @@ impl SessionController {
                                     None
                                 }
                             };
-                            let matched_override = target_app.as_ref().and_then(|app| {
-                                crate::foreground_app::match_text_injection_override(
-                                    app,
-                                    &text_injection_overrides,
-                                )
-                            });
-                            let mode = matched_override
-                                .map(|item| crate::injector::TextInjectionMode::from_str(&item.mode))
-                                .unwrap_or(default_mode);
-                            let skip_clipboard_restore = matched_override
-                                .map(|item| item.skip_clipboard_restore)
-                                .unwrap_or(false);
-                            // Keep the longer bridge wait for known remote-desktop clients,
-                            // explicit bridge overrides, or when the destination could not be
-                            // identified at all.
-                            let clipboard_bridge = target_app
-                                .as_ref()
-                                .map(|app| {
-                                    crate::foreground_app::is_clipboard_bridge_target(
-                                        app,
-                                        skip_clipboard_restore,
-                                    )
-                                })
-                                .unwrap_or(true);
-                            // Remote clipboard bridges still need their
-                            // activation round-trip before the paste shortcut.
-                            let focus_roundtrip_pid = target_app
-                                .as_ref()
-                                .filter(|app| skip_clipboard_restore && !app.is_self)
-                                .map(|app| app.process_id);
+                            let (options, matched_override) = InjectionOptions::for_app(
+                                target_app.as_ref(),
+                                default_mode,
+                                &settings.text_injection_overrides,
+                            );
                             log::info!(
                                 "Injection destination: app={:?}, pid={:?}, mode={:?}, override_match={:?}, clipboard_bridge={}",
                                 target_app.as_ref().and_then(|app| app
@@ -608,14 +583,14 @@ impl SessionController {
                                     .as_deref()
                                     .or(app.process_name.as_deref())),
                                 target_app.as_ref().map(|app| app.process_id),
-                                mode,
-                                matched_override.map(|item| item.app_name.as_str()),
-                                clipboard_bridge
+                                options.mode,
+                                matched_override,
+                                options.clipboard_bridge
                             );
                             let resolved = target_app.as_ref().map(|app| crate::injector::ResolvedApp {
                                 process_id: app.process_id,
                                 app_name: app.display_name.clone().or_else(|| app.process_name.clone()),
-                                remote_bridge: clipboard_bridge,
+                                remote_bridge: options.clipboard_bridge,
                                 target_app: app.to_target_app_identity(),
                             });
                             #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -633,9 +608,7 @@ impl SessionController {
                                     crate::post_edit::coordinator::skipped(post_edit_attempt, Reason::TargetUnavailable);
                                 }
                             }
-                            (crate::injector::TextInjector::with_mode(mode, skip_clipboard_restore)
-                                .with_clipboard_bridge(clipboard_bridge)
-                                .with_focus_roundtrip_target(focus_roundtrip_pid), resolved)
+                            (options.injector(), resolved)
                         },
                     );
             // Wait for the blocking injection to complete before signalling InjectDone.
