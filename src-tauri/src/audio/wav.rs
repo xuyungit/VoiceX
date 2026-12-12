@@ -75,6 +75,51 @@ pub(crate) fn parse_pcm16(bytes: &[u8]) -> Result<Pcm16<'_>, String> {
     Err("Missing WAV data chunk".into())
 }
 
+// The RIFF size field excludes the first eight bytes and includes 36 bytes
+// of WAVE, fmt and data headers before the samples.
+pub(super) const MAX_DATA_LEN: usize = u32::MAX as usize - 36;
+
+pub(super) fn pcm16_header(
+    sample_rate: u32,
+    channels: u16,
+    len: usize,
+) -> Result<[u8; 44], String> {
+    let align = channels
+        .checked_mul(2)
+        .filter(|&v| v != 0)
+        .ok_or("Invalid WAV channel count")?;
+    let byte_rate = sample_rate
+        .checked_mul(u32::from(align))
+        .filter(|&v| v != 0)
+        .ok_or("Invalid WAV sample rate")?;
+    if len > MAX_DATA_LEN {
+        return Err("PCM data exceeds RIFF size limit".into());
+    }
+    if !len.is_multiple_of(usize::from(align)) {
+        return Err("Incomplete WAV audio frame".into());
+    }
+    let data_len = len as u32;
+    let mut header = [0u8; 44];
+    header[..4].copy_from_slice(b"RIFF");
+    header[4..8].copy_from_slice(&(36 + data_len).to_le_bytes());
+    header[8..16].copy_from_slice(b"WAVEfmt ");
+    header[16..20].copy_from_slice(&16u32.to_le_bytes());
+    header[20..22].copy_from_slice(&1u16.to_le_bytes()); // PCM
+    header[22..24].copy_from_slice(&channels.to_le_bytes());
+    header[24..28].copy_from_slice(&sample_rate.to_le_bytes());
+    header[28..32].copy_from_slice(&byte_rate.to_le_bytes());
+    header[32..34].copy_from_slice(&align.to_le_bytes());
+    header[34..36].copy_from_slice(&16u16.to_le_bytes());
+    header[36..40].copy_from_slice(b"data");
+    header[40..].copy_from_slice(&data_len.to_le_bytes());
+    Ok(header)
+}
+
+pub(crate) fn encode_mono_16k(pcm: &[u8]) -> Result<Vec<u8>, String> {
+    let header = pcm16_header(16_000, 1, pcm.len())?;
+    Ok([header.as_slice(), pcm].concat())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,5 +192,24 @@ mod tests {
             invalid[index] = value;
             assert!(parse_pcm16(&riff(&[&invalid, DATA])).is_err());
         }
+    }
+
+    #[test]
+    fn writer_matches_independent_pcm16_headers() {
+        let stereo = riff(&[FMT, DATA]);
+        assert_eq!(&pcm16_header(16_000, 2, 8).unwrap(), &stereo[..44]);
+        let mono = b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\0\x7d\0\0\x02\0\x10\0data\x04\0\0\0\xff\x7f\0\x80";
+        assert_eq!(encode_mono_16k(&mono[44..]).unwrap(), mono);
+    }
+
+    #[test]
+    fn rejects_partial_frames_and_unrepresentable_sizes_without_allocating_audio() {
+        assert!(pcm16_header(16_000, 2, 2).is_err());
+        assert!(pcm16_header(0, 1, 0).is_err());
+        assert!(pcm16_header(16_000, 0, 0).is_err());
+        assert!(pcm16_header(16_000, u16::MAX, 0).is_err());
+        assert!(pcm16_header(u32::MAX, 1, 0).is_err());
+        assert!(pcm16_header(16_000, 1, MAX_DATA_LEN - 1).is_ok());
+        assert!(pcm16_header(16_000, 1, MAX_DATA_LEN + 1).is_err());
     }
 }

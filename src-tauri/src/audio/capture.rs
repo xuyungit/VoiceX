@@ -5,7 +5,7 @@
 
 use std::{
     fs::File,
-    io::{Seek, SeekFrom, Write},
+    io::{Seek, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -30,7 +30,7 @@ use super::{
     device::{device_name, AudioInputDeviceManager},
     recording_meter::RecordingSpectrum,
     resample::LinearResampler,
-    AudioChunker, MicrophoneLevel,
+    wav, AudioChunker, MicrophoneLevel,
 };
 
 /// Bounded frame backlog between the real-time cpal audio callback and the
@@ -327,7 +327,14 @@ impl AudioCaptureWorker {
         }
 
         if let Some(wav) = self.wav_sink.as_mut() {
-            let _ = wav.write(&self.pcm_scratch);
+            if let Err(error) = wav.write(&self.pcm_scratch) {
+                log::error!(
+                    "Failed to write debug WAV {}: {}",
+                    wav.path.display(),
+                    error
+                );
+                self.wav_sink = None;
+            }
         }
 
         if let Some(buffer) = self.refinement_pcm.as_mut() {
@@ -370,11 +377,15 @@ struct OggOpusSink {
 struct WavSink {
     path: PathBuf,
     file: File,
-    bytes_written: u32,
+    sample_rate: u32,
+    channels: u16,
+    bytes_written: usize,
 }
 
 impl WavSink {
     fn create(dir: &Path, sample_rate: u32, channels: u16) -> Result<Self, AudioCaptureError> {
+        let header =
+            wav::pcm16_header(sample_rate, channels, 0).map_err(AudioCaptureError::StartFailed)?;
         std::fs::create_dir_all(dir).map_err(|e| {
             AudioCaptureError::StartFailed(format!("Failed to create recording dir: {}", e))
         })?;
@@ -385,41 +396,41 @@ impl WavSink {
             AudioCaptureError::StartFailed(format!("Failed to create wav file: {}", e))
         })?;
 
-        write_wav_header(&mut file, sample_rate, channels)?;
-
+        file.write_all(&header).map_err(|e| {
+            AudioCaptureError::StartFailed(format!("Failed to write wav header: {e}"))
+        })?;
         Ok(Self {
             path,
             file,
+            sample_rate,
+            channels,
             bytes_written: 0,
         })
     }
 
     fn write(&mut self, data: &[u8]) -> Result<(), AudioCaptureError> {
+        if data.len() > wav::MAX_DATA_LEN - self.bytes_written {
+            return Err(AudioCaptureError::StopFailed(
+                "PCM data exceeds RIFF size limit".into(),
+            ));
+        }
         self.file.write_all(data).map_err(|e| {
-            AudioCaptureError::StartFailed(format!("Failed to write wav data: {}", e))
+            AudioCaptureError::StartFailed(format!("Failed to write wav data: {e}"))
         })?;
-        self.bytes_written = self.bytes_written.saturating_add(data.len() as u32);
+        self.bytes_written += data.len();
         Ok(())
     }
 
-    fn finish(mut self) -> Result<(PathBuf, u32), AudioCaptureError> {
-        let data_size = self.bytes_written;
-        let riff_size = 36u32.saturating_add(data_size);
-
-        self.file.seek(SeekFrom::Start(4)).map_err(|e| {
-            AudioCaptureError::StopFailed(format!("Failed to seek wav header: {}", e))
-        })?;
-        self.file.write_all(&riff_size.to_le_bytes()).map_err(|e| {
-            AudioCaptureError::StopFailed(format!("Failed to write wav size: {}", e))
-        })?;
-        self.file.seek(SeekFrom::Start(40)).map_err(|e| {
-            AudioCaptureError::StopFailed(format!("Failed to seek wav data size: {}", e))
-        })?;
-        self.file.write_all(&data_size.to_le_bytes()).map_err(|e| {
-            AudioCaptureError::StopFailed(format!("Failed to write wav data size: {}", e))
-        })?;
-
-        Ok((self.path, data_size))
+    fn finish(mut self) -> Result<(PathBuf, usize), AudioCaptureError> {
+        let header = wav::pcm16_header(self.sample_rate, self.channels, self.bytes_written)
+            .map_err(AudioCaptureError::StopFailed)?;
+        self.file
+            .rewind()
+            .and_then(|_| self.file.write_all(&header))
+            .map_err(|e| {
+                AudioCaptureError::StopFailed(format!("Failed to finalize wav header: {e}"))
+            })?;
+        Ok((self.path, self.bytes_written))
     }
 }
 
@@ -1266,6 +1277,8 @@ pub fn write_temp_wav(
     channels: u16,
     pcm_bytes: &[u8],
 ) -> Result<PathBuf, AudioCaptureError> {
+    let header = wav::pcm16_header(sample_rate, channels, pcm_bytes.len())
+        .map_err(AudioCaptureError::StopFailed)?;
     let dir = std::env::temp_dir().join("voicex-refinement");
     std::fs::create_dir_all(&dir).map_err(|e| {
         AudioCaptureError::StopFailed(format!("Failed to create refinement temp dir: {}", e))
@@ -1280,58 +1293,12 @@ pub fn write_temp_wav(
     let mut file = File::create(&path).map_err(|e| {
         AudioCaptureError::StopFailed(format!("Failed to create refinement wav file: {}", e))
     })?;
-    write_wav_header(&mut file, sample_rate, channels)?;
-    file.write_all(pcm_bytes).map_err(|e| {
-        AudioCaptureError::StopFailed(format!("Failed to write refinement wav data: {}", e))
-    })?;
-    file.seek(SeekFrom::Start(4)).map_err(|e| {
-        AudioCaptureError::StopFailed(format!("Failed to seek refinement wav header: {}", e))
-    })?;
-    let riff_size = 36u32.saturating_add(pcm_bytes.len() as u32);
-    file.write_all(&riff_size.to_le_bytes()).map_err(|e| {
-        AudioCaptureError::StopFailed(format!("Failed to write refinement wav size: {}", e))
-    })?;
-    file.seek(SeekFrom::Start(40)).map_err(|e| {
-        AudioCaptureError::StopFailed(format!("Failed to seek refinement wav data size: {}", e))
-    })?;
-    file.write_all(&(pcm_bytes.len() as u32).to_le_bytes())
+    file.write_all(&header)
+        .and_then(|_| file.write_all(pcm_bytes))
         .map_err(|e| {
-            AudioCaptureError::StopFailed(format!(
-                "Failed to write refinement wav data size: {}",
-                e
-            ))
+            AudioCaptureError::StopFailed(format!("Failed to write refinement wav: {e}"))
         })?;
-
     Ok(path)
-}
-
-fn write_wav_header(
-    file: &mut File,
-    sample_rate: u32,
-    channels: u16,
-) -> Result<(), AudioCaptureError> {
-    let byte_rate = sample_rate * channels as u32 * 2;
-    let block_align = channels * 2;
-
-    let mut header = Vec::with_capacity(44);
-    header.extend_from_slice(b"RIFF");
-    header.extend_from_slice(&0u32.to_le_bytes()); // chunk size placeholder
-    header.extend_from_slice(b"WAVE");
-    header.extend_from_slice(b"fmt ");
-    header.extend_from_slice(&16u32.to_le_bytes()); // PCM header length
-    header.extend_from_slice(&1u16.to_le_bytes()); // PCM format
-    header.extend_from_slice(&channels.to_le_bytes());
-    header.extend_from_slice(&sample_rate.to_le_bytes());
-    header.extend_from_slice(&byte_rate.to_le_bytes());
-    header.extend_from_slice(&block_align.to_le_bytes());
-    header.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
-    header.extend_from_slice(b"data");
-    header.extend_from_slice(&0u32.to_le_bytes()); // data size placeholder
-
-    file.write_all(&header).map_err(|e| {
-        AudioCaptureError::StartFailed(format!("Failed to write wav header: {}", e))
-    })?;
-    Ok(())
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1353,6 +1320,24 @@ pub enum AudioCaptureError {
 
     #[error("Failed to stop capture: {0}")]
     StopFailed(String),
+}
+
+#[cfg(test)]
+#[test]
+fn streamed_and_temporary_wav_contain_the_same_complete_recording() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut sink = WavSink::create(dir.path(), 48_000, 1).unwrap();
+    sink.write(&[1, 0]).unwrap();
+    sink.write(&[2, 0, 3, 0]).unwrap();
+    let (path, count) = sink.finish().unwrap();
+    assert_eq!(count, 6);
+    let temp = write_temp_wav(48_000, 1, &[1, 0, 2, 0, 3, 0]).unwrap();
+    let bytes = std::fs::read(&temp).unwrap();
+    std::fs::remove_file(temp).unwrap();
+    assert_eq!(bytes, std::fs::read(path).unwrap());
+    assert_eq!(&bytes[4..8], &42u32.to_le_bytes());
+    assert_eq!(&bytes[40..44], &6u32.to_le_bytes());
+    assert_eq!(&bytes[44..], &[1, 0, 2, 0, 3, 0]);
 }
 
 #[cfg(test)]

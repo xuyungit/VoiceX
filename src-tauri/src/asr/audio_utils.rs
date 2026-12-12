@@ -125,6 +125,14 @@ mod tests {
     }
 
     #[test]
+    fn wav_downmixes_before_resampling_to_16k() {
+        // Stereo PCM, 48 kHz. Sample frames 0 and 3 survive decimation.
+        let wav = b"RIFF\x3c\0\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0\x80\xbb\0\0\0\xee\x02\0\x04\0\x10\0data\x18\0\0\0\
+                    \x02\0\x04\0\0\0\0\0\0\0\0\0\xfe\xff\xfc\xff\0\0\0\0\0\0\0\0";
+        assert_eq!(wav_to_pcm16_mono_16k(wav).unwrap(), pcm(&[3, -3]));
+    }
+
+    #[test]
     fn resampling_keeps_complete_frames_and_signed_interpolation() {
         let input = pcm(&[-32_768, -1, 0, 32_767, 1, 0, 5]);
         assert_eq!(resample_to_16k(&input, 48_000), pcm(&[-32_768, 32_767]));

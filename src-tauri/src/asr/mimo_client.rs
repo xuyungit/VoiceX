@@ -256,7 +256,7 @@ fn encode_pcm16_mono_16k(pcm: &[u8]) -> Result<PreparedAudio, AsrError> {
 fn encode_pcm16_mono_16k(pcm: &[u8]) -> Result<PreparedAudio, AsrError> {
     Ok(PreparedAudio {
         mime_type: "audio/wav",
-        bytes: pcm16_mono_16k_to_wav(pcm),
+        bytes: crate::audio::wav::encode_mono_16k(pcm).map_err(AsrError::ProtocolError)?,
     })
 }
 
@@ -294,35 +294,6 @@ fn pcm16_mono_16k_to_mp3(pcm: &[u8]) -> Result<Vec<u8>, AsrError> {
         .flush_to_vec::<FlushNoGap>(&mut mp3)
         .map_err(|e| AsrError::ProtocolError(format!("MP3 flush failed: {}", e)))?;
     Ok(mp3)
-}
-
-/// Wrap 16 kHz mono signed-16-bit-LE PCM in a canonical 44-byte WAV header
-/// (Windows fallback where MP3 encoding is unavailable).
-#[cfg(target_os = "windows")]
-fn pcm16_mono_16k_to_wav(pcm: &[u8]) -> Vec<u8> {
-    const SAMPLE_RATE: u32 = 16_000;
-    const CHANNELS: u16 = 1;
-    const BITS: u16 = 16;
-    let byte_rate = SAMPLE_RATE * CHANNELS as u32 * (BITS as u32 / 8);
-    let block_align = CHANNELS * (BITS / 8);
-    let data_len = pcm.len() as u32;
-
-    let mut wav = Vec::with_capacity(44 + pcm.len());
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
-    wav.extend_from_slice(b"WAVE");
-    wav.extend_from_slice(b"fmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes());
-    wav.extend_from_slice(&CHANNELS.to_le_bytes());
-    wav.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
-    wav.extend_from_slice(&byte_rate.to_le_bytes());
-    wav.extend_from_slice(&block_align.to_le_bytes());
-    wav.extend_from_slice(&BITS.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&data_len.to_le_bytes());
-    wav.extend_from_slice(pcm);
-    wav
 }
 
 fn extract_text(response: MimoAsrResponse) -> Result<String, AsrError> {
@@ -393,34 +364,10 @@ fn normalize_language(language: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        content_to_text, extract_text, normalize_language, wav_to_pcm16_mono_16k, MimoAsrResponse,
-    };
+    use super::{content_to_text, extract_text, normalize_language, MimoAsrResponse};
 
     fn parse(body: &str) -> MimoAsrResponse {
         serde_json::from_str(body).unwrap()
-    }
-
-    fn wav_bytes(sample_rate: u32, channels: u16, pcm: &[u8]) -> Vec<u8> {
-        let bits = 16u16;
-        let byte_rate = sample_rate * channels as u32 * (bits as u32 / 8);
-        let block_align = channels * (bits / 8);
-        let mut wav = Vec::new();
-        wav.extend_from_slice(b"RIFF");
-        wav.extend_from_slice(&(36 + pcm.len() as u32).to_le_bytes());
-        wav.extend_from_slice(b"WAVE");
-        wav.extend_from_slice(b"fmt ");
-        wav.extend_from_slice(&16u32.to_le_bytes());
-        wav.extend_from_slice(&1u16.to_le_bytes());
-        wav.extend_from_slice(&channels.to_le_bytes());
-        wav.extend_from_slice(&sample_rate.to_le_bytes());
-        wav.extend_from_slice(&byte_rate.to_le_bytes());
-        wav.extend_from_slice(&block_align.to_le_bytes());
-        wav.extend_from_slice(&bits.to_le_bytes());
-        wav.extend_from_slice(b"data");
-        wav.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
-        wav.extend_from_slice(pcm);
-        wav
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -433,31 +380,6 @@ mod tests {
         let mp3 = super::pcm16_mono_16k_to_mp3(&pcm).unwrap();
         assert!(!mp3.is_empty());
         assert!(mp3.len() < pcm.len(), "MP3 should be smaller than raw PCM");
-    }
-
-    #[test]
-    fn wav_parser_downsamples_48k_mono_to_16k() {
-        // 0.5s of 48 kHz mono => expect ~0.5s of 16 kHz mono (a third of samples).
-        let pcm: Vec<u8> = vec![0u8; 48_000 /* samples */ * 2 /* bytes */];
-        let wav = wav_bytes(48_000, 1, &pcm);
-        let out = wav_to_pcm16_mono_16k(&wav).unwrap();
-        let out_samples = out.len() / 2;
-        assert!(
-            (15_500..=16_500).contains(&out_samples),
-            "expected ~16000 samples, got {}",
-            out_samples
-        );
-    }
-
-    #[test]
-    fn wav_parser_rejects_non_pcm16() {
-        let wav = wav_bytes(16_000, 1, &[0u8; 4]);
-        // Corrupt bits-per-sample to 8.
-        let mut broken = wav.clone();
-        // fmt body starts at offset 20; bits-per-sample is 14 bytes in => offset 34.
-        broken[34] = 8;
-        broken[35] = 0;
-        assert!(wav_to_pcm16_mono_16k(&broken).is_err());
     }
 
     #[test]

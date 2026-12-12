@@ -1490,6 +1490,17 @@ mod tests {
     }
 
     #[test]
+    fn speech_probe_gives_identical_inference_samples_as_ogg_and_wav() {
+        let ogg = Path::new(env!("CARGO_MANIFEST_DIR")).join("provider-probe.ogg");
+        let pcm = crate::asr::ogg_decoder::decode_ogg_opus_to_pcm16k(&ogg).unwrap();
+        let wav = crate::audio::write_temp_wav(16_000, 1, &pcm).unwrap();
+        let samples = decode_audio_to_f32_16k(&wav);
+        std::fs::remove_file(wav).unwrap();
+        assert!(!pcm.is_empty());
+        assert!(samples.unwrap() == decode_audio_to_f32_16k(&ogg).unwrap());
+    }
+
+    #[test]
     fn local_pcm_matches_the_shared_signed_16k_samples() {
         let bytes = (-257i16..257)
             .flat_map(i16::to_le_bytes)
