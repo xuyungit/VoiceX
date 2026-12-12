@@ -1,26 +1,18 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { invoke } from '@tauri-apps/api/core'
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { NButton, NSelect, NProgress, NDropdown, useDialog } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
 import { useSettingsStore } from '../../stores/settings'
-import type { TranscribeDownloadSource, TranscribeModelsStatus } from '../../types/localModels'
+import { createLocalModelSession } from '../../utils/localModels'
 import SettingsSection from '../settings/SettingsSection.vue'
 import SettingRow from '../settings/SettingRow.vue'
 
 const settingsStore = useSettingsStore()
 const { t } = useI18n()
 const dialog = useDialog()
-const status = ref<TranscribeModelsStatus | null>(null)
-const error = ref('')
-const loading = ref(true)
-const busy = ref(false)
-const source = ref<TranscribeDownloadSource>('hfMirror')
+const { status, source, error, loading, busy, refresh, dispose, download, pause, remove } =
+  createLocalModelSession('transcribe', message)
 const selectedId = ref(settingsStore.settings.transcribeLocalModel)
-let disposed = false
-let generation = 0
-let unlisten: UnlistenFn | undefined
 
 const model = computed(() => status.value?.models.find(item => item.id === selectedId.value))
 const activePhases = ['downloading', 'verifying', 'pausing', 'waitingForIdle']
@@ -68,75 +60,28 @@ function message(reason: unknown) {
   return known[code] ? t(known[code]) : code
 }
 
-async function refresh() {
-  const request = ++generation
-  try {
-    const next = await invoke<TranscribeModelsStatus>('get_transcribe_model_status')
-    if (disposed || request !== generation) return
-    status.value = next
-    error.value = ''
-  } catch (reason) {
-    if (!disposed && request === generation) error.value = message(reason)
-  } finally {
-    if (!disposed) loading.value = false
-  }
-}
-
-async function run(command: string, args: Record<string, unknown>) {
-  busy.value = true
-  error.value = ''
-  try {
-    await invoke(command, args)
-    await refresh()
-    return true
-  } catch (reason) {
-    error.value = message(reason)
-    return false
-  } finally { busy.value = false }
-}
-
-function download(restart = false) {
-  return run('download_transcribe_model', { id: selectedId.value, source: source.value, restart })
-}
-
 function useModel() {
   void settingsStore.updateSetting('transcribeLocalModel', selectedId.value)
 }
 
 function onMore(key: string | number) {
-  if (key === 'redownload') void download(true)
-  if (key === 'clear') void run('delete_transcribe_model', { id: selectedId.value, partialOnly: true })
+  if (key === 'redownload') void download(selectedId.value, true)
+  if (key === 'clear') void remove(selectedId.value, true)
   if (key === 'delete') {
     const id = selectedId.value
     dialog.warning({
       title: t('asr.managedDelete'),
       content: t('asr.managedDeleteConfirm', { model: model.value?.label, size: bytes(model.value?.diskBytes ?? 0) }),
       positiveText: t('common.delete'), negativeText: t('common.cancel'),
-      onPositiveClick: () => run('delete_transcribe_model', { id, partialOnly: false })
+      onPositiveClick: () => remove(id, false)
     })
   }
 }
 
 watch(() => settingsStore.settings.transcribeLocalModel, value => { selectedId.value = value })
 
-onMounted(async () => {
-  try {
-    const stop = await listen<TranscribeModelsStatus>('transcribe-models:updated', event => {
-      if (disposed) return
-      generation++
-      status.value = event.payload
-      loading.value = false
-    })
-    if (disposed) { stop(); return }
-    unlisten = stop
-    await refresh()
-    source.value = status.value?.source ?? 'hfMirror'
-  } catch (reason) {
-    if (!disposed) { error.value = message(reason); loading.value = false }
-  }
-})
-
-onBeforeUnmount(() => { disposed = true; generation++; unlisten?.() })
+onMounted(refresh)
+onBeforeUnmount(dispose)
 </script>
 
 <template>
@@ -160,11 +105,11 @@ onBeforeUnmount(() => { disposed = true; generation++; unlisten?.() })
           <NProgress type="line" :percentage="progress" :show-indicator="false" :processing="model.phase === 'downloading'" />
           <div class="download-details"><span>{{ bytes(model.downloadedBytes) }} / {{ bytes(model.downloadBytes) }}</span><span v-if="model.speedBytesPerSecond">{{ bytes(model.speedBytesPerSecond) }}/s</span></div>
         </div>
-        <NButton v-if="downloading" size="small" :loading="busy || model?.phase === 'pausing'" @click="run('pause_transcribe_model_download', { id: selectedId })">{{ t('asr.managedPause') }}</NButton>
+        <NButton v-if="downloading" size="small" :loading="busy || model?.phase === 'pausing'" @click="pause(selectedId)">{{ t('asr.managedPause') }}</NButton>
         <template v-else>
           <NButton v-if="model?.installed" size="small" :type="current ? 'default' : 'primary'" :disabled="current || busy" @click="useModel">{{ current ? t('asr.managedCurrent') : t('asr.managedUse') }}</NButton>
-          <NButton v-else size="small" type="primary" :loading="busy" :disabled="!status.engineAvailable || anyDownload" @click="download()">{{ model?.downloadedBytes || model?.phase === 'paused' ? t('asr.managedResume') : t('asr.managedDownload') }}</NButton>
-          <NButton v-if="model?.installed && model.downloadedBytes" size="small" :disabled="busy || anyDownload" @click="download()">{{ t('asr.managedResume') }}</NButton>
+          <NButton v-else size="small" type="primary" :loading="busy" :disabled="!status.engineAvailable || anyDownload" @click="download(selectedId)">{{ model?.downloadedBytes || model?.phase === 'paused' ? t('asr.managedResume') : t('asr.managedDownload') }}</NButton>
+          <NButton v-if="model?.installed && model.downloadedBytes" size="small" :disabled="busy || anyDownload" @click="download(selectedId)">{{ t('asr.managedResume') }}</NButton>
           <NDropdown :options="moreOptions" @select="onMore"><NButton size="small" :disabled="busy">{{ t('asr.managedMore') }}</NButton></NDropdown>
         </template>
       </SettingRow>
