@@ -56,6 +56,18 @@ fn ensure_revision(board: &NSPasteboard, expected: isize) -> Result<(), Selectio
     Ok(())
 }
 
+/// Secure keyboard entry drops synthetic Cmd+C. It does not prevent an
+/// ordinary AX selection read. Recheck after waiting for modifiers and focus.
+pub(super) fn check_copy_access() -> Result<(), SelectionError> {
+    if !crate::mac_ax::is_process_trusted() {
+        return Err(SelectionError::PermissionDenied);
+    }
+    if crate::mac_ax::secure_event_input_enabled() {
+        return Err(SelectionError::SecureInput);
+    }
+    Ok(())
+}
+
 pub fn read_via_copy(
     request: &SelectionRequest,
     expected_pid: u32,
@@ -70,10 +82,7 @@ pub fn read_via_copy(
         if current != expected_pid {
             return Err(SelectionError::ForegroundChanged);
         }
-        if crate::mac_ax::secure_event_input_enabled() {
-            return Err(SelectionError::SecureInput);
-        }
-        Ok(())
+        check_copy_access()
     };
     check_target()?;
     // The selection worker is long-lived and has no AppKit event loop.
@@ -222,16 +231,25 @@ mod tests {
     }
 
     #[test]
-    fn changing_apps_or_copying_during_snapshot_validation_prevents_dispatch() {
+    fn losing_access_or_copying_during_snapshot_validation_prevents_dispatch() {
         with_test_pasteboard(|board| {
             write(board, "original");
-            let result = copy_on(
-                board,
-                || false,
-                || Err(SelectionError::ForegroundChanged),
-                || panic!(),
-            );
-            assert!(matches!(result, Err(SelectionError::ForegroundChanged)));
+            let revision = board.changeCount();
+            for reason in [
+                SelectionError::ForegroundChanged,
+                SelectionError::NoForegroundApp,
+                SelectionError::PermissionDenied,
+                SelectionError::SecureInput,
+            ] {
+                let result = copy_on(
+                    board,
+                    || false,
+                    || Err(reason.clone()),
+                    || panic!("must not dispatch copy"),
+                );
+                assert!(matches!(result, Err(error) if error.code() == reason.code()));
+                assert_eq!(board.changeCount(), revision);
+            }
             let result = copy_on(
                 board,
                 || false,

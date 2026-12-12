@@ -20,14 +20,13 @@ mod platform {
     #[allow(non_snake_case)]
     #[link(name = "ApplicationServices", kind = "framework")]
     extern "C" {
-        fn AXIsProcessTrusted() -> bool;
         fn CGPreflightListenEventAccess() -> bool;
     }
 
     pub fn status() -> HotkeyPermissionStatus {
         HotkeyPermissionStatus {
             platform: "macos".to_string(),
-            accessibility: unsafe { AXIsProcessTrusted() },
+            accessibility: crate::mac_ax::is_process_trusted(),
             input_monitoring: unsafe { CGPreflightListenEventAccess() },
         }
     }

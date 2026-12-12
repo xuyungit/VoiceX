@@ -7,6 +7,7 @@ use core_foundation::string::{CFString, CFStringRef};
 use crate::mac_ax::{
     AXError, AXUIElementRef, Attribute, Element as AxElement, AX_DISABLED, AX_NO_VALUE, AX_SUCCESS,
 };
+use crate::selection::SelectionError;
 
 #[cfg(test)]
 const K_AX_ERROR_ATTRIBUTE_UNSUPPORTED: AXError = -25205;
@@ -47,9 +48,9 @@ pub fn needs_manual_accessibility(bundle_id: Option<&str>) -> bool {
 /// Returns whether the attribute was accepted. Deliberately noisy in the log —
 /// this modifies another application's state, and a change we made should never
 /// have to be inferred later.
-pub fn enable_manual_accessibility(pid: i32) -> bool {
+pub fn enable_manual_accessibility(pid: i32) -> Result<bool, SelectionError> {
     let Some(app) = AxElement::application(pid) else {
-        return false;
+        return Ok(false);
     };
 
     let attribute = CFString::new("AXManualAccessibility");
@@ -64,12 +65,14 @@ pub fn enable_manual_accessibility(pid: i32) -> bool {
 
     if status == AX_SUCCESS {
         log::info!("Enabled AXManualAccessibility on pid {pid}");
-        true
+        Ok(true)
+    } else if status == AX_DISABLED {
+        Err(SelectionError::PermissionDenied)
     } else {
         // Not an error worth failing the read over: the clipboard fallback
         // still works, which is exactly where we were headed anyway.
         log::debug!("AXManualAccessibility refused by pid {pid}: status {status}");
-        false
+        Ok(false)
     }
 }
 
@@ -146,27 +149,22 @@ pub struct FocusedElement {
 }
 
 impl FocusedElement {
-    /// Read the system-wide focused UI element.
-    ///
-    /// `Ok(None)` means the API answered but there is no focused element (for
-    /// example nothing is frontmost); `Err(true)` signals the API is disabled,
-    /// i.e. the accessibility permission is missing.
-    pub fn read() -> Result<Option<Self>, ApiDisabled> {
+    /// A missing focus allows the next layer. Revoked permission must stop
+    /// the entire attempt, including a retry after enabling Electron's tree.
+    pub fn read() -> Result<Option<Self>, SelectionError> {
         let Some(system) = AxElement::system_wide() else {
             return Ok(None);
         };
         Self::from_focus(system.attribute("AXFocusedUIElement"))
     }
 
-    fn from_focus(result: Attribute) -> Result<Option<Self>, ApiDisabled> {
-        let element = match result {
-            Err(AX_DISABLED) => return Err(ApiDisabled),
-            Ok(Some(value)) => AxElement::from_value(value),
-            _ => None,
+    fn from_focus(result: Attribute) -> Result<Option<Self>, SelectionError> {
+        let Some(element) = optional(result)?.and_then(AxElement::from_value) else {
+            return Ok(None);
         };
-        Ok(element.map(|element| Self {
-            role: copy_string_attribute(&element, "AXRole"),
-            subrole: copy_string_attribute(&element, "AXSubrole"),
+        Ok(Some(Self {
+            role: copy_string_attribute(&element, "AXRole")?,
+            subrole: copy_string_attribute(&element, "AXSubrole")?,
             element,
         }))
     }
@@ -232,28 +230,37 @@ impl FocusedElement {
 
     /// Enumerate the element's attributes and report the selection-related ones.
     ///
-    /// Diagnostic only — nothing in the read path branches on it. The full list
-    /// goes to `debug` because it is long and only interesting when adding a new
-    /// application to the harness.
-    pub fn selection_attributes(&self) -> SelectionAttributes {
-        let Ok(Some(names)) = self.element.attribute_names() else {
-            return SelectionAttributes::default();
+    /// A missing list skips the marker probe. An explicit permission denial
+    /// must not turn into a copy attempt.
+    pub fn selection_attributes(&self) -> Result<SelectionAttributes, SelectionError> {
+        let Some(names) = optional(self.element.attribute_names())? else {
+            return Ok(SelectionAttributes::default());
         };
         log::debug!(
             "Focused element role={:?} advertises attributes: {}",
             self.role,
             names.join(",")
         );
-        SelectionAttributes::from_names(&names)
+        Ok(SelectionAttributes::from_names(&names))
     }
 }
 
-pub struct ApiDisabled;
+fn optional<T>(result: Result<Option<T>, AXError>) -> Result<Option<T>, SelectionError> {
+    match result {
+        Err(AX_DISABLED) => Err(SelectionError::PermissionDenied),
+        Err(_) => Ok(None),
+        Ok(value) => Ok(value),
+    }
+}
 
-fn copy_string_attribute(element: &AxElement, attribute: &str) -> Option<String> {
+fn copy_string_attribute(
+    element: &AxElement,
+    attribute: &str,
+) -> Result<Option<String>, SelectionError> {
     match read_string_attribute(element, attribute) {
-        AttributeRead::Text(text) => Some(text),
-        _ => None,
+        AttributeRead::Text(text) => Ok(Some(text)),
+        AttributeRead::ApiDisabled => Err(SelectionError::PermissionDenied),
+        AttributeRead::Empty(_) | AttributeRead::Unsupported(_) => Ok(None),
     }
 }
 
@@ -296,10 +303,7 @@ mod tests {
         // Raw status first: `read()` folds every failure but API-disabled into
         // `None`, and "not trusted" versus "nothing focused" is the first thing
         // to know when this fails.
-        extern "C" {
-            fn AXIsProcessTrusted() -> bool;
-        }
-        println!("AXIsProcessTrusted={}", unsafe { AXIsProcessTrusted() });
+        println!("AXIsProcessTrusted={}", crate::mac_ax::is_process_trusted());
         let system_wide = AxElement::system_wide().expect("system AX element");
         let result = system_wide.attribute("AXFocusedUIElement");
         let status = result.as_ref().err().copied().unwrap_or(AX_SUCCESS);
@@ -325,7 +329,7 @@ mod tests {
             direct.kind(),
             direct.status()
         );
-        let attributes = element.selection_attributes();
+        let attributes = element.selection_attributes().unwrap();
         println!("attributes: {attributes:?}");
         let marker = element.selected_text_via_marker_range();
         println!("marker range: {} status={}", marker.kind(), marker.status());
@@ -397,6 +401,20 @@ mod tests {
     }
 
     #[test]
+    fn missing_metadata_can_fall_through_but_revoked_permission_cannot() {
+        assert!(matches!(
+            optional::<Vec<String>>(Err(AX_DISABLED)),
+            Err(SelectionError::PermissionDenied)
+        ));
+        assert!(
+            optional::<Vec<String>>(Err(K_AX_ERROR_ATTRIBUTE_UNSUPPORTED))
+                .unwrap()
+                .is_none()
+        );
+        assert!(optional::<String>(Err(AX_NO_VALUE)).unwrap().is_none());
+    }
+
+    #[test]
     fn empty_keeps_the_status_that_produced_it() {
         // "Answered with an empty string" and "has no value" both read as empty
         // but are different facts about the control.
@@ -419,7 +437,7 @@ mod tests {
     fn direct_and_marker_results_keep_distinct_failure_and_empty_states() {
         assert!(matches!(
             FocusedElement::from_focus(Err(AX_DISABLED)),
-            Err(ApiDisabled)
+            Err(SelectionError::PermissionDenied)
         ));
         assert!(matches!(
             string_result(Err(AX_DISABLED)),

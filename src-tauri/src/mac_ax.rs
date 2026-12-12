@@ -19,6 +19,7 @@ pub(crate) type AXUIElementRef = *const __AXUIElement;
 #[allow(non_snake_case)]
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
+    fn AXIsProcessTrusted() -> bool;
     fn AXUIElementCreateSystemWide() -> AXUIElementRef;
     fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
     fn AXUIElementCopyAttributeValue(
@@ -46,6 +47,11 @@ extern "C" {
     /// True while any process has enabled secure keyboard entry (password
     /// fields, Terminal's "Secure Keyboard Entry", …).
     fn IsSecureEventInputEnabled() -> bool;
+}
+
+/// Query the current process without prompting. Do not cache permission.
+pub(crate) fn is_process_trusted() -> bool {
+    unsafe { AXIsProcessTrusted() }
 }
 
 pub(crate) fn secure_event_input_enabled() -> bool {

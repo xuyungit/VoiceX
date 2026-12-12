@@ -49,36 +49,16 @@ pub fn read_selection(
         return Err(SelectionError::FocusIsSelf);
     }
 
-    if !crate::hotkey::HotkeyPermissionStatus::detect().accessibility {
+    if !crate::mac_ax::is_process_trusted() {
         return Err(SelectionError::PermissionDenied);
     }
 
-    let mut focused = match FocusedElement::read() {
-        Ok(focused) => focused,
-        Err(_api_disabled) => return Err(SelectionError::PermissionDenied),
-    };
-
-    // An Electron application that has not been asked to build its
-    // accessibility tree answers with nothing at all. Asking costs one call and
-    // saves the clipboard fallback, which is the only path that touches what
-    // the user copied. Gated on the read having actually come up empty, so a
-    // healthy application is never poked.
-    if focused.is_none() && ax::needs_manual_accessibility(app_bundle_id.as_deref()) {
-        if enable_manual_accessibility_once(app_pid) {
-            probe.enabled_manual_accessibility = true;
-            focused = FocusedElement::read().unwrap_or(None);
-            log_event(
-                "selection_ax_enabled",
-                &[
-                    ("app", app_bundle_id.clone().unwrap_or_default()),
-                    (
-                        "focused",
-                        if focused.is_some() { "yes" } else { "no" }.to_string(),
-                    ),
-                ],
-            );
-        }
-    }
+    let focused = read_focus(
+        app_bundle_id.as_deref(),
+        probe,
+        FocusedElement::read,
+        || enable_manual_accessibility_once(app_pid),
+    )?;
 
     // Distinguishes "the control says nothing is selected" from "the control
     // does not answer", which decides how a silent copy is reported.
@@ -102,10 +82,14 @@ pub fn read_selection(
             }
         }
 
+        if matches!(read, AttributeRead::ApiDisabled) {
+            log_ax_probe(element, &read, None);
+            return Err(SelectionError::PermissionDenied);
+        }
         // Everything from here on is a fallback, so spend the extra call: which
         // attributes the element advertises is what decides whether the phase-1
         // range layer can help this application at all (plan §5).
-        let attributes = element.selection_attributes();
+        let attributes = element.selection_attributes()?;
         if attributes.enumerated {
             probe.advertises_selected_text = Some(attributes.selected_text);
             probe.advertises_selected_text_range = Some(attributes.selected_text_range);
@@ -113,11 +97,7 @@ pub fn read_selection(
         }
         log_ax_probe(element, &read, Some(attributes));
 
-        match read {
-            AttributeRead::Text(_) | AttributeRead::Empty(_) => ax_reported_empty = true,
-            AttributeRead::ApiDisabled => return Err(SelectionError::PermissionDenied),
-            AttributeRead::Unsupported(_) => {}
-        }
+        ax_reported_empty = matches!(read, AttributeRead::Text(_) | AttributeRead::Empty(_));
 
         // WebKit layer. A web area advertises only the marker range, and its
         // `AXSelectedText` answer above is `kAXErrorNoValue` regardless of
@@ -160,18 +140,13 @@ pub fn read_selection(
         });
     }
 
-    // Only the copy path cares: secure keyboard entry makes the window server
-    // drop synthetic key events, so the Cmd-C below would never arrive and the
-    // read would fail as a copy timeout 300 ms later. Checking here turns that
-    // into an immediate, explainable error. Not a privacy rule — the
-    // Accessibility path above ran unconditionally (plan §3.4).
-    if crate::mac_ax::secure_event_input_enabled() {
-        return Err(SelectionError::SecureInput);
-    }
+    clipboard::check_copy_access()?;
 
     probe.used_clipboard_fallback = true;
-    let copied =
-        super::copy::finish_copy(clipboard::read_via_copy(request, app_pid), ax_reported_empty)?;
+    let copied = super::copy::finish_copy(
+        clipboard::read_via_copy(request, app_pid),
+        ax_reported_empty,
+    )?;
     finish(
         copied.text,
         SelectionSource::ClipboardCopy,
@@ -189,25 +164,53 @@ fn strip_object_replacements(raw: &str) -> String {
     raw.replace('\u{FFFC}', "")
 }
 
+/// Only enable Electron's accessibility tree for a known app with no
+/// focus. An explicit refusal from either read must reach the caller.
+fn read_focus(
+    bundle_id: Option<&str>,
+    probe: &mut SelectionProbe,
+    mut read: impl FnMut() -> Result<Option<FocusedElement>, SelectionError>,
+    enable: impl FnOnce() -> Result<bool, SelectionError>,
+) -> Result<Option<FocusedElement>, SelectionError> {
+    let first = read()?;
+    if first.is_some() || !ax::needs_manual_accessibility(bundle_id) || !enable()? {
+        return Ok(first);
+    }
+    probe.enabled_manual_accessibility = true;
+    let focused = read()?;
+    log_event(
+        "selection_ax_enabled",
+        &[
+            ("app", bundle_id.unwrap_or_default().to_string()),
+            (
+                "focused",
+                if focused.is_some() { "yes" } else { "no" }.to_string(),
+            ),
+        ],
+    );
+    Ok(focused)
+}
+
 /// Set `AXManualAccessibility` at most once per process.
 ///
 /// Repeating it every read would be wasted calls, and more importantly it would
 /// keep re-announcing a change to another application's state that we already
 /// made. Keyed on pid, so a relaunched application is asked again — the new
 /// process has its own tree.
-fn enable_manual_accessibility_once(pid: u32) -> bool {
+fn enable_manual_accessibility_once(pid: u32) -> Result<bool, SelectionError> {
     static ASKED: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
     let asked = ASKED.get_or_init(|| Mutex::new(HashSet::new()));
 
     let Ok(mut asked) = asked.lock() else {
-        return false;
+        return Ok(false);
     };
-    if !asked.insert(pid) {
-        // Already asked and it did not help; falling through to Copy is the
-        // answer, not asking again.
-        return false;
+    if asked.contains(&pid) {
+        return Ok(false);
     }
-    ax::enable_manual_accessibility(pid as i32)
+    // A denied attempt must remain retryable after permission is restored.
+    let enabled = ax::enable_manual_accessibility(pid as i32)?;
+    asked.insert(pid);
+    Ok(enabled)
 }
 
 /// Record what the Accessibility layer said about the focused control.
@@ -247,6 +250,44 @@ fn log_ax_probe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permission_loss_stops_an_electron_retry_at_each_step() {
+        let app = Some("com.microsoft.VSCode");
+        let mut probe = SelectionProbe::default();
+        let denied = || Err(SelectionError::PermissionDenied);
+        assert!(matches!(
+            read_focus(app, &mut probe, denied, || panic!("must not enable")),
+            Err(SelectionError::PermissionDenied)
+        ));
+        assert!(matches!(
+            read_focus(
+                app,
+                &mut probe,
+                || Ok(None),
+                || Err(SelectionError::PermissionDenied)
+            ),
+            Err(SelectionError::PermissionDenied)
+        ));
+        assert!(!probe.enabled_manual_accessibility);
+        let mut reads = [Ok(None), denied()].into_iter();
+        let result = read_focus(app, &mut probe, || reads.next().unwrap(), || Ok(true));
+        assert!(matches!(result, Err(SelectionError::PermissionDenied)));
+        assert!(probe.enabled_manual_accessibility);
+    }
+
+    #[test]
+    fn ordinary_missing_focus_still_allows_copy_without_enabling_accessibility() {
+        let mut probe = SelectionProbe::default();
+        let result = read_focus(
+            Some("com.apple.Safari"),
+            &mut probe,
+            || Ok(None),
+            || panic!("must not enable"),
+        );
+        assert!(result.unwrap().is_none());
+        assert!(!probe.enabled_manual_accessibility);
+    }
 
     #[test]
     fn webkit_object_replacement_characters_do_not_reach_the_speech_backend() {

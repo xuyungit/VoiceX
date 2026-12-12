@@ -656,13 +656,6 @@ fn typing_needs_pasteboard(text: &str) -> bool {
     text.contains(['\n', '\r', '\t'])
 }
 
-#[cfg(target_os = "macos")]
-#[allow(non_snake_case)]
-#[link(name = "ApplicationServices", kind = "framework")]
-extern "C" {
-    fn AXIsProcessTrusted() -> bool;
-}
-
 /// Type `text` as keyboard events that carry it as a Unicode string, one Space
 /// key press — down and up — per chunk of at most 20 UTF-16 code units.
 ///
@@ -677,7 +670,7 @@ fn type_unicode_text_macos(
     tracker: Option<&DispatchTracker>,
 ) -> Result<usize, InjectorError> {
     // Without Accessibility trust every post is silently discarded.
-    if !unsafe { AXIsProcessTrusted() } {
+    if !crate::mac_ax::is_process_trusted() {
         return Err(InjectorError::TypingError(
             "Accessibility permission is required to simulate typing".to_string(),
         ));
