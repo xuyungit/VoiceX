@@ -1,3 +1,6 @@
+import { hudMessages } from './hud'
+import { permissionGuideMessages } from './permissionGuide'
+
 const zhCN = {
   common: {
     nextDictation: '听写过程中修改的设置，从下次录音生效。',
@@ -139,13 +142,7 @@ const zhCN = {
     restart: '重启 VoiceX',
     actionFailed: '无法打开权限设置页面：{error}',
     sidebarHint: '权限设置未完成',
-    guideTitleAccessibility: '把 VoiceX 拖到“辅助功能”列表中',
-    guideTitleInputMonitoring: '把 VoiceX 拖到“输入监控”列表中',
-    guideHint: '已在列表中？打开它的开关即可。如果开关已打开但不起作用，请用“−”移除后重新拖入。',
-    guideDropped: '已添加。如系统要求，请用触控 ID 或密码确认，并确保开关已打开。',
-    guideDevBuild: '开发版：macOS 会把此权限授予启动 VoiceX 的终端。',
-    guideIconLabel: '拖动我',
-    guideClose: '关闭'
+    ...permissionGuideMessages['zh-CN']
   },
   postEdit: {
     allDictations: '全部听写',
@@ -1183,55 +1180,7 @@ const zhCN = {
       noUpdate: '没有可安装的更新，请重新检查。'
     }
   },
-  hud: {
-    openingSilence: '暂未录到声音',
-    error: '连接失败',
-    readingChip: '朗读',
-    readingPrepare: '正在准备朗读...',
-    readingNoSelection: '没有选中文字',
-    readingPermissionDenied: '缺少辅助功能权限',
-    readingSecureInput: '安全输入中，无法取词',
-    readingTargetElevated: '目标应用以管理员身份运行，无法取词',
-    readingEngineUnavailable: '当前平台没有系统语音，请在朗读设置中选择引擎',
-    readingFocusIsSelf: '请先切到目标应用',
-    readingUnsupported: '这个位置读不到选中文字',
-    readingBackendError: '朗读引擎出错，请检查朗读设置',
-    summaryChip: '概要朗读',
-    summaryShort: '短文直接读',
-    summarySource: '剪贴板',
-    summaryGenerating: '正在生成概要…',
-    summaryExtracting: '正在提取要点',
-    summaryMerging: '正在合并概要…',
-    summaryNotConfigured: '请先配置朗读大模型',
-    summaryTimeout: '生成概要超时，未朗读',
-    summaryFailed: '生成概要失败，未朗读',
-    summaryInsufficient: '原文信息不足，请多选一段',
-    summaryHeader: '请连同表头一起选择',
-    summaryTemplate: '请检查概要提示词',
-    summaryEcho: '模型返回了原文，未朗读',
-    summaryContext: '模型容量不足，请减少文字或更换模型',
-    summaryInvalid: '概要格式异常，未朗读',
-    summaryTruncated: '概要生成不完整，未朗读',
-    summaryLimit: '原文 {chars} 字符，超过概要上限 {limit}',
-    summaryVoiceFailed: '概要朗读的语音合成失败',
-    translateReadChip: '翻译朗读',
-    readingTranslating: '正在翻译...',
-    readingPreprocessing: '正在整理文本...',
-    readingLlmNotConfigured: '翻译模型未配置，请检查大模型设置',
-    readingLlmFailed: '翻译失败，未朗读',
-    readingLlmTimeout: '翻译超时，未朗读',
-    readingTextTooLong: '文字超过所选朗读长度上限，请在朗读设置中调整',
-    readingClipboardChip: '朗读剪贴板',
-    translateClipboardChip: '翻译剪贴板',
-    readingClipboardEmpty: '读不到选中文字，剪贴板也是空的',
-    readingClipboardNotText: '读不到选中文字，剪贴板里也不是文字',
-    readingClipboardConcealed: '读不到选中文字，剪贴板里是密码，未朗读',
-    readingClipboardUnavailable: '读不到选中文字，剪贴板也读取失败',
-    injectionClipboardRefused: '无法备份剪贴板，听写已存入历史记录',
-    injectionFailed: '文字未能完整输入，已保存到历史记录',
-    noInputDevice: '未检测到麦克风，请连接后重试',
-    audioStartFailed: '无法打开麦克风，请在设置中检查输入设备'
-  }
+  hud: hudMessages['zh-CN']
 }
 
 export default zhCN

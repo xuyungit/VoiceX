@@ -4,8 +4,8 @@
 
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import zhCN from '../i18n/locales/zh-CN'
-import enUS from '../i18n/locales/en-US'
+import type { ResolvedLocale } from '../i18n'
+import { permissionGuideMessages } from '../i18n/locales/permissionGuide'
 import appIcon from '../../src-tauri/icons/128x128@2x.png'
 
 type Kind = 'accessibility' | 'inputMonitoring'
@@ -18,7 +18,7 @@ interface GuideInfo {
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
 
-let strings = enUS.permissions
+let strings = permissionGuideMessages['en-US']
 let dropped = false
 let info: GuideInfo | null = null
 
@@ -65,9 +65,9 @@ listen('permission-guide:dropped', () => {
 })
 listen('permission-guide:changed', loadInfo)
 
-invoke<'zh-CN' | 'en-US'>('get_resolved_ui_locale')
+invoke<ResolvedLocale>('get_resolved_ui_locale')
   .then((locale) => {
-    strings = locale === 'zh-CN' ? zhCN.permissions : enUS.permissions
+    strings = permissionGuideMessages[locale === 'zh-CN' ? 'zh-CN' : 'en-US']
     document.documentElement.lang = locale
   })
   .catch((err) => console.error('[permission-guide] locale:', err))

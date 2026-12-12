@@ -1,3 +1,6 @@
+import { hudMessages } from './hud'
+import { permissionGuideMessages } from './permissionGuide'
+
 const enUS = {
   common: {
     nextDictation: 'Changes made during dictation apply to the next recording.',
@@ -139,13 +142,7 @@ const enUS = {
     restart: 'Restart VoiceX',
     actionFailed: 'Could not open the permission page: {error}',
     sidebarHint: 'Setup incomplete',
-    guideTitleAccessibility: 'Drag VoiceX into the Accessibility list',
-    guideTitleInputMonitoring: 'Drag VoiceX into the Input Monitoring list',
-    guideHint: 'Already in the list? Turn its switch on. If it is on but not working, remove it with − and drag it in again.',
-    guideDropped: 'Added. Confirm with Touch ID or your password if macOS asks, then make sure the switch is on.',
-    guideDevBuild: 'Dev build: macOS gives this permission to the terminal that launched VoiceX.',
-    guideIconLabel: 'Drag me',
-    guideClose: 'Close'
+    ...permissionGuideMessages['en-US']
   },
   postEdit: {
     allDictations: 'All dictations',
@@ -1183,55 +1180,7 @@ const enUS = {
       noUpdate: 'There is no update to install. Check again.'
     }
   },
-  hud: {
-    openingSilence: 'No sound yet',
-    error: 'Connection failed',
-    readingChip: 'Reading',
-    readingPrepare: 'Preparing to read...',
-    readingNoSelection: 'Nothing is selected',
-    readingPermissionDenied: 'Accessibility permission missing',
-    readingSecureInput: 'Secure input is active',
-    readingTargetElevated: 'The app runs as administrator; cannot read it',
-    readingEngineUnavailable: 'No system voice on this platform; choose an engine in Reading settings',
-    readingFocusIsSelf: 'Switch to the target app first',
-    readingUnsupported: 'Cannot read the selection here',
-    readingBackendError: 'Speech engine failed; check the reading settings',
-    summaryChip: 'Summary',
-    summaryShort: 'Short text',
-    summarySource: 'Clipboard',
-    summaryGenerating: 'Summarizing…',
-    summaryExtracting: 'Extracting key points',
-    summaryMerging: 'Combining summaries…',
-    summaryNotConfigured: 'Configure the reading LLM first',
-    summaryTimeout: 'Summary timed out',
-    summaryFailed: 'Could not generate a summary',
-    summaryInsufficient: 'Select more text for context',
-    summaryHeader: 'Include the column headings',
-    summaryTemplate: 'Check the summary prompt',
-    summaryEcho: 'The model returned the original text. Playback stopped.',
-    summaryContext: 'Reduce the text or choose a larger context model',
-    summaryInvalid: 'Invalid summary format. Playback stopped.',
-    summaryTruncated: 'Incomplete summary. Playback stopped.',
-    summaryLimit: 'Summary input has {chars} characters. Limit is {limit}.',
-    summaryVoiceFailed: 'Summary voice synthesis failed',
-    translateReadChip: 'Translate & read',
-    readingTranslating: 'Translating...',
-    readingPreprocessing: 'Tidying the text...',
-    readingLlmNotConfigured: 'No translation model configured; check the LLM settings',
-    readingLlmFailed: 'Translation failed; nothing was read',
-    readingLlmTimeout: 'Translation timed out; nothing was read',
-    readingTextTooLong: 'Text exceeds the selected reading limit; adjust it in Reading settings',
-    readingClipboardChip: 'Clipboard',
-    translateClipboardChip: 'Translate clipboard',
-    readingClipboardEmpty: 'No readable selection, and the clipboard is empty',
-    readingClipboardNotText: 'No readable selection, and the clipboard holds no text',
-    readingClipboardConcealed: 'No readable selection; the clipboard holds a password, not read',
-    readingClipboardUnavailable: 'No readable selection, and the clipboard could not be read',
-    injectionClipboardRefused: 'Couldn’t back up the clipboard. Dictation saved in History',
-    injectionFailed: 'Couldn’t type all of the text; it’s saved in History',
-    noInputDevice: 'No microphone found; connect one and try again',
-    audioStartFailed: 'Couldn’t open the microphone; check the input device in Settings'
-  }
+  hud: hudMessages['en-US']
 }
 
 export default enUS

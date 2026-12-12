@@ -1,8 +1,8 @@
 // VoiceX HUD Logic (TypeScript source)
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import zhCN from "../i18n/locales/zh-CN";
-import enUS from "../i18n/locales/en-US";
+import type { ResolvedLocale } from "../i18n";
+import { hudMessages } from "../i18n/locales/hud";
 import { trimCaptionPunctuation } from "../utils/text";
 import { type MicrophoneLevel, RecordingLevelMeter } from "./recordingLevel";
 
@@ -106,7 +106,7 @@ let partialCommitted = 0;
 let lastNonEmptyCommitted = 0;
 let batchPreviewVisible = false;
 let batchPreviewTimer: number | undefined;
-let currentLocale: "zh-CN" | "en-US" = "en-US";
+let currentLocale: ResolvedLocale = "en-US";
 let recordingMeter = new RecordingLevelMeter();
 let pendingMicLevel: MicrophoneLevel | null = null;
 let recordingMeterActive = false;
@@ -293,12 +293,9 @@ const icons: Record<string, Element | null | undefined> = {
   alert: statusIcon?.querySelector(".icon-alert") ?? null,
 };
 
-const hudMessages = {
-  "zh-CN": zhCN.hud,
-  "en-US": enUS.hud,
-};
+type HudMessageKey = keyof (typeof hudMessages)[ResolvedLocale];
 
-function t(key: keyof typeof zhCN.hud) {
+function t(key: HudMessageKey) {
   return hudMessages[currentLocale][key];
 }
 
@@ -316,7 +313,7 @@ function setHudLocale(locale: string | undefined) {
 /// Errors reported by a stable code rather than a message: reading's
 /// selection failures the user can act on, and dictation's failed typing.
 /// Anything else is shown as sent.
-const errorCodeMessages: Record<string, keyof typeof zhCN.hud> = {
+const errorCodeMessages: Record<string, HudMessageKey> = {
   // The final text did not reach the app (session/handlers/finalize.rs).
   injection_clipboard_refused: "injectionClipboardRefused",
   injection_failed: "injectionFailed",
@@ -1243,7 +1240,7 @@ async function initListeners() {
     },
   );
 
-  await add<{ locale?: "zh-CN" | "en-US" }>("ui:locale-changed", (event) => {
+  await add<{ locale?: ResolvedLocale }>("ui:locale-changed", (event) => {
     setHudLocale(event.payload?.locale);
   });
 
@@ -1274,10 +1271,8 @@ async function initListeners() {
   document.body.classList.remove("hud-loading");
 }
 
-invoke<"zh-CN" | "en-US">("get_resolved_ui_locale")
-  .then((locale: "zh-CN" | "en-US") => {
-    setHudLocale(locale);
-  })
+invoke<ResolvedLocale>("get_resolved_ui_locale")
+  .then(setHudLocale)
   .catch((err: unknown) => {
     console.error("[HUD] Failed to resolve locale:", err);
     setHudLocale("en-US");

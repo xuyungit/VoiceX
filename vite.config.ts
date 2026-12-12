@@ -12,9 +12,12 @@ export default defineConfig(async () => ({
   // Multi-entry build configuration
   build: {
     rollupOptions: {
-      // Cache the Vue runtime separately. The HUD uses plain TypeScript.
       output: {
+        // Keep the HUD and guide translations out of the main locale chunk.
+        // Otherwise Rollup also pulls in every dependency of the full catalogs.
+        onlyExplicitManualChunks: true,
         manualChunks(id) {
+          if (/\/src\/i18n\/locales\/(zh-CN|en-US)\.ts$/.test(id)) return 'locales'
           if (/\/node_modules\/(@vue|vue|vue-router|pinia)\//.test(id)) return 'vue'
         },
       },
