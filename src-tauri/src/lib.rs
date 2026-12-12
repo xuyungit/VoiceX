@@ -33,7 +33,7 @@ pub mod tts;
 pub mod ui_locale;
 pub mod updater;
 mod work_gate;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 mod win_clipboard;
 
 use crate::audio::AudioService;

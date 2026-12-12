@@ -11,28 +11,22 @@
 //! Fail-closed contract (plan §3.4): if any format cannot be captured in a
 //! form that can be written back, the fallback is refused before the user's
 //! clipboard is touched. Which formats those are is decided in
-//! [`crate::selection::windows_rules::plan_formats`].
+//! the shared Windows clipboard snapshot.
 //!
 //! One difference in the restore rule: the text is read and the snapshot put
 //! back under a single `OpenClipboard`, and nobody can write to an open
 //! clipboard, so there is no window between the two for a clipboard manager
 //! to write into — the window macOS has to check `changeCount` across.
 
-use std::ptr::null_mut;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{GetLastError, GlobalFree, HANDLE};
-use windows_sys::Win32::Graphics::Gdi::{
-    DeleteEnhMetaFile, GetEnhMetaFileBits, SetEnhMetaFileBits,
-};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 
-use crate::selection::windows_rules::{accumulate_snapshot_bytes, plan_formats, FormatPlan};
 use crate::selection::{SelectionError, SelectionRequest};
-use crate::win_clipboard::{alloc_global, format_name, sequence_number, OpenClipboardGuard};
+use crate::win_clipboard::{sequence_number, ClipboardSnapshot, OpenClipboardGuard};
 
 /// How long the target application gets to answer the copy (plan §4.3).
 const COPY_TIMEOUT_MS: u64 = 300;
@@ -62,12 +56,6 @@ const SNAPSHOT_OPEN_BUDGET: Duration = Duration::from_millis(500);
 /// selection on the clipboard instead of the user's content.
 const READ_OPEN_BUDGET: Duration = Duration::from_millis(1_000);
 
-/// Reading a format the owner offered with delayed rendering makes the owner
-/// render it on the spot, and a spreadsheet that copied a large range can take
-/// seconds per format. Past this, the snapshot is refused instead of holding
-/// the read hostage to rendering the user's old clipboard.
-const SNAPSHOT_TIME_BUDGET: Duration = Duration::from_millis(1_500);
-
 /// The keys whose being held turns our Ctrl+C into a different shortcut.
 const MODIFIER_KEYS: [VIRTUAL_KEY; 5] = [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN];
 
@@ -91,145 +79,6 @@ fn wait_for_modifier_release(request: &SelectionRequest) -> Result<(), Selection
         thread::sleep(Duration::from_millis(MODIFIER_POLL_INTERVAL_MS));
     }
     Ok(())
-}
-
-fn refuse(reason: impl Into<String>) -> SelectionError {
-    SelectionError::ClipboardSnapshotRefused(reason.into())
-}
-
-/// One captured format.
-enum Captured {
-    Memory(Vec<u8>),
-    EnhMetaFile(Vec<u8>),
-}
-
-impl Captured {
-    fn len(&self) -> usize {
-        match self {
-            Captured::Memory(bytes) | Captured::EnhMetaFile(bytes) => bytes.len(),
-        }
-    }
-}
-
-/// The user's clipboard, format by format, in the order it was offered — the
-/// order applications pick the first format they understand in.
-struct ClipboardSnapshot {
-    formats: Vec<(u32, Captured)>,
-}
-
-impl ClipboardSnapshot {
-    fn capture(clipboard: &OpenClipboardGuard) -> Result<Self, SelectionError> {
-        let started = Instant::now();
-        let listed = clipboard.formats().map_err(refuse)?;
-        let mut formats = Vec::with_capacity(listed.len());
-        let mut total_bytes = 0usize;
-
-        for (format, plan) in plan_formats(&listed) {
-            if started.elapsed() > SNAPSHOT_TIME_BUDGET {
-                return Err(refuse(format!(
-                    "the clipboard owner took over {} ms to render its formats",
-                    SNAPSHOT_TIME_BUDGET.as_millis()
-                )));
-            }
-            let captured = match plan {
-                FormatPlan::Synthesized => continue,
-                FormatPlan::Refuse(reason) => {
-                    return Err(refuse(format!("{reason}: {}", format_name(format))))
-                }
-                FormatPlan::Memory => clipboard
-                    .global_bytes(format)
-                    .map(Captured::Memory)
-                    // Delayed rendering whose owner refused or went away, or a
-                    // registered format that is not global memory after all.
-                    .ok_or_else(|| refuse(format!("unreadable format {}", format_name(format))))?,
-                FormatPlan::EnhMetaFile => enh_metafile_bits(clipboard, format)
-                    .map(Captured::EnhMetaFile)
-                    .ok_or_else(|| refuse("unreadable enhanced metafile"))?,
-            };
-            total_bytes = accumulate_snapshot_bytes(total_bytes, captured.len())?;
-            formats.push((format, captured));
-        }
-
-        Ok(Self { formats })
-    }
-
-    /// Put the captured contents back.
-    ///
-    /// Every handle is built *before* the clipboard is emptied: emptying is
-    /// the destructive step, so whatever can fail ahead of it does so while
-    /// the clipboard still holds something — here, the copied selection —
-    /// rather than leaving it empty. Only `SetClipboardData` itself can still
-    /// fail afterwards.
-    fn restore(&self, clipboard: &OpenClipboardGuard) -> Result<(), String> {
-        let prepared = self
-            .formats
-            .iter()
-            .map(|(format, captured)| PreparedHandle::build(*format, captured))
-            .collect::<Result<Vec<_>, _>>()?;
-
-        clipboard.empty()?;
-        for mut item in prepared {
-            clipboard.set_handle(item.format, item.handle)?;
-            // The clipboard owns it now.
-            item.handle = null_mut();
-        }
-        Ok(())
-    }
-}
-
-fn enh_metafile_bits(clipboard: &OpenClipboardGuard, format: u32) -> Option<Vec<u8>> {
-    let handle = clipboard.data_handle(format)?;
-    let size = unsafe { GetEnhMetaFileBits(handle, 0, null_mut()) };
-    if size == 0 {
-        return None;
-    }
-    let mut bits = vec![0u8; size as usize];
-    let written = unsafe { GetEnhMetaFileBits(handle, size, bits.as_mut_ptr()) };
-    (written == size).then_some(bits)
-}
-
-/// A handle built for the restore, freed on drop unless the clipboard took it.
-struct PreparedHandle {
-    format: u32,
-    handle: HANDLE,
-    enh_metafile: bool,
-}
-
-impl PreparedHandle {
-    fn build(format: u32, captured: &Captured) -> Result<Self, String> {
-        let (handle, enh_metafile) = match captured {
-            Captured::Memory(bytes) => (alloc_global(bytes)?, false),
-            Captured::EnhMetaFile(bits) => {
-                let handle = unsafe { SetEnhMetaFileBits(bits.len() as u32, bits.as_ptr()) };
-                if handle.is_null() {
-                    return Err(format!("SetEnhMetaFileBits failed (error {})", unsafe {
-                        GetLastError()
-                    }));
-                }
-                (handle, true)
-            }
-        };
-        Ok(Self {
-            format,
-            handle,
-            enh_metafile,
-        })
-    }
-}
-
-impl Drop for PreparedHandle {
-    fn drop(&mut self) {
-        if self.handle.is_null() {
-            return;
-        }
-        unsafe {
-            if self.enh_metafile {
-                DeleteEnhMetaFile(self.handle);
-            } else {
-                GlobalFree(self.handle);
-            }
-        }
-    }
 }
 
 pub struct CopyReadOutcome {
@@ -264,8 +113,9 @@ pub fn read_via_copy(
     // Closed again before the copy: the target cannot write to a clipboard
     // somebody else holds open.
     let snapshot = {
-        let clipboard = OpenClipboardGuard::open(SNAPSHOT_OPEN_BUDGET).map_err(refuse)?;
-        ClipboardSnapshot::capture(&clipboard)?
+        let clipboard = OpenClipboardGuard::open(SNAPSHOT_OPEN_BUDGET)
+            .map_err(SelectionError::ClipboardSnapshotRefused)?;
+        ClipboardSnapshot::capture(&clipboard).map_err(SelectionError::ClipboardSnapshotRefused)?
     };
     // Taken after the capture: rendering a delayed format during the capture
     // is itself a clipboard write and moves the number.
@@ -294,7 +144,7 @@ pub fn read_via_copy(
         thread::sleep(Duration::from_millis(COPY_POLL_INTERVAL_MS));
     }
 
-    let clipboard = OpenClipboardGuard::open(READ_OPEN_BUDGET).map_err(|err| {
+    let clipboard = OpenClipboardGuard::open_for_write(READ_OPEN_BUDGET).map_err(|err| {
         log::warn!(
             "Copy landed but the clipboard stayed locked; it holds the selection now: {err}"
         );
@@ -335,7 +185,7 @@ fn watch_for_late_copy(snapshot: ClipboardSnapshot, sequence_before: u32) {
                 return;
             }
 
-            let restored = match OpenClipboardGuard::open(READ_OPEN_BUDGET) {
+            let restored = match OpenClipboardGuard::open_for_write(READ_OPEN_BUDGET) {
                 Ok(clipboard) => match snapshot.restore(&clipboard) {
                     Ok(()) => true,
                     Err(err) => {

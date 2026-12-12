@@ -1,0 +1,405 @@
+//! Shared Windows clipboard access and shortcuts for reading and dictation.
+//! The clipboard sequence number identifies changes even for identical text.
+//!
+//! The clipboard is a single, system-wide lock: whoever has it open blocks
+//! everyone else, so [`OpenClipboard`] is held only as long as a scope needs
+//! it and opening retries briefly instead of failing on the first refusal.
+
+use super::{formats::cf, ClipboardSnapshot};
+use std::mem::size_of;
+use std::ptr::{null, null_mut};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::{GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows_sys::Win32::Graphics::Gdi::{
+    DeleteEnhMetaFile, GetEnhMetaFileBits, SetEnhMetaFileBits,
+};
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
+    GetClipboardFormatNameW, GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
+};
+use windows_sys::Win32::System::Memory::{
+    GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+    MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_CONTROL,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HWND_MESSAGE};
+
+/// `CF_UNICODETEXT`. Spelled out rather than imported so this module and the
+/// platform-neutral format rules agree on one number without a dependency.
+pub const CF_UNICODETEXT: u32 = 13;
+
+/// How often a refused `OpenClipboard` is retried while another process holds
+/// the clipboard. Clipboard managers and `rdpclip` open it for a few
+/// milliseconds at a time; the copy fallback also opens it right behind the
+/// application that is still writing the copy.
+const OPEN_RETRY_INTERVAL_MS: u64 = 5;
+
+/// The system-wide clipboard sequence number. It changes on every write —
+/// `EmptyClipboard` and each `SetClipboardData` — and needs no open clipboard.
+pub fn sequence_number() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
+}
+
+/// The id of a registered format such as `"HTML Format"`, registering it if
+/// nobody has yet. `None` only when the system refuses, which it does not do
+/// for a valid name.
+pub fn registered_format(name: &str) -> Option<u32> {
+    let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    match unsafe { RegisterClipboardFormatW(wide.as_ptr()) } {
+        0 => None,
+        format => Some(format),
+    }
+}
+
+/// A registered format's name, for logs and refusal reasons. Predefined
+/// formats have no registered name and come back as their number.
+pub fn format_name(format: u32) -> String {
+    let mut buffer = [0u16; 256];
+    let len = unsafe { GetClipboardFormatNameW(format, buffer.as_mut_ptr(), buffer.len() as i32) };
+    if len > 0 {
+        String::from_utf16_lossy(&buffer[..len as usize])
+    } else {
+        format!("CF_{format}")
+    }
+}
+
+/// Every write needs an owner HWND. Opening with NULL is safe for reads
+/// only (see the Win32 OpenClipboard contract). The built-in STATIC class
+/// gives the worker a message-only window without involving the app UI.
+struct OwnerWindow(HWND);
+
+impl Drop for OwnerWindow {
+    fn drop(&mut self) {
+        unsafe { DestroyWindow(self.0) };
+    }
+}
+
+/// Always close on the opening thread, before dropping its owner window.
+pub struct OpenClipboardGuard {
+    owner: Option<OwnerWindow>,
+}
+
+impl OpenClipboardGuard {
+    pub fn open(budget: Duration) -> Result<Self, String> {
+        Self::acquire(budget, None)
+    }
+
+    pub fn open_for_write(budget: Duration) -> Result<Self, String> {
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                windows_sys::w!("STATIC"),
+                null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                null_mut(),
+                null_mut(),
+                null(),
+            )
+        };
+        if hwnd.is_null() {
+            return Err(format!(
+                "Clipboard owner window failed (error {})",
+                unsafe { GetLastError() }
+            ));
+        }
+        Self::acquire(budget, Some(OwnerWindow(hwnd)))
+    }
+
+    fn acquire(budget: Duration, owner: Option<OwnerWindow>) -> Result<Self, String> {
+        let hwnd = owner.as_ref().map_or(null_mut(), |window| window.0);
+        let deadline = Instant::now() + budget;
+        loop {
+            if unsafe { OpenClipboard(hwnd) } != 0 {
+                return Ok(Self { owner });
+            }
+            let error = unsafe { GetLastError() };
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "OpenClipboard kept failing for {} ms (error {error})",
+                    budget.as_millis()
+                ));
+            }
+            thread::sleep(Duration::from_millis(OPEN_RETRY_INTERVAL_MS));
+        }
+    }
+
+    /// Every format on the clipboard, in the order `EnumClipboardFormats`
+    /// lists them: the ones the writer placed first, in placement order, then
+    /// the ones the system can synthesize from them.
+    pub fn formats(&self) -> Result<Vec<u32>, String> {
+        let mut formats = Vec::new();
+        let mut format = 0u32;
+        loop {
+            format = unsafe { EnumClipboardFormats(format) };
+            if format == 0 {
+                break;
+            }
+            formats.push(format);
+        }
+        // 0 is both "no more formats" and "failed"; only the error code tells
+        // them apart, and a half-enumerated list must not pass for a whole one.
+        match unsafe { GetLastError() } {
+            0 => Ok(formats),
+            error => Err(format!("EnumClipboardFormats failed (error {error})")),
+        }
+    }
+
+    pub fn has_format(&self, format: u32) -> bool {
+        unsafe { IsClipboardFormatAvailable(format) != 0 }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        unsafe { CountClipboardFormats() == 0 }
+    }
+
+    /// The raw handle behind `format`. Asking for a format the owner offered
+    /// with delayed rendering makes the owner render it now, synchronously.
+    pub fn data_handle(&self, format: u32) -> Option<HANDLE> {
+        let handle = unsafe { GetClipboardData(format) };
+        (!handle.is_null()).then_some(handle)
+    }
+
+    /// The clipboard's Unicode text, up to its terminating NUL. `None` when
+    /// there is no text on the clipboard at all.
+    pub fn unicode_text(&self) -> Option<String> {
+        let bytes = unsafe { copy_global(self.data_handle(CF_UNICODETEXT)?, usize::MAX) }.ok()?;
+        let units: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .take_while(|&unit| unit != 0)
+            .collect();
+        Some(String::from_utf16_lossy(&units))
+    }
+
+    /// Clear the clipboard and take ownership of it. The destructive step of a
+    /// restore: everything that can fail should already have succeeded.
+    fn empty(&self) -> Result<(), String> {
+        if self.owner.is_none() {
+            return Err("Cannot write with a read-only clipboard".into());
+        }
+        if unsafe { EmptyClipboard() } == 0 {
+            return Err(format!("EmptyClipboard failed (error {})", unsafe {
+                GetLastError()
+            }));
+        }
+        Ok(())
+    }
+
+    /// Hand `handle` to the clipboard. On success the system owns it; on
+    /// failure it is still the caller's to free.
+    fn set_handle(&self, format: u32, handle: HANDLE) -> Result<(), String> {
+        if unsafe { SetClipboardData(format, handle) }.is_null() {
+            return Err(format!(
+                "SetClipboardData failed for {} (error {})",
+                format_name(format),
+                unsafe { GetLastError() }
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for OpenClipboardGuard {
+    fn drop(&mut self) {
+        unsafe { CloseClipboard() };
+    }
+}
+
+/// Check the size before copying even the first block of a large image.
+unsafe fn copy_global(handle: HANDLE, remaining: usize) -> Result<Vec<u8>, String> {
+    let memory = handle as HGLOBAL;
+    let size = GlobalSize(memory);
+    if size == 0 || size > isize::MAX as usize {
+        return Err("invalid clipboard memory size".into());
+    }
+    if size > remaining {
+        return Err("clipboard exceeds snapshot size limit".into());
+    }
+    let pointer = GlobalLock(memory) as *const u8;
+    if pointer.is_null() {
+        return Err("GlobalLock failed on clipboard data".into());
+    }
+    let bytes = std::slice::from_raw_parts(pointer, size).to_vec();
+    GlobalUnlock(memory);
+    Ok(bytes)
+}
+
+/// Fresh movable global memory holding `bytes`, the form `SetClipboardData`
+/// takes for every memory format. The caller frees it unless the clipboard
+/// accepts it.
+fn alloc_global(bytes: &[u8]) -> Result<HGLOBAL, String> {
+    // A zero-sized block cannot be locked; formats with an empty payload still
+    // get a valid (one-byte) block, the way their writers allocated them.
+    let size = bytes.len().max(1);
+    unsafe {
+        let memory = GlobalAlloc(GMEM_MOVEABLE, size);
+        if memory.is_null() {
+            return Err(format!("GlobalAlloc({size}) failed"));
+        }
+        let pointer = GlobalLock(memory) as *mut u8;
+        if pointer.is_null() {
+            GlobalFree(memory);
+            return Err("GlobalLock failed on fresh memory".to_string());
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer, bytes.len());
+        GlobalUnlock(memory);
+        Ok(memory)
+    }
+}
+
+/// One keyboard event for `SendInput`. The scan code goes along with the
+/// virtual key: applications that look at scan codes (remote-desktop clients,
+/// some Java and game-engine UIs) otherwise see a key with no physical
+/// identity.
+fn key_input(key: VIRTUAL_KEY, up: bool) -> INPUT {
+    let scan = unsafe { MapVirtualKeyW(u32::from(key), MAPVK_VK_TO_VSC) } as u16;
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: key,
+                wScan: scan,
+                dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+/// Prepare the whole shortcut before checking the paste destination. A single
+/// SendInput call keeps user keystrokes out of the middle of Ctrl+C or Ctrl+V.
+pub struct ClipboardShortcut([INPUT; 4]);
+
+impl ClipboardShortcut {
+    pub fn new(key: VIRTUAL_KEY) -> Self {
+        Self([
+            key_input(VK_CONTROL, false),
+            key_input(key, false),
+            key_input(key, true),
+            key_input(VK_CONTROL, true),
+        ])
+    }
+
+    pub fn post(self) -> Result<(), String> {
+        let count = self.0.len() as u32;
+        let sent = unsafe { SendInput(count, self.0.as_ptr(), size_of::<INPUT>() as i32) };
+        if sent != count {
+            let error = unsafe { GetLastError() };
+            // Only release keys whose key-down was accepted. Never retry
+            // the shortcut itself: the target may already have acted on it.
+            let release = match sent {
+                1 | 3 => &self.0[3..],
+                2 => &self.0[2..],
+                _ => &[],
+            };
+            if !release.is_empty() {
+                let pending = release.len() as u32;
+                let released =
+                    unsafe { SendInput(pending, release.as_ptr(), size_of::<INPUT>() as i32) };
+                if released != pending {
+                    log::warn!("SendInput released {released} of {pending} pending clipboard shortcut keys");
+                }
+            }
+            return Err(format!(
+                "SendInput delivered {sent} of {count} key events (error {error})"
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl ClipboardSnapshot {
+    pub fn capture(clipboard: &OpenClipboardGuard) -> Result<Self, String> {
+        let started = Instant::now();
+        Self::capture_with(
+            &clipboard.formats()?,
+            super::MAX_SNAPSHOT_BYTES,
+            || started.elapsed(),
+            |format, remaining| {
+                let handle = clipboard
+                    .data_handle(format)
+                    .ok_or_else(|| format!("unreadable format {}", format_name(format)))?;
+                if format != cf::ENHMETAFILE {
+                    return unsafe { copy_global(handle, remaining) };
+                }
+                let size = unsafe { GetEnhMetaFileBits(handle, 0, null_mut()) };
+                if size == 0 {
+                    return Err("unreadable enhanced metafile".into());
+                }
+                if size as usize > remaining {
+                    return Err("clipboard exceeds snapshot size limit".into());
+                }
+                let mut bits = vec![0; size as usize];
+                if unsafe { GetEnhMetaFileBits(handle, size, bits.as_mut_ptr()) } != size {
+                    return Err("incomplete enhanced metafile".into());
+                }
+                Ok(bits)
+            },
+        )
+    }
+
+    /// Allocate every handle before clearing the clipboard. Each successful
+    /// transfer gives Windows ownership; Drop frees any handles still ours.
+    pub fn restore(&self, clipboard: &OpenClipboardGuard) -> Result<(), String> {
+        let prepared = self
+            .formats
+            .iter()
+            .map(|(format, bytes)| PreparedHandle::build(*format, bytes))
+            .collect::<Result<Vec<_>, _>>()?;
+        clipboard.empty()?;
+        for mut item in prepared {
+            clipboard.set_handle(item.format, item.handle)?;
+            item.handle = null_mut();
+        }
+        Ok(())
+    }
+}
+
+/// A handle built for the restore, freed on drop unless the clipboard took it.
+struct PreparedHandle {
+    format: u32,
+    handle: HANDLE,
+}
+
+impl PreparedHandle {
+    fn build(format: u32, bytes: &[u8]) -> Result<Self, String> {
+        let handle = if format == cf::ENHMETAFILE {
+            let handle = unsafe { SetEnhMetaFileBits(bytes.len() as u32, bytes.as_ptr()) };
+            if handle.is_null() {
+                return Err(format!("SetEnhMetaFileBits failed (error {})", unsafe {
+                    GetLastError()
+                }));
+            }
+            handle
+        } else {
+            alloc_global(bytes)?
+        };
+        Ok(Self { format, handle })
+    }
+}
+
+impl Drop for PreparedHandle {
+    fn drop(&mut self) {
+        if self.handle.is_null() {
+            return;
+        }
+        unsafe {
+            if self.format == cf::ENHMETAFILE {
+                DeleteEnhMetaFile(self.handle);
+            } else {
+                GlobalFree(self.handle);
+            }
+        }
+    }
+}
