@@ -3,7 +3,7 @@ import { createServer, type ViteDevServer } from 'vite'
 import llmModels from '../shared/llmModels.json'
 import asrModels from '../shared/asrModels.json'
 import { useSetting, useSettingsStore } from './settings'
-import { buildReasoningEffortOptions, llmProviderLabel, selectedLlmLabel } from '../utils/llmOptions'
+import { buildReasoningEffortOptions, llmProviderLabel, LLM_PROVIDER_FIELDS, selectedLlmLabel } from '../utils/llmOptions'
 import { asrProviderLabel, buildAsrProviderOptions } from '../utils/providerOptions'
 
 export function checkSettingBinding() {
@@ -59,10 +59,18 @@ export function checkReadingModelLabel() {
   try {
     const { settings } = useSettingsStore(pinia)
     const label = (key: string) => selectedLlmLabel(name => name, settings, key)
-    settings.llmProviderType = 'qwen'
-    if (!label('follow').includes(settings.llmQwenModel) || !label('openai').includes(settings.llmOpenaiModel)) {
-      throw new Error('Reading settings should resolve the selected model')
+    settings.llmVolcengineModel = 'volcengine-private'
+    settings.llmOpenaiModel = 'openai-private'
+    settings.llmQwenModel = 'qwen-private'
+    settings.llmDeepseekModel = 'deepseek-private'
+    settings.llmGeminiModel = 'gemini-private'
+    settings.llmAnthropicModel = 'anthropic-private'
+    for (const [provider, fields] of Object.entries(LLM_PROVIDER_FIELDS)) {
+      if ((fields.baseUrl === null) !== (provider === 'gemini')) throw new Error('Only Gemini has a fixed URL')
+      if (!label(provider).endsWith(' · ' + provider + '-private')) throw new Error('Incorrect model for ' + provider)
     }
+    settings.llmProviderType = 'qwen'
+    if (label('follow') !== label('qwen')) throw new Error('Reading should follow the selected provider')
     settings.llmCustomEndpoints = [{
       id: 'local', name: 'Local', model: 'test-model', apiMode: 'chat_completions',
       apiKey: 'secret', baseUrl: '', reasoningEffort: '', extraBody: ''

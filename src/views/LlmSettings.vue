@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, unref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { NInput, NSwitch, NButton, NSelect, NTabs, NTabPane, NTooltip, useDialog } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
@@ -15,7 +15,7 @@ import {
   isOfficialOpenAiBaseUrl,
   activeLlmEndpoint,
   providerSelectionKey,
-  LLM_MODEL_FIELDS,
+  LLM_PROVIDER_FIELDS,
   ADD_CUSTOM_ENDPOINT_VALUE,
   CUSTOM_ENDPOINT_PREFIX,
   type LlmProviderValue
@@ -66,57 +66,11 @@ const translationPromptTemplate = useSetting('translationPromptTemplate')
 const enableLlmHistoryContext = useSetting('enableLlmHistoryContext')
 const translationEnabled = useSetting('translationEnabled')
 
-// Volcengine-specific
-const llmVolcengineBaseUrl = useSetting('llmVolcengineBaseUrl')
-const llmVolcengineApiKey = useSetting('llmVolcengineApiKey')
-const llmVolcengineReasoningEffort = computed({
-  get: () => settingsStore.settings.llmVolcengineReasoningEffort ?? '',
-  set: (v: string) => settingsStore.updateSetting('llmVolcengineReasoningEffort', v || null)
-})
-
-// OpenAI-specific
-const llmOpenaiBaseUrl = useSetting('llmOpenaiBaseUrl')
-const llmOpenaiApiKey = useSetting('llmOpenaiApiKey')
 const llmOpenaiServiceTier = useSetting('llmOpenaiServiceTier')
 const openaiServiceTierOptions = computed(() => [
   { label: t('llm.openaiServiceTierStandard'), value: 'default' },
   { label: t('llm.openaiServiceTierFast'), value: 'fast' }
 ])
-const llmOpenaiReasoningEffort = computed({
-  get: () => settingsStore.settings.llmOpenaiReasoningEffort ?? '',
-  set: (v: string) => settingsStore.updateSetting('llmOpenaiReasoningEffort', v || null)
-})
-
-// Qwen-specific
-const llmQwenBaseUrl = useSetting('llmQwenBaseUrl')
-const llmQwenApiKey = useSetting('llmQwenApiKey')
-const llmQwenReasoningEffort = computed({
-  get: () => settingsStore.settings.llmQwenReasoningEffort ?? '',
-  set: (v: string) => settingsStore.updateSetting('llmQwenReasoningEffort', v || null)
-})
-
-// DeepSeek-specific
-const llmDeepseekBaseUrl = useSetting('llmDeepseekBaseUrl')
-const llmDeepseekApiKey = useSetting('llmDeepseekApiKey')
-const llmDeepseekReasoningEffort = computed({
-  get: () => settingsStore.settings.llmDeepseekReasoningEffort ?? '',
-  set: (v: string) => settingsStore.updateSetting('llmDeepseekReasoningEffort', v || null)
-})
-
-// Gemini-specific (Google's official API)
-const llmGeminiApiKey = useSetting('llmGeminiApiKey')
-const llmGeminiReasoningEffort = computed({
-  get: () => settingsStore.settings.llmGeminiReasoningEffort ?? '',
-  set: (v: string) => settingsStore.updateSetting('llmGeminiReasoningEffort', v || null)
-})
-
-// Anthropic-specific
-const llmAnthropicBaseUrl = useSetting('llmAnthropicBaseUrl')
-const llmAnthropicApiKey = useSetting('llmAnthropicApiKey')
-const llmAnthropicReasoningEffort = computed({
-  get: () => settingsStore.settings.llmAnthropicReasoningEffort ?? '',
-  set: (v: string) => settingsStore.updateSetting('llmAnthropicReasoningEffort', v || null)
-})
 
 // Custom-specific: the currently selected named endpoint within llmCustomEndpoints.
 const activeCustomEndpoint = computed<CustomLlmEndpoint | null>(() => {
@@ -130,28 +84,10 @@ const llmCustomName = computed({
     if (activeCustomEndpoint.value) activeCustomEndpoint.value.name = v
   }
 })
-const llmCustomBaseUrl = computed({
-  get: () => activeCustomEndpoint.value?.baseUrl ?? '',
-  set: (v: string) => {
-    if (activeCustomEndpoint.value) activeCustomEndpoint.value.baseUrl = v
-  }
-})
-const llmCustomApiKey = computed({
-  get: () => activeCustomEndpoint.value?.apiKey ?? '',
-  set: (v: string) => {
-    if (activeCustomEndpoint.value) activeCustomEndpoint.value.apiKey = v
-  }
-})
 const llmCustomApiMode = computed({
   get: () => activeCustomEndpoint.value?.apiMode ?? 'chat_completions',
   set: (v: CustomLlmEndpoint['apiMode']) => {
     if (activeCustomEndpoint.value) activeCustomEndpoint.value.apiMode = v
-  }
-})
-const llmCustomReasoningEffort = computed({
-  get: () => activeCustomEndpoint.value?.reasoningEffort ?? '',
-  set: (v: string) => {
-    if (activeCustomEndpoint.value) activeCustomEndpoint.value.reasoningEffort = v
   }
 })
 const llmCustomExtraBody = computed({
@@ -244,10 +180,6 @@ function deleteActiveCustomEndpoint() {
   }
 }
 
-const isVolcengine = computed(() => llmProviderType.value === 'volcengine')
-const isOpenai = computed(() => llmProviderType.value === 'openai')
-const isQwen = computed(() => llmProviderType.value === 'qwen')
-const isDeepseek = computed(() => llmProviderType.value === 'deepseek')
 const isGemini = computed(() => llmProviderType.value === 'gemini')
 const isAnthropic = computed(() => llmProviderType.value === 'anthropic')
 const isCustom = computed(() => llmProviderType.value === 'custom')
@@ -256,39 +188,51 @@ const llmProbeLoading = ref(false)
 const llmProbeResult = ref<LlmProviderProbeResult | null>(null)
 const llmProbeError = ref('')
 
-const isOfficialOpenai = computed(() => isOfficialOpenAiBaseUrl(llmOpenaiBaseUrl.value))
-const builtInModels = {
-  volcengine: { field: LLM_MODEL_FIELDS.volcengine, baseUrl: llmVolcengineBaseUrl, apiKey: llmVolcengineApiKey },
-  openai: { field: LLM_MODEL_FIELDS.openai, baseUrl: llmOpenaiBaseUrl, apiKey: llmOpenaiApiKey },
-  qwen: { field: LLM_MODEL_FIELDS.qwen, baseUrl: llmQwenBaseUrl, apiKey: llmQwenApiKey },
-  deepseek: { field: LLM_MODEL_FIELDS.deepseek, baseUrl: llmDeepseekBaseUrl, apiKey: llmDeepseekApiKey },
-  gemini: { field: LLM_MODEL_FIELDS.gemini, baseUrl: llmModels.geminiBaseUrl, apiKey: llmGeminiApiKey },
-  anthropic: { field: LLM_MODEL_FIELDS.anthropic, baseUrl: llmAnthropicBaseUrl, apiKey: llmAnthropicApiKey }
-} as const
+const builtIn = computed(() => {
+  const provider = llmProviderType.value
+  return provider === 'custom' ? null : LLM_PROVIDER_FIELDS[provider]
+})
+const activeBaseUrl = computed({
+  get: () => {
+    const fields = builtIn.value
+    if (!fields) return activeCustomEndpoint.value?.baseUrl ?? ''
+    return fields.baseUrl ? settingsStore.settings[fields.baseUrl] : llmModels.geminiBaseUrl
+  },
+  set: (value: string) => {
+    const fields = builtIn.value
+    if (fields?.baseUrl) settingsStore.updateSetting(fields.baseUrl, value)
+    else if (!fields && activeCustomEndpoint.value) activeCustomEndpoint.value.baseUrl = value
+  }
+})
+const activeApiKey = computed({
+  get: () => builtIn.value
+    ? settingsStore.settings[builtIn.value.apiKey]
+    : activeCustomEndpoint.value?.apiKey ?? '',
+  set: (value: string) => {
+    if (builtIn.value) settingsStore.updateSetting(builtIn.value.apiKey, value)
+    else if (activeCustomEndpoint.value) activeCustomEndpoint.value.apiKey = value
+  }
+})
+const isOfficialOpenai = computed(() =>
+  llmProviderType.value === 'openai' && isOfficialOpenAiBaseUrl(activeBaseUrl.value)
+)
 
 const selectedModel = computed({
-  get: () => {
-    const provider = llmProviderType.value
-    return (provider === 'custom'
-      ? activeCustomEndpoint.value?.model
-      : settingsStore.settings[builtInModels[provider].field]) || null
-  },
+  get: () => (builtIn.value
+    ? settingsStore.settings[builtIn.value.model]
+    : activeCustomEndpoint.value?.model) || null,
   set: (value: string | null) => {
-    const provider = llmProviderType.value
     const model = value?.trim() ?? ''
-    if (provider === 'custom') {
-      if (activeCustomEndpoint.value) activeCustomEndpoint.value.model = model
-    } else {
-      settingsStore.updateSetting(builtInModels[provider].field, model)
-    }
+    if (builtIn.value) settingsStore.updateSetting(builtIn.value.model, model)
+    else if (activeCustomEndpoint.value) activeCustomEndpoint.value.model = model
   }
 })
 
 const modelListRequest = computed(() => {
   const provider = llmProviderType.value
   const apiMode = provider === 'custom' ? llmCustomApiMode.value : 'chat_completions'
-  const baseUrl = (provider === 'custom' ? llmCustomBaseUrl.value : unref(builtInModels[provider].baseUrl)).trim()
-  const apiKey = (provider === 'custom' ? llmCustomApiKey.value : builtInModels[provider].apiKey.value).trim()
+  const baseUrl = activeBaseUrl.value.trim()
+  const apiKey = activeApiKey.value.trim()
   const scope = provider === 'custom' ? (apiMode === 'gemini' ? 'custom-gemini' : 'custom-openai') : provider
   const canLoad = Boolean(baseUrl && (apiKey || provider === 'custom'))
   return {
@@ -383,28 +327,12 @@ const reasoningPreviewError = ref('')
 let reasoningPreviewRequest = 0
 
 const activeReasoningEffort = computed({
-  get: (): string => {
-    switch (llmProviderType.value) {
-      case 'volcengine': return llmVolcengineReasoningEffort.value
-      case 'openai': return llmOpenaiReasoningEffort.value
-      case 'qwen': return llmQwenReasoningEffort.value
-      case 'deepseek': return llmDeepseekReasoningEffort.value
-      case 'gemini': return llmGeminiReasoningEffort.value
-      case 'anthropic': return llmAnthropicReasoningEffort.value
-      case 'custom': return llmCustomReasoningEffort.value
-      default: return ''
-    }
-  },
-  set: (v: string) => {
-    switch (llmProviderType.value) {
-      case 'volcengine': llmVolcengineReasoningEffort.value = v; break
-      case 'openai': llmOpenaiReasoningEffort.value = v; break
-      case 'qwen': llmQwenReasoningEffort.value = v; break
-      case 'deepseek': llmDeepseekReasoningEffort.value = v; break
-      case 'gemini': llmGeminiReasoningEffort.value = v; break
-      case 'anthropic': llmAnthropicReasoningEffort.value = v; break
-      case 'custom': llmCustomReasoningEffort.value = v; break
-    }
+  get: () => (builtIn.value
+    ? settingsStore.settings[builtIn.value.reasoningEffort]
+    : activeCustomEndpoint.value?.reasoningEffort) ?? '',
+  set: (value: string) => {
+    if (builtIn.value) settingsStore.updateSetting(builtIn.value.reasoningEffort, value || null)
+    else if (activeCustomEndpoint.value) activeCustomEndpoint.value.reasoningEffort = value
   }
 })
 
@@ -418,12 +346,9 @@ watch(
     const endpoint = activeCustomEndpoint.value
     return [
       s.llmProviderType,
-      s.llmVolcengineBaseUrl, s.llmVolcengineModel, s.llmVolcengineReasoningEffort,
-      s.llmOpenaiBaseUrl, s.llmOpenaiModel, s.llmOpenaiReasoningEffort,
-      s.llmQwenBaseUrl, s.llmQwenModel, s.llmQwenReasoningEffort,
-      s.llmDeepseekBaseUrl, s.llmDeepseekModel, s.llmDeepseekReasoningEffort,
-      s.llmGeminiModel, s.llmGeminiReasoningEffort,
-      s.llmAnthropicBaseUrl, s.llmAnthropicModel, s.llmAnthropicReasoningEffort,
+      ...Object.values(LLM_PROVIDER_FIELDS).flatMap(({ baseUrl, model, reasoningEffort }) => [
+        baseUrl && s[baseUrl], s[model], s[reasoningEffort]
+      ]),
       endpoint?.id, endpoint?.baseUrl, endpoint?.model, endpoint?.apiMode, endpoint?.reasoningEffort,
       endpoint?.extraBody
     ]
@@ -587,7 +512,7 @@ const probeUsageSummary = computed(() => {
           </template>
         </ProbeStatus>
         <NButton
-          v-if="!isCustom || activeCustomEndpoint"
+          v-if="builtIn || activeCustomEndpoint"
           size="small"
           :disabled="!modelListRequest.canLoad"
           :loading="modelListLoading"
@@ -625,94 +550,10 @@ const probeUsageSummary = computed(() => {
         </div>
       </SettingRow>
 
-      <!-- Volcengine Settings -->
-      <template v-if="isVolcengine">
-        <SettingRow :label="t('llm.baseUrl')">
-          <NInput v-model:value="llmVolcengineBaseUrl" />
-        </SettingRow>
-        <SettingRow :label="t('llm.apiKey')">
-          <NInput
-            v-model:value="llmVolcengineApiKey"
-            type="password"
-            show-password-on="click"
-            :placeholder="t('llm.enterApiKey')"
-          />
-        </SettingRow>
-      </template>
+      <SettingRow v-if="builtIn?.baseUrl" :label="t('llm.baseUrl')">
+        <NInput :key="builtIn.baseUrl" v-model:value="activeBaseUrl" />
+      </SettingRow>
 
-      <!-- OpenAI Settings -->
-      <template v-if="isOpenai">
-        <SettingRow :label="t('llm.baseUrl')">
-          <NInput v-model:value="llmOpenaiBaseUrl" />
-        </SettingRow>
-        <SettingRow :label="t('llm.apiKey')">
-          <NInput
-            v-model:value="llmOpenaiApiKey"
-            type="password"
-            show-password-on="click"
-            placeholder="sk-..."
-          />
-        </SettingRow>
-      </template>
-
-      <!-- Qwen Settings -->
-      <template v-if="isQwen">
-        <SettingRow :label="t('llm.baseUrl')">
-          <NInput v-model:value="llmQwenBaseUrl" />
-        </SettingRow>
-        <SettingRow :label="t('llm.apiKey')">
-          <NInput
-            v-model:value="llmQwenApiKey"
-            type="password"
-            show-password-on="click"
-            placeholder="sk-..."
-          />
-        </SettingRow>
-      </template>
-
-      <!-- DeepSeek Settings -->
-      <template v-if="isDeepseek">
-        <SettingRow :label="t('llm.baseUrl')">
-          <NInput v-model:value="llmDeepseekBaseUrl" />
-        </SettingRow>
-        <SettingRow :label="t('llm.apiKey')">
-          <NInput
-            v-model:value="llmDeepseekApiKey"
-            type="password"
-            show-password-on="click"
-            placeholder="sk-..."
-          />
-        </SettingRow>
-      </template>
-
-      <!-- Gemini Settings (official endpoint only) -->
-      <template v-if="isGemini">
-        <SettingRow :label="t('llm.apiKey')">
-          <NInput
-            v-model:value="llmGeminiApiKey"
-            type="password"
-            show-password-on="click"
-            :placeholder="t('llm.enterApiKey')"
-          />
-        </SettingRow>
-      </template>
-
-      <!-- Anthropic Settings -->
-      <template v-if="isAnthropic">
-        <SettingRow :label="t('llm.baseUrl')">
-          <NInput v-model:value="llmAnthropicBaseUrl" />
-        </SettingRow>
-        <SettingRow :label="t('llm.apiKey')">
-          <NInput
-            v-model:value="llmAnthropicApiKey"
-            type="password"
-            show-password-on="click"
-            placeholder="sk-ant-..."
-          />
-        </SettingRow>
-      </template>
-
-      <!-- Custom Settings -->
       <template v-if="isCustom">
         <SettingRow v-if="!activeCustomEndpoint" :label="t('llm.customNoEndpointHint')">
           <NButton type="primary" secondary size="small" @click="addCustomEndpoint">
@@ -720,30 +561,33 @@ const probeUsageSummary = computed(() => {
           </NButton>
         </SettingRow>
         <template v-else>
-        <SettingRow :label="t('llm.customEndpointName')" :help="t('llm.customEndpointNameSub')">
-          <NInput v-model:value="llmCustomName" :placeholder="t('llm.customEndpointNamePlaceholder')" />
-        </SettingRow>
-        <SettingRow :label="t('llm.apiMode')" :help="t('llm.customApiModeSub')">
-          <NSelect v-model:value="llmCustomApiMode" :options="apiModeOptions" />
-        </SettingRow>
-        <SettingRow :label="t('llm.baseUrl')" :help="t(llmCustomApiMode === 'gemini' ? 'llm.customGeminiBaseUrlSub' : 'llm.customBaseUrlSub')">
-          <NInput
-            v-model:value="llmCustomBaseUrl"
-            :placeholder="llmCustomApiMode === 'gemini' ? 'https://your-gemini-proxy.example.com' : 'https://your-api.example.com/v1'"
-          />
-        </SettingRow>
-        <SettingRow :label="t('llm.apiKey')">
-          <NInput
-            v-model:value="llmCustomApiKey"
-            type="password"
-            show-password-on="click"
-            :placeholder="t('llm.enterApiKey')"
-          />
-        </SettingRow>
+          <SettingRow :label="t('llm.customEndpointName')" :help="t('llm.customEndpointNameSub')">
+            <NInput v-model:value="llmCustomName" :placeholder="t('llm.customEndpointNamePlaceholder')" />
+          </SettingRow>
+          <SettingRow :label="t('llm.apiMode')" :help="t('llm.customApiModeSub')">
+            <NSelect v-model:value="llmCustomApiMode" :options="apiModeOptions" />
+          </SettingRow>
+          <SettingRow :label="t('llm.baseUrl')" :help="t(llmCustomApiMode === 'gemini' ? 'llm.customGeminiBaseUrlSub' : 'llm.customBaseUrlSub')">
+            <NInput
+              v-model:value="activeBaseUrl"
+              :placeholder="llmCustomApiMode === 'gemini' ? 'https://your-gemini-proxy.example.com' : 'https://your-api.example.com/v1'"
+            />
+          </SettingRow>
         </template>
       </template>
 
-      <SettingRow v-if="!isCustom || activeCustomEndpoint" :label="t('llm.modelName')" :help="t(modelListHelp)">
+      <SettingRow v-if="builtIn || activeCustomEndpoint" :label="t('llm.apiKey')">
+        <!-- Reset password visibility when the provider or named endpoint changes. -->
+        <NInput
+          :key="selectedProviderKey"
+          v-model:value="activeApiKey"
+          type="password"
+          show-password-on="click"
+          :placeholder="builtIn?.apiKeyPlaceholder || t('llm.enterApiKey')"
+        />
+      </SettingRow>
+
+      <SettingRow v-if="builtIn || activeCustomEndpoint" :label="t('llm.modelName')" :help="t(modelListHelp)">
         <template #status>
           <div v-if="modelListError" class="is-error" role="status">{{ modelListError }}</div>
         </template>
@@ -766,12 +610,12 @@ const probeUsageSummary = computed(() => {
           </template>
         </NSelect>
       </SettingRow>
-      <SettingRow v-if="isOpenai && isOfficialOpenai" :label="t('llm.openaiServiceTier')" :help="t('llm.openaiServiceTierHelp')">
+      <SettingRow v-if="isOfficialOpenai" :label="t('llm.openaiServiceTier')" :help="t('llm.openaiServiceTierHelp')">
         <NSelect v-model:value="llmOpenaiServiceTier" :options="openaiServiceTierOptions" />
       </SettingRow>
 
       <SettingRow
-        v-if="!isCustom || activeCustomEndpoint"
+        v-if="builtIn || activeCustomEndpoint"
         :label="t('llm.reasoningEffort')"
         :help="t('llm.reasoningEffortOptionalSub')"
       >

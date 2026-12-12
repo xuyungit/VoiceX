@@ -30,14 +30,30 @@ const BUILTIN_PROVIDER_LABEL_KEYS = [
 export const LLM_PROVIDER_VALUES = [...BUILTIN_PROVIDER_LABEL_KEYS.map(item => item.value), 'custom'] as const
 export type LlmProviderValue = typeof LLM_PROVIDER_VALUES[number]
 
-export const LLM_MODEL_FIELDS = {
-  volcengine: 'llmVolcengineModel',
-  openai: 'llmOpenaiModel',
-  qwen: 'llmQwenModel',
-  deepseek: 'llmDeepseekModel',
-  gemini: 'llmGeminiModel',
-  anthropic: 'llmAnthropicModel'
-} as const satisfies Record<Exclude<LlmProviderValue, 'custom'>, keyof AppSettings>
+function providerFields<P extends string>(prefix: P, apiKeyPlaceholder = '') {
+  return {
+    baseUrl: `${prefix}BaseUrl`,
+    apiKey: `${prefix}ApiKey`,
+    model: `${prefix}Model`,
+    reasoningEffort: `${prefix}ReasoningEffort`,
+    apiKeyPlaceholder
+  } as const
+}
+
+export const LLM_PROVIDER_FIELDS = {
+  volcengine: providerFields('llmVolcengine'),
+  openai: providerFields('llmOpenai', 'sk-...'),
+  qwen: providerFields('llmQwen', 'sk-...'),
+  deepseek: providerFields('llmDeepseek', 'sk-...'),
+  // The built-in Gemini service always uses the official endpoint.
+  gemini: { ...providerFields('llmGemini'), baseUrl: null },
+  anthropic: providerFields('llmAnthropic', 'sk-ant-...')
+} as const satisfies Record<Exclude<LlmProviderValue, 'custom'>, {
+  baseUrl: keyof AppSettings | null
+  apiKey: keyof AppSettings
+  model: keyof AppSettings
+  reasoningEffort: keyof AppSettings
+}>
 
 export const LLM_API_MODE_VALUES = ['chat_completions', 'responses', 'gemini'] as const
 export type LlmApiModeValue = typeof LLM_API_MODE_VALUES[number]
@@ -165,7 +181,7 @@ export function selectedLlmLabel(t: Translate, settings: AppSettings, selection:
     : selection
   const builtin = BUILTIN_PROVIDER_LABEL_KEYS.find(item => item.value === key)
   if (builtin) {
-    return [t(builtin.key), settings[LLM_MODEL_FIELDS[builtin.value]]].filter(Boolean).join(' · ')
+    return [t(builtin.key), settings[LLM_PROVIDER_FIELDS[builtin.value].model]].filter(Boolean).join(' · ')
   }
   const endpoint = settings.llmCustomEndpoints.find(item => CUSTOM_ENDPOINT_PREFIX + item.id === key)
   return endpoint
