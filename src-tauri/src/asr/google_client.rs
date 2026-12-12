@@ -15,6 +15,7 @@ use tokio::sync::mpsc::Receiver;
 use tokio::sync::Mutex;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::metadata::MetadataValue;
+use tonic::service::interceptor::InterceptedService;
 use tonic::transport::{Channel, ClientTlsConfig};
 
 use super::audio_utils::resample_to_16k;
@@ -64,9 +65,9 @@ mod google {
 use google::cloud::speech::v2::speech_client::SpeechClient;
 use google::cloud::speech::v2::streaming_recognize_request::StreamingRequest;
 use google::cloud::speech::v2::{
-    AutoDetectDecodingConfig, ExplicitDecodingConfig, PhraseSet, RecognitionConfig,
-    RecognizeRequest, SpeechAdaptation, StreamingRecognitionConfig, StreamingRecognitionFeatures,
-    StreamingRecognizeRequest, StreamingRecognizeResponse,
+    self, recognition_config::DecodingConfig, AutoDetectDecodingConfig, ExplicitDecodingConfig,
+    PhraseSet, RecognitionConfig, RecognizeRequest, SpeechAdaptation, StreamingRecognitionConfig,
+    StreamingRecognitionFeatures, StreamingRecognizeRequest, StreamingRecognizeResponse,
 };
 
 /// Get a cached gRPC channel or create a new one (eagerly connecting).
@@ -257,7 +258,151 @@ pub struct GoogleSttClient {
     config: AsrConfig,
 }
 
+struct BearerAuth(String);
+
+impl tonic::service::Interceptor for BearerAuth {
+    fn call(&mut self, mut req: tonic::Request<()>) -> Result<tonic::Request<()>, tonic::Status> {
+        let val: MetadataValue<_> = format!("Bearer {}", self.0)
+            .parse()
+            .map_err(|_| tonic::Status::unauthenticated("Invalid access token"))?;
+        req.metadata_mut().insert("authorization", val);
+        Ok(req)
+    }
+}
+
+const STREAM_RATE: u32 = 16_000;
+
 impl GoogleSttClient {
+    fn recognizer(&self) -> String {
+        format!(
+            "projects/{}/locations/{}/recognizers/_",
+            self.config.google_project_id, self.config.google_location,
+        )
+    }
+
+    fn adaptation(&self) -> Option<SpeechAdaptation> {
+        if self.config.hotwords.is_empty() {
+            return None;
+        }
+        // Keep dictionary order up to the V2 PhraseSet limit. Boost applies to the set.
+        let phrases: Vec<_> = self
+            .config
+            .hotwords
+            .iter()
+            .take(1000)
+            .map(|word| v2::phrase_set::Phrase {
+                value: word.clone(),
+                boost: 0.0,
+            })
+            .collect();
+        let boost = self.config.google_phrase_boost.max(0.0);
+        log::info!(
+            "Google STT: configuring {} phrase hints (boost={boost})",
+            phrases.len()
+        );
+        let set = PhraseSet {
+            phrases,
+            boost,
+            ..Default::default()
+        };
+        Some(SpeechAdaptation {
+            phrase_sets: vec![v2::speech_adaptation::AdaptationPhraseSet {
+                value: Some(
+                    v2::speech_adaptation::adaptation_phrase_set::Value::InlinePhraseSet(set),
+                ),
+            }],
+            custom_classes: vec![],
+        })
+    }
+
+    fn recognition_config(
+        &self,
+        language_codes: Vec<String>,
+        decoding: DecodingConfig,
+    ) -> RecognitionConfig {
+        RecognitionConfig {
+            model: "chirp_3".into(),
+            language_codes,
+            adaptation: self.adaptation(),
+            decoding_config: Some(decoding),
+            ..Default::default()
+        }
+    }
+
+    fn streaming_config(
+        &self,
+        language_codes: Vec<String>,
+        channels: u16,
+    ) -> StreamingRecognizeRequest {
+        let decoding = DecodingConfig::ExplicitDecodingConfig(ExplicitDecodingConfig {
+            encoding: v2::explicit_decoding_config::AudioEncoding::Linear16 as i32,
+            sample_rate_hertz: STREAM_RATE as i32,
+            audio_channel_count: channels as i32,
+        });
+        let config = StreamingRecognitionConfig {
+            config: Some(self.recognition_config(language_codes, decoding)),
+            config_mask: Some(prost_types::FieldMask {
+                paths: vec!["*".into()],
+            }),
+            streaming_features: Some(StreamingRecognitionFeatures {
+                interim_results: true,
+                endpointing_sensitivity: match self.config.google_endpointing.as_str() {
+                    "standard" => 1,
+                    "short" => 3,
+                    _ => 2, // supershort (default)
+                },
+                ..Default::default()
+            }),
+        };
+        StreamingRecognizeRequest {
+            recognizer: self.recognizer(),
+            streaming_request: Some(StreamingRequest::StreamingConfig(config)),
+        }
+    }
+
+    fn file_request(&self, language_codes: Vec<String>, audio_bytes: Vec<u8>) -> RecognizeRequest {
+        let decoding = DecodingConfig::AutoDecodingConfig(AutoDetectDecodingConfig {});
+        RecognizeRequest {
+            recognizer: self.recognizer(),
+            config: Some(self.recognition_config(language_codes, decoding)),
+            config_mask: Some(prost_types::FieldMask {
+                paths: vec!["*".into()],
+            }),
+            audio_source: Some(v2::recognize_request::AudioSource::Content(audio_bytes)),
+        }
+    }
+
+    async fn connect(
+        &self,
+    ) -> Result<SpeechClient<InterceptedService<Channel, BearerAuth>>, AsrError> {
+        let t0 = std::time::Instant::now();
+        let token = get_service_account_token(&self.config.google_api_key).await?;
+        log::info!("Google STT: token obtained in {:?}", t0.elapsed());
+        let endpoint = format!(
+            "https://{}-speech.googleapis.com",
+            self.config.google_location
+        );
+        let channel = get_or_create_channel(&endpoint).await?;
+        log::info!(
+            "Google STT: channel ready in {:?} ({})",
+            t0.elapsed(),
+            endpoint
+        );
+        Ok(SpeechClient::with_interceptor(channel, BearerAuth(token)))
+    }
+
+    fn validated_language_codes(&self) -> Result<Vec<String>, AsrError> {
+        if !self.config.is_valid() {
+            return Err(AsrError::ConnectionFailed(
+                "Invalid Google STT configuration: Project ID and Service Account Key are required"
+                    .to_string(),
+            ));
+        }
+        Ok(parse_google_language_codes(
+            &self.config.google_language_code,
+        ))
+    }
+
     pub fn new(config: AsrConfig) -> Self {
         Self { config }
     }
@@ -275,152 +420,20 @@ impl GoogleSttClient {
     where
         F: Fn(AsrEvent) + Send + Sync + 'static,
     {
-        if !self.config.is_valid() {
-            return Err(AsrError::ConnectionFailed(
-                "Invalid Google STT configuration: Project ID and Service Account Key are required"
-                    .to_string(),
-            ));
-        }
-
-        let stream_rate: u32 = if sample_rate != 16_000 {
-            16_000
-        } else {
-            sample_rate
-        };
-
+        let language_codes = self.validated_language_codes()?;
         let location = &self.config.google_location;
-        let language_codes = parse_google_language_codes(&self.config.google_language_code);
 
         log::info!(
             "Google STT connecting (capture {} Hz -> stream {} Hz, {} ch, langs={:?}, location={})",
             sample_rate,
-            stream_rate,
+            STREAM_RATE,
             channels,
             language_codes,
             location,
         );
 
-        let t0 = std::time::Instant::now();
-
-        // Obtain an OAuth2 access token (cached for ~50 min)
-        let access_token = get_service_account_token(&self.config.google_api_key).await?;
-        log::info!("Google STT: token obtained in {:?}", t0.elapsed());
-
-        // Get or create gRPC channel (cached by endpoint URL, reuses HTTP/2 connection)
-        let endpoint_url = format!("https://{location}-speech.googleapis.com");
-        let channel = get_or_create_channel(&endpoint_url).await?;
-        log::info!(
-            "Google STT: channel ready in {:?} ({})",
-            t0.elapsed(),
-            endpoint_url,
-        );
-
-        // Attach Bearer token via interceptor
-        let mut client =
-            SpeechClient::with_interceptor(channel, move |mut req: tonic::Request<()>| {
-                let val: MetadataValue<_> = format!("Bearer {}", access_token)
-                    .parse()
-                    .map_err(|_| tonic::Status::unauthenticated("Invalid access token"))?;
-                req.metadata_mut().insert("authorization", val);
-                Ok(req)
-            });
-
-        // Build the first config message
-        let recognizer = format!(
-            "projects/{}/locations/{}/recognizers/_",
-            self.config.google_project_id, location,
-        );
-
-        // Build speech adaptation (phrase hints) from hotwords dictionary
-        let phrase_boost = self.config.google_phrase_boost.max(0.0);
-        let adaptation = if self.config.hotwords.is_empty() {
-            None
-        } else {
-            let phrases: Vec<google::cloud::speech::v2::phrase_set::Phrase> = self
-                .config
-                .hotwords
-                .iter()
-                .take(1000) // Google STT V2 supports up to 1,000 phrases per PhraseSet
-                .map(|word| google::cloud::speech::v2::phrase_set::Phrase {
-                    value: word.clone(),
-                    boost: 0.0,
-                })
-                .collect();
-            log::info!(
-                "Google STT: configuring {} phrase hints from hotwords dictionary (boost={})",
-                phrases.len(),
-                phrase_boost
-            );
-            Some(SpeechAdaptation {
-                phrase_sets: vec![
-                    google::cloud::speech::v2::speech_adaptation::AdaptationPhraseSet {
-                        value: Some(
-                            google::cloud::speech::v2::speech_adaptation::adaptation_phrase_set::Value::InlinePhraseSet(
-                                PhraseSet {
-                                    name: String::new(),
-                                    uid: String::new(),
-                                    phrases,
-                                    boost: phrase_boost,
-                                    display_name: String::new(),
-                                    state: 0,
-                                    create_time: None,
-                                    update_time: None,
-                                    delete_time: None,
-                                    expire_time: None,
-                                    annotations: Default::default(),
-                                    etag: String::new(),
-                                    reconciling: false,
-                                    kms_key_name: String::new(),
-                                    kms_key_version_name: String::new(),
-                                },
-                            ),
-                        ),
-                    },
-                ],
-                custom_classes: vec![],
-            })
-        };
-
-        let config_msg = StreamingRecognizeRequest {
-            recognizer: recognizer.clone(),
-            streaming_request: Some(StreamingRequest::StreamingConfig(
-                StreamingRecognitionConfig {
-                    config: Some(RecognitionConfig {
-                        model: "chirp_3".to_string(),
-                        language_codes: language_codes.clone(),
-                        features: None,
-                        adaptation,
-                        transcript_normalization: None,
-                        translation_config: None,
-                        denoiser_config: None,
-                        decoding_config: Some(
-                            google::cloud::speech::v2::recognition_config::DecodingConfig::ExplicitDecodingConfig(
-                                ExplicitDecodingConfig {
-                                    encoding: google::cloud::speech::v2::explicit_decoding_config::AudioEncoding::Linear16
-                                        as i32,
-                                    sample_rate_hertz: stream_rate as i32,
-                                    audio_channel_count: channels as i32,
-                                },
-                            ),
-                        ),
-                    }),
-                    config_mask: Some(prost_types::FieldMask {
-                        paths: vec!["*".to_string()],
-                    }),
-                    streaming_features: Some(StreamingRecognitionFeatures {
-                        enable_voice_activity_events: false,
-                        interim_results: true,
-                        voice_activity_timeout: None,
-                        // 1=STANDARD, 2=SUPERSHORT, 3=SHORT
-                        endpointing_sensitivity: match self.config.google_endpointing.as_str() {
-                            "standard" => 1,
-                            "short" => 3,
-                            _ => 2, // supershort (default)
-                        },
-                    }),
-                },
-            )),
-        };
+        let mut client = self.connect().await?;
+        let config_msg = self.streaming_config(language_codes, channels);
 
         // Set up a channel to feed the request stream.
         // Capacity 256 to buffer audio while the gRPC connection is being established.
@@ -435,12 +448,12 @@ impl GoogleSttClient {
         // This way audio chunks are pre-buffered in `tx` while the gRPC connection
         // is being established, so config + audio arrive together on the server
         // with no gap (prevents server-side idle timeout).
-        let resample_needed = sample_rate != stream_rate;
+        let resample_needed = sample_rate != STREAM_RATE;
         if resample_needed {
             log::debug!(
                 "Google STT resampling input {} Hz -> {} Hz",
                 sample_rate,
-                stream_rate
+                STREAM_RATE
             );
         }
 
@@ -564,15 +577,8 @@ impl GoogleSttClient {
     /// Returns `Ok(transcript_text)` on success, or an `AsrError` if the
     /// request fails (including when the audio exceeds the 60-second limit).
     pub async fn recognize_file(&self, path: &std::path::Path) -> Result<String, AsrError> {
-        if !self.config.is_valid() {
-            return Err(AsrError::ConnectionFailed(
-                "Invalid Google STT configuration: Project ID and Service Account Key are required"
-                    .to_string(),
-            ));
-        }
-
+        let language_codes = self.validated_language_codes()?;
         let location = &self.config.google_location;
-        let language_codes = parse_google_language_codes(&self.config.google_language_code);
 
         log::info!(
             "Google STT Recognize (sync) starting (langs={:?}, location={})",
@@ -591,104 +597,8 @@ impl GoogleSttClient {
             path.display(),
         );
 
-        // Obtain an OAuth2 access token (cached for ~50 min)
-        let access_token = get_service_account_token(&self.config.google_api_key).await?;
-
-        // Get or create gRPC channel
-        let endpoint_url = format!("https://{location}-speech.googleapis.com");
-        let channel = get_or_create_channel(&endpoint_url).await?;
-
-        // Attach Bearer token via interceptor
-        let mut client =
-            SpeechClient::with_interceptor(channel, move |mut req: tonic::Request<()>| {
-                let val: MetadataValue<_> = format!("Bearer {}", access_token)
-                    .parse()
-                    .map_err(|_| tonic::Status::unauthenticated("Invalid access token"))?;
-                req.metadata_mut().insert("authorization", val);
-                Ok(req)
-            });
-
-        let recognizer = format!(
-            "projects/{}/locations/{}/recognizers/_",
-            self.config.google_project_id, location,
-        );
-
-        // Build speech adaptation (phrase hints) from hotwords dictionary
-        let phrase_boost = self.config.google_phrase_boost.max(0.0);
-        let adaptation = if self.config.hotwords.is_empty() {
-            None
-        } else {
-            let phrases: Vec<google::cloud::speech::v2::phrase_set::Phrase> = self
-                .config
-                .hotwords
-                .iter()
-                .take(1000)
-                .map(|word| google::cloud::speech::v2::phrase_set::Phrase {
-                    value: word.clone(),
-                    boost: 0.0,
-                })
-                .collect();
-            log::info!(
-                "Google STT Recognize: configuring {} phrase hints (boost={})",
-                phrases.len(),
-                phrase_boost
-            );
-            Some(SpeechAdaptation {
-                phrase_sets: vec![
-                    google::cloud::speech::v2::speech_adaptation::AdaptationPhraseSet {
-                        value: Some(
-                            google::cloud::speech::v2::speech_adaptation::adaptation_phrase_set::Value::InlinePhraseSet(
-                                PhraseSet {
-                                    name: String::new(),
-                                    uid: String::new(),
-                                    phrases,
-                                    boost: phrase_boost,
-                                    display_name: String::new(),
-                                    state: 0,
-                                    create_time: None,
-                                    update_time: None,
-                                    delete_time: None,
-                                    expire_time: None,
-                                    annotations: Default::default(),
-                                    etag: String::new(),
-                                    reconciling: false,
-                                    kms_key_name: String::new(),
-                                    kms_key_version_name: String::new(),
-                                },
-                            ),
-                        ),
-                    },
-                ],
-                custom_classes: vec![],
-            })
-        };
-
-        // Build RecognizeRequest with AutoDetectDecodingConfig
-        let request = RecognizeRequest {
-            recognizer,
-            config: Some(RecognitionConfig {
-                model: "chirp_3".to_string(),
-                language_codes,
-                features: None,
-                adaptation,
-                transcript_normalization: None,
-                translation_config: None,
-                denoiser_config: None,
-                decoding_config: Some(
-                    google::cloud::speech::v2::recognition_config::DecodingConfig::AutoDecodingConfig(
-                        AutoDetectDecodingConfig {},
-                    ),
-                ),
-            }),
-            config_mask: Some(prost_types::FieldMask {
-                paths: vec!["*".to_string()],
-            }),
-            audio_source: Some(
-                google::cloud::speech::v2::recognize_request::AudioSource::Content(
-                    audio_bytes,
-                ),
-            ),
-        };
+        let mut client = self.connect().await?;
+        let request = self.file_request(language_codes, audio_bytes);
 
         log::info!("Google STT Recognize: sending request...");
 
@@ -774,7 +684,7 @@ fn process_response<F>(
 fn parse_google_language_codes(raw: &str) -> Vec<String> {
     let mut codes = Vec::new();
 
-    for part in raw.split(|c: char| matches!(c, ',' | ';' | '\n')) {
+    for part in raw.split([',', ';', '\n']) {
         let code = part.trim();
         if code.is_empty() {
             continue;
@@ -806,7 +716,88 @@ fn parse_google_language_codes(raw: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_google_language_codes;
+    use super::{
+        parse_google_language_codes, v2, AsrConfig, BearerAuth, DecodingConfig, GoogleSttClient,
+        StreamingRequest,
+    };
+    use tonic::service::Interceptor;
+
+    #[test]
+    fn bearer_metadata_rejects_invalid_values() {
+        let req = BearerAuth("abc".into())
+            .call(tonic::Request::new(()))
+            .unwrap();
+        assert_eq!(req.metadata().get("authorization").unwrap(), "Bearer abc");
+        let err = BearerAuth("a\nb".into())
+            .call(tonic::Request::new(()))
+            .unwrap_err();
+        assert_eq!(err.code(), tonic::Code::Unauthenticated);
+    }
+
+    #[test]
+    fn streaming_and_file_keep_distinct_decoding_and_share_recognition_settings() {
+        let client = GoogleSttClient::new(AsrConfig {
+            google_project_id: "sample".into(),
+            google_location: "eu".into(),
+            google_endpointing: "short".into(),
+            hotwords: vec!["热词".into()],
+            ..AsrConfig::default()
+        });
+        let codes = vec!["cmn-Hans-CN".to_string(), "en-US".to_string()];
+        let stream = client.streaming_config(codes.clone(), 2);
+        let file = client.file_request(codes.clone(), vec![1, 2]);
+        assert_eq!(
+            stream.recognizer,
+            "projects/sample/locations/eu/recognizers/_"
+        );
+        assert_eq!(stream.recognizer, file.recognizer);
+        let Some(StreamingRequest::StreamingConfig(settings)) = stream.streaming_request else {
+            panic!("expected streaming config")
+        };
+        assert_eq!(settings.config_mask, file.config_mask);
+        let features = settings.streaming_features.unwrap();
+        assert!(features.interim_results);
+        assert_eq!(features.endpointing_sensitivity, 3);
+        let mut a = settings.config.unwrap();
+        let mut b = file.config.unwrap();
+        let Some(DecodingConfig::ExplicitDecodingConfig(pcm)) = a.decoding_config.take() else {
+            panic!("expected PCM")
+        };
+        assert_eq!(
+            pcm.encoding,
+            v2::explicit_decoding_config::AudioEncoding::Linear16 as i32
+        );
+        assert_eq!(
+            (pcm.sample_rate_hertz, pcm.audio_channel_count),
+            (16_000, 2)
+        );
+        assert!(matches!(
+            b.decoding_config.take(),
+            Some(DecodingConfig::AutoDecodingConfig(_))
+        ));
+        assert_eq!(a, b);
+        assert_eq!(a.language_codes, codes);
+        assert_eq!(a.model, "chirp_3");
+        assert!(a.adaptation.is_some());
+    }
+
+    #[test]
+    fn phrase_hints_are_optional_and_use_one_boost_for_the_first_thousand() {
+        let mut client = GoogleSttClient::new(AsrConfig::default());
+        assert!(client.adaptation().is_none());
+        client.config.google_phrase_boost = 8.5;
+        client.config.hotwords = (0..1001).map(|n| format!("词{n}")).collect();
+        let adaptation = client.adaptation().unwrap();
+        let Some(v2::speech_adaptation::adaptation_phrase_set::Value::InlinePhraseSet(set)) =
+            &adaptation.phrase_sets[0].value
+        else {
+            panic!("expected inline phrases")
+        };
+        assert_eq!(set.boost, 8.5);
+        assert_eq!(set.phrases.len(), 1000);
+        assert_eq!(set.phrases[999].value, "词999");
+        assert_eq!(set.phrases[0].boost, 0.0);
+    }
 
     #[test]
     fn parse_google_language_codes_supports_bilingual_input() {
