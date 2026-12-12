@@ -1,6 +1,5 @@
 //! ASR WebSocket client (Volcengine bigmodel_async).
 
-use crate::logging::preview;
 use crate::network::connect_async;
 use std::io::{Read, Write};
 use std::time::Duration;
@@ -247,14 +246,10 @@ impl AsrClient {
                         match msg_type {
                             0b1001 => {
                                 if let Some(mut evt) = decode_server_response(payload) {
-                                    // Two-pass diagnostics: compare streaming vs
-                                    // nostream results. Both info lines are
-                                    // prefixes; the recognized text itself is on
-                                    // the debug lines.
                                     if evt.prefetch {
                                         log::info!(
-                                            "ASR 1st-pass (prefetch): \"{}\"",
-                                            preview(&evt.text)
+                                            "ASR 1st-pass (prefetch): len={}",
+                                            evt.text.chars().count()
                                         );
                                         log::debug!(
                                             "ASR 1st-pass (prefetch, full): \"{}\"",
@@ -272,8 +267,8 @@ impl AsrClient {
                                     }
                                     if evt.definite {
                                         log::info!(
-                                            "ASR 2nd-pass (definite): \"{}\"",
-                                            preview(&evt.text)
+                                            "ASR 2nd-pass (definite): len={}",
+                                            evt.text.chars().count()
                                         );
                                         log::debug!(
                                             "ASR 2nd-pass (definite, full): \"{}\"",

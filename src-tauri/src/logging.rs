@@ -1,11 +1,8 @@
 //! Rules for what a log line may carry.
 //!
-//! VoiceX handles text the user said, selected or is about to type into another
-//! application, so ordinary (info-level) lines must stay readable without
-//! becoming a transcript: they may say *which* sentence a line is about, never
-//! quote it whole. Text that a report really needs in full belongs on a
-//! `log::debug!` line, which is only written when someone asked for it with
-//! `RUST_LOG`.
+//! Default dictation logs should record stages, counts and durations. Even a
+//! short preview can reveal an entire utterance. Keep such text behind explicit
+//! diagnostics or debug logging. Never log credentials or signed upload URLs.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
@@ -108,12 +105,11 @@ impl Write for DiagnosticWriter {
     }
 }
 
-/// Longest run of text an ordinary log line may quote, in characters.
+/// Maximum number of characters in an opt-in diagnostic preview.
 pub const PREVIEW_CHARS: usize = 120;
 
 /// The first [`PREVIEW_CHARS`] characters of `text`, marked with `…` when it
-/// was cut. Callers pass user or service text through this before logging it at
-/// info level.
+/// was cut. Truncation does not redact sensitive values.
 pub fn preview(text: &str) -> String {
     let mut s: String = text.chars().take(PREVIEW_CHARS).collect();
     if text.chars().count() > PREVIEW_CHARS {

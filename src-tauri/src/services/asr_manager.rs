@@ -102,29 +102,11 @@ impl AsrManager {
 
         // Hotword diagnostics
         log::info!(
-            "ASR corpus config: {} inline hotwords, online_hotword_id={}, enable_context={}",
+            "ASR corpus config: {} inline hotwords, online_hotwords={}, enable_context={}",
             config.hotwords.len(),
-            config.online_hotword_id.as_deref().unwrap_or("none"),
+            config.online_hotword_id.is_some(),
             config.enable_context,
         );
-        if !config.hotwords.is_empty() {
-            let preview: Vec<_> = config
-                .hotwords
-                .iter()
-                .take(10)
-                .map(|s| s.as_str())
-                .collect();
-            log::info!(
-                "ASR hotwords preview (first {}): {:?}{}",
-                preview.len(),
-                preview,
-                if config.hotwords.len() > 10 {
-                    " ..."
-                } else {
-                    ""
-                }
-            );
-        }
         if config.online_hotword_id.is_some() && !config.hotwords.is_empty() {
             log::info!(
                 "ASR: both online_hotword_id and inline hotwords are set; \

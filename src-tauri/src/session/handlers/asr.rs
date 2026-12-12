@@ -455,16 +455,6 @@ impl SessionController {
             let llm_text = llm_result.text;
             let corrected_by_llm = llm_result.changed;
             let llm_invoked = llm_result.invoked;
-            if corrected_by_llm {
-                log::info!(
-                    "LLM before: \"{}\"",
-                    text.chars().take(120).collect::<String>()
-                );
-                log::info!(
-                    "LLM after:  \"{}\"",
-                    llm_text.chars().take(120).collect::<String>()
-                );
-            }
             let (final_text, was_processed) = if intent == ProcessingIntent::Assistant {
                 let processed =
                     crate::services::post_processing_service::PostProcessingService::process_compiled(
@@ -515,7 +505,6 @@ impl SessionController {
                 corrected_by_llm,
                 was_processed
             );
-            log::info!("Injection preview: \"{}\"", preview(&final_text));
             // Guard again before emitting/injecting.
             if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
                 log::info!("Injection skipped: cancelled before emit");

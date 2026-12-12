@@ -1,7 +1,10 @@
 use std::path::Path;
 use std::time::Duration;
 
-use reqwest::header::HeaderMap;
+use reqwest::{
+    header::{HeaderMap, HeaderValue},
+    Method, RequestBuilder,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -88,13 +91,13 @@ fn build_generate_content_request(
 }
 
 fn parse_transcribe_response(body: &[u8]) -> Result<String, AsrError> {
-    let response: Value = serde_json::from_slice(body)
-        .map_err(|e| AsrError::ProtocolError(format!("Invalid Gemini transcription JSON: {e}")))?;
+    let response: Value =
+        serde_json::from_slice(body).map_err(|e| json_error("transcription", e))?;
     if let Some(status) = response.get("status").and_then(Value::as_str) {
         if status != "completed" {
-            return Err(AsrError::ServerError(format!(
-                "Gemini transcription did not complete: {status}"
-            )));
+            return Err(AsrError::ServerError(
+                "Gemini transcription did not complete".into(),
+            ));
         }
     }
     let steps = response
@@ -127,7 +130,7 @@ fn parse_transcribe_response(body: &[u8]) -> Result<String, AsrError> {
 
 pub struct GeminiTranscriptionClient {
     config: AsrConfig,
-    http: reqwest::Client,
+    http: Result<reqwest::Client, reqwest::Error>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -222,10 +225,27 @@ struct PreparedUpload {
 
 impl GeminiTranscriptionClient {
     pub fn new(config: AsrConfig) -> Self {
-        Self {
-            config,
-            http: reqwest::Client::new(),
-        }
+        // A custom API-key header must not follow an HTTP redirect to another host.
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build();
+        Self { config, http }
+    }
+
+    fn http(&self) -> Result<&reqwest::Client, AsrError> {
+        self.http
+            .as_ref()
+            .map_err(|e| AsrError::ConnectionFailed(format!("Gemini client setup failed: {e}")))
+    }
+
+    fn api_request(&self, method: Method, path: &str) -> Result<RequestBuilder, AsrError> {
+        let mut key = HeaderValue::from_str(&self.config.gemini_api_key)
+            .map_err(|_| AsrError::ConnectionFailed("Invalid API key header for Gemini".into()))?;
+        key.set_sensitive(true);
+        Ok(self
+            .http()?
+            .request(method, format!("{GEMINI_BASE_URL}{path}"))
+            .header("x-goog-api-key", key))
     }
 
     pub async fn transcribe_file(&self, path: &Path) -> Result<String, AsrError> {
@@ -237,19 +257,18 @@ impl GeminiTranscriptionClient {
 
         let upload = prepare_upload(path)?;
         log::info!(
-            "Starting Gemini transcription (model={}, language={}, file={}, bytes={}, mime={})",
+            "Starting Gemini transcription (model={}, language={}, bytes={}, mime={})",
             self.config.gemini_model,
             if self.config.gemini_language.trim().is_empty() {
                 "auto"
             } else {
                 self.config.gemini_language.as_str()
             },
-            path.display(),
             upload.bytes.len(),
             upload.mime_type,
         );
 
-        let mut file = self.upload_file(&upload).await?;
+        let mut file = self.upload_file(upload).await?;
         let file_name = file.name.clone();
 
         let result = async {
@@ -266,17 +285,15 @@ impl GeminiTranscriptionClient {
         .await;
 
         if let Err(err) = self.delete_file(&file_name).await {
-            log::warn!("Failed to delete Gemini upload {}: {}", file_name, err);
+            log::warn!("Failed to delete Gemini upload: {}", err);
         }
 
         result
     }
 
-    async fn upload_file(&self, upload: &PreparedUpload) -> Result<GeminiFile, AsrError> {
-        let start_response = self
-            .http
-            .post(format!("{}/upload/v1beta/files", GEMINI_BASE_URL))
-            .query(&[("key", self.config.gemini_api_key.as_str())])
+    async fn upload_file(&self, upload: PreparedUpload) -> Result<GeminiFile, AsrError> {
+        let start = self
+            .api_request(Method::POST, "/upload/v1beta/files")?
             .header("X-Goog-Upload-Protocol", "resumable")
             .header("X-Goog-Upload-Command", "start")
             .header(
@@ -289,41 +306,20 @@ impl GeminiTranscriptionClient {
                 "file": {
                     "display_name": upload.display_name,
                 }
-            }))
-            .send()
-            .await
-            .map_err(|e| AsrError::ConnectionFailed(e.to_string()))?;
-
-        let status = start_response.status();
-        let headers = start_response.headers().clone();
-        let body = start_response.bytes().await.map_err(|e| {
-            AsrError::ConnectionFailed(format!("Failed to read upload start response: {}", e))
-        })?;
-        if !status.is_success() {
-            return Err(http_error("Gemini upload start", status.as_u16(), &body));
-        }
-
+            }));
+        let (headers, _) = send(start, "upload start").await?;
         let upload_url = extract_upload_url(&headers)?;
-        let finalize_response = self
-            .http
+
+        // The resumable URL is already authorized. Never attach the API key here.
+        let finalize = self
+            .http()?
             .post(upload_url)
             .header("Content-Length", upload.bytes.len().to_string())
             .header("X-Goog-Upload-Offset", "0")
             .header("X-Goog-Upload-Command", "upload, finalize")
-            .body(upload.bytes.clone())
-            .send()
-            .await
-            .map_err(|e| AsrError::ConnectionFailed(e.to_string()))?;
-
-        let status = finalize_response.status();
-        let body = finalize_response.bytes().await.map_err(|e| {
-            AsrError::ConnectionFailed(format!("Failed to read upload finalize response: {}", e))
-        })?;
-        if !status.is_success() {
-            return Err(http_error("Gemini upload finalize", status.as_u16(), &body));
-        }
-
-        parse_uploaded_file(&body)
+            .body(upload.bytes);
+        let (_, body) = send(finalize, "upload finalize").await?;
+        parse_uploaded_file(body.as_ref())
     }
 
     async fn wait_until_active(&self, mut file: GeminiFile) -> Result<GeminiFile, AsrError> {
@@ -334,22 +330,9 @@ impl GeminiTranscriptionClient {
 
             tokio::time::sleep(Duration::from_secs(2)).await;
 
-            let response = self
-                .http
-                .get(format!("{}/v1beta/{}", GEMINI_BASE_URL, file.name))
-                .query(&[("key", self.config.gemini_api_key.as_str())])
-                .send()
-                .await
-                .map_err(|e| AsrError::ConnectionFailed(e.to_string()))?;
-            let status = response.status();
-            let body = response.bytes().await.map_err(|e| {
-                AsrError::ConnectionFailed(format!("Failed to read file status response: {}", e))
-            })?;
-            if !status.is_success() {
-                return Err(http_error("Gemini file status", status.as_u16(), &body));
-            }
-
-            file = parse_file_resource(&body)?;
+            let request = self.api_request(Method::GET, &format!("/v1beta/{}", file.name))?;
+            let (_, body) = send(request, "file status").await?;
+            file = parse_file_resource(body.as_ref())?;
         }
 
         Err(AsrError::ServerError(
@@ -362,10 +345,8 @@ impl GeminiTranscriptionClient {
         file: &GeminiFile,
         max_hotwords: usize,
     ) -> Result<String, AsrError> {
-        let response = self
-            .http
-            .post(format!("{GEMINI_BASE_URL}/v1beta/interactions"))
-            .header("x-goog-api-key", &self.config.gemini_api_key)
+        let request = self
+            .api_request(Method::POST, "/v1beta/interactions")?
             .header("Api-Revision", "2026-05-20")
             .timeout(Duration::from_secs(120))
             .json(&build_transcribe_request(
@@ -373,66 +354,77 @@ impl GeminiTranscriptionClient {
                 &file.uri,
                 &file.mime_type,
                 max_hotwords,
-            ))
-            .send()
-            .await
-            .map_err(|e| AsrError::ConnectionFailed(e.to_string()))?;
-        let status = response.status();
-        let body = response
-            .bytes()
-            .await
-            .map_err(|e| AsrError::ConnectionFailed(e.to_string()))?;
-        if !status.is_success() {
-            return Err(http_error("Gemini transcription", status.as_u16(), &body));
-        }
-        parse_transcribe_response(&body)
+            ));
+        let (_, body) = send(request, "transcription").await?;
+        parse_transcribe_response(body.as_ref())
     }
 
     async fn generate_transcript(&self, file: &GeminiFile) -> Result<String, AsrError> {
-        let response = self
-            .http
-            .post(format!(
-                "{}/v1beta/models/{}:generateContent",
-                GEMINI_BASE_URL, self.config.gemini_model
-            ))
-            .query(&[("key", self.config.gemini_api_key.as_str())])
-            .json(&build_generate_content_request(&self.config, file))
-            .send()
-            .await
-            .map_err(|e| AsrError::ConnectionFailed(e.to_string()))?;
-
-        let status = response.status();
-        let body = response.bytes().await.map_err(|e| {
-            AsrError::ConnectionFailed(format!("Failed to read generateContent response: {}", e))
-        })?;
-        if !status.is_success() {
-            return Err(http_error("Gemini generateContent", status.as_u16(), &body));
-        }
-
-        let parsed: GeminiGenerateContentResponse = serde_json::from_slice(&body)
-            .map_err(|e| AsrError::ProtocolError(format!("Invalid Gemini response JSON: {}", e)))?;
+        let path = format!(
+            "/v1beta/models/{}:generateContent",
+            self.config.gemini_model
+        );
+        let request = self
+            .api_request(Method::POST, &path)?
+            .json(&build_generate_content_request(&self.config, file));
+        let (_, body) = send(request, "generateContent").await?;
+        let parsed =
+            serde_json::from_slice(body.as_ref()).map_err(|e| json_error("response", e))?;
         extract_text(parsed)
     }
 
     async fn delete_file(&self, name: &str) -> Result<(), AsrError> {
         let response = self
-            .http
-            .delete(format!("{}/v1beta/{}", GEMINI_BASE_URL, name))
-            .query(&[("key", self.config.gemini_api_key.as_str())])
+            .api_request(Method::DELETE, &format!("/v1beta/{name}"))?
             .send()
             .await
-            .map_err(|e| AsrError::ConnectionFailed(e.to_string()))?;
-
-        if response.status().is_success() || response.status().as_u16() == 404 {
+            .map_err(|e| request_error("delete file", e))?;
+        let status = response.status();
+        if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
             return Ok(());
         }
-
-        let status = response.status();
-        let body = response.bytes().await.map_err(|e| {
-            AsrError::ConnectionFailed(format!("Failed to read delete response: {}", e))
-        })?;
-        Err(http_error("Gemini delete file", status.as_u16(), &body))
+        Err(AsrError::ServerError(format!(
+            "Gemini delete file HTTP {}",
+            status.as_u16()
+        )))
     }
+}
+
+fn request_error(stage: &str, error: reqwest::Error) -> AsrError {
+    // Signed upload URLs can contain credentials even without an API key.
+    let kind = if error.is_timeout() {
+        "timeout"
+    } else {
+        "request failed"
+    };
+    AsrError::ConnectionFailed(format!("Gemini {stage} {kind}: {}", error.without_url()))
+}
+
+async fn send(
+    request: RequestBuilder,
+    stage: &str,
+) -> Result<(HeaderMap, impl AsRef<[u8]>), AsrError> {
+    let mut response = request.send().await.map_err(|e| request_error(stage, e))?;
+    let status = response.status();
+    let headers = std::mem::take(response.headers_mut());
+    let body = response
+        .bytes()
+        .await
+        .map_err(|e| request_error(stage, e))?;
+    if !status.is_success() {
+        return Err(http_error(stage, status.as_u16(), &body));
+    }
+    Ok((headers, body))
+}
+
+fn json_error(stage: &str, error: serde_json::Error) -> AsrError {
+    // A type mismatch may include a string copied from the response.
+    AsrError::ProtocolError(format!(
+        "Invalid Gemini {stage} JSON ({:?} at {}:{})",
+        error.classify(),
+        error.line(),
+        error.column()
+    ))
 }
 
 fn prepare_upload(path: &Path) -> Result<PreparedUpload, AsrError> {
@@ -475,13 +467,13 @@ fn parse_uploaded_file(body: &[u8]) -> Result<GeminiFile, AsrError> {
     serde_json::from_slice::<GeminiUploadEnvelope>(body)
         .map(|env| env.file)
         .or_else(|_| serde_json::from_slice::<GeminiFile>(body))
-        .map_err(|e| AsrError::ProtocolError(format!("Invalid Gemini upload response JSON: {}", e)))
+        .map_err(|e| json_error("upload response", e))
 }
 
 fn parse_file_resource(body: &[u8]) -> Result<GeminiFile, AsrError> {
     serde_json::from_slice::<GeminiFile>(body)
         .or_else(|_| serde_json::from_slice::<GeminiUploadEnvelope>(body).map(|env| env.file))
-        .map_err(|e| AsrError::ProtocolError(format!("Invalid Gemini file resource JSON: {}", e)))
+        .map_err(|e| json_error("file resource", e))
 }
 
 fn extract_text(response: GeminiGenerateContentResponse) -> Result<String, AsrError> {
@@ -619,18 +611,67 @@ fn pcm16_to_wav_bytes(sample_rate: u32, channels: u16, pcm: &[u8]) -> Vec<u8> {
     wav
 }
 
-fn http_error(context: &str, status: u16, body: &[u8]) -> AsrError {
-    AsrError::ServerError(format!(
-        "{} HTTP {}: {}",
-        context,
-        status,
-        String::from_utf8_lossy(body)
-    ))
+fn http_error(stage: &str, status: u16, body: &[u8]) -> AsrError {
+    // Keep actionable provider codes (especially API_KEY_INVALID on HTTP 400).
+    // Raw messages and proxy error pages can echo headers or signed upload URLs.
+    let body = String::from_utf8_lossy(body);
+    let code = [
+        "API_KEY_INVALID",
+        "UNAUTHENTICATED",
+        "PERMISSION_DENIED",
+        "RESOURCE_EXHAUSTED",
+        "INVALID_ARGUMENT",
+        "NOT_FOUND",
+        "UNAVAILABLE",
+    ]
+    .into_iter()
+    .find(|code| body.contains(code));
+    let mut message = format!("Gemini {stage} HTTP {status}");
+    if let Some(code) = code {
+        message.push_str(": ");
+        message.push_str(code);
+    }
+    AsrError::ServerError(message)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn api_key_is_only_in_a_sensitive_header() {
+        let key = "synthetic-test-key";
+        let mut config = AsrConfig::default();
+        config.gemini_api_key = key.into();
+        let client = GeminiTranscriptionClient::new(config);
+        let request = client
+            .api_request(Method::POST, "/upload/v1beta/files")
+            .unwrap()
+            .build()
+            .unwrap();
+        let header = &request.headers()["x-goog-api-key"];
+        assert_eq!(header, key);
+        assert!(header.is_sensitive());
+        assert!(request.url().query().is_none());
+        assert!(!format!("{request:?}").contains(key));
+    }
+
+    #[test]
+    fn failures_keep_the_auth_diagnosis_without_echoing_response_text() {
+        use crate::asr::{AsrFailure, AsrFailureKind, AsrPhase, AsrProviderType};
+
+        let body =
+            br#"{"error":{"status":"INVALID_ARGUMENT","message":"API_KEY_INVALID key=secret"}}"#;
+        let reason = http_error("upload start", 400, body).to_string();
+        assert!(reason.contains("upload start HTTP 400"));
+        assert!(!reason.contains("secret"));
+        let failure =
+            AsrFailure::from_raw_reason(AsrProviderType::Gemini, AsrPhase::Finalizing, &reason);
+        assert_eq!(failure.kind, AsrFailureKind::Auth);
+        let malformed = parse_uploaded_file(br#""https://upload/?token=secret""#).unwrap_err();
+        assert!(!malformed.to_string().contains("secret"));
+    }
+
     #[test]
     fn dictionary_disabled_omits_both_gemini_bias_channels() {
         let mut settings = crate::commands::settings::AppSettings::default();
