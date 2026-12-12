@@ -45,6 +45,7 @@ struct AsrAudioBridge {
 struct AsrAudioBridgeInner {
     current_tx: Option<tokio::sync::mpsc::Sender<Vec<u8>>>,
     replay_buffer: VecDeque<Vec<u8>>,
+    replay_truncated: bool,
     closed: bool,
 }
 
@@ -58,6 +59,7 @@ impl AsrAudioBridge {
         inner.replay_buffer.push_back(chunk.clone());
         while inner.replay_buffer.len() > ASR_AUDIO_REPLAY_MAX_CHUNKS {
             inner.replay_buffer.pop_front();
+            inner.replay_truncated = true;
         }
 
         if let Some(tx) = inner.current_tx.as_mut() {
@@ -90,6 +92,11 @@ impl AsrAudioBridge {
         }
     }
 
+    fn has_complete_recording(&self) -> bool {
+        let inner = self.inner.lock().expect("asr audio bridge lock");
+        inner.closed && !inner.replay_truncated && !inner.replay_buffer.is_empty()
+    }
+
     fn clear_replay_buffer(&self) {
         if let Ok(mut inner) = self.inner.lock() {
             if inner.replay_buffer.len() <= ASR_REPLAY_OVERLAP_CHUNKS {
@@ -100,6 +107,7 @@ impl AsrAudioBridge {
                 .len()
                 .saturating_sub(ASR_REPLAY_OVERLAP_CHUNKS);
             inner.replay_buffer.drain(..split_at);
+            inner.replay_truncated = true;
         }
     }
 }
@@ -172,7 +180,7 @@ pub(crate) fn resolve_hud_recognizing_stage(
     if state.asr_refinement_in_progress {
         return Some(crate::services::hud_service::RecognizingStage::Refining);
     }
-    // An early stream end can precede the queued AudioStopped/save result.
+    // An early stream end can precede the capture stop and file save.
     if state.audio_capture_started || !state.asr_stream_finished {
         return Some(if is_batch {
             crate::services::hud_service::RecognizingStage::Batch
@@ -439,21 +447,14 @@ impl SessionController {
                     }
                 }
             }
-            SessionMessage::AudioStopped {
-                audio_epoch,
-                path,
-                refinement_path,
-                duration_ms,
-            } => {
-                if !self.is_current_audio_epoch(audio_epoch) {
-                    log::debug!(
-                        "Dropping stale AudioStopped (epoch={}, current={})",
-                        audio_epoch,
-                        self.current_audio_epoch()
-                    );
-                    return;
+            SessionMessage::FailedAsrHistoryWriteError { audio_epoch } => {
+                if self.is_current_audio_epoch(audio_epoch) {
+                    if let Some(message) = state.terminal_error_message.as_mut() {
+                        message.push_str("\n未能写入历史记录，请检查存储空间或日志。");
+                        self.emit_asr_error(message);
+                        self.schedule_error_cleanup();
+                    }
                 }
-                self.handle_audio_stopped_state(state, path, refinement_path, duration_ms)
             }
             SessionMessage::AudioStartFailed {
                 audio_epoch,
@@ -849,6 +850,19 @@ impl SessionController {
             .map(|bridge| bridge.attach_stream())
     }
 
+    // A short overlap after a confirmed segment cannot reconstruct an
+    // unconfirmed tail reliably. After stopping, require the entire recording.
+    fn can_retry_stream(&self, state: &AppState) -> bool {
+        state.is_recording
+            || (!state.has_final_result
+                && self
+                    .asr_audio_bridge
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(AsrAudioBridge::has_complete_recording))
+    }
+
     fn mark_asr_replay_checkpoint(&self) {
         if let Ok(guard) = self.asr_audio_bridge.lock() {
             if let Some(bridge) = guard.as_ref() {
@@ -1058,7 +1072,7 @@ impl SessionController {
             state.asr_startup_retry_count,
             ASR_STARTUP_RETRY_MAX_ATTEMPTS
         );
-        self.spawn_asr(state, sample_rate, channels);
+        self.retry_stream_if_replayable(state, sample_rate, channels);
     }
 
     fn on_retry_asr_reconnect_state(&self, state: &mut AppState) {
@@ -1080,7 +1094,16 @@ impl SessionController {
             state.asr_reconnect_retry_count,
             ASR_RECONNECT_MAX_ATTEMPTS
         );
-        self.spawn_asr(state, sample_rate, channels);
+        self.retry_stream_if_replayable(state, sample_rate, channels);
+    }
+
+    fn retry_stream_if_replayable(&self, state: &mut AppState, sample_rate: u32, channels: u16) {
+        // The hotkey can be released during the backoff.
+        if self.can_retry_stream(state) {
+            self.spawn_asr(state, sample_rate, channels);
+        } else if let Some(failure) = state.terminal_asr_failure.as_ref() {
+            self.finish_asr_failure_state(state, failure.display_message.clone());
+        }
     }
 
     fn set_escape_swallowing(&self, enabled: bool) {
@@ -1100,6 +1123,7 @@ impl SessionController {
         self.injection_epoch.fetch_add(1, Ordering::SeqCst);
         self.injection_cancel_flag.store(true, Ordering::SeqCst);
         self.cancel_hold_timer();
+        self.cancel_asr_final_timeout();
         self.cancel_recording_timeout();
         self.cancel_auto_hide();
         if state.is_recording {
@@ -1289,18 +1313,6 @@ impl SessionController {
                         .as_ref()
                         .map(|p| p.to_string_lossy().to_string())
                         .unwrap_or_else(|| "<none>".to_string());
-                    self.send_message(SessionMessage::AudioStopped {
-                        audio_epoch,
-                        path: summary
-                            .path
-                            .as_ref()
-                            .map(|p| p.to_string_lossy().to_string()),
-                        refinement_path: summary
-                            .refinement_path
-                            .as_ref()
-                            .map(|p| p.to_string_lossy().to_string()),
-                        duration_ms: Some(summary.duration_ms),
-                    });
                     log::info!(
                         "COLI_REFINE audio_stop opus_path={} refinement_wav_path={}",
                         summary
@@ -1321,6 +1333,16 @@ impl SessionController {
                         summary.bytes_written,
                         path_str
                     );
+                    // stop_capture_for_epoch already joined the writer. Consume its
+                    // result before the actor can process a retry or HUD cleanup.
+                    drop(feedback);
+                    self.handle_audio_stopped_state(
+                        state,
+                        summary.path,
+                        summary.refinement_path,
+                        Some(summary.duration_ms),
+                    );
+                    return;
                 }
                 Ok(None) => {
                     log::debug!(
@@ -1443,20 +1465,21 @@ impl SessionController {
     fn handle_audio_stopped_state(
         &self,
         state: &mut AppState,
-        path: Option<String>,
-        refinement_path: Option<String>,
+        path: Option<std::path::PathBuf>,
+        refinement_path: Option<std::path::PathBuf>,
         duration_ms: Option<u64>,
     ) {
         state.audio_capture_started = false;
-        state.session_audio_path = path.as_ref().map(|p| p.into());
-        state.session_refinement_audio_path = refinement_path.as_ref().map(|p| p.into());
+        state.session_audio_path = path;
+        state.session_refinement_audio_path = refinement_path;
         state.session_duration_ms = duration_ms;
         state.session_start = None;
 
         if let Some(message) = state.terminal_error_message.clone() {
             log::info!("Audio capture stopped after ASR failure; skipping transcription pipeline");
-            self.persist_timed_out_dictation(state, &message);
-            self.schedule_error_cleanup();
+            if !state.is_recording || state.asr_received_event {
+                self.persist_stopped_asr_failure(state, &message);
+            }
             return;
         }
 
@@ -2009,14 +2032,11 @@ mod tests {
         assert_eq!(state.session_channels, Some(1));
 
         state.asr_stream_finished = true;
-        controller.handle_message(
+        controller.handle_audio_stopped_state(
             &mut state,
-            SessionMessage::AudioStopped {
-                audio_epoch: epoch,
-                path: Some("active.ogg".to_string()),
-                refinement_path: Some("active.wav".to_string()),
-                duration_ms: Some(1_500),
-            },
+            Some("active.ogg".into()),
+            Some("active.wav".into()),
+            Some(1_500),
         );
 
         assert_eq!(
@@ -2053,6 +2073,34 @@ mod tests {
             state.has_final_result = false;
             controller.handle_message(&mut state, SessionMessage::FinalizeHideReady);
             assert_eq!(state.session_state, HotkeySessionState::Finalizing);
+        }
+    }
+
+    #[test]
+    fn stopped_replay_requires_the_complete_recording() {
+        for (chunks, checkpoint, can_replay) in [
+            (0, false, false),
+            (ASR_AUDIO_REPLAY_MAX_CHUNKS, false, true),
+            (ASR_AUDIO_REPLAY_MAX_CHUNKS + 1, false, false),
+            (ASR_REPLAY_OVERLAP_CHUNKS + 1, true, false),
+        ] {
+            let bridge = AsrAudioBridge::default();
+            for i in 0..chunks {
+                bridge.push_chunk(vec![i as u8]);
+            }
+            if checkpoint {
+                bridge.clear_replay_buffer();
+            }
+            assert!(!bridge.has_complete_recording());
+            bridge.close();
+            assert_eq!(bridge.has_complete_recording(), can_replay);
+            if can_replay {
+                let mut replay = bridge.attach_stream();
+                for i in 0..chunks {
+                    assert_eq!(replay.try_recv().unwrap(), [i as u8]);
+                }
+                assert!(replay.is_closed());
+            }
         }
     }
 
@@ -2139,7 +2187,7 @@ mod tests {
     }
 
     #[test]
-    fn stale_audio_stopped_message_is_ignored_after_cancel() {
+    fn stale_audio_stop_failure_is_ignored_after_cancel() {
         // Cancellation touches the same app-wide observer as diagnostics tests.
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let _post_edit_guard = crate::post_edit::diagnostics::TEST_LOCK.lock().unwrap();
@@ -2170,14 +2218,13 @@ mod tests {
 
         controller.handle_message(
             &mut state,
-            SessionMessage::AudioStopped {
+            SessionMessage::AudioStopFailed {
                 audio_epoch: epoch,
-                path: Some("stale.ogg".to_string()),
-                refinement_path: Some("stale.wav".to_string()),
-                duration_ms: Some(2_000),
+                reason: "stale".into(),
             },
         );
 
+        assert!(state.terminal_error_message.is_none());
         assert_eq!(state.session_state, HotkeySessionState::Idle);
         assert!(state.session_audio_path.is_none());
         assert!(state.session_refinement_audio_path.is_none());

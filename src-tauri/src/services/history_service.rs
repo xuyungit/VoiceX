@@ -130,6 +130,7 @@ impl HistoryService {
 
     pub fn persist_failed_asr(
         &self,
+        id: Uuid,
         mode: String,
         duration_ms: Option<u64>,
         audio_path: Option<String>,
@@ -137,21 +138,11 @@ impl HistoryService {
         error_message: String,
         draft: String,
         app_handle: Option<AppHandle>,
-    ) {
-        let settings = match storage::get_settings_cached() {
-            Ok(s) => s,
-            Err(e) => {
-                log::warn!(
-                    "Failed ASR history not persisted (failed to load settings): {}",
-                    e
-                );
-                return;
-            }
-        };
-
+    ) -> Result<tauri::async_runtime::JoinHandle<Result<bool, String>>, String> {
+        let settings = storage::get_settings_cached().map_err(|err| err.to_string())?;
         let trimmed_error = error_message.trim();
         let record = HistoryRecord {
-            id: Uuid::new_v4().to_string(),
+            id: id.to_string(),
             timestamp: Utc::now().to_rfc3339(),
             text: draft,
             original_text: None,
@@ -179,10 +170,7 @@ impl HistoryService {
             active_edit_id: None,
         };
 
-        if let Err(err) = self.persist_record(record, Self::local_failure_behavior(&settings), app_handle)
-        {
-            log::error!("Failed ASR history not persisted: {err}");
-        }
+        self.persist_record(record, Self::local_failure_behavior(&settings), app_handle)
     }
 
     pub fn get_recent_history(&self, limit: u32) -> Vec<String> {

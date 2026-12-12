@@ -88,12 +88,7 @@ pub enum SessionMessage {
     OpeningSilenceChanged { audio_epoch: u64, device: Option<String> },
     AudioInputTimedOut { audio_epoch: u64 },
     AudioReadyCueFinished { audio_epoch: u64 },
-    AudioStopped {
-        audio_epoch: u64,
-        path: Option<String>,
-        refinement_path: Option<String>,
-        duration_ms: Option<u64>,
-    },
+    FailedAsrHistoryWriteError { audio_epoch: u64 },
     AudioStartFailed {
         audio_epoch: u64,
         kind: AudioStartFailure,

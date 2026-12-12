@@ -269,9 +269,8 @@ impl GeminiTranscriptionClient {
         );
 
         let mut file = self.upload_file(upload).await?;
-        let file_name = file.name.clone();
-
-        let result = async {
+        let delete = self.api_request(Method::DELETE, &format!("/v1beta/{}", file.name))?;
+        with_upload_cleanup(delete, async {
             if matches!(file.state.as_deref(), Some(FILE_STATE_PROCESSING)) {
                 file = self.wait_until_active(file).await?;
             }
@@ -281,14 +280,8 @@ impl GeminiTranscriptionClient {
             } else {
                 self.generate_transcript(&file).await
             }
-        }
-        .await;
-
-        if let Err(err) = self.delete_file(&file_name).await {
-            log::warn!("Failed to delete Gemini upload: {}", err);
-        }
-
-        result
+        })
+        .await
     }
 
     async fn upload_file(&self, upload: PreparedUpload) -> Result<GeminiFile, AsrError> {
@@ -372,22 +365,44 @@ impl GeminiTranscriptionClient {
             serde_json::from_slice(body.as_ref()).map_err(|e| json_error("response", e))?;
         extract_text(parsed)
     }
+}
 
-    async fn delete_file(&self, name: &str) -> Result<(), AsrError> {
-        let response = self
-            .api_request(Method::DELETE, &format!("/v1beta/{name}"))?
-            .send()
-            .await
-            .map_err(|e| request_error("delete file", e))?;
-        let status = response.status();
-        if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
-            return Ok(());
+// Dropping a transcription on Esc or timeout must still release a known upload.
+// Only the DELETE survives cancellation. On normal completion wait for cleanup
+// so a short-lived caller can safely shut down its runtime.
+async fn with_upload_cleanup(
+    request: RequestBuilder,
+    transcribe: impl std::future::Future<Output = Result<String, AsrError>>,
+) -> Result<String, AsrError> {
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let cleanup = tokio::spawn(async move {
+        let _ = released.await;
+        if let Err(err) = delete_file(request).await {
+            log::warn!("Failed to delete Gemini upload: {}", err);
         }
-        Err(AsrError::ServerError(format!(
-            "Gemini delete file HTTP {}",
-            status.as_u16()
-        )))
+    });
+    let result = transcribe.await;
+    drop(release);
+    if let Err(err) = cleanup.await {
+        log::warn!("Gemini upload cleanup task failed: {}", err);
     }
+    result
+}
+
+async fn delete_file(request: RequestBuilder) -> Result<(), AsrError> {
+    let response = request
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|e| request_error("delete file", e))?;
+    let status = response.status();
+    if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(());
+    }
+    Err(AsrError::ServerError(format!(
+        "Gemini delete file HTTP {}",
+        status.as_u16()
+    )))
 }
 
 fn request_error(stage: &str, error: reqwest::Error) -> AsrError {
@@ -637,6 +652,40 @@ fn http_error(stage: &str, status: u16, body: &[u8]) -> AsrError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancelling_after_upload_still_deletes_the_remote_file() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let delete = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .delete(format!(
+                "http://{}/v1beta/files/test",
+                server.local_addr().unwrap()
+            ));
+        tokio::select! {
+            biased;
+            _ = with_upload_cleanup(delete, std::future::pending()) => unreachable!(),
+            _ = std::future::ready(()) => {} // drop the pending transcription
+        }
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let (mut socket, _) = server.accept().await.unwrap();
+            let mut line = String::new();
+            BufReader::new(&mut socket)
+                .read_line(&mut line)
+                .await
+                .unwrap();
+            assert_eq!(line, "DELETE /v1beta/files/test HTTP/1.1\r\n");
+            socket
+                .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+                .await
+                .unwrap();
+        })
+        .await
+        .unwrap();
+    }
 
     #[test]
     fn api_key_is_only_in_a_sensitive_header() {

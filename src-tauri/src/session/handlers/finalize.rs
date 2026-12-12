@@ -148,6 +148,9 @@ impl SessionController {
         state.transition_to_finalizing();
         if state.audio_capture_started {
             self.stop_audio_capture(state, "recording_timeout");
+            if state.terminal_error_message.is_some() {
+                return;
+            }
             self.emit_state_from(state);
             self.emit_countdown(None);
             self.schedule_finalize_cleanup();

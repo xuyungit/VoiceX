@@ -109,12 +109,7 @@ async fn segment_finals_submit_one_complete_dictation() {
             controller.handle_message(&mut state, segment("第一段"));
         }
         state.transition_to_finalizing();
-        controller.handle_audio_stopped_state(
-            &mut state,
-            Some(path.to_string_lossy().into()),
-            None,
-            Some(900),
-        );
+        controller.handle_audio_stopped_state(&mut state, Some(path.clone()), None, Some(900));
         if !correct {
             controller.handle_message(&mut state, segment("第一段"));
         }
@@ -207,12 +202,7 @@ async fn final_timeout_keeps_audio_and_draft_out_of_successful_history() {
     let path = directory.join("unfinished.wav");
     write_wav(&path, 750);
     state.transition_to_finalizing();
-    controller.handle_audio_stopped_state(
-        &mut state,
-        Some(path.to_string_lossy().into()),
-        None,
-        Some(750),
-    );
+    controller.handle_audio_stopped_state(&mut state, Some(path.clone()), None, Some(750));
     for event in [
         crate::asr::AsrEvent::committed("第一句".into()),
         crate::asr::AsrEvent::interim("第一句和未完成的第二句".into(), "第一句".len()),
@@ -243,6 +233,297 @@ async fn final_timeout_keeps_audio_and_draft_out_of_successful_history() {
     assert!(crate::services::history_service::HistoryService::new()
         .get_recent_history(1)
         .is_empty());
+}
+
+#[tokio::test]
+async fn stopped_stream_without_complete_replay_saves_draft_before_switching_services() {
+    let Some(directory) = isolated_database(
+        "stopped_stream_without_complete_replay_saves_draft_before_switching_services",
+    ) else {
+        return;
+    };
+    crate::storage::init_database(&directory.join("history.db")).unwrap();
+    let controller = SessionController::default();
+    let mut state = AppState::new();
+    let epoch = controller.next_audio_epoch();
+    let path = directory.join("disconnected.wav");
+    write_wav(&path, 750);
+    let mut settings = AppSettings {
+        asr_provider_type: "gemini".into(),
+        gemini_recognition_mode: "realtime".into(),
+        ..Default::default()
+    };
+    state.handle_hotkey_pressed();
+    state.bind_dictation(Arc::new(settings.clone()));
+    let record_id = state.session_record_id.unwrap();
+    controller.handle_audio_started_state(&mut state, 16_000, 1, None);
+    controller.handle_asr_event_state(
+        &mut state,
+        crate::asr::AsrEvent::interim("已听到".into(), 0),
+    );
+    state.transition_to_finalizing();
+    controller.handle_audio_stopped_state(&mut state, Some(path.clone()), None, Some(750));
+    let failure = crate::asr::AsrFailure::from_error(
+        AsrProviderType::GeminiLive,
+        &crate::asr::AsrError::ConnectionFailed("WebSocket disconnected".into())
+            .in_phase(crate::asr::AsrPhase::Streaming),
+    );
+    assert!(failure.retryable);
+    controller.on_asr_stream_failed_state(&mut state, failure);
+    assert!(state.terminal_error_message.is_some() && !state.asr_reconnect_in_progress);
+    assert!(!state.audio_capture_started && !state.is_recording);
+    assert!(controller.asr_final_timeout.lock().unwrap().is_none());
+    settings.asr_provider_type = "openai".into();
+    save_settings(&settings).unwrap();
+    controller.on_hotkey_pressed(&mut state);
+    assert!(state.is_recording);
+    assert_eq!(
+        state.session_asr().unwrap().provider_type,
+        AsrProviderType::OpenAI
+    );
+    controller.handle_message(
+        &mut state,
+        SessionMessage::AsrFinalTimeout { audio_epoch: epoch },
+    );
+    assert!(state.terminal_error_message.is_none());
+    let rows = wait_for_history(1).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, record_id.to_string());
+    assert_eq!(rows[0].text, "已听到");
+    assert_eq!(rows[0].audio_path.as_deref(), path.to_str());
+    assert!(path.exists());
+    controller.handle_cancel_session_state(&mut state, CancelReason::EscapeKey);
+}
+
+#[tokio::test]
+async fn stopped_replay_keeps_the_deadline_and_never_submits_an_unconfirmed_draft() {
+    let Some(directory) = isolated_database(
+        "stopped_replay_keeps_the_deadline_and_never_submits_an_unconfirmed_draft",
+    ) else {
+        return;
+    };
+    crate::storage::init_database(&directory.join("history.db")).unwrap();
+    for (index, empty_replay) in [(1, false), (2, true)] {
+        let controller = SessionController::default();
+        let epoch = controller.next_audio_epoch();
+        let path = directory.join(format!("replay-{index}.wav"));
+        write_wav(&path, 500);
+        let mut state = AppState::new();
+        state.handle_hotkey_pressed();
+        state.bind_dictation(Arc::new(AppSettings {
+            asr_provider_type: "gemini".into(),
+            gemini_recognition_mode: "realtime".into(),
+            ..Default::default()
+        }));
+        let bridge = AsrAudioBridge::default();
+        bridge.push_chunk(vec![0; 16_000]);
+        bridge.close();
+        *controller.asr_audio_bridge.lock().unwrap() = Some(bridge);
+        controller.handle_asr_event_state(
+            &mut state,
+            crate::asr::AsrEvent::interim("未定稿".into(), 0),
+        );
+        state.transition_to_finalizing();
+        controller.handle_audio_stopped_state(&mut state, Some(path.clone()), None, Some(500));
+        let failure = crate::asr::AsrFailure::from_error(
+            AsrProviderType::GeminiLive,
+            &crate::asr::AsrError::ConnectionFailed("WebSocket disconnected".into())
+                .in_phase(crate::asr::AsrPhase::Streaming),
+        );
+        controller.on_asr_stream_failed_state(&mut state, failure);
+        assert!(state.asr_reconnect_in_progress);
+        assert!(controller.asr_final_timeout.lock().unwrap().is_some());
+        let end = if empty_replay {
+            SessionMessage::AsrStreamFinished {
+                audio_epoch: epoch,
+                error: None,
+            }
+        } else {
+            SessionMessage::AsrFinalTimeout { audio_epoch: epoch }
+        };
+        controller.handle_message(&mut state, end);
+        controller.handle_message(
+            &mut state,
+            SessionMessage::RetryAsrReconnect { audio_epoch: epoch },
+        );
+        assert!(state.terminal_error_message.is_some() && !state.injection_in_progress);
+        assert!(controller.asr_task.lock().unwrap().is_none());
+        // A read can take over the HUD and cancel its timer. Never deliver
+        // ErrorDisplayDone: the failed recording must already belong to history.
+        let rows = wait_for_history(index).await;
+        assert_eq!(rows.len(), index);
+        assert!(path.exists());
+        assert!(rows.iter().any(|row| row.text == "未定稿"
+            && row.audio_path.as_deref() == path.to_str()
+            && row.error_code == crate::services::history_service::HISTORY_ERROR_ASR_FAILED));
+    }
+}
+
+#[tokio::test]
+async fn cancelled_file_transcription_never_contacts_the_endpoint() {
+    let Some(directory) =
+        isolated_database("cancelled_file_transcription_never_contacts_the_endpoint")
+    else {
+        return;
+    };
+    let path = directory.join("cancel.wav");
+    write_wav(&path, 500);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut config = crate::asr::AsrConfig::from(&AppSettings {
+        asr_provider_type: "openai".into(),
+        openai_asr_mode: "batch".into(),
+        openai_asr_model: "whisper-1".into(),
+        openai_asr_api_key: "test-only".into(),
+        openai_asr_base_url: format!("http://{}/v1", listener.local_addr().unwrap()),
+        ..Default::default()
+    });
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    for file in [path, directory.join("missing.wav")] {
+        tokio::select! {
+            _ = listener.accept() => panic!("cancelled request opened a connection"),
+            result = crate::asr::transcribe_audio_path_detailed(&file, &mut config, cancel.clone()) => {
+                assert!(result.unwrap_err().contains("取消"));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn escape_closes_blocked_batch_and_refinement_and_rejects_late_results() {
+    use tokio::io::AsyncReadExt;
+    let Some(directory) =
+        isolated_database("escape_closes_blocked_batch_and_refinement_and_rejects_late_results")
+    else {
+        return;
+    };
+    crate::storage::init_database(&directory.join("history.db")).unwrap();
+    for refine in [false, true] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let path = directory.join("recording.wav");
+        write_wav(&path, 500);
+        let controller = SessionController::default();
+        let (tx, mut rx) = unbounded_channel();
+        controller.attach_sender(tx);
+        let audio_epoch = controller.next_audio_epoch();
+        let mut state = AppState::new();
+        state.handle_hotkey_pressed();
+        state.bind_dictation(Arc::new(AppSettings {
+            asr_provider_type: "openai".into(),
+            openai_asr_api_key: "test-only".into(),
+            openai_asr_base_url: format!("http://{}/v1", listener.local_addr().unwrap()),
+            openai_asr_mode: if refine { "realtime" } else { "batch" }.into(),
+            openai_asr_model: if refine {
+                "gpt-live-transcribe"
+            } else {
+                "whisper-1"
+            }
+            .into(),
+            openai_asr_post_recording_refine: "batch_refine".into(),
+            openai_asr_refine_model: "whisper-1".into(),
+            ..Default::default()
+        }));
+        if refine {
+            controller
+                .handle_asr_event_state(&mut state, crate::asr::AsrEvent::committed("草稿".into()));
+            state.asr_stream_finished = true;
+        }
+        state.transition_to_finalizing();
+        controller.handle_audio_stopped_state(&mut state, Some(path.clone()), None, Some(500));
+        let epoch = controller.injection_epoch.load(Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            assert!(socket.read(&mut buf).await.unwrap() > 0);
+            controller.handle_message(
+                &mut state,
+                SessionMessage::CancelSession(CancelReason::EscapeKey),
+            );
+            assert_eq!(state.session_state, HotkeySessionState::Idle);
+            assert!(!path.exists());
+            assert!(!controller.is_current_audio_epoch(audio_epoch));
+            state.handle_hotkey_pressed();
+            // Do not reply. The client must close the request without waiting for a response.
+            loop {
+                match socket.read(&mut buf).await {
+                    Ok(0) => break,
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => break,
+                    result => {
+                        result.unwrap();
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let stale = if refine {
+            SessionMessage::AsrRefinementDone {
+                text: Some("旧结果".into()),
+                model_name: None,
+                refinement_epoch: epoch,
+            }
+        } else {
+            SessionMessage::BatchAsrDone {
+                text: "旧结果".into(),
+                model_name: None,
+                batch_epoch: epoch,
+            }
+        };
+        controller.handle_message(&mut state, stale);
+        assert!(state.is_recording && state.transcript_text.is_empty());
+        assert!(rx.try_recv().is_err());
+        assert!(crate::storage::get_history(1, 0).unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn failed_history_write_leaves_audio_and_only_notifies_its_own_session() {
+    let Some(directory) =
+        isolated_database("failed_history_write_leaves_audio_and_only_notifies_its_own_session")
+    else {
+        return;
+    };
+    let db = directory.join("history.db");
+    crate::storage::init_database(&db).unwrap();
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER reject_insert BEFORE INSERT ON history_record
+         BEGIN SELECT RAISE(ABORT, 'test write failure'); END;",
+        )
+        .unwrap();
+    let controller = SessionController::default();
+    let (tx, mut rx) = unbounded_channel();
+    controller.attach_sender(tx);
+    let audio_epoch = controller.next_audio_epoch();
+    let path = directory.join("recoverable.wav");
+    write_wav(&path, 500);
+    let mut state = AppState::new();
+    state.handle_hotkey_pressed();
+    state.bind_dictation(Arc::new(AppSettings::default()));
+    state.transition_to_finalizing();
+    controller.handle_audio_stopped_state(&mut state, Some(path.clone()), None, Some(500));
+    controller.handle_message(&mut state, SessionMessage::AsrFinalTimeout { audio_epoch });
+    let msg = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    controller.handle_message(&mut state, msg);
+    assert!(state
+        .terminal_error_message
+        .as_deref()
+        .unwrap()
+        .contains("未能写入历史记录"));
+    controller.on_error_display_done_state(&mut state);
+    assert!(path.exists());
+    assert!(crate::storage::get_history(1, 0).unwrap().is_empty());
+    state.handle_hotkey_pressed();
+    state.terminal_error_message = Some("新会话".into());
+    controller.handle_message(
+        &mut state,
+        SessionMessage::FailedAsrHistoryWriteError { audio_epoch },
+    );
+    assert_eq!(state.terminal_error_message.as_deref(), Some("新会话"));
 }
 
 async fn run_regressions(directory: &Path) {
@@ -301,7 +582,7 @@ async fn run_regressions(directory: &Path) {
         // client, batch completion handler, async DB writer, and cleanup.
         controller.handle_audio_stopped_state(
             &mut state,
-            Some(path.to_string_lossy().into()),
+            Some(path.clone()),
             None,
             Some(duration_ms),
         );
@@ -351,12 +632,7 @@ async fn run_regressions(directory: &Path) {
     let mut state = AppState::new();
     state.bind_dictation(get_settings_cached().unwrap());
     state.transition_to_finalizing();
-    controller.handle_audio_stopped_state(
-        &mut state,
-        Some(path.to_string_lossy().into()),
-        None,
-        Some(500),
-    );
+    controller.handle_audio_stopped_state(&mut state, Some(path.clone()), None, Some(500));
     assert!(state
         .terminal_error_message
         .as_deref()
@@ -400,12 +676,7 @@ async fn run_regressions(directory: &Path) {
             assert!(state.is_recording && state.terminal_error_message.is_none());
         }
         state.transition_to_finalizing();
-        controller.handle_audio_stopped_state(
-            &mut state,
-            Some(path.to_string_lossy().into()),
-            None,
-            Some(1_000),
-        );
+        controller.handle_audio_stopped_state(&mut state, Some(path.clone()), None, Some(1_000));
         if !asr_finishes_first {
             controller.on_asr_stream_finished_state(&mut state);
         }
@@ -460,12 +731,7 @@ async fn run_regressions(directory: &Path) {
         );
         state.transition_to_finalizing();
         let audio_stopped = |state: &mut AppState| {
-            controller.handle_audio_stopped_state(
-                state,
-                Some(path.to_string_lossy().into()),
-                None,
-                Some(1_000),
-            );
+            controller.handle_audio_stopped_state(state, Some(path.clone()), None, Some(1_000));
         };
         if audio_stops_first {
             audio_stopped(&mut state);
@@ -588,12 +854,7 @@ fn verify_local_to_cloud(directory: &Path, local: &AppSettings, next: &AppSettin
     assert_eq!(state.compiled_replacement_rules.len(), 1);
     assert_eq!(controller.effective_max_recording_minutes(&state), 7);
     state.transition_to_finalizing();
-    controller.handle_audio_stopped_state(
-        &mut state,
-        None,
-        Some(path.to_string_lossy().into()),
-        Some(500),
-    );
+    controller.handle_audio_stopped_state(&mut state, None, Some(path.clone()), Some(500));
     // The local engine is deliberately absent. Its failure must be terminal,
     // even though a fully configured cloud endpoint is available now.
     assert!(state
@@ -675,12 +936,7 @@ async fn verify_refinement(directory: &Path, mut stream: AppSettings, next: &App
     write_wav(&path, 500);
     state.transition_to_finalizing();
     state.asr_stream_finished = true;
-    controller.handle_audio_stopped_state(
-        &mut state,
-        Some(path.to_string_lossy().into()),
-        None,
-        Some(500),
-    );
+    controller.handle_audio_stopped_state(&mut state, Some(path.clone()), None, Some(500));
     let msg = tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
         .unwrap();

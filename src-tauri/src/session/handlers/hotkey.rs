@@ -114,11 +114,6 @@ impl SessionController {
         let was_recording = state.is_recording;
         state.handle_hotkey_released();
 
-        let mut schedule_finalize = false;
-        if state.session_state == HotkeySessionState::Finalizing {
-            schedule_finalize = true;
-        }
-
         if was_recording && !state.is_recording {
             if state.audio_capture_started {
                 self.stop_audio_capture(state, "hotkey_release");
@@ -135,7 +130,11 @@ impl SessionController {
             }
         }
 
-        if schedule_finalize {
+        // Synchronous capture completion can already have shown an ASR error.
+        if state.terminal_error_message.is_some() {
+            return;
+        }
+        if state.session_state == HotkeySessionState::Finalizing {
             self.emit_countdown(None);
             self.schedule_finalize_cleanup();
         }

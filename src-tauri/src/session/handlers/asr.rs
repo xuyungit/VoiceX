@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::{future::Future, path::PathBuf, time::Duration};
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     asr::{
@@ -14,13 +15,62 @@ use super::super::SessionController;
 use crate::logging::preview;
 use crate::session::{InjectionOutcome, SessionMessage};
 
+// Allow a fixed setup and inference budget plus the length of the recording.
+// Local inference does not wait on a network service and can be slower than realtime.
+fn file_asr_timeout(provider: AsrProviderType, duration_ms: Option<u64>) -> Option<Duration> {
+    let base_secs = match provider {
+        AsrProviderType::Coli | AsrProviderType::QwenLocal | AsrProviderType::TranscribeLocal => {
+            return None
+        }
+        // Gemini can poll file readiness for 24s before the 120s transcription request.
+        AsrProviderType::Gemini | AsrProviderType::GeminiLive => 150,
+        AsrProviderType::Mimo => 120,
+        _ => 90,
+    };
+    Some(Duration::from_secs(base_secs) + Duration::from_millis(duration_ms.unwrap_or(0)))
+}
+
+async fn wait_for_file_asr<T>(
+    cancel: &CancellationToken,
+    timeout: Option<Duration>,
+    task: impl Future<Output = Result<T, String>>,
+) -> Option<Result<T, String>> {
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => None,
+        result = async {
+            match timeout {
+                Some(limit) => tokio::time::timeout(limit, task).await
+                    .unwrap_or_else(|_| Err(format!("ASR request timed out after {}s", limit.as_secs()))),
+                None => task.await,
+            }
+        } => Some(result),
+    }
+}
+
 impl SessionController {
+    fn begin_file_asr(&self) -> CancellationToken {
+        let cancel = CancellationToken::new();
+        if let Some(old) = self
+            .asr_cancel_token
+            .lock()
+            .unwrap()
+            .replace(cancel.clone())
+        {
+            old.cancel();
+        }
+        cancel
+    }
+
     pub fn handle_asr_event_state(&self, state: &mut AppState, evt: AsrEvent) {
         state.asr_received_event = true;
         if state.asr_startup_retry_count > 0 || state.asr_reconnect_in_progress {
             self.clear_asr_error();
+            state.terminal_asr_failure = None;
             state.asr_startup_retry_count = 0;
-            state.asr_reconnect_retry_count = 0;
+            if state.is_recording {
+                state.asr_reconnect_retry_count = 0;
+            }
             state.asr_reconnect_in_progress = false;
         }
 
@@ -129,6 +179,13 @@ impl SessionController {
     }
 
     pub fn on_asr_stream_finished_state(&self, state: &mut AppState) {
+        // An empty replay does not confirm the draft from a broken connection.
+        if state.asr_reconnect_in_progress {
+            if let Some(failure) = state.terminal_asr_failure.as_ref() {
+                self.finish_asr_failure_state(state, failure.display_message.clone());
+                return;
+            }
+        }
         // ASR stream completion is not the same as microphone capture stopping.
         // Keep the recording flag owned by the hotkey/audio stop path so we do not
         // accidentally skip a required stop_capture() after a reconnect/close race.
@@ -173,7 +230,8 @@ impl SessionController {
             failure.retryable,
             failure.technical_message
         );
-        if self.should_retry_asr_startup_failure(state, &failure) {
+        let can_retry = failure.retryable && self.can_retry_stream(state);
+        if can_retry && self.should_retry_asr_startup_failure(state, &failure) {
             state.asr_startup_retry_count = state.asr_startup_retry_count.saturating_add(1);
             state.terminal_asr_failure = Some(failure.clone());
             let retry_message = format!(
@@ -187,7 +245,7 @@ impl SessionController {
             return;
         }
 
-        if self.should_retry_asr_reconnect_failure(state, &failure) {
+        if can_retry && self.should_retry_asr_reconnect_failure(state, &failure) {
             state.asr_reconnect_retry_count = state.asr_reconnect_retry_count.saturating_add(1);
             state.asr_reconnect_in_progress = true;
             state.asr_reconnect_prefix_text = if state.has_final_result {
@@ -195,9 +253,6 @@ impl SessionController {
             } else {
                 String::new()
             };
-            if state.is_recording {
-                state.transcript_text = state.asr_reconnect_prefix_text.clone();
-            }
             state.terminal_asr_failure = Some(failure.clone());
             let retry_message = format!(
                 "{} 连接中断，正在重试 ({}/{})…",
@@ -220,7 +275,11 @@ impl SessionController {
         self.finish_asr_failure_state(state, "无法加载识别设置，请稍后重试。".into());
     }
 
-    fn finish_asr_failure_state(&self, state: &mut AppState, message: String) {
+    pub(in crate::session) fn finish_asr_failure_state(
+        &self,
+        state: &mut AppState,
+        message: String,
+    ) {
         state.terminal_error_message = Some(message.clone());
         state.has_final_result = false;
         state.asr_stream_finished = true;
@@ -232,11 +291,10 @@ impl SessionController {
 
         if state.is_recording {
             self.stop_audio_capture(state, "asr_stream_failed");
+        } else if !state.audio_capture_started {
+            self.persist_stopped_asr_failure(state, &message);
         }
         state.transition_to_finalizing();
-        if !state.audio_capture_started {
-            self.persist_timed_out_dictation(state, &message);
-        }
         self.stop_asr_audio_bridge();
         self.cancel_audio_level_task();
         self.emit_state_from(state);
@@ -245,9 +303,6 @@ impl SessionController {
     }
 
     fn should_retry_asr_startup_failure(&self, state: &AppState, failure: &AsrFailure) -> bool {
-        if !failure.retryable {
-            return false;
-        }
         if state.terminal_error_message.is_some()
             || state.asr_received_event
             || state.has_final_result
@@ -270,8 +325,7 @@ impl SessionController {
         if matches!(failure.provider, AsrProviderType::Baidu | AsrProviderType::Tencent) {
             return false;
         }
-        if !failure.retryable || state.terminal_error_message.is_some() || state.asr_stream_finished
-        {
+        if state.terminal_error_message.is_some() || state.asr_stream_finished {
             return false;
         }
         if state.session_state == HotkeySessionState::Idle {
@@ -305,7 +359,7 @@ impl SessionController {
             return;
         }
         if state.audio_capture_started {
-            // AudioStopped replaces the provisional path with the save result.
+            // Stopping capture replaces the provisional path with the save result.
             log::debug!("Inject defer: waiting for recording to finalize");
             return;
         }
@@ -694,8 +748,14 @@ impl SessionController {
         let refinement_epoch = self
             .injection_epoch
             .load(std::sync::atomic::Ordering::SeqCst);
+        let cancel = self.begin_file_asr();
+        let timeout = file_asr_timeout(config.provider_type, state.session_duration_ms);
         tauri::async_runtime::spawn(async move {
-            match provider.refine_file(config, &audio_path).await {
+            let task = provider.refine_file(config, &audio_path);
+            let Some(result) = wait_for_file_asr(&cancel, timeout, task).await else {
+                return;
+            };
+            match result {
                 Ok((text, resolved_model_name)) => {
                     controller.send_message(SessionMessage::AsrRefinementDone {
                         text,
@@ -894,15 +954,14 @@ impl SessionController {
             config.provider_type
         );
 
-        let batch_cancel = tokio_util::sync::CancellationToken::new();
-        if let Ok(mut token_guard) = self.asr_cancel_token.lock() {
-            if let Some(old) = token_guard.replace(batch_cancel.clone()) {
-                old.cancel();
-            }
-        }
-
+        let cancel = self.begin_file_asr();
+        let timeout = file_asr_timeout(config.provider_type, state.session_duration_ms);
         tauri::async_runtime::spawn(async move {
-            match transcribe_audio_path_detailed(&audio_path, &mut config, batch_cancel).await {
+            let task = transcribe_audio_path_detailed(&audio_path, &mut config, cancel.clone());
+            let Some(result) = wait_for_file_asr(&cancel, timeout, task).await else {
+                return;
+            };
+            match result {
                 Ok(outcome) if !outcome.text.trim().is_empty() => {
                     controller.send_message(SessionMessage::BatchAsrDone {
                         text: outcome.text,
@@ -981,14 +1040,12 @@ impl SessionController {
 
     // Transfer ownership when the failure and saved recording are both known.
     // Dismissing the error or starting another recording must not delete it.
-    pub(in crate::session) fn persist_timed_out_dictation(
+    pub(in crate::session) fn persist_stopped_asr_failure(
         &self,
         state: &mut AppState,
         message: &str,
     ) {
-        if state.terminal_asr_failure.as_ref().is_some_and(|failure| {
-            failure.kind == crate::asr::AsrFailureKind::FinalTranscriptTimeout
-        }) {
+        if state.terminal_asr_failure.is_some() {
             let draft = std::mem::take(&mut state.transcript_text);
             self.persist_failed_asr_recording(state, message, draft);
         }
@@ -998,7 +1055,11 @@ impl SessionController {
         let path = state.session_audio_path.take();
         if path.is_some() || !draft.trim().is_empty() {
             let history = crate::services::history_service::HistoryService::new();
-            history.persist_failed_asr(
+            let record_id = *state
+                .session_record_id
+                .get_or_insert_with(uuid::Uuid::new_v4);
+            let write = history.persist_failed_asr(
+                record_id,
                 crate::services::history_service::HistoryService::resolve_mode(
                     state.intent,
                     state.recording_style,
@@ -1012,6 +1073,21 @@ impl SessionController {
                 self.app_handle(),
             );
             self.discard_session_refinement_audio_file(state, "asr_failed_history");
+            // Never return a failed recording to the cleanup path, even if the
+            // database is unavailable. Notify only the HUD for this recording.
+            let controller = self.clone();
+            let audio_epoch = self.current_audio_epoch();
+            tauri::async_runtime::spawn(async move {
+                let result = match write {
+                    Ok(task) => task.await.unwrap_or_else(|err| Err(err.to_string())),
+                    Err(err) => Err(err),
+                };
+                if let Err(err) = result {
+                    log::error!("Failed to write ASR failure record {record_id}: {err}");
+                    controller
+                        .send_message(SessionMessage::FailedAsrHistoryWriteError { audio_epoch });
+                }
+            });
         }
     }
 
@@ -1364,6 +1440,24 @@ fn build_batch_asr_hud_message(provider: Option<AsrProviderType>, reason: &str) 
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test(start_paused = true)]
+    async fn cloud_file_jobs_time_out_even_if_the_provider_never_replies() {
+        use super::*;
+        let cancel = CancellationToken::new();
+        let timeout = file_asr_timeout(AsrProviderType::OpenAI, Some(125_000));
+        let start = tokio::time::Instant::now();
+        let result = wait_for_file_asr::<()>(&cancel, timeout, std::future::pending()).await;
+        assert!(result.unwrap().unwrap_err().contains("timed out"));
+        assert_eq!(start.elapsed(), Duration::from_secs(215));
+        assert!(file_asr_timeout(AsrProviderType::TranscribeLocal, None).is_none());
+        cancel.cancel();
+        let result = wait_for_file_asr::<()>(&cancel, timeout, async {
+            panic!("cancelled job was polled");
+        })
+        .await;
+        assert!(result.is_none());
+    }
+
     #[test]
     fn empty_refinement_reports_no_speech_and_keeps_available_stream_text() {
         for provider in [

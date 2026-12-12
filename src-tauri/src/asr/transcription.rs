@@ -41,28 +41,47 @@ pub async fn transcribe_audio_path_detailed(
     config: &mut AsrConfig,
     cancel: CancellationToken,
 ) -> Result<AsrTranscriptionOutcome, String> {
+    // A biased select must check cancellation before even polling the file
+    // operation. Drop its child token on timeout or task abort as well.
+    let child = cancel.child_token();
+    let _guard = child.clone().drop_guard();
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err("转录已取消".into()),
+        result = transcribe_file(path, config, child) => result,
+    }
+}
+
+async fn transcribe_file(
+    path: &PathBuf,
+    config: &mut AsrConfig,
+    cancel: CancellationToken,
+) -> Result<AsrTranscriptionOutcome, String> {
     config.validate_model_selection()?;
     match config.provider_type {
         AsrProviderType::Coli => run_coli_asr(path, config).await,
         AsrProviderType::QwenLocal => run_qwen_local_asr(path, config).await,
         AsrProviderType::TranscribeLocal => run_transcribe_local_asr(path, config, cancel).await,
         AsrProviderType::FunAsr => run_streaming_asr(path, config, cancel).await,
-        AsrProviderType::Qwen => run_qwen_asr(path, config).await,
+        AsrProviderType::Qwen => run_qwen_asr(path, config, cancel).await,
         AsrProviderType::Gemini => run_gemini_asr(path, config).await,
         AsrProviderType::GeminiLive => run_gemini_live_asr(path, config, cancel).await,
         AsrProviderType::Cohere => run_cohere_asr(path, config).await,
-        AsrProviderType::OpenAI => run_openai_asr(path, config).await,
-        AsrProviderType::ElevenLabs => run_elevenlabs_asr(path, config).await,
+        AsrProviderType::OpenAI => run_openai_asr(path, config, cancel).await,
+        AsrProviderType::ElevenLabs => run_elevenlabs_asr(path, config, cancel).await,
         AsrProviderType::StepAudio => run_stepaudio_asr(path, config).await,
         AsrProviderType::Mimo => run_mimo_asr(path, config).await,
         AsrProviderType::DeepSeek => {
             let client = DeepSeekTranscriptionClient::new(config.deepseek_api_key.clone());
-            let text = tokio::select! {
-                result = client.transcribe_file(path) => result.map_err(|e| format!("DeepSeek ASR 失败: {e}"))?,
-                _ = cancel.cancelled() => return Err("转录已取消".into()),
-            };
-            Ok(AsrTranscriptionOutcome { text, model_name: Some("DeepSeek ASR".to_string()) })
-        },
+            let text = client
+                .transcribe_file(path)
+                .await
+                .map_err(|e| format!("DeepSeek ASR 失败: {e}"))?;
+            Ok(AsrTranscriptionOutcome {
+                text,
+                model_name: Some("DeepSeek ASR".to_string()),
+            })
+        }
         AsrProviderType::Google => run_google_asr(path, config, cancel).await,
         _ => run_streaming_asr(path, config, cancel).await,
     }
@@ -147,6 +166,7 @@ async fn run_mimo_asr(
 async fn run_qwen_asr(
     path: &PathBuf,
     config: &AsrConfig,
+    cancel: CancellationToken,
 ) -> Result<AsrTranscriptionOutcome, String> {
     if config.qwen_recognition_mode == QwenRecognitionMode::Batch {
         let client = QwenTranscriptionClient::new(config.clone());
@@ -160,7 +180,7 @@ async fn run_qwen_asr(
         });
     }
 
-    let streaming = run_streaming_asr(path, config, CancellationToken::new()).await?;
+    let streaming = run_streaming_asr(path, config, cancel).await?;
     let trimmed_streaming = streaming.text.trim().to_string();
     if trimmed_streaming.is_empty() {
         return Err("Qwen Realtime 返回空结果".into());
@@ -294,9 +314,10 @@ async fn run_cohere_asr(
 async fn run_openai_asr(
     path: &PathBuf,
     config: &AsrConfig,
+    cancel: CancellationToken,
 ) -> Result<AsrTranscriptionOutcome, String> {
     if config.openai_asr_mode == "realtime" {
-        let streaming = run_streaming_asr(path, config, CancellationToken::new()).await?;
+        let streaming = run_streaming_asr(path, config, cancel).await?;
         let trimmed_streaming = streaming.text.trim().to_string();
         if trimmed_streaming.is_empty() {
             return Err("OpenAI Realtime 返回空结果".into());
@@ -367,6 +388,7 @@ async fn run_openai_asr(
 async fn run_elevenlabs_asr(
     path: &PathBuf,
     config: &AsrConfig,
+    cancel: CancellationToken,
 ) -> Result<AsrTranscriptionOutcome, String> {
     match config.elevenlabs_recognition_mode {
         ElevenLabsRecognitionMode::Batch => {
@@ -383,7 +405,7 @@ async fn run_elevenlabs_asr(
             })
         }
         ElevenLabsRecognitionMode::Realtime => {
-            let streaming = run_streaming_asr(path, config, CancellationToken::new()).await?;
+            let streaming = run_streaming_asr(path, config, cancel).await?;
             let trimmed_streaming = streaming.text.trim().to_string();
             if trimmed_streaming.is_empty() {
                 return Err("ElevenLabs Realtime 返回空结果".into());
