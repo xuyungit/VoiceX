@@ -1633,6 +1633,40 @@ mod tests {
     use crate::commands::settings::AppSettings;
 
     #[test]
+    fn cloud_backends_release_refused_reads_and_allow_reuse() {
+        use crate::tts::{TtsError, TtsRequest, TtsStatus};
+
+        let controller = TtsController::default();
+        let settings = AppSettings::default();
+        let session = SessionSlot::default();
+        for provider in ["aliyun", "azure", "volcengine", "mimo", "deepseek", "edge"] {
+            let make = || controller.backend_for(provider, Some(&settings)).unwrap();
+            let original = make();
+            let fresh = make();
+            assert!(!Arc::ptr_eq(&original, &fresh));
+            for backend in [&original, &original, &fresh] {
+                // Edge rejects empty text. Other providers reject absent credentials.
+                // All fail before touching the network or opening an audio device.
+                assert_eq!(backend.name(), provider);
+                let result = backend.start(TtsRequest::plain(String::new()), session.claim());
+                assert!(matches!(result, Err(TtsError::Backend(_))), "{provider}");
+                assert!(!session.is_active(), "{provider} kept a refused read");
+                assert_eq!(backend.status(), TtsStatus::Idle);
+                assert!(backend.reports_progress());
+                assert!(backend.progress().is_none());
+                assert_eq!(backend.audio_level(), None);
+                assert_eq!(backend.failure(), None);
+                backend.stop().unwrap();
+            }
+
+            let stale = session.claim();
+            let current = session.claim();
+            assert!(original.start(TtsRequest::plain(String::new()), stale).is_err());
+            assert!(current.finish(), "{provider} released a newer session");
+        }
+    }
+
+    #[test]
     fn changing_the_voice_picker_model_cannot_reconfigure_a_pending_read() {
         let controller = TtsController::default();
         let mut settings = AppSettings {
