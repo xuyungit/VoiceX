@@ -1,4 +1,5 @@
 import { createPinia, disposePinia } from 'pinia'
+import { createCopyText } from '../utils/clipboard'
 import { finalText, useHistoryStore, type AppUsageStat, type HistoryRecord } from './history'
 
 function check(condition: boolean, message: string) {
@@ -238,15 +239,52 @@ const record = (index: number): HistoryRecord => ({
   targetAppPlatform: null, targetAppKey: null, targetAppName: null
 })
 
+export async function checkCopyFeedback() {
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  let clipboard = ''
+  let copyError: Error | undefined
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { clipboard: { async writeText(text: string) {
+      if (copyError) throw copyError
+      clipboard = text
+    } } }
+  })
+
+  try {
+    const notices: string[] = []
+    const feedback = {
+      success: (text: string) => notices.push('success ' + text),
+      error: (text: string) => notices.push('error ' + text)
+    }
+    const t = (key: string, params?: Record<string, string>) => [key, params?.reason].filter(Boolean).join(' ')
+    const copy = createCopyText(feedback, t)
+    const edited = { ...record(0), editedText: '支座反力' }
+    await copy(finalText(edited))
+    check(notices.join() === 'success common.copied', 'A completed copy must confirm success once')
+    check(clipboard === '支座反力', 'Copy must use the edited text')
+
+    copyError = new Error('Clipboard unavailable')
+    await copy('new text')
+    check(notices[1] === 'error common.copyFailedWithReason Clipboard unavailable', 'Show a failed copy')
+    await createCopyText(feedback, t, 'translation')('translation')
+    check(notices[2] === 'error history.translationCopyFailed Clipboard unavailable', 'Keep manual copy guidance')
+    copyError = new Error('secret must not appear')
+    await createCopyText(feedback, t, 'secret')('secret')
+    check(notices[3] === 'error common.copyFailed' && notices.length === 4, 'Protect keys and never show false success')
+    check(clipboard === '支座反力', 'A failed copy must leave the clipboard unchanged')
+  } finally {
+    if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator)
+    else Reflect.deleteProperty(globalThis, 'navigator')
+  }
+}
+
 export async function checkHistoryLifecycle() {
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
-  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
   const pinia = createPinia()
   const backend = Array.from({ length: 45 }, (_, index) => record(index))
   const reads: { limit: number; offset: number }[] = []
   let gate: Promise<void> | undefined
-  let clipboard = ''
-  let copyError: Error | undefined
   let deleteError: Error | undefined
   let searchId = 0
 
@@ -275,14 +313,6 @@ export async function checkHistoryLifecycle() {
       }
     } }
   })
-  Object.defineProperty(globalThis, 'navigator', {
-    configurable: true,
-    value: { clipboard: { async writeText(text: string) {
-      if (copyError) throw copyError
-      clipboard = text
-    } } }
-  })
-
   try {
     const store = useHistoryStore(pinia)
     await store.loadHistory(true)
@@ -294,9 +324,6 @@ export async function checkHistoryLifecycle() {
     check(store.records.length === 40, 'Refresh must keep the loaded records')
     check(store.records[25] === openDetails, 'Open details must keep their record reference')
     check(finalText(openDetails) === '支座反力', 'Open details must show the observed edit')
-    await store.copyText(finalText(openDetails))
-    check(clipboard === '支座反力', 'Copy must use the edited text')
-
     // An observer update arriving during a read must trigger a fresh read.
     let resume!: () => void
     gate = new Promise<void>(resolve => { resume = resolve })
@@ -310,9 +337,6 @@ export async function checkHistoryLifecycle() {
     await store.loadHistory()
     check(store.records.length === 45 && !store.hasMore, 'Pagination must continue from the refreshed depth')
 
-    copyError = new Error('Clipboard unavailable')
-    await rejects(store.copyText(finalText(openDetails)), copyError)
-    check(clipboard === '支座反力', 'A failed copy must leave the clipboard unchanged')
     deleteError = new Error('Database locked')
     await rejects(store.deleteRecord(openDetails.id), deleteError)
     check(store.records.includes(openDetails), 'A failed deletion must keep the record')
@@ -323,8 +347,6 @@ export async function checkHistoryLifecycle() {
     disposePinia(pinia)
     if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
     else Reflect.deleteProperty(globalThis, 'window')
-    if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator)
-    else Reflect.deleteProperty(globalThis, 'navigator')
   }
 }
 

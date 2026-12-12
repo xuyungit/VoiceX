@@ -3,6 +3,7 @@ import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'v
 import { invoke } from '@tauri-apps/api/core'
 import { NButton, NInput, type InputInst, NTabs, NTabPane, NSpin, NEmpty, NSelect, NModal, NDropdown, NTooltip, NPopover, useDialog, useMessage, type DropdownOption } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
+import { createCopyText } from '../utils/clipboard'
 import { useHistoryStore, finalText, type HistoryRecord, type HistoryRecordType } from '../stores/history'
 import { usePostEditStore } from '../stores/postEdit'
 import { useSyncStore } from '../stores/sync'
@@ -26,6 +27,7 @@ const postEditStore = usePostEditStore()
 const dialog = useDialog()
 const message = useMessage()
 const { t, locale } = useI18n()
+const copyText = createCopyText(message, t)
 const editingId = ref<string | null>(null)
 const editingParentEditIds = ref<string[]>([])
 const savingEdit = ref(false)
@@ -228,15 +230,6 @@ function loadMore() {
 async function handleCopy(record: HistoryRecord) {
   if (!hasRecordText(record)) return
   await copyText(finalText(record))
-}
-
-async function copyText(text: string) {
-  try {
-    await historyStore.copyText(text)
-    message.success(t('postEdit.copied'))
-  } catch (error) {
-    message.error(t('history.copyFailed', { reason: String(error) }))
-  }
 }
 
 function canEdit(record: HistoryRecord) {

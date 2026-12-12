@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { NButton, NDropdown, NEmpty, NSpin, useDialog, useMessage, type DropdownOption } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
+import { createCopyText } from '../utils/clipboard'
 import { useHistoryStore } from '../stores/history'
 import type { PostEditRecord, PostEditRecordPage } from '../types/postEdit'
 import { condense, diffText, type TextDiff } from '../utils/textDiff'
@@ -16,6 +17,7 @@ const historyStore = useHistoryStore()
 const { t, locale } = useI18n()
 const dialog = useDialog()
 const message = useMessage()
+const copy = createCopyText(message, t)
 const records = ref<PostEditRecord[]>([])
 const loading = ref(false)
 const error = ref<string | null>(null)
@@ -103,13 +105,6 @@ async function load(more = false) {
   } finally {
     if (!disposed && id === request) loading.value = false
   }
-}
-
-async function copy(text: string) {
-  try {
-    await navigator.clipboard.writeText(text)
-    message.success(t('postEdit.copied'))
-  } catch (e) { message.error(String(e)) }
 }
 
 function toggle(id: string) {

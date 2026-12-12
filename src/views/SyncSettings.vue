@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { NInput, NSwitch, NButton, useDialog, useMessage } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
+import { createCopyText } from '../utils/clipboard'
 import { useSettingsStore } from '../stores/settings'
 import { useSyncStore, type DeviceInviteResult } from '../stores/sync'
 import KnowledgeSync from '../components/settings/KnowledgeSync.vue'
@@ -16,6 +17,7 @@ const message = useMessage()
 const dialog = useDialog()
 const removing = ref<string | null>(null)
 const { t, locale } = useI18n()
+const copyString = createCopyText(message, t, 'secret')
 
 const setupMode = ref<SetupMode>('join')
 const inviteCodeInput = ref('')
@@ -77,15 +79,6 @@ function formatClock(value: string | null) {
     hour: '2-digit',
     minute: '2-digit',
   })
-}
-
-async function copyString(text: string) {
-  try {
-    await navigator.clipboard.writeText(text)
-    message.success(t('common.copied'))
-  } catch {
-    message.error(t('common.copyFailed'))
-  }
 }
 
 async function handleJoinWithInvite() {

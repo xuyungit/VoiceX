@@ -3,6 +3,7 @@ import { onBeforeUnmount, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { NButton, NModal, NSpin, useMessage } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
+import { createCopyText } from '../utils/clipboard'
 import { finalText, type HistoryRecord } from '../stores/history'
 
 const props = defineProps<{
@@ -17,6 +18,7 @@ const emit = defineEmits<{
 type TranslationResult = { text: string; modelName: string | null }
 const { t } = useI18n()
 const message = useMessage()
+const copyText = createCopyText(message, t, 'translation')
 const result = ref<TranslationResult | null>(null)
 const error = ref<string | null>(null)
 const isRunning = ref(false)
@@ -84,14 +86,8 @@ async function startTranslation() {
   }
 }
 
-async function copyTranslation() {
-  if (!result.value) return
-  try {
-    await navigator.clipboard.writeText(result.value.text)
-    message.success(t('history.translationCopied'))
-  } catch (err) {
-    message.error(t('history.translationCopyFailed', { reason: errorReason(err) }))
-  }
+function copyTranslation() {
+  if (result.value) return copyText(result.value.text)
 }
 
 function close() {

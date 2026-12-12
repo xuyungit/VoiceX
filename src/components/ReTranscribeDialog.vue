@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { NButton, NModal, NSelect, NSwitch, NSpin } from 'naive-ui'
+import { NButton, NModal, NSelect, NSwitch, NSpin, useMessage } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
+import { createCopyText } from '../utils/clipboard'
 import { useSettingsStore } from '../stores/settings'
 import type { HistoryRecord } from '../stores/history'
 import { buildAsrProviderOptions } from '../utils/providerOptions'
@@ -21,6 +22,7 @@ const emit = defineEmits<{
 
 const settingsStore = useSettingsStore()
 const { t } = useI18n()
+const copyText = createCopyText(useMessage(), t)
 
 function currentLlmSelectionKey() {
   return providerSelectionKey(
@@ -143,14 +145,6 @@ async function cancelTranscribe() {
     await invoke('cancel_retranscribe')
   } catch {
     // ignore
-  }
-}
-
-async function copyText(text: string) {
-  try {
-    await navigator.clipboard.writeText(text)
-  } catch {
-    // fallback
   }
 }
 

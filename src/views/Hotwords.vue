@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { NInput, NButton, NDataTable, NTag, NSpace, NCard, NText, NDivider, useMessage } from 'naive-ui'
+import { useI18n } from 'vue-i18n'
+import { createCopyText } from '../utils/clipboard'
 import { invoke } from '@tauri-apps/api/core'
 import { useSetting, useSettingsStore, type HotwordSyncResult } from '../stores/settings'
 
 const settingsStore = useSettingsStore()
 const message = useMessage()
+const { t } = useI18n()
+const copyText = createCopyText(message, t)
 const isSyncing = ref(false)
 const isLoadingTables = ref(false)
 const remoteTables = ref<any[]>([])
@@ -45,16 +49,6 @@ async function handleForceDownload() {
     message.error(`Force download failed: ${err}`)
   } finally {
     isSyncing.value = false
-  }
-}
-
-async function copyDiagnostics() {
-  try {
-    await navigator.clipboard.writeText(diagnosticsText.value)
-    message.success('Diagnostics copied.')
-  } catch (err) {
-    console.error('Failed to copy diagnostics:', err)
-    message.error('Failed to copy diagnostics.')
   }
 }
 
@@ -179,7 +173,7 @@ import { h } from 'vue'
           <div class="section-hint">最近一次热词同步的诊断信息，仅用于调试。</div>
         </div>
         <div class="actions">
-          <NButton size="small" quaternary :disabled="!canCopyDiagnostics" @click="copyDiagnostics">
+          <NButton size="small" quaternary :disabled="!canCopyDiagnostics" @click="copyText(diagnosticsText)">
             Copy Report
           </NButton>
           <NButton size="small" quaternary :disabled="isSyncing" @click="handleForceDownload">

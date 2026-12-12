@@ -480,10 +480,6 @@ export const useHistoryStore = defineStore('history', () => {
         if (hasFilters.value) pinned.add(id)
     }
 
-    async function copyText(text: string) {
-        await navigator.clipboard.writeText(text)
-    }
-
     return {
         records,
         stats,
@@ -520,8 +516,7 @@ export const useHistoryStore = defineStore('history', () => {
         setOverviewScope,
         loadHistory,
         deleteRecord,
-        setFinalText,
-        copyText
+        setFinalText
     }
 })
 

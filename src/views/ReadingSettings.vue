@@ -2,8 +2,9 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { NButton, NInput, NSelect, NSlider, NSwitch, NTooltip, type SelectOption } from 'naive-ui'
+import { NButton, NInput, NSelect, NSlider, NSwitch, NTooltip, type SelectOption, useMessage } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
+import { createCopyText } from '../utils/clipboard'
 import { useRouter } from 'vue-router'
 import { useSetting, useSettingsStore } from '../stores/settings'
 import { formatHotkey } from '../utils/hotkey'
@@ -66,6 +67,7 @@ const systemVoiceSupported = isMacOS
 
 const settingsStore = useSettingsStore()
 const { t, locale } = useI18n()
+const copyText = createCopyText(useMessage(), t)
 const router = useRouter()
 
 const voices = ref<TtsVoiceOption[]>([])
@@ -651,14 +653,6 @@ async function runDiagnostics() {
   }
 }
 
-async function copyDiagnostics() {
-  try {
-    await navigator.clipboard.writeText(diagnoseReport.value)
-  } catch (error) {
-    console.error('Failed to copy the report', error)
-  }
-}
-
 onMounted(async () => {
   // The dictation hotkey may have changed on another page since this binding
   // was applied, so ask what the state actually is rather than assuming.
@@ -1160,7 +1154,7 @@ onBeforeUnmount(() => {
             v-if="diagnoseReport"
             quaternary
             size="small"
-            @click="copyDiagnostics"
+            @click="copyText(diagnoseReport)"
           >
             {{ t('common.copy') }}
           </NButton>
