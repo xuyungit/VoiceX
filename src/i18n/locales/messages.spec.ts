@@ -1,4 +1,5 @@
 import { createI18n } from 'vue-i18n'
+import asrCatalog from '../../shared/asrModels.json'
 import zhCN from './zh-CN'
 import enUS from './en-US'
 
@@ -27,10 +28,20 @@ function messageKeys(messages: object, prefix = ''): string[] {
 export function checkLocaleMessages() {
   checkProductionCompiler()
   const failures: string[] = []
+  const keys = new Set(Object.values(catalogs).flatMap(messages => messageKeys(messages)))
+  // Model labels are assembled at runtime, including notes on saved retired IDs.
+  for (const model of [...asrCatalog.models, ...asrCatalog.retired]) {
+    if (model.note) keys.add(`asr.${model.note}`)
+    if ('status' in model && model.status) keys.add(`asr.modelStatus_${model.status}`)
+  }
   let checked = 0
   for (const [locale, messages] of Object.entries(catalogs)) {
     const { global: composer } = createI18n({ legacy: false, locale, messages: { [locale]: messages } })
-    for (const key of messageKeys(messages)) {
+    for (const key of keys) {
+      if (!composer.te(key)) {
+        failures.push(`${locale}:${key}: missing message`)
+        continue
+      }
       try {
         composer.t(key)
       } catch (error) {
