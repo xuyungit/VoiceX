@@ -1,5 +1,5 @@
 import { createPinia, disposePinia } from 'pinia'
-import { effectScope, nextTick } from 'vue'
+import { effectScope, nextTick, ref } from 'vue'
 import { useSettingsStore } from '../stores/settings'
 import { useReadingVoices } from './readingVoices'
 import { SEED_TTS_2, SEED_TTS_3 } from './ttsOptions'
@@ -23,7 +23,7 @@ export async function checkReadingVoiceRequests() {
   const flush = () => new Promise(resolve => setTimeout(resolve, 0))
   try {
     const store = useSettingsStore(pinia)
-    const list = scope.run(useReadingVoices)!
+    const list = scope.run(() => useReadingVoices(ref('en-US')))!
     check(!calls.length, 'Wait for persisted settings before requesting voices')
     store.settings.ttsProviderType = 'volcengine'
     store.settings.volcTtsModel = SEED_TTS_2
@@ -68,5 +68,37 @@ export async function checkReadingVoiceRequests() {
     disposePinia(pinia)
     if (original) Object.defineProperty(globalThis, 'window', original)
     else Reflect.deleteProperty(globalThis, 'window')
+  }
+}
+
+export function checkReadingVoiceSelections() {
+  const pinia = createPinia()
+  const scope = effectScope()
+  try {
+    const { settings } = useSettingsStore(pinia)
+    const { readingVoice, translationVoice } = scope.run(() => useReadingVoices(ref('en-US')))!
+    settings.ttsProviderType = 'volcengine'
+    settings.volcTtsModel = SEED_TTS_2
+    settings.ttsTranslateVoiceOverrides = { volcengine: 'saved', edge: 'Aria' }
+    readingVoice.value = 'speaker2'
+    settings.volcTtsModel = SEED_TTS_3
+    check(!translationVoice.value, 'Do not inherit a 2.0 translation voice')
+    readingVoice.value = 'speaker3'
+    translationVoice.value = 'translate3'
+    settings.ttsProviderType = 'aliyun'
+    settings.aliyunTtsModel = 'cosyvoice-v3.5-flash'
+    readingVoice.value = 'custom-read'
+    translationVoice.value = 'custom-translate'
+    check(settings.aliyunTtsVoiceCosyVoiceV35 === 'custom-read', 'Store a typed voice in the active model')
+    translationVoice.value = ' '
+    check(!('aliyun:cosyvoice-v3.5-flash' in settings.ttsTranslateVoiceOverrides), 'Clear only the selected override')
+    settings.ttsProviderType = 'volcengine'
+    check(readingVoice.value === 'speaker3' && translationVoice.value === 'translate3', 'Restore the 3.0 voices')
+    settings.volcTtsModel = SEED_TTS_2
+    check(readingVoice.value === 'speaker2' && translationVoice.value === 'saved', 'Preserve the old 2.0 slot')
+    check(settings.ttsTranslateVoiceOverrides.edge === 'Aria', 'Keep other engines intact')
+  } finally {
+    scope.stop()
+    disposePinia(pinia)
   }
 }

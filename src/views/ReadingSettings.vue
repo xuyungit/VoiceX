@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { NButton, NInput, NSelect, NSlider, NSwitch, NTooltip, type SelectOption, useMessage } from 'naive-ui'
+import { NButton, NInput, NSelect, NSlider, NSwitch, useMessage } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
 import { createCopyText } from '../utils/clipboard'
 import { useRouter } from 'vue-router'
@@ -13,18 +13,12 @@ import { detailMarker, summaryDetails, summaryPrompts, summaryTemplateState } fr
 import ReadingPrompt from '../components/settings/ReadingPrompt.vue'
 import { isMacOS, isWindows } from '../utils/platform'
 import {
-  SEED_TTS_2, SEED_TTS_3, seedTtsModels, buildTtsProviderOptions,
-  aliyunModelSpec, buildAliyunModelOptions, readingControls, translationVoiceKey
+  SEED_TTS_2, seedTtsModels, buildTtsProviderOptions,
+  aliyunModelSpec, buildAliyunModelOptions
 } from '../utils/ttsOptions'
 import { useReadingVoices } from '../utils/readingVoices'
 import readingOptions from '../shared/readingOptions.json'
-import {
-  buildTtsVoiceOptions,
-  buildVoiceLanguageOptions,
-  filterTtsVoiceOption,
-  primaryVoiceLanguage,
-  type TtsVoice as TtsVoiceOption
-} from '../utils/ttsVoices'
+import ReadingVoicePicker from '../components/settings/ReadingVoicePicker.vue'
 import readingLimits from '../shared/readingLimits.json'
 import SettingsSection from '../components/settings/SettingsSection.vue'
 import SettingRow from '../components/settings/SettingRow.vue'
@@ -46,11 +40,8 @@ const { t, locale } = useI18n()
 const copyText = createCopyText(useMessage(), t)
 const router = useRouter()
 
-const {
-  source, voices, customVoiceOnly, unavailable: showSystemVoiceUnsupported,
-  loading: voicesLoading, error: voicesError, refresh: refreshVoices,
-} = useReadingVoices()
-const voiceLanguage = ref('')
+const voiceList = useReadingVoices(locale)
+const { source, controls, isEdge, isSeed3, isCloud, error: voicesError, unavailable: showSystemVoiceUnsupported } = voiceList
 const previewLoading = ref(false)
 const previewError = ref('')
 // Speech is in progress. Known because the backend reports the end now; before
@@ -88,63 +79,20 @@ const volcTtsModel = useSetting('volcTtsModel')
 watch(source, () => {
   if (previewSpeaking.value) void stopPreview()
   previewError.value = ''
-  voiceLanguage.value = ''
 })
 
 const isVolcengine = computed(() => settingsStore.settings.ttsProviderType === 'volcengine')
-const isSeed3 = computed(() => isVolcengine.value && settingsStore.settings.volcTtsModel === SEED_TTS_3)
 const isAliyun = computed(() => settingsStore.settings.ttsProviderType === 'aliyun')
 const isMimo = computed(() => settingsStore.settings.ttsProviderType === 'mimo')
 const isDeepSeek = computed(() => settingsStore.settings.ttsProviderType === 'deepseek')
 const isAzure = computed(() => settingsStore.settings.ttsProviderType === 'azure')
-const isEdge = computed(() => settingsStore.settings.ttsProviderType === 'edge')
-const isCloud = computed(() => ttsProviderType.value !== 'system')
 // Empty id is the `say` path (Siri / Spoken Content). Compact AVSpeech voices
 // are everything else in the picker; pitch and volume only exist there.
 const isSystemDefaultVoice = computed(
   () => !isCloud.value && !settingsStore.settings.systemTtsVoiceId
 )
 
-const controls = computed(() => readingControls(settingsStore.settings))
 const aliyunModelOptions = computed(() => buildAliyunModelOptions(t))
-
-const listedVoiceOptions = computed(() =>
-  buildTtsVoiceOptions(voices.value, ttsProviderType.value, locale.value)
-)
-
-const voiceLanguageOptions = computed(() => [
-  { label: t('reading.voiceAllLanguages'), value: '' },
-  ...buildVoiceLanguageOptions(voices.value, locale.value)
-])
-
-const voiceOptions = computed(() => {
-  const listed = isEdge.value && voiceLanguage.value
-    ? listedVoiceOptions.value.filter((voice) => voice.language === voiceLanguage.value)
-    : listedVoiceOptions.value
-  // The cloud providers have no default-voice concept, and an empty speaker is
-  // not a valid request — so only the local engine gets that entry.
-  return isCloud.value ? listed : [{ label: t('reading.voiceDefault'), value: '' }, ...listed]
-})
-
-function selectedVoiceOption(value: string | number) {
-  // A language filter only narrows the menu. Keep the current voice labelled
-  // accurately until the user actually selects a replacement.
-  return listedVoiceOptions.value.find((voice) => voice.value === value)
-    ?? { label: String(value), value }
-}
-
-const voiceNote = computed(() => {
-  if (isEdge.value) return t('reading.edgeVoiceNote')
-  if (customVoiceOnly.value) return t('reading.aliyunCustomVoiceNote')
-  if (isCloud.value) return t('reading.cloudSpeakerNote')
-  return isSystemDefaultVoice.value ? t('reading.voiceNoteDefault') : t('reading.voiceNote')
-})
-
-// Voice identifiers do not carry across providers, so each keeps its own.
-const ttsVoiceId = computed({
-  get: () => settingsStore.settings[controls.value.voice],
-  set: (value: string) => settingsStore.updateSetting(controls.value.voice, value)
-})
 
 const volcTtsPitchV3 = useSetting('volcTtsPitchV3')
 const volcTtsInstructionV3 = useSetting('volcTtsInstructionV3')
@@ -245,55 +193,6 @@ const llmProviderOptions = computed(() => [
   { label: t('reading.llmFollow'), value: 'follow' },
   ...buildLlmProviderOptions(t, settingsStore.settings.llmCustomEndpoints)
 ])
-
-const translateVoiceKey = computed(() => translationVoiceKey(source.value))
-
-const translateVoiceOverride = computed({
-  get: () => settingsStore.settings.ttsTranslateVoiceOverrides[translateVoiceKey.value] ?? '',
-  set: (value: string) => {
-    const next = { ...settingsStore.settings.ttsTranslateVoiceOverrides }
-    if (value.trim()) next[translateVoiceKey.value] = value
-    else delete next[translateVoiceKey.value]
-    settingsStore.updateSetting('ttsTranslateVoiceOverrides', next)
-  }
-})
-
-function voiceSpeaks(voice: TtsVoiceOption, language: string) {
-  return primaryVoiceLanguage(voice.language) === primaryVoiceLanguage(language)
-}
-
-const translateVoiceOptions = computed(() => {
-  const target = translateTargetLanguage.value
-  const matching: SelectOption[] = listedVoiceOptions.value
-    .filter((voice) => isSeed3.value || voice.language === primaryVoiceLanguage(target))
-  // A selection that no longer matches the target stays visible: hiding it
-  // would leave a voice in effect that the picker denies exists.
-  const selected = translateVoiceOverride.value
-  if (selected && !matching.some((option) => option.value === selected)) {
-    const voice = listedVoiceOptions.value.find((candidate) => candidate.value === selected)
-    matching.unshift(voice ?? { label: selected, value: selected })
-  }
-  return [{ label: t('reading.translateVoiceFollow'), value: '' }, ...matching]
-})
-
-// The voice a translate-and-read session will actually use.
-const effectiveTranslateVoice = computed(() => translateVoiceOverride.value || ttsVoiceId.value)
-
-const translateVoiceHint = computed(() => {
-  const id = effectiveTranslateVoice.value
-  // The page already says the engine is unavailable; a hint about its voice
-  // would only add noise.
-  if (showSystemVoiceUnsupported.value) return ''
-  if (!id) {
-    // Cloud engines always name a voice; only the system engine falls back to
-    // `say`, whose voice follows the OS language, not the target.
-    return isCloud.value ? '' : t('reading.translateVoiceSayNote')
-  }
-  const voice = voices.value.find((candidate) => candidate.id === id)
-  // A hand-typed id has no language on record, so there is nothing to check.
-  if (isSeed3.value || !voice || voiceSpeaks(voice, translateTargetLanguage.value)) return ''
-  return t('reading.translateVoiceMismatch', { voice: voice.name, language: voice.language })
-})
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value))
@@ -533,64 +432,7 @@ onBeforeUnmount(() => {
           <HelpTip :text="t('reading.voiceSub')" />
         </h3>
 
-        <SettingRow v-if="isEdge" :label="t('reading.voiceLanguage')">
-          <NSelect
-            v-model:value="voiceLanguage"
-            :options="voiceLanguageOptions"
-            :filter="filterTtsVoiceOption"
-            :loading="voicesLoading"
-            :aria-label="t('reading.voiceLanguage')"
-            filterable
-            size="small"
-          />
-        </SettingRow>
-
-        <SettingRow :label="t('reading.voiceLabel')" :help="isEdge ? `${voiceNote} ${t('reading.edgeStreamNote')}` : voiceNote">
-          <NInput
-            v-if="customVoiceOnly"
-            v-model:value="ttsVoiceId"
-            size="small"
-            placeholder="cosyvoice-v3.5-flash-vd-..."
-          />
-          <NSelect
-            v-else
-            v-model:value="ttsVoiceId"
-            :options="voiceOptions"
-            :filter="filterTtsVoiceOption"
-            :fallback-option="selectedVoiceOption"
-            :placeholder="t('reading.voiceSearchPlaceholder')"
-            :aria-label="t('reading.voiceLabel')"
-            :loading="voicesLoading"
-            :disabled="!systemVoiceSupported && !isCloud"
-            :tag="isCloud && !isEdge && !isDeepSeek"
-            filterable
-            size="small"
-          />
-          <NTooltip v-if="isEdge">
-            <template #trigger>
-              <NButton
-                size="small"
-                quaternary
-                class="icon-button"
-                :disabled="voicesLoading"
-                :aria-label="t('reading.refreshVoices')"
-                @click="refreshVoices"
-              >
-                <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" :class="{ spinning: voicesLoading }">
-                  <path
-                    d="M13.5 8a5.5 5.5 0 1 1-1.61-3.89M13.5 2.5v3h-3"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.5"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  />
-                </svg>
-              </NButton>
-            </template>
-            {{ t('reading.refreshVoices') }}
-          </NTooltip>
-        </SettingRow>
+        <ReadingVoicePicker :list="voiceList" />
 
         <div v-if="voicesError" class="settings-callout is-error">
           {{ t('reading.voiceLoadFailed') }} — {{ voicesError }}
@@ -740,27 +582,7 @@ onBeforeUnmount(() => {
         />
       </SettingRow>
 
-      <SettingRow :label="t('reading.translateVoice')" :help="t('reading.translateVoiceNote')">
-        <NInput
-          v-if="customVoiceOnly"
-          v-model:value="translateVoiceOverride"
-          size="small"
-          :placeholder="t('reading.translateVoiceFollow')"
-        />
-        <NSelect
-          v-else
-          v-model:value="translateVoiceOverride"
-          :options="translateVoiceOptions"
-          :filter="filterTtsVoiceOption"
-          :placeholder="t('reading.voiceSearchPlaceholder')"
-          :aria-label="t('reading.translateVoice')"
-          :disabled="!systemVoiceSupported && !isCloud"
-          :tag="isCloud && !isEdge && !isDeepSeek"
-          filterable
-          size="small"
-        />
-      </SettingRow>
-      <div v-if="translateVoiceHint" class="settings-callout">{{ translateVoiceHint }}</div>
+      <ReadingVoicePicker :list="voiceList" translation />
 
       <SettingRow :label="t('reading.translateClipboard')" :help="t('reading.translateClipboardNote')">
         <NSwitch v-model:value="translateCopyToClipboard" />
