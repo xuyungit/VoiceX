@@ -161,6 +161,19 @@ pub(super) fn available_space(_: &Path) -> Result<u64, String> {
     Err("unsupported_platform".into())
 }
 
+// Match the bundled lengths without downloading weights. These fixtures test
+// installation and leases after verification, never model inference or SHA-256.
+#[cfg(test)]
+pub(super) fn stage_files(staging: &Path, files: &[ModelFile]) {
+    fs::create_dir_all(staging).unwrap();
+    for file in files {
+        fs::File::create(staging.join(&file.name))
+            .unwrap()
+            .set_len(file.bytes)
+            .unwrap();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

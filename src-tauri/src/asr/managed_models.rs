@@ -758,13 +758,20 @@ mod tests {
     }
 
     fn staged_files(service: &ManagedModels, spec: &ModelSpec) {
-        fs::create_dir_all(service.staging(&spec.id)).unwrap();
-        for file in &spec.files {
-            fs::File::create(service.staging(&spec.id).join(&file.name))
-                .unwrap()
-                .set_len(file.bytes)
-                .unwrap();
-        }
+        crate::asr::model_storage::stage_files(&service.staging(&spec.id), &spec.files);
+    }
+
+    #[test]
+    fn receipt_failure_keeps_the_installed_model_usable() {
+        let root = tempfile::tempdir().unwrap();
+        let service = ManagedModels::open(root.path().into(), root.path().join("engine")).unwrap();
+        let spec = &catalog().models[0];
+        staged_files(&service, spec);
+        service.publish(spec).unwrap();
+        staged_files(&service, spec);
+        fs::create_dir(service.staging(&spec.id).join("voicex-model.json")).unwrap();
+        assert!(service.publish(spec).is_err());
+        assert!(service.lease(&spec.id).is_ok());
     }
 
     #[test]

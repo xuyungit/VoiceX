@@ -629,6 +629,77 @@ impl TranscribeModels {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::asr::model_storage::stage_files;
+
+    #[tokio::test(start_paused = true)]
+    async fn replacement_waits_for_every_gguf_lease_and_the_updater() {
+        let root = tempfile::tempdir().unwrap();
+        let service = TranscribeModels::open(root.path().into(), root.path().into()).unwrap();
+        let spec = &catalog().models[0];
+        let id = &spec.id;
+        let stage = service.staging(id);
+        stage_files(&stage, &spec.files);
+        service.publish(spec).unwrap();
+        let first = service.lease(id).unwrap();
+        let second = service.lease(id).unwrap();
+        assert_eq!(
+            first.model_file,
+            service.directory(id).join(&spec.files[0].name)
+        );
+        if supported() {
+            assert_eq!(service.remove(id, false).unwrap_err(), "model_in_use");
+        }
+        stage_files(&stage, &spec.files);
+        let cancel = CancellationToken::new();
+        let publish = service.publish_when_idle(spec, &cancel);
+        tokio::pin!(publish);
+        assert!(futures_util::poll!(&mut publish).is_pending());
+        assert_eq!(service.lease(id).err().unwrap(), "model_in_use");
+        drop(first);
+        assert!(service.snapshot().models[0].in_use);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(futures_util::poll!(&mut publish).is_pending());
+        drop(second);
+        assert!(!service.snapshot().models[0].in_use);
+        let install = service.0.work_gate.try_install().unwrap();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(futures_util::poll!(&mut publish).is_pending());
+        assert!(stage.is_dir());
+        drop(install);
+        tokio::time::timeout(Duration::from_secs(2), publish)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!stage.exists());
+        assert!(service.installed(spec).unwrap());
+    }
+
+    #[test]
+    fn reopening_restores_gguf_and_keeps_the_selected_mirror_and_partial() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let spec = &catalog().models[0];
+        let service = TranscribeModels::open(root.into(), root.into()).unwrap();
+        let stage = service.staging(&spec.id);
+        stage_files(&stage, &spec.files);
+        service.publish(spec).unwrap();
+        fs::rename(
+            service.directory(&spec.id),
+            root.join(format!(".backup-{}", spec.id)),
+        )
+        .unwrap();
+        fs::create_dir(&stage).unwrap();
+        fs::write(stage.join(&spec.files[0].name), b"partial").unwrap();
+        write_json(&root.join("source.json"), &TranscribeSource::Huggingface).unwrap();
+        drop(service);
+        let reopened = TranscribeModels::open(root.into(), root.into()).unwrap();
+        let status = reopened.snapshot();
+        assert_eq!(status.source, TranscribeSource::Huggingface);
+        assert!(status.models[0].installed);
+        assert_eq!(status.models[0].downloaded_bytes, 7);
+        assert!(reopened.lease(&spec.id).is_ok());
+        assert!(reopened.lease("../other-model").is_err());
+    }
 
     #[test]
     fn bundled_catalog_loads_and_defaults_to_q4_k_m() {
