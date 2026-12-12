@@ -1,0 +1,455 @@
+//! Map the active provider and model to saved voices and playback controls.
+
+use super::{
+    PROVIDER_ALIYUN, PROVIDER_AZURE, PROVIDER_DEEPSEEK, PROVIDER_EDGE, PROVIDER_MIMO,
+    PROVIDER_VOLCENGINE,
+};
+use crate::commands::settings::AppSettings;
+use crate::tts::{aliyun, volcengine::SeedTtsModel, TtsRequest};
+
+// Use the same field for a shared borrow (reading) and a mutable one (overrides).
+// Seed and Aliyun voice IDs are specific to their model family.
+macro_rules! selected_voice {
+    ($s:ident, $($borrow:tt)+) => {
+        match $s.tts_provider_type.as_str() {
+            PROVIDER_VOLCENGINE => match $s.volc_tts_model {
+                SeedTtsModel::V2 => $($borrow)+ $s.volc_tts_speaker,
+                SeedTtsModel::V3 => $($borrow)+ $s.volc_tts_speaker_v3,
+            },
+            PROVIDER_ALIYUN => match $s.aliyun_tts_model.as_str() {
+                aliyun::MODEL_QWEN_AUDIO => $($borrow)+ $s.aliyun_tts_voice_qwen_audio,
+                aliyun::MODEL_QWEN_AUDIO_31 => $($borrow)+ $s.aliyun_tts_voice_qwen_audio31,
+                aliyun::MODEL_COSYVOICE => $($borrow)+ $s.aliyun_tts_voice_cosy_voice,
+                aliyun::MODEL_COSYVOICE_V35 => $($borrow)+ $s.aliyun_tts_voice_cosy_voice_v35,
+                // Unknown saved model IDs follow aliyun::spec_for.
+                _ => $($borrow)+ $s.aliyun_tts_voice_qwen3,
+            },
+            PROVIDER_MIMO => $($borrow)+ $s.mimo_tts_voice,
+            PROVIDER_DEEPSEEK => $($borrow)+ $s.deepseek_tts_voice,
+            PROVIDER_AZURE => $($borrow)+ $s.azure_tts_voice,
+            PROVIDER_EDGE => $($borrow)+ $s.edge_tts_voice,
+            _ => $($borrow)+ $s.system_tts_voice_id,
+        }
+    };
+}
+
+/// Translation and file rendering apply their overrides to a settings snapshot.
+pub fn provider_voice_slot(settings: &mut AppSettings) -> &mut String {
+    selected_voice!(settings, &mut)
+}
+
+/// Incompatible voice families have separate keys. Seed 2.0 keeps the original
+/// Volcengine key for previously saved overrides. Keep this in step with
+/// translationVoiceKey in src/utils/ttsOptions.ts.
+pub fn translate_voice_key(settings: &AppSettings) -> String {
+    if settings.tts_provider_type == PROVIDER_VOLCENGINE
+        && settings.volc_tts_model == SeedTtsModel::V3
+    {
+        "volcengine:doubao-seed-tts-3.0".to_string()
+    } else if settings.tts_provider_type == PROVIDER_ALIYUN {
+        format!("{}:{}", PROVIDER_ALIYUN, settings.aliyun_tts_model)
+    } else {
+        settings.tts_provider_type.clone()
+    }
+}
+
+/// Apply a nonblank translation override before backend selection. A missing
+/// or blank override keeps the reading voice.
+pub(super) fn apply_translate_voice_override(settings: &mut AppSettings) -> Option<String> {
+    let key = translate_voice_key(settings);
+    let voice = settings
+        .tts_translate_voice_overrides
+        .get(&key)
+        .map(|v| v.trim())
+        .filter(|v| !v.is_empty())?
+        .to_owned();
+    provider_voice_slot(settings).clone_from(&voice);
+    Some(voice)
+}
+
+/// The default system voice uses macOS Spoken Content via /usr/bin/say.
+/// The backend and request must agree on which controls that engine supports.
+pub(super) fn uses_say_voice(settings: &AppSettings) -> bool {
+    settings.system_tts_voice_id.trim().is_empty()
+}
+
+/// Each provider stores its own normalized rate and volume. Compact system
+/// voices use a pitch multiplier, while Edge uses a separate Hz offset.
+pub fn voice_request(settings: &AppSettings, text: String) -> TtsRequest {
+    let voice = selected_voice!(settings, &);
+    let (rate, volume, pitch) = match settings.tts_provider_type.as_str() {
+        PROVIDER_EDGE => (
+            Some(settings.edge_tts_rate),
+            Some(settings.edge_tts_volume),
+            None,
+        ),
+        PROVIDER_VOLCENGINE => (
+            Some(settings.volc_tts_rate),
+            Some(settings.volc_tts_volume),
+            None,
+        ),
+        PROVIDER_ALIYUN => (
+            Some(settings.aliyun_tts_rate),
+            Some(settings.aliyun_tts_volume),
+            None,
+        ),
+        PROVIDER_AZURE => (
+            Some(settings.azure_tts_rate),
+            Some(settings.azure_tts_volume),
+            None,
+        ),
+        // MiMo and DeepSeek support local playback gain only.
+        PROVIDER_DEEPSEEK => (None, Some(settings.deepseek_tts_volume), None),
+        PROVIDER_MIMO => (None, Some(settings.mimo_tts_volume), None),
+        _ => {
+            let say = uses_say_voice(settings);
+            (
+                Some(settings.system_tts_rate),
+                (!say).then_some(settings.system_tts_volume),
+                (!say).then_some(settings.system_tts_pitch),
+            )
+        }
+    };
+
+    TtsRequest {
+        text,
+        voice: (!voice.trim().is_empty()).then(|| voice.clone()),
+        rate,
+        volume,
+        pitch,
+        piece_limit: None,
+        pitch_hz: (settings.tts_provider_type == PROVIDER_EDGE)
+            .then_some(settings.edge_tts_pitch_hz),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::is_cloud_provider;
+    use super::*;
+
+    #[test]
+    fn edge_translation_override_preserves_reading_parameters() {
+        let mut settings = AppSettings {
+            tts_provider_type: "edge".to_string(),
+            edge_tts_rate: 0.75,
+            edge_tts_pitch_hz: 25,
+            edge_tts_volume: 0.6,
+            ..Default::default()
+        };
+        settings.tts_translate_voice_overrides.insert(
+            "edge".to_string(),
+            "en-US-EmmaMultilingualNeural".to_string(),
+        );
+        apply_translate_voice_override(&mut settings);
+        let request = voice_request(&settings, "hello".to_string());
+        assert_eq!(
+            request.voice.as_deref(),
+            Some("en-US-EmmaMultilingualNeural")
+        );
+        assert_eq!(request.rate, Some(0.75));
+        assert_eq!(request.pitch_hz, Some(25));
+        assert_eq!(request.volume, Some(0.6));
+        assert_eq!(request.pitch, None);
+        assert!(is_cloud_provider("edge"));
+        assert_eq!(settings.system_tts_voice_id, "");
+    }
+
+    /// Settings with the system engine selected. These tests pin that
+    /// engine's request rules, which hold on every platform, while the default
+    /// engine is `system` only where a system voice exists.
+    fn system_voice_settings() -> AppSettings {
+        AppSettings {
+            tts_provider_type: "system".to_string(),
+            ..AppSettings::default()
+        }
+    }
+
+    #[test]
+    fn an_unset_voice_means_engine_default_not_a_voice_named_empty() {
+        let mut settings = system_voice_settings();
+        assert!(settings.system_tts_voice_id.is_empty());
+        assert_eq!(voice_request(&settings, "hi".to_string()).voice, None);
+
+        settings.system_tts_voice_id = "com.apple.voice.compact.zh-CN.Tingting".to_string();
+        assert_eq!(
+            voice_request(&settings, "hi".to_string()).voice.as_deref(),
+            Some("com.apple.voice.compact.zh-CN.Tingting")
+        );
+    }
+
+    #[test]
+    fn voice_parameters_reach_the_request_on_their_stored_scales() {
+        // Empty system voice is the `say` path: rate still applies, volume and
+        // pitch do not exist on that engine so they stay `None`.
+        let settings = system_voice_settings();
+        let request = voice_request(&settings, "hi".to_string());
+        assert_eq!(request.rate, Some(0.5), "0.5 is the engine's 1x mark");
+        assert_eq!(request.volume, None);
+        assert_eq!(request.pitch, None);
+    }
+
+    #[test]
+    fn a_listed_system_voice_keeps_pitch_and_volume() {
+        // Compact AVSpeech voices honour both; sending them only then means a
+        // value is never silently dropped on the `say` path.
+        let mut settings = system_voice_settings();
+        settings.system_tts_voice_id = "com.apple.voice.compact.zh-CN.Tingting".to_string();
+        settings.system_tts_volume = 0.4;
+        settings.system_tts_pitch = 1.2;
+        let request = voice_request(&settings, "hi".to_string());
+        assert_eq!(request.volume, Some(0.4));
+        assert_eq!(request.pitch, Some(1.2));
+    }
+
+    #[test]
+    fn each_provider_speaks_from_its_own_settings() {
+        // The whole point of splitting them: tuning one engine must not move
+        // the other. A shared value would force a compromise between engines
+        // whose baseline speed and loudness differ.
+        let mut settings = AppSettings {
+            system_tts_voice_id: "com.apple.voice.compact.zh-CN.Tingting".to_string(),
+            system_tts_rate: 0.9,
+            system_tts_volume: 0.4,
+            volc_tts_model: SeedTtsModel::V2,
+            volc_tts_speaker: "zh_male_liufei_uranus_bigtts".to_string(),
+            volc_tts_rate: 0.3,
+            volc_tts_volume: 1.0,
+            tts_provider_type: "system".to_string(),
+            ..Default::default()
+        };
+        let local = voice_request(&settings, "hi".to_string());
+        assert_eq!(
+            local.voice.as_deref(),
+            Some("com.apple.voice.compact.zh-CN.Tingting")
+        );
+        assert_eq!(local.rate, Some(0.9));
+        assert_eq!(local.volume, Some(0.4));
+
+        settings.tts_provider_type = "volcengine".to_string();
+        let cloud = voice_request(&settings, "hi".to_string());
+        assert_eq!(cloud.voice.as_deref(), Some("zh_male_liufei_uranus_bigtts"));
+        assert_eq!(cloud.rate, Some(0.3));
+        assert_eq!(cloud.volume, Some(1.0));
+    }
+
+    #[test]
+    fn seed_models_keep_their_voices_and_share_playback_controls() {
+        let mut settings = AppSettings {
+            tts_provider_type: PROVIDER_VOLCENGINE.to_string(),
+            volc_tts_speaker: "v2-reader".to_string(),
+            volc_tts_speaker_v3: "v3-reader".to_string(),
+            volc_tts_rate: 0.75,
+            volc_tts_volume: 0.6,
+            ..Default::default()
+        };
+        settings.tts_translate_voice_overrides.extend([
+            ("volcengine".to_string(), "v2-translator".to_string()),
+            (
+                "volcengine:doubao-seed-tts-3.0".to_string(),
+                "v3-translator".to_string(),
+            ),
+        ]);
+        for (model, reader, translator) in [
+            (SeedTtsModel::V2, "v2-reader", "v2-translator"),
+            (SeedTtsModel::V3, "v3-reader", "v3-translator"),
+        ] {
+            settings.volc_tts_model = model;
+            let reading = voice_request(&settings, "你好".to_string());
+            assert_eq!(reading.voice.as_deref(), Some(reader));
+            assert_eq!(reading.rate, Some(0.75));
+            assert_eq!(reading.volume, Some(0.6));
+            let mut translated = settings.clone();
+            apply_translate_voice_override(&mut translated);
+            let translation = voice_request(&translated, "Hello".to_string());
+            assert_eq!(translation.voice.as_deref(), Some(translator));
+        }
+    }
+
+    #[test]
+    fn aliyun_reads_and_overrides_only_the_selected_family() {
+        use crate::tts::aliyun::{
+            MODEL_COSYVOICE, MODEL_COSYVOICE_V35, MODEL_QWEN3, MODEL_QWEN_AUDIO,
+            MODEL_QWEN_AUDIO_31,
+        };
+
+        let mut settings = AppSettings {
+            tts_provider_type: "aliyun".into(),
+            aliyun_tts_voice_qwen3: "Dylan".into(),
+            aliyun_tts_voice_qwen_audio: "longanfengyue".into(),
+            aliyun_tts_voice_qwen_audio31: "xieshurou_v3.1".into(),
+            aliyun_tts_voice_cosy_voice: "longanyang".into(),
+            aliyun_tts_voice_cosy_voice_v35: "cosyvoice-v3.5-flash-vd-test".into(),
+            ..Default::default()
+        };
+        for (model, reader) in [
+            (MODEL_QWEN3, "Dylan"),
+            (MODEL_QWEN_AUDIO, "longanfengyue"),
+            (MODEL_QWEN_AUDIO_31, "xieshurou_v3.1"),
+            (MODEL_COSYVOICE, "longanyang"),
+            (MODEL_COSYVOICE_V35, "cosyvoice-v3.5-flash-vd-test"),
+            // Unknown saved models use the Qwen3 voice but retain their own override key.
+            ("unknown-model", "Dylan"),
+        ] {
+            settings.aliyun_tts_model = model.into();
+            let mut translated = settings.clone();
+            translated
+                .tts_translate_voice_overrides
+                .insert(format!("aliyun:{model}"), " translator ".into());
+            apply_translate_voice_override(&mut translated);
+            let voice = |s: &AppSettings| voice_request(s, String::new()).voice;
+            assert_eq!(voice(&translated).as_deref(), Some("translator"), "{model}");
+            assert_eq!(voice(&settings).as_deref(), Some(reader), "{model}");
+        }
+    }
+
+    #[test]
+    fn whitespace_only_voices_are_unset_without_rewriting_nonempty_ids() {
+        let mut settings = AppSettings {
+            tts_provider_type: "edge".into(),
+            edge_tts_voice: "  ".into(),
+            ..Default::default()
+        };
+        assert_eq!(voice_request(&settings, String::new()).voice, None);
+        settings.edge_tts_voice = " Aria ".into();
+        let request = voice_request(&settings, String::new());
+        assert_eq!(request.voice.as_deref(), Some(" Aria "));
+    }
+
+    #[test]
+    fn cloud_requests_have_no_system_pitch_multiplier() {
+        for provider in ["volcengine", "aliyun", "azure", "mimo", "deepseek", "edge"] {
+            let settings = AppSettings {
+                tts_provider_type: provider.into(),
+                ..Default::default()
+            };
+            assert_eq!(
+                voice_request(&settings, String::new()).pitch,
+                None,
+                "{provider}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_azure_request_carries_its_own_voice_rate_and_volume() {
+        let settings = AppSettings {
+            tts_provider_type: "azure".to_string(),
+            azure_tts_voice: "zh-CN-XiaoxiaoNeural".to_string(),
+            azure_tts_rate: 0.75,
+            azure_tts_volume: 0.6,
+            ..Default::default()
+        };
+
+        let request = voice_request(&settings, "hi".to_string());
+        assert_eq!(request.voice.as_deref(), Some("zh-CN-XiaoxiaoNeural"));
+        assert_eq!(request.rate, Some(0.75));
+        assert_eq!(request.volume, Some(0.6));
+    }
+
+    #[test]
+    fn mimo_and_deepseek_have_separate_voices_and_volume_but_no_rate() {
+        let mut settings = AppSettings {
+            mimo_tts_voice: "冰糖".into(),
+            mimo_tts_volume: 0.7,
+            deepseek_tts_voice: "stella".into(),
+            deepseek_tts_volume: 0.4,
+            ..Default::default()
+        };
+        for (provider, voice, volume) in [("mimo", "冰糖", 0.7), ("deepseek", "stella", 0.4)] {
+            settings.tts_provider_type = provider.into();
+            let request = voice_request(&settings, String::new());
+            assert_eq!(request.voice.as_deref(), Some(voice));
+            assert_eq!(request.rate, None);
+            assert_eq!(request.volume, Some(volume));
+            settings
+                .tts_translate_voice_overrides
+                .insert(provider.into(), "translator".into());
+            let mut translated = settings.clone();
+            apply_translate_voice_override(&mut translated);
+            let request = voice_request(&translated, String::new());
+            assert_eq!(request.voice.as_deref(), Some("translator"));
+            assert_eq!(request.volume, Some(volume));
+        }
+    }
+
+    #[test]
+    fn the_voice_override_key_carries_the_aliyun_model() {
+        let mut settings = AppSettings {
+            tts_provider_type: "volcengine".to_string(),
+            volc_tts_model: SeedTtsModel::V2,
+            ..Default::default()
+        };
+        assert_eq!(translate_voice_key(&settings), "volcengine");
+        settings.tts_provider_type = "aliyun".to_string();
+        settings.aliyun_tts_model = aliyun::MODEL_COSYVOICE.to_string();
+        assert_eq!(
+            translate_voice_key(&settings),
+            format!("aliyun:{}", aliyun::MODEL_COSYVOICE)
+        );
+    }
+
+    #[test]
+    fn a_missing_or_blank_override_keeps_the_reading_voice() {
+        let mut settings = AppSettings {
+            tts_provider_type: "volcengine".to_string(),
+            volc_tts_model: SeedTtsModel::V2,
+            volc_tts_speaker: "reader".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(apply_translate_voice_override(&mut settings), None);
+        assert_eq!(settings.volc_tts_speaker, "reader");
+
+        settings
+            .tts_translate_voice_overrides
+            .insert("volcengine".to_string(), "   ".to_string());
+        assert_eq!(apply_translate_voice_override(&mut settings), None);
+        assert_eq!(settings.volc_tts_speaker, "reader");
+    }
+
+    #[test]
+    fn an_override_lands_on_the_providers_own_voice_field() {
+        let mut settings = AppSettings {
+            tts_provider_type: "aliyun".to_string(),
+            aliyun_tts_model: aliyun::MODEL_COSYVOICE_V35.to_string(),
+            aliyun_tts_voice_cosy_voice_v35: "reader".to_string(),
+            aliyun_tts_voice_cosy_voice: "other-family".to_string(),
+            ..Default::default()
+        };
+        settings.tts_translate_voice_overrides.insert(
+            format!("aliyun:{}", aliyun::MODEL_COSYVOICE_V35),
+            "translator".to_string(),
+        );
+        // A key for a different model must not apply.
+        settings.tts_translate_voice_overrides.insert(
+            format!("aliyun:{}", aliyun::MODEL_COSYVOICE),
+            "wrong".to_string(),
+        );
+
+        assert_eq!(
+            apply_translate_voice_override(&mut settings).as_deref(),
+            Some("translator")
+        );
+        assert_eq!(settings.aliyun_tts_voice_cosy_voice_v35, "translator");
+        assert_eq!(settings.aliyun_tts_voice_cosy_voice, "other-family");
+        assert_eq!(
+            voice_request(&settings, "x".to_string()).voice.as_deref(),
+            Some("translator"),
+            "the request is built from the overridden field"
+        );
+    }
+
+    #[test]
+    fn a_system_override_switches_say_to_avspeech() {
+        // The empty reading voice means `say`; an override id can only be
+        // spoken by AVSpeech, and that choice is made from the same field.
+        let mut settings = system_voice_settings();
+        assert!(uses_say_voice(&settings));
+        settings.tts_translate_voice_overrides.insert(
+            "system".to_string(),
+            "com.apple.voice.compact.en-US.Samantha".to_string(),
+        );
+        apply_translate_voice_override(&mut settings);
+        assert!(!uses_say_voice(&settings));
+    }
+}

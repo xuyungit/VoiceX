@@ -862,21 +862,58 @@ mod tests {
 
     #[test]
     fn voice_and_speed_overrides_land_on_the_provider_request() {
-        let mut settings = AppSettings::default();
-        settings.tts_provider_type = "aliyun".to_string();
-        settings.aliyun_tts_model = aliyun::MODEL_QWEN3.to_string();
-        let options = RenderOptions {
-            tts_provider: Some("aliyun".to_string()),
-            tts_model: Some(aliyun::MODEL_QWEN_AUDIO_31.to_string()),
-            voice: Some(" custom_voice ".to_string()),
-            speed: Some(1.5),
-            llm: LlmMode::Off,
+        let settings = AppSettings {
+            tts_provider_type: "aliyun".into(),
+            aliyun_tts_model: aliyun::MODEL_QWEN3.into(),
+            aliyun_tts_voice_qwen3: "saved".into(),
+            ..Default::default()
         };
-        let (effective, request) =
-            build_render_request(&settings, &options, "你好".to_string()).unwrap();
-        assert_eq!(effective.aliyun_tts_model, aliyun::MODEL_QWEN_AUDIO_31);
-        assert_eq!(request.voice.as_deref(), Some("custom_voice"));
-        assert_eq!(request.rate, Some(0.75));
+        for (provider, model, field) in [
+            ("aliyun", aliyun::MODEL_QWEN3, "aliyunTtsVoiceQwen3"),
+            (
+                "aliyun",
+                aliyun::MODEL_QWEN_AUDIO,
+                "aliyunTtsVoiceQwenAudio",
+            ),
+            (
+                "aliyun",
+                aliyun::MODEL_QWEN_AUDIO_31,
+                "aliyunTtsVoiceQwenAudio31",
+            ),
+            ("aliyun", aliyun::MODEL_COSYVOICE, "aliyunTtsVoiceCosyVoice"),
+            (
+                "aliyun",
+                aliyun::MODEL_COSYVOICE_V35,
+                "aliyunTtsVoiceCosyVoiceV35",
+            ),
+            ("volcengine", "seed-tts-2.0", "volcTtsSpeaker"),
+            ("volcengine", "doubao-seed-tts-3.0", "volcTtsSpeakerV3"),
+            ("azure", "", "azureTtsVoice"),
+            ("mimo", "", "mimoTtsVoice"),
+            ("edge", "", "edgeTtsVoice"),
+        ] {
+            let options = RenderOptions {
+                tts_provider: Some(provider.into()),
+                tts_model: Some(model.into()),
+                voice: Some(" custom_voice ".into()),
+                speed: Some(1.5),
+                ..Default::default()
+            };
+            let (effective, request) =
+                build_render_request(&settings, &options, "你好".into()).unwrap();
+            assert_eq!(effective.tts_provider_type, provider);
+            if provider == "aliyun" {
+                assert_eq!(effective.aliyun_tts_model, model);
+            }
+            assert_eq!(
+                serde_json::to_value(&effective).unwrap()[field],
+                "custom_voice",
+                "{field}"
+            );
+            assert_eq!(request.voice.as_deref(), Some("custom_voice"), "{field}");
+            assert_eq!(request.rate, Some(0.75));
+        }
+        assert_eq!(settings.aliyun_tts_voice_qwen3, "saved");
     }
 
     #[test]
