@@ -342,13 +342,9 @@ fn live_macos_session_scenarios() {
     f.inject("支座返力", TextInjectionMode::Typing);
     f.edit("支座反力");
     stable_correction();
-    injector::inject_serialized_with_guard(
-        TextInjectionMode::Typing,
-        "重放文字",
-        false,
-        None,
-        InjectionGuard::default(),
-    )
+    injector::inject_serialized_with_resolver("重放文字", InjectionGuard::default(), || {
+        TextInjector::with_mode(TextInjectionMode::Typing, false)
+    })
     .unwrap();
     let s = wait(|s| s.reason == Reason::NextInjection);
     assert_eq!(s.status, Status::Partial);

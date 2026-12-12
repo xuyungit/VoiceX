@@ -24,48 +24,6 @@ pub(crate) static MAIN_THREAD_APP: std::sync::OnceLock<tauri::AppHandle> =
 /// Two simultaneous clipboard pastes or typing sequences would corrupt output.
 static INJECTION_MUTEX: Mutex<()> = Mutex::new(());
 
-/// Acquire the global injection lock, inject text, then release.
-/// This guarantees at most one injection runs at a time.
-///
-/// `skip_clipboard_restore` should be true when the target's per-app override
-/// has `skip_clipboard_restore` set (see
-/// `foreground_app::match_text_injection_override`), i.e. it bridges the
-/// clipboard over a variable-latency channel (e.g. a remote-desktop client)
-/// where a timed restore is not safe to perform.
-///
-/// `focus_roundtrip_pid` optionally identifies the paste target's process.
-/// When set, the pasteboard path first bounces focus through VoiceX so the
-/// target's clipboard bridge announces the freshly written payload before
-/// the paste is synthesized — remote-desktop clients only re-read the Mac
-/// clipboard when they become active again (macOS only; ignored elsewhere).
-pub fn inject_serialized(
-    mode: TextInjectionMode,
-    text: &str,
-    skip_clipboard_restore: bool,
-    focus_roundtrip_pid: Option<u32>,
-) -> Result<(), InjectorError> {
-    inject_serialized_with_guard(
-        mode,
-        text,
-        skip_clipboard_restore,
-        focus_roundtrip_pid,
-        InjectionGuard::default(),
-    )
-}
-
-pub fn inject_serialized_with_guard(
-    mode: TextInjectionMode,
-    text: &str,
-    skip_clipboard_restore: bool,
-    focus_roundtrip_pid: Option<u32>,
-    guard: InjectionGuard,
-) -> Result<(), InjectorError> {
-    inject_serialized_with_resolver(text, guard, || {
-        TextInjector::with_mode(mode, skip_clipboard_restore)
-            .with_focus_roundtrip_target(focus_roundtrip_pid)
-    })
-}
-
 /// Resolve app-specific settings after queued work and physical modifiers have
 /// cleared, so an app selected during either wait is the actual destination.
 pub fn inject_serialized_with_resolver(

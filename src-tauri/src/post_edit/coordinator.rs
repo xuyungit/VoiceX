@@ -13,12 +13,6 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 const READ_TIMEOUT: Duration = Duration::from_millis(300);
 const DEBOUNCE_FOR: Duration = Duration::from_millis(150);
-pub fn known_remote_target(
-    app: &crate::foreground_app::ForegroundAppInfo,
-    clipboard_bridge: bool,
-) -> bool {
-    crate::foreground_app::is_clipboard_bridge_target(app, clipboard_bridge)
-}
 
 type Stop = Arc<Mutex<Option<EndReason>>>;
 struct Coordinator {

@@ -67,11 +67,6 @@ impl AudioInputDeviceManager {
         result
     }
 
-    /// Get the default input device
-    pub fn get_default_device() -> Option<AudioDevice> {
-        Self::get_devices().into_iter().find(|d| d.is_default)
-    }
-
     /// Whether the host has any input device at all. On macOS the default
     /// input is reported even when nothing can record (the unknown object),
     /// so only the enumeration can tell a missing microphone apart. An

@@ -1132,7 +1132,7 @@ impl TextInjector {
     /// The restore only fires if the pasteboard's change count is still the
     /// one our write left: any write since — the user copying something,
     /// another app — owns the clipboard now and must not be reverted. The
-    /// thread re-acquires the global injection lock (see `inject_serialized`)
+    /// thread re-acquires the global injection lock (see `INJECTION_MUTEX`)
     /// so the restore cannot interleave with a newer injection.
     #[cfg(target_os = "macos")]
     fn schedule_pasteboard_restore(&self, backup: PasteboardSnapshot, written_change_count: isize) {
@@ -1430,7 +1430,7 @@ impl TextInjector {
     /// before we put the user's previous content back. The restore only fires
     /// if the clipboard still belongs to this paste, so anything the user
     /// copied in the meantime wins. The thread re-acquires the global
-    /// injection lock (see `inject_serialized`) before touching the clipboard
+    /// injection lock (see `INJECTION_MUTEX`) before touching the clipboard
     /// so the restore cannot interleave with a newer injection's
     /// write → verify → paste sequence.
     #[cfg(not(target_os = "macos"))]

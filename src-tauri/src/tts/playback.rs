@@ -265,12 +265,6 @@ impl PlaybackHandle {
     pub fn position(&self) -> Option<(usize, u64)> {
         self.shared.position()
     }
-
-    pub fn set_gain(&self, gain: f32) {
-        self.shared
-            .gain
-            .store(gain.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
-    }
 }
 
 pub struct Playback {

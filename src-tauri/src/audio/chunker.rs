@@ -17,14 +17,6 @@ impl AudioChunker {
         }
     }
 
-    /// Create a chunker for 100ms chunks at 16kHz mono 16-bit
-    pub fn for_100ms() -> Self {
-        // 16000 samples/sec * 2 bytes/sample * 0.1 sec = 3200 bytes
-        let bytes_per_ms = 16000 * 2 / 1000;
-        let chunk_size = bytes_per_ms * 100;
-        Self::new(chunk_size)
-    }
-
     /// Append data and return any complete chunks
     pub fn append(&mut self, data: &[u8]) -> Vec<Vec<u8>> {
         self.buffer.extend_from_slice(data);
