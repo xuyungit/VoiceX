@@ -107,6 +107,29 @@ export function activeLlmEndpoint(endpoints: CustomLlmEndpoint[], activeId: stri
   return endpoints.find(endpoint => endpoint.id === activeId) ?? endpoints[0] ?? null
 }
 
+// preview_llm_reasoning accepts a partial AppSettings via serde defaults.
+// Read only the active fields so unrelated settings never trigger a preview.
+export function buildReasoningPreviewSettings(settings: AppSettings): Partial<AppSettings> {
+  const { llmProviderType } = settings
+  const preview: Partial<AppSettings> = { llmProviderType }
+  if (llmProviderType !== 'custom') {
+    const { baseUrl, model, reasoningEffort } = LLM_PROVIDER_FIELDS[llmProviderType]
+    if (baseUrl) preview[baseUrl] = settings[baseUrl]
+    preview[model] = settings[model]
+    preview[reasoningEffort] = settings[reasoningEffort]
+    return preview
+  }
+
+  const endpoint = activeLlmEndpoint(settings.llmCustomEndpoints, settings.llmActiveCustomEndpointId)
+  if (endpoint) {
+    const { id, baseUrl, model, apiMode, reasoningEffort } = endpoint
+    preview.llmActiveCustomEndpointId = id
+    // Keep the endpoint wire shape without forwarding the key or extra body.
+    preview.llmCustomEndpoints = [{ id, baseUrl, model, apiMode, reasoningEffort, name: '', apiKey: '', extraBody: '' }]
+  }
+  return preview
+}
+
 function endpointLabel(endpoint: Pick<CustomLlmEndpoint, 'name'>, t: Translate) {
   return endpoint.name.trim() || t('llm.customEndpointUnnamed')
 }

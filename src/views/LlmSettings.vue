@@ -12,6 +12,7 @@ import {
   buildLlmApiModeOptions,
   buildLlmProviderOptions,
   buildReasoningEffortOptions,
+  buildReasoningPreviewSettings,
   isOfficialOpenAiBaseUrl,
   activeLlmEndpoint,
   providerSelectionKey,
@@ -324,7 +325,7 @@ watch(
 // backend from the page's current values, saved or not.
 const reasoningPreview = ref<LlmReasoningPreview | null>(null)
 const reasoningPreviewError = ref('')
-let reasoningPreviewRequest = 0
+const REASONING_PREVIEW_DELAY_MS = 180
 
 const activeReasoningEffort = computed({
   get: () => (builtIn.value
@@ -341,42 +342,43 @@ const activeReasoningEffortOptions = computed(() =>
 )
 
 watch(
-  () => {
-    const s = settingsStore.settings
-    const endpoint = activeCustomEndpoint.value
-    return [
-      s.llmProviderType,
-      ...Object.values(LLM_PROVIDER_FIELDS).flatMap(({ baseUrl, model, reasoningEffort }) => [
-        baseUrl && s[baseUrl], s[model], s[reasoningEffort]
-      ]),
-      endpoint?.id, endpoint?.baseUrl, endpoint?.model, endpoint?.apiMode, endpoint?.reasoningEffort,
-      endpoint?.extraBody
-    ]
-  },
-  async () => {
-    const request = ++reasoningPreviewRequest
-    try {
-      const preview = await invoke<LlmReasoningPreview>('preview_llm_reasoning', {
-        settings: settingsStore.settings
-      })
-      if (request !== reasoningPreviewRequest) return
-      reasoningPreview.value = preview
-      reasoningPreviewError.value = ''
+  () => settingsStore.isLoading ? null : buildReasoningPreviewSettings(settingsStore.settings),
+  (settings, previous, onCleanup) => {
+    if (!settings) return
+    let cancelled = false
+    const refresh = async () => {
+      try {
+        const preview = await invoke<LlmReasoningPreview>('preview_llm_reasoning', { settings })
+        if (cancelled) return
+        reasoningPreview.value = preview
+        reasoningPreviewError.value = ''
 
-      const current = activeReasoningEffort.value
-      if (
-        !settingsStore.isLoading &&
-        current &&
-        current !== 'server_default' &&
-        !preview.supportedEfforts.includes(current)
-      ) {
-        activeReasoningEffort.value = ''
+        const current = activeReasoningEffort.value
+        if (current && current !== 'server_default' && !preview.supportedEfforts.includes(current)) {
+          activeReasoningEffort.value = ''
+        }
+      } catch (error) {
+        if (cancelled) return
+        reasoningPreview.value = null
+        reasoningPreviewError.value = error instanceof Error ? error.message : String(error)
       }
-    } catch (error) {
-      if (request !== reasoningPreviewRequest) return
-      reasoningPreview.value = null
-      reasoningPreviewError.value = error instanceof Error ? error.message : String(error)
     }
+
+    // Switching endpoints needs fresh choices immediately. Edits within one
+    // endpoint can wait, but invalidate the old response as soon as typing starts.
+    let timer: number | undefined
+    if (settings.llmProviderType !== previous?.llmProviderType ||
+        settings.llmActiveCustomEndpointId !== previous?.llmActiveCustomEndpointId) {
+      reasoningPreview.value = null
+      reasoningPreviewError.value = ''
+      void refresh()
+    } else {
+      timer = window.setTimeout(refresh, REASONING_PREVIEW_DELAY_MS)
+    }
+    onCleanup(() => {
+      cancelled = true
+      window.clearTimeout(timer)
+    })
   },
   { immediate: true }
 )
