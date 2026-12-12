@@ -2,7 +2,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { NInput, NButton, NDataTable, NTag, NSpace, NCard, NText, NDivider, useMessage } from 'naive-ui'
 import { invoke } from '@tauri-apps/api/core'
-import { useSettingsStore } from '../stores/settings'
+import { useSettingsStore, type HotwordSyncResult } from '../stores/settings'
 
 const settingsStore = useSettingsStore()
 const message = useMessage()
@@ -38,18 +38,19 @@ const diagnosticsText = computed(() => {
   return JSON.stringify(lastSyncResult.value, null, 2)
 })
 
+function showSyncResult(result: HotwordSyncResult | null) {
+  if (!result?.message) return
+  if (result.status === 'error') message.error(result.message)
+  else if (result.status === 'skipped') message.warning(result.message)
+  else message.success(result.message)
+}
+
 async function handleForceDownload() {
   if (isSyncing.value) return
   isSyncing.value = true
   try {
     const result = await settingsStore.forceDownloadHotwords()
-    if (result?.message) {
-      if (result.status === 'error') {
-        message.error(result.message)
-      } else {
-        message.success(result.message)
-      }
-    }
+    showSyncResult(result)
     await loadRemoteTables()
   } catch (err: any) {
     message.error(`Force download failed: ${err}`)
@@ -68,18 +69,12 @@ async function copyDiagnostics() {
   }
 }
 
-async function handleSync() {
+async function handleSync(reason: 'auto' | 'manual') {
   if (isSyncing.value) return
   isSyncing.value = true
   try {
-    const result = await settingsStore.syncHotwords({ reason: 'manual' })
-    if (result?.message) {
-      if (result.status === 'error') {
-        message.error(result.message)
-      } else {
-        message.success(result.message)
-      }
-    }
+    const result = await settingsStore.syncHotwords({ reason })
+    showSyncResult(result)
     await loadRemoteTables()
   } catch (err: any) {
     message.error(`Sync failed: ${err}`)
@@ -121,7 +116,7 @@ onMounted(async () => {
   await loadRemoteTables()
   // Automatically trigger sync when entering the hotwords page
   if (volcAccessKey.value && volcSecretKey.value && volcAppId.value) {
-    handleSync()
+    handleSync('auto')
   }
 })
 
@@ -166,7 +161,7 @@ import { h } from 'vue'
     <div class="sync-status-container">
       <NCard title="Synchronization Status" size="small">
         <template #header-extra>
-          <NButton type="primary" :loading="isSyncing" @click="handleSync">
+          <NButton type="primary" :loading="isSyncing" @click="handleSync('manual')">
             {{ isSyncing ? 'Syncing...' : 'Sync Now' }}
           </NButton>
         </template>

@@ -695,20 +695,21 @@ export const useSettingsStore = defineStore('settings', () => {
         return reportFailure ? current : saves
     }
 
-    // Force save settings immediately (cancel debounce if any)
-    async function forceSaveSettings() {
+    function cancelPendingSave() {
         if (saveTimeout.value !== null) {
-            clearTimeout(saveTimeout.value)
+            window.clearTimeout(saveTimeout.value)
             saveTimeout.value = null
         }
+    }
+
+    async function forceSaveSettings() {
+        cancelPendingSave()
         await saveSettings(true)
     }
 
     // Debounced save - auto-save after 500ms of no changes
     function debouncedSave() {
-        if (saveTimeout.value !== null) {
-            clearTimeout(saveTimeout.value)
-        }
+        cancelPendingSave()
         saveTimeout.value = window.setTimeout(() => {
             saveSettings()
             saveTimeout.value = null
@@ -743,7 +744,31 @@ export const useSettingsStore = defineStore('settings', () => {
         return Boolean(settings.value.volcAccessKey && settings.value.volcSecretKey && settings.value.volcAppId)
     }
 
-    async function syncHotwords(options: { reason?: string; silent?: boolean } = {}) {
+    // Order this short read with pending saves, but never queue a network request
+    // ahead of user edits. A draft can still be newer than the last saved base.
+    function refreshHotwords(sameTarget: () => boolean) {
+        const refresh = saves.then(async () => {
+            const remote = await invoke<AppSettings>('get_settings')
+            const local = settings.value
+            if (!sameTarget() || local.volcAppId !== remote.volcAppId ||
+                local.volcAccessKey !== remote.volcAccessKey || local.volcSecretKey !== remote.volcSecretKey) return
+            applyingRemote = true
+            try {
+                if (local.dictionaryText === base.dictionaryText) {
+                    local.dictionaryText = remote.dictionaryText
+                    base.dictionaryText = remote.dictionaryText
+                }
+                local.onlineHotwordId = remote.onlineHotwordId
+                local.localHotwordUpdatedAt = remote.localHotwordUpdatedAt
+                local.remoteHotwordUpdatedAt = remote.remoteHotwordUpdatedAt
+            } finally { applyingRemote = false }
+        })
+        saves = refresh.catch(error => { console.error('Failed to refresh hotwords:', error) })
+        return refresh
+    }
+
+    async function runHotwordSync(command: 'sync_hotwords' | 'force_download_hotwords',
+        options: { reason?: string; silent?: boolean }) {
         if (hotwordSyncInProgress.value) return null
         if (!hasHotwordCredentials()) {
             if (options.silent) return null
@@ -752,18 +777,28 @@ export const useSettingsStore = defineStore('settings', () => {
 
         hotwordSyncInProgress.value = true
         try {
-            const result = await invoke<HotwordSyncResult>('sync_hotwords')
-            lastHotwordSyncResult.value = result ?? null
-            // Only reload settings on download/create — these bring remote content into local.
-            // After an upload, the backend already has what we sent; reloading would overwrite
-            // any text the user is currently editing in the textarea.
-            if (result?.status === 'downloaded' || result?.status === 'created') {
-                await loadSettings()
+            const { volcAccessKey, volcSecretKey, volcAppId, onlineHotwordId } = settings.value
+            const sameTarget = () => settings.value.volcAccessKey === volcAccessKey &&
+                settings.value.volcSecretKey === volcSecretKey && settings.value.volcAppId === volcAppId &&
+                settings.value.onlineHotwordId === onlineHotwordId
+            if (saveTimeout.value !== null) await forceSaveSettings()
+            else await saves
+            if (!sameTarget()) return null
+            // Let the backend see an account switch before the usual 500 ms debounce.
+            const stop = watch(sameTarget, () => {
+                cancelPendingSave()
+                void saveSettings()
+            }, { flush: 'sync', once: true })
+            const result = await invoke<HotwordSyncResult>(command).finally(stop)
+            if (!sameTarget()) return null
+            lastHotwordSyncResult.value = result
+            if (['downloaded', 'created', 'uploaded'].includes(result.status)) {
+                await refreshHotwords(sameTarget)
             }
             return result
         } catch (error) {
             if (options.silent) {
-                console.error('Hotwords sync failed:', options.reason || 'unknown', error)
+                console.error('Hotwords sync failed:', options.reason ?? command, error)
                 return null
             }
             throw error
@@ -772,30 +807,12 @@ export const useSettingsStore = defineStore('settings', () => {
         }
     }
 
-    async function forceDownloadHotwords(options: { silent?: boolean } = {}) {
-        if (hotwordSyncInProgress.value) return null
-        if (!hasHotwordCredentials()) {
-            if (options.silent) return null
-            throw new Error('Please configure Volcengine AK, SK, and App ID first.')
-        }
+    function syncHotwords(options: { reason?: string; silent?: boolean } = {}) {
+        return runHotwordSync('sync_hotwords', options)
+    }
 
-        hotwordSyncInProgress.value = true
-        try {
-            const result = await invoke<HotwordSyncResult>('force_download_hotwords')
-            lastHotwordSyncResult.value = result ?? null
-            if (result) {
-                await loadSettings()
-            }
-            return result
-        } catch (error) {
-            if (options.silent) {
-                console.error('Force download failed:', error)
-                return null
-            }
-            throw error
-        } finally {
-            hotwordSyncInProgress.value = false
-        }
+    function forceDownloadHotwords(options: { silent?: boolean } = {}) {
+        return runHotwordSync('force_download_hotwords', options)
     }
 
     function startHotwordSyncScheduler() {

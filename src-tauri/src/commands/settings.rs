@@ -1617,24 +1617,14 @@ pub fn save_settings(
     normalize_llm_settings(&mut settings);
     normalize_text_injection_overrides(&mut settings);
 
-    let text_changed = settings.dictionary_text != current_settings.dictionary_text;
     let ui_language_changed = settings.ui_language != current_settings.ui_language;
     let tray_menu_changed = ui_language_changed
         || settings.tts_enabled != current_settings.tts_enabled
         || settings.tts_translate_enabled != current_settings.tts_translate_enabled
         || settings.tts_summary_enabled != current_settings.tts_summary_enabled;
-    if text_changed {
-        settings.local_hotword_updated_at = chrono::Utc::now().to_rfc3339();
-        log::info!(
-            "Dictionary changed, updated local_hotword_updated_at to: {}",
-            settings.local_hotword_updated_at
-        );
-    } else {
-        // IMPORTANT: If text is same, preserve the timestamp from DB.
-        settings.local_hotword_updated_at = current_settings.local_hotword_updated_at;
-    }
-
-    settings = crate::storage::save_settings_from_base(&settings, knowledge_base.as_ref())
+    let base = knowledge_base
+        .unwrap_or_else(|| crate::sync_v2::knowledge::KnowledgeFields::from(&current_settings));
+    settings = crate::storage::save_settings_from_base(&settings, Some(base))
         .map_err(|e| e.to_string())?;
     sync_v2.notify_local_change();
 

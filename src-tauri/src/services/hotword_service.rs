@@ -277,7 +277,7 @@ impl HotwordService {
             "speech_saas_prod",
         );
 
-        let normalized = self.get_normalized_content(content);
+        let normalized = Self::get_normalized_content(content);
         log::debug!(
             "Creating table '{}' with {} entries",
             name,
@@ -310,7 +310,7 @@ impl HotwordService {
             "speech_saas_prod",
         );
 
-        let normalized = self.get_normalized_content(content);
+        let normalized = Self::get_normalized_content(content);
         log::debug!(
             "Updating table ID '{}' with {} entries",
             table_id,
@@ -329,44 +329,15 @@ impl HotwordService {
         .await
     }
 
-    pub fn get_normalized_content(&self, content: &str) -> String {
-        let raw_lines: Vec<&str> = content
-            .lines()
-            .map(|l| l.trim())
-            .filter(|l| !l.is_empty())
-            .collect();
-
+    pub fn get_normalized_content(content: &str) -> String {
         let mut seen = std::collections::HashSet::new();
-        let mut unique_lines = Vec::new();
-        let mut duplicates = Vec::new();
-
-        for line in raw_lines {
-            if seen.contains(line) {
-                duplicates.push(line);
-            } else {
-                seen.insert(line);
-                unique_lines.push(line);
-            }
-        }
-
-        log::debug!(
-            "Normalizing hotwords: {} entry/entries -> {} unique ({} duplicates found)",
-            unique_lines.len() + duplicates.len(),
-            unique_lines.len(),
-            duplicates.len()
-        );
-
-        if !duplicates.is_empty() {
-            log::warn!("Duplicates found in hotword list: {:?}", duplicates);
-        }
-
-        if unique_lines.is_empty() {
-            String::new()
-        } else {
-            // Join with Unix newlines only.
-            // DO NOT push a trailing newline, as the server treats it as an empty line ('空行') and fails validation.
-            unique_lines.join("\n")
-        }
+        // The service treats a trailing newline as an invalid empty entry.
+        content
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && seen.insert(*line))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     async fn signed_multipart_post(
