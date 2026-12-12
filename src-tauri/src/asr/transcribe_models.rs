@@ -10,7 +10,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tokio_util::sync::CancellationToken;
@@ -742,44 +742,14 @@ impl TranscribeModels {
         source: TranscribeSource,
         cancel: &CancellationToken,
     ) -> Result<(), String> {
-        let client = super::model_download::client()?;
-        let mut completed = 0;
-        for file in &spec.files {
-            let mut last = Instant::now();
-            let offset = metadata_len(&self.staging(&spec.id).join(&file.name))?;
-            let mut last_bytes = offset;
-            super::model_download::download_file(
-                &client,
-                &source.url(spec, file),
-                &self.staging(&spec.id).join(&file.name),
-                file,
-                cancel,
-                |bytes, verifying| {
-                    if last.elapsed() >= Duration::from_millis(200) {
-                        let speed = if verifying {
-                            0
-                        } else {
-                            ((bytes.saturating_sub(last_bytes)) as f64
-                                / last.elapsed().as_secs_f64()) as u64
-                        };
-                        self.progress(
-                            &spec.id,
-                            if verifying {
-                                Phase::Verifying
-                            } else {
-                                Phase::Downloading
-                            },
-                            speed,
-                            completed + bytes.max(offset),
-                        );
-                        last = Instant::now();
-                        last_bytes = bytes;
-                    }
-                },
-            )
-            .await?;
-            completed += file.bytes;
-        }
+        super::model_download::download_files(
+            &self.staging(&spec.id),
+            &spec.files,
+            |file| source.url(spec, file),
+            cancel,
+            |phase, speed, bytes| self.progress(&spec.id, phase, speed, bytes),
+        )
+        .await?;
         self.publish_when_idle(spec, cancel).await
     }
 
@@ -893,6 +863,24 @@ mod tests {
                 "expected vendored Silero VAD model at {}",
                 vad.display()
             );
+        }
+    }
+
+    #[test]
+    fn verifying_resumed_files_keeps_progress_and_disk_usage_monotonic() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = TranscribeModels::new(dir.path().into(), dir.path().join("engine"));
+        let id = &catalog().models[0].id;
+        for (phase, speed, bytes, expected) in [
+            (Phase::Downloading, 25, 100, 100),
+            (Phase::Verifying, 0, 70, 100),
+            (Phase::Downloading, 30, 120, 120),
+        ] {
+            manager.progress(id, phase, speed, bytes);
+            let model = &manager.snapshot().models[0];
+            assert_eq!((model.phase, model.speed_bytes_per_second), (phase, speed));
+            assert_eq!(model.downloaded_bytes, expected);
+            assert_eq!(model.disk_bytes, expected);
         }
     }
 
