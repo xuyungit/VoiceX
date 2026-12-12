@@ -4,7 +4,7 @@ use std::{
     cell::RefCell,
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
-        mpsc::{self, Receiver, Sender},
+        mpsc,
         Arc, Mutex, TryLockError,
     },
     thread,
@@ -23,10 +23,12 @@ use crate::tts::TtsController;
 use crate::mac_modifiers;
 #[cfg(target_os = "macos")]
 mod macos;
+mod recording;
+use recording::{HotkeyError, Recorder};
 
 #[derive(Debug)]
 enum HookEvent {
-    RecordComplete(HotkeyConfiguration),
+    RecordComplete(u64, HotkeyConfiguration),
     Pressed(HotkeyConfiguration),
     Released(HotkeyConfiguration),
     EscapePressed,
@@ -256,18 +258,13 @@ pub struct HotkeyManager {
     read_selection: ActionBinding,
     translate_selection: ActionBinding,
     summary_selection: ActionBinding,
-    suspension_count: Arc<AtomicU32>,
     listener_started: Arc<AtomicBool>,
     /// Whether the system-level hook is installed right now. On macOS it is
     /// false until the event tap can be created, which needs the
     /// Accessibility and Input Monitoring grants.
     listener_active: Arc<AtomicBool>,
-    recording_sender: Arc<Mutex<Option<Sender<HotkeyConfiguration>>>>,
+    recorder: Arc<Recorder>,
     swallow_escape: Arc<AtomicBool>,
-    /// Whether we are actively recording a hotkey combination
-    recording_active: Arc<AtomicBool>,
-    /// Accumulated hotkey configuration during recording
-    recording_accumulated_config: Arc<Mutex<Option<HotkeyConfiguration>>>,
 }
 
 /// How often a hook that could not be installed is tried again.
@@ -332,7 +329,7 @@ fn run_grab_until_installed<C>(
     callback: C,
     active: &AtomicBool,
     reentries: Arc<AtomicU64>,
-    #[cfg(target_os = "macos")] tap_events: Sender<HookEvent>,
+    #[cfg(target_os = "macos")] tap_events: mpsc::Sender<HookEvent>,
 ) where
     C: Fn(Event) -> Option<Event> + Send + 'static,
 {
@@ -388,13 +385,10 @@ impl HotkeyManager {
             read_selection: ActionBinding::new(),
             translate_selection: ActionBinding::new(),
             summary_selection: ActionBinding::new(),
-            suspension_count: Arc::new(AtomicU32::new(0)),
             listener_started: Arc::new(AtomicBool::new(false)),
             listener_active: Arc::new(AtomicBool::new(false)),
-            recording_sender: Arc::new(Mutex::new(None)),
+            recorder: Arc::new(Recorder::default()),
             swallow_escape: Arc::new(AtomicBool::new(false)),
-            recording_active: Arc::new(AtomicBool::new(false)),
-            recording_accumulated_config: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -419,12 +413,9 @@ impl HotkeyManager {
         let read_selection = self.read_selection.clone();
         let translate_selection = self.translate_selection.clone();
         let summary_selection = self.summary_selection.clone();
-        let suspension_count = self.suspension_count.clone();
-        let recording_sender = self.recording_sender.clone();
+        let recorder = self.recorder.clone();
         let swallow_escape = self.swallow_escape.clone();
         let session_handler = session.clone();
-        let recording_active = self.recording_active.clone();
-        let recording_accumulated_config = self.recording_accumulated_config.clone();
         let listener_active = self.listener_active.clone();
         let tts_active = tts.as_ref().map(|controller| controller.active_handle());
         // Events the hook passed through because they arrived while the
@@ -436,6 +427,7 @@ impl HotkeyManager {
             #[cfg(target_os = "windows")]
             let mask = super::menu_mask::Injector::spawn();
             let modifier_state = RefCell::new(ModifierState::default());
+            let recorded_key = RefCell::new(None);
             let last_key_for_config: RefCell<Option<Key>> = RefCell::new(None);
             let last_active_config: RefCell<Option<HotkeyConfiguration>> = RefCell::new(None);
             let active_hotkey_pressed = RefCell::new(false);
@@ -451,20 +443,14 @@ impl HotkeyManager {
             // Worker thread to process hotkey actions off the hook callback.
             let worker_app = app.clone();
             let worker_session = session_handler.clone();
-            let worker_recording = recording_sender.clone();
+            let worker_recorder = recorder.clone();
             let worker_tts = tts.clone();
             let worker_reentries = hook_reentries.clone();
             thread::spawn(move || {
                 let mut reentries_reported = 0u64;
                 while let Ok(event) = hook_rx.recv() {
                     match event {
-                        HookEvent::RecordComplete(cfg) => {
-                            if let Ok(mut guard) = worker_recording.lock() {
-                                if let Some(sender) = guard.take() {
-                                    let _ = sender.send(cfg);
-                                }
-                            }
-                        }
+                        HookEvent::RecordComplete(id, cfg) => worker_recorder.complete(id, cfg),
                         HookEvent::Pressed(cfg) => {
                             if let Some(handler) = worker_session.as_ref() {
                                 handler.send(SessionMessage::HotkeyPressed);
@@ -638,6 +624,8 @@ impl HotkeyManager {
                 };
                 #[cfg(target_os = "macos")]
                 let before = latches();
+                // One decision per event, even if a command starts or ends mid-callback.
+                let recording = recorder.active();
                 match event.event_type {
                     EventType::KeyPress(key) => {
                         let mut mods = modifier_state.borrow_mut();
@@ -659,7 +647,7 @@ impl HotkeyManager {
                             let _ = hook_tx.send(HookEvent::EscapePressed);
                             // Swallow ESC only when hotkey handling is active (not during recording suspension).
                             if active_enabled.load(Ordering::SeqCst)
-                                && suspension_count.load(Ordering::SeqCst) == 0
+                                && recording == 0
                                 && swallow_escape.load(Ordering::SeqCst)
                             {
                                 suppress = true;
@@ -673,7 +661,7 @@ impl HotkeyManager {
                             if tts_active
                                 .as_ref()
                                 .is_some_and(|flag| flag.load(Ordering::SeqCst) != 0)
-                                && suspension_count.load(Ordering::SeqCst) == 0
+                                && recording == 0
                             {
                                 let _ = hook_tx.send(HookEvent::ReadSelectionEscape);
                                 suppress = true;
@@ -682,11 +670,9 @@ impl HotkeyManager {
                         if let Some(snapshot) = HotkeySnapshot::from_event(key, &mods) {
                             let cfg = snapshot.to_config();
 
-                            // Recording mode: accumulate the configuration instead of sending immediately
-                            if recording_active.load(Ordering::SeqCst) {
-                                if let Ok(mut guard) = recording_accumulated_config.lock() {
-                                    *guard = Some(cfg.clone());
-                                }
+                            // Keep the last full chord until release, local to the hook thread.
+                            if recording != 0 {
+                                recorded_key.replace(Some((recording, cfg.clone())));
                             }
 
                             let enabled = active_enabled.load(Ordering::SeqCst);
@@ -758,14 +744,14 @@ impl HotkeyManager {
                                         read_latched: read_selection_key.borrow().is_some(),
                                         translate_match: translate_selection_match,
                                         summary_match: summary_selection_match,
-                                        suspended: suspension_count.load(Ordering::SeqCst),
+                                        suspended: u32::from(recording != 0),
                                     }));
                                 }
                             }
 
                             if enabled
                                 && active_match
-                                && suspension_count.load(Ordering::SeqCst) == 0
+                                && recording == 0
                             {
                                 *last_key_for_config.borrow_mut() = Some(key);
                                 *last_active_config.borrow_mut() = Some(cfg.clone());
@@ -791,7 +777,7 @@ impl HotkeyManager {
                                     let _ = hook_tx.send(HookEvent::Pressed(cfg));
                                 }
                                 suppress = true;
-                            } else if suspension_count.load(Ordering::SeqCst) == 0 {
+                            } else if recording == 0 {
                                 // Keep the binding priority and suppress repeats until physical key-up.
                                 let action = if read_selection_match {
                                     Some((&read_selection_key, HookEvent::ReadSelectionPressed))
@@ -829,12 +815,9 @@ impl HotkeyManager {
                             mods.on_release(key);
                         }
 
-                        // Recording mode: send accumulated config on key release
-                        if recording_active.load(Ordering::SeqCst) {
-                            if let Ok(mut guard) = recording_accumulated_config.lock() {
-                                if let Some(cfg) = guard.take() {
-                                    let _ = hook_tx.send(HookEvent::RecordComplete(cfg));
-                                }
+                        if let Some((id, cfg)) = recorded_key.take() {
+                            if id == recording {
+                                let _ = hook_tx.send(HookEvent::RecordComplete(id, cfg));
                             }
                         }
 
@@ -844,7 +827,7 @@ impl HotkeyManager {
                                 let cfg_opt = last_active_config.borrow().as_ref().cloned();
                                 let was_pressed = *active_hotkey_pressed.borrow();
                                 *active_hotkey_pressed.borrow_mut() = false;
-                                if suspension_count.load(Ordering::SeqCst) == 0 {
+                                if recording == 0 {
                                     if was_pressed {
                                         if let Some(cfg) = cfg_opt {
                                             let _ = hook_tx.send(HookEvent::Released(cfg));
@@ -879,7 +862,7 @@ impl HotkeyManager {
                             matches!(event.event_type, EventType::KeyPress(_)),
                             event.keyboard_flags,
                             [before, after],
-                            suspension_count.load(Ordering::Relaxed),
+                            u32::from(recording != 0),
                             suppress,
                         );
                         let _ = hook_tx.send(HookEvent::ModifierEdge(edge));
@@ -1067,43 +1050,17 @@ impl HotkeyManager {
         self.swallow_escape.store(enabled, Ordering::SeqCst);
     }
 
-    /// Suspend hotkey triggers (e.g., during hotkey recording)
-    pub fn begin_suspension(&self) {
-        self.suspension_count.fetch_add(1, Ordering::SeqCst);
-        log::debug!("Hotkey suspension started");
+    /// Capture the next complete chord without blocking an async runtime thread.
+    pub async fn record_once(
+        &self,
+        request_id: Option<String>,
+        timeout: Duration,
+    ) -> Result<Option<HotkeyConfiguration>, HotkeyError> {
+        self.recorder.record(request_id, timeout).await
     }
 
-    /// Resume hotkey triggers
-    pub fn end_suspension(&self) {
-        let prev = self.suspension_count.fetch_sub(1, Ordering::SeqCst);
-        if prev == 0 {
-            self.suspension_count.store(0, Ordering::SeqCst);
-        }
-        log::debug!("Hotkey suspension ended");
-    }
-
-    /// Capture the next key combination globally (with timeout).
-    /// Uses accumulative recording: waits for key release to capture the full combination.
-    pub fn record_once(&self, timeout_ms: u64) -> Result<HotkeyConfiguration, HotkeyError> {
-        let (tx, rx): (Sender<HotkeyConfiguration>, Receiver<HotkeyConfiguration>) =
-            mpsc::channel();
-        if let Ok(mut guard) = self.recording_sender.lock() {
-            *guard = Some(tx);
-        }
-        // Clear any previously accumulated config
-        if let Ok(mut guard) = self.recording_accumulated_config.lock() {
-            *guard = None;
-        }
-        self.begin_suspension();
-        // Enable recording mode
-        self.recording_active.store(true, Ordering::SeqCst);
-        let result = rx
-            .recv_timeout(Duration::from_millis(timeout_ms))
-            .map_err(|_| HotkeyError::Timeout);
-        // Disable recording mode
-        self.recording_active.store(false, Ordering::SeqCst);
-        self.end_suspension();
-        result
+    pub fn cancel_recording(&self, request_id: &str) {
+        self.recorder.cancel(request_id);
     }
 }
 
@@ -1111,12 +1068,6 @@ impl Default for HotkeyManager {
     fn default() -> Self {
         Self::new()
     }
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum HotkeyError {
-    #[error("Timed out waiting for hotkey input")]
-    Timeout,
 }
 
 #[derive(Default)]

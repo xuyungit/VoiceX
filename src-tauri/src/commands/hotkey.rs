@@ -13,16 +13,24 @@ pub struct RecordedHotkey {
 
 /// Record the next global key press and return the captured hotkey configuration.
 #[tauri::command]
-pub async fn record_hotkey(manager: State<'_, HotkeyManager>) -> Result<RecordedHotkey, String> {
-    // Wait up to 15 seconds for user input
+pub async fn record_hotkey(
+    manager: State<'_, HotkeyManager>,
+    request_id: Option<String>,
+) -> Result<Option<RecordedHotkey>, String> {
     let config = manager
-        .record_once(15_000)
+        .record_once(request_id, std::time::Duration::from_secs(15))
+        .await
         .map_err(|e| format!("Failed to record hotkey: {e}"))?;
 
-    Ok(RecordedHotkey {
+    Ok(config.map(|config| RecordedHotkey {
         storage: config.to_storage(),
         display: config.display_string(),
-    })
+    }))
+}
+
+#[tauri::command]
+pub fn cancel_hotkey_recording(manager: State<'_, HotkeyManager>, request_id: String) {
+    manager.cancel_recording(&request_id);
 }
 
 /// Apply the given hotkey configuration for global recognition.

@@ -471,6 +471,7 @@ pub fn run() {
             commands::hud::hud_ready,
             commands::hud::main_window_ready,
             commands::hotkey::record_hotkey,
+            commands::hotkey::cancel_hotkey_recording,
             commands::hotkey::apply_hotkey_config,
             commands::permissions::permissions_status,
             commands::permissions::permissions_request_microphone,
