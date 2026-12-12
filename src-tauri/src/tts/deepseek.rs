@@ -22,33 +22,25 @@ const MAX_CHARS: usize = 2_000;
 const VOICES: [(&str, &str); 2] = [("stella", "Stella"), ("tide", "Tide")];
 
 pub struct DeepSeekBackend {
-    key: Mutex<String>,
+    key: String,
     playback: Arc<Mutex<Option<PlaybackHandle>>>,
     speaking: Arc<AtomicBool>,
     pieces: Mutex<Vec<String>>,
     failure: Arc<Mutex<Option<String>>>,
 }
 impl DeepSeekBackend {
-    pub fn new() -> Self {
+    pub fn new(key: String) -> Self {
         Self {
-            key: Mutex::new(String::new()),
+            key,
             playback: Arc::new(Mutex::new(None)),
             speaking: Arc::new(AtomicBool::new(false)),
             pieces: Mutex::new(Vec::new()),
             failure: Arc::new(Mutex::new(None)),
         }
     }
-    pub fn apply_key(&self, key: &str) {
-        if let Ok(mut slot) = self.key.lock() {
-            *slot = key.to_string();
-        }
-    }
+
     fn begin(&self, request: TtsRequest, token: CancelToken) -> Result<(), TtsError> {
-        let key = self
-            .key
-            .lock()
-            .map_err(|_| TtsError::Backend("configuration is poisoned".into()))?
-            .clone();
+        let key = self.key.clone();
         if key.trim().is_empty() {
             return Err(TtsError::Backend("no DeepSeek API key configured".into()));
         }
@@ -288,7 +280,7 @@ mod tests {
 
     #[test]
     fn missing_key_releases_session() {
-        let backend = DeepSeekBackend::new();
+        let backend = DeepSeekBackend::new(String::new());
         let slot = SessionSlot::default();
         let result = backend.start(TtsRequest::plain("hello".into()), slot.claim());
         assert!(result.is_err());

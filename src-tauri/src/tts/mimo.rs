@@ -19,7 +19,7 @@
 //! service actually does.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -28,7 +28,6 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 
 use super::cloud_playback::{self, PieceStream};
-use super::decode::RECV_POLL;
 use super::playback::{negotiate_sample_rate, Playback, PlaybackHandle};
 use super::render::{require_api_key, PieceSink};
 use super::{
@@ -105,13 +104,14 @@ fn voice_for(request: &TtsRequest) -> String {
 }
 
 pub struct MimoBackend {
-    config: Mutex<MimoConfig>,
+    config: MimoConfig,
     /// Filled in by the decode thread once it owns the output device, so `stop`
     /// can cut the audio immediately instead of waiting for the network side to
     /// notice. Shared rather than copied: the handle does not exist yet when
     /// `start` returns.
     playback: Arc<Mutex<Option<PlaybackHandle>>>,
     speaking: Arc<AtomicBool>,
+    failure: Arc<Mutex<Option<String>>>,
     /// The current request's text as the pieces it was synthesized in,
     /// which is what `progress` reports on.
     pieces: Mutex<Vec<String>>,
@@ -120,25 +120,16 @@ pub struct MimoBackend {
 impl MimoBackend {
     pub fn new(config: MimoConfig) -> Self {
         Self {
-            config: Mutex::new(config),
+            config,
             playback: Arc::new(Mutex::new(None)),
             speaking: Arc::new(AtomicBool::new(false)),
+            failure: Arc::default(),
             pieces: Mutex::new(Vec::new()),
         }
     }
 
-    pub fn apply_config(&self, config: MimoConfig) {
-        if let Ok(mut slot) = self.config.lock() {
-            *slot = config;
-        }
-    }
-
     fn config(&self) -> Result<MimoConfig, TtsError> {
-        let config = self
-            .config
-            .lock()
-            .map(|slot| slot.clone())
-            .map_err(|_| TtsError::Backend("configuration is poisoned".to_string()))?;
+        let config = self.config.clone();
         if config.api_key.trim().is_empty() {
             return Err(TtsError::Backend("no API key configured".to_string()));
         }
@@ -189,6 +180,10 @@ impl TtsBackend for MimoBackend {
         }
     }
 
+    fn failure(&self) -> Option<String> {
+        self.failure.lock().ok()?.clone()
+    }
+
     fn audio_level(&self) -> Option<f32> {
         self.playback
             .lock()
@@ -233,7 +228,7 @@ impl MimoBackend {
         let (tx, rx) = mpsc::channel::<PieceStream>();
         // Lets the decode side tell "the provider failed" apart from "the audio
         // ended", which otherwise both look like a closed channel.
-        let network_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let network_error = self.failure.clone();
 
         let decode_token = token.clone();
         let decode_error = network_error.clone();
@@ -284,8 +279,7 @@ impl MimoBackend {
                     &http_token,
                 )
                 .await;
-                // Closing the piece is what lets the sink move on to the next.
-                drop(piece_tx);
+                // Publish errors before dropping the sender wakes the decoder.
                 match outcome {
                     Ok(true) => {}
                     // Cancelled, or the decoder hung up: synthesizing the
@@ -528,24 +522,11 @@ pub(crate) fn run_playback(
     // or on failure — or when playback is stopped under us. The converter and
     // resampler carry across pieces: the stream is one continuous signal that
     // merely arrived in several requests.
-    'pieces: loop {
-        let piece = match pieces.recv_timeout(RECV_POLL) {
-            Ok(piece) => piece,
-            Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => {
-                if token.is_cancelled() {
-                    break;
-                }
-                continue;
-            }
-        };
+    'pieces: while let Some(piece) = cloud_playback::receive(&pieces, &token, &playback) {
         // Marked before the piece's first byte, so the boundary is exactly
         // where the previous piece's samples ended.
         playback.begin_piece();
-        for chunk in piece.iter() {
-            if token.is_cancelled() {
-                break 'pieces;
-            }
+        while let Some(chunk) = cloud_playback::receive(&piece, &token, &playback) {
             converter.process(&chunk, &mut samples);
             if samples.is_empty() {
                 continue;
@@ -562,54 +543,9 @@ pub(crate) fn run_playback(
         }
     }
 
-    let failure = network_error.lock().ok().and_then(|slot| slot.clone());
-
-    match failure {
-        None => {
-            playback.mark_end_of_stream();
-            match playback.wait_until_drained(&token) {
-                Ok(true) => {
-                    if token.finish() {
-                        log_event("speak_finished", &[]);
-                    }
-                }
-                // Cancelled: whoever cancelled owns the session now, but they
-                // cannot report this part. `speak_stopped` fires when the stop
-                // is accepted; only here is the audio actually finished, which
-                // is what the smoke scripts need to assert on.
-                Ok(false) => log_event("speak_cancelled", &[]),
-                Err(err) => {
-                    if token.finish() {
-                        log_event(
-                            "speak_err",
-                            &[
-                                ("error", err.code().to_string()),
-                                ("detail", err.to_string()),
-                            ],
-                        );
-                    } else {
-                        log_event("speak_cancelled", &[]);
-                    }
-                }
-            }
-        }
-        // A network failure reads as a truncated stream, so report the real
-        // cause rather than silence that simply ends early. A stop is not a
-        // failure, whatever the request it aborted recorded.
-        Some(detail) => {
-            if token.finish() {
-                log_event(
-                    "speak_err",
-                    &[("error", "backend".to_string()), ("detail", detail)],
-                );
-            } else {
-                log_event("speak_cancelled", &[]);
-            }
-        }
-    }
+    cloud_playback::finish(&playback, &token, &network_error, None);
 }
 
-/// Stream the synthesis response, forwarding decoded audio bytes to `tx`.
 /// Stream one synthesis response, forwarding PCM bytes to `tx`.
 ///
 /// `Ok(true)` means the piece completed and the caller may stream the next

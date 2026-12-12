@@ -1,7 +1,7 @@
 //! The audio sink shared by the MP3-streaming cloud backends.
 //!
-//! One thread per read owns the output device, decodes each piece's byte
-//! stream as it arrives, and reports the outcome through the structured log.
+//! A decoder feeds the audio device as each piece arrives. The output worker
+//! follows device changes independently, even during a wait on the network.
 //! Pieces arrive as a channel of channels: the producer opens one byte channel
 //! per synthesis request and hands the receiving end over before streaming
 //! into it, so the sink knows where each piece begins in the sample stream.
@@ -20,8 +20,19 @@ use super::{log_event, split_for_backend, CancelToken, SpeechProgress};
 /// closing it is what tells the sink the piece is complete.
 pub type PieceStream = Receiver<Vec<u8>>;
 
-/// Decode and play every piece, on a thread of its own because both block and
-/// because the output stream may not cross threads.
+/// Do not wait for another network packet after the output device has failed.
+pub(super) fn receive<T>(rx: &Receiver<T>, token: &CancelToken, playback: &Playback) -> Option<T> {
+    while !token.is_cancelled() && !playback.failed() {
+        match rx.recv_timeout(RECV_POLL) {
+            Ok(item) => return Some(item),
+            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
+    None
+}
+
+/// Decode and play every piece on a worker because both operations block.
 ///
 /// `network_error` lets the producer tell "the provider failed" apart from
 /// "the audio ended", which otherwise both look like a closed channel.
@@ -89,23 +100,14 @@ pub fn run_playback_with_rates(
 
     let mut started = false;
     let mut decoded = Ok(0);
-    loop {
-        let piece = match pieces.recv_timeout(RECV_POLL) {
-            Ok(piece) => piece,
-            // The producer is done, whether it ran out of pieces or gave up.
-            Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => {
-                if token.is_cancelled() {
-                    break;
-                }
-                continue;
-            }
-        };
+    while let Some(piece) = receive(&pieces, &token, &playback) {
         // Marked before the piece's first byte is decoded, so the boundary is
         // exactly where the previous piece's samples ended.
         playback.begin_piece();
+        let handle = playback.handle();
+        let decoding = token.clone();
         decoded = decode_mp3_stream(
-            ChunkSource::new(piece, token.clone()),
+            ChunkSource::until(piece, move || decoding.is_cancelled() || handle.failed()),
             stream_rate,
             |samples| {
                 if !started {
@@ -124,65 +126,52 @@ pub fn run_playback_with_rates(
         }
     }
 
-    let failure = network_error.lock().ok().and_then(|slot| slot.clone());
+    finish(
+        &playback,
+        &token,
+        &network_error,
+        decoded.err().map(|err| err.to_string()),
+    );
+}
 
-    match decoded {
-        Ok(_) if failure.is_none() => {
+/// A network failure can appear as a decode error on a truncated stream.
+/// Preserve the original cause and publish it before releasing the HUD.
+pub(super) fn finish(
+    playback: &Playback,
+    token: &CancelToken,
+    network_error: &Mutex<Option<String>>,
+    decode_error: Option<String>,
+) {
+    let failure = network_error.lock().unwrap().clone().or(decode_error);
+    let (code, detail) = match failure {
+        Some(detail) if !playback.failed() => ("backend", detail),
+        _ => {
             playback.mark_end_of_stream();
-            match playback.wait_until_drained(&token) {
+            match playback.wait_until_drained(token) {
                 Ok(true) => {
                     if token.finish() {
                         log_event("speak_finished", &[]);
                     }
+                    return;
                 }
-                // Cancelled: whoever cancelled owns the session now, but they
-                // cannot report this part. `speak_stopped` fires when the stop
-                // is accepted; only here is the audio actually finished, which
-                // is what the smoke scripts need to assert on.
-                Ok(false) => log_event("speak_cancelled", &[]),
-                Err(err) => {
-                    if !token.is_cancelled() {
-                        if let Ok(mut slot) = network_error.lock() {
-                            *slot = Some(err.to_string());
-                        }
-                    }
-                    if token.finish() {
-                        log_event(
-                            "speak_err",
-                            &[
-                                ("error", err.code().to_string()),
-                                ("detail", err.to_string()),
-                            ],
-                        );
-                    } else {
-                        log_event("speak_cancelled", &[]);
-                    }
+                Ok(false) => {
+                    log_event("speak_cancelled", &[]);
+                    return;
                 }
+                Err(err) => (err.code(), err.to_string()),
             }
         }
-        // A network failure reads as a truncated stream, so report the real
-        // cause rather than the decoder's confusion about it. A stop is not a
-        // failure, whatever the stream looked like from here: the request it
-        // aborted may well have recorded one.
-        _ => {
-            let detail = failure.unwrap_or_else(|| match &decoded {
-                Err(err) => err.to_string(),
-                Ok(_) => "the audio stream ended early".to_string(),
-            });
-            if !token.is_cancelled() {
-                if let Ok(mut slot) = network_error.lock() {
-                    *slot = Some(detail.clone());
-                }
-            }
-            if token.finish() {
-                log_event(
-                    "speak_err",
-                    &[("error", "backend".to_string()), ("detail", detail)],
-                );
-            } else {
-                log_event("speak_cancelled", &[]);
-            }
-        }
+    };
+    if !token.is_cancelled() {
+        *network_error.lock().unwrap() = Some(detail.clone());
+    }
+    if token.finish() {
+        log_event(
+            "speak_err",
+            &[("error", code.to_string()), ("detail", detail)],
+        );
+    } else {
+        log_event("speak_cancelled", &[]);
     }
 }
 

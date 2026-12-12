@@ -372,7 +372,7 @@ const zhCN = {
   reading: {
     title: '朗读',
     provider: '朗读引擎',
-    providerSub: '先选引擎，再调整它的音色与朗读参数；需要凭证的引擎会显示对应配置',
+    providerSub: '朗读中更改引擎、模型或音色等设置，下次朗读时生效。',
     ttsProvider: '引擎',
     providerSystem: '系统语音',
     providerSystemUnsupported: '系统语音（仅 macOS）',
@@ -405,6 +405,7 @@ const zhCN = {
     previewNote: '用当前参数读一句示例文本。',
     previewStop: '停止',
     previewText: '这是 VoiceX 的朗读试听，用来确认音色和语速是否合适。',
+    previewBusy: '请先停止当前朗读，或等朗读结束后再试听。',
     previewFailed: '试听失败',
     advanced: '高级',
     advancedSub: '一般不需要改',

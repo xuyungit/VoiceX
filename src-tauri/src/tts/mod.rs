@@ -242,6 +242,9 @@ pub struct TtsVoiceList {
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum TtsError {
+    #[error("Speech is already in progress")]
+    Busy,
+
     #[error("No text-to-speech backend is available on this platform")]
     Unsupported,
 
@@ -255,6 +258,7 @@ pub enum TtsError {
 impl TtsError {
     pub fn code(&self) -> &'static str {
         match self {
+            TtsError::Busy => "tts_busy",
             TtsError::Unsupported => "unsupported",
             TtsError::StartTimeout(_) => "start_timeout",
             TtsError::Backend(_) => "backend",

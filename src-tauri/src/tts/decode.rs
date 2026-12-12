@@ -64,17 +64,24 @@ pub struct ChunkSource {
     rx: Mutex<Receiver<Vec<u8>>>,
     current: Vec<u8>,
     offset: usize,
-    token: CancelToken,
+    stopped: Box<dyn Fn() -> bool + Send + Sync>,
     finished: bool,
 }
 
 impl ChunkSource {
     pub fn new(rx: Receiver<Vec<u8>>, token: CancelToken) -> Self {
+        Self::until(rx, move || token.is_cancelled())
+    }
+
+    pub(super) fn until(
+        rx: Receiver<Vec<u8>>,
+        stopped: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
         Self {
             rx: Mutex::new(rx),
             current: Vec::new(),
             offset: 0,
-            token,
+            stopped: Box::new(stopped),
             finished: false,
         }
     }
@@ -110,7 +117,7 @@ impl ChunkSource {
                     return false;
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    if self.token.is_cancelled() {
+                    if (self.stopped)() {
                         self.finished = true;
                         return false;
                     }
@@ -175,7 +182,7 @@ pub fn decode_mp3_stream(
     // sending anything is a real failure, named as such rather than as the
     // decoder's confusion about it.
     if !source.fill() {
-        return if source.token.is_cancelled() {
+        return if (source.stopped)() {
             Ok(0)
         } else {
             Err(DecodeError::Decode(

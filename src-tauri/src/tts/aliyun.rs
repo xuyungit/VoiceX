@@ -530,13 +530,14 @@ fn number_spacing_kept(chars: &[char]) -> Vec<usize> {
 }
 
 pub struct AliyunBackend {
-    config: Mutex<AliyunConfig>,
+    config: AliyunConfig,
     /// Filled in by the decode thread once it owns the output device, so `stop`
     /// can cut the audio immediately instead of waiting for the network side to
     /// notice. Shared rather than copied: the handle does not exist yet when
     /// `start` returns.
     playback: Arc<Mutex<Option<PlaybackHandle>>>,
     speaking: Arc<AtomicBool>,
+    failure: Arc<Mutex<Option<String>>>,
     /// The current request's text as the pieces it was synthesized in,
     /// which is what `progress` reports on.
     pieces: Mutex<Vec<String>>,
@@ -549,26 +550,17 @@ pub struct AliyunBackend {
 impl AliyunBackend {
     pub fn new(config: AliyunConfig) -> Self {
         Self {
-            config: Mutex::new(config),
+            config,
             playback: Arc::new(Mutex::new(None)),
             speaking: Arc::new(AtomicBool::new(false)),
+            failure: Arc::default(),
             pieces: Mutex::new(Vec::new()),
             timeline: Mutex::new(None),
         }
     }
 
-    pub fn apply_config(&self, config: AliyunConfig) {
-        if let Ok(mut slot) = self.config.lock() {
-            *slot = config;
-        }
-    }
-
     fn config(&self) -> Result<AliyunConfig, TtsError> {
-        let config = self
-            .config
-            .lock()
-            .map(|slot| slot.clone())
-            .map_err(|_| TtsError::Backend("configuration is poisoned".to_string()))?;
+        let config = self.config.clone();
         if config.api_key.trim().is_empty() {
             return Err(TtsError::Backend("no API key configured".to_string()));
         }
@@ -576,10 +568,7 @@ impl AliyunBackend {
     }
 
     fn spec(&self) -> &'static ModelSpec {
-        self.config
-            .lock()
-            .map(|slot| spec_for(&slot.model))
-            .unwrap_or(&SPECS[0])
+        spec_for(&self.config.model)
     }
 }
 
@@ -630,6 +619,10 @@ impl TtsBackend for AliyunBackend {
         } else {
             TtsStatus::Idle
         }
+    }
+
+    fn failure(&self) -> Option<String> {
+        self.failure.lock().ok()?.clone()
     }
 
     fn audio_level(&self) -> Option<f32> {
@@ -699,7 +692,7 @@ impl AliyunBackend {
         let (tx, rx) = mpsc::channel::<PieceStream>();
         // Lets the decode side tell "the provider failed" apart from "the audio
         // ended", which otherwise both look like a closed channel.
-        let network_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let network_error = self.failure.clone();
 
         let decode_token = token.clone();
         let decode_error = network_error.clone();
@@ -760,8 +753,7 @@ impl AliyunBackend {
                     &http_token,
                 )
                 .await;
-                // Closing the piece is what lets the sink move on to the next.
-                drop(piece_tx);
+                // Publish errors before dropping the sender wakes the decoder.
                 match outcome {
                     Ok(true) => {}
                     // Cancelled, or the decoder hung up: synthesizing the
@@ -1634,58 +1626,38 @@ mod tests {
     }
 
     #[test]
-    fn switching_model_switches_the_voice_table_with_it() {
-        // What the settings page's voice picker rides on: it re-asks after a
-        // model change, and the controller answers by re-applying the config
-        // first. If the table did not follow, the picker would offer voices the
-        // selected model rejects.
-        let backend = AliyunBackend::new(AliyunConfig {
-            api_key: "sk-test".to_string(),
-            model: MODEL_QWEN3.to_string(),
-            instruction: String::new(),
-        });
-        let listed = backend.list_voices().unwrap();
+    fn each_model_has_its_own_voice_table() {
+        let voices = |model: &str| {
+            AliyunBackend::new(AliyunConfig {
+                api_key: String::new(),
+                model: model.to_string(),
+                instruction: String::new(),
+            })
+            .list_voices()
+            .unwrap()
+        };
+        let listed = voices(MODEL_QWEN3);
         assert!(listed.iter().any(|voice| voice.id == "Cherry"));
         assert!(!listed.iter().any(|voice| voice.id == "longanfengyue"));
 
-        backend.apply_config(AliyunConfig {
-            api_key: "sk-test".to_string(),
-            model: MODEL_QWEN_AUDIO.to_string(),
-            instruction: String::new(),
-        });
-        let listed = backend.list_voices().unwrap();
+        let listed = voices(MODEL_QWEN_AUDIO);
         assert!(listed.iter().any(|voice| voice.id == "longanfengyue"));
         assert!(!listed.iter().any(|voice| voice.id == "Cherry"));
         assert!(!listed.iter().any(|voice| voice.id == "longanyang"));
 
         // 3.1 rejects every 3.0 id (`Engine error [411]`), so the tables
         // must not overlap at all.
-        backend.apply_config(AliyunConfig {
-            api_key: "sk-test".to_string(),
-            model: MODEL_QWEN_AUDIO_31.to_string(),
-            instruction: String::new(),
-        });
-        let listed = backend.list_voices().unwrap();
+        let listed = voices(MODEL_QWEN_AUDIO_31);
         assert!(listed.iter().any(|voice| voice.id == "anxiaolan_v3.1"));
         assert!(listed.iter().all(|voice| voice.id.ends_with("_v3.1")));
         assert!(!listed.iter().any(|voice| voice.id == "longanfengyue"));
 
-        backend.apply_config(AliyunConfig {
-            api_key: "sk-test".to_string(),
-            model: MODEL_COSYVOICE.to_string(),
-            instruction: String::new(),
-        });
-        let listed = backend.list_voices().unwrap();
+        let listed = voices(MODEL_COSYVOICE);
         assert!(listed.iter().any(|voice| voice.id == "longanyang"));
         assert!(!listed.iter().any(|voice| voice.id == "longanfengyue"));
         assert!(!listed.iter().any(|voice| voice.id == "Cherry"));
 
-        backend.apply_config(AliyunConfig {
-            api_key: "sk-test".to_string(),
-            model: MODEL_COSYVOICE_V35.to_string(),
-            instruction: String::new(),
-        });
-        let listed = backend.list_voices().unwrap();
+        let listed = voices(MODEL_COSYVOICE_V35);
         assert!(
             listed.is_empty(),
             "v3.5-flash must not list system voices the service will 418"

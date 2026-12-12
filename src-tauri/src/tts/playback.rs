@@ -12,14 +12,14 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{SampleFormat, Stream};
+use cpal::{ErrorKind, SampleFormat, Stream};
 
-use super::CancelToken;
+use super::{log_event, CancelToken};
 
 /// Sample rates the cloud providers can render at, best first.
 ///
@@ -43,6 +43,7 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(5);
 const DRAIN_TAIL: Duration = Duration::from_millis(180);
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
+const REOPEN_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Weight of the newest measurement; the rest carries over from the last one.
 const LEVEL_SMOOTHING: f32 = 0.35;
@@ -86,13 +87,26 @@ pub enum PlaybackError {
     UnsupportedFormat(String),
 
     #[error("Audio output failed: {0}")]
-    Device(String),
+    Device(#[from] cpal::Error),
 
     #[error("The audio device stopped consuming samples")]
     Stalled,
 }
 
 impl PlaybackError {
+    fn can_reopen(&self) -> bool {
+        match self {
+            Self::NoDevice => true,
+            Self::Device(err) => matches!(
+                err.kind(),
+                ErrorKind::DeviceBusy
+                    | ErrorKind::DeviceNotAvailable
+                    | ErrorKind::StreamInvalidated
+            ),
+            _ => false,
+        }
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
             PlaybackError::NoDevice => "no_output_device",
@@ -134,10 +148,7 @@ pub fn negotiate_sample_rate_among(candidates: &[u32]) -> Result<u32, PlaybackEr
         }
     }
 
-    let supported: Vec<_> = device
-        .supported_output_configs()
-        .map_err(|err| PlaybackError::Device(err.to_string()))?
-        .collect();
+    let supported: Vec<_> = device.supported_output_configs()?.collect();
 
     candidates
         .iter()
@@ -165,9 +176,8 @@ struct PlaybackShared {
     stopped: AtomicBool,
     /// Linear gain, stored as `f32` bits.
     gain: AtomicU32,
-    /// Set by cpal's error callback; turns an otherwise silent device failure
-    /// into a reported error instead of a wait that never ends.
-    failed: AtomicBool,
+    /// Terminal output error, published to both the decoder and the drain loop.
+    failure: OnceLock<PlaybackError>,
     /// Samples that must be waiting before a gated stream (re)opens. Zero
     /// disables gating entirely, which is the slow-speech case.
     gate_resume: AtomicU64,
@@ -202,6 +212,16 @@ impl PlaybackShared {
         Some((piece, played - starts[piece]))
     }
 
+    /// A slow provider may keep the gate closed longer than the device
+    /// timeout. Once the producer ends, even a short tail must make progress.
+    fn ready_to_play(&self, played: u64) -> bool {
+        let remaining = self.pushed.load(Ordering::SeqCst).saturating_sub(played);
+        remaining > 0
+            && (self.ended.load(Ordering::SeqCst)
+                || !self.gated.load(Ordering::Relaxed)
+                || remaining >= self.gate_resume.load(Ordering::Relaxed))
+    }
+
     fn take_staged(&self, local: &mut VecDeque<f32>) {
         // Never block the audio thread. If the decoder happens to hold the lock
         // we play from what we already took rather than inserting a gap; the
@@ -221,6 +241,10 @@ pub struct PlaybackHandle {
 }
 
 impl PlaybackHandle {
+    pub(super) fn failed(&self) -> bool {
+        self.shared.failure.get().is_some()
+    }
+
     /// Recent output level in 0..=1, or `None` before anything has played.
     pub fn level(&self) -> Option<f32> {
         let bits = self.shared.level.load(Ordering::Relaxed);
@@ -252,8 +276,171 @@ impl PlaybackHandle {
 pub struct Playback {
     shared: Arc<PlaybackShared>,
     sample_rate: u32,
-    /// Kept alive for the utterance; dropping it closes the device.
-    _stream: Stream,
+    output: Option<thread::JoinHandle<()>>,
+}
+
+/// The decoder writes to staging. Only the current device consumes pending.
+/// Keeping these separate lets the callback play through a busy decoder lock
+/// and lets a replacement stream retain every unconsumed sample.
+#[derive(Default)]
+struct OutputBuffer {
+    shared: Arc<PlaybackShared>,
+    pending: Mutex<VecDeque<f32>>,
+}
+
+impl OutputBuffer {
+    fn render<T: Copy + Default>(
+        &self,
+        out: &mut [T],
+        channels: usize,
+        write: impl Fn(f32, &mut T),
+    ) {
+        if let Ok(mut pending) = self.pending.try_lock() {
+            fill(&self.shared, &mut pending, out, channels, write);
+        } else {
+            out.fill(T::default());
+        }
+    }
+}
+
+// CPAL 0.18 reports successful automatic routing through the error callback
+// too. Only invalidations require rebuilding, and never on the audio thread.
+fn output_event(err: cpal::Error, events: &mpsc::Sender<cpal::Error>) {
+    match err.kind() {
+        ErrorKind::DeviceChanged => log_event("output_rerouted", &[]),
+        ErrorKind::Xrun | ErrorKind::RealtimeDenied => log::warn!("Audio output warning: {err}"),
+        _ => {
+            let _ = events.send(err);
+        }
+    }
+}
+
+fn open_output(
+    buffer: &Arc<OutputBuffer>,
+    sample_rate: u32,
+) -> Result<(Stream, mpsc::Receiver<cpal::Error>), PlaybackError> {
+    let device = cpal::default_host()
+        .default_output_device()
+        .ok_or(PlaybackError::NoDevice)?;
+    let default = device.default_output_config()?;
+
+    // Keep the negotiated PCM clock, including across a WASAPI device switch.
+    // WASAPI shared-mode output converts to the endpoint's mix rate.
+    let config = cpal::StreamConfig {
+        channels: default.channels(),
+        sample_rate,
+        buffer_size: cpal::BufferSize::Default,
+    };
+    // A fresh channel isolates late callbacks from a retired device.
+    let (tx, rx) = mpsc::channel();
+    let stream = start_stream(buffer, device, config, default.sample_format(), tx)?;
+    Ok((stream, rx))
+}
+
+fn start_stream(
+    buffer: &Arc<OutputBuffer>,
+    device: cpal::Device,
+    config: cpal::StreamConfig,
+    format: SampleFormat,
+    tx: mpsc::Sender<cpal::Error>,
+) -> Result<Stream, PlaybackError> {
+    let channels = config.channels as usize;
+    let on_error = move |err| output_event(err, &tx);
+    let buffer = buffer.clone();
+    let stream = match format {
+        SampleFormat::F32 => device.build_output_stream(
+            config,
+            move |out: &mut [f32], _| {
+                buffer.render(out, channels, |sample, slot| *slot = sample);
+            },
+            on_error,
+            None,
+        ),
+        SampleFormat::I16 => device.build_output_stream(
+            config,
+            move |out: &mut [i16], _| {
+                buffer.render(out, channels, |sample, slot| {
+                    *slot = (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                });
+            },
+            on_error,
+            None,
+        ),
+        other => return Err(PlaybackError::UnsupportedFormat(format!("{other:?}"))),
+    }?;
+    stream.play()?;
+    Ok(stream)
+}
+
+/// Device notifications must be serviced even while the decoder is blocked on
+/// the network. Drop the invalid stream before starting the next consumer.
+fn follow_output<S>(
+    shared: &PlaybackShared,
+    mut current: (S, mpsc::Receiver<cpal::Error>),
+    mut reopen: impl FnMut() -> Result<(S, mpsc::Receiver<cpal::Error>), PlaybackError>,
+) -> Result<(), PlaybackError> {
+    let mut last_played = shared.played.load(Ordering::SeqCst);
+    let mut last_progress = Instant::now();
+    while !shared.stopped.load(Ordering::SeqCst) {
+        let played = shared.played.load(Ordering::SeqCst);
+        if played != last_played {
+            last_played = played;
+            last_progress = Instant::now();
+        }
+        let err = match current.1.recv_timeout(POLL_INTERVAL) {
+            Ok(err) => err,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if !shared.ready_to_play(played) {
+                    last_progress = Instant::now();
+                } else if last_progress.elapsed() >= STALL_TIMEOUT {
+                    return Err(PlaybackError::Stalled);
+                }
+                continue;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(cpal::Error::with_message(
+                    ErrorKind::BackendError,
+                    "Audio output stream disconnected",
+                )
+                .into());
+            }
+        };
+        match err.kind() {
+            ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated => {}
+            _ => return Err(err.into()),
+        }
+        drop(current);
+        // Repeated invalidations without playback progress share a deadline.
+        log_event(
+            "output_reopening",
+            &[("reason", format!("{:?}", err.kind()))],
+        );
+        loop {
+            if shared.stopped.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            if last_progress.elapsed() >= STALL_TIMEOUT {
+                return Err(err.into());
+            }
+            match reopen() {
+                Ok(next) => {
+                    current = next;
+                    log_event("output_reopened", &[("played", played.to_string())]);
+                    break;
+                }
+                Err(e)
+                    if e.can_reopen()
+                        && last_progress.elapsed() + REOPEN_INTERVAL < STALL_TIMEOUT =>
+                {
+                    if !shared.stopped.load(Ordering::SeqCst) {
+                        thread::park_timeout(REOPEN_INTERVAL);
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Playback {
@@ -264,24 +451,9 @@ impl Playback {
     /// waiting — both at the start and again after any underrun — so a supply
     /// that barely keeps up produces a rare clean pause instead of a crackle
     /// per network chunk. Zero keeps the start-immediately behaviour.
-    ///
-    /// Must be called from the thread that will feed and drop it.
     pub fn open(sample_rate: u32, gain: f32, prebuffer: u64) -> Result<Self, PlaybackError> {
-        let device = cpal::default_host()
-            .default_output_device()
-            .ok_or(PlaybackError::NoDevice)?;
-        let default = device
-            .default_output_config()
-            .map_err(|err| PlaybackError::Device(err.to_string()))?;
-
-        let channels = default.channels() as usize;
-        let config = cpal::StreamConfig {
-            channels: default.channels(),
-            sample_rate,
-            buffer_size: cpal::BufferSize::Default,
-        };
-
-        let shared = Arc::new(PlaybackShared::default());
+        let buffer = Arc::new(OutputBuffer::default());
+        let shared = buffer.shared.clone();
         shared
             .gain
             .store(gain.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
@@ -290,54 +462,29 @@ impl Playback {
         // a full buffer in hand rather than a syllable followed by a stall.
         shared.gated.store(prebuffer > 0, Ordering::Relaxed);
 
-        let error_shared = shared.clone();
-        let on_error = move |err| {
-            log::error!("Audio output error: {err}");
-            error_shared.failed.store(true, Ordering::SeqCst);
-        };
-
-        let stream = match default.sample_format() {
-            SampleFormat::F32 => {
-                let cb_shared = shared.clone();
-                let mut local: VecDeque<f32> = VecDeque::new();
-                device.build_output_stream(
-                    config,
-                    move |out: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                        fill(&cb_shared, &mut local, out, channels, |sample, slot| {
-                            *slot = sample;
-                        });
-                    },
-                    on_error,
-                    None,
-                )
-            }
-            SampleFormat::I16 => {
-                let cb_shared = shared.clone();
-                let mut local: VecDeque<f32> = VecDeque::new();
-                device.build_output_stream(
-                    config,
-                    move |out: &mut [i16], _: &cpal::OutputCallbackInfo| {
-                        fill(&cb_shared, &mut local, out, channels, |sample, slot| {
-                            *slot = (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-                        });
-                    },
-                    on_error,
-                    None,
-                )
-            }
-            other => return Err(PlaybackError::UnsupportedFormat(format!("{other:?}"))),
-        }
-        .map_err(|err| PlaybackError::Device(err.to_string()))?;
-
-        stream
-            .play()
-            .map_err(|err| PlaybackError::Device(err.to_string()))?;
+        let current = open_output(&buffer, sample_rate)?;
+        let output = thread::Builder::new()
+            .name("voicex-tts-output".into())
+            .spawn(move || {
+                if let Err(err) = follow_output(&buffer.shared, current, || {
+                    open_output(&buffer, sample_rate)
+                }) {
+                    let _ = buffer.shared.failure.set(err);
+                }
+            })
+            .map_err(|err| {
+                cpal::Error::with_message(ErrorKind::ResourceExhausted, err.to_string())
+            })?;
 
         Ok(Self {
             shared,
             sample_rate,
-            _stream: stream,
+            output: Some(output),
         })
+    }
+
+    pub(super) fn failed(&self) -> bool {
+        self.shared.failure.get().is_some()
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -353,7 +500,7 @@ impl Playback {
     /// Hand mono samples to the device. Returns false once playback has been
     /// stopped, so the decoder can give up instead of decoding into a void.
     pub fn push(&self, samples: &[f32]) -> bool {
-        if self.shared.stopped.load(Ordering::SeqCst) {
+        if self.shared.stopped.load(Ordering::SeqCst) || self.failed() {
             return false;
         }
         if let Ok(mut staging) = self.shared.staging.lock() {
@@ -385,15 +532,12 @@ impl Playback {
     /// or playback was stopped — the caller then has nothing to report as a
     /// completion.
     pub fn wait_until_drained(&self, token: &CancelToken) -> Result<bool, PlaybackError> {
-        let mut last_played = self.shared.played.load(Ordering::SeqCst);
-        let mut last_progress = Instant::now();
-
         loop {
             if token.is_cancelled() || self.shared.stopped.load(Ordering::SeqCst) {
                 return Ok(false);
             }
-            if self.shared.failed.load(Ordering::SeqCst) {
-                return Err(PlaybackError::Stalled);
+            if let Some(err) = self.shared.failure.get() {
+                return Err(err.clone());
             }
 
             let played = self.shared.played.load(Ordering::SeqCst);
@@ -404,19 +548,6 @@ impl Playback {
                 return Ok(true);
             }
 
-            if played != last_played {
-                last_played = played;
-                last_progress = Instant::now();
-            } else if self.shared.gated.load(Ordering::Relaxed) {
-                // A gated stream is deliberately not consuming while the
-                // buffer refills; that is a wait on the network, not a wedged
-                // device, however long the provider takes.
-                last_progress = Instant::now();
-            } else if played < pushed && last_progress.elapsed() > STALL_TIMEOUT {
-                // Samples are waiting but the device is not taking them.
-                return Err(PlaybackError::Stalled);
-            }
-
             thread::sleep(POLL_INTERVAL);
         }
     }
@@ -425,6 +556,10 @@ impl Playback {
 impl Drop for Playback {
     fn drop(&mut self) {
         self.shared.stopped.store(true, Ordering::SeqCst);
+        if let Some(output) = self.output.take() {
+            output.thread().unpark();
+            let _ = output.join();
+        }
     }
 }
 
@@ -514,6 +649,145 @@ fn fill<T, W>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_successful_reroute_keeps_the_live_stream() {
+        let (tx, rx) = mpsc::channel();
+        output_event(
+            cpal::Error::with_message(ErrorKind::DeviceChanged, "default output device changed"),
+            &tx,
+        );
+        for kind in [ErrorKind::Xrun, ErrorKind::RealtimeDenied] {
+            output_event(kind.into(), &tx);
+        }
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        output_event(ErrorKind::PermissionDenied.into(), &tx);
+        let result = follow_output(&PlaybackShared::default(), ((), rx), || panic!("no retry"));
+        assert!(matches!(result, Err(PlaybackError::Device(_))));
+    }
+
+    #[test]
+    fn replacing_an_invalid_stream_resumes_queued_audio_and_caption_position() {
+        let buffer = OutputBuffer::default();
+        let shared = &buffer.shared;
+        shared.gain.store(1.0f32.to_bits(), Ordering::Relaxed);
+        shared.piece_starts.lock().unwrap().extend([0, 2]);
+        push(shared, &[0.1, 0.2, 0.3]);
+        let mut first = [0.0];
+        buffer.render(&mut first, 1, |sample, slot| *slot = sample);
+        assert_eq!(first, [0.1]);
+        assert_eq!(shared.position(), Some((0, 1)));
+        let (tx, rx) = mpsc::channel();
+        output_event(ErrorKind::StreamInvalidated.into(), &tx);
+        follow_output(shared, ((), rx), || {
+            // A late error from the old stream cannot end the replacement.
+            assert!(tx.send(ErrorKind::BackendError.into()).is_err());
+            push(shared, &[0.4]);
+            let mut stereo = [0.0; 6];
+            buffer.render(&mut stereo, 2, |sample, slot| *slot = sample);
+            assert_eq!(stereo, [0.2, 0.2, 0.3, 0.3, 0.4, 0.4]);
+            assert_eq!(shared.position(), Some((1, 2)));
+            shared.stopped.store(true, Ordering::SeqCst);
+            Ok(((), mpsc::channel().1))
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn only_transient_route_errors_get_a_retry() {
+        assert!(PlaybackError::NoDevice.can_reopen());
+        assert!(PlaybackError::from(cpal::Error::new(ErrorKind::DeviceBusy)).can_reopen());
+        assert!(!PlaybackError::from(cpal::Error::new(ErrorKind::PermissionDenied)).can_reopen());
+        assert!(!PlaybackError::UnsupportedFormat("unknown".into()).can_reopen());
+    }
+
+    #[test]
+    fn a_lost_output_unblocks_a_waiting_decoder_and_reports_its_own_failure() {
+        use super::super::{cloud_playback, SessionSlot};
+        let token = SessionSlot::default().claim();
+        let shared = Arc::new(PlaybackShared::default());
+        shared.failure.set(PlaybackError::NoDevice).unwrap();
+        let playback = Playback {
+            shared,
+            sample_rate: 48_000,
+            output: None,
+        };
+        let (tx, rx) = mpsc::channel();
+        tx.send(1).unwrap();
+        assert!(cloud_playback::receive(&rx, &token, &playback).is_none());
+        assert!(!playback.push(&[1.0]));
+        let failure = Mutex::new(None);
+        cloud_playback::finish(&playback, &token, &failure, Some("truncated".into()));
+        assert_eq!(
+            failure.into_inner().unwrap(),
+            Some(PlaybackError::NoDevice.to_string())
+        );
+        assert!(token.is_cancelled());
+    }
+
+    #[test]
+    fn a_stop_during_device_loss_prevents_further_open_attempts() {
+        let shared = PlaybackShared::default();
+        let (tx, rx) = mpsc::channel();
+        output_event(ErrorKind::DeviceNotAvailable.into(), &tx);
+        let mut attempts = 0;
+        follow_output(&shared, ((), rx), || {
+            attempts += 1;
+            shared.stopped.store(true, Ordering::SeqCst);
+            Err(PlaybackError::NoDevice)
+        })
+        .unwrap();
+        assert_eq!(attempts, 1);
+    }
+
+    #[test]
+    #[ignore = "opens the real default output device and plays silence"]
+    fn silent_output_resumes_after_simulated_invalidation() {
+        let device = cpal::default_host().default_output_device().unwrap();
+        let default = device.default_output_config().unwrap();
+        let rate = default.sample_rate();
+        let buffer = Arc::new(OutputBuffer::default());
+        let shared = &buffer.shared;
+        let (tx, rx) = mpsc::channel();
+        let stream = start_stream(
+            &buffer,
+            device,
+            default.config(),
+            default.sample_format(),
+            tx.clone(),
+        )
+        .unwrap();
+        let worker_buffer = buffer.clone();
+        let reopened = Arc::new(AtomicBool::new(false));
+        let ready = reopened.clone();
+        let output = thread::spawn(move || {
+            follow_output(&worker_buffer.shared, (stream, rx), || {
+                let next = open_output(&worker_buffer, rate)?;
+                ready.store(true, Ordering::SeqCst);
+                Ok(next)
+            })
+            .unwrap();
+        });
+        let playback = Playback {
+            shared: shared.clone(),
+            sample_rate: rate,
+            output: Some(output),
+        };
+        playback.begin_piece();
+        playback.push(&vec![0.0; rate as usize]);
+        let start = Instant::now();
+        while shared.played.load(Ordering::SeqCst) == 0 {
+            assert!(start.elapsed() < STALL_TIMEOUT);
+            thread::sleep(POLL_INTERVAL);
+        }
+        output_event(ErrorKind::DeviceChanged.into(), &tx);
+        output_event(ErrorKind::StreamInvalidated.into(), &tx);
+        playback.mark_end_of_stream();
+        let token = super::super::SessionSlot::default().claim();
+        assert!(playback.wait_until_drained(&token).unwrap());
+        assert!(reopened.load(Ordering::SeqCst));
+        assert_eq!(shared.position(), Some((0, u64::from(rate))));
+    }
 
     #[test]
     fn the_current_piece_is_the_last_one_the_device_has_started_on() {
@@ -664,6 +938,16 @@ mod tests {
         shared
             .pushed
             .fetch_add(samples.len() as u64, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn a_network_wait_is_not_an_output_stall_but_a_gated_tail_must_play() {
+        let shared = gated_shared(3);
+        push(&shared, &[0.1]);
+        assert!(!shared.ready_to_play(0));
+        shared.ended.store(true, Ordering::SeqCst);
+        assert!(shared.ready_to_play(0));
+        assert!(!shared.ready_to_play(1));
     }
 
     #[test]

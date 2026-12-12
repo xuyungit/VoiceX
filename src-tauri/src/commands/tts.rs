@@ -70,11 +70,13 @@ pub async fn preview_tts(tts: State<'_, TtsController>, text: String) -> Result<
     tauri::async_runtime::spawn_blocking(move || controller.speak_preview(text))
         .await
         .map_err(|err| format!("Failed to start the preview: {err}"))?
-        .map_err(|err| err.to_string())
+        .map_err(|err| match err {
+            crate::tts::TtsError::Busy => err.code().to_string(),
+            _ => err.to_string(),
+        })
 }
 
-/// Stop whatever is being spoken. Used by the settings page to cancel a
-/// preview; the read hotkey has its own path into the same session.
+/// Only cancel a settings preview. The hotkey and tray control regular reads.
 #[tauri::command]
 pub async fn stop_tts(tts: State<'_, TtsController>) -> Result<(), String> {
     let controller = tts.inner().clone();

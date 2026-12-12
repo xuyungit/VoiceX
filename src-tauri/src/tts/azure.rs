@@ -178,13 +178,14 @@ fn synthesis_url(region: &str) -> String {
 }
 
 pub struct AzureBackend {
-    config: Mutex<AzureConfig>,
+    config: AzureConfig,
     /// Filled in by the decode thread once it owns the output device, so `stop`
     /// can cut the audio immediately instead of waiting for the network side to
     /// notice. Shared rather than copied: the handle does not exist yet when
     /// `start` returns.
     playback: Arc<Mutex<Option<PlaybackHandle>>>,
     speaking: Arc<AtomicBool>,
+    failure: Arc<Mutex<Option<String>>>,
     /// The current request's text as the pieces it was synthesized in,
     /// which is what `progress` reports on.
     pieces: Mutex<Vec<String>>,
@@ -193,25 +194,16 @@ pub struct AzureBackend {
 impl AzureBackend {
     pub fn new(config: AzureConfig) -> Self {
         Self {
-            config: Mutex::new(config),
+            config,
             playback: Arc::new(Mutex::new(None)),
             speaking: Arc::new(AtomicBool::new(false)),
+            failure: Arc::default(),
             pieces: Mutex::new(Vec::new()),
         }
     }
 
-    pub fn apply_config(&self, config: AzureConfig) {
-        if let Ok(mut slot) = self.config.lock() {
-            *slot = config;
-        }
-    }
-
     fn config(&self) -> Result<AzureConfig, TtsError> {
-        let config = self
-            .config
-            .lock()
-            .map(|slot| slot.clone())
-            .map_err(|_| TtsError::Backend("configuration is poisoned".to_string()))?;
+        let config = self.config.clone();
         if config.api_key.trim().is_empty() {
             return Err(TtsError::Backend("no API key configured".to_string()));
         }
@@ -262,6 +254,10 @@ impl TtsBackend for AzureBackend {
         }
     }
 
+    fn failure(&self) -> Option<String> {
+        self.failure.lock().ok()?.clone()
+    }
+
     fn audio_level(&self) -> Option<f32> {
         self.playback
             .lock()
@@ -308,7 +304,7 @@ impl AzureBackend {
         let (tx, rx) = mpsc::channel::<PieceStream>();
         // Lets the decode side tell "the provider failed" apart from "the audio
         // ended", which otherwise both look like a closed channel.
-        let network_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let network_error = self.failure.clone();
 
         let decode_token = token.clone();
         let decode_error = network_error.clone();
@@ -365,8 +361,7 @@ impl AzureBackend {
                     &http_token,
                 )
                 .await;
-                // Closing the piece is what lets the sink move on to the next.
-                drop(piece_tx);
+                // Publish errors before dropping the sender wakes the decoder.
                 match outcome {
                     Ok(true) => {}
                     // Cancelled, or the decoder hung up: synthesizing the

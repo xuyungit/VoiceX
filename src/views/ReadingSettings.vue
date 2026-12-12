@@ -126,7 +126,7 @@ const showSystemVoiceUnsupported = computed(
 const ttsProviderType = computed({
   get: () => settingsStore.settings.ttsProviderType,
   set: (value: ProviderValue) => {
-    void stopPreview()
+    if (previewSpeaking.value) void stopPreview()
     previewError.value = ''
     voiceLanguage.value = ''
     settingsStore.updateSetting('ttsProviderType', value)
@@ -183,6 +183,8 @@ const aliyunModelOptions = computed(() => [
 const aliyunTtsModel = computed({
   get: () => settingsStore.settings.aliyunTtsModel,
   set: (value: AliyunModel) => {
+    if (previewSpeaking.value) void stopPreview()
+    previewError.value = ''
     settingsStore.updateSetting('aliyunTtsModel', value)
     // The models have entirely separate voice tables.
     void loadVoices('aliyun')
@@ -801,9 +803,11 @@ async function togglePreview() {
     // The backend reads the voice parameters from the store, so the debounced
     // save has to land before the preview starts or it auditions stale values.
     await settingsStore.forceSaveSettings()
+    if (!previewSpeaking.value) return
     await invoke('preview_tts', { text: t('reading.previewText') })
   } catch (error) {
-    previewError.value = error instanceof Error ? error.message : String(error)
+    const message = error instanceof Error ? error.message : String(error)
+    previewError.value = message === 'tts_busy' ? t('reading.previewBusy') : message
     previewSpeaking.value = false
   } finally {
     previewLoading.value = false

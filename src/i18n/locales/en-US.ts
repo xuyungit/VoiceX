@@ -372,7 +372,7 @@ const enUS = {
   reading: {
     title: 'Reading',
     provider: 'Speech engine',
-    providerSub: 'Pick an engine, then adjust its voice and delivery; credential fields appear when needed',
+    providerSub: 'Changes to the engine, model and voice settings apply to the next reading.',
     ttsProvider: 'Engine',
     providerSystem: 'System voice',
     providerSystemUnsupported: 'System voice (macOS only)',
@@ -405,6 +405,7 @@ const enUS = {
     previewNote: 'Speaks a sample sentence with the current settings.',
     previewStop: 'Stop',
     previewText: 'This is the VoiceX speech preview, so you can check the voice and rate.',
+    previewBusy: 'Wait for the current reading to finish or stop it before previewing.',
     previewFailed: 'Preview failed',
     advanced: 'Advanced',
     advancedSub: 'You should rarely need these',

@@ -164,7 +164,7 @@ fn speech_rate_from_normalized(rate: Option<f32>) -> i32 {
 }
 
 pub struct VolcengineBackend {
-    config: Mutex<VolcengineConfig>,
+    config: VolcengineConfig,
     // Each read owns its error slot. A cancelled worker may finish after the next preview starts.
     last_failure: Mutex<Arc<Mutex<Option<String>>>>,
     /// Filled in by the decode thread once it owns the output device, so `stop`
@@ -181,7 +181,7 @@ pub struct VolcengineBackend {
 impl VolcengineBackend {
     pub fn new(config: VolcengineConfig) -> Self {
         Self {
-            config: Mutex::new(config),
+            config,
             last_failure: Mutex::default(),
             playback: Arc::new(Mutex::new(None)),
             speaking: Arc::new(AtomicBool::new(false)),
@@ -189,18 +189,8 @@ impl VolcengineBackend {
         }
     }
 
-    pub fn apply_config(&self, config: VolcengineConfig) {
-        if let Ok(mut slot) = self.config.lock() {
-            *slot = config;
-        }
-    }
-
     fn config(&self) -> Result<VolcengineConfig, TtsError> {
-        let config = self
-            .config
-            .lock()
-            .map(|slot| slot.clone())
-            .map_err(|_| TtsError::Backend("configuration is poisoned".to_string()))?;
+        let config = self.config.clone();
         if config.api_key.trim().is_empty() {
             return Err(TtsError::Backend("no API key configured".to_string()));
         }
@@ -214,11 +204,7 @@ impl TtsBackend for VolcengineBackend {
     }
 
     fn list_voices(&self) -> Result<Vec<TtsVoice>, TtsError> {
-        let config = self
-            .config
-            .lock()
-            .map_err(|_| TtsError::Backend("configuration is poisoned".into()))?;
-        Ok(config.model.list_voices())
+        Ok(self.config.model.list_voices())
     }
 
     fn start(&self, request: TtsRequest, token: CancelToken) -> Result<(), TtsError> {

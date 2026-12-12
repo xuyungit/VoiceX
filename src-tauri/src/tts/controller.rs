@@ -14,7 +14,7 @@ use std::thread;
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::aliyun::{self, AliyunBackend, AliyunConfig};
-use super::azure::{self, AzureBackend, AzureConfig};
+use super::azure::{AzureBackend, AzureConfig};
 use super::clipboard_text;
 use super::edge::EdgeBackend;
 use super::llm_stage::{self, LlmStageError};
@@ -214,6 +214,17 @@ fn is_cloud_provider(provider: &str) -> bool {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SpeechOrigin {
+    Read,
+    Preview,
+}
+
+struct ActiveSpeech {
+    origin: SpeechOrigin,
+    backend: Arc<dyn TtsBackend>,
+}
+
 #[derive(Default)]
 struct ControllerInner {
     work_gate: crate::work_gate::WorkGate,
@@ -223,17 +234,9 @@ struct ControllerInner {
     /// Spoken Content / Siri voice via `/usr/bin/say`. Used when the system
     /// provider is selected and the voice id is empty. Absent on other platforms.
     say: Mutex<Option<Arc<dyn TtsBackend>>>,
-    /// Kept as their concrete types so credentials can be re-applied without
-    /// rebuilding them — the settings page changes them while the app runs.
-    volcengine: Mutex<Option<Arc<VolcengineBackend>>>,
-    aliyun: Mutex<Option<Arc<AliyunBackend>>>,
-    mimo: Mutex<Option<Arc<MimoBackend>>>,
-    deepseek: Mutex<Option<Arc<DeepSeekBackend>>>,
-    azure: Mutex<Option<Arc<AzureBackend>>>,
-    edge: Mutex<Option<Arc<EdgeBackend>>>,
-    /// Whichever backend owns the current session. `stop` has to reach that
-    /// one, not whichever provider the settings happen to name right now.
-    active: Mutex<Option<Arc<dyn TtsBackend>>>,
+    /// Claiming a session and selecting its stop target must be atomic with
+    /// respect to a late stop from the settings page.
+    active: Mutex<Option<ActiveSpeech>>,
     /// Owns the whole read-and-speak lifetime, from the moment a read starts
     /// until speech ends, fails, or is stopped. One flag, one owner — the
     /// previous split between a `reading` bool and the backend's own state had
@@ -286,38 +289,6 @@ impl TtsController {
             if let Ok(mut slot) = self.inner.say.lock() {
                 *slot = Some(say);
             }
-        }
-
-        // Built unconditionally: they are network-only, so they work wherever
-        // the app runs, including where there is no system voice at all.
-        if let Ok(mut slot) = self.inner.volcengine.lock() {
-            let config = VolcengineConfig::from_settings(&AppSettings::default());
-            *slot = Some(Arc::new(VolcengineBackend::new(config)));
-        }
-        if let Ok(mut slot) = self.inner.aliyun.lock() {
-            *slot = Some(Arc::new(AliyunBackend::new(AliyunConfig {
-                api_key: String::new(),
-                model: aliyun::default_model().to_string(),
-                instruction: String::new(),
-            })));
-        }
-        if let Ok(mut slot) = self.inner.mimo.lock() {
-            *slot = Some(Arc::new(MimoBackend::new(MimoConfig {
-                api_key: String::new(),
-                instruction: String::new(),
-            })));
-        }
-        if let Ok(mut slot) = self.inner.deepseek.lock() {
-            *slot = Some(Arc::new(DeepSeekBackend::new()));
-        }
-        if let Ok(mut slot) = self.inner.edge.lock() {
-            *slot = Some(Arc::new(EdgeBackend::new()));
-        }
-        if let Ok(mut slot) = self.inner.azure.lock() {
-            *slot = Some(Arc::new(AzureBackend::new(AzureConfig {
-                api_key: String::new(),
-                region: azure::DEFAULT_REGION.to_string(),
-            })));
         }
     }
 
@@ -532,79 +503,27 @@ impl TtsController {
         self.inner.app.lock().ok().and_then(|slot| slot.clone())
     }
 
-    /// Resolve a backend by provider name, applying its credentials.
-    ///
-    /// `provider` is passed in rather than read from `settings` because the
-    /// settings page asks about a provider the user just picked, which the
-    /// debounced save has not written yet. Reading it from the store there
-    /// would answer about the *previous* provider.
-    ///
-    /// Falls back to the system voice when the cloud provider is selected but
-    /// unavailable, rather than refusing to speak — but says so in the log, so
-    /// "why does it sound like the local voice" has an answer.
+    /// A read, a preview and a voice-list query each own their cloud backend.
+    /// In particular a picker refresh while the LLM is working must never
+    /// replace the model, credentials or instructions used at speak time.
     fn backend_for(
         &self,
         provider: &str,
         settings: Option<&AppSettings>,
     ) -> Option<Arc<dyn TtsBackend>> {
-        match provider {
-            PROVIDER_EDGE => {
-                // An unavailable Edge backend is visible, never a system-voice fallback.
-                return self.inner.edge.lock().ok().and_then(|slot| slot.clone())
-                    .map(|backend| backend as Arc<dyn TtsBackend>);
-            }
-            PROVIDER_VOLCENGINE => {
-                let cloud = self
-                    .inner
-                    .volcengine
-                    .lock()
-                    .ok()
-                    .and_then(|slot| slot.clone());
-                if let (Some(cloud), Some(settings)) = (cloud, settings) {
-                    cloud.apply_config(VolcengineConfig::from_settings(settings));
-                    return Some(cloud as Arc<dyn TtsBackend>);
-                }
-                log_event("backend_fallback", &[("provider", provider.to_string())]);
-            }
-            PROVIDER_ALIYUN => {
-                let cloud = self.inner.aliyun.lock().ok().and_then(|slot| slot.clone());
-                if let (Some(cloud), Some(settings)) = (cloud, settings) {
-                    // The model has to be applied here and not only at speak
-                    // time: it decides which voice list the settings page shows
-                    // and which text limit the truncation uses.
-                    cloud.apply_config(AliyunConfig::from_settings(settings));
-                    return Some(cloud as Arc<dyn TtsBackend>);
-                }
-                log_event("backend_fallback", &[("provider", provider.to_string())]);
-            }
+        Some(match provider {
+            PROVIDER_EDGE => Arc::new(EdgeBackend::new()),
+            PROVIDER_VOLCENGINE => Arc::new(VolcengineBackend::new(
+                VolcengineConfig::from_settings(settings?),
+            )),
+            PROVIDER_ALIYUN => Arc::new(AliyunBackend::new(AliyunConfig::from_settings(settings?))),
             PROVIDER_DEEPSEEK => {
-                let cloud = self.inner.deepseek.lock().ok().and_then(|slot| slot.clone());
-                if let (Some(cloud), Some(settings)) = (cloud, settings) {
-                    cloud.apply_key(&settings.llm_deepseek_api_key);
-                    return Some(cloud as Arc<dyn TtsBackend>);
-                }
-                return None;
+                Arc::new(DeepSeekBackend::new(settings?.llm_deepseek_api_key.clone()))
             }
-            PROVIDER_MIMO => {
-                let cloud = self.inner.mimo.lock().ok().and_then(|slot| slot.clone());
-                if let (Some(cloud), Some(settings)) = (cloud, settings) {
-                    cloud.apply_config(MimoConfig::from_settings(settings));
-                    return Some(cloud as Arc<dyn TtsBackend>);
-                }
-                log_event("backend_fallback", &[("provider", provider.to_string())]);
-            }
-            PROVIDER_AZURE => {
-                let cloud = self.inner.azure.lock().ok().and_then(|slot| slot.clone());
-                if let (Some(cloud), Some(settings)) = (cloud, settings) {
-                    cloud.apply_config(AzureConfig::from_settings(settings));
-                    return Some(cloud as Arc<dyn TtsBackend>);
-                }
-                log_event("backend_fallback", &[("provider", provider.to_string())]);
-            }
-            _ => {}
-        }
-
-        self.system_backend(settings)
+            PROVIDER_MIMO => Arc::new(MimoBackend::new(MimoConfig::from_settings(settings?))),
+            PROVIDER_AZURE => Arc::new(AzureBackend::new(AzureConfig::from_settings(settings?))),
+            _ => return self.system_backend(settings),
+        })
     }
 
     /// Local speak path: empty voice id uses `say` (Siri / Spoken Content);
@@ -621,15 +540,20 @@ impl TtsController {
         self.inner.system.lock().ok().and_then(|slot| slot.clone())
     }
 
-    /// The backend that owns the session right now, for stopping it.
-    fn active_backend(&self) -> Option<Arc<dyn TtsBackend>> {
-        self.inner.active.lock().ok().and_then(|slot| slot.clone())
-    }
-
-    fn set_active_backend(&self, backend: Option<Arc<dyn TtsBackend>>) {
-        if let Ok(mut slot) = self.inner.active.lock() {
-            *slot = backend;
+    fn claim_speech(
+        &self,
+        origin: SpeechOrigin,
+        backend: Arc<dyn TtsBackend>,
+    ) -> Result<super::CancelToken, TtsError> {
+        let mut active = self.inner.active.lock().unwrap();
+        if self.inner.session.is_active() {
+            return Err(TtsError::Busy);
         }
+        let token = self
+            .claim_read()
+            .ok_or_else(|| TtsError::Backend("dictation is active".into()))?;
+        *active = Some(ActiveSpeech { origin, backend });
+        Ok(token)
     }
 
     fn dictation_active(&self) -> bool {
@@ -709,7 +633,7 @@ impl TtsController {
     /// Deliberately skips the selection reader: the settings page needs to
     /// audition rate, pitch and voice without a foreground app or a selection.
     /// It shares the session slot with reading, so the read hotkey stops a
-    /// preview and a second click supersedes the first.
+    /// preview. A preview cannot take over a read, even during preparation.
     ///
     /// Allowed even when the master switch is off — auditioning a voice before
     /// turning the feature on is the point of the button.
@@ -738,10 +662,7 @@ impl TtsController {
             return Err(TtsError::Backend("nothing to preview".to_string()));
         }
 
-        let token = self
-            .claim_read()
-            .ok_or_else(|| TtsError::Backend("dictation is active".into()))?;
-        self.set_active_backend(Some(backend.clone()));
+        let token = self.claim_speech(SpeechOrigin::Preview, backend.clone())?;
         log_event(
             "speak_start",
             &[
@@ -777,7 +698,7 @@ impl TtsController {
     /// page — so this is the only signal the page can act on.
     fn spawn_preview_watcher(&self, backend: Arc<dyn TtsBackend>, token: super::CancelToken) {
         let Some(app) = self.app() else { return };
-        let session = self.inner.session.clone();
+        let controller = self.clone();
 
         thread::Builder::new()
             .name("voicex-tts-preview".to_string())
@@ -785,11 +706,19 @@ impl TtsController {
                 while !token.is_cancelled() {
                     thread::sleep(HUD_POLL);
                 }
-                // A newer read/preview owns the UI now.
-                if session.is_active() {
-                    return;
+                // A new preview owns the button. A new regular read does not.
+                let newer_preview = controller
+                    .inner
+                    .active
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|speech| {
+                        speech.origin == SpeechOrigin::Preview && controller.is_active()
+                    });
+                if !newer_preview {
+                    let _ = app.emit("tts:preview_ended", backend.failure());
                 }
-                let _ = app.emit("tts:preview_ended", backend.failure());
             })
             .expect("failed to spawn the preview watcher");
     }
@@ -888,6 +817,17 @@ impl TtsController {
     }
 
     pub fn stop(&self, reason: StopReason) {
+        let mut active = self.inner.active.lock().unwrap();
+        // The settings command may arrive after a preview has already
+        // finished and a hotkey has claimed the slot for a real read.
+        if reason == StopReason::Ui
+            && !active
+                .as_ref()
+                .is_some_and(|speech| speech.origin == SpeechOrigin::Preview)
+        {
+            return;
+        }
+
         // Dictation is about to show the same HUD window, so the reading driver
         // must not hide it on the way out. This has to happen before the
         // release below — the driver leaves its loop the moment the slot goes
@@ -906,7 +846,7 @@ impl TtsController {
 
         log_event("speak_stop", &[("reason", reason.as_str().to_string())]);
 
-        let Some(backend) = self.active_backend() else {
+        let Some(ActiveSpeech { backend, .. }) = active.take() else {
             return;
         };
         match backend.stop() {
@@ -998,7 +938,7 @@ impl TtsController {
         let piece_limit = caption_piece_limit(captions_enabled);
         let captions = piece_limit.is_some() && backend.reports_progress();
 
-        let Some(token) = self.claim_read() else {
+        let Ok(token) = self.claim_speech(SpeechOrigin::Read, backend.clone()) else {
             return;
         };
         self.announce_read();
@@ -1007,7 +947,6 @@ impl TtsController {
         // read is over: the token stops owning the session when the backend
         // hands it back, or when a stop or a newer read takes it away.
         let stats_token = token.clone();
-        self.set_active_backend(Some(backend.clone()));
         let failure: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let stage_phase = Arc::new(Mutex::new(ReadingPhase::Preparing));
         let from_clipboard = Arc::new(AtomicBool::new(false));
@@ -1692,6 +1631,60 @@ mod tests {
         is_cloud_provider, validate_read_settings, voice_request, StopReason, TtsController,
     };
     use crate::commands::settings::AppSettings;
+
+    #[test]
+    fn changing_the_voice_picker_model_cannot_reconfigure_a_pending_read() {
+        let controller = TtsController::default();
+        let mut settings = AppSettings {
+            tts_provider_type: "aliyun".into(),
+            aliyun_tts_model: super::aliyun::MODEL_QWEN3.into(),
+            ..AppSettings::default()
+        };
+        let read = controller.backend_for("aliyun", Some(&settings)).unwrap();
+        let token = controller
+            .claim_speech(super::SpeechOrigin::Read, read.clone())
+            .unwrap();
+
+        // While the LLM is still preparing text, the voice picker requests a
+        // model that accepts only custom voices.
+        settings.aliyun_tts_model = super::aliyun::MODEL_COSYVOICE_V35.into();
+        let picker = controller.backend_for("aliyun", Some(&settings)).unwrap();
+        assert!(picker.custom_voice_only());
+        assert!(!read.custom_voice_only());
+        assert!(read
+            .list_voices()
+            .unwrap()
+            .iter()
+            .any(|voice| voice.id == "Cherry"));
+        assert!(!token.is_cancelled());
+    }
+
+    #[test]
+    fn a_preview_cannot_take_or_stop_a_regular_read() {
+        use super::{SpeechOrigin, TtsError};
+        let controller = TtsController::default();
+        let backend = || controller.backend_for("edge", None).unwrap();
+        let preview = controller
+            .claim_speech(SpeechOrigin::Preview, backend())
+            .unwrap();
+        controller.stop(StopReason::Ui);
+        assert!(preview.is_cancelled());
+
+        let read = controller
+            .claim_speech(SpeechOrigin::Read, backend())
+            .unwrap();
+        controller.stop(StopReason::Ui);
+        assert!(matches!(
+            controller.claim_speech(SpeechOrigin::Preview, backend()),
+            Err(TtsError::Busy)
+        ));
+        assert!(!read.is_cancelled());
+        controller.stop(StopReason::Escape);
+        assert!(read.is_cancelled());
+        assert!(controller
+            .claim_speech(SpeechOrigin::Preview, backend())
+            .is_ok());
+    }
 
     #[test]
     fn edge_translation_override_preserves_reading_parameters() {
