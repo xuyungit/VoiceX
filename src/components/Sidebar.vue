@@ -3,12 +3,11 @@ import { useRouter, useRoute } from 'vue-router'
 import { computed, h } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { NDropdown, NTooltip } from 'naive-ui'
-import LanguageSwitcher from './LanguageSwitcher.vue'
-import { useSettingsStore } from '../stores/settings'
+import SegmentedControl from './SegmentedControl.vue'
+import { useSetting, useSettingsStore } from '../stores/settings'
 import { usePermissionsStore } from '../stores/permissions'
 import { useUpdatesStore } from '../stores/updates'
 import type { UiTheme } from '../theme'
-import type { UiLanguage } from '../i18n'
 
 const router = useRouter()
 const route = useRoute()
@@ -48,9 +47,7 @@ function setTheme(key: string | number) {
   settingsStore.updateSetting('uiTheme', key as UiTheme)
 }
 
-function setLanguage(value: UiLanguage) {
-  settingsStore.updateSetting('uiLanguage', value)
-}
+const language = useSetting('uiLanguage')
 
 interface NavItem {
   path: string
@@ -188,7 +185,16 @@ function navigateTo(path: string) {
     </div>
 
     <div class="sidebar-footer">
-      <LanguageSwitcher :model-value="settingsStore.settings.uiLanguage" @update:model-value="setLanguage" />
+      <SegmentedControl
+        v-model="language"
+        class="language-switcher"
+        :label="t('appearance.language')"
+        :options="[
+          { value: 'system', label: t('appearance.languageAuto') },
+          { value: 'zh-CN', label: '中文' },
+          { value: 'en-US', label: 'EN' }
+        ]"
+      />
       <NDropdown trigger="click" placement="top-end" :options="themeOptions" :value="currentTheme" @select="setTheme">
         <span>
           <NTooltip placement="top" :delay="400">

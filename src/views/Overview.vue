@@ -2,7 +2,7 @@
 import { onMounted, computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { NEmpty } from 'naive-ui'
-import { useHistoryStore, type AppUsageRange, type AppUsageStat, type ModelUsageItem, type OverviewScope } from '../stores/history'
+import { useHistoryStore, type AppUsageRange, type AppUsageStat, type ModelUsageItem } from '../stores/history'
 import { useSettingsStore } from '../stores/settings'
 import { useSyncStore } from '../stores/sync'
 import { formatDictationHotkey } from '../utils/hotkey'
@@ -16,6 +16,7 @@ import {
 } from '../utils/activityGrid'
 import PermissionSetupCard from '../components/PermissionSetupCard.vue'
 import AppIcon from '../components/AppIcon.vue'
+import SegmentedControl from '../components/SegmentedControl.vue'
 
 type OverviewTab = 'core' | 'insights'
 type AppSortBy = 'count' | 'chars' | 'duration'
@@ -277,18 +278,18 @@ function onCellLeave() {
   hoveredCell.value = null
 }
 
-const timeRanges: Array<{ value: AppUsageRange; labelKey: string }> = [
-  { value: 'today', labelKey: 'overview.rangeToday' },
-  { value: 'week', labelKey: 'overview.rangeWeek' },
-  { value: 'month', labelKey: 'overview.rangeMonth' },
-  { value: 'all', labelKey: 'overview.rangeAll' },
-]
+const timeRanges = computed<Array<{ value: AppUsageRange; label: string }>>(() => [
+  { value: 'today', label: t('overview.rangeToday') },
+  { value: 'week', label: t('overview.rangeWeek') },
+  { value: 'month', label: t('overview.rangeMonth') },
+  { value: 'all', label: t('overview.rangeAll') },
+])
 
-const sortOptions: Array<{ value: AppSortBy; labelKey: string }> = [
-  { value: 'count', labelKey: 'overview.sortByCount' },
-  { value: 'chars', labelKey: 'overview.sortByChars' },
-  { value: 'duration', labelKey: 'overview.sortByDuration' },
-]
+const sortOptions = computed<Array<{ value: AppSortBy; label: string }>>(() => [
+  { value: 'count', label: t('overview.sortByCount') },
+  { value: 'chars', label: t('overview.sortByChars') },
+  { value: 'duration', label: t('overview.sortByDuration') },
+])
 
 function metricValue(item: AppUsageStat, sortBy: AppSortBy): number {
   if (sortBy === 'chars') return item.totalCharacters
@@ -352,10 +353,6 @@ function secondaryAppMetric(item: AppUsageStat): string {
 
 function showAppSubKey(item: AppUsageStat): boolean {
   return item.appKey.trim().toLowerCase() !== item.appName.trim().toLowerCase()
-}
-
-function selectOverviewScope(scope: OverviewScope) {
-  void historyStore.setOverviewScope(scope)
 }
 
 function formatPlatformLabel(platform: string): string {
@@ -425,46 +422,25 @@ onMounted(() => historyStore.loadStats())
       <div class="header-top">
         <h1 class="page-title">{{ t('overview.title') }}</h1>
         <div class="header-controls">
-          <div class="segmented-control compact" role="group" :aria-label="t('overview.scopeAllDevices')">
-            <button
-              type="button"
-              class="segmented-item"
-              :class="{ active: historyStore.overviewScope === 'all' }"
-              @click="selectOverviewScope('all')"
-            >
-              {{ t('overview.scopeAllDevices') }}
-            </button>
-            <button
-              type="button"
-              class="segmented-item"
-              :class="{ active: historyStore.overviewScope === 'local' }"
-              @click="selectOverviewScope('local')"
-            >
-              {{ t('overview.scopeLocalOnly') }}
-            </button>
-          </div>
-          <div class="segmented-control" role="tablist" :aria-label="t('overview.title')">
-            <button
-              type="button"
-              role="tab"
-              class="segmented-item"
-              :class="{ active: activeTab === 'core' }"
-              :aria-selected="activeTab === 'core'"
-              @click="activeTab = 'core'"
-            >
-              {{ t('overview.tabCore') }}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              class="segmented-item"
-              :class="{ active: activeTab === 'insights' }"
-              :aria-selected="activeTab === 'insights'"
-              @click="activeTab = 'insights'"
-            >
-              {{ t('overview.tabActivityAndApps') }}
-            </button>
-          </div>
+          <SegmentedControl
+            class="compact"
+            :label="t('overview.scope')"
+            :model-value="historyStore.overviewScope"
+            :options="[
+              { value: 'all', label: t('overview.scopeAllDevices') },
+              { value: 'local', label: t('overview.scopeLocalOnly') }
+            ]"
+            @update:model-value="historyStore.setOverviewScope"
+          />
+          <SegmentedControl
+            v-model="activeTab"
+            panel-id="overview-content"
+            :label="t('overview.title')"
+            :options="[
+              { value: 'core', label: t('overview.tabCore') },
+              { value: 'insights', label: t('overview.tabActivityAndApps') }
+            ]"
+          />
         </div>
       </div>
 
@@ -490,7 +466,7 @@ onMounted(() => historyStore.loadStats())
 
     <PermissionSetupCard />
 
-    <template v-if="activeTab === 'core'">
+    <div v-if="activeTab === 'core'" id="overview-content" role="tabpanel" aria-labelledby="overview-content-core" tabindex="0">
       <section v-for="section in statSections" :key="section.title" class="stat-section">
         <h2 class="section-title">{{ section.title }}</h2>
         <div class="surface-card stat-panel">
@@ -530,31 +506,22 @@ onMounted(() => historyStore.loadStats())
           {{ t('overview.viewActivityAndApps') }} →
         </button>
       </section>
-    </template>
+    </div>
 
-    <template v-else>
+    <div v-else id="overview-content" role="tabpanel" aria-labelledby="overview-content-insights" tabindex="0">
       <section class="insights-section">
         <div class="insights-header">
           <h2 class="section-title">{{ t('overview.activitySection') }}</h2>
           <div class="insights-controls">
-            <div class="segmented-control compact">
-              <button
-                type="button"
-                class="segmented-item"
-                :class="{ active: activityMetric === 'chars' }"
-                @click="activityMetric = 'chars'"
-              >
-                {{ t('overview.metricChars') }}
-              </button>
-              <button
-                type="button"
-                class="segmented-item"
-                :class="{ active: activityMetric === 'count' }"
-                @click="activityMetric = 'count'"
-              >
-                {{ t('overview.metricCount') }}
-              </button>
-            </div>
+            <SegmentedControl
+              v-model="activityMetric"
+              class="compact"
+              :label="t('overview.activitySection')"
+              :options="[
+                { value: 'chars', label: t('overview.metricChars') },
+                { value: 'count', label: t('overview.metricCount') }
+              ]"
+            />
             <div class="mode-links">
               <button
                 type="button"
@@ -633,30 +600,19 @@ onMounted(() => historyStore.loadStats())
         <div class="insights-header">
           <h2 class="section-title">{{ t('overview.appDistributionSection') }}</h2>
           <div class="insights-controls">
-            <div class="segmented-control compact">
-              <button
-                v-for="item in timeRanges"
-                :key="item.value"
-                type="button"
-                class="segmented-item"
-                :class="{ active: historyStore.appUsageRange === item.value }"
-                @click="historyStore.setAppUsageRange(item.value)"
-              >
-                {{ t(item.labelKey) }}
-              </button>
-            </div>
-            <div class="segmented-control compact">
-              <button
-                v-for="opt in sortOptions"
-                :key="opt.value"
-                type="button"
-                class="segmented-item"
-                :class="{ active: appSortBy === opt.value }"
-                @click="appSortBy = opt.value"
-              >
-                {{ t(opt.labelKey) }}
-              </button>
-            </div>
+            <SegmentedControl
+              class="compact"
+              :label="t('overview.usagePeriod')"
+              :model-value="historyStore.appUsageRange"
+              :options="timeRanges"
+              @update:model-value="historyStore.setAppUsageRange"
+            />
+            <SegmentedControl
+              v-model="appSortBy"
+              class="compact"
+              :label="t('overview.usageSort')"
+              :options="sortOptions"
+            />
           </div>
         </div>
 
@@ -734,24 +690,15 @@ onMounted(() => historyStore.loadStats())
         <div class="insights-header">
           <h2 class="section-title">{{ t('overview.modelUsageSection') }}</h2>
           <div class="insights-controls">
-            <div class="segmented-control compact">
-              <button
-                type="button"
-                class="segmented-item"
-                :class="{ active: modelKindTab === 'asr' }"
-                @click="modelKindTab = 'asr'"
-              >
-                {{ t('overview.modelKindAsr') }}
-              </button>
-              <button
-                type="button"
-                class="segmented-item"
-                :class="{ active: modelKindTab === 'llm' }"
-                @click="modelKindTab = 'llm'"
-              >
-                {{ t('overview.modelKindLlm') }}
-              </button>
-            </div>
+            <SegmentedControl
+              v-model="modelKindTab"
+              class="compact"
+              :label="t('overview.modelUsageSection')"
+              :options="[
+                { value: 'asr', label: t('overview.modelKindAsr') },
+                { value: 'llm', label: t('overview.modelKindLlm') }
+              ]"
+            />
           </div>
         </div>
 
@@ -789,7 +736,7 @@ onMounted(() => historyStore.loadStats())
           </div>
         </div>
       </section>
-    </template>
+    </div>
   </div>
 </template>
 
@@ -813,36 +760,10 @@ onMounted(() => historyStore.loadStats())
   flex-wrap: wrap;
 }
 
-.segmented-control {
-  display: inline-flex;
-  padding: 2px;
-  border-radius: var(--radius-md);
-  background: var(--color-bg-secondary);
-  border: 1px solid var(--color-border);
-  gap: 2px;
-}
-
-.segmented-item {
-  padding: 4px 12px;
-  border-radius: 6px;
-  font-size: var(--font-sm);
-  font-weight: 500;
-  color: var(--color-text-secondary);
-  transition: background-color var(--transition-fast), color var(--transition-fast);
-}
-
-.segmented-control.compact .segmented-item {
-  padding: 3px 9px;
-  font-size: var(--font-xs);
-}
-
-.segmented-item:hover {
-  color: var(--color-text-primary);
-}
-
-.segmented-item.active {
-  background: var(--color-bg-tertiary);
-  color: var(--color-text-primary);
+[role="tabpanel"] {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
 }
 
 .status-bar {

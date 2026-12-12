@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { NInput, NSwitch, NButton, useDialog, useMessage } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
+import SegmentedControl from '../components/SegmentedControl.vue'
 import { createCopyText } from '../utils/clipboard'
 import { useSettingsStore } from '../stores/settings'
 import { useSyncStore, type DeviceInviteResult } from '../stores/sync'
@@ -271,31 +272,20 @@ onMounted(async () => {
       :help="setupMode === 'join' ? t('sync.modeJoinHint') : t('sync.modeSetupHint')"
     >
       <template #extra>
-        <div class="mode-switch" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            class="mode-switch-item"
-            :class="{ active: setupMode === 'join' }"
-            :aria-selected="setupMode === 'join'"
-            @click="setupMode = 'join'; pairError = null"
-          >
-            {{ t('sync.modeJoinExisting') }}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="mode-switch-item"
-            :class="{ active: setupMode === 'setup' }"
-            :aria-selected="setupMode === 'setup'"
-            @click="setupMode = 'setup'; pairError = null"
-          >
-            {{ t('sync.modeFirstSetup') }}
-          </button>
-        </div>
+        <SegmentedControl
+          class="mode-switch"
+          panel-id="sync-setup"
+          :label="t('sync.v2SectionTitle')"
+          :model-value="setupMode"
+          :options="[
+            { value: 'join', label: t('sync.modeJoinExisting') },
+            { value: 'setup', label: t('sync.modeFirstSetup') }
+          ]"
+          @update:model-value="setupMode = $event; pairError = null"
+        />
       </template>
 
-      <template v-if="setupMode === 'join'">
+      <div v-if="setupMode === 'join'" id="sync-setup" role="tabpanel" aria-labelledby="sync-setup-join">
         <SettingRow :label="t('sync.syncCode')" stacked>
           <NInput
             v-model:value="inviteCodeInput"
@@ -326,9 +316,9 @@ onMounted(async () => {
             {{ t('sync.joinSyncGroup') }}
           </NButton>
         </SettingRow>
-      </template>
+      </div>
 
-      <template v-else>
+      <div v-else id="sync-setup" role="tabpanel" aria-labelledby="sync-setup-setup">
         <SettingRow :label="t('sync.serverUrl')" :help="t('sync.serverUrlExample')">
           <NInput v-model:value="serverUrlInput" placeholder="https://sync.example.com" />
         </SettingRow>
@@ -371,7 +361,7 @@ onMounted(async () => {
             </NButton>
           </div>
         </SettingRow>
-      </template>
+      </div>
     </SettingsSection>
 
     <template v-else>
@@ -508,31 +498,9 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.mode-switch {
-  display: inline-flex;
-  padding: 2px;
-  border-radius: 8px;
-  background: var(--color-bg-tertiary);
-  border: 1px solid var(--color-border);
-  gap: 2px;
-}
-
-.mode-switch-item {
-  border: none;
-  background: transparent;
-  color: var(--color-text-secondary);
-  font-size: var(--font-xs);
-  font-weight: 500;
-  padding: 4px 10px;
-  border-radius: 6px;
-  cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-
-.mode-switch-item.active {
-  background: var(--color-bg-primary);
-  color: var(--color-text-primary);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+/* The panel groups ordinary rows, so it needs no extra callout margins. */
+#sync-setup {
+  margin: 0;
 }
 
 .setup-footer-actions {
