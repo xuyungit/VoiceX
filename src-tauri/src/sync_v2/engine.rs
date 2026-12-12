@@ -9,6 +9,7 @@ use chrono::Utc;
 use futures_util::StreamExt;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,7 +19,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use voicex_sync_protocol::{
     selfhost_space_id, stats_object_id, DeviceUpdateRequest, EditKind, EnvelopeStatus,
-    EnvelopeSubmission, PairRedeemRequest, PushEnvelopesRequest, SyncDomain, DEFAULT_PULL_LIMIT,
+    EnvelopeSubmission, PairRedeemRequest, PushEnvelopesRequest, PushEnvelopesResponse, SyncDomain, DEFAULT_PULL_LIMIT,
     MAX_PUSH_BATCH_LEN, MAX_PUSH_BODY_BYTES,
 };
 
@@ -564,6 +565,65 @@ fn active_scope_version(conn: &Connection, space_id: &str) -> Result<Option<i64>
     .map_err(StorageError::from)
 }
 
+/// Commit all outcomes of one attempt together. Only callers holding the
+/// original batch choose IDs. A response must never supply a DELETE target.
+fn record_outbox_attempt<'a>(
+    conn: &Connection,
+    space_id: &str,
+    outcomes: impl IntoIterator<Item = (&'a str, Result<(), &'a str>)>,
+) -> Result<usize, StorageError> {
+    let tx = conn.unchecked_transaction()?;
+    let mut confirmed = 0;
+    for (op_id, outcome) in outcomes {
+        match outcome {
+            Ok(()) => {
+                tx.execute(
+                    "DELETE FROM sync_outbox_ops WHERE space_id = ?1 AND op_id = ?2",
+                    params![space_id, op_id],
+                )?;
+                confirmed += 1;
+            }
+            Err(message) => {
+                tx.execute(
+                    "UPDATE sync_outbox_ops SET attempt_count = attempt_count + 1, last_error = ?3
+                     WHERE space_id = ?1 AND op_id = ?2",
+                    params![space_id, op_id, message],
+                )?;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(confirmed)
+}
+
+fn apply_outbox_reply(
+    conn: &Connection,
+    space_id: &str,
+    sent: &[EnvelopeSubmission],
+    response: &PushEnvelopesResponse,
+) -> Result<usize, StorageError> {
+    let confirmed: HashSet<_> = response
+        .results
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.status,
+                EnvelopeStatus::Accepted | EnvelopeStatus::Duplicate
+            )
+        })
+        .map(|r| r.op_id.as_str())
+        .collect();
+    let outcomes = sent.iter().map(|op| {
+        let id = op.op_id.as_str();
+        let status = confirmed
+            .contains(id)
+            .then_some(())
+            .ok_or("Operation not acknowledged by sync server");
+        (id, status)
+    });
+    record_outbox_attempt(conn, space_id, outcomes)
+}
+
 async fn run_sync_cycle_inner<F, T>(
     with_conn: &F,
     space: &SyncSpaceRecord,
@@ -578,7 +638,7 @@ where
     T: SyncTransport,
 {
     let mut summary = SyncCycleSummary::default();
-    let mut non_fatal_oversized_errors: Vec<String> = Vec::new();
+    let mut non_fatal_errors: Vec<String> = Vec::new();
     let cycle_scope_version = space.scope_version;
     let knowledge_scopes = with_db_value(with_conn, |conn| {
         super::knowledge::mask(conn, &space.space_id)
@@ -828,7 +888,7 @@ where
             };
             let est = estimate_submission_json_bytes(&sub);
             if est > MAX_SAFE_PUSH_BODY_BYTES {
-                non_fatal_oversized_errors.push(format!(
+                non_fatal_errors.push(format!(
                     "Stats shard '{}' (rev {}) exceeds 2 MiB server limit ({} bytes)",
                     shard_key, rev, est
                 ));
@@ -895,7 +955,7 @@ where
     // 3. Push pending outbox history/edit ops in byte- and count-bounded batches,
     //    verifying `scope_version` before mutating queue or sending (S5, S9).
     let scope = space.scope_config();
-    loop {
+    'outbox: loop {
         if !scope_is_current()? {
             break;
         }
@@ -972,7 +1032,7 @@ where
                     "{OVERSIZED_ERROR_PREFIX} op '{}' (record '{}') exceeds 2 MiB server limit ({} bytes)",
                     op_id, record_id, est
                 );
-                non_fatal_oversized_errors.push(msg.clone());
+                non_fatal_errors.push(msg.clone());
                 oversized_ops.push((op_id.clone(), msg));
                 continue;
             }
@@ -980,15 +1040,14 @@ where
         }
 
         if !oversized_ops.is_empty() {
-            with_conn(&|conn| {
-                let tx = conn.unchecked_transaction()?;
-                for (op_id, err_text) in &oversized_ops {
-                    tx.execute(
-                        "UPDATE sync_outbox_ops SET attempt_count = attempt_count + 1, last_error = ?2 WHERE op_id = ?1",
-                        params![op_id, err_text],
-                    )?;
-                }
-                tx.commit().map_err(StorageError::from)
+            with_db_value(with_conn, |conn| {
+                record_outbox_attempt(
+                    conn,
+                    &space.space_id,
+                    oversized_ops
+                        .iter()
+                        .map(|(id, message)| (id.as_str(), Err(message.as_str()))),
+                )
             })?;
         }
 
@@ -1000,7 +1059,10 @@ where
                     return Ok(true);
                 }
                 for op_id in &disallowed_ids {
-                    tx.execute("DELETE FROM sync_outbox_ops WHERE op_id = ?1", params![op_id])?;
+                    tx.execute(
+                        "DELETE FROM sync_outbox_ops WHERE space_id = ?1 AND op_id = ?2",
+                        params![space.space_id, op_id],
+                    )?;
                 }
                 tx.commit()?;
                 Ok(false)
@@ -1010,152 +1072,76 @@ where
             }
         }
 
-        if prepared_ops.is_empty() {
-            if batch.len() < PUSH_BATCH_SIZE {
-                break;
-            }
-            continue;
-        }
-
-        // Send prepared_ops in byte-bounded sub-batches <= MAX_SAFE_PUSH_BODY_BYTES (S9)
-        let mut p_idx = 0;
-        let mut aborted_for_scope_change = false;
-        while p_idx < prepared_ops.len() {
-            if !scope_is_current()? {
-                aborted_for_scope_change = true;
-                break;
-            }
-            let mut sub_batch = Vec::new();
-            let mut sub_bytes = 32usize;
-            while p_idx < prepared_ops.len() && sub_batch.len() < MAX_PUSH_BATCH_LEN {
-                let (sub, est) = &prepared_ops[p_idx];
-                if !sub_batch.is_empty() && sub_bytes + *est > MAX_SAFE_PUSH_BODY_BYTES {
-                    break;
-                }
-                sub_batch.push(sub.clone());
-                sub_bytes += *est;
-                p_idx += 1;
+        // The SELECT already caps this page at MAX_PUSH_BATCH_LEN. Split it
+        // by byte size, keeping the original submission for reply validation.
+        let mut prepared = prepared_ops.into_iter().peekable();
+        let mut incomplete = false;
+        while prepared.peek().is_some() {
+            let mut envelopes = Vec::new();
+            let mut bytes = 32usize;
+            while let Some((op, size)) = prepared.next_if(|(_, size)| {
+                envelopes.is_empty() || bytes + size <= MAX_SAFE_PUSH_BODY_BYTES
+            }) {
+                bytes += size;
+                envelopes.push(op);
             }
 
-            let sent_ids: Vec<String> = sub_batch.iter().map(|s| s.op_id.clone()).collect();
-            let push_res = transport
-                .push_envelopes(
-                    device_token,
-                    &PushEnvelopesRequest {
-                        envelopes: sub_batch.clone(),
-                    },
-                )
-                .await;
-
-            match push_res {
-                Ok(resp) => {
-                    with_conn(&|conn| {
-                        let tx = conn.unchecked_transaction()?;
-                        for r in &resp.results {
-                            if matches!(
-                                r.status,
-                                EnvelopeStatus::Accepted | EnvelopeStatus::Duplicate
-                            ) {
-                                tx.execute(
-                                    "DELETE FROM sync_outbox_ops WHERE op_id = ?1",
-                                    params![r.op_id],
-                                )?;
-                            }
-                        }
-                        tx.commit().map_err(StorageError::from)
-                    })?;
-                    summary.ops_pushed += resp.results.len();
+            let mut requests = VecDeque::from([PushEnvelopesRequest { envelopes }]);
+            while let Some(request) = requests.pop_front() {
+                if !scope_is_current()? {
+                    break 'outbox;
                 }
-                Err(TransportError::PayloadTooLarge(msg)) if sub_batch.len() == 1 => {
-                    // Isolate single oversized op so remaining independent ops and pull can continue (S9)
-                    let err_text = format!("{OVERSIZED_ERROR_PREFIX} {msg}");
-                    non_fatal_oversized_errors.push(err_text.clone());
-                    let op_id = sent_ids[0].clone();
-                    let _ = with_conn(&|conn| {
-                        let tx = conn.unchecked_transaction()?;
-                        tx.execute(
-                            "UPDATE sync_outbox_ops SET attempt_count = attempt_count + 1, last_error = ?2 WHERE op_id = ?1",
-                            params![op_id, err_text],
-                        )?;
-                        tx.commit().map_err(StorageError::from)
-                    });
-                }
-                Err(TransportError::PayloadTooLarge(_)) if sub_batch.len() > 1 => {
-                    // Server rejected multi-item batch on size -> fall back to solo sends for this slice
-                    for solo in sub_batch {
-                        let solo_id = solo.op_id.clone();
-                        match transport
-                            .push_envelopes(
-                                device_token,
-                                &PushEnvelopesRequest {
-                                    envelopes: vec![solo],
-                                },
-                            )
-                            .await
-                        {
-                            Ok(resp) => {
-                                with_conn(&|conn| {
-                                    let tx = conn.unchecked_transaction()?;
-                                    for r in &resp.results {
-                                        if matches!(
-                                            r.status,
-                                            EnvelopeStatus::Accepted | EnvelopeStatus::Duplicate
-                                        ) {
-                                            tx.execute(
-                                                "DELETE FROM sync_outbox_ops WHERE op_id = ?1",
-                                                params![r.op_id],
-                                            )?;
-                                        }
-                                    }
-                                    tx.commit().map_err(StorageError::from)
-                                })?;
-                                summary.ops_pushed += resp.results.len();
-                            }
-                            Err(TransportError::PayloadTooLarge(msg)) => {
-                                let err_text = format!("{OVERSIZED_ERROR_PREFIX} {msg}");
-                                non_fatal_oversized_errors.push(err_text.clone());
-                                let _ = with_conn(&|conn| {
-                                    let tx = conn.unchecked_transaction()?;
-                                    tx.execute(
-                                        "UPDATE sync_outbox_ops SET attempt_count = attempt_count + 1, last_error = ?2 WHERE op_id = ?1",
-                                        params![solo_id, err_text],
-                                    )?;
-                                    tx.commit().map_err(StorageError::from)
-                                });
-                            }
-                            Err(err) => {
-                                let err_text = err.to_string();
-                                let _ = with_conn(&|conn| {
-                                    let tx = conn.unchecked_transaction()?;
-                                    tx.execute(
-                                        "UPDATE sync_outbox_ops SET attempt_count = attempt_count + 1, last_error = ?2 WHERE op_id = ?1",
-                                        params![solo_id, err_text],
-                                    )?;
-                                    tx.commit().map_err(StorageError::from)
-                                });
-                                return Err(SyncEngineError::Transport(err));
-                            }
+                let sent = &request.envelopes;
+                let record_failure = |message: &str| {
+                    with_db_value(with_conn, |conn| {
+                        record_outbox_attempt(
+                            conn,
+                            &space.space_id,
+                            sent.iter().map(|op| (op.op_id.as_str(), Err(message))),
+                        )
+                    })
+                };
+                match transport.push_envelopes(device_token, &request).await {
+                    Ok(response) => {
+                        let confirmed = with_db_value(with_conn, |conn| {
+                            apply_outbox_reply(conn, &space.space_id, sent, &response)
+                        })?;
+                        summary.ops_pushed += confirmed;
+                        if confirmed != sent.len() {
+                            incomplete = true;
+                            non_fatal_errors.push(format!(
+                                "Sync server acknowledged {confirmed} of {} operations",
+                                sent.len()
+                            ));
                         }
                     }
-                }
-                Err(err) => {
-                    let err_text = err.to_string();
-                    let _ = with_conn(&|conn| {
-                        let tx = conn.unchecked_transaction()?;
-                        for op_id in &sent_ids {
-                            tx.execute(
-                                "UPDATE sync_outbox_ops SET attempt_count = attempt_count + 1, last_error = ?2 WHERE op_id = ?1",
-                                params![op_id, err_text],
-                            )?;
+                    Err(TransportError::PayloadTooLarge(_)) if sent.len() > 1 => {
+                        // Retry each item in order, with the same checks as a normal batch.
+                        requests.extend(request.envelopes.into_iter().map(|op| {
+                            PushEnvelopesRequest {
+                                envelopes: vec![op],
+                            }
+                        }));
+                    }
+                    Err(TransportError::PayloadTooLarge(message)) => {
+                        let error = format!("{OVERSIZED_ERROR_PREFIX} {message}");
+                        record_failure(&error)?;
+                        non_fatal_errors.push(error);
+                    }
+                    Err(err) => {
+                        // Preserve revocation and retry-after handling even if SQLite failed.
+                        if let Err(db_error) = record_failure(&err.to_string()) {
+                            log::error!("Failed to record sync outbox retry: {db_error}");
                         }
-                        tx.commit().map_err(StorageError::from)
-                    });
-                    return Err(SyncEngineError::Transport(err));
+                        return Err(SyncEngineError::Transport(err));
+                    }
                 }
             }
         }
 
-        if aborted_for_scope_change || batch.len() < PUSH_BATCH_SIZE {
+        // A full page of missing acknowledgements must not spin in this cycle.
+        // Keep those operations for the next cycle and still pull remote changes.
+        if incomplete || batch.len() < PUSH_BATCH_SIZE {
             break;
         }
     }
@@ -1324,9 +1310,9 @@ where
         Ok(())
     });
 
-    if !non_fatal_oversized_errors.is_empty() {
+    if !non_fatal_errors.is_empty() {
         return Err(SyncEngineError::InvalidState(
-            non_fatal_oversized_errors.join("; "),
+            non_fatal_errors.join("; "),
         ));
     }
 
@@ -1912,10 +1898,10 @@ mod tests {
         on_local_history_deleted_tx, on_local_history_inserted_tx, update_sync_scope_tx,
     };
     use crate::sync_v2::transport::BoxFuture;
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashMap;
     use voicex_sync_protocol::{
         AccountInfoResponse, DeviceInfo, EnvelopeItem, EnvelopeResult, PairRedeemResponse,
-        PullEnvelopesResponse, PushEnvelopesResponse,
+        PullEnvelopesResponse,
     };
 
     #[test]
@@ -1959,6 +1945,7 @@ mod tests {
         key_check_tag: Option<String>,
         next_seq: i64,
         limit_next_history_continuation: bool,
+        outbox_replies: VecDeque<Result<PushEnvelopesResponse, TransportError>>,
         pairing_codes: HashSet<String>,
         tokens: HashMap<String, (String, bool)>, // token -> (device_id, revoked)
         devices: HashMap<String, DeviceInfo>,
@@ -1976,6 +1963,10 @@ mod tests {
                 g.account_id = "acc-test".into();
             }
             s
+        }
+
+        fn queue_reply(&self, reply: Result<PushEnvelopesResponse, TransportError>) {
+            self.state.lock().unwrap().outbox_replies.push_back(reply);
         }
 
         fn issue_code(&self, code: &str) {
@@ -2130,6 +2121,15 @@ mod tests {
             Box::pin(async move {
                 let device_id = self.auth_device(device_token)?;
                 let mut g = self.state.lock().unwrap();
+                if req
+                    .envelopes
+                    .iter()
+                    .all(|sub| sub.domain != SyncDomain::Stats)
+                {
+                    if let Some(reply) = g.outbox_replies.pop_front() {
+                        return reply;
+                    }
+                }
                 let mut results = Vec::new();
                 for sub in &req.envelopes {
                     if let Some(&seq) = g.op_id_to_seq.get(&sub.op_id) {
@@ -2333,6 +2333,44 @@ mod tests {
             f(&g)
         }
 
+        async fn paired_history(server: &MockV2Server, records: &[&str]) -> Self {
+            let client = Self::new("source");
+            server.issue_code("pair");
+            pair_space(
+                |f| client.with_db(f),
+                &client.creds,
+                server,
+                "http://mock",
+                "pair",
+                "source",
+                "Source",
+                None,
+                true,
+                false,
+            )
+            .await
+            .unwrap();
+            for id in records {
+                client.dictate(id, "test", "2026-12-12T01:00:00Z", "2026-12-12");
+            }
+            client
+        }
+
+        fn pending(&self) -> Vec<(String, i64)> {
+            let conn = self.conn.lock().unwrap();
+            let mut stmt = conn
+                .prepare("SELECT record_id, attempt_count FROM sync_outbox_ops ORDER BY record_id")
+                .unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        }
+
+        async fn sync(&self, server: &MockV2Server) -> Result<SyncCycleSummary, SyncEngineError> {
+            sync_once(|f| self.with_db(f), &self.creds, server, 0).await
+        }
+
         fn dictate(&self, id: &str, text: &str, timestamp: &str, local_date: &str) {
             let rec = HistoryRecord {
                 id: id.to_string(),
@@ -2377,6 +2415,180 @@ mod tests {
             on_local_history_inserted_tx(&tx, &rec, local_date).unwrap();
             tx.commit().unwrap();
         }
+    }
+
+    fn reply(results: &[(&str, EnvelopeStatus)]) -> PushEnvelopesResponse {
+        PushEnvelopesResponse {
+            results: results
+                .iter()
+                .map(|(id, status)| EnvelopeResult {
+                    op_id: format!("create:{id}"),
+                    status: *status,
+                    seq: 1,
+                })
+                .collect(),
+            latest_seq: 1,
+        }
+    }
+
+    #[tokio::test]
+    async fn outbox_only_removes_confirmed_operations_in_the_sent_batch() {
+        use EnvelopeStatus::{Accepted, Duplicate, StaleIgnored};
+        let server = MockV2Server::new();
+        let client = TestClient::paired_history(&server, &["a", "b", "c", "other", "held"]).await;
+        client
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "UPDATE sync_outbox_ops SET space_id='another' WHERE record_id='other';
+                 UPDATE sync_outbox_ops SET last_error='oversized: held' WHERE record_id='held';",
+            )
+            .unwrap();
+        server.queue_reply(Ok(reply(&[
+            ("a", Accepted),
+            ("a", Duplicate),
+            ("c", StaleIgnored),
+            ("other", Accepted),
+            ("held", Duplicate),
+        ])));
+        let result = client.sync(&server).await;
+        assert_eq!(
+            client.pending(),
+            [
+                ("b".into(), 1),
+                ("c".into(), 1),
+                ("held".into(), 0),
+                ("other".into(), 0)
+            ]
+        );
+        assert!(matches!(result, Err(SyncEngineError::InvalidState(_))));
+        server.queue_reply(Ok(reply(&[
+            ("b", Duplicate),
+            ("b", Duplicate),
+            ("c", Accepted),
+        ])));
+        assert_eq!(client.sync(&server).await.unwrap().ops_pushed, 2);
+        assert_eq!(client.pending(), [("held".into(), 0), ("other".into(), 0)]);
+    }
+
+    #[tokio::test]
+    async fn outbox_retries_survive_database_reopen_and_a_failed_ack_transaction() {
+        let server = MockV2Server::new();
+        let client = TestClient::paired_history(&server, &["a", "b"]).await;
+        let path = client._dir.path().join("client.db");
+        {
+            let mut db = client.conn.lock().unwrap();
+            db.execute("VACUUM INTO ?1", [path.to_str().unwrap()])
+                .unwrap();
+            *db = Connection::open(&path).unwrap();
+        }
+        server.queue_reply(Err(TransportError::Network("offline".into())));
+        assert!(matches!(
+            client.sync(&server).await,
+            Err(SyncEngineError::Transport(TransportError::Network(_)))
+        ));
+        *client.conn.lock().unwrap() = Connection::open(&path).unwrap();
+        let pending = [("a".into(), 1), ("b".into(), 1)];
+        assert_eq!(client.pending(), pending);
+        client
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fail_second BEFORE DELETE ON sync_outbox_ops
+                 WHEN (SELECT COUNT(*) FROM sync_outbox_ops) = 1
+                 BEGIN SELECT RAISE(ABORT, 'forced failure'); END;",
+            )
+            .unwrap();
+        assert!(matches!(
+            client.sync(&server).await,
+            Err(SyncEngineError::Storage(_))
+        ));
+        assert_eq!(client.pending(), pending);
+        client
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_second")
+            .unwrap();
+        // Both were already accepted by the server. Duplicate replies finish the retry.
+        assert_eq!(client.sync(&server).await.unwrap().ops_pushed, 2);
+        assert!(client.pending().is_empty());
+    }
+
+    #[tokio::test]
+    async fn outbox_split_replies_only_apply_to_the_current_single_item() {
+        let server = MockV2Server::new();
+        let client = TestClient::paired_history(&server, &["a", "b"]).await;
+        server.state.lock().unwrap().outbox_replies.extend([
+            Err(TransportError::PayloadTooLarge("batch".into())),
+            Ok(reply(&[("b", EnvelopeStatus::Accepted)])),
+            Err(TransportError::PayloadTooLarge("solo".into())),
+        ]);
+        assert!(client.sync(&server).await.is_err());
+        assert_eq!(client.pending(), [("a".into(), 1), ("b".into(), 1)]);
+        assert_eq!(client.sync(&server).await.unwrap().ops_pushed, 1);
+        assert_eq!(client.pending(), [("b".into(), 1)]);
+    }
+
+    #[tokio::test]
+    async fn outbox_full_page_without_ack_waits_for_retry_and_respects_revocation() {
+        let server = MockV2Server::new();
+        let client = TestClient::paired_history(&server, &[]).await;
+        for i in 0..PUSH_BATCH_SIZE {
+            client.dictate(&i.to_string(), "test", "2026-12-12T01:00:00Z", "2026-12-12");
+        }
+        server.queue_reply(Ok(reply(&[])));
+        assert!(matches!(
+            client.sync(&server).await,
+            Err(SyncEngineError::InvalidState(_))
+        ));
+        let pending = client.pending();
+        assert_eq!(pending.len(), PUSH_BATCH_SIZE);
+        assert!(pending.iter().all(|(_, attempts)| *attempts == 1));
+
+        server.queue_reply(Err(TransportError::DeviceRevoked("revoked".into())));
+        assert!(matches!(
+            client.sync(&server).await,
+            Err(SyncEngineError::Transport(TransportError::DeviceRevoked(_)))
+        ));
+        assert_eq!(
+            client.sync(&server).await.unwrap(),
+            SyncCycleSummary::default()
+        );
+        let retained = client.pending();
+        assert_eq!(retained.len(), PUSH_BATCH_SIZE);
+        assert!(retained.iter().all(|(_, attempts)| *attempts == 2));
+    }
+
+    #[tokio::test]
+    async fn outbox_rechecks_scope_before_resending_individually() {
+        let server = MockV2Server::new();
+        let client = TestClient::paired_history(&server, &["a", "b"]).await;
+        server.queue_reply(Err(TransportError::PayloadTooLarge("batch".into())));
+        let changed = std::cell::Cell::new(false);
+        let summary = sync_once(
+            |f| {
+                client.with_db(&|conn| {
+                    // Change the grant after the failed batch, before the next database access.
+                    if server.state.lock().unwrap().outbox_replies.is_empty()
+                        && !changed.replace(true)
+                    {
+                        conn.execute("UPDATE sync_spaces SET scope_version=scope_version+1", [])?;
+                    }
+                    f(conn)
+                })
+            },
+            &client.creds,
+            &server,
+            0,
+        )
+        .await
+        .unwrap();
+        assert!(changed.get());
+        assert_eq!(summary.ops_pushed, 0);
+        assert_eq!(client.pending(), [("a".into(), 0), ("b".into(), 0)]);
     }
 
     #[test]
