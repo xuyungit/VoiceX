@@ -173,23 +173,27 @@ const outputMuteHint = computed(() => {
   return null
 })
 
-async function refreshOutputMuteStatus() {
-  try {
-    const status = await invoke<OutputMuteStatus>('get_output_mute_status')
-    if (!inputSettingsDisposed && status.revision >= (outputMuteStatus.value?.revision ?? 0)) {
-      outputMuteStatus.value = status
-      outputMuteQueryError.value = null
-    }
-  } catch (error) {
-    if (!inputSettingsDisposed) outputMuteQueryError.value = String(error)
-  }
+let muteQuery = 0
+
+function applyOutputMuteStatus(status: OutputMuteStatus) {
+  if (inputSettingsDisposed || status.revision < (outputMuteStatus.value?.revision ?? 0)) return
+  outputMuteStatus.value = status
+  outputMuteQueryError.value = null
 }
 
-watch(
-  () => settingsStore.settings.muteOutputWhileRecording,
-  () => void refreshOutputMuteStatus(),
-  { immediate: true }
-)
+async function refreshOutputMuteStatus() {
+  const request = ++muteQuery
+  const previous = outputMuteStatus.value
+  try {
+    const status = await invoke<OutputMuteStatus>('get_output_mute_status')
+    applyOutputMuteStatus(status)
+  } catch (error) {
+    // A newer status event supersedes a pending query failure.
+    if (!inputSettingsDisposed && request === muteQuery && outputMuteStatus.value === previous) {
+      outputMuteQueryError.value = String(error)
+    }
+  }
+}
 
 const asrRecordingHardLimitMinutes = computed(() =>
   resolveAsrRecordingHardLimitMinutes(settingsStore.settings)
@@ -343,52 +347,67 @@ watch(
   }
 )
 
+// A manual refresh or an app update can overtake a refresh started on focus.
+let deviceRequest = 0
+let recentAppsRequest = 0
+
 async function refreshDevices() {
+  const request = ++deviceRequest
   loadingDevices.value = true
   try {
-    devices.value = await invoke<InputDevice[]>('get_input_devices')
+    const result = await invoke<InputDevice[]>('get_input_devices')
+    if (inputSettingsDisposed || request !== deviceRequest) return
+    devices.value = result
     devicesLoaded.value = true
-
-    if (devices.value.length > 0) {
-      const preferred = settingsStore.settings.inputDeviceUid
-      const fromSettings = devices.value.find((d) => d.uid === preferred)
-      const fallback = devices.value.find((d) => d.isDefault) ?? devices.value[0]
-      selectedDevice.value = (fromSettings ?? fallback).uid
-    } else {
-      selectedDevice.value = null
-    }
+    const preferred = settingsStore.settings.inputDeviceUid
+    const selected = result.find(d => d.uid === preferred) ?? result.find(d => d.isDefault) ?? result[0]
+    selectedDevice.value = selected?.uid ?? null
   } catch (error) {
-    console.error('Failed to load input devices:', error)
+    if (request === deviceRequest) console.error('Failed to load input devices:', error)
   } finally {
-    loadingDevices.value = false
+    if (request === deviceRequest) loadingDevices.value = false
   }
 }
 
 async function loadRecentTargetApps() {
+  const request = ++recentAppsRequest
   loadingRecentTargetApps.value = true
   try {
-    recentTargetApps.value = await invoke<RecentTargetApp[]>('get_recent_target_apps')
+    const apps = await invoke<RecentTargetApp[]>('get_recent_target_apps')
+    if (!inputSettingsDisposed && request === recentAppsRequest) recentTargetApps.value = apps
   } catch (error) {
+    if (inputSettingsDisposed || request !== recentAppsRequest) return
     console.error('Failed to load recent target apps:', error)
     recentTargetApps.value = []
   } finally {
-    loadingRecentTargetApps.value = false
+    if (request === recentAppsRequest) loadingRecentTargetApps.value = false
   }
 }
 
-// The default output may have changed while the window was away.
-function handleWindowFocus() {
+// Startup settings and event subscriptions can finish in either order.
+// Wait for the saved device before resolving a fallback.
+const listenersReady = ref(false)
+const inputReady = computed(() => listenersReady.value && !settingsStore.isLoading)
+watch([inputReady, muteOutputWhileRecording], ([ready], [wasReady]) => {
+  if (!ready) return
+  if (wasReady) void refreshOutputMuteStatus()
+  else refreshInputSettings()
+})
+
+function refreshInputSettings() {
   void loadRecentTargetApps()
   void refreshOutputMuteStatus()
   void refreshDevices()
 }
 
-function handleVisibilityChange() {
-  if (!document.hidden) {
-    void loadRecentTargetApps()
-    void refreshOutputMuteStatus()
-    void refreshDevices()
-  }
+// Restoring the window can fire both focus and visibilitychange before paint.
+let refreshFrame: number | undefined
+function scheduleRefresh() {
+  if (!inputReady.value || document.hidden || refreshFrame !== undefined) return
+  refreshFrame = requestAnimationFrame(() => {
+    refreshFrame = undefined
+    if (!document.hidden) refreshInputSettings()
+  })
 }
 
 // While nothing can record, look again every few seconds so a microphone
@@ -501,7 +520,8 @@ function getAppUsageLabel(app: InjectionAppRow) {
 }
 
 onMounted(async () => {
-  void postEditStore.load()
+  // App.vue preloads this for the history tabs. Retry a failed load on entry.
+  if (postEditStore.error) void postEditStore.load()
   if (showPostEditDiagnostics) {
     void refreshPostEditTest()
     postEditTestTimer = setInterval(() => {
@@ -509,27 +529,24 @@ onMounted(async () => {
     }, 1000)
   }
   const unlistenMute = await listen<OutputMuteStatus>('audio:output-mute-status', event => {
-    if (event.payload.revision < (outputMuteStatus.value?.revision ?? 0)) return
-    outputMuteStatus.value = event.payload
-    outputMuteQueryError.value = null
+    applyOutputMuteStatus(event.payload)
   })
   if (inputSettingsDisposed) { unlistenMute(); return }
   unlistenOutputMute = unlistenMute
-  await refreshOutputMuteStatus()
-  if (inputSettingsDisposed) return
   const unlistenRecent = await listen('input:recent-target-apps-updated', () => {
     appIconStore.invalidateMissing()
     void loadRecentTargetApps()
   })
   if (inputSettingsDisposed) { unlistenRecent(); return }
   unlistenRecentTargetApps = unlistenRecent
-  window.addEventListener('focus', handleWindowFocus)
-  document.addEventListener('visibilitychange', handleVisibilityChange)
-  await Promise.all([refreshDevices(), loadRecentTargetApps()])
+  window.addEventListener('focus', scheduleRefresh)
+  document.addEventListener('visibilitychange', scheduleRefresh)
+  listenersReady.value = true
 })
 
 onBeforeUnmount(() => {
   inputSettingsDisposed = true
+  if (refreshFrame !== undefined) cancelAnimationFrame(refreshFrame)
   if (postEditTestTimer) clearInterval(postEditTestTimer)
   if (noDevicePollTimer) clearInterval(noDevicePollTimer)
   unlistenOutputMute?.()
@@ -537,8 +554,8 @@ onBeforeUnmount(() => {
     unlistenRecentTargetApps()
     unlistenRecentTargetApps = null
   }
-  window.removeEventListener('focus', handleWindowFocus)
-  document.removeEventListener('visibilitychange', handleVisibilityChange)
+  window.removeEventListener('focus', scheduleRefresh)
+  document.removeEventListener('visibilitychange', scheduleRefresh)
 })
 </script>
 
