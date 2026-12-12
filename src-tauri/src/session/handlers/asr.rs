@@ -7,6 +7,7 @@ use crate::{
         ColiAsrClient, ColiRefinementMode, ElevenLabsTranscriptionClient,
         GeminiTranscriptionClient, OpenAITranscriptionClient, QwenTranscriptionClient,
     },
+    services::history_service::HistoryService,
     services::llm_service::{LlmCorrectionResult, LlmService},
     state::{AppState, HotkeySessionState, ProcessingIntent},
 };
@@ -715,9 +716,6 @@ impl SessionController {
         self.cancel_auto_hide();
         state.asr_refinement_in_progress = true;
         state.active_asr_refinement_provider = Some(provider.as_asr_provider_type());
-        if let Some(streaming_model) = provider.streaming_model_name(&config) {
-            state.session_asr_model_name = Some(streaming_model);
-        }
         self.emit_state_from(state);
         if !state.session_final_text.trim().is_empty() {
             self.emit_transcript(&state.session_final_text, true);
@@ -784,63 +782,15 @@ impl SessionController {
 
         match text.map(|text| text.trim().to_string()) {
             Some(refined) if !refined.is_empty() => {
-                match refinement_provider {
-                    Some(AsrProviderType::Coli) => {
-                        log::info!(
-                            "ASR refinement completed (len={}, model={})",
-                            refined.chars().count(),
-                            model_name.as_deref().unwrap_or("unknown")
-                        );
-                        log::info!(
-                            "COLI_REFINE success model={} refined_len={} stream_replaced=true",
-                            model_name.as_deref().unwrap_or("unknown"),
-                            refined.chars().count()
-                        );
-                    }
-                    Some(AsrProviderType::ElevenLabs) => {
-                        log::info!(
-                            "ElevenLabs batch refine completed (len={}, model={})",
-                            refined.chars().count(),
-                            model_name.as_deref().unwrap_or("unknown")
-                        );
-                        log::info!(
-                            "ELEVENLABS_REFINE success model={} refined_len={} stream_replaced=true",
-                            model_name.as_deref().unwrap_or("unknown"),
-                            refined.chars().count()
-                        );
-                    }
-                    Some(AsrProviderType::OpenAI) => {
-                        log::info!(
-                            "OpenAI batch refine completed (len={}, model={})",
-                            refined.chars().count(),
-                            model_name.as_deref().unwrap_or("unknown")
-                        );
-                        log::info!(
-                            "OPENAI_REFINE success model={} refined_len={} stream_replaced=true",
-                            model_name.as_deref().unwrap_or("unknown"),
-                            refined.chars().count()
-                        );
-                    }
-                    Some(AsrProviderType::Qwen) => {
-                        log::info!(
-                            "Qwen batch refine completed (len={}, model={})",
-                            refined.chars().count(),
-                            model_name.as_deref().unwrap_or("unknown")
-                        );
-                        log::info!(
-                            "QWEN_REFINE success model={} refined_len={} stream_replaced=true",
-                            model_name.as_deref().unwrap_or("unknown"),
-                            refined.chars().count()
-                        );
-                    }
-                    _ => {
-                        log::info!(
-                            "ASR refinement completed (len={}, model={})",
-                            refined.chars().count(),
-                            model_name.as_deref().unwrap_or("unknown")
-                        );
-                    }
-                }
+                let tag = refinement_provider
+                    .and_then(PostRecordingRefineProvider::from_asr_provider)
+                    .map_or("ASR_REFINE", PostRecordingRefineProvider::log_tag);
+                log::info!(
+                    "{} success model={} refined_len={} stream_replaced=true",
+                    tag,
+                    model_name.as_deref().unwrap_or("unknown"),
+                    refined.chars().count()
+                );
                 state.session_final_text = refined.clone();
                 state.transcript_text = refined.clone();
                 state.has_final_result = true;
@@ -871,15 +821,6 @@ impl SessionController {
             reason
         );
         let message = provider.map(|provider| provider.failure_message_for_reason(state, &reason));
-        if has_stream_fallback_result(state) {
-            if let Some(streaming_model) = provider.and_then(|provider| {
-                state
-                    .session_asr()
-                    .and_then(|config| provider.streaming_model_name(config))
-            }) {
-                state.session_asr_model_name = Some(streaming_model);
-            }
-        }
         state.asr_refinement_in_progress = false;
         state.asr_refinement_done = true;
         if let Some(message) = message
@@ -1223,51 +1164,13 @@ impl PostRecordingRefineProvider {
         }
     }
 
-    fn streaming_model_name(self, config: &AsrConfig) -> Option<String> {
-        match self {
-            Self::Coli => None,
-            Self::Gemini => {
-                crate::services::history_service::HistoryService::format_provider_model(
-                    "Gemini Live",
-                    &config.gemini_live_model,
-                )
-            }
-            Self::ElevenLabs => {
-                crate::services::history_service::HistoryService::elevenlabs_realtime_model_name(
-                    &config.elevenlabs_realtime_model,
-                )
-            }
-            Self::OpenAI => {
-                crate::services::history_service::HistoryService::format_provider_model(
-                    "OpenAI Realtime",
-                    &config.openai_asr_model,
-                )
-            }
-            Self::Qwen => crate::services::history_service::HistoryService::format_provider_model(
-                "Qwen",
-                &config.qwen_model,
-            ),
-        }
-    }
-
     fn target_model_name(self, config: &AsrConfig) -> Option<String> {
         match self {
             Self::Coli => config
                 .coli_final_refinement_mode
                 .display_name()
-                .map(|model| model.to_string()),
-            Self::ElevenLabs => crate::services::history_service::HistoryService::elevenlabs_realtime_batch_refine_model_name(
-                &config.elevenlabs_realtime_model,
-                &config.elevenlabs_batch_model,
-            ),
-            Self::Gemini => crate::services::history_service::HistoryService::gemini_realtime_batch_refine_model_name(&config.gemini_live_model, &config.gemini_model),
-            Self::OpenAI => crate::services::history_service::HistoryService::openai_realtime_batch_refine_model_name(
-                &config.openai_asr_model, &config.openai_asr_refine_model
-            ),
-            Self::Qwen => crate::services::history_service::HistoryService::qwen_realtime_batch_refine_model_name(
-                &config.qwen_model,
-                &config.qwen_batch_model,
-            ),
+                .map(str::to_owned),
+            _ => HistoryService::asr_model_from_config(config),
         }
     }
 
@@ -1446,6 +1349,72 @@ mod tests {
         })
         .await;
         assert!(result.is_none());
+    }
+
+    #[test]
+    fn history_only_credits_a_refinement_that_supplied_the_final_text() {
+        use crate::commands::settings::AppSettings;
+        use crate::services::history_service::HistoryService;
+
+        for key in ["coli", "gemini", "qwen", "openai", "elevenlabs"] {
+            let realtime = AppSettings {
+                asr_provider_type: key.into(),
+                qwen_asr_recognition_mode: "realtime".into(),
+                gemini_recognition_mode: "realtime".into(),
+                openai_asr_mode: "realtime".into(),
+                elevenlabs_recognition_mode: "realtime".into(),
+                coli_realtime: true,
+                ..Default::default()
+            };
+            let stream_name = HistoryService::resolve_asr_model_name(&realtime).unwrap();
+            let settings = AppSettings {
+                coli_final_refinement_mode: "whisper".into(),
+                qwen_asr_post_recording_refine: true,
+                gemini_post_recording_refine: "batch_refine".into(),
+                openai_asr_post_recording_refine: "batch_refine".into(),
+                elevenlabs_post_recording_refine: "batch_refine".into(),
+                ..realtime
+            };
+            let controller = crate::session::SessionController::default();
+            for success in [false, true] {
+                let mut state = AppState::new();
+                state.bind_dictation(std::sync::Arc::new(settings.clone()));
+                let config = state.session_asr().unwrap();
+                let provider = PostRecordingRefineProvider::from_config(config).unwrap();
+                let target = provider.target_model_name(config).unwrap();
+                state.active_asr_refinement_provider = Some(provider.as_asr_provider_type());
+                state.asr_refinement_in_progress = true;
+                state.asr_stream_finished = true;
+                state.session_final_text = "实时".into();
+                state.has_final_result = true;
+                state.final_injected = true;
+                if success {
+                    controller.on_asr_refinement_done_state(
+                        &mut state,
+                        Some(" 精修 ".into()),
+                        Some(target.clone()),
+                    );
+                    let expected = if key == "coli" {
+                        "Local / coli / whisper-tiny.en".to_string()
+                    } else {
+                        HistoryService::resolve_asr_model_name(&settings).unwrap()
+                    };
+                    assert_eq!(state.session_final_text, "精修");
+                    assert_eq!(
+                        state.session_asr_model_name.as_deref(),
+                        Some(expected.as_str())
+                    );
+                } else {
+                    controller.on_asr_refinement_failed_state(&mut state, "timeout".into());
+                    assert_eq!(state.session_final_text, "实时");
+                    assert_eq!(
+                        state.session_asr_model_name.as_ref(),
+                        Some(&stream_name),
+                        "{key}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

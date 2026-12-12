@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-use crate::asr::{baidu_client, streaming::StreamClient, tencent_client};
+use crate::asr::{streaming::StreamClient, tencent_client};
 use crate::asr::{
     AsrConfig, AsrEvent, AsrProviderType, CohereTranscriptionClient, ColiAsrClient,
     ColiRefinementMode, DeepSeekTranscriptionClient, ElevenLabsRecognitionMode,
@@ -76,7 +76,7 @@ async fn transcribe_file(
                 .map_err(|e| format!("DeepSeek ASR 失败: {e}"))?;
             Ok(AsrTranscriptionOutcome {
                 text,
-                model_name: Some("DeepSeek ASR".to_string()),
+                model_name: HistoryService::initial_asr_model(config),
             })
         }
         AsrProviderType::Google => run_google_asr(path, config, cancel).await,
@@ -95,7 +95,7 @@ async fn run_stepaudio_asr(
         .map_err(|e| format!("StepAudio ASR 失败: {}", e))?;
     Ok(AsrTranscriptionOutcome {
         text,
-        model_name: HistoryService::format_provider_model("StepAudio", &config.stepaudio_model),
+        model_name: HistoryService::initial_asr_model(config),
     })
 }
 
@@ -110,10 +110,7 @@ async fn run_qwen_local_asr(
         .map_err(|e| format!("Qwen 本地 ASR 失败: {}", e))?;
     Ok(AsrTranscriptionOutcome {
         text,
-        model_name: HistoryService::format_provider_model(
-            "Qwen3-ASR",
-            &config.qwen_local_model,
-        ),
+        model_name: HistoryService::initial_asr_model(config),
     })
 }
 
@@ -138,10 +135,7 @@ async fn run_transcribe_local_asr(
         })?;
     Ok(AsrTranscriptionOutcome {
         text,
-        model_name: HistoryService::format_provider_model(
-            "transcribe.cpp",
-            &config.transcribe_local_model,
-        ),
+        model_name: HistoryService::initial_asr_model(config),
     })
 }
 
@@ -156,7 +150,7 @@ async fn run_mimo_asr(
         .map_err(|e| format!("MiMo ASR 失败: {}", e))?;
     Ok(AsrTranscriptionOutcome {
         text,
-        model_name: HistoryService::format_provider_model("MiMo", &config.mimo_model),
+        model_name: HistoryService::initial_asr_model(config),
     })
 }
 
@@ -173,7 +167,7 @@ async fn run_qwen_asr(
             .map_err(|e| format!("Qwen ASR 失败: {}", e))?;
         return Ok(AsrTranscriptionOutcome {
             text,
-            model_name: HistoryService::qwen_batch_model_name(&config.qwen_batch_model),
+            model_name: HistoryService::initial_asr_model(config),
         });
     }
 
@@ -186,7 +180,7 @@ async fn run_qwen_asr(
     if !config.post_recording_batch_refine_enabled() {
         return Ok(AsrTranscriptionOutcome {
             text: trimmed_streaming,
-            model_name: HistoryService::format_provider_model("Qwen", &config.qwen_model),
+            model_name: HistoryService::initial_asr_model(config),
         });
     }
 
@@ -200,15 +194,12 @@ async fn run_qwen_asr(
                 );
                 Ok(AsrTranscriptionOutcome {
                     text: trimmed_streaming,
-                    model_name: HistoryService::format_provider_model("Qwen", &config.qwen_model),
+                    model_name: HistoryService::initial_asr_model(config),
                 })
             } else {
                 Ok(AsrTranscriptionOutcome {
                     text: refined,
-                    model_name: HistoryService::qwen_realtime_batch_refine_model_name(
-                        &config.qwen_model,
-                        &config.qwen_batch_model,
-                    ),
+                    model_name: HistoryService::asr_model_from_config(config),
                 })
             }
         }
@@ -219,7 +210,7 @@ async fn run_qwen_asr(
             );
             Ok(AsrTranscriptionOutcome {
                 text: trimmed_streaming,
-                model_name: HistoryService::format_provider_model("Qwen", &config.qwen_model),
+                model_name: HistoryService::initial_asr_model(config),
             })
         }
     }
@@ -255,7 +246,7 @@ async fn run_gemini_asr(
         .map_err(|e| format!("Gemini ASR 失败: {}", e))?;
     Ok(AsrTranscriptionOutcome {
         text,
-        model_name: HistoryService::format_provider_model("Gemini", &config.gemini_model),
+        model_name: HistoryService::initial_asr_model(config),
     })
 }
 
@@ -277,7 +268,7 @@ async fn run_gemini_live_asr(
     match result {
         Ok(text) if !text.trim().is_empty() => Ok(AsrTranscriptionOutcome {
             text: text.trim().to_string(),
-            model_name: HistoryService::gemini_realtime_batch_refine_model_name(&config.gemini_live_model, &config.gemini_model),
+            model_name: HistoryService::asr_model_from_config(config),
         }),
         Ok(_) => {
             log::warn!("Gemini batch refinement returned empty text; keeping live transcription");
@@ -304,7 +295,7 @@ async fn run_cohere_asr(
         .map_err(|e| format!("Cohere ASR 失败: {}", e))?;
     Ok(AsrTranscriptionOutcome {
         text,
-        model_name: HistoryService::format_provider_model("Cohere", &config.cohere_model),
+        model_name: HistoryService::initial_asr_model(config),
     })
 }
 
@@ -323,10 +314,7 @@ async fn run_openai_asr(
         if !config.post_recording_batch_refine_enabled() {
             return Ok(AsrTranscriptionOutcome {
                 text: trimmed_streaming,
-                model_name: HistoryService::format_provider_model(
-                    "OpenAI Realtime",
-                    &config.openai_asr_model,
-                ),
+                model_name: HistoryService::initial_asr_model(config),
             });
         }
 
@@ -340,18 +328,12 @@ async fn run_openai_asr(
                     );
                     Ok(AsrTranscriptionOutcome {
                         text: trimmed_streaming,
-                        model_name: HistoryService::format_provider_model(
-                            "OpenAI Realtime",
-                            &config.openai_asr_model,
-                        ),
+                        model_name: HistoryService::initial_asr_model(config),
                     })
                 } else {
                     Ok(AsrTranscriptionOutcome {
                         text: refined,
-                        model_name: HistoryService::openai_realtime_batch_refine_model_name(
-                            &config.openai_asr_model,
-                            &config.openai_asr_refine_model,
-                        ),
+                        model_name: HistoryService::asr_model_from_config(config),
                     })
                 }
             }
@@ -362,10 +344,7 @@ async fn run_openai_asr(
                 );
                 Ok(AsrTranscriptionOutcome {
                     text: trimmed_streaming,
-                    model_name: HistoryService::format_provider_model(
-                        "OpenAI Realtime",
-                        &config.openai_asr_model,
-                    ),
+                    model_name: HistoryService::initial_asr_model(config),
                 })
             }
         };
@@ -378,7 +357,7 @@ async fn run_openai_asr(
         .map_err(|e| format!("OpenAI ASR 失败: {}", e))?;
     Ok(AsrTranscriptionOutcome {
         text,
-        model_name: HistoryService::format_provider_model("OpenAI", &config.openai_asr_model),
+        model_name: HistoryService::initial_asr_model(config),
     })
 }
 
@@ -396,9 +375,7 @@ async fn run_elevenlabs_asr(
                 .map_err(|e| format!("ElevenLabs ASR 失败: {}", e))?;
             Ok(AsrTranscriptionOutcome {
                 text,
-                model_name: HistoryService::elevenlabs_batch_model_name(
-                    &config.elevenlabs_batch_model,
-                ),
+                model_name: HistoryService::initial_asr_model(config),
             })
         }
         ElevenLabsRecognitionMode::Realtime => {
@@ -411,9 +388,7 @@ async fn run_elevenlabs_asr(
             if !config.post_recording_batch_refine_enabled() {
                 return Ok(AsrTranscriptionOutcome {
                     text: trimmed_streaming,
-                    model_name: HistoryService::elevenlabs_realtime_model_name(
-                        &config.elevenlabs_realtime_model,
-                    ),
+                    model_name: HistoryService::initial_asr_model(config),
                 });
             }
 
@@ -427,17 +402,12 @@ async fn run_elevenlabs_asr(
                         );
                         Ok(AsrTranscriptionOutcome {
                             text: trimmed_streaming,
-                            model_name: HistoryService::elevenlabs_realtime_model_name(
-                                &config.elevenlabs_realtime_model,
-                            ),
+                            model_name: HistoryService::initial_asr_model(config),
                         })
                     } else {
                         Ok(AsrTranscriptionOutcome {
                             text: refined,
-                            model_name: HistoryService::elevenlabs_realtime_batch_refine_model_name(
-                                &config.elevenlabs_realtime_model,
-                                &config.elevenlabs_batch_model,
-                            ),
+                            model_name: HistoryService::asr_model_from_config(config),
                         })
                     }
                 }
@@ -448,9 +418,7 @@ async fn run_elevenlabs_asr(
                     );
                     Ok(AsrTranscriptionOutcome {
                         text: trimmed_streaming,
-                        model_name: HistoryService::elevenlabs_realtime_model_name(
-                            &config.elevenlabs_realtime_model,
-                        ),
+                        model_name: HistoryService::initial_asr_model(config),
                     })
                 }
             }
@@ -470,7 +438,7 @@ async fn run_google_asr(
             log::info!("Google STT Recognize (sync) succeeded");
             return Ok(AsrTranscriptionOutcome {
                 text,
-                model_name: Some("Google / chirp_3".to_string()),
+                model_name: HistoryService::initial_asr_model(config),
             });
         }
         Err(e) => {
@@ -547,7 +515,7 @@ async fn run_streaming_asr(
 
     Ok(AsrTranscriptionOutcome {
         text: transcript.finish(&cancel, result)?,
-        model_name: streaming_model_name(config),
+        model_name: HistoryService::initial_asr_model(config),
     })
 }
 
@@ -592,42 +560,6 @@ impl FileTranscript {
             .take()
             .map(|event| event.text)
             .ok_or_else(|| "ASR 未返回任何结果".into())
-    }
-}
-
-fn streaming_model_name(config: &AsrConfig) -> Option<String> {
-    match config.provider_type {
-        AsrProviderType::Google => Some("Google / chirp_3".to_string()),
-        AsrProviderType::FunAsr => {
-            HistoryService::format_provider_model("Fun-ASR", &config.funasr_model)
-        }
-        AsrProviderType::Qwen => HistoryService::format_provider_model("Qwen", &config.qwen_model),
-        AsrProviderType::GeminiLive => {
-            HistoryService::format_provider_model("Gemini Live", &config.gemini_live_model)
-        }
-        AsrProviderType::OpenAI if config.openai_asr_mode == "realtime" => {
-            HistoryService::format_provider_model("OpenAI Realtime", &config.openai_asr_model)
-        }
-        AsrProviderType::ElevenLabs => {
-            HistoryService::elevenlabs_realtime_model_name(&config.elevenlabs_realtime_model)
-        }
-        AsrProviderType::Soniox => {
-            HistoryService::format_provider_model("Soniox", &config.soniox_model)
-        }
-        AsrProviderType::Baidu => {
-            HistoryService::format_provider_model(config.provider_type.display_name(), &baidu_client::model())
-        }
-        AsrProviderType::Tencent => HistoryService::format_provider_model(
-            config.provider_type.display_name(), &config.tencent_asr_model,
-        ),
-        AsrProviderType::Volcengine if config.ws_url.contains("bigmodel_nostream") => {
-            Some("Volcengine / bigmodel_nostream".to_string())
-        }
-        AsrProviderType::Volcengine if config.enable_nonstream => {
-            Some("Volcengine / bigmodel_async + native two-pass".to_string())
-        }
-        AsrProviderType::Volcengine => Some("Volcengine / bigmodel_async".to_string()),
-        _ => None,
     }
 }
 

@@ -226,7 +226,7 @@ impl AppState {
         self.double_tap_window_ms = u64::from(settings.double_tap_window_ms);
         self.set_replacement_rules(&settings.replacement_rules);
         let asr = AsrConfig::from(settings.as_ref());
-        self.session_asr_model_name = HistoryService::asr_model_from_config(&asr);
+        self.session_asr_model_name = HistoryService::initial_asr_model(&asr);
         self.session_llm_model_name = HistoryService::resolve_llm_model_name(&settings);
         self.dictation = Some(DictationConfig { settings, asr });
     }

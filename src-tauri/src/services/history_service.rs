@@ -336,17 +336,35 @@ impl HistoryService {
     }
 
     pub(crate) fn asr_model_from_config(config: &AsrConfig) -> Option<String> {
+        Self::asr_model_for_mode(config, config.pipeline_mode())
+    }
+
+    /// Credit a separate refinement only once it supplies the final text.
+    /// Volcengine's native two-pass recognition uses one stream throughout.
+    pub(crate) fn initial_asr_model(config: &AsrConfig) -> Option<String> {
+        let mode = match config.pipeline_mode() {
+            AsrPipelineMode::RealtimeWithFinalPass
+                if config.provider_type != AsrProviderType::Volcengine =>
+            {
+                AsrPipelineMode::Realtime
+            }
+            mode => mode,
+        };
+        Self::asr_model_for_mode(config, mode)
+    }
+
+    fn asr_model_for_mode(config: &AsrConfig, mode: AsrPipelineMode) -> Option<String> {
         let snapshot = match config.provider_type {
             AsrProviderType::Google => Some("Google / chirp_3".to_string()),
             AsrProviderType::FunAsr => Self::format_provider_model("Fun-ASR", &config.funasr_model),
-            AsrProviderType::Volcengine => match config.pipeline_mode() {
+            AsrProviderType::Volcengine => match mode {
                 AsrPipelineMode::Batch => Some("Volcengine / bigmodel_nostream".to_string()),
                 AsrPipelineMode::RealtimeWithFinalPass => {
                     Some("Volcengine / bigmodel_async + native two-pass".to_string())
                 }
                 AsrPipelineMode::Realtime => Some("Volcengine / bigmodel_async".to_string()),
             },
-            AsrProviderType::Qwen => match config.pipeline_mode() {
+            AsrProviderType::Qwen => match mode {
                 AsrPipelineMode::Batch => Self::qwen_batch_model_name(&config.qwen_batch_model),
                 AsrPipelineMode::RealtimeWithFinalPass => {
                     Self::qwen_realtime_batch_refine_model_name(
@@ -360,14 +378,17 @@ impl HistoryService {
             },
             AsrProviderType::Gemini => Self::format_provider_model("Gemini", &config.gemini_model),
             AsrProviderType::GeminiLive => {
-                if config.post_recording_batch_refine_enabled() {
-                    Self::gemini_realtime_batch_refine_model_name(&config.gemini_live_model, &config.gemini_model)
+                if mode == AsrPipelineMode::RealtimeWithFinalPass {
+                    Self::gemini_realtime_batch_refine_model_name(
+                        &config.gemini_live_model,
+                        &config.gemini_model,
+                    )
                 } else {
                     Self::format_provider_model("Gemini Live", &config.gemini_live_model)
                 }
             }
             AsrProviderType::Cohere => Self::format_provider_model("Cohere", &config.cohere_model),
-            AsrProviderType::OpenAI => match config.pipeline_mode() {
+            AsrProviderType::OpenAI => match mode {
                 AsrPipelineMode::Realtime => {
                     Self::format_provider_model("OpenAI Realtime", &config.openai_asr_model)
                 }
@@ -381,7 +402,7 @@ impl HistoryService {
                     Self::format_provider_model("OpenAI", &config.openai_asr_model)
                 }
             },
-            AsrProviderType::ElevenLabs => match config.pipeline_mode() {
+            AsrProviderType::ElevenLabs => match mode {
                 AsrPipelineMode::Batch => {
                     Self::elevenlabs_batch_model_name(&config.elevenlabs_batch_model)
                 }
@@ -412,11 +433,18 @@ impl HistoryService {
             AsrProviderType::QwenLocal => {
                 Self::format_provider_model("Local / Qwen3-ASR", &config.qwen_local_model)
             }
-            AsrProviderType::TranscribeLocal => {
-                Self::format_provider_model("Local / transcribe.cpp", &config.transcribe_local_model)
-            }
-            AsrProviderType::Coli => match config.pipeline_mode() {
-                AsrPipelineMode::Batch => Some("Local / coli / batch / sensevoice".to_string()),
+            AsrProviderType::TranscribeLocal => Self::format_provider_model(
+                "Local / transcribe.cpp",
+                &config.transcribe_local_model,
+            ),
+            AsrProviderType::Coli => match mode {
+                AsrPipelineMode::Batch => Some(format!(
+                    "Local / coli / batch / {}",
+                    config
+                        .coli_final_refinement_mode
+                        .cli_model_name()
+                        .unwrap_or("sensevoice")
+                )),
                 AsrPipelineMode::RealtimeWithFinalPass => match config.coli_final_refinement_mode {
                     ColiRefinementMode::SenseVoice => {
                         Some("Local / coli / stream + sensevoice refine".to_string())
@@ -699,6 +727,28 @@ mod tests {
         assert_eq!(
             HistoryService::resolve_asr_model_name(&settings).as_deref(),
             Some("Volcengine / bigmodel_nostream")
+        );
+    }
+
+    #[test]
+    fn initial_model_keeps_native_two_pass_and_the_selected_coli_batch_model() {
+        use crate::asr::{AsrConfig, AsrProviderType, ColiRefinementMode};
+        let mut config = AsrConfig {
+            provider_type: AsrProviderType::Volcengine,
+            enable_nonstream: true,
+            ws_url: "wss://example.invalid/bigmodel_async".into(),
+            coli_realtime: false,
+            coli_final_refinement_mode: ColiRefinementMode::Whisper,
+            ..Default::default()
+        };
+        assert_eq!(
+            HistoryService::initial_asr_model(&config).as_deref(),
+            Some("Volcengine / bigmodel_async + native two-pass")
+        );
+        config.provider_type = AsrProviderType::Coli;
+        assert_eq!(
+            HistoryService::initial_asr_model(&config).as_deref(),
+            Some("Local / coli / batch / whisper")
         );
     }
 
