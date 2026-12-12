@@ -40,23 +40,16 @@ const revealedRecoveryKey = ref<string | null>(null)
 const activeInvite = ref<DeviceInviteResult | null>(null)
 
 const v2 = computed(() => syncStore.v2Status)
-const pendingTotal = computed(() => (v2.value.pendingOpsCount || 0) + (v2.value.pendingStatsCount || 0))
-
-const statusLabel = computed(() => {
-  if (!v2.value.configured || v2.value.status === 'disabled') return t('sync.statusOff')
-  if (v2.value.status === 'revoked') return t('sync.statusRevoked')
-  if (v2.value.status === 'error') return t('sync.statusError')
-  if (v2.value.status === 'waiting') return t('sync.waitingForRetry')
-  if (v2.value.status === 'syncing') return t('sync.statusSyncing')
-  if (pendingTotal.value > 0) return t('sync.statusPending', { count: pendingTotal.value })
-  return t('sync.statusSynced')
-})
-
-const statusClass = computed(() => {
-  if (!v2.value.configured || v2.value.status === 'disabled') return 'pill'
-  if (v2.value.status === 'revoked' || v2.value.status === 'error') return 'pill error'
-  if (v2.value.status === 'syncing' || v2.value.status === 'waiting' || pendingTotal.value > 0) return 'pill accent'
-  return 'pill success'
+const statusBadge = computed(() => {
+  const { configured, status, pendingOpsCount, pendingStatsCount } = v2.value
+  if (!configured || status === 'disabled') return { label: t('sync.statusOff'), tone: '' }
+  if (status === 'revoked') return { label: t('sync.statusRevoked'), tone: 'error' }
+  if (status === 'error') return { label: t('sync.statusError'), tone: 'error' }
+  if (status === 'waiting') return { label: t('sync.waitingForRetry'), tone: 'accent' }
+  if (status === 'syncing') return { label: t('sync.statusSyncing'), tone: 'accent' }
+  const count = (pendingOpsCount || 0) + (pendingStatsCount || 0)
+  if (count > 0) return { label: t('sync.statusPending', { count }), tone: 'accent' }
+  return { label: t('sync.statusSynced'), tone: 'success' }
 })
 
 function formatTime(value: string | null) {
@@ -443,7 +436,7 @@ onMounted(async () => {
 
     <SettingsSection :title="t('sync.syncStatus')">
       <template #extra>
-        <span :class="statusClass">{{ statusLabel }}</span>
+        <span class="pill" :class="statusBadge.tone">{{ statusBadge.label }}</span>
         <NButton
           v-if="v2.configured && v2.status !== 'disabled'"
           size="small"

@@ -184,6 +184,11 @@ a {
     color: var(--color-success);
 }
 
+.pill.error {
+    background: color-mix(in srgb, var(--color-error) 14%, transparent);
+    color: color-mix(in srgb, var(--color-error) 80%, var(--color-text-primary));
+}
+
 /* Label + value read-out, e.g. "ASR 服务 Gemini" or "单击 免按说话". */
 .info-pill {
     display: inline-flex;
