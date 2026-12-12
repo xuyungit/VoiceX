@@ -24,18 +24,7 @@ pub trait LLMProvider: Send + Sync {
         input_text: &str,
         config: &LLMConfig,
     ) -> Value {
-        serde_json::json!({
-            "model": config.model_name,
-            "instructions": instructions,
-            "input": [{
-                "role": "user",
-                "content": [{
-                    "type": "input_text",
-                    "text": input_text
-                }]
-            }],
-            "stream": true
-        })
+        responses_body(instructions, input_text, config)
     }
 
     /// Get the display name for logging
@@ -73,6 +62,32 @@ fn insert_reasoning_fields(target: &mut Value, config: &LLMConfig) {
     }
 }
 
+fn openai_compatible_chat_request(messages: Vec<Message>, config: &LLMConfig) -> Value {
+    // No output cap: thinking and long translations need the model's own budget.
+    let mut req = serde_json::json!({
+        "model": config.model_name,
+        "messages": messages,
+        "temperature": 0.2
+    });
+    insert_reasoning_fields(&mut req, config);
+    req
+}
+
+fn responses_body(instructions: &str, input_text: &str, config: &LLMConfig) -> Value {
+    serde_json::json!({
+        "model": config.model_name,
+        "instructions": instructions,
+        "input": [{
+            "role": "user",
+            "content": [{
+                "type": "input_text",
+                "text": input_text
+            }]
+        }],
+        "stream": true
+    })
+}
+
 // =============================================================================
 // Volcengine Provider (Doubao)
 // =============================================================================
@@ -81,13 +96,7 @@ pub struct VolcengineProvider;
 
 impl LLMProvider for VolcengineProvider {
     fn build_chat_request(&self, messages: Vec<Message>, config: &LLMConfig) -> Value {
-        let mut req = serde_json::json!({
-            "model": config.model_name,
-            "messages": messages,
-            "temperature": 0.2
-        });
-        insert_reasoning_fields(&mut req, config);
-        req
+        openai_compatible_chat_request(messages, config)
     }
 
     fn name(&self) -> &'static str {
@@ -130,13 +139,7 @@ pub struct QwenProvider;
 
 impl LLMProvider for QwenProvider {
     fn build_chat_request(&self, messages: Vec<Message>, config: &LLMConfig) -> Value {
-        let mut req = serde_json::json!({
-            "model": config.model_name,
-            "messages": messages,
-            "temperature": 0.2
-        });
-        insert_reasoning_fields(&mut req, config);
-        req
+        openai_compatible_chat_request(messages, config)
     }
 
     fn name(&self) -> &'static str {
@@ -147,17 +150,6 @@ impl LLMProvider for QwenProvider {
 // =============================================================================
 // DeepSeek and Custom Providers (OpenAI-compatible)
 // =============================================================================
-
-fn openai_compatible_chat_request(messages: Vec<Message>, config: &LLMConfig) -> Value {
-    // No output cap: thinking and long translations need the model's own budget.
-    let mut req = serde_json::json!({
-        "model": config.model_name,
-        "messages": messages,
-        "temperature": 0.2
-    });
-    insert_reasoning_fields(&mut req, config);
-    req
-}
 
 pub struct DeepSeekProvider;
 
@@ -184,19 +176,8 @@ impl LLMProvider for CustomProvider {
         input_text: &str,
         config: &LLMConfig,
     ) -> Value {
-        let mut req = serde_json::json!({
-            "model": config.model_name,
-            "instructions": instructions,
-            "input": [{
-                "role": "user",
-                "content": [{
-                    "type": "input_text",
-                    "text": input_text
-                }]
-            }],
-            "temperature": 0.2,
-            "stream": true
-        });
+        let mut req = responses_body(instructions, input_text, config);
+        req["temperature"] = serde_json::json!(0.2);
         insert_reasoning_fields(&mut req, config);
         req
     }
@@ -328,6 +309,28 @@ mod tests {
             role: "user".to_string(),
             content: "hi".to_string(),
         }]
+    }
+
+    #[test]
+    fn chat_sampling_depends_on_provider_even_with_server_default_reasoning() {
+        use LLMProviderType::*;
+        for provider in [Volcengine, Qwen, Deepseek, Custom, Openai] {
+            let builder = create_provider(&provider);
+            let config = config_for(provider, ReasoningChoice::ServerDefault);
+            let mut expected = serde_json::json!({
+                "model": "m",
+                "messages": [{"role": "user", "content": "hi"}]
+            });
+            if config.provider_type != Openai {
+                expected["temperature"] = serde_json::json!(0.2);
+            }
+            assert_eq!(
+                builder.build_chat_request(user_message(), &config),
+                expected,
+                "{}",
+                builder.name()
+            );
+        }
     }
 
     #[test]
@@ -520,7 +523,16 @@ mod tests {
 
         config.reasoning = ReasoningChoice::ServerDefault;
         let quiet = CustomProvider.build_responses_request("sys", "hi", &config);
-        assert!(quiet.get("reasoning").is_none());
+        assert_eq!(
+            quiet,
+            serde_json::json!({
+                "model": "m",
+                "instructions": "sys",
+                "input": [{"role": "user", "content": [{"type": "input_text", "text": "hi"}]}],
+                "temperature": 0.2,
+                "stream": true
+            })
+        );
     }
 
     #[test]

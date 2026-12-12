@@ -167,16 +167,7 @@ impl LLMClient {
 }
 
 impl LLMClient {
-    async fn correct_with_chat_completions(
-        &self,
-        system_prompt: &str,
-        user_message: &str,
-    ) -> Result<LlmCompletion, LLMError> {
-        let url = format!(
-            "{}/chat/completions",
-            self.config.base_url.trim_end_matches('/')
-        );
-
+    fn chat_payload(&self, system_prompt: &str, user_message: &str) -> Value {
         let messages = vec![
             Message {
                 role: "system".to_string(),
@@ -187,10 +178,21 @@ impl LLMClient {
                 content: user_message.to_string(),
             },
         ];
+        self.provider.build_chat_request(messages, &self.config)
+    }
 
-        let mut payload = self.provider.build_chat_request(messages, &self.config);
-        merge_extra_body(&mut payload, self.config.extra_body.as_deref())?;
-        let bytes = self.send_json_request(&url, &payload).await?;
+    async fn correct_with_chat_completions(
+        &self,
+        system_prompt: &str,
+        user_message: &str,
+    ) -> Result<LlmCompletion, LLMError> {
+        let url = format!(
+            "{}/chat/completions",
+            self.config.base_url.trim_end_matches('/')
+        );
+
+        let payload = self.chat_payload(system_prompt, user_message);
+        let bytes = self.send_json_request(&url, payload).await?;
         let parsed: ChatResponse =
             serde_json::from_slice(&bytes).map_err(|e| LLMError::InvalidResponse(e.to_string()))?;
         if chat_reply_truncated(&parsed) {
@@ -207,11 +209,10 @@ impl LLMClient {
         user_message: &str,
     ) -> Result<LlmCompletion, LLMError> {
         let url = format!("{}/responses", self.config.base_url.trim_end_matches('/'));
-        let mut payload =
+        let payload =
             self.provider
                 .build_responses_request(system_prompt, user_message, &self.config);
-        merge_extra_body(&mut payload, self.config.extra_body.as_deref())?;
-        let bytes = self.send_json_request(&url, &payload).await?;
+        let bytes = self.send_json_request(&url, payload).await?;
         let body_text = String::from_utf8_lossy(&bytes).to_string();
 
         if body_text.trim_start().starts_with("event:") || body_text.contains("\ndata: ") {
@@ -239,20 +240,8 @@ impl LLMClient {
         let model = model.strip_prefix("models/").unwrap_or(model);
         let url = format!("{}/{}:generateContent", gemini_models_url(&self.config.base_url), model);
 
-        let messages = vec![
-            Message {
-                role: "system".to_string(),
-                content: system_prompt.to_string(),
-            },
-            Message {
-                role: "user".to_string(),
-                content: user_message.to_string(),
-            },
-        ];
-
-        let mut payload = self.provider.build_chat_request(messages, &self.config);
-        merge_extra_body(&mut payload, self.config.extra_body.as_deref())?;
-        let bytes = self.send_json_request(&url, &payload).await?;
+        let payload = self.chat_payload(system_prompt, user_message);
+        let bytes = self.send_json_request(&url, payload).await?;
         let parsed: GeminiResponse =
             serde_json::from_slice(&bytes).map_err(|e| LLMError::InvalidResponse(e.to_string()))?;
         if gemini_reply_truncated(&parsed) {
@@ -273,20 +262,8 @@ impl LLMClient {
         user_message: &str,
     ) -> Result<LlmCompletion, LLMError> {
         let url = anthropic_api_url(&self.config.base_url, "messages");
-        let messages = vec![
-            Message {
-                role: "system".to_string(),
-                content: system_prompt.to_string(),
-            },
-            Message {
-                role: "user".to_string(),
-                content: user_message.to_string(),
-            },
-        ];
-
-        let mut payload = self.provider.build_chat_request(messages, &self.config);
-        merge_extra_body(&mut payload, self.config.extra_body.as_deref())?;
-        let bytes = self.send_json_request(&url, &payload).await?;
+        let payload = self.chat_payload(system_prompt, user_message);
+        let bytes = self.send_json_request(&url, payload).await?;
         let parsed: AnthropicResponse =
             serde_json::from_slice(&bytes).map_err(|e| LLMError::InvalidResponse(e.to_string()))?;
         let usage = parsed
@@ -298,9 +275,10 @@ impl LLMClient {
         Ok(LlmCompletion { text, usage })
     }
 
-    async fn send_json_request(&self, url: &str, payload: &Value) -> Result<Vec<u8>, LLMError> {
+    async fn send_json_request(&self, url: &str, mut payload: Value) -> Result<Vec<u8>, LLMError> {
+        merge_extra_body(&mut payload, self.config.extra_body.as_deref())?;
         let request_body =
-            serde_json::to_vec(payload).map_err(|e| LLMError::InvalidRequest(e.to_string()))?;
+            serde_json::to_vec(&payload).map_err(|e| LLMError::InvalidRequest(e.to_string()))?;
         let body_preview = String::from_utf8_lossy(&request_body);
         let llm_diag = self.log_content && llm_diag_enabled();
 
