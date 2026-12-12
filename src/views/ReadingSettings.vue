@@ -7,7 +7,6 @@ import { useI18n } from 'vue-i18n'
 import { createCopyText } from '../utils/clipboard'
 import { useRouter } from 'vue-router'
 import { useSetting, useSettingsStore } from '../stores/settings'
-import { formatHotkey } from '../utils/hotkey'
 import { buildLlmProviderOptions, selectedLlmLabel } from '../utils/llmOptions'
 import { getDefaultPrompt, isBuiltInDefaultPrompt } from '../utils/llmPrompts'
 import { detailMarker, summaryDetails, summaryPrompts, summaryTemplateState } from '../utils/summaryReading'
@@ -30,7 +29,7 @@ import readingLimits from '../shared/readingLimits.json'
 import SettingsSection from '../components/settings/SettingsSection.vue'
 import SettingRow from '../components/settings/SettingRow.vue'
 import HelpTip from '../components/settings/HelpTip.vue'
-import HotkeyField from '../components/settings/HotkeyField.vue'
+import ReadingHotkeys from '../components/settings/ReadingHotkeys.vue'
 
 interface TtsVoiceList {
   voices: TtsVoiceOption[]
@@ -38,26 +37,9 @@ interface TtsVoiceList {
   customVoiceOnly: boolean
 }
 
-interface ReadSelectionStatus {
-  bound: boolean
-  enabled: boolean
-  conflictsWithDictation: boolean
-  conflictsWithReading: boolean
-  conflictsWithTranslation: boolean
-  display: string | null
-}
-
 // The engine's own default rate, i.e. where the 1x mark sits on the stored
 // 0..1 scale. Everything the sliders show is a multiple of it.
 const DEFAULT_RATE = 0.5
-
-// Shown when no binding has been stored; the same defaults as
-// `default_read_selection` / `default_translate_selection` in
-// src-tauri/src/hotkey/config.rs. macOS: Option + Command; Windows:
-// Ctrl + Alt + Win, the dictation chord, since every two-modifier pair there
-// is already taken (see `reading_default_modifiers`).
-const DEFAULT_READ_HOTKEY = isWindows ? '82|6400|0' : '82|2304|0'
-const DEFAULT_TRANSLATE_HOTKEY = isWindows ? '84|6400|0' : '84|2304|0'
 
 // Two different platform questions. Reading text out of other applications is
 // implemented for macOS and Windows; the local system voice exists only on
@@ -78,13 +60,6 @@ const customVoiceOnly = ref(false)
 const voicesError = ref('')
 const voicesLoading = ref(false)
 let voiceLoadGeneration = 0
-const hotkeyStatus = ref<ReadSelectionStatus | null>(null)
-const isRecording = ref(false)
-const translateHotkeyStatus = ref<ReadSelectionStatus | null>(null)
-const isRecordingTranslate = ref(false)
-const summaryHotkeyStatus = ref<ReadSelectionStatus | null>(null)
-const isRecordingSummary = ref(false)
-const recordingHotkey = computed(() => isRecording.value || isRecordingTranslate.value || isRecordingSummary.value)
 const previewLoading = ref(false)
 const previewError = ref('')
 // Speech is in progress. Known because the backend reports the end now; before
@@ -99,14 +74,6 @@ const diagnoseReport = ref<string>('')
 const diagnoseError = ref('')
 let diagnoseTimer: number | null = null
 const showAdvanced = ref(false)
-
-const ttsEnabled = computed({
-  get: () => settingsStore.settings.ttsEnabled,
-  set: (value: boolean) => {
-    settingsStore.updateSetting('ttsEnabled', value)
-    void applyHotkey()
-  }
-})
 
 const providerOptions = computed(() =>
   buildTtsProviderOptions(t).map((option) =>
@@ -265,22 +232,6 @@ const pitchMultiplier = computed({
 
 const clipboardFallback = useSetting('ttsClipboardFallback')
 
-const displayHotkey = computed(
-  () =>
-    hotkeyStatus.value?.display ??
-    formatHotkey(settingsStore.settings.ttsHotkeyConfig ?? DEFAULT_READ_HOTKEY)
-)
-
-const showConflict = computed(() => hotkeyStatus.value?.conflictsWithDictation ?? false)
-
-// What the default keys collide with, and how the compatibility mode copies,
-// differ per platform; everything else on the page reads the same.
-const hotkeyNote = computed(() =>
-  isWindows ? t('reading.hotkeyNoteWindows') : t('reading.hotkeyNote')
-)
-const translateHotkeyNote = computed(() =>
-  isWindows ? t('reading.translateHotkeyNoteWindows') : t('reading.translateHotkeyNote')
-)
 const clipboardFallbackNote = computed(() =>
   isWindows ? t('reading.clipboardFallbackNoteWindows') : t('reading.clipboardFallbackNote')
 )
@@ -307,77 +258,17 @@ const sourceLanguageOptions = computed(() => [
 
 const clipboardWhenNoSelection = useSetting('ttsClipboardWhenNoSelection')
 
-const translateEnabled = computed({
-  get: () => settingsStore.settings.ttsTranslateEnabled,
-  set: (value: boolean) => {
-    settingsStore.updateSetting('ttsTranslateEnabled', value)
-    void applyTranslateHotkey()
-  }
-})
-
-const summaryEnabled = computed({
-  get: () => settingsStore.settings.ttsSummaryEnabled,
-  set: (value: boolean) => {
-    settingsStore.updateSetting('ttsSummaryEnabled', value)
-    void applySummaryHotkey()
-  }
-})
 const summaryDefault = computed(() => summaryPrompts(locale.value).template)
 const summaryTemplate = computed({
   get: () => settingsStore.settings.ttsSummaryPromptTemplate ?? summaryDefault.value,
   set: (value: string) => settingsStore.updateSetting('ttsSummaryPromptTemplate', value === summaryDefault.value ? null : value)
 })
 const summaryState = computed(() => summaryTemplateState(summaryTemplate.value))
-const summaryBinding = computed(() => settingsStore.settings.ttsSummaryHotkeyConfig)
-const summaryConflict = computed(() => {
-  const status = summaryHotkeyStatus.value
-  if (status?.conflictsWithDictation) return t('reading.summaryConflictDictation')
-  if (status?.conflictsWithReading) return t('reading.summaryConflictRead')
-  if (status?.conflictsWithTranslation) return t('reading.summaryConflictTranslate')
-  return ''
-})
 const summaryHint = computed(() => {
   if (summaryState.value === 'custom') return t('reading.detailCustom')
   if (summaryState.value !== 'linked') return t('reading.promptInvalid')
   return t('reading.detailHints.' + settingsStore.settings.ttsSummaryDetail)
 })
-
-async function refreshSummaryStatus() {
-  try {
-    summaryHotkeyStatus.value = await invoke<ReadSelectionStatus>('summary_selection_hotkey_status')
-  } catch (error) {
-    console.error('Failed to read summary hotkey status', error)
-  }
-}
-
-async function applySummaryHotkey() {
-  try {
-    summaryHotkeyStatus.value = await invoke<ReadSelectionStatus>('apply_summary_selection_hotkey', {
-      config: summaryBinding.value,
-      enabled: summaryEnabled.value
-    })
-  } catch (error) {
-    console.error('Failed to apply summary hotkey', error)
-  }
-}
-
-async function recordSummaryHotkey() {
-  isRecordingSummary.value = true
-  try {
-    const result = await invoke<{ storage: string }>('record_hotkey')
-    settingsStore.updateSetting('ttsSummaryHotkeyConfig', result.storage)
-    await applySummaryHotkey()
-  } catch (error) {
-    console.error('Hotkey record failed', error)
-  } finally {
-    isRecordingSummary.value = false
-  }
-}
-
-async function clearSummaryHotkey() {
-  settingsStore.updateSetting('ttsSummaryHotkeyConfig', null)
-  await applySummaryHotkey()
-}
 
 const translateSourceLanguage = useSetting('ttsTranslateSourceLanguage')
 const translateTargetLanguage = useSetting('ttsTranslateTargetLanguage')
@@ -451,101 +342,12 @@ const translateVoiceHint = computed(() => {
   return t('reading.translateVoiceMismatch', { voice: voice.name, language: voice.language })
 })
 
-const displayTranslateHotkey = computed(
-  () =>
-    translateHotkeyStatus.value?.display ??
-    formatHotkey(settingsStore.settings.ttsTranslateHotkeyConfig ?? DEFAULT_TRANSLATE_HOTKEY)
-)
-
-const translateConflict = computed<'dictation' | 'reading' | null>(() => {
-  const status = translateHotkeyStatus.value
-  if (!status) return null
-  if (status.conflictsWithDictation) return 'dictation'
-  if (status.conflictsWithReading) return 'reading'
-  return null
-})
-
-async function applyTranslateHotkey() {
-  try {
-    translateHotkeyStatus.value = await invoke<ReadSelectionStatus>(
-      'apply_translate_selection_hotkey',
-      {
-        config: settingsStore.settings.ttsTranslateHotkeyConfig,
-        enabled: settingsStore.settings.ttsTranslateEnabled
-      }
-    )
-  } catch (error) {
-    console.error('Failed to apply the translate hotkey', error)
-  }
-  await refreshSummaryStatus()
-}
-
-async function refreshTranslateHotkeyStatus() {
-  try {
-    translateHotkeyStatus.value = await invoke<ReadSelectionStatus>(
-      'translate_selection_hotkey_status'
-    )
-  } catch (error) {
-    console.error('Failed to read the translate hotkey status', error)
-  }
-}
-
-async function startRecordingTranslate() {
-  isRecordingTranslate.value = true
-  try {
-    const result = await invoke<{ storage: string; display: string }>('record_hotkey')
-    settingsStore.updateSetting('ttsTranslateHotkeyConfig', result.storage)
-    await applyTranslateHotkey()
-  } catch (error) {
-    console.error('Hotkey record failed', error)
-  } finally {
-    isRecordingTranslate.value = false
-  }
-}
-
-async function resetTranslateHotkey() {
-  settingsStore.updateSetting('ttsTranslateHotkeyConfig', null)
-  await applyTranslateHotkey()
-}
-
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value))
 }
 
 function round2(value: number) {
   return Math.round(value * 100) / 100
-}
-
-async function applyHotkey() {
-  try {
-    hotkeyStatus.value = await invoke<ReadSelectionStatus>('apply_read_selection_hotkey', {
-      config: settingsStore.settings.ttsHotkeyConfig,
-      enabled: settingsStore.settings.ttsEnabled
-    })
-  } catch (error) {
-    console.error('Failed to apply the reading hotkey', error)
-  }
-  // Reading outranks translate, so this may have taken the translate key
-  // away or handed it back.
-  await Promise.all([refreshTranslateHotkeyStatus(), refreshSummaryStatus()])
-}
-
-async function startRecording() {
-  isRecording.value = true
-  try {
-    const result = await invoke<{ storage: string; display: string }>('record_hotkey')
-    settingsStore.updateSetting('ttsHotkeyConfig', result.storage)
-    await applyHotkey()
-  } catch (error) {
-    console.error('Hotkey record failed', error)
-  } finally {
-    isRecording.value = false
-  }
-}
-
-async function resetHotkey() {
-  settingsStore.updateSetting('ttsHotkeyConfig', null)
-  await applyHotkey()
 }
 
 async function loadVoices(
@@ -654,14 +456,6 @@ async function runDiagnostics() {
 }
 
 onMounted(async () => {
-  // The dictation hotkey may have changed on another page since this binding
-  // was applied, so ask what the state actually is rather than assuming.
-  try {
-    hotkeyStatus.value = await invoke<ReadSelectionStatus>('read_selection_hotkey_status')
-  } catch (error) {
-    console.error('Failed to read the reading hotkey status', error)
-  }
-  await Promise.all([refreshTranslateHotkeyStatus(), refreshSummaryStatus()])
   unlistenPreviewEnded = await listen<string | null>('tts:preview_ended', (event) => {
     previewSpeaking.value = false
     if (event.payload) previewError.value = event.payload
@@ -692,63 +486,7 @@ onBeforeUnmount(() => {
          are independent of the engine, which follows as one card together
          with everything that belongs to it. -->
     <SettingsSection :title="t('reading.general')" :help="t('reading.generalSub')">
-      <SettingRow class="wide-control" :label="t('reading.hotkey')" :help="hotkeyNote">
-        <HotkeyField
-          :value="isRecording ? t('reading.pressHotkey') : displayHotkey ?? ''"
-          :recording="isRecording"
-          :clearable="!!settingsStore.settings.ttsHotkeyConfig"
-          @clear="resetHotkey"
-        />
-        <NButton
-          :disabled="recordingHotkey || !ttsEnabled || !selectionReadingSupported"
-          size="small"
-          @click="startRecording"
-        >
-          {{ t('reading.record') }}
-        </NButton>
-        <NSwitch v-model:value="ttsEnabled" :disabled="!selectionReadingSupported" />
-      </SettingRow>
-
-      <div v-if="showConflict" class="settings-callout">
-        {{ t('reading.hotkeyConflict') }}
-      </div>
-
-      <SettingRow class="wide-control" :label="t('reading.translateHotkey')" :help="translateHotkeyNote">
-        <HotkeyField
-          :value="isRecordingTranslate ? t('reading.pressHotkey') : displayTranslateHotkey ?? ''"
-          :recording="isRecordingTranslate"
-          :clearable="!!settingsStore.settings.ttsTranslateHotkeyConfig"
-          @clear="resetTranslateHotkey"
-        />
-        <NButton
-          :disabled="recordingHotkey || !translateEnabled || !selectionReadingSupported"
-          size="small"
-          @click="startRecordingTranslate"
-        >
-          {{ t('reading.record') }}
-        </NButton>
-        <NSwitch v-model:value="translateEnabled" :disabled="!selectionReadingSupported" />
-      </SettingRow>
-
-      <div v-if="translateConflict === 'dictation'" class="settings-callout">
-        {{ t('reading.translateHotkeyConflictDictation') }}
-      </div>
-      <div v-else-if="translateConflict === 'reading'" class="settings-callout">
-        {{ t('reading.translateHotkeyConflictReading') }}
-      </div>
-
-      <SettingRow class="wide-control" :label="t('reading.summaryTitle')" :help="t('reading.summaryHotkeyNote')">
-        <HotkeyField
-          :value="isRecordingSummary ? t('reading.pressHotkey') : formatHotkey(summaryBinding) ?? t('reading.trayOnly')"
-          :empty="!summaryBinding" :recording="isRecordingSummary" :clearable="!!summaryBinding"
-          @clear="clearSummaryHotkey"
-        />
-        <NButton :disabled="recordingHotkey || !summaryEnabled || !selectionReadingSupported" size="small" @click="recordSummaryHotkey">
-          {{ t('reading.record') }}
-        </NButton>
-        <NSwitch v-model:value="summaryEnabled" :disabled="!selectionReadingSupported" />
-      </SettingRow>
-      <div v-if="summaryConflict" class="settings-callout">{{ summaryConflict }}</div>
+      <ReadingHotkeys :supported="selectionReadingSupported" />
 
       <SettingRow :label="t('reading.clipboardWhenNoSelection')" :help="t('reading.clipboardWhenNoSelectionNote')">
         <NSwitch

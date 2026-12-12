@@ -357,7 +357,7 @@ const zhCN = {
     typing: '模拟键入',
     translationTriggerDoubleTap: '双击热键',
     translationTriggerOff: '关闭',
-    clickToRecord: '点击录制',
+    hotkeyChangeFailed: '快捷键未更改，请重试。',
     pressHotkey: '按下热键...'
   },
   reading: {
@@ -373,8 +373,6 @@ const zhCN = {
     hotkey: '普通朗读',
     hotkeyNote: '默认 Option + Command + R，与 macOS 自带的「朗读所选内容」（Option + Esc）互不影响',
     hotkeyNoteWindows: '默认 Ctrl + Alt + Win + R，与听写热键（Ctrl + Alt + Win + Space）用同一组修饰键；避开了 Windows 与 PowerToys 已占用的组合',
-    record: '录制',
-    pressHotkey: '按下热键...',
     hotkeyConflict: '普通朗读热键与录音热键相同，普通朗读已停用，请换一个组合',
     voice: '音色与参数',
     voiceSub: '音色列表和可调的参数由引擎决定，数值只属于当前引擎',

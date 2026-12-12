@@ -1,38 +1,52 @@
 <script setup lang="ts">
+import { computed, watch } from 'vue'
+import { NButton, useMessage } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
+import { useHotkeyRecording } from '../../utils/hotkeyRecording'
 
-// Shows a recorded hotkey with an inline clear button; recording itself is
-// started by the caller's own button so each page keeps its own flow.
-defineProps<{
+const props = defineProps<{
   value: string
-  recording?: boolean
+  apply: (storage: string | null) => Promise<void>
   empty?: boolean
   clearable?: boolean
-  /** What the clear button does, when it is not plain "Clear". */
   clearLabel?: string
-  disabled?: boolean
+  recordDisabled?: boolean
 }>()
-const emit = defineEmits<{ clear: [] }>()
 const { t } = useI18n()
+const message = useMessage()
+function reportError(error: unknown) {
+  console.error('Hotkey change failed', error)
+  message.error(t('input.hotkeyChangeFailed'))
+}
+
+const { busy, recording, record, cancel } = useHotkeyRecording(value => props.apply(value), reportError)
+const label = computed(() => recording.value ? t('input.pressHotkey') : props.value)
+watch(() => props.recordDisabled, disabled => {
+  if (disabled) cancel()
+})
 </script>
 
 <template>
-  <div class="hotkey-field" :class="{ recording, empty: empty || recording, disabled }">
-    <span class="hotkey-value" :title="value">{{ value }}</span>
+  <div class="hotkey-field" :class="{ recording, empty: empty || recording }">
+    <span class="hotkey-value" :title="label">{{ label }}</span>
     <button
       v-if="clearable && !recording"
       type="button"
       class="hotkey-clear"
       :title="clearLabel ?? t('input.clear')"
       :aria-label="clearLabel ?? t('input.clear')"
-      :disabled="disabled"
-      @click="emit('clear')"
+      :disabled="busy"
+      @click="apply(null).catch(reportError)"
     >
       <svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true">
         <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
       </svg>
     </button>
   </div>
+  <NButton v-if="recording" size="small" @click="cancel">{{ t('common.cancel') }}</NButton>
+  <NButton v-else :disabled="busy || recordDisabled" size="small" @click="record">
+    {{ t('input.record') }}
+  </NButton>
 </template>
 
 <style scoped>
@@ -53,10 +67,6 @@ const { t } = useI18n()
 .hotkey-field.recording {
   border-color: var(--color-accent);
   box-shadow: 0 0 0 2px var(--color-accent-light);
-}
-
-.hotkey-field.disabled {
-  opacity: 0.55;
 }
 
 .hotkey-value {

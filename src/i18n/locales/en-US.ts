@@ -357,7 +357,7 @@ const enUS = {
     typing: 'Simulated typing',
     translationTriggerDoubleTap: 'Double tap hotkey',
     translationTriggerOff: 'Off',
-    clickToRecord: 'Click to record',
+    hotkeyChangeFailed: 'The shortcut was not changed. Please try again.',
     pressHotkey: 'Press the hotkey...'
   },
   reading: {
@@ -373,8 +373,6 @@ const enUS = {
     hotkey: 'Plain reading',
     hotkeyNote: 'Default Option + Command + R; independent of the macOS Speak Selection key (Option + Esc)',
     hotkeyNoteWindows: 'Default Ctrl + Alt + Win + R, the same modifiers as the dictation key (Ctrl + Alt + Win + Space); clear of the combinations Windows and PowerToys already use',
-    record: 'Record',
-    pressHotkey: 'Press the hotkey...',
     hotkeyConflict: 'The plain reading hotkey is also the recording hotkey, so plain reading is off. Change one of them.',
     voice: 'Voice and delivery',
     voiceSub: 'The voice list and the available controls depend on the engine; the values belong to the selected engine',

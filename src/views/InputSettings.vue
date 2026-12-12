@@ -209,10 +209,6 @@ const maxRecordingDurationLimitHint = computed(() => {
   })
 })
 
-const isRecording = ref(false)
-const recordedKey = ref('')
-const displayHotkey = ref(t('input.clickToRecord'))
-
 interface InputDevice {
   uid: string
   name: string
@@ -234,7 +230,6 @@ const noInputDevice = computed(() =>
   devicesLoaded.value && devices.value.every((d) => d.isDefault)
 )
 
-const hotkeyDisplay = computed(() => displayHotkey.value)
 const textInjectionOverrideMap = computed(() => {
   const overrideMap = new Map<string, TextInjectionOverride>()
   for (const overrideItem of settingsStore.settings.textInjectionOverrides) {
@@ -314,42 +309,10 @@ const overrideGroups = computed(() =>
   ].filter((group) => group.rows.length > 0)
 )
 
-watch(
-  () => settingsStore.settings.hotkeyConfig,
-  (config) => {
-    displayHotkey.value = formatDictationHotkey(config)
-  },
-  { immediate: true }
-)
-
-async function startRecording() {
-  isRecording.value = true
-  recordedKey.value = t('input.pressHotkey')
-  try {
-    const result = await invoke<{ storage: string; display: string }>('record_hotkey')
-    settingsStore.updateSetting('hotkeyConfig', result.storage)
-    displayHotkey.value = result.display
-    await applyHotkey(result.storage)
-  } catch (error) {
-    console.error('Hotkey record failed', error)
-  } finally {
-    isRecording.value = false
-  }
-}
-
-async function applyHotkey(storage: string | null) {
-  try {
-    await invoke('apply_hotkey_config', { config: storage })
-  } catch (error) {
-    console.error('Failed to apply hotkey config', error)
-  }
-}
-
-// No saved hotkey means the default one, so clearing restores the default.
-async function restoreDefaultHotkey() {
-  settingsStore.updateSetting('hotkeyConfig', null)
-  displayHotkey.value = formatDictationHotkey(null)
-  await applyHotkey(null)
+async function applyHotkey(config: string | null) {
+  // Clearing restores the platform default. Keep the saved key if applying fails.
+  await invoke('apply_hotkey_config', { config })
+  settingsStore.updateSetting('hotkeyConfig', config)
 }
 
 watch(
@@ -597,15 +560,11 @@ onBeforeUnmount(() => {
 
       <SettingRow :label="t('input.recordingHotkey')" :help="t('input.recordingHotkeyNote')">
         <HotkeyField
-          :value="isRecording ? recordedKey : hotkeyDisplay"
-          :recording="isRecording"
+          :value="formatDictationHotkey(settingsStore.settings.hotkeyConfig)"
           :clearable="!!settingsStore.settings.hotkeyConfig"
           :clear-label="t('input.restoreDefaultHotkey')"
-          @clear="restoreDefaultHotkey"
+          :apply="applyHotkey"
         />
-        <NButton :disabled="isRecording" size="small" @click="startRecording">
-          {{ t('input.record') }}
-        </NButton>
       </SettingRow>
 
       <SettingRow
