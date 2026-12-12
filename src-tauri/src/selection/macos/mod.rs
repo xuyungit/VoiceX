@@ -165,7 +165,7 @@ pub fn read_selection(
     // read would fail as a copy timeout 300 ms later. Checking here turns that
     // into an immediate, explainable error. Not a privacy rule — the
     // Accessibility path above ran unconditionally (plan §3.4).
-    if ax::secure_event_input_enabled() {
+    if crate::mac_ax::secure_event_input_enabled() {
         return Err(SelectionError::SecureInput);
     }
 

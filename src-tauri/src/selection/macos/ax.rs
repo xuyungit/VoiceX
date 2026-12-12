@@ -1,78 +1,27 @@
-//! Thin, self-declared bindings over the Accessibility C API.
-//!
-//! Only the handful of `ApplicationServices` entry points the selection reader
-//! needs are declared here; AX handles never escape this module.
-//!
-//! Every call must happen on the selection worker thread (see
-//! [`crate::selection`]) — the AX API is single-threaded.
+//! Selection-specific Accessibility policy. Calls run on the selection worker.
 
-use core_foundation::array::{CFArray, CFArrayRef};
-use core_foundation::base::{CFGetTypeID, CFRelease, CFTypeID, CFTypeRef, TCFType};
+use core_foundation::base::{CFTypeRef, TCFType};
 use core_foundation::boolean::CFBoolean;
 use core_foundation::string::{CFString, CFStringRef};
 
-#[allow(non_camel_case_types)]
-type AXError = i32;
+use crate::mac_ax::{
+    AXError, AXUIElementRef, Attribute, Element as AxElement, AX_DISABLED, AX_NO_VALUE, AX_SUCCESS,
+};
 
-const K_AX_ERROR_SUCCESS: AXError = 0;
+#[cfg(test)]
 const K_AX_ERROR_ATTRIBUTE_UNSUPPORTED: AXError = -25205;
-const K_AX_ERROR_NO_VALUE: AXError = -25212;
-const K_AX_ERROR_API_DISABLED: AXError = -25211;
+#[cfg(test)]
 const K_AX_ERROR_NOT_IMPLEMENTED: AXError = -25208;
-/// Not an `AXError`: our own marker for "the attribute answered with something
-/// that is not a string". Outside the API's allocated range on purpose.
+/// The attribute answered with something other than a string.
 const WRONG_TYPE_STATUS: AXError = 1;
 
-#[repr(C)]
-pub(crate) struct __AXUIElement {
-    _private: [u8; 0],
-}
-pub(crate) type AXUIElementRef = *const __AXUIElement;
-
-#[allow(non_snake_case)]
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
-    fn AXUIElementCreateSystemWide() -> AXUIElementRef;
-    fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
     fn AXUIElementSetAttributeValue(
         element: AXUIElementRef,
         attribute: CFStringRef,
         value: CFTypeRef,
     ) -> AXError;
-    fn AXUIElementCopyAttributeValue(
-        element: AXUIElementRef,
-        attribute: CFStringRef,
-        value: *mut CFTypeRef,
-    ) -> AXError;
-    fn AXUIElementCopyAttributeNames(element: AXUIElementRef, names: *mut CFArrayRef) -> AXError;
-    fn AXUIElementCopyParameterizedAttributeValue(
-        element: AXUIElementRef,
-        parameterized_attribute: CFStringRef,
-        parameter: CFTypeRef,
-        result: *mut CFTypeRef,
-    ) -> AXError;
-    fn AXUIElementGetTypeID() -> CFTypeID;
-}
-
-#[allow(non_snake_case)]
-#[link(name = "Carbon", kind = "framework")]
-extern "C" {
-    /// True while any process has enabled secure keyboard entry (password
-    /// fields, Terminal's "Secure Keyboard Entry", …).
-    fn IsSecureEventInputEnabled() -> bool;
-}
-
-/// Whether the system is currently in secure keyboard entry.
-///
-/// This is a **capability check, not a privacy judgement** (plan §3.4): the
-/// window server drops synthetic key events in that state, so the Cmd-C of the
-/// clipboard fallback would never reach the application. It gates only the
-/// copy path, and only so the caller can fail immediately with a code that
-/// explains itself instead of sitting out the copy timeout and reporting a
-/// silent copy. It says nothing about whether the selected text is sensitive —
-/// the Accessibility path is unaffected and still reads normally.
-pub fn secure_event_input_enabled() -> bool {
-    unsafe { IsSecureEventInputEnabled() }
 }
 
 /// Applications known to need [`enable_manual_accessibility`], by bundle id.
@@ -99,19 +48,21 @@ pub fn needs_manual_accessibility(bundle_id: Option<&str>) -> bool {
 /// this modifies another application's state, and a change we made should never
 /// have to be inferred later.
 pub fn enable_manual_accessibility(pid: i32) -> bool {
-    let app = unsafe { AXUIElementCreateApplication(pid) };
-    if app.is_null() {
+    let Some(app) = AxElement::application(pid) else {
         return false;
-    }
-    let app = AxElement(app);
+    };
 
     let attribute = CFString::new("AXManualAccessibility");
     let value = CFBoolean::true_value();
     let status = unsafe {
-        AXUIElementSetAttributeValue(app.0, attribute.as_concrete_TypeRef(), value.as_CFTypeRef())
+        AXUIElementSetAttributeValue(
+            app.as_raw(),
+            attribute.as_concrete_TypeRef(),
+            value.as_CFTypeRef(),
+        )
     };
 
-    if status == K_AX_ERROR_SUCCESS {
+    if status == AX_SUCCESS {
         log::info!("Enabled AXManualAccessibility on pid {pid}");
         true
     } else {
@@ -119,29 +70,6 @@ pub fn enable_manual_accessibility(pid: i32) -> bool {
         // still works, which is exactly where we were headed anyway.
         log::debug!("AXManualAccessibility refused by pid {pid}: status {status}");
         false
-    }
-}
-
-/// Owned `AXUIElementRef`. Releases on drop.
-struct AxElement(AXUIElementRef);
-
-/// Any owned CoreFoundation object we never inspect, only hand back to the
-/// API that produced it (the opaque `AXTextMarkerRange`). Releases on drop.
-struct OwnedCfType(CFTypeRef);
-
-impl Drop for OwnedCfType {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe { CFRelease(self.0) };
-        }
-    }
-}
-
-impl Drop for AxElement {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe { CFRelease(self.0 as CFTypeRef) };
-        }
     }
 }
 
@@ -174,9 +102,9 @@ impl AttributeRead {
 
     pub fn status(&self) -> AXError {
         match self {
-            AttributeRead::Text(_) => K_AX_ERROR_SUCCESS,
+            AttributeRead::Text(_) => AX_SUCCESS,
             AttributeRead::Empty(status) | AttributeRead::Unsupported(status) => *status,
-            AttributeRead::ApiDisabled => K_AX_ERROR_API_DISABLED,
+            AttributeRead::ApiDisabled => AX_DISABLED,
         }
     }
 }
@@ -224,48 +152,22 @@ impl FocusedElement {
     /// example nothing is frontmost); `Err(true)` signals the API is disabled,
     /// i.e. the accessibility permission is missing.
     pub fn read() -> Result<Option<Self>, ApiDisabled> {
-        let system_wide = unsafe { AXUIElementCreateSystemWide() };
-        if system_wide.is_null() {
+        let Some(system) = AxElement::system_wide() else {
             return Ok(None);
-        }
-        let system_wide = AxElement(system_wide);
-
-        let attribute = CFString::new("AXFocusedUIElement");
-        let mut value: CFTypeRef = std::ptr::null();
-        let status = unsafe {
-            AXUIElementCopyAttributeValue(
-                system_wide.0,
-                attribute.as_concrete_TypeRef(),
-                &mut value,
-            )
         };
+        Self::from_focus(system.attribute("AXFocusedUIElement"))
+    }
 
-        match status {
-            K_AX_ERROR_SUCCESS if !value.is_null() => {}
-            K_AX_ERROR_API_DISABLED => return Err(ApiDisabled),
-            _ => {
-                if !value.is_null() {
-                    unsafe { CFRelease(value) };
-                }
-                return Ok(None);
-            }
-        }
-
-        // Refuse to reinterpret the pointer unless CoreFoundation agrees it is
-        // an AXUIElement.
-        if unsafe { CFGetTypeID(value) } != unsafe { AXUIElementGetTypeID() } {
-            unsafe { CFRelease(value) };
-            return Ok(None);
-        }
-
-        let element = AxElement(value as AXUIElementRef);
-        let role = copy_string_attribute(&element, "AXRole");
-        let subrole = copy_string_attribute(&element, "AXSubrole");
-
-        Ok(Some(Self {
+    fn from_focus(result: Attribute) -> Result<Option<Self>, ApiDisabled> {
+        let element = match result {
+            Err(AX_DISABLED) => return Err(ApiDisabled),
+            Ok(Some(value)) => AxElement::from_value(value),
+            _ => None,
+        };
+        Ok(element.map(|element| Self {
+            role: copy_string_attribute(&element, "AXRole"),
+            subrole: copy_string_attribute(&element, "AXSubrole"),
             element,
-            role,
-            subrole,
         }))
     }
 
@@ -279,27 +181,13 @@ impl FocusedElement {
     /// read, which is what defines "the focused control" for a hotkey.
     #[cfg(test)]
     fn read_in_application(pid: i32) -> Option<Self> {
-        let app = unsafe { AXUIElementCreateApplication(pid) };
-        if app.is_null() {
-            return None;
-        }
-        let app = AxElement(app);
-        let attribute = CFString::new("AXFocusedUIElement");
-        let mut value: CFTypeRef = std::ptr::null();
-        let status =
-            unsafe { AXUIElementCopyAttributeValue(app.0, attribute.as_concrete_TypeRef(), &mut value) };
-        println!("application AXFocusedUIElement status={status}");
-        if status != K_AX_ERROR_SUCCESS || value.is_null() {
-            return None;
-        }
-        let element = AxElement(value as AXUIElementRef);
-        let role = copy_string_attribute(&element, "AXRole");
-        let subrole = copy_string_attribute(&element, "AXSubrole");
-        Some(Self {
-            element,
-            role,
-            subrole,
-        })
+        let app = AxElement::application(pid)?;
+        let result = app.attribute("AXFocusedUIElement");
+        println!(
+            "application AXFocusedUIElement status={}",
+            result.as_ref().err().copied().unwrap_or(AX_SUCCESS)
+        );
+        Self::from_focus(result).ok().flatten()
     }
 
     pub fn role(&self) -> Option<&str> {
@@ -332,60 +220,14 @@ impl FocusedElement {
     /// collapsed selection), and a refusal at either step is `Unsupported` with
     /// the raw status.
     pub fn selected_text_via_marker_range(&self) -> AttributeRead {
-        let range_name = CFString::new("AXSelectedTextMarkerRange");
-        let mut range: CFTypeRef = std::ptr::null();
-        let status = unsafe {
-            AXUIElementCopyAttributeValue(
-                self.element.0,
-                range_name.as_concrete_TypeRef(),
-                &mut range,
-            )
+        let range = match self.element.attribute("AXSelectedTextMarkerRange") {
+            Ok(Some(range)) => range,
+            other => return string_result(other),
         };
-        if status != K_AX_ERROR_SUCCESS || range.is_null() {
-            if !range.is_null() {
-                unsafe { CFRelease(range) };
-            }
-            return match status {
-                K_AX_ERROR_API_DISABLED => AttributeRead::ApiDisabled,
-                K_AX_ERROR_NO_VALUE => AttributeRead::Empty(status),
-                _ => AttributeRead::Unsupported(status),
-            };
-        }
-        let range = OwnedCfType(range);
-
-        let string_name = CFString::new("AXStringForTextMarkerRange");
-        let mut value: CFTypeRef = std::ptr::null();
-        let status = unsafe {
-            AXUIElementCopyParameterizedAttributeValue(
-                self.element.0,
-                string_name.as_concrete_TypeRef(),
-                range.0,
-                &mut value,
-            )
-        };
-        if status != K_AX_ERROR_SUCCESS || value.is_null() {
-            if !value.is_null() {
-                unsafe { CFRelease(value) };
-            }
-            return match status {
-                K_AX_ERROR_API_DISABLED => AttributeRead::ApiDisabled,
-                // The range exists but resolves to nothing; treat like an
-                // empty string rather than a dead end.
-                K_AX_ERROR_NO_VALUE => AttributeRead::Empty(status),
-                _ => AttributeRead::Unsupported(status),
-            };
-        }
-        if unsafe { CFGetTypeID(value) } != CFString::type_id() {
-            unsafe { CFRelease(value) };
-            return AttributeRead::Unsupported(WRONG_TYPE_STATUS);
-        }
-
-        let text = unsafe { CFString::wrap_under_create_rule(value as CFStringRef) }.to_string();
-        if text.is_empty() {
-            AttributeRead::Empty(K_AX_ERROR_SUCCESS)
-        } else {
-            AttributeRead::Text(text)
-        }
+        string_result(
+            self.element
+                .parameter_attribute("AXStringForTextMarkerRange", &range),
+        )
     }
 
     /// Enumerate the element's attributes and report the selection-related ones.
@@ -394,7 +236,7 @@ impl FocusedElement {
     /// goes to `debug` because it is long and only interesting when adding a new
     /// application to the harness.
     pub fn selection_attributes(&self) -> SelectionAttributes {
-        let Some(names) = copy_attribute_names(&self.element) else {
+        let Ok(Some(names)) = self.element.attribute_names() else {
             return SelectionAttributes::default();
         };
         log::debug!(
@@ -403,6 +245,38 @@ impl FocusedElement {
             names.join(",")
         );
         SelectionAttributes::from_names(&names)
+    }
+}
+
+pub struct ApiDisabled;
+
+fn copy_string_attribute(element: &AxElement, attribute: &str) -> Option<String> {
+    match read_string_attribute(element, attribute) {
+        AttributeRead::Text(text) => Some(text),
+        _ => None,
+    }
+}
+
+fn read_string_attribute(element: &AxElement, attribute: &str) -> AttributeRead {
+    string_result(element.attribute(attribute))
+}
+
+fn string_result(result: Attribute) -> AttributeRead {
+    let value = match result {
+        Err(AX_DISABLED) => return AttributeRead::ApiDisabled,
+        Err(AX_NO_VALUE) => return AttributeRead::Empty(AX_NO_VALUE),
+        Err(code) => return AttributeRead::Unsupported(code),
+        Ok(None) => return AttributeRead::Unsupported(AX_SUCCESS),
+        Ok(Some(value)) => value,
+    };
+    let Some(string) = value.downcast_into::<CFString>() else {
+        return AttributeRead::Unsupported(WRONG_TYPE_STATUS);
+    };
+    let text = string.to_string();
+    if text.is_empty() {
+        AttributeRead::Empty(AX_SUCCESS)
+    } else {
+        AttributeRead::Text(text)
     }
 }
 
@@ -426,16 +300,13 @@ mod tests {
             fn AXIsProcessTrusted() -> bool;
         }
         println!("AXIsProcessTrusted={}", unsafe { AXIsProcessTrusted() });
-        let system_wide = AxElement(unsafe { AXUIElementCreateSystemWide() });
-        let attribute = CFString::new("AXFocusedUIElement");
-        let mut value: CFTypeRef = std::ptr::null();
-        let status = unsafe {
-            AXUIElementCopyAttributeValue(system_wide.0, attribute.as_concrete_TypeRef(), &mut value)
-        };
-        println!("AXFocusedUIElement status={status} null={}", value.is_null());
-        if !value.is_null() {
-            unsafe { CFRelease(value) };
-        }
+        let system_wide = AxElement::system_wide().expect("system AX element");
+        let result = system_wide.attribute("AXFocusedUIElement");
+        let status = result.as_ref().err().copied().unwrap_or(AX_SUCCESS);
+        println!(
+            "AXFocusedUIElement status={status} null={}",
+            !matches!(result, Ok(Some(_)))
+        );
         let element = match std::env::var("VOICEX_LIVE_PID") {
             Ok(pid) => FocusedElement::read_in_application(pid.parse().expect("pid"))
                 .expect("no focused element in that application"),
@@ -529,12 +400,9 @@ mod tests {
     fn empty_keeps_the_status_that_produced_it() {
         // "Answered with an empty string" and "has no value" both read as empty
         // but are different facts about the control.
-        assert_eq!(AttributeRead::Empty(K_AX_ERROR_SUCCESS).kind(), "empty");
-        assert_eq!(AttributeRead::Empty(K_AX_ERROR_SUCCESS).status(), 0);
-        assert_eq!(
-            AttributeRead::Empty(K_AX_ERROR_NO_VALUE).status(),
-            K_AX_ERROR_NO_VALUE
-        );
+        assert_eq!(AttributeRead::Empty(AX_SUCCESS).kind(), "empty");
+        assert_eq!(AttributeRead::Empty(AX_SUCCESS).status(), 0);
+        assert_eq!(AttributeRead::Empty(AX_NO_VALUE).status(), AX_NO_VALUE);
     }
 
     #[test]
@@ -546,68 +414,32 @@ mod tests {
         assert_eq!(unsupported.kind(), not_implemented.kind());
         assert_ne!(unsupported.status(), not_implemented.status());
     }
-}
 
-fn copy_attribute_names(element: &AxElement) -> Option<Vec<String>> {
-    let mut names: CFArrayRef = std::ptr::null();
-    let status = unsafe { AXUIElementCopyAttributeNames(element.0, &mut names) };
-    if status != K_AX_ERROR_SUCCESS || names.is_null() {
-        if !names.is_null() {
-            unsafe { CFRelease(names as CFTypeRef) };
-        }
-        return None;
-    }
-
-    let array: CFArray<CFString> = unsafe { CFArray::wrap_under_create_rule(names) };
-    Some(array.iter().map(|name| name.to_string()).collect())
-}
-
-pub struct ApiDisabled;
-
-fn copy_string_attribute(element: &AxElement, attribute: &str) -> Option<String> {
-    match read_string_attribute(element, attribute) {
-        AttributeRead::Text(text) => Some(text),
-        _ => None,
-    }
-}
-
-fn read_string_attribute(element: &AxElement, attribute: &str) -> AttributeRead {
-    let name = CFString::new(attribute);
-    let mut value: CFTypeRef = std::ptr::null();
-    let status =
-        unsafe { AXUIElementCopyAttributeValue(element.0, name.as_concrete_TypeRef(), &mut value) };
-
-    if status != K_AX_ERROR_SUCCESS || value.is_null() {
-        if !value.is_null() {
-            unsafe { CFRelease(value) };
-        }
-        return match status {
-            K_AX_ERROR_API_DISABLED => AttributeRead::ApiDisabled,
-            K_AX_ERROR_NO_VALUE => AttributeRead::Empty(status),
-            K_AX_ERROR_ATTRIBUTE_UNSUPPORTED | K_AX_ERROR_NOT_IMPLEMENTED => {
-                AttributeRead::Unsupported(status)
-            }
-            // Anything else (invalid element, cannot complete, timeout) means we
-            // learned nothing about this control, so let the next layer try.
-            _ => AttributeRead::Unsupported(status),
-        };
-    }
-
-    if unsafe { CFGetTypeID(value) } != CFString::type_id() {
-        unsafe { CFRelease(value) };
-        // The attribute exists but is not a string. Reported as unsupported so
-        // the next layer runs; the sentinel status keeps it distinguishable from
-        // a real AX error in the log.
-        return AttributeRead::Unsupported(WRONG_TYPE_STATUS);
-    }
-
-    // wrap_under_create_rule takes ownership of the +1 retain from Copy…
-    let text = unsafe { CFString::wrap_under_create_rule(value as CFStringRef) }.to_string();
-    if text.is_empty() {
-        // Success, but the control reports an empty selection — a different fact
-        // from `kAXErrorNoValue`, and worth telling apart in the diagnostic.
-        AttributeRead::Empty(K_AX_ERROR_SUCCESS)
-    } else {
-        AttributeRead::Text(text)
+    #[test]
+    fn direct_and_marker_results_keep_distinct_failure_and_empty_states() {
+        assert!(matches!(
+            FocusedElement::from_focus(Err(AX_DISABLED)),
+            Err(ApiDisabled)
+        ));
+        assert!(matches!(
+            string_result(Err(AX_DISABLED)),
+            AttributeRead::ApiDisabled
+        ));
+        assert!(matches!(
+            string_result(Err(AX_NO_VALUE)),
+            AttributeRead::Empty(AX_NO_VALUE)
+        ));
+        assert!(matches!(
+            string_result(Ok(None)),
+            AttributeRead::Unsupported(AX_SUCCESS)
+        ));
+        let text = |s| string_result(Ok(Some(CFString::new(s).into_CFType())));
+        assert!(matches!(text(""), AttributeRead::Empty(AX_SUCCESS)));
+        assert!(matches!(text("划词"), AttributeRead::Text(t) if t == "划词"));
+        let number = core_foundation::number::CFNumber::from(7_i32);
+        assert!(matches!(
+            string_result(Ok(Some(number.into_CFType()))),
+            AttributeRead::Unsupported(WRONG_TYPE_STATUS)
+        ));
     }
 }

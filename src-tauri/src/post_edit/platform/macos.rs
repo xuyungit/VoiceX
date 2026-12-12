@@ -18,11 +18,8 @@ use objc2::rc::autoreleasepool;
 use super::window::ReadWindow;
 use super::{EventSignal, OwnedSnapshot, ReadError, DESTROYED, FOCUS_CHANGED, TEXT_CHANGED};
 
-type ElementRef = crate::selection::macos::ax::AXUIElementRef;
+use crate::mac_ax::{secure_event_input_enabled, AXUIElementRef as ElementRef, AX_DISABLED, AX_NO_VALUE, AX_SUCCESS};
 type ObserverRef = *const c_void;
-const AX_SUCCESS: i32 = 0;
-const AX_NO_VALUE: i32 = -25212;
-const AX_DISABLED: i32 = -25211;
 const AX_VALUE_CF_RANGE: u32 = 4;
 #[cfg(test)]
 pub(super) static BODY_READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -186,11 +183,6 @@ pub(super) fn metadata_probe(pid: u32) -> Result<(), ReadError> {
         names.iter().any(|s| s == "AXValue")
     );
     Ok(())
-}
-
-#[link(name = "Carbon", kind = "framework")]
-extern "C" {
-    fn IsSecureEventInputEnabled() -> bool;
 }
 
 struct Element(ElementRef);
@@ -1276,7 +1268,7 @@ fn same_focus(application: &Element, pid: u32, element: &Element) -> Result<(), 
 fn check_control(element: &Element, chromium: bool) -> Result<TextKind, ReadError> {
     #[cfg(test)]
     CAPABILITY_CHECKS.with(|count| count.set(count.get() + 1));
-    if unsafe { IsSecureEventInputEnabled() } {
+    if secure_event_input_enabled() {
         return Err(ReadError::SecureInput);
     }
     let role = string_attribute(element, "AXRole")?;
@@ -1312,7 +1304,7 @@ fn check_control(element: &Element, chromium: bool) -> Result<TextKind, ReadErro
 }
 
 fn check_live_control(element: &Element, kind: TextKind) -> Result<(), ReadError> {
-    if unsafe { IsSecureEventInputEnabled() } {
+    if secure_event_input_enabled() {
         return Err(ReadError::SecureInput);
     }
     let role = reject_protected(element)?;

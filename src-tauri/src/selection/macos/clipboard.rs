@@ -70,7 +70,7 @@ pub fn read_via_copy(
         if current.process_id != expected_pid {
             return Err(SelectionError::ForegroundChanged);
         }
-        if super::ax::secure_event_input_enabled() {
+        if crate::mac_ax::secure_event_input_enabled() {
             return Err(SelectionError::SecureInput);
         }
         Ok(())
