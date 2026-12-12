@@ -269,6 +269,7 @@
     {
       "provider": "qwen",
       "id": "qwen-audio-3.1-asr-flash-streaming",
+      "qwenAudio": "streaming",
       "modes": [
         "realtime"
       ]
@@ -276,6 +277,7 @@
     {
       "provider": "qwen",
       "id": "qwen-audio-3.1-asr-flash-message",
+      "qwenAudio": "message",
       "modes": [
         "realtime"
       ]
@@ -283,6 +285,7 @@
     {
       "provider": "qwen",
       "id": "qwen-audio-3.0-asr-flash-streaming",
+      "qwenAudio": "streaming",
       "modes": [
         "realtime"
       ]
@@ -297,6 +300,7 @@
     {
       "provider": "qwen",
       "id": "qwen-audio-3.1-asr-flash",
+      "qwenAudio": "batch",
       "modes": [
         "batch"
       ]
@@ -304,6 +308,7 @@
     {
       "provider": "qwen",
       "id": "qwen-audio-3.0-asr-flash",
+      "qwenAudio": "batch",
       "modes": [
         "batch"
       ]

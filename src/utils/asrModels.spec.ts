@@ -1,5 +1,5 @@
-import { ASR_MODEL_DEFAULTS, buildModelOptions, findAsrModel, findRetiredAsrModel, modelSelectionError, openAiModelForMode } from './asrModels'
-import { isQwenAudioMessageModel, resolveQwenAsrConnection } from './qwenAsrSettings'
+import { ASR_MODELS, ASR_MODEL_DEFAULTS, buildModelOptions, findAsrModel, findRetiredAsrModel, modelSelectionError, openAiModelForMode } from './asrModels'
+import { isQwenAudioBatchModel, isQwenAudioMessageModel, isQwenAudioRealtimeModel, resolveQwenAsrConnection } from './qwenAsrSettings'
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
@@ -65,6 +65,8 @@ export function checkQwenMessageRealtimePreset() {
   assert(option && !option.disabled && option.label === model, 'Message must be selectable and display only its model ID')
   assert(modelSelectionError('qwen', model, 'batch'), 'Message is not a batch model')
   assert(isQwenAudioMessageModel(model), 'Message has its own recognition settings')
+  assert(isQwenAudioMessageModel(model + '-snapshot'), 'Message snapshots use the same protocol')
+  assert(!isQwenAudioRealtimeModel(model + 'custom'), 'Similar deployment names do not use Message')
   const connection = resolveQwenAsrConnection({
     recognitionMode: 'realtime',
     model,
@@ -74,6 +76,34 @@ export function checkQwenMessageRealtimePreset() {
     workspaceId: 'llm-test',
   })
   assert(connection.error === null && connection.endpoints[0]?.url === 'wss://llm-test.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/inference', 'Message uses the workspace inference endpoint')
+}
+
+export function checkQwenAudioProtocols() {
+  for (const { provider, id, modes } of ASR_MODELS) {
+    const audio = provider === 'qwen' && id.startsWith('qwen-audio-')
+    assert(isQwenAudioRealtimeModel(id) === (audio && modes.includes('realtime')), `Wrong realtime protocol for ${id}`)
+    assert(isQwenAudioBatchModel(id) === (audio && modes.includes('batch')), `Wrong batch protocol for ${id}`)
+  }
+}
+
+export function checkQwenEndpointPreview() {
+  const host = 'saved.cn-beijing.maas.aliyuncs.com'
+  const settings = {
+    recognitionMode: 'realtime' as const, postRecordingRefine: true, workspaceId: 'other',
+    model: 'qwen-audio-3.1-asr-flash-streaming', batchModel: 'qwen-audio-3.1-asr-flash',
+  }
+  for (const port of [':443', ':8443']) {
+    const endpoint = `wss://${host}${port}/api-ws/v1/inference`
+    const result = resolveQwenAsrConnection({ ...settings, endpoint })
+    const target = port === ':443' ? host : host + port
+    assert(result.workspaceEmbedded && !result.error, 'A full workspace URL takes precedence')
+    assert(result.endpoints[0]?.url === `wss://${target}/api-ws/v1/inference`, 'Keep the realtime workspace')
+    assert(result.endpoints[1]?.url === `https://${target}/api/v1/services/aigc/multimodal-generation/generation`, 'Refinement uses the same workspace')
+  }
+  const endpoint = 'ws://localhost:8998?lang=zh'
+  const { endpoints } = resolveQwenAsrConnection({ ...settings, model: 'private', batchModel: 'private', endpoint })
+  assert(endpoints[0]?.url === endpoint + '&model=private', 'Keep realtime query parameters')
+  assert(endpoints[1]?.url === 'http://localhost:8998/compatible-mode/v1/chat/completions', 'Use only the host and port for batch')
 }
 
 export function checkSavedAsrModels() {

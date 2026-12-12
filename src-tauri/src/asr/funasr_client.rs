@@ -11,6 +11,7 @@ use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::HeaderValu
 
 use super::audio_utils::{downmix_to_mono, resample_to_16k, resample_to_8k};
 use super::config::AsrConfig;
+use super::models::{qwen_audio_protocol, QwenAudioProtocol};
 use super::protocol::{AsrError, AsrEvent, AsrPhase};
 
 pub struct FunAsrRealtimeClient {
@@ -201,27 +202,15 @@ impl FunAsrRealtimeClient {
     }
 }
 
-/// Qwen-Audio realtime models, which speak the `/api-ws/v1/inference`
-/// run-task protocol rather than the Qwen3-ASR `/realtime` one.
-const QWEN_AUDIO_STREAMING_MODELS: [&str; 2] = [
-    "qwen-audio-3.1-asr-flash-streaming",
-    "qwen-audio-3.0-asr-flash-streaming",
-];
-const QWEN_AUDIO_MESSAGE_MODEL: &str = "qwen-audio-3.1-asr-flash-message";
-
 fn qwen_is_message_model(model: &str) -> bool {
-    model
-        .trim()
-        .strip_prefix(QWEN_AUDIO_MESSAGE_MODEL)
-        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('-'))
+    qwen_audio_protocol(model) == Some(QwenAudioProtocol::Message)
 }
 
 pub fn qwen_uses_inference_protocol(model: &str) -> bool {
-    let model = model.trim();
-    qwen_is_message_model(model)
-        || QWEN_AUDIO_STREAMING_MODELS
-            .iter()
-            .any(|id| model.starts_with(id))
+    matches!(
+        qwen_audio_protocol(model),
+        Some(QwenAudioProtocol::Message | QwenAudioProtocol::Streaming)
+    )
 }
 
 async fn wait_for_task_started(
@@ -763,44 +752,39 @@ fn inference_ws_url(raw_url: &str) -> Result<String, AsrError> {
 }
 
 fn qwen_inference_ws_url(raw_url: &str, workspace_id: &str) -> Result<String, AsrError> {
-    let trimmed = raw_url.trim();
-    let scheme = trimmed
-        .split_once("://")
-        .map(|(scheme, _)| scheme)
-        .unwrap_or_default();
-    if !matches!(scheme, "ws" | "wss") {
-        return Err(AsrError::ConnectionFailed(format!(
-            "Qwen-Audio realtime endpoint must use ws:// or wss://: {}",
-            raw_url
-        )));
+    let url = qwen_endpoint(raw_url)?;
+    if !matches!(url.scheme(), "ws" | "wss") {
+        return Err(AsrError::ConnectionFailed(
+            "Qwen-Audio realtime endpoint must use ws:// or wss://".into(),
+        ));
     }
-    let host = qwen_workspace_host(raw_url, workspace_id)?;
-    Ok(format!("{}://{}/api-ws/v1/inference", scheme, host))
+    let host = qwen_host(&url, Some(workspace_id))?;
+    Ok(format!("{}://{host}/api-ws/v1/inference", url.scheme()))
 }
 
-pub(crate) fn qwen_workspace_host(raw_url: &str, workspace_id: &str) -> Result<String, AsrError> {
-    let without_scheme = raw_url
-        .trim()
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .ok_or_else(|| {
-            AsrError::ConnectionFailed(format!("Invalid Qwen-Audio endpoint: {}", raw_url))
-        })?;
-    let host = without_scheme
-        .split(['/', '?'])
-        .next()
-        .unwrap_or_default()
-        .trim();
-    if host.is_empty() {
-        return Err(AsrError::ConnectionFailed(format!(
-            "Invalid Qwen-Audio endpoint: {}",
-            raw_url
-        )));
+pub(super) fn qwen_endpoint(raw_url: &str) -> Result<reqwest::Url, AsrError> {
+    let url = reqwest::Url::parse(raw_url.trim())
+        .map_err(|e| AsrError::ConnectionFailed(format!("Invalid Qwen endpoint: {e}")))?;
+    if !matches!(url.scheme(), "ws" | "wss" | "http" | "https") {
+        return Err(AsrError::ConnectionFailed(
+            "Unsupported Qwen endpoint scheme".into(),
+        ));
     }
-    if host.ends_with(".maas.aliyuncs.com") {
-        return Ok(host.to_string());
-    }
+    Ok(url)
+}
 
+// Match URL.hostname for region selection and URL.host for requests. In
+// particular, an explicit port must not override an embedded workspace.
+pub(super) fn qwen_host(url: &reqwest::Url, workspace: Option<&str>) -> Result<String, AsrError> {
+    let host = url
+        .host_str()
+        .ok_or_else(|| AsrError::ConnectionFailed("Missing Qwen endpoint host".into()))?;
+    let Some(workspace_id) = workspace.filter(|_| !host.ends_with(".maas.aliyuncs.com")) else {
+        return Ok(match url.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_string(),
+        });
+    };
     let workspace_id = workspace_id.trim();
     if workspace_id.is_empty() {
         return Err(AsrError::ConnectionFailed(
@@ -897,8 +881,7 @@ mod tests {
     use super::{
         build_context_payload, build_instant_vocabulary, build_run_task_message, context_text_for,
         context_text_len, inference_ws_url, language_hints, model_supports_context,
-        qwen_inference_ws_url, qwen_uses_inference_protocol, qwen_workspace_host, read_events,
-        target_sample_rate, QWEN_AUDIO_MESSAGE_MODEL,
+        qwen_inference_ws_url, qwen_uses_inference_protocol, read_events, target_sample_rate,
     };
     use crate::asr::AsrConfig;
 
@@ -1017,23 +1000,20 @@ mod tests {
 
     #[test]
     fn qwen_message_uses_workspace_protocol_and_native_polish() {
+        let model = "qwen-audio-3.1-asr-flash-message";
         let config = AsrConfig {
             qwen_semantic_punctuation_enabled: true,
             qwen_native_polish: true,
             ..AsrConfig::default()
         };
-        assert!(qwen_uses_inference_protocol(QWEN_AUDIO_MESSAGE_MODEL));
-        assert!(model_supports_context(QWEN_AUDIO_MESSAGE_MODEL));
-        assert_eq!(target_sample_rate(QWEN_AUDIO_MESSAGE_MODEL), 16_000);
-        let request = build_run_task_message(
-            "task-message",
-            16_000,
-            QWEN_AUDIO_MESSAGE_MODEL,
-            "zh",
-            None,
-            Some(&config),
-        )
-        .unwrap();
+        assert!(qwen_uses_inference_protocol(model));
+        assert!(qwen_uses_inference_protocol(&format!("{model}-snapshot")));
+        assert!(!qwen_uses_inference_protocol(&format!("{model}custom")));
+        assert!(model_supports_context(model));
+        assert_eq!(target_sample_rate(model), 16_000);
+        let request =
+            build_run_task_message("task-message", 16_000, model, "zh", None, Some(&config))
+                .unwrap();
         let value: serde_json::Value = serde_json::from_str(&request).unwrap();
         let params = &value["payload"]["parameters"];
         assert_eq!(params["intermediate_result_enabled"], true);
@@ -1135,14 +1115,15 @@ mod tests {
             .unwrap(),
             "wss://workspace-123.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference"
         );
-        assert_eq!(
-            qwen_workspace_host(
-                "wss://existing.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/inference",
-                ""
-            )
-            .unwrap(),
-            "existing.ap-southeast-1.maas.aliyuncs.com"
-        );
+        for port in ["", ":443", ":8443"] {
+            let host = "existing.ap-southeast-1.maas.aliyuncs.com";
+            let url = format!("wss://{host}{port}/api-ws/v1/inference");
+            let expected_port = if port == ":443" { "" } else { port };
+            assert_eq!(
+                qwen_inference_ws_url(&url, "other").unwrap(),
+                format!("wss://{host}{expected_port}/api-ws/v1/inference")
+            );
+        }
         assert!(
             qwen_inference_ws_url("wss://dashscope.aliyuncs.com/api-ws/v1/inference", "").is_err()
         );

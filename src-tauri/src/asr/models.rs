@@ -40,6 +40,7 @@ struct Model {
     max_recording_minutes: Option<u32>,
     max_hotwords: Option<usize>,
     gemini_transcription: Option<GeminiTranscription>,
+    qwen_audio: Option<QwenAudioProtocol>,
     #[serde(default)]
     tencent_sentence_mode: bool,
 }
@@ -66,6 +67,35 @@ fn catalog() -> &'static Catalog {
             .expect("bundled ASR model catalog must be valid")
     })
 }
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum QwenAudioProtocol {
+    Message,
+    Streaming,
+    Batch,
+}
+
+// Message accepts only the model ID and dash-delimited snapshots. Other
+// deployments historically use prefix matching, including custom suffixes.
+pub(super) fn qwen_audio_protocol(id: &str) -> Option<QwenAudioProtocol> {
+    let id = id.trim();
+    catalog().models.iter().find_map(|model| {
+        let protocol = model.qwen_audio?;
+        if !id.starts_with(&model.id) {
+            return None;
+        }
+        let matches = match protocol {
+            QwenAudioProtocol::Message => model.matches_id(id),
+            QwenAudioProtocol::Streaming => true,
+            QwenAudioProtocol::Batch => !["streaming", "filetrans", "message"]
+                .iter()
+                .any(|kind| id.contains(kind)),
+        };
+        matches.then_some(protocol)
+    })
+}
+
 pub fn default_model(key: &str) -> String {
     catalog()
         .defaults

@@ -4,7 +4,8 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use serde_json::{json, Value};
 
-use super::funasr_client::{build_instant_vocabulary, language_hints, qwen_workspace_host};
+use super::funasr_client::{build_instant_vocabulary, language_hints, qwen_endpoint, qwen_host};
+use super::models::{qwen_audio_protocol, QwenAudioProtocol};
 use super::{AsrConfig, AsrError};
 
 const QWEN_MAX_BATCH_INPUT_BYTES: usize = 10 * 1024 * 1024;
@@ -36,17 +37,10 @@ impl QwenTranscriptionClient {
             .map_err(|e| AsrError::ConnectionFailed(format!("Failed to read audio file: {}", e)))?;
 
         let uses_qwen_audio_api = qwen_audio_flash_batch_model(&self.config.qwen_batch_model);
-        let endpoint = if uses_qwen_audio_api {
-            qwen_audio_multimodal_endpoint(
-                &self.config.qwen_ws_url,
-                &self.config.qwen_workspace_id,
-            )?
-        } else {
-            format!(
-                "{}/chat/completions",
-                qwen_compatible_base_url(&self.config.qwen_ws_url)?
-            )
-        };
+        let endpoint = qwen_batch_endpoint(
+            &self.config.qwen_ws_url,
+            uses_qwen_audio_api.then_some(self.config.qwen_workspace_id.as_str()),
+        )?;
         let encoded_audio = STANDARD.encode(&bytes);
         let data_uri = format!("data:{};base64,{}", mime, encoded_audio);
         if data_uri.len() > QWEN_MAX_BATCH_INPUT_BYTES {
@@ -139,13 +133,7 @@ impl QwenTranscriptionClient {
 /// Their streaming, file-transcription and message siblings share the prefix
 /// but not the endpoint.
 fn qwen_audio_flash_batch_model(model: &str) -> bool {
-    let model = model.trim();
-    ["qwen-audio-3.1-asr-flash", "qwen-audio-3.0-asr-flash"]
-        .iter()
-        .any(|id| model.starts_with(id))
-        && !model.contains("streaming")
-        && !model.contains("filetrans")
-        && !model.contains("message")
+    qwen_audio_protocol(model) == Some(QwenAudioProtocol::Batch)
 }
 
 fn build_legacy_qwen_body(config: &AsrConfig, data_uri: String, bias_text: &str) -> Value {
@@ -232,41 +220,19 @@ fn audio_message(data_uri: String) -> Value {
     })
 }
 
-fn qwen_compatible_base_url(ws_url: &str) -> Result<String, AsrError> {
-    let trimmed = ws_url.trim();
-    let without_scheme = trimmed
-        .strip_prefix("wss://")
-        .or_else(|| trimmed.strip_prefix("ws://"))
-        .or_else(|| trimmed.strip_prefix("https://"))
-        .or_else(|| trimmed.strip_prefix("http://"))
-        .ok_or_else(|| {
-            AsrError::ConnectionFailed(format!("Unsupported Qwen endpoint: {}", ws_url))
-        })?;
-    let host = without_scheme
-        .split('/')
-        .next()
-        .filter(|host| !host.trim().is_empty())
-        .ok_or_else(|| AsrError::ConnectionFailed(format!("Invalid Qwen endpoint: {}", ws_url)))?;
-    let scheme = if trimmed.starts_with("http://") || trimmed.starts_with("ws://") {
-        "http"
-    } else {
-        "https"
+fn qwen_batch_endpoint(raw_url: &str, workspace: Option<&str>) -> Result<String, AsrError> {
+    let url = qwen_endpoint(raw_url)?;
+    let host = qwen_host(&url, workspace)?;
+    let scheme = match url.scheme() {
+        "http" | "ws" => "http",
+        _ => "https",
     };
-    Ok(format!("{}://{}/compatible-mode/v1", scheme, host))
-}
-
-fn qwen_audio_multimodal_endpoint(ws_url: &str, workspace_id: &str) -> Result<String, AsrError> {
-    let trimmed = ws_url.trim();
-    let host = qwen_workspace_host(ws_url, workspace_id)?;
-    let scheme = if trimmed.starts_with("http://") || trimmed.starts_with("ws://") {
-        "http"
+    let path = if workspace.is_some() {
+        "/api/v1/services/aigc/multimodal-generation/generation"
     } else {
-        "https"
+        "/compatible-mode/v1/chat/completions"
     };
-    Ok(format!(
-        "{}://{}/api/v1/services/aigc/multimodal-generation/generation",
-        scheme, host
-    ))
+    Ok(format!("{scheme}://{host}{path}"))
 }
 
 fn audio_filename(path: &Path) -> String {
@@ -317,43 +283,39 @@ fn audio_format_for_filename(filename: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        build_qwen_audio_flash_body, qwen_audio_flash_batch_model, qwen_audio_multimodal_endpoint,
-        qwen_compatible_base_url,
-    };
+    use super::{build_qwen_audio_flash_body, qwen_audio_flash_batch_model, qwen_batch_endpoint};
     use crate::asr::AsrConfig;
 
     #[test]
-    fn qwen_compatible_base_url_maps_beijing_ws_endpoint() {
+    fn compatible_batch_uses_the_host_only() {
+        for host in ["dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com"] {
+            let ws = format!("wss://{host}/api-ws/v1/realtime");
+            assert_eq!(
+                qwen_batch_endpoint(&ws, None).unwrap(),
+                format!("https://{host}/compatible-mode/v1/chat/completions")
+            );
+        }
         assert_eq!(
-            qwen_compatible_base_url("wss://dashscope.aliyuncs.com/api-ws/v1/realtime").unwrap(),
-            "https://dashscope.aliyuncs.com/compatible-mode/v1"
+            qwen_batch_endpoint("ws://localhost:8998?lang=zh", None).unwrap(),
+            "http://localhost:8998/compatible-mode/v1/chat/completions"
         );
-    }
-
-    #[test]
-    fn qwen_compatible_base_url_maps_singapore_ws_endpoint() {
-        assert_eq!(
-            qwen_compatible_base_url("wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime")
-                .unwrap(),
-            "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
-        );
+        assert!(qwen_batch_endpoint("file:///tmp/model", Some("id")).is_err());
     }
 
     #[test]
     fn qwen_audio_endpoint_preserves_workspace_host() {
         assert_eq!(
-            qwen_audio_multimodal_endpoint(
+            qwen_batch_endpoint(
                 "wss://workspace-id.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference",
-                ""
+                Some("")
             )
             .unwrap(),
             "https://workspace-id.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation"
         );
         assert_eq!(
-            qwen_audio_multimodal_endpoint(
+            qwen_batch_endpoint(
                 "wss://dashscope-intl.aliyuncs.com/api-ws/v1/inference",
-                "workspace-id"
+                Some("workspace-id")
             )
             .unwrap(),
             "https://workspace-id.ap-southeast-1.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation"
