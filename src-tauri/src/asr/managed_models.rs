@@ -1,15 +1,14 @@
 //! VoiceX-owned Qwen models. No remote catalog or model updater: identities,
 //! revisions and checksums ship with the app.
 
+use super::model_install::{write_json, Installation};
 use super::model_state::ModelState;
-use super::model_storage::{
-    available_space, metadata_len, prepare_download, remove_directory, ModelFiles,
-};
+use super::model_storage::{available_space, prepare_download, remove_directory, ModelFiles};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
@@ -183,15 +182,6 @@ impl Drop for ModelLease {
     }
 }
 
-fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
-    let temporary = path.with_extension("json.tmp");
-    fs::write(
-        &temporary,
-        serde_json::to_vec(value).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    fs::rename(temporary, path).map_err(|e| e.to_string())
-}
 impl ManagedModels {
     pub fn open(root: PathBuf, engine: PathBuf) -> Result<Self, String> {
         let manager = Self::new(root, engine);
@@ -235,14 +225,7 @@ impl ManagedModels {
         fs::create_dir_all(root.join(".downloads")).map_err(|e| e.to_string())?;
         // Recover an interrupted directory replacement before admitting reads.
         for spec in &catalog().models {
-            let backup = root.join(format!(".backup-{}", spec.id));
-            if backup.exists() {
-                if root.join(&spec.id).exists() {
-                    remove_directory(&backup)?;
-                } else {
-                    fs::rename(&backup, root.join(&spec.id)).map_err(|e| e.to_string())?;
-                }
-            }
+            self.installation(spec).recover()?;
         }
         state.source = match fs::read(root.join("source.json")) {
             Ok(data) => {
@@ -304,25 +287,18 @@ impl ManagedModels {
     fn staging(&self, id: &str) -> PathBuf {
         self.0.root.join(".downloads").join(id)
     }
-    fn installed(&self, spec: &ModelSpec) -> Result<bool, String> {
-        let directory = self.directory(&spec.id);
-        let receipt = match fs::read(directory.join("voicex-model.json")) {
-            Ok(data) => {
-                serde_json::from_slice::<serde_json::Value>(&data).map_err(|e| e.to_string())?
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(e.to_string()),
-        };
-        if receipt["id"] != spec.id || receipt["revision"] != spec.revision {
-            return Err("Model receipt does not match this application; download again".into());
+    fn installation<'a>(&'a self, spec: &'a ModelSpec) -> Installation<'a> {
+        Installation {
+            root: &self.0.root,
+            id: &spec.id,
+            revision: &spec.revision,
+            files: &spec.files,
         }
-        for file in &spec.files {
-            if metadata_len(&directory.join(&file.name))? != file.bytes {
-                return Err("Model files are incomplete; download again".into());
-            }
-        }
-        Ok(true)
     }
+    fn installed(&self, spec: &ModelSpec) -> Result<bool, String> {
+        self.installation(spec).installed()
+    }
+
     fn read_model_files(&self, spec: &ModelSpec) -> Result<ModelFiles, String> {
         ModelFiles::read(
             &self.directory(&spec.id),
@@ -434,7 +410,7 @@ impl ManagedModels {
         if !supported() {
             return Err("unsupported_platform".into());
         }
-        model(id)?;
+        let spec = model(id)?;
         let mut state = self.0.inner.lock().unwrap();
         if !state.initialized {
             self.refresh_locked(&mut state)?;
@@ -447,7 +423,7 @@ impl ManagedModels {
         }
         let _work = self.0.work_gate.try_work().ok_or("update_installing")?;
         if !partial_only {
-            remove_directory(&self.directory(id))?;
+            self.installation(spec).remove()?;
         }
         remove_directory(&self.staging(id))?;
         state.clear_status(id);
@@ -551,25 +527,7 @@ impl ManagedModels {
         }
     }
     fn publish(&self, spec: &ModelSpec) -> Result<(), String> {
-        let stage = self.staging(&spec.id);
-        write_json(
-            &stage.join("voicex-model.json"),
-            &serde_json::json!({"id":spec.id,"revision":spec.revision}),
-        )?;
-        let destination = self.directory(&spec.id);
-        let backup = self.0.root.join(format!(".backup-{}", spec.id));
-        if destination.exists() {
-            fs::rename(&destination, &backup).map_err(|e| e.to_string())?;
-        }
-        if let Err(error) = fs::rename(&stage, &destination) {
-            if backup.exists() {
-                fs::rename(&backup, &destination).map_err(|restore| {
-                    format!("Install failed: {error}; restoring model also failed: {restore}")
-                })?;
-            }
-            return Err(error.to_string());
-        }
-        remove_directory(&backup)
+        self.installation(spec).publish(|| {})
     }
 }
 
@@ -759,6 +717,33 @@ mod tests {
 
     fn staged_files(service: &ManagedModels, spec: &ModelSpec) {
         crate::asr::model_storage::stage_files(&service.staging(&spec.id), &spec.files);
+    }
+
+    #[test]
+    fn recovery_keeps_the_last_usable_installation_when_new_weights_are_incomplete() {
+        let root = tempfile::tempdir().unwrap();
+        let open = || ManagedModels::open(root.path().into(), root.path().join("engine")).unwrap();
+        let spec = &catalog().models[0];
+        let service = open();
+        staged_files(&service, spec);
+        service.publish(spec).unwrap();
+        let live = service.directory(&spec.id);
+        let backup = root.path().join(format!(".backup-{}", spec.id));
+        fs::rename(&live, &backup).unwrap();
+        fs::create_dir(&live).unwrap();
+        fs::copy(
+            backup.join("voicex-model.json"),
+            live.join("voicex-model.json"),
+        )
+        .unwrap();
+        drop(service);
+        let recovered = open();
+        assert!(
+            recovered.lease(&spec.id).is_ok(),
+            "lost usable backup: {}",
+            !backup.exists()
+        );
+        assert!(open().installed(spec).unwrap());
     }
 
     #[test]

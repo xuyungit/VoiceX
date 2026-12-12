@@ -4,15 +4,14 @@
 //! mirrors are transport only. Stored separately from `qwen3-asr` so macOS users can
 //! keep and A/B test both local engines side by side.
 
+use super::model_install::{write_json, Installation};
 use super::model_state::ModelState;
-use super::model_storage::{
-    available_space, metadata_len, prepare_download, remove_directory, ModelFiles,
-};
+use super::model_storage::{available_space, prepare_download, remove_directory, ModelFiles};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
@@ -193,21 +192,6 @@ impl Drop for TranscribeModelLease {
     }
 }
 
-fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
-    let temporary = path.with_extension("json.tmp");
-    fs::write(
-        &temporary,
-        serde_json::to_vec(value).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    // On Windows fs::rename fails if the destination file already exists.
-    #[cfg(target_os = "windows")]
-    if path.exists() {
-        fs::remove_file(path).map_err(|e| e.to_string())?;
-    }
-    fs::rename(temporary, path).map_err(|e| e.to_string())
-}
-
 impl TranscribeModels {
     pub fn open(root: PathBuf, engine_dir: PathBuf) -> Result<Self, String> {
         let manager = Self::new(root, engine_dir);
@@ -249,14 +233,7 @@ impl TranscribeModels {
         let root = &self.0.root;
         fs::create_dir_all(root.join(".downloads")).map_err(|e| e.to_string())?;
         for spec in &catalog().models {
-            let backup = root.join(format!(".backup-{}", spec.id));
-            if backup.exists() {
-                if root.join(&spec.id).exists() {
-                    remove_directory(&backup)?;
-                } else {
-                    fs::rename(&backup, root.join(&spec.id)).map_err(|e| e.to_string())?;
-                }
-            }
+            self.installation(spec).recover()?;
         }
         state.source = match fs::read(root.join("source.json")) {
             Ok(data) => serde_json::from_slice(&data)
@@ -336,24 +313,16 @@ impl TranscribeModels {
         self.0.root.join(".downloads").join(id)
     }
 
+    fn installation<'a>(&'a self, spec: &'a ModelSpec) -> Installation<'a> {
+        Installation {
+            root: &self.0.root,
+            id: &spec.id,
+            revision: &spec.revision,
+            files: &spec.files,
+        }
+    }
     fn installed(&self, spec: &ModelSpec) -> Result<bool, String> {
-        let directory = self.directory(&spec.id);
-        let receipt = match fs::read(directory.join("voicex-model.json")) {
-            Ok(data) => {
-                serde_json::from_slice::<serde_json::Value>(&data).map_err(|e| e.to_string())?
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(e.to_string()),
-        };
-        if receipt["id"] != spec.id || receipt["revision"] != spec.revision {
-            return Err("Model receipt does not match this application; download again".into());
-        }
-        for file in &spec.files {
-            if metadata_len(&directory.join(&file.name))? != file.bytes {
-                return Err("Model files are incomplete; download again".into());
-            }
-        }
-        Ok(true)
+        self.installation(spec).installed()
     }
 
     fn read_model_files(&self, spec: &ModelSpec) -> Result<ModelFiles, String> {
@@ -475,7 +444,7 @@ impl TranscribeModels {
         if !supported() {
             return Err("unsupported_platform".into());
         }
-        model(id)?;
+        let spec = model(id)?;
         let mut state = self.0.inner.lock().unwrap();
         if !state.initialized {
             self.refresh_locked(&mut state)?;
@@ -490,7 +459,7 @@ impl TranscribeModels {
         if !partial_only {
             // Release any memory-mapped GGUF handle before deleting (required on Windows).
             super::transcribe_local_client::evict_model_cache(Some(id));
-            remove_directory(&self.directory(id))?;
+            self.installation(spec).remove()?;
         }
         remove_directory(&self.staging(id))?;
         state.clear_status(id);
@@ -599,30 +568,8 @@ impl TranscribeModels {
     }
 
     fn publish(&self, spec: &ModelSpec) -> Result<(), String> {
-        let stage = self.staging(&spec.id);
-        write_json(
-            &stage.join("voicex-model.json"),
-            &serde_json::json!({ "id": spec.id, "revision": spec.revision }),
-        )?;
-        let destination = self.directory(&spec.id);
-        let backup = self.0.root.join(format!(".backup-{}", spec.id));
-        if backup.exists() {
-            remove_directory(&backup)?;
-        }
-        if destination.exists() {
-            // Unmap any cached handle before replacing the installed model directory.
-            super::transcribe_local_client::evict_model_cache(Some(&spec.id));
-            fs::rename(&destination, &backup).map_err(|e| e.to_string())?;
-        }
-        if let Err(error) = fs::rename(&stage, &destination) {
-            if backup.exists() {
-                fs::rename(&backup, &destination).map_err(|restore| {
-                    format!("Install failed: {error}; restoring model also failed: {restore}")
-                })?;
-            }
-            return Err(error.to_string());
-        }
-        remove_directory(&backup)
+        self.installation(spec)
+            .publish(|| super::transcribe_local_client::evict_model_cache(Some(&spec.id)))
     }
 }
 
