@@ -305,6 +305,8 @@ impl HudService {
         }
     }
 
+    // Live events use one route: emit already reaches HUD WebView listeners.
+    // Only a ready window's snapshot replay needs a second, targeted delivery.
     fn cache_event(&self, event_name: &'static str, payload: &serde_json::Value) {
         if let Ok(mut guard) = self.snapshot.lock() {
             guard.remember(event_name, payload);
@@ -350,8 +352,7 @@ impl HudService {
         }
 
         self.cache_event("state:countdown", &payload);
-        let _ = self.app_handle.emit("state:countdown", payload.clone());
-        let _ = self.app_handle.emit_to("hud", "state:countdown", payload);
+        let _ = self.app_handle.emit("state:countdown", payload);
     }
 
     pub fn emit_recording_style(&self, style: Option<RecordingStyle>, is_batch: bool) {
@@ -423,11 +424,6 @@ impl HudService {
         let _ = self.app_handle.emit("state:intent", payload);
     }
 
-    pub fn emit_recognition(&self, event_name: &str, payload: serde_json::Value) {
-        let _ = self.app_handle.emit(event_name, payload.clone());
-        let _ = self.app_handle.emit_to("hud", event_name, payload);
-    }
-
     /// Report the state of a read. `None` means it ended.
     pub fn emit_reading(
         &self,
@@ -445,8 +441,7 @@ impl HudService {
             payload["total"] = json!(total);
         }
         self.cache_event("state:reading", &payload);
-        let _ = self.app_handle.emit("state:reading", payload.clone());
-        let _ = self.app_handle.emit_to("hud", "state:reading", payload);
+        let _ = self.app_handle.emit("state:reading", payload);
     }
 
     /// The sentence being spoken, for the caption presentation. `None` clears
@@ -467,8 +462,7 @@ impl HudService {
             "message": message,
         });
         self.cache_event("state:error", &payload);
-        let _ = self.app_handle.emit("state:error", payload.clone());
-        let _ = self.app_handle.emit_to("hud", "state:error", payload);
+        let _ = self.app_handle.emit("state:error", payload);
     }
 
     /// Reset HUD-visible state to a neutral baseline.

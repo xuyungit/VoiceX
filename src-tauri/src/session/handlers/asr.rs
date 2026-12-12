@@ -85,12 +85,6 @@ impl SessionController {
         let text = &state.transcript_text;
         if let Some(hud) = self.hud_service() {
             hud.emit_transcript(text, prefix.len() + evt.committed_len, evt.is_final);
-            let name = if evt.is_final {
-                "recognition:final"
-            } else {
-                "recognition:partial"
-            };
-            hud.emit_recognition(name, serde_json::json!({ "text": text }));
         }
         if evt.is_final {
             state.session_final_text.clone_from(text);
