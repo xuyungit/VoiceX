@@ -90,7 +90,7 @@
   color: var(--color-error);
 }
 
-/* Result of a connectivity test (ASR / LLM provider probes). */
+/* Soniox debug status. */
 .probe-result {
   display: grid;
   gap: 8px;
@@ -102,10 +102,6 @@
 
 .probe-result.ok {
   background: color-mix(in srgb, var(--color-success) 7%, transparent);
-}
-
-.probe-result.error {
-  background: color-mix(in srgb, var(--color-error) 7%, transparent);
 }
 
 .probe-line {
@@ -121,19 +117,6 @@
   color: var(--color-text-primary);
   font-weight: 500;
   text-align: right;
-  word-break: break-word;
-}
-
-.probe-result-label {
-  font-size: var(--font-xs);
-  font-weight: 600;
-  color: var(--color-text-secondary);
-}
-
-.probe-message {
-  font-size: var(--font-xs);
-  line-height: 1.5;
-  color: var(--color-text-primary);
   word-break: break-word;
 }
 

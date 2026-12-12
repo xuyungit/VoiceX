@@ -82,26 +82,12 @@ textarea {
 
 /* Prevent text selection on interactive elements */
 button,
-a,
-.clickable {
+a {
     user-select: none;
     -webkit-user-select: none;
 }
 
-/* Drag region for window */
-.drag-region {
-    -webkit-app-region: drag;
-}
-
-.no-drag {
-    -webkit-app-region: no-drag;
-}
-
 /* Utility classes */
-.text-secondary {
-    color: var(--color-text-secondary);
-}
-
 .text-tertiary {
     color: var(--color-text-tertiary);
 }
@@ -114,11 +100,6 @@ a,
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-}
-
-/* Disable native controls in Tauri */
-body::webkit-scrollbar {
-    display: none;
 }
 
 /* Selection color */
@@ -154,25 +135,11 @@ body::webkit-scrollbar {
     color: var(--color-text-secondary);
 }
 
-.subtitle-item {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-}
-
-.subtitle-label {
-    color: var(--color-text-tertiary);
-}
-
 /* The one container level: a quiet panel, no border or shadow. Never nest these. */
 .surface-card {
     background: var(--color-bg-secondary);
     border-radius: var(--radius-lg);
     padding: var(--spacing-md) 14px;
-}
-
-.surface-card.tight {
-    padding: var(--spacing-md);
 }
 
 .section-header {
@@ -251,79 +218,4 @@ body::webkit-scrollbar {
     background: var(--color-bg-tertiary);
     color: var(--color-text-secondary);
     font-size: var(--font-xs);
-}
-
-.card-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-    gap: var(--spacing-lg);
-}
-
-.stat-icon {
-    width: 36px;
-    height: 36px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    background: var(--color-bg-tertiary);
-    border-radius: var(--radius-md);
-    color: var(--color-accent);
-}
-
-.stat-label {
-    color: var(--color-text-tertiary);
-    font-size: var(--font-xs);
-}
-
-.stat-value {
-    font-size: var(--font-xl);
-    font-weight: 700;
-}
-
-.divider {
-    height: 1px;
-    width: 100%;
-    background: var(--color-divider);
-}
-
-.form-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-    gap: var(--spacing-lg);
-}
-
-.form-item {
-    display: flex;
-    flex-direction: column;
-    gap: var(--spacing-xs);
-}
-
-.form-label {
-    font-size: var(--font-sm);
-    font-weight: 600;
-    color: var(--color-text-primary);
-}
-
-.form-caption {
-    font-size: var(--font-xs);
-    color: var(--color-text-tertiary);
-}
-
-.hotkey-chip {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 8px 12px;
-    background: var(--color-bg-tertiary);
-    border-radius: var(--radius-md);
-    border: 1px dashed var(--color-border);
-    font-family: var(--font-mono);
-}
-
-.hint-link {
-    color: var(--color-accent);
-    font-size: var(--font-sm);
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
 }
