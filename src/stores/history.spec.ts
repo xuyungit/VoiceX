@@ -9,6 +9,51 @@ function check(condition: boolean, message: string) {
 // deliberately held page/count request.
 const flushIpc = () => new Promise<void>(resolve => setTimeout(resolve, 0))
 
+export async function checkOverviewPanelRequests() {
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const pinia = createPinia()
+  const calls: string[] = []
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: {
+    __TAURI_INTERNALS__: { async invoke(command: string, args?: { range?: string }) {
+      calls.push(command + (args?.range ? '/' + args.range : ''))
+      return command === 'get_app_usage_stats' ? [{ usageCount: 3 }] : {}
+    } }
+  } })
+  const expectCalls = (...expected: string[]) => {
+    const actual = calls.splice(0).sort().join(', ')
+    check(actual === expected.sort().join(', '), `Unexpected overview requests: ${actual}`)
+  }
+  try {
+    const store = useHistoryStore(pinia)
+    const totals = ['get_usage_stats', 'get_local_usage_stats']
+    const weekly = 'get_app_usage_stats/week'
+    const month = ['get_app_usage_stats/month', 'get_model_usage_stats/month']
+    const loading = store.loadStats()
+    store.loadOverviewPanels(false)
+    expectCalls(...totals, weekly)
+    store.loadOverviewPanels(true)
+    store.loadOverviewPanels(true)
+    expectCalls('get_model_usage_stats/week', 'get_daily_activity')
+    await loading
+    check(store.weeklyTotalCount === 3, 'Core needs the weekly snapshot')
+    store.loadOverviewPanels(false)
+    store.loadOverviewPanels(true)
+    expectCalls()
+    store.setAppUsageRange('month')
+    store.loadOverviewPanels(true)
+    expectCalls(...month)
+    await store.setOverviewScope('local')
+    store.loadOverviewPanels(false)
+    expectCalls(...totals, weekly)
+    store.loadOverviewPanels(true)
+    expectCalls(...month, 'get_daily_activity')
+  } finally {
+    disposePinia(pinia)
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
+    else Reflect.deleteProperty(globalThis, 'window')
+  }
+}
+
 export async function checkOverviewOutOfOrderResponses() {
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
   const pinia = createPinia()

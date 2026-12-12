@@ -158,21 +158,28 @@ export const useHistoryStore = defineStore('history', () => {
     const modelStats = ref(emptyModelStats())
     const overviewDevices = ref<OverviewDeviceSyncInfo[]>([])
 
-    // A new refresh invalidates every panel. Changing the time range only
-    // supersedes requests for the panel being reloaded.
+    // A panel can reuse its pending or completed request until a refresh or
+    // range change. A failed load can be retried on the next visit.
     function statsRequestTracker() {
-        let generation = 0
-        return () => {
-            const request = ++generation
-            const revision = statsRevision.value
-            return () => request === generation && revision === statsRevision.value
+        let latest: { revision: number; range?: AppUsageRange } | undefined
+        function has(range?: AppUsageRange) {
+            return latest?.revision === statsRevision.value && latest.range === range
         }
+        function begin(range?: AppUsageRange) {
+            const request = { revision: statsRevision.value, range }
+            latest = request
+            return {
+                current: () => latest === request && has(range),
+                failed: () => { if (latest === request) latest = undefined }
+            }
+        }
+        return { has, begin }
     }
-    const beginAppStats = statsRequestTracker()
-    const beginModelStats = statsRequestTracker()
-    const beginActivity = statsRequestTracker()
+    const appRequests = statsRequestTracker()
+    const modelRequests = statsRequestTracker()
+    const activityRequests = statsRequestTracker()
     // The app list and teaser can request weekly data independently.
-    const beginWeeklyStats = statsRequestTracker()
+    const weeklyRequests = statsRequestTracker()
     const pageSize = 20
     let refreshQueued = false
     let searchGeneration = 0
@@ -253,37 +260,52 @@ export const useHistoryStore = defineStore('history', () => {
         weeklyTotalCount.value = result.reduce((sum, item) => sum + item.usageCount, 0)
     }
 
-    async function loadAppStats(range: AppUsageRange = appUsageRange.value) {
+    function loadOverviewPanels(showInsights: boolean) {
+        const range = appUsageRange.value
+        if ((showInsights || range === 'week') && !appRequests.has(range)) {
+            void loadAppStats(range)
+        }
+        if (range !== 'week' && !weeklyRequests.has()) void loadWeeklyTopApps()
+        if (!showInsights) return
+        if (!modelRequests.has(range)) void loadModelStats(range)
+        if (!activityRequests.has()) void loadDailyActivity()
+    }
+
+    function setAppUsageRange(range: AppUsageRange) {
+        if (appUsageRange.value === range) return
         appUsageRange.value = range
-        const current = beginAppStats()
-        const currentWeek = range === 'week' ? beginWeeklyStats() : null
+        appStats.value = []
+        modelStats.value = emptyModelStats()
+    }
+
+    async function loadAppStats(range: AppUsageRange = appUsageRange.value) {
+        setAppUsageRange(range)
+        const request = appRequests.begin(range)
+        const week = range === 'week' ? weeklyRequests.begin() : null
         try {
             const result = await invoke<AppUsageStat[]>('get_app_usage_stats', {
                 range,
                 scope: overviewScope.value,
             })
-            if (current()) {
-                appStats.value = result
-            }
-            if (currentWeek?.()) {
-                applyWeeklySnapshot(result)
-            }
+            if (request.current()) appStats.value = result
+            if (week?.current()) applyWeeklySnapshot(result)
         } catch (error) {
+            request.failed()
+            week?.failed()
             console.error('Failed to load app usage stats:', error)
         }
     }
 
     async function loadWeeklyTopApps() {
-        const current = beginWeeklyStats()
+        const request = weeklyRequests.begin()
         try {
             const result = await invoke<AppUsageStat[]>('get_app_usage_stats', {
                 range: 'week',
                 scope: overviewScope.value,
             })
-            if (current()) {
-                applyWeeklySnapshot(result)
-            }
+            if (request.current()) applyWeeklySnapshot(result)
         } catch (error) {
+            request.failed()
             console.error('Failed to load weekly top apps:', error)
         }
     }
@@ -300,28 +322,28 @@ export const useHistoryStore = defineStore('history', () => {
     }
 
     async function loadDailyActivity() {
-        const current = beginActivity()
+        const request = activityRequests.begin()
         try {
             const result = await invoke<DailyActivityResponse>('get_daily_activity', {
                 scope: overviewScope.value,
             })
-            if (current()) dailyActivity.value = result
+            if (request.current()) dailyActivity.value = result
         } catch (error) {
+            request.failed()
             console.error('Failed to load daily activity:', error)
         }
     }
 
     async function loadModelStats(range: AppUsageRange = appUsageRange.value) {
-        const current = beginModelStats()
+        const request = modelRequests.begin(range)
         try {
             const result = await invoke<ModelUsageResponse>('get_model_usage_stats', {
                 range,
                 scope: overviewScope.value,
             })
-            if (current()) {
-                modelStats.value = result
-            }
+            if (request.current()) modelStats.value = result
         } catch (error) {
+            request.failed()
             console.error('Failed to load model usage stats:', error)
         }
     }
@@ -530,6 +552,8 @@ export const useHistoryStore = defineStore('history', () => {
         formattedStats,
         formattedLocalStats,
         loadStats,
+        loadOverviewPanels,
+        setAppUsageRange,
         loadAppStats,
         loadWeeklyTopApps,
         loadAllAppsForFilter,

@@ -381,10 +381,6 @@ function showAppSubKey(item: AppUsageStat): boolean {
   return item.appKey.trim().toLowerCase() !== item.appName.trim().toLowerCase()
 }
 
-function selectRange(range: AppUsageRange) {
-  void Promise.all([historyStore.loadAppStats(range), historyStore.loadModelStats(range)])
-}
-
 function selectOverviewScope(scope: OverviewScope) {
   void historyStore.setOverviewScope(scope)
 }
@@ -442,23 +438,9 @@ const modelFootnoteParts = computed<string[]>(() => {
   return parts
 })
 
-async function refreshInsights() {
-  const tasks: Array<Promise<unknown>> = [
-    historyStore.loadAppStats(historyStore.appUsageRange),
-    historyStore.loadModelStats(historyStore.appUsageRange),
-    historyStore.loadDailyActivity(),
-  ]
-  if (historyStore.appUsageRange !== 'week') {
-    tasks.push(historyStore.loadWeeklyTopApps())
-  }
-  await Promise.all(tasks)
-}
-
 watch(
-  () => historyStore.statsRevision,
-  () => {
-    void refreshInsights()
-  },
+  [() => historyStore.statsRevision, () => historyStore.appUsageRange, activeTab],
+  () => historyStore.loadOverviewPanels(activeTab.value === 'insights'),
 )
 
 onMounted(() => historyStore.loadStats())
@@ -685,7 +667,7 @@ onMounted(() => historyStore.loadStats())
                 type="button"
                 class="segmented-item"
                 :class="{ active: historyStore.appUsageRange === item.value }"
-                @click="selectRange(item.value)"
+                @click="historyStore.setAppUsageRange(item.value)"
               >
                 {{ t(item.labelKey) }}
               </button>
