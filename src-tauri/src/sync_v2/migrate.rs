@@ -8,7 +8,7 @@
 //!    audio paths, failed records, translate-read rows, and local edits).
 //! 3. A deterministic reconciliation report + optional full decrypt/replay check.
 
-use chrono::{Local, Utc};
+use chrono::Utc;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -19,7 +19,9 @@ use voicex_sync_protocol::{
 };
 
 use crate::services::history_service::{HISTORY_ERROR_NONE, HISTORY_MODE_TRANSLATE_READ};
-use crate::storage::{StorageError, FEATURE_KIND_DICTATION, UNTRACKED_APP_KEY};
+use crate::storage::{
+    local_date_from_rfc3339, StorageError, FEATURE_KIND_DICTATION, UNTRACKED_APP_KEY,
+};
 use crate::sync_v2::crypto::{decrypt_envelope, encrypt_envelope, EnvelopeContext, MasterKey};
 use crate::sync_v2::hlc::Hlc;
 use crate::sync_v2::payloads::{
@@ -219,12 +221,6 @@ fn sql_err(err: rusqlite::Error) -> StorageError {
 fn open_ro(path: &Path) -> Result<Connection, StorageError> {
     Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| StorageError::ConnectionFailed(format!("{}: {e}", path.display())))
-}
-
-fn local_date_from_rfc3339(ts: &str) -> Option<String> {
-    chrono::DateTime::parse_from_rfc3339(ts)
-        .ok()
-        .map(|dt| dt.with_timezone(&Local).format("%Y-%m-%d").to_string())
 }
 
 fn epoch_ms_from_rfc3339(ts: &str) -> i64 {

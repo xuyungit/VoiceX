@@ -585,7 +585,7 @@ impl TtsCounters {
 }
 
 /// Usage statistics
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageStats {
     pub total_duration_ms: i64,
@@ -597,6 +597,27 @@ pub struct UsageStats {
     /// the account's reading totals arrive separately as `ttsUsage`.
     #[serde(default)]
     pub tts: TtsCounters,
+}
+
+impl UsageStats {
+    fn from_dictation_row(row: &rusqlite::Row<'_>, tts: TtsCounters) -> rusqlite::Result<Self> {
+        Ok(Self {
+            total_duration_ms: row.get(0)?,
+            total_characters: row.get(1)?,
+            llm_correction_count: row.get(2)?,
+            total_recording_count: row.get(3)?,
+            tts,
+        })
+    }
+
+    /// Four dictation totals followed by TTS_COUNTER_COLUMNS in SELECT order.
+    /// Summary counts are stored separately and have no legacy baseline.
+    pub(crate) fn from_totals_row(
+        row: &rusqlite::Row<'_>,
+        summaries: i64,
+    ) -> rusqlite::Result<Self> {
+        Self::from_dictation_row(row, TtsCounters::from_row(row, 4, summaries)?)
+    }
 }
 
 /// Presets for the history browser; failures remain independently discoverable.
@@ -1067,17 +1088,8 @@ fn seed_device_usage_stats_if_missing_conn(
                 HISTORY_MODE_TRANSLATE_READ,
                 exclude_record_id
             ],
-            |row| {
-                Ok(UsageStats {
-                    total_duration_ms: row.get(0)?,
-                    total_characters: row.get(1)?,
-                    llm_correction_count: row.get(2)?,
-                    total_recording_count: row.get(3)?,
-                    // No history rows describe reading, so a device row
-                    // built this way starts its reading counters at zero.
-                    tts: TtsCounters::default(),
-                })
-            },
+            // Reading has no history rows to reconstruct its totals from.
+            |row| UsageStats::from_dictation_row(row, TtsCounters::default()),
         )
         .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
 
@@ -1103,49 +1115,37 @@ fn seed_device_usage_stats_if_missing_conn(
 pub fn get_local_usage_stats(device_id: &str) -> Result<UsageStats, StorageError> {
     let trimmed = device_id.trim();
     if trimmed.is_empty() {
-        return Ok(UsageStats {
-            total_duration_ms: 0,
-            total_characters: 0,
-            llm_correction_count: 0,
-            total_recording_count: 0,
-            tts: TtsCounters::default(),
-        });
+        return Ok(UsageStats::default());
     }
 
     with_db(|conn| get_local_usage_stats_conn(conn, trimmed))
 }
 
-fn get_local_usage_stats_conn(conn: &Connection, device_id: &str) -> Result<UsageStats, StorageError> {
-    let existing = conn
+/// Read only. The overview must not seed a missing device from history.
+pub(crate) fn read_device_usage_stats_in(
+    conn: &Connection,
+    device_id: &str,
+) -> Result<Option<UsageStats>, StorageError> {
+    conn
         .query_row(
             "SELECT total_duration_ms, total_characters, llm_correction_count, total_recording_count,
                     tts_read_count, tts_translate_count, tts_characters, tts_duration_ms, tts_llm_count
              FROM device_usage_stats WHERE device_id = ?1",
             params![device_id],
-            |row| {
-                Ok(UsageStats {
-                    total_duration_ms: row.get(0)?,
-                    total_characters: row.get(1)?,
-                    llm_correction_count: row.get(2)?,
-                    total_recording_count: row.get(3)?,
-                    tts: TtsCounters::from_row(row, 4, summary_count_in(conn, Some(device_id))?)?,
-                })
-            },
+            |row| UsageStats::from_totals_row(row, summary_count_in(conn, Some(device_id))?),
         )
         .optional()
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+        .map_err(|e| StorageError::QueryFailed(e.to_string()))
+}
 
-    if let Some(stats) = existing {
+fn get_local_usage_stats_conn(
+    conn: &Connection,
+    device_id: &str,
+) -> Result<UsageStats, StorageError> {
+    if let Some(stats) = read_device_usage_stats_in(conn, device_id)? {
         return Ok(stats);
     }
-
-    Ok(seed_device_usage_stats_if_missing_conn(conn, device_id, None)?.unwrap_or(UsageStats {
-        total_duration_ms: 0,
-        total_characters: 0,
-        llm_correction_count: 0,
-        total_recording_count: 0,
-        tts: TtsCounters::default(),
-    }))
+    Ok(seed_device_usage_stats_if_missing_conn(conn, device_id, None)?.unwrap_or_default())
 }
 
 pub fn set_usage_stats(stats: &UsageStats) -> Result<(), StorageError> {
@@ -1564,32 +1564,27 @@ pub struct DailyActivityResponse {
     pub days: Vec<DailyActivityPoint>,
 }
 
-fn local_date_from_rfc3339(timestamp: &str) -> Option<String> {
-    DateTime::parse_from_rfc3339(timestamp.trim())
+pub(crate) fn local_date_from_rfc3339(timestamp: &str) -> Option<String> {
+    DateTime::parse_from_rfc3339(timestamp)
         .ok()
         .map(|dt| dt.with_timezone(&Local).format("%Y-%m-%d").to_string())
 }
 
-fn get_or_create_device_id_conn(conn: &Connection) -> Result<String, StorageError> {
-    let existing: Option<String> = conn
-        .query_row(
-            "SELECT value FROM user_config WHERE key = 'sync_device_id' LIMIT 1",
-            [],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
-    if let Some(value) = existing.filter(|v| !v.trim().is_empty()) {
-        return Ok(value);
+/// Legacy local rows can contain surrounding whitespace. Both daily
+/// backfills and new history writes must use the same calendar day.
+pub(crate) fn local_history_date(timestamp: &str) -> Option<String> {
+    local_date_from_rfc3339(timestamp.trim())
+}
+
+pub(crate) fn get_or_create_device_id_conn(conn: &Connection) -> Result<String, StorageError> {
+    if let Some(id) =
+        get_user_config_value_in(conn, "sync_device_id")?.filter(|s| !s.trim().is_empty())
+    {
+        return Ok(id);
     }
-    let new_id = Uuid::new_v4().to_string();
-    conn.execute(
-        "INSERT INTO user_config (key, value) VALUES ('sync_device_id', ?1)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![new_id],
-    )
-    .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
-    Ok(new_id)
+    let id = Uuid::new_v4().to_string();
+    set_user_config_value_in(conn, "sync_device_id", &id)?;
+    Ok(id)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1650,14 +1645,7 @@ fn upsert_daily_usage_stats_conn(
 /// One-time backfill of `daily_usage_stats` from surviving local history rows so
 /// daily activity charts reflect past usage immediately. Runs once per database.
 fn migrate_daily_usage_stats(conn: &Connection) -> Result<(), StorageError> {
-    let done: Option<String> = conn
-        .query_row(
-            "SELECT value FROM user_config WHERE key = ?1 LIMIT 1",
-            params![DAILY_USAGE_BACKFILL_KEY],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+    let done = get_user_config_value_in(conn, DAILY_USAGE_BACKFILL_KEY)?;
     if done.as_deref() == Some("1") {
         return Ok(());
     }
@@ -1705,7 +1693,7 @@ fn migrate_daily_usage_stats(conn: &Connection) -> Result<(), StorageError> {
                 target_name,
             ) = row.map_err(|e| StorageError::QueryFailed(e.to_string()))?;
 
-            let Some(local_date) = local_date_from_rfc3339(&timestamp) else {
+            let Some(local_date) = local_history_date(&timestamp) else {
                 continue;
             };
             let app_key = target_key
@@ -1745,12 +1733,7 @@ fn migrate_daily_usage_stats(conn: &Connection) -> Result<(), StorageError> {
         }
     }
 
-    tx.execute(
-        "INSERT INTO user_config (key, value) VALUES (?1, '1')
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![DAILY_USAGE_BACKFILL_KEY],
-    )
-    .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+    set_user_config_value_in(&tx, DAILY_USAGE_BACKFILL_KEY, "1")?;
     tx.commit()
         .map_err(|e| StorageError::QueryFailed(e.to_string()))
 }
@@ -1770,7 +1753,7 @@ fn increment_local_usage_stats_for_record_conn(
         .ok_or_else(|| {
             StorageError::QueryFailed("Local history is missing its device ID".into())
         })?;
-    let local_date = local_date_from_rfc3339(&record.timestamp).ok_or_else(|| {
+    let local_date = local_history_date(&record.timestamp).ok_or_else(|| {
         StorageError::QueryFailed("Local history has an invalid timestamp".into())
     })?;
     let app_key = record
@@ -2050,14 +2033,8 @@ pub struct OutboxEvent {
 }
 
 pub fn get_or_create_device_id() -> Result<String, StorageError> {
-    if let Some(value) = get_user_config_value("sync_device_id")? {
-        if !value.trim().is_empty() {
-            return Ok(value);
-        }
-    }
-    let new_id = Uuid::new_v4().to_string();
-    set_user_config_value("sync_device_id", &new_id)?;
-    Ok(new_id)
+    // Hold one connection lock across the read and possible first write.
+    with_db(get_or_create_device_id_conn)
 }
 
 /// Persistent random UUID used only for anonymous update-check deduplication on
@@ -2357,7 +2334,10 @@ fn get_user_config_value(key: &str) -> Result<Option<String>, StorageError> {
     with_db(|conn| get_user_config_value_in(conn, key))
 }
 
-fn get_user_config_value_in(conn: &Connection, key: &str) -> Result<Option<String>, StorageError> {
+pub(crate) fn get_user_config_value_in(
+    conn: &Connection,
+    key: &str,
+) -> Result<Option<String>, StorageError> {
     conn.query_row(
         "SELECT value FROM user_config WHERE key = ?1 LIMIT 1",
         params![key],
@@ -2371,7 +2351,11 @@ fn set_user_config_value(key: &str, value: &str) -> Result<(), StorageError> {
     with_db(|conn| set_user_config_value_in(conn, key, value))
 }
 
-fn set_user_config_value_in(conn: &Connection, key: &str, value: &str) -> Result<(), StorageError> {
+pub(crate) fn set_user_config_value_in(
+    conn: &Connection,
+    key: &str,
+    value: &str,
+) -> Result<(), StorageError> {
     conn.execute(
         "INSERT INTO user_config (key, value) VALUES (?1, ?2)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -3729,6 +3713,96 @@ mod tests {
     }
 
     #[test]
+    fn app_and_model_backfills_group_the_same_local_days_and_device() {
+        use chrono::TimeZone;
+        let conn = daily_stats_conn();
+        conn.execute_batch(
+            "DELETE FROM user_config;
+             INSERT INTO user_config VALUES ('sync_device_id', 'old-device');",
+        )
+        .unwrap();
+        let midnight = Local.with_ymd_and_hms(2026, 3, 1, 0, 0, 0).unwrap();
+        let before = (midnight - Duration::seconds(1))
+            .with_timezone(&Utc)
+            .to_rfc3339();
+        let after = midnight.with_timezone(&Utc).to_rfc3339();
+        conn.execute(
+            "INSERT INTO history_record(id, timestamp, text, mode, duration_ms, source_device_id)
+             VALUES ('before', ?1, '甲', 'raw', 10, NULL),
+                    ('after', ?2, '乙', 'raw', 10, 'old-device'),
+                    ('remote', ?1, '丙', 'raw', 10, 'remote'),
+                    ('bad', 'invalid', '丁', 'raw', 10, 'old-device')",
+            params![before, format!(" {after} ")],
+        )
+        .unwrap();
+
+        migrate_to_v1(&conn).unwrap();
+        migrate_to_v1(&conn).unwrap();
+        for table in ["daily_usage_stats", "daily_model_usage_stats"] {
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT local_date, device_id, usage_count FROM {table} ORDER BY local_date"
+                ))
+                .unwrap();
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            let expected =
+                ["2026-02-28", "2026-03-01"].map(|d| (d.to_string(), "old-device".to_string(), 1));
+            assert_eq!(rows, expected, "{table}");
+        }
+    }
+
+    #[test]
+    fn device_totals_use_selected_columns_and_keep_invalid_nulls_visible() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE user_config(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE device_usage_stats (
+                 device_id TEXT PRIMARY KEY, tts_characters, tts_llm_count, total_characters,
+                 tts_translate_count, total_duration_ms, tts_duration_ms, total_recording_count,
+                 llm_correction_count, tts_read_count
+             );
+             INSERT INTO device_usage_stats VALUES ('a', 7, 9, 2, 6, 1, 8, 4, 3, 5);
+             INSERT INTO device_usage_stats (device_id) VALUES ('broken');
+             INSERT INTO user_config VALUES ('tts.summary.a','10'), ('tts.summary.b','42');",
+        )
+        .unwrap();
+        let local = |id| get_overview_usage_stats_in(&conn, id, OverviewScope::Local);
+        assert_eq!(local("missing").unwrap().total_duration_ms, 0);
+        assert!(matches!(local("broken"), Err(StorageError::QueryFailed(_))));
+        for stats in [
+            local("a").unwrap(),
+            get_local_usage_stats_conn(&conn, "a").unwrap(),
+        ] {
+            let tts = stats.tts;
+            assert_eq!(
+                [
+                    stats.total_duration_ms,
+                    stats.total_characters,
+                    stats.llm_correction_count,
+                    stats.total_recording_count,
+                    tts.read_count,
+                    tts.translate_count,
+                    tts.characters,
+                    tts.duration_ms,
+                    tts.llm_count,
+                    tts.summary_count
+                ],
+                [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+            );
+        }
+    }
+
+    #[test]
     fn migrate_daily_usage_stats_backfills_once_and_skips_failures_and_reads() {
         let conn = daily_stats_conn();
         // Simulate a device whose history predates the first daily backfill.
@@ -3878,7 +3952,10 @@ mod tests {
         )
         .unwrap();
 
+        set_user_config_value_in(&conn, "sync_device_id", "  ").unwrap();
         let sync_id = get_or_create_device_id_conn(&conn).unwrap();
+        assert!(Uuid::parse_str(&sync_id).is_ok());
+        assert_eq!(sync_id, get_or_create_device_id_conn(&conn).unwrap());
         let first = get_or_create_updater_client_id_in(&conn).unwrap();
         let second = get_or_create_updater_client_id_in(&conn).unwrap();
 

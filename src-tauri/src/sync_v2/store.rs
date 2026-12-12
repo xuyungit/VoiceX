@@ -5,7 +5,7 @@
 //! business write so outbox ops and stats revisions can never diverge from
 //! local data on crash or power loss.
 
-use chrono::{Datelike, Duration, Local, NaiveDate, Utc};
+use chrono::{Datelike, Duration, NaiveDate, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -13,8 +13,10 @@ use voicex_sync_protocol::{EditKind, LlmUsageState, SyncDomain};
 
 use crate::services::history_service::{HISTORY_ERROR_NONE, HISTORY_MODE_TRANSLATE_READ};
 use crate::storage::{
-    ensure_column, AppUsageRange, AppUsageStat, DailyActivityPoint, DailyActivityResponse, HistoryRecord,
-    StorageError, TtsCounters, UsageStats, FEATURE_KIND_DICTATION, UNTRACKED_APP_KEY,
+    ensure_column, get_or_create_device_id_conn, get_user_config_value_in, local_history_date,
+    read_device_usage_stats_in, set_user_config_value_in, AppUsageRange, AppUsageStat,
+    DailyActivityPoint, DailyActivityResponse, HistoryRecord, StorageError, UsageStats,
+    FEATURE_KIND_DICTATION, UNTRACKED_APP_KEY,
 };
 use crate::sync_v2::hlc::{Hlc, HlcClock};
 use crate::sync_v2::merge::{resolve_edits, should_accept_stats_revision, EditVersionNode};
@@ -299,12 +301,6 @@ pub fn init_schema(conn: &Connection) -> Result<(), StorageError> {
     backfill_daily_model_usage_and_corrections(conn)
 }
 
-fn local_date_from_rfc3339(ts: &str) -> Option<String> {
-    chrono::DateTime::parse_from_rfc3339(ts)
-        .ok()
-        .map(|dt| dt.with_timezone(&Local).format("%Y-%m-%d").to_string())
-}
-
 fn month_shard_key_from_local_date(local_date: &str) -> Option<String> {
     if local_date.len() >= 7 {
         Some(format!("daily:{}", &local_date[..7]))
@@ -313,39 +309,8 @@ fn month_shard_key_from_local_date(local_date: &str) -> Option<String> {
     }
 }
 
-fn local_device_id_in(conn: &Connection) -> Result<String, StorageError> {
-    if let Some(id) = conn
-        .query_row(
-            "SELECT value FROM user_config WHERE key = 'sync_device_id' LIMIT 1",
-            [],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()
-        .map_err(sql_err)?
-    {
-        if !id.trim().is_empty() {
-            return Ok(id);
-        }
-    }
-    let id = uuid::Uuid::new_v4().to_string();
-    conn.execute(
-        "INSERT INTO user_config (key, value) VALUES ('sync_device_id', ?1)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![id],
-    )
-    .map_err(sql_err)?;
-    Ok(id)
-}
-
 fn backfill_daily_model_usage_and_corrections(conn: &Connection) -> Result<(), StorageError> {
-    let done: Option<String> = conn
-        .query_row(
-            "SELECT value FROM user_config WHERE key = ?1 LIMIT 1",
-            params![DAILY_MODEL_BACKFILL_KEY],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(sql_err)?;
+    let done = get_user_config_value_in(conn, DAILY_MODEL_BACKFILL_KEY)?;
     if done.as_deref() == Some("1") {
         return Ok(());
     }
@@ -356,13 +321,7 @@ fn backfill_daily_model_usage_and_corrections(conn: &Connection) -> Result<(), S
         })
         .map_err(sql_err)?;
     if !has_history {
-        conn.execute(
-            "INSERT INTO user_config (key, value) VALUES (?1, '1')
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![DAILY_MODEL_BACKFILL_KEY],
-        )
-        .map_err(sql_err)?;
-        return Ok(());
+        return set_user_config_value_in(conn, DAILY_MODEL_BACKFILL_KEY, "1");
     }
 
     let transaction = conn
@@ -370,7 +329,7 @@ fn backfill_daily_model_usage_and_corrections(conn: &Connection) -> Result<(), S
         .then(|| conn.unchecked_transaction())
         .transpose()
         .map_err(sql_err)?;
-    let local_device_id = local_device_id_in(conn)?;
+    let local_device_id = get_or_create_device_id_conn(conn)?;
 
     let mut local_ai_corrections: i64 = 0;
     {
@@ -406,7 +365,7 @@ fn backfill_daily_model_usage_and_corrections(conn: &Connection) -> Result<(), S
             if ai_corr {
                 local_ai_corrections += 1;
             }
-            let Some(local_date) = local_date_from_rfc3339(&ts) else {
+            let Some(local_date) = local_history_date(&ts) else {
                 continue;
             };
             upsert_daily_model_usage_stats_tx(
@@ -432,12 +391,7 @@ fn backfill_daily_model_usage_and_corrections(conn: &Connection) -> Result<(), S
     )
     .map_err(sql_err)?;
 
-    conn.execute(
-        "INSERT INTO user_config (key, value) VALUES (?1, '1')
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![DAILY_MODEL_BACKFILL_KEY],
-    )
-    .map_err(sql_err)?;
+    set_user_config_value_in(conn, DAILY_MODEL_BACKFILL_KEY, "1")?;
 
     if let Some(tx) = transaction {
         tx.commit().map_err(sql_err)?;
@@ -971,7 +925,7 @@ pub fn ensure_legacy_edit_seeded_tx(
         return Ok(false);
     }
 
-    let device_id = local_device_id_in(conn)?;
+    let device_id = get_or_create_device_id_conn(conn)?;
     let edit_kind = match edit_source.as_deref() {
         Some("manual") => EditKind::Manual,
         _ => EditKind::Observed,
@@ -1596,7 +1550,7 @@ pub fn on_local_edit_applied_with_parents_tx(
         return Ok(());
     };
 
-    let device_id = local_device_id_in(conn)?;
+    let device_id = get_or_create_device_id_conn(conn)?;
     let space = active_space_in(conn)?;
     let parent_edit_ids = if edit_kind.is_manual() {
         match explicit_parent_edit_ids {
@@ -1736,7 +1690,7 @@ pub fn on_local_history_deleted_tx(
         return Ok(());
     }
 
-    let device_id = local_device_id_in(conn)?;
+    let device_id = get_or_create_device_id_conn(conn)?;
     let hlc = tick_hlc_tx(conn, Some(&space), &device_id)?;
     let now = Utc::now().to_rfc3339();
 
@@ -2418,7 +2372,7 @@ pub fn get_overview_usage_stats_in(
     scope: OverviewScope,
 ) -> Result<UsageStats, StorageError> {
     if scope == OverviewScope::Local {
-        return read_device_usage_stats_in(conn, local_device_id);
+        return Ok(read_device_usage_stats_in(conn, local_device_id)?.unwrap_or_default());
     }
 
     let summaries = crate::storage::summary_count_in(conn, None).map_err(sql_err)?;
@@ -2430,15 +2384,7 @@ pub fn get_overview_usage_stats_in(
                         tts_read_count, tts_translate_count, tts_characters, tts_duration_ms, tts_llm_count
                  FROM usage_stats WHERE id = 1",
                 [],
-                |row| {
-                    Ok(UsageStats {
-                        total_duration_ms: row.get(0)?,
-                        total_characters: row.get(1)?,
-                        llm_correction_count: row.get(2)?,
-                        total_recording_count: row.get(3)?,
-                        tts: TtsCounters::from_row(row, 4, summaries)?,
-                    })
-                },
+                |row| UsageStats::from_totals_row(row, summaries),
             )
             .map_err(sql_err);
     }
@@ -2456,19 +2402,12 @@ pub fn get_overview_usage_stats_in(
                     COALESCE(SUM(tts_llm_count), 0)
              FROM device_usage_stats",
             [],
-            |row| {
-                Ok(UsageStats {
-                    total_duration_ms: row.get(0)?,
-                    total_characters: row.get(1)?,
-                    llm_correction_count: row.get(2)?,
-                    total_recording_count: row.get(3)?,
-                    tts: TtsCounters::from_row(row, 4, summaries)?,
-                })
-            },
+            |row| UsageStats::from_totals_row(row, summaries),
         )
         .map_err(sql_err)?;
 
-    let baseline: Option<UsageStats> = conn
+    // Ungrouped SUM always returns a row, including an empty baseline.
+    let baseline = conn
         .query_row(
             "SELECT COALESCE(SUM(total_duration_ms), 0),
                     COALESCE(SUM(total_characters), 0),
@@ -2481,64 +2420,20 @@ pub fn get_overview_usage_stats_in(
                     COALESCE(SUM(tts_llm_count), 0)
              FROM sync_legacy_baseline",
             [],
-            |row| {
-                Ok(UsageStats {
-                    total_duration_ms: row.get(0)?,
-                    total_characters: row.get(1)?,
-                    llm_correction_count: row.get(2)?,
-                    total_recording_count: row.get(3)?,
-                    tts: TtsCounters::from_row(row, 4, 0)?,
-                })
-            },
+            |row| UsageStats::from_totals_row(row, 0),
         )
-        .optional()
         .map_err(sql_err)?;
 
-    if let Some(b) = baseline {
-        stats.total_duration_ms += b.total_duration_ms;
-        stats.total_characters += b.total_characters;
-        stats.llm_correction_count += b.llm_correction_count;
-        stats.total_recording_count += b.total_recording_count;
-        stats.tts.read_count += b.tts.read_count;
-        stats.tts.translate_count += b.tts.translate_count;
-        stats.tts.characters += b.tts.characters;
-        stats.tts.duration_ms += b.tts.duration_ms;
-        stats.tts.llm_count += b.tts.llm_count;
-    }
-
+    stats.total_duration_ms += baseline.total_duration_ms;
+    stats.total_characters += baseline.total_characters;
+    stats.llm_correction_count += baseline.llm_correction_count;
+    stats.total_recording_count += baseline.total_recording_count;
+    stats.tts.read_count += baseline.tts.read_count;
+    stats.tts.translate_count += baseline.tts.translate_count;
+    stats.tts.characters += baseline.tts.characters;
+    stats.tts.duration_ms += baseline.tts.duration_ms;
+    stats.tts.llm_count += baseline.tts.llm_count;
     Ok(stats)
-}
-
-fn read_device_usage_stats_in(
-    conn: &Connection,
-    device_id: &str,
-) -> Result<UsageStats, StorageError> {
-    let row = conn
-        .query_row(
-            "SELECT total_duration_ms, total_characters, llm_correction_count, total_recording_count,
-                    tts_read_count, tts_translate_count, tts_characters, tts_duration_ms, tts_llm_count
-             FROM device_usage_stats WHERE device_id = ?1 LIMIT 1",
-            params![device_id],
-            |row| {
-                Ok(UsageStats {
-                    total_duration_ms: row.get(0)?,
-                    total_characters: row.get(1)?,
-                    llm_correction_count: row.get(2)?,
-                    total_recording_count: row.get(3)?,
-                    tts: TtsCounters::from_row(row, 4, crate::storage::summary_count_in(conn, Some(device_id))?)?,
-                })
-            },
-        )
-        .optional()
-        .map_err(sql_err)?;
-
-    Ok(row.unwrap_or(UsageStats {
-        total_duration_ms: 0,
-        total_characters: 0,
-        llm_correction_count: 0,
-        total_recording_count: 0,
-        tts: TtsCounters::default(),
-    }))
 }
 
 fn range_start_date(range: AppUsageRange, today: NaiveDate) -> Option<String> {
