@@ -220,7 +220,7 @@ async fn final_timeout_keeps_audio_and_draft_out_of_successful_history() {
     assert!(!state.injection_in_progress && !state.final_injected);
     assert!(state.terminal_error_message.is_some());
     assert!(state.session_audio_path.is_none());
-    controller.handle_message(&mut state, SessionMessage::ErrorDisplayDone);
+    controller.handle_message(&mut state, SessionMessage::ErrorDisplayDone { audio_epoch });
     let rows = wait_for_history(1).await;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].text, "第一句和未完成的第二句");
@@ -430,7 +430,6 @@ async fn escape_closes_blocked_batch_and_refinement_and_rejects_late_results() {
         }
         state.transition_to_finalizing();
         controller.handle_audio_stopped_state(&mut state, Some(path.clone()), None, Some(500));
-        let epoch = controller.injection_epoch.load(Ordering::SeqCst);
         tokio::time::timeout(Duration::from_secs(5), async {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut buf = [0u8; 1024];
@@ -460,13 +459,13 @@ async fn escape_closes_blocked_batch_and_refinement_and_rejects_late_results() {
             SessionMessage::AsrRefinementDone {
                 text: Some("旧结果".into()),
                 model_name: None,
-                refinement_epoch: epoch,
+                audio_epoch,
             }
         } else {
             SessionMessage::BatchAsrDone {
                 text: "旧结果".into(),
                 model_name: None,
-                batch_epoch: epoch,
+                audio_epoch,
             }
         };
         controller.handle_message(&mut state, stale);
@@ -526,6 +525,129 @@ async fn failed_history_write_leaves_audio_and_only_notifies_its_own_session() {
     assert_eq!(state.terminal_error_message.as_deref(), Some("新会话"));
 }
 
+#[tokio::test]
+async fn stale_timers_do_not_reset_or_stop_a_new_capture() {
+    let Some(directory) = isolated_database("stale_timers_do_not_reset_or_stop_a_new_capture")
+    else {
+        return;
+    };
+    crate::storage::init_database(&directory.join("history.db")).unwrap();
+    let controller = SessionController::default();
+    let (tx, mut rx) = unbounded_channel();
+    controller.attach_sender(tx);
+    let mut state = AppState::new();
+    let previous = controller.next_audio_epoch();
+    state.handle_hotkey_pressed();
+    controller.handle_message(
+        &mut state,
+        SessionMessage::CancelSession(CancelReason::EscapeKey),
+    );
+    let current = controller.next_audio_epoch();
+    assert_ne!(previous, current);
+    state.handle_hotkey_pressed();
+    state.bind_dictation(Arc::new(AppSettings {
+        asr_provider_type: "google".into(),
+        enable_llm_correction: false,
+        ..Default::default()
+    }));
+    let audio = crate::audio::AudioService::new();
+    let mut handle = audio
+        .start_synthetic_capture(current, &[300; 1600])
+        .unwrap();
+    controller.handle_audio_started_state(&mut state, handle.sample_rate, handle.channels, None);
+    for message in [
+        SessionMessage::FinalizeHideReady {
+            audio_epoch: previous,
+        },
+        SessionMessage::FinalizeHideReady {
+            audio_epoch: current,
+        },
+        SessionMessage::ErrorDisplayDone {
+            audio_epoch: previous,
+        },
+        SessionMessage::RecordingCountdownTick {
+            audio_epoch: previous,
+            remaining: 1,
+        },
+        SessionMessage::RecordingTimeout {
+            audio_epoch: previous,
+        },
+        SessionMessage::HoldThresholdReached {
+            audio_epoch: previous,
+        },
+        SessionMessage::BatchAsrFailed {
+            audio_epoch: previous,
+            reason: "stale".into(),
+        },
+        SessionMessage::AsrRefinementFailed {
+            audio_epoch: previous,
+            reason: "stale".into(),
+        },
+    ] {
+        controller.handle_message(&mut state, message);
+    }
+    assert_eq!(state.session_state, HotkeySessionState::Pending);
+    assert!(state.terminal_error_message.is_none());
+    controller.handle_message(
+        &mut state,
+        SessionMessage::HoldThresholdReached {
+            audio_epoch: current,
+        },
+    );
+    assert_eq!(state.session_state, HotkeySessionState::PushToTalk);
+    assert!(
+        state.is_recording
+            && state.audio_capture_started
+            && controller.is_current_audio_epoch(current),
+        "new session lost ownership, capture service running={}",
+        audio.is_running()
+    );
+    // The same capture still has a signal and can be stopped by its owner.
+    assert!(handle
+        .receiver
+        .recv()
+        .await
+        .unwrap()
+        .iter()
+        .any(|&b| b != 0));
+    assert!(audio.is_running());
+    let summary = audio.stop_capture_for_epoch(current).unwrap().unwrap();
+    assert!(!audio.is_running());
+    assert_eq!(summary.duration_ms, 100);
+    state.transition_to_finalizing();
+    controller.handle_audio_stopped_state(&mut state, None, None, Some(summary.duration_ms));
+    controller.handle_message(
+        &mut state,
+        SessionMessage::AsrEvent {
+            audio_epoch: current,
+            event: crate::asr::AsrEvent::committed("新会话".into()),
+        },
+    );
+    controller.handle_message(
+        &mut state,
+        SessionMessage::AsrStreamFinished {
+            audio_epoch: current,
+            error: None,
+        },
+    );
+    let mut msg = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let SessionMessage::InjectDone { outcome, text, .. } = &mut msg else {
+        panic!("expected current receipt")
+    };
+    assert_eq!(text, "新会话");
+    assert_eq!(*outcome, InjectionOutcome::NotAttempted);
+    *outcome = InjectionOutcome::Dispatched;
+    controller.handle_message(&mut state, msg);
+    assert_eq!(state.session_state, HotkeySessionState::Idle);
+    let rows = wait_for_history(1).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].text, "新会话");
+    assert_eq!(rows[0].duration_ms, 100);
+}
+
 async fn run_regressions(directory: &Path) {
     // Use the production sink, so the assertions check persisted diagnostics.
     crate::logging::init(directory).unwrap();
@@ -567,6 +689,7 @@ async fn run_regressions(directory: &Path) {
         let (tx, mut rx) = unbounded_channel();
         controller.attach_sender(tx);
         let mut state = AppState::new();
+        controller.next_audio_epoch();
         state.handle_hotkey_pressed();
         state.bind_dictation(get_settings_cached().unwrap());
         let mut next = settings.clone();

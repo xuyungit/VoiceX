@@ -240,12 +240,9 @@ struct ControllerInner {
     /// windows where neither said "busy" and a second hotkey press started a
     /// second read instead of stopping the first.
     session: SessionSlot,
-    /// Set while dictation is recording. Reading is refused then: the speech
-    /// would be picked up by the microphone and transcribed.
-    recording: Mutex<Option<Arc<AtomicBool>>>,
-    /// Shared with the dictation session rather than built fresh, so both
-    /// drive one HUD window and cannot fight over its hide timer. Reading and
-    /// dictation are mutually exclusive, so they never want it at once.
+    /// Dictation owns the HUD through microphone capture and finalization.
+    dictation_active: Mutex<Option<Arc<AtomicBool>>>,
+    /// Shared with dictation. Each presentation has its own generation.
     hud: Mutex<Option<HudService>>,
     /// Set just before dictation stops a read. The HUD driver must not hide
     /// afterwards — dictation is about to use the same window, and a linger
@@ -324,12 +321,8 @@ impl TtsController {
         }
     }
 
-    /// Share the dictation session's recording flag so reads can be refused
-    /// while the microphone is live.
-    pub fn attach_recording_flag(&self, recording: Arc<AtomicBool>) {
-        if let Ok(mut slot) = self.inner.recording.lock() {
-            *slot = Some(recording);
-        }
+    pub fn attach_dictation_flag(&self, active: Arc<AtomicBool>) {
+        *self.inner.dictation_active.lock().unwrap() = Some(active);
     }
 
     /// Share the dictation session's HUD so reads can show their state there.
@@ -416,22 +409,26 @@ impl TtsController {
         // this read — that flag is only meaningful for the session that set it.
         yielded.store(false, Ordering::SeqCst);
 
-        hud.cancel_hide();
-        // A read without captions has nothing to display but its own
-        // existence, so it gets the compact card rather than the layout sized
-        // for text; with captions the sentence being spoken needs the room.
-        hud.show(if captions {
+        let presentation = if captions {
             HudPresentation::Caption
         } else {
             HudPresentation::CompactRead
+        };
+        let Some(generation) = hud.show_if(presentation, || {
+            !token.is_cancelled() && !self.dictation_active()
+        }) else {
+            token.finish();
+            return;
+        };
+        hud.update_reading(generation, |hud| {
+            hud.emit_error(None);
+            hud.emit_caption(None);
+            hud.emit_reading(
+                hud_kind,
+                ReadingSource::Selection,
+                Some(ReadingPhase::Preparing),
+            );
         });
-        hud.emit_error(None);
-        hud.emit_caption(None);
-        hud.emit_reading(
-            hud_kind,
-            ReadingSource::Selection,
-            Some(ReadingPhase::Preparing),
-        );
 
         thread::Builder::new()
             .name("voicex-tts-hud".to_string())
@@ -445,30 +442,28 @@ impl TtsController {
                         TtsStatus::Speaking => ReadingPhase::Speaking,
                         _ => stage,
                     };
-                    // The source changes at most once, when the selection
-                    // turns out to be unreadable and the clipboard is read.
                     let source = source_of(&from_clipboard);
-                    if phase != shown || source != shown_source {
-                        shown = phase;
-                        shown_source = source;
-                        hud.emit_reading(hud_kind, source, Some(phase));
-                    }
-                    // Only backends that render audio themselves have a level;
-                    // the system voice reports none and the HUD then shows just
-                    // the animated icon instead of a waveform standing still.
-                    if let Some(level) = backend.audio_level() {
-                        hud.emit_audio_level(level);
-                    }
-                    // The same poll carries the caption: the backend says
-                    // which piece is being heard, and only a change is worth
-                    // putting on the HUD. Nothing is logged here: one line per
-                    // sentence is the read's normal rhythm, not an event, and
-                    // the HUD payload already carries the same index and total.
-                    if captions {
-                        if let Some(next) = next_caption(caption.as_ref(), backend.progress()) {
+                    let level = backend.audio_level();
+                    let next = if captions {
+                        next_caption(caption.as_ref(), backend.progress())
+                    } else {
+                        None
+                    };
+                    if !hud.update_reading(generation, |hud| {
+                        if phase != shown || source != shown_source {
+                            shown = phase;
+                            shown_source = source;
+                            hud.emit_reading(hud_kind, source, Some(phase));
+                        }
+                        if let Some(level) = level {
+                            hud.emit_audio_level(level);
+                        }
+                        if let Some(next) = next {
                             hud.emit_caption(Some(&next));
                             caption = Some(next);
                         }
+                    }) {
+                        return;
                     }
                     thread::sleep(HUD_POLL);
                 }
@@ -478,41 +473,28 @@ impl TtsController {
                 if session.is_active() {
                     return;
                 }
-                hud.emit_reading(hud_kind, source_of(&from_clipboard), None);
-                // Dictation already owns the window. Hiding here would take the
-                // recording HUD down a moment after it appeared, and the next
-                // dictation tap would stop a session the user thought never
-                // started.
                 if yielded.swap(false, Ordering::SeqCst) {
-                    hud.emit_caption(None);
                     return;
                 }
                 let reported = failure.lock().ok().and_then(|slot| slot.clone())
                     .or_else(|| backend.failure());
-                let hud_for_hide = hud.clone();
-                match reported {
-                    // Without this a failed read is completely silent: the user
-                    // pressed the hotkey and nothing whatsoever happened.
-                    Some(code) => {
-                        // The error takes the caption's place for its linger.
+                if !hud.update_reading(generation, |hud| {
+                    hud.emit_reading(hud_kind, source_of(&from_clipboard), None);
+                    if let Some(code) = reported.as_deref() {
                         hud.emit_caption(None);
-                        hud.emit_error(Some(&code));
-                        hud.schedule_hide(HUD_ERROR_LINGER_MS, move || {
-                            hud_for_hide.emit_error(None);
-                            hud_for_hide.hide();
-                        });
+                        hud.emit_error(Some(code));
                     }
-                    // The last sentence stays up for the linger: the caption
-                    // layout draws nothing but its text, so clearing it first
-                    // left an empty frame on screen until the hide.
-                    None if lingers_after_read(captions, caption.as_ref()) => {
-                        hud.schedule_hide(HUD_LINGER_MS, move || {
-                            hud_for_hide.hide();
-                            hud_for_hide.emit_caption(None);
-                        })
-                    }
-                    None => hud.hide(),
+                }) {
+                    return;
                 }
+                let linger = if reported.is_some() {
+                    HUD_ERROR_LINGER_MS
+                } else if lingers_after_read(captions, caption.as_ref()) {
+                    HUD_LINGER_MS
+                } else {
+                    0
+                };
+                hud.finish_reading(generation, linger);
             })
             .expect("failed to spawn the TTS HUD driver");
     }
@@ -522,20 +504,22 @@ impl TtsController {
     /// there is nothing to stop, but its error still belongs to the TTS HUD.
     fn show_failure_without_read(&self, kind: ReadKind, code: &str, captions_enabled: bool) {
         let Some(hud) = self.hud() else { return };
-        hud.cancel_hide();
-        hud.show(if captions_enabled {
+        let presentation = if captions_enabled {
             HudPresentation::Caption
         } else {
             HudPresentation::CompactRead
+        };
+        let Some(generation) = hud.show_if(presentation, || {
+            !self.dictation_active() && !self.is_active()
+        }) else {
+            return;
+        };
+        hud.update_reading(generation, |hud| {
+            hud.emit_caption(None);
+            hud.emit_reading(kind.hud_kind(), ReadingSource::Selection, None);
+            hud.emit_error(Some(code));
         });
-        hud.emit_caption(None);
-        hud.emit_reading(kind.hud_kind(), ReadingSource::Selection, None);
-        hud.emit_error(Some(code));
-        let hud_for_hide = hud.clone();
-        hud.schedule_hide(HUD_ERROR_LINGER_MS, move || {
-            hud_for_hide.emit_error(None);
-            hud_for_hide.hide();
-        });
+        hud.finish_reading(generation, HUD_ERROR_LINGER_MS);
     }
 
     /// Lock-free "is a read or speech in progress" view for the keyboard hook,
@@ -648,13 +632,23 @@ impl TtsController {
         }
     }
 
-    fn is_recording(&self) -> bool {
+    fn dictation_active(&self) -> bool {
         self.inner
-            .recording
+            .dictation_active
             .lock()
-            .ok()
-            .and_then(|slot| slot.as_ref().map(|flag| flag.load(Ordering::SeqCst)))
-            .unwrap_or(false)
+            .unwrap()
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::SeqCst))
+    }
+
+    // Backend selection may have overlapped the start of a dictation.
+    fn claim_read(&self) -> Option<super::CancelToken> {
+        let token = self.inner.session.claim();
+        if self.dictation_active() {
+            token.finish();
+            return None;
+        }
+        Some(token)
     }
 
     pub fn is_active(&self) -> bool {
@@ -727,8 +721,8 @@ impl TtsController {
             .work_gate
             .try_work()
             .ok_or_else(|| TtsError::Backend("update installation is in progress".into()))?;
-        if self.is_recording() {
-            return Err(TtsError::Backend("dictation is recording".to_string()));
+        if self.dictation_active() {
+            return Err(TtsError::Backend("dictation is active".to_string()));
         }
         let settings = load_settings();
         let provider = settings
@@ -744,7 +738,9 @@ impl TtsController {
             return Err(TtsError::Backend("nothing to preview".to_string()));
         }
 
-        let token = self.inner.session.claim();
+        let token = self
+            .claim_read()
+            .ok_or_else(|| TtsError::Backend("dictation is active".into()))?;
         self.set_active_backend(Some(backend.clone()));
         log_event(
             "speak_start",
@@ -849,16 +845,14 @@ impl TtsController {
     /// behind the first.
     fn handle_request(&self, kind: ReadKind, trigger: ReadTrigger) {
         let active = self.is_active();
-        // Dictation keeps the microphone. A new read would be inaudible and
-        // would get transcribed, so the request is swallowed. An
-        // already-running read is the stuck case takeover missed — stopping
-        // it is still right.
-        if self.is_recording() && !active {
+        // The shared HUD stays with dictation while it finishes. An active
+        // read can still be stopped even during a handoff.
+        if self.dictation_active() && !active {
             log_event(
                 trigger.log_event_name(),
                 &[
                     ("action", kind.action().to_string()),
-                    ("state", "recording".to_string()),
+                    ("state", "dictation".to_string()),
                 ],
             );
             return;
@@ -939,10 +933,8 @@ impl TtsController {
             log_event("speak_err", &[("error", "update_installing".into())]);
             return;
         };
-        if self.is_recording() {
-            // Dictation wins: reading aloud during recording would feed the
-            // speech straight back into the microphone.
-            log_event("speak_err", &[("error", "recording_active".to_string())]);
+        if self.dictation_active() {
+            log_event("speak_err", &[("error", "dictation_active".to_string())]);
             return;
         }
 
@@ -1006,7 +998,9 @@ impl TtsController {
         let piece_limit = caption_piece_limit(captions_enabled);
         let captions = piece_limit.is_some() && backend.reports_progress();
 
-        let token = self.inner.session.claim();
+        let Some(token) = self.claim_read() else {
+            return;
+        };
         self.announce_read();
         // The read outlives `backend.start()`, which returns as soon as the
         // engine accepts the request. This clone is how the worker learns the
@@ -1026,6 +1020,9 @@ impl TtsController {
             stage_phase.clone(),
             captions,
         );
+        if token.is_cancelled() {
+            return;
+        }
         let app_for_history = app.clone();
         let app_for_stats = app.clone();
 
@@ -1984,7 +1981,7 @@ mod tests {
         // Starting a read into a live microphone would be inaudible and would
         // get transcribed. The key is swallowed; nothing else happens.
         let controller = TtsController::default();
-        controller.attach_recording_flag(Arc::new(AtomicBool::new(true)));
+        controller.attach_dictation_flag(Arc::new(AtomicBool::new(true)));
         assert!(!controller.is_active());
 
         controller.handle_read_selection_hotkey();
@@ -2018,6 +2015,22 @@ mod tests {
                 "{reason:?} must leave the hide to the HUD driver"
             );
         }
+    }
+
+    #[test]
+    fn a_late_read_is_rejected_until_dictation_finishes() {
+        let controller = TtsController::default();
+        let active = Arc::new(AtomicBool::new(false));
+        controller.attach_dictation_flag(active.clone());
+        assert!(!controller.dictation_active());
+        // Dictation started while the read was choosing a backend.
+        active.store(true, Ordering::SeqCst);
+        assert!(controller.claim_read().is_none());
+        active.store(false, Ordering::SeqCst);
+        assert!(!controller.is_active());
+        let read = controller.claim_read().unwrap();
+        controller.stop_for_dictation();
+        assert!(read.is_cancelled());
     }
 
     #[test]
@@ -2111,7 +2124,7 @@ mod tests {
     #[test]
     fn the_translate_hotkey_is_ignored_while_dictation_is_recording() {
         let controller = TtsController::default();
-        controller.attach_recording_flag(Arc::new(AtomicBool::new(true)));
+        controller.attach_dictation_flag(Arc::new(AtomicBool::new(true)));
         controller.handle_translate_selection_hotkey();
         assert!(
             !controller.is_active(),

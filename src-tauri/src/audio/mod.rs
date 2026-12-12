@@ -117,6 +117,19 @@ impl AudioService {
         Ok(handle)
     }
 
+    #[cfg(test)]
+    pub(crate) fn start_synthetic_capture(
+        &self,
+        epoch: u64,
+        samples: &[i16],
+    ) -> Result<AudioCaptureHandle, AudioCaptureError> {
+        self.open_capture_in_slot(
+            epoch,
+            || true,
+            |service| service.start_synthetic_capture(samples),
+        )
+    }
+
     pub fn stop_capture(&self) -> Result<AudioRecordingResult, AudioCaptureError> {
         let mut slot = self
             .capture

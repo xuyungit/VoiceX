@@ -1,4 +1,4 @@
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 use crate::state::{AppState, HotkeySessionState, RecordingStyle};
 
@@ -10,6 +10,8 @@ impl SessionController {
             // The microphone was released by the terminal failure handler.
             // A new press may retry immediately, including after a provider switch.
             self.hide_hud_and_reset_state(state);
+        } else if state.session_state == HotkeySessionState::Finalizing {
+            return;
         }
         self.cancel_auto_hide();
 
@@ -19,6 +21,12 @@ impl SessionController {
             && prev_state == HotkeySessionState::Idle;
 
         if start_recording {
+            // A read may have started after the keyboard hook checked for one.
+            // The coordinator has now reserved the HUD against new reads.
+            if let Some(app) = self.app_handle() {
+                app.state::<crate::tts::TtsController>()
+                    .stop_for_dictation();
+            }
             let settings = match crate::storage::get_settings_cached() {
                 Ok(settings) => settings,
                 Err(err) => {
@@ -60,11 +68,6 @@ impl SessionController {
 
             // Default HUD to hands-free icon immediately; will switch to push-to-talk if hold threshold is reached.
             state.recording_style = Some(RecordingStyle::HandsFree);
-            if let Some(hud) = self.hud_service() {
-                hud.reset_display();
-            } else {
-                self.emit_transcript("", false);
-            }
             // Show the HUD immediately before opening the microphone so slow
             // Bluetooth/USB devices never make the hotkey feel unresponsive.
             // Only the press that starts a session shows the HUD. Showing it
@@ -104,9 +107,11 @@ impl SessionController {
     }
 
     pub fn on_hotkey_released(&self, state: &mut AppState) {
-        if state.terminal_error_message.is_some() {
-            // Releasing the failed recording's key must not replace the error
-            // display timer with the shorter normal-finalization timer.
+        // A release after timeout, failure or an ignored press must leave
+        // the pending cleanup timer and HUD state alone.
+        if state.session_state == HotkeySessionState::Finalizing
+            || state.terminal_error_message.is_some()
+        {
             return;
         }
         self.cancel_hold_timer();

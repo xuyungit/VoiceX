@@ -745,9 +745,7 @@ impl SessionController {
         );
 
         let controller = self.clone();
-        let refinement_epoch = self
-            .injection_epoch
-            .load(std::sync::atomic::Ordering::SeqCst);
+        let audio_epoch = self.current_audio_epoch();
         let cancel = self.begin_file_asr();
         let timeout = file_asr_timeout(config.provider_type, state.session_duration_ms);
         tauri::async_runtime::spawn(async move {
@@ -760,12 +758,12 @@ impl SessionController {
                     controller.send_message(SessionMessage::AsrRefinementDone {
                         text,
                         model_name: resolved_model_name.or(model_name),
-                        refinement_epoch,
+                        audio_epoch,
                     });
                 }
                 Err(err) => controller.send_message(SessionMessage::AsrRefinementFailed {
                     reason: err,
-                    refinement_epoch,
+                    audio_epoch,
                 }),
             }
         });
@@ -943,9 +941,7 @@ impl SessionController {
             hud.emit_recognizing(Some(crate::services::hud_service::RecognizingStage::Batch));
         }
 
-        let batch_epoch = self
-            .injection_epoch
-            .load(std::sync::atomic::Ordering::SeqCst);
+        let audio_epoch = self.current_audio_epoch();
         let controller = self.clone();
 
         log::info!(
@@ -966,19 +962,19 @@ impl SessionController {
                     controller.send_message(SessionMessage::BatchAsrDone {
                         text: outcome.text,
                         model_name: outcome.model_name,
-                        batch_epoch,
+                        audio_epoch,
                     });
                 }
                 Ok(_) => {
                     controller.send_message(SessionMessage::BatchAsrFailed {
                         reason: "Batch ASR returned empty result".to_string(),
-                        batch_epoch,
+                        audio_epoch,
                     });
                 }
                 Err(reason) => {
                     controller.send_message(SessionMessage::BatchAsrFailed {
                         reason,
-                        batch_epoch,
+                        audio_epoch,
                     });
                 }
             }

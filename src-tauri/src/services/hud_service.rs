@@ -1,5 +1,5 @@
 use serde_json::json;
-use tauri::async_runtime::JoinHandle;
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
 
 use crate::hud::{
@@ -79,11 +79,8 @@ impl RecognizingStage {
 #[derive(Clone)]
 pub struct HudService {
     app_handle: AppHandle,
-    hide_timer: std::sync::Arc<std::sync::Mutex<Option<JoinHandle<()>>>>,
-    /// Bumped by every show and every exit. An exit hides the window only if
-    /// nothing has shown it since; the lock orders that check against a show.
-    window_generation: std::sync::Arc<std::sync::Mutex<u64>>,
-    snapshot: std::sync::Arc<std::sync::Mutex<HudSnapshot>>,
+    window_generation: Arc<WindowGeneration>,
+    snapshot: Arc<Mutex<HudSnapshot>>,
 }
 
 /// What a selected-text read is doing, as the HUD shows it.
@@ -157,7 +154,7 @@ impl ReadingSource {
     }
 }
 
-#[derive(Default, Clone)]
+#[derive(Default)]
 struct HudSnapshot {
     // Replay the latest value of each event in arrival order. Starting a
     // recording clears the page's text and must precede its first transcript.
@@ -173,31 +170,63 @@ impl HudSnapshot {
     }
 }
 
+// Order each show/exit and the actual UI operation under the same lock.
+// Checking before a callback starts is insufficient if it races the next show.
+#[derive(Default)]
+struct WindowGeneration(Mutex<u64>);
+
+impl WindowGeneration {
+    fn advance_if(&self, allowed: impl FnOnce(u64) -> bool, update: impl FnOnce()) -> Option<u64> {
+        let mut current = self.0.lock().unwrap();
+        if !allowed(*current) {
+            return None;
+        }
+        *current += 1;
+        update();
+        Some(*current)
+    }
+
+    fn with_current(&self, generation: u64, update: impl FnOnce()) -> bool {
+        let current = self.0.lock().unwrap();
+        if *current != generation {
+            return false;
+        }
+        update();
+        true
+    }
+}
+
 impl HudService {
     pub fn new(app_handle: AppHandle) -> Self {
         Self {
             app_handle,
-            hide_timer: std::sync::Arc::new(std::sync::Mutex::new(None)),
-            window_generation: std::sync::Arc::new(std::sync::Mutex::new(0)),
-            snapshot: std::sync::Arc::new(std::sync::Mutex::new(HudSnapshot::default())),
+            window_generation: Arc::default(),
+            snapshot: Arc::default(),
         }
     }
 
-    pub fn show(&self, presentation: HudPresentation) {
-        // Cancels an exit still fading out: this session keeps the window.
-        let generation = {
-            let mut guard = self
-                .window_generation
-                .lock()
-                .expect("HUD window generation mutex poisoned");
-            *guard += 1;
-            *guard
-        };
-        // Cache and emit presentation immediately so `HudSnapshot` records it
-        // before subsequent session state events; a freshly-created HUD replays
-        // the full snapshot via `hud_ready`, while an existing HUD receives it
-        // right away.
-        self.emit_presentation_mode(presentation);
+    pub fn show_dictation(&self, presentation: HudPresentation) {
+        self.show_if(presentation, || true);
+    }
+
+    pub fn show_if(
+        &self,
+        presentation: HudPresentation,
+        allowed: impl FnOnce() -> bool,
+    ) -> Option<u64> {
+        let generation = self.window_generation.advance_if(
+            |_| allowed(),
+            || {
+                if matches!(
+                    presentation,
+                    HudPresentation::Stream | HudPresentation::Batch
+                ) {
+                    self.reset_display();
+                }
+                // Record the presentation before later state events for a cold WebView.
+                self.emit_presentation_mode(presentation);
+            },
+        )?;
 
         // Create (if not warmed up yet), size, and reveal on the main thread
         // without blocking the caller so a cold HUD WebView2 creation never
@@ -208,20 +237,31 @@ impl HudService {
                 log::warn!("Failed to create HUD window: {}", err);
                 return;
             }
-            let guard = this
-                .window_generation
-                .lock()
-                .expect("HUD window generation mutex poisoned");
-            if *guard != generation {
-                return;
-            }
-            if let Err(err) = hud::refresh_hud_appearance(&this.app_handle) {
-                log::warn!("Failed to refresh HUD appearance: {}", err);
-            }
-            // Sized for its screen before it is shown: resizing a visible window
-            // flashes it.
-            this.sync_bounds(presentation);
-            hud::show_hud(&this.app_handle);
+            this.window_generation.with_current(generation, || {
+                if let Err(err) = hud::refresh_hud_appearance(&this.app_handle) {
+                    log::warn!("Failed to refresh HUD appearance: {}", err);
+                }
+                this.sync_bounds(presentation);
+                hud::show_hud(&this.app_handle);
+            });
+        });
+        Some(generation)
+    }
+
+    pub fn update_reading(&self, generation: u64, update: impl FnOnce(&Self)) -> bool {
+        self.window_generation
+            .with_current(generation, || update(self))
+    }
+
+    pub fn finish_reading(&self, generation: u64, delay_ms: u64) {
+        if delay_ms == 0 {
+            self.hide_window(Some(generation));
+            return;
+        }
+        let hud = self.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            hud.hide_window(Some(generation));
         });
     }
 
@@ -232,37 +272,35 @@ impl HudService {
     /// was the previous session's capsule, shown for a frame before the new
     /// one replaced it; after the fade it is an empty frame.
     pub fn hide(&self) {
-        let generation = {
-            let mut guard = self
-                .window_generation
-                .lock()
-                .expect("HUD window generation mutex poisoned");
-            *guard += 1;
-            // Freeze the visible content before the caller resets the session.
-            let _ = self.app_handle.emit_to("hud", "hud:exit", json!({}));
-            *guard
+        self.hide_window(None);
+    }
+
+    fn hide_window(&self, reading: Option<u64>) {
+        let Some(generation) = self.window_generation.advance_if(
+            |current| reading.is_none_or(|expected| expected == current),
+            || {
+                let _ = self.app_handle.emit_to("hud", "hud:exit", json!({}));
+                if reading.is_some() {
+                    self.emit_error(None);
+                    self.emit_caption(None);
+                }
+            },
+        ) else {
+            return;
         };
         let this = self.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(HUD_EXIT_MS)).await;
-            // A new show during the fade owns the window now.
-            let guard = this
-                .window_generation
-                .lock()
-                .expect("HUD window generation mutex poisoned");
-            if *guard == generation {
-                hud::hide_hud(&this.app_handle);
-            }
+            this.window_generation
+                .with_current(generation, || hud::hide_hud(&this.app_handle));
         });
     }
 
     pub fn replay_snapshot(&self) {
-        let snapshot = self.snapshot.lock().ok().map(|guard| guard.clone());
-        let Some(snapshot) = snapshot else {
-            return;
-        };
-
-        for (event_name, payload) in snapshot.events {
+        // A cold WebView must finish replay before newer state can be
+        // published. A detached snapshot could overwrite the next session.
+        let snapshot = self.snapshot.lock().unwrap();
+        for (event_name, payload) in &snapshot.events {
             let _ = self.app_handle.emit_to("hud", event_name, payload);
         }
     }
@@ -270,28 +308,6 @@ impl HudService {
     fn cache_event(&self, event_name: &'static str, payload: &serde_json::Value) {
         if let Ok(mut guard) = self.snapshot.lock() {
             guard.remember(event_name, payload);
-        }
-    }
-
-    /// Schedule a hide after delay_ms. Cancels any previous hide timer.
-    pub fn schedule_hide(&self, delay_ms: u64, on_ready: impl FnOnce() + Send + 'static) {
-        self.cancel_hide();
-
-        let hide_handle = self.hide_timer.clone();
-        let handle = tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-            on_ready();
-        });
-
-        let _ = hide_handle.lock().map(|mut guard| *guard = Some(handle));
-    }
-
-    /// Cancel pending hide timer, if any.
-    pub fn cancel_hide(&self) {
-        if let Ok(mut guard) = self.hide_timer.lock() {
-            if let Some(handle) = guard.take() {
-                handle.abort();
-            }
         }
     }
 
@@ -456,7 +472,9 @@ impl HudService {
     }
 
     /// Reset HUD-visible state to a neutral baseline.
-    pub fn reset_display(&self) {
+    fn reset_display(&self) {
+        self.emit_caption(None);
+        self.emit_reading(ReadingKind::Read, ReadingSource::Selection, None);
         self.emit_opening_silence(None);
         self.emit_countdown(None);
         self.emit_recognizing(None);
@@ -474,6 +492,23 @@ mod tests {
         HudPresentation, HudSnapshot, ReadingKind, ReadingPhase, ReadingSource, RecognizingStage,
     };
     use serde_json::json;
+
+    #[test]
+    fn a_new_presentation_rejects_late_reading_frames_and_both_stages_of_hide() {
+        let window = super::WindowGeneration::default();
+        let read = window.advance_if(|_| true, || {}).unwrap();
+        let exiting = window.advance_if(|id| id == read, || {}).unwrap();
+        let recording = window.advance_if(|_| true, || {}).unwrap();
+        assert!(!window.with_current(read, || panic!("stale reading frame")));
+        assert!(!window.with_current(exiting, || panic!("stale window hide")));
+        assert!(window
+            .advance_if(|id| id == read, || panic!("stale exit"))
+            .is_none());
+        assert!(window
+            .advance_if(|_| false, || panic!("late read"))
+            .is_none());
+        assert!(window.with_current(recording, || {}));
+    }
 
     #[test]
     fn snapshot_replays_the_current_transcript_after_the_recording_start() {

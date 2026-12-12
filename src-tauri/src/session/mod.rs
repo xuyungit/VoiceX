@@ -116,7 +116,6 @@ impl AsrAudioBridge {
 #[derive(Clone)]
 pub struct SessionCoordinator {
     sender: UnboundedSender<SessionMessage>,
-    recording: Arc<AtomicBool>,
     active: Arc<AtomicBool>,
 }
 
@@ -124,39 +123,30 @@ impl SessionCoordinator {
     pub fn new(controller: SessionController) -> Self {
         let (tx, mut rx) = unbounded_channel::<SessionMessage>();
         controller.attach_sender(tx.clone());
-        let recording = Arc::new(AtomicBool::new(false));
-        let recording_mirror = recording.clone();
         let active = Arc::new(AtomicBool::new(false));
         let active_mirror = active.clone();
         tauri::async_runtime::spawn(async move {
             // Own the state inside the loop to avoid external locking.
             let mut state = AppState::new();
             while let Some(msg) = rx.recv().await {
+                // Reserve the HUD before starting capture, including while settings
+                // and the foreground application are being resolved.
+                if matches!(msg, SessionMessage::HotkeyPressed) {
+                    active_mirror.store(true, Ordering::SeqCst);
+                }
                 controller.handle_coordinated_message(&mut state, msg);
-                // Every transition passes through here, so this is the one
-                // place that can mirror recording status out of the actor for
-                // other subsystems (TTS mutual exclusion) to read.
-                recording_mirror.store(state.is_recording, Ordering::SeqCst);
                 active_mirror.store(session_is_active(&state), Ordering::SeqCst);
             }
         });
 
-        Self {
-            sender: tx,
-            recording,
-            active,
-        }
+        Self { sender: tx, active }
     }
 
     pub fn send(&self, msg: SessionMessage) {
         let _ = self.sender.send(msg);
     }
 
-    /// Shared view of whether the microphone is currently recording.
-    pub fn recording_flag(&self) -> Arc<AtomicBool> {
-        self.recording.clone()
-    }
-
+    /// True through processing, input and terminal notices, until the HUD is released.
     pub fn activity_flag(&self) -> Arc<AtomicBool> {
         self.active.clone()
     }
@@ -237,6 +227,7 @@ pub struct SessionController {
     app_handle: Arc<Mutex<Option<AppHandle>>>,
     coordinator_tx: Arc<Mutex<Option<UnboundedSender<SessionMessage>>>>,
     hold_timer: Arc<Mutex<Option<JoinHandle<()>>>>,
+    cleanup_timer: Arc<Mutex<Option<JoinHandle<()>>>>,
     asr_task: Arc<Mutex<Option<JoinHandle<()>>>>,
     asr_audio_bridge: Arc<Mutex<Option<AsrAudioBridge>>>,
     asr_audio_bridge_task: Arc<Mutex<Option<JoinHandle<()>>>>,
@@ -327,7 +318,11 @@ impl SessionController {
         match msg {
             SessionMessage::HotkeyPressed => self.on_hotkey_pressed(state),
             SessionMessage::HotkeyReleased => self.on_hotkey_released(state),
-            SessionMessage::HoldThresholdReached => self.on_hold_threshold_reached_state(state),
+            SessionMessage::HoldThresholdReached { audio_epoch } => {
+                if self.is_current_audio_epoch(audio_epoch) && state.is_recording {
+                    self.on_hold_threshold_reached_state(state);
+                }
+            }
             SessionMessage::CancelSession(reason) => {
                 if state.session_state == HotkeySessionState::Idle
                     && !state.is_recording
@@ -339,12 +334,30 @@ impl SessionController {
                     self.handle_cancel_session_state(state, reason)
                 }
             }
-            SessionMessage::RecordingCountdownTick(remaining) => {
-                self.emit_countdown(Some(remaining))
+            SessionMessage::RecordingCountdownTick {
+                audio_epoch,
+                remaining,
+            } => {
+                if self.is_current_audio_epoch(audio_epoch) && state.is_recording {
+                    self.emit_countdown(Some(remaining));
+                }
             }
-            SessionMessage::RecordingTimeout => self.on_recording_timeout_state(state),
-            SessionMessage::FinalizeHideReady => self.on_finalize_hide_ready_state(state),
-            SessionMessage::ErrorDisplayDone => self.on_error_display_done_state(state),
+            SessionMessage::RecordingTimeout { audio_epoch } => {
+                if self.is_current_audio_epoch(audio_epoch) {
+                    self.on_recording_timeout_state(state);
+                }
+            }
+            SessionMessage::FinalizeHideReady { audio_epoch } => {
+                if self.is_current_audio_epoch(audio_epoch) {
+                    self.on_finalize_hide_ready_state(state);
+                }
+            }
+            SessionMessage::ErrorDisplayDone { audio_epoch } => {
+                // A settings failure can display an error before the first capture (epoch zero).
+                if audio_epoch == self.current_audio_epoch() {
+                    self.on_error_display_done_state(state);
+                }
+            }
             SessionMessage::AsrFinalTimeout { audio_epoch } => {
                 if self.is_current_audio_epoch(audio_epoch) {
                     self.on_asr_final_timeout(state);
@@ -372,7 +385,10 @@ impl SessionController {
                 }
             }
             SessionMessage::CorrectingStop { injection_epoch } => {
-                if self.injection_epoch.load(Ordering::SeqCst) == injection_epoch {
+                if state.is_correcting
+                    && state.terminal_error_message.is_none()
+                    && self.injection_epoch.load(Ordering::SeqCst) == injection_epoch
+                {
                     self.on_correcting_stop(state);
                 }
             }
@@ -488,88 +504,36 @@ impl SessionController {
             SessionMessage::BatchAsrDone {
                 text,
                 model_name,
-                batch_epoch,
+                audio_epoch,
             } => {
-                if self.injection_epoch.load(Ordering::SeqCst) != batch_epoch {
-                    log::debug!(
-                        "Dropping stale batch ASR result after epoch change (epoch={}, current={})",
-                        batch_epoch,
-                        self.injection_epoch.load(Ordering::SeqCst)
-                    );
-                    return;
+                if self.awaiting_batch(state, audio_epoch) {
+                    self.on_batch_asr_done_state(state, text, model_name);
                 }
-                if state.session_state == HotkeySessionState::Idle
-                    && !state.is_recording
-                    && !state.is_correcting
-                {
-                    log::debug!("Dropping stale batch ASR result in idle state");
-                    return;
-                }
-                self.on_batch_asr_done_state(state, text, model_name)
             }
             SessionMessage::BatchAsrFailed {
                 reason,
-                batch_epoch,
+                audio_epoch,
             } => {
-                if self.injection_epoch.load(Ordering::SeqCst) != batch_epoch {
-                    log::debug!(
-                        "Dropping stale batch ASR failure after epoch change (epoch={}, current={})",
-                        batch_epoch,
-                        self.injection_epoch.load(Ordering::SeqCst)
-                    );
-                    return;
+                if self.awaiting_batch(state, audio_epoch) {
+                    self.on_batch_asr_failed_state(state, reason);
                 }
-                if state.session_state == HotkeySessionState::Idle
-                    && !state.is_recording
-                    && !state.is_correcting
-                {
-                    log::debug!("Dropping stale batch ASR failure in idle state");
-                    return;
-                }
-                self.on_batch_asr_failed_state(state, reason)
             }
             SessionMessage::AsrRefinementDone {
                 text,
                 model_name,
-                refinement_epoch,
+                audio_epoch,
             } => {
-                if self.injection_epoch.load(Ordering::SeqCst) != refinement_epoch {
-                    log::debug!(
-                        "Dropping stale ASR refinement result after epoch change (epoch={}, current={})",
-                        refinement_epoch,
-                        self.injection_epoch.load(Ordering::SeqCst)
-                    );
-                    return;
+                if self.awaiting_refinement(state, audio_epoch) {
+                    self.on_asr_refinement_done_state(state, text, model_name);
                 }
-                if state.session_state == HotkeySessionState::Idle
-                    && !state.is_recording
-                    && !state.is_correcting
-                {
-                    log::debug!("Dropping stale ASR refinement result in idle state");
-                    return;
-                }
-                self.on_asr_refinement_done_state(state, text, model_name)
             }
             SessionMessage::AsrRefinementFailed {
                 reason,
-                refinement_epoch,
+                audio_epoch,
             } => {
-                if self.injection_epoch.load(Ordering::SeqCst) != refinement_epoch {
-                    log::debug!(
-                        "Dropping stale ASR refinement failure after epoch change (epoch={}, current={})",
-                        refinement_epoch,
-                        self.injection_epoch.load(Ordering::SeqCst)
-                    );
-                    return;
+                if self.awaiting_refinement(state, audio_epoch) {
+                    self.on_asr_refinement_failed_state(state, reason);
                 }
-                if state.session_state == HotkeySessionState::Idle
-                    && !state.is_recording
-                    && !state.is_correcting
-                {
-                    log::debug!("Dropping stale ASR refinement failure in idle state");
-                    return;
-                }
-                self.on_asr_refinement_failed_state(state, reason)
             }
             SessionMessage::InjectDone {
                 text,
@@ -606,6 +570,21 @@ impl SessionController {
         }
     }
 
+    fn awaiting_batch(&self, state: &AppState, audio_epoch: u64) -> bool {
+        self.is_current_audio_epoch(audio_epoch)
+            && state.session_state == HotkeySessionState::Finalizing
+            && state.session_is_batch()
+            && !state.asr_stream_finished
+            && state.terminal_error_message.is_none()
+    }
+
+    fn awaiting_refinement(&self, state: &AppState, audio_epoch: u64) -> bool {
+        self.is_current_audio_epoch(audio_epoch)
+            && state.session_state == HotkeySessionState::Finalizing
+            && state.asr_refinement_in_progress
+            && state.terminal_error_message.is_none()
+    }
+
     /// Hotkey pressed -> enter Pending, arm hold timer, show HUD.
     pub fn handle_hotkey_pressed(&self) {
         self.send_message(SessionMessage::HotkeyPressed);
@@ -621,15 +600,10 @@ impl SessionController {
         self.send_message(SessionMessage::CancelSession(CancelReason::EscapeKey));
     }
 
-    /// Called when long-press threshold is reached while still held down.
-    pub fn on_hold_threshold_reached(&self) {
-        self.send_message(SessionMessage::HoldThresholdReached);
-    }
-
     pub(crate) fn show_hud(&self, state: &AppState) {
         if let Some(hud) = self.hud_service() {
             let is_batch = state.session_is_batch();
-            hud.show(if is_batch {
+            hud.show_dictation(if is_batch {
                 crate::services::hud_service::HudPresentation::Batch
             } else {
                 crate::services::hud_service::HudPresentation::Stream
@@ -727,9 +701,10 @@ impl SessionController {
         self.cancel_asr_final_timeout();
 
         let controller = self.clone();
+        let audio_epoch = self.current_audio_epoch();
         let handle = tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_millis(threshold_ms)).await;
-            controller.send_message(SessionMessage::HoldThresholdReached);
+            controller.send_message(SessionMessage::HoldThresholdReached { audio_epoch });
         });
 
         if let Ok(mut guard) = self.hold_timer.lock() {
@@ -773,16 +748,19 @@ impl SessionController {
         log::debug!("Recording timeout scheduled for {} seconds", total_secs);
         if let Some(countdown) = self.countdown_service() {
             let controller_tick = controller.clone();
+            let audio_epoch = self.current_audio_epoch();
             countdown.start(
                 total_secs,
                 move |remaining| {
                     if remaining as u64 <= COUNTDOWN_THRESHOLD_SECS {
-                        controller_tick
-                            .send_message(SessionMessage::RecordingCountdownTick(remaining));
+                        controller_tick.send_message(SessionMessage::RecordingCountdownTick {
+                            audio_epoch,
+                            remaining,
+                        });
                     }
                 },
                 move || {
-                    controller.send_message(SessionMessage::RecordingTimeout);
+                    controller.send_message(SessionMessage::RecordingTimeout { audio_epoch });
                 },
             );
         }
@@ -935,30 +913,40 @@ impl SessionController {
     }
 
     fn schedule_finalize_cleanup(&self) {
-        self.cancel_auto_hide();
-
-        let controller = self.clone();
-        if let Some(hud) = self.hud_service() {
-            hud.schedule_hide(FINALIZE_HIDE_DELAY_MS, move || {
-                controller.send_message(SessionMessage::FinalizeHideReady);
-            });
-        }
+        self.schedule_cleanup(
+            FINALIZE_HIDE_DELAY_MS,
+            SessionMessage::FinalizeHideReady {
+                audio_epoch: self.current_audio_epoch(),
+            },
+        );
     }
 
     fn schedule_error_cleanup(&self) {
-        self.cancel_auto_hide();
-
-        let controller = self.clone();
-        if let Some(hud) = self.hud_service() {
-            hud.schedule_hide(ERROR_HIDE_DELAY_MS, move || {
-                controller.send_message(SessionMessage::ErrorDisplayDone);
-            });
-        }
+        self.schedule_cleanup(
+            ERROR_HIDE_DELAY_MS,
+            SessionMessage::ErrorDisplayDone {
+                audio_epoch: self.current_audio_epoch(),
+            },
+        );
     }
 
-    pub(crate) fn cancel_auto_hide(&self) {
-        if let Some(hud) = self.hud_service() {
-            hud.cancel_hide();
+    // This timer completes the dictation even if another presentation uses
+    // the window. The epoch also protects callbacks already queued at cancel.
+    fn schedule_cleanup(&self, delay_ms: u64, message: SessionMessage) {
+        self.cancel_auto_hide();
+        let Some(tx) = self.coordinator_tx.lock().unwrap().clone() else {
+            return;
+        };
+        let handle = tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            let _ = tx.send(message);
+        });
+        *self.cleanup_timer.lock().unwrap() = Some(handle);
+    }
+
+    fn cancel_auto_hide(&self) {
+        if let Some(handle) = self.cleanup_timer.lock().unwrap().take() {
+            handle.abort();
         }
     }
 
@@ -1544,7 +1532,10 @@ impl SessionController {
     }
 
     fn on_error_display_done_state(&self, state: &mut AppState) {
-        if state.terminal_error_message.is_none() {
+        if state.session_state != HotkeySessionState::Finalizing
+            || state.is_recording
+            || state.terminal_error_message.is_none()
+        {
             return;
         }
         self.cancel_audio_level_task();
@@ -1606,6 +1597,7 @@ impl Default for SessionController {
             app_handle: Arc::new(Mutex::new(None)),
             coordinator_tx: Arc::new(Mutex::new(None)),
             hold_timer: Arc::new(Mutex::new(None)),
+            cleanup_timer: Arc::new(Mutex::new(None)),
             asr_task: Arc::new(Mutex::new(None)),
             asr_audio_bridge: Arc::new(Mutex::new(None)),
             asr_audio_bridge_task: Arc::new(Mutex::new(None)),
@@ -1891,6 +1883,72 @@ mod tests {
         state.injection_in_progress = true;
         assert!(session_is_active(&state));
     }
+
+    #[tokio::test]
+    async fn dictation_keeps_the_hud_after_key_up_and_finishes_without_a_window() {
+        let controller = SessionController::default();
+        let (tx, mut rx) = unbounded_channel();
+        controller.attach_sender(tx);
+        controller.next_audio_epoch();
+        let mut state = AppState::new();
+        state.handle_hotkey_pressed();
+        state.on_hold_threshold_reached();
+        state.handle_hotkey_released();
+        assert!(!state.is_recording);
+        let tts = crate::tts::TtsController::default();
+        tts.attach_dictation_flag(Arc::new(AtomicBool::new(session_is_active(&state))));
+        assert!(matches!(
+            tts.speak_preview("试听".into()),
+            Err(crate::tts::TtsError::Backend(reason)) if reason == "dictation is active"
+        ));
+
+        controller.schedule_finalize_cleanup();
+        // Another press during finalization must leave the timer alone.
+        controller.on_hotkey_pressed(&mut state);
+        assert!(controller.cleanup_timer.lock().unwrap().is_some());
+        controller.on_hotkey_released(&mut state);
+        state.asr_stream_finished = true;
+        let message = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        controller.handle_message(&mut state, message);
+        assert!(!session_is_active(&state));
+    }
+
+    #[test]
+    fn stale_cleanup_cannot_dismiss_a_new_error_or_a_new_finalization() {
+        let controller = SessionController::default();
+        let previous = controller.next_audio_epoch();
+        let current = controller.next_audio_epoch();
+        let mut state = AppState::new();
+        state.handle_hotkey_pressed();
+        state.transition_to_finalizing();
+        state.asr_stream_finished = true;
+        controller.handle_message(
+            &mut state,
+            SessionMessage::FinalizeHideReady {
+                audio_epoch: previous,
+            },
+        );
+        assert_eq!(state.session_state, HotkeySessionState::Finalizing);
+        state.terminal_error_message = Some("current".into());
+        controller.handle_message(
+            &mut state,
+            SessionMessage::ErrorDisplayDone {
+                audio_epoch: previous,
+            },
+        );
+        assert_eq!(state.terminal_error_message.as_deref(), Some("current"));
+        controller.handle_message(
+            &mut state,
+            SessionMessage::ErrorDisplayDone {
+                audio_epoch: current,
+            },
+        );
+        assert_eq!(state.session_state, HotkeySessionState::Idle);
+    }
+
     fn ms(value: u64) -> Duration {
         Duration::from_millis(value)
     }
@@ -1945,9 +2003,19 @@ mod tests {
             };
             assert_eq!(state.session_state, expected, "{dispatch:?}");
             if notice.is_some() && error.is_some() {
-                controller.handle_message(&mut state, SessionMessage::FinalizeHideReady);
+                controller.handle_message(
+                    &mut state,
+                    SessionMessage::FinalizeHideReady {
+                        audio_epoch: controller.current_audio_epoch(),
+                    },
+                );
                 assert_eq!(state.terminal_error_message.as_deref(), error);
-                controller.handle_message(&mut state, SessionMessage::ErrorDisplayDone);
+                controller.handle_message(
+                    &mut state,
+                    SessionMessage::ErrorDisplayDone {
+                        audio_epoch: controller.current_audio_epoch(),
+                    },
+                );
                 assert_eq!(state.session_state, HotkeySessionState::Idle);
                 assert!(state.refinement_fallback_notice.is_none());
             }
@@ -2054,6 +2122,7 @@ mod tests {
     fn finished_asr_waits_for_the_recording_save_result() {
         use crate::services::hud_service::RecognizingStage;
         let controller = SessionController::default();
+        controller.next_audio_epoch();
         for provisional_path in [Some("active.opus".into()), None] {
             let mut state = AppState::new();
             controller.handle_audio_started_state(&mut state, 44_100, 1, provisional_path);
@@ -2071,7 +2140,12 @@ mod tests {
             assert!(!state.injection_in_progress && !state.final_injected);
             // Without a draft, a queued hide must still wait for the saved audio.
             state.has_final_result = false;
-            controller.handle_message(&mut state, SessionMessage::FinalizeHideReady);
+            controller.handle_message(
+                &mut state,
+                SessionMessage::FinalizeHideReady {
+                    audio_epoch: controller.current_audio_epoch(),
+                },
+            );
             assert_eq!(state.session_state, HotkeySessionState::Finalizing);
         }
     }
@@ -2159,9 +2233,19 @@ mod tests {
             state.terminal_error_message.as_deref(),
             Some("未识别到有效语音。")
         );
-        controller.handle_message(&mut state, SessionMessage::FinalizeHideReady);
+        controller.handle_message(
+            &mut state,
+            SessionMessage::FinalizeHideReady {
+                audio_epoch: controller.current_audio_epoch(),
+            },
+        );
         assert_eq!(state.session_state, HotkeySessionState::Finalizing);
-        controller.handle_message(&mut state, SessionMessage::ErrorDisplayDone);
+        controller.handle_message(
+            &mut state,
+            SessionMessage::ErrorDisplayDone {
+                audio_epoch: controller.current_audio_epoch(),
+            },
+        );
         assert_eq!(state.session_state, HotkeySessionState::Idle);
         state.handle_hotkey_pressed();
         assert!(state.is_recording);

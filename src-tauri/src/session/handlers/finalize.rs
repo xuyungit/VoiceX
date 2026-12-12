@@ -105,36 +105,21 @@ impl SessionController {
     }
 
     pub fn on_finalize_hide_ready_state(&self, state: &mut AppState) {
-        if state.terminal_error_message.is_some() {
-            return; // Only ErrorDisplayDone owns terminal-error cleanup.
+        if state.session_state != HotkeySessionState::Finalizing
+            || state.is_recording
+            || state.terminal_error_message.is_some()
+        {
+            return;
         }
-        // If still correcting, defer hide/reset until correction finishes.
-        if state.session_state == HotkeySessionState::Finalizing {
-            if state.audio_capture_started || !state.asr_stream_finished {
-                log::info!("Finalize hide deferred; waiting for recording or ASR stream to finish");
-                self.schedule_finalize_cleanup();
-                return;
-            }
-            if state.asr_refinement_in_progress {
-                log::info!("Finalize hide deferred; ASR refinement still in progress");
-                self.schedule_finalize_cleanup();
-                return;
-            }
-            if state.is_correcting {
-                log::info!("Finalize hide deferred; correction still active");
-                self.schedule_finalize_cleanup();
-                return;
-            }
-            if state.injection_in_progress {
-                log::info!("Finalize hide deferred; injection still in progress");
-                self.schedule_finalize_cleanup();
-                return;
-            }
-            if state.has_final_result && !state.final_injected {
-                log::info!("Finalize hide deferred; final result pending injection");
-                self.schedule_finalize_cleanup();
-                return;
-            }
+        if state.audio_capture_started
+            || !state.asr_stream_finished
+            || state.asr_refinement_in_progress
+            || state.is_correcting
+            || state.injection_in_progress
+            || (state.has_final_result && !state.final_injected)
+        {
+            self.schedule_finalize_cleanup();
+            return;
         }
         // Hide the HUD before resetting state so users don't see the placeholder flash.
         self.hide_hud_and_reset_state(state);

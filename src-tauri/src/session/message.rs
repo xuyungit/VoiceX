@@ -57,12 +57,23 @@ pub enum CancelReason {
 pub enum SessionMessage {
     HotkeyPressed,
     HotkeyReleased,
-    HoldThresholdReached,
+    HoldThresholdReached {
+        audio_epoch: u64,
+    },
     CancelSession(CancelReason),
-    RecordingCountdownTick(u32),
-    RecordingTimeout,
-    FinalizeHideReady,
-    ErrorDisplayDone,
+    RecordingCountdownTick {
+        audio_epoch: u64,
+        remaining: u32,
+    },
+    RecordingTimeout {
+        audio_epoch: u64,
+    },
+    FinalizeHideReady {
+        audio_epoch: u64,
+    },
+    ErrorDisplayDone {
+        audio_epoch: u64,
+    },
     AsrEvent {
         audio_epoch: u64,
         event: AsrEvent,
@@ -101,20 +112,20 @@ pub enum SessionMessage {
     BatchAsrDone {
         text: String,
         model_name: Option<String>,
-        batch_epoch: u64,
+        audio_epoch: u64,
     },
     BatchAsrFailed {
         reason: String,
-        batch_epoch: u64,
+        audio_epoch: u64,
     },
     AsrRefinementDone {
         text: Option<String>,
         model_name: Option<String>,
-        refinement_epoch: u64,
+        audio_epoch: u64,
     },
     AsrRefinementFailed {
         reason: String,
-        refinement_epoch: u64,
+        audio_epoch: u64,
     },
     InjectDone {
         text: String,
