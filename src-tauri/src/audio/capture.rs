@@ -356,6 +356,7 @@ struct OggOpusSink {
     resampler: Option<LinearResampler>,
     pcm_buffer: Vec<i16>,
     frame_samples: usize,
+    lookahead: usize,
     encoder_sample_rate: u32,
     granule_pos: u64,
     stream_serial: u32,
@@ -498,6 +499,7 @@ impl OggOpusSink {
             resampler,
             pcm_buffer: Vec::with_capacity(960),
             frame_samples: encoder_sample_rate as usize / 50, // 20ms frames
+            lookahead: lookahead as usize,
             encoder_sample_rate,
             granule_pos: 0,
             stream_serial,
@@ -578,13 +580,19 @@ impl OggOpusSink {
                 .extend(output.into_iter().map(|sample| sample.round() as i16));
             self.encode_buffered_frames()?;
         }
-        if !self.pcm_buffer.is_empty() {
-            let mut frame = std::mem::take(&mut self.pcm_buffer);
-            frame.resize(self.frame_samples, 0);
-            self.encode_and_write(&frame)?;
+
+        // Flush the encoder delay even if the input ended on a frame boundary.
+        // The EOS granule includes pre-skip but excludes the final frame's padding.
+        let tail = self.pcm_buffer.len() + self.lookahead;
+        let end_granule =
+            self.granule_pos + tail as u64 * 48_000 / u64::from(self.encoder_sample_rate);
+        if self.pending_packet.is_some() || !self.pcm_buffer.is_empty() {
+            self.pcm_buffer
+                .resize(tail.next_multiple_of(self.frame_samples), 0);
+            self.encode_buffered_frames()?;
         }
 
-        let (last_packet, granule, _) = self.pending_packet.take().ok_or_else(|| {
+        let (last_packet, _, _) = self.pending_packet.take().ok_or_else(|| {
             AudioCaptureError::StopFailed("No audio samples captured".to_string())
         })?;
         self.writer
@@ -592,7 +600,7 @@ impl OggOpusSink {
                 last_packet,
                 self.stream_serial,
                 PacketWriteEndInfo::EndStream,
-                granule,
+                end_granule,
             )
             .map_err(|e| {
                 AudioCaptureError::StopFailed(format!("Failed to finalize opus stream: {}", e))
@@ -1386,30 +1394,55 @@ mod opus_finalization_tests {
     }
 
     #[test]
+    fn encoder_delay_alone_cannot_create_an_empty_recording() {
+        let dir = std::env::temp_dir().join(format!("voicex-ogg-test-{}", uuid::Uuid::new_v4()));
+        let sink = OggOpusSink::create(&dir, 16_000).unwrap();
+        assert!(matches!(
+            sink.finish(),
+            Err(AudioCaptureError::StopFailed(_))
+        ));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn recording_ends_on_the_last_audio_packet() {
         // Exercise a partial frame and page boundaries, including an exact
         // twenty-packet page where EOS used to occupy its own page.
-        for samples in [1, 320, 320 * 19, 320 * 20, 320 * 21 + 17] {
-            let dir = std::env::temp_dir().join(format!("voicex-ogg-test-{}", uuid::Uuid::new_v4()));
+        for samples in [
+            1,
+            216,
+            217,
+            320,
+            320 * 19,
+            320 * 20 - 104,
+            320 * 20,
+            320 * 21 + 17,
+        ] {
+            let dir =
+                std::env::temp_dir().join(format!("voicex-ogg-test-{}", uuid::Uuid::new_v4()));
             let mut sink = OggOpusSink::create(&dir, 16_000).unwrap();
             sink.write(&vec![0; samples]).unwrap();
             let (path, _) = sink.finish().unwrap();
             let mut reader = PacketReader::new(File::open(&path).unwrap());
             let mut packets = Vec::new();
             while let Some(packet) = reader.read_packet().unwrap() { packets.push(packet); }
-            assert_eq!(packets.len(), 2 + samples.div_ceil(320));
+            assert_eq!(packets.len(), 2 + (samples + 104).div_ceil(320));
+            assert_eq!(
+                packets.last().unwrap().absgp_page(),
+                samples as u64 * 3 + 312
+            );
             assert!(packets.last().unwrap().last_in_stream());
             assert!(packets.iter().all(|packet| !packet.data.is_empty()));
             let decoded = crate::asr::ogg_decoder::decode_ogg_opus_to_pcm16k(&path).unwrap();
-            assert!(!decoded.is_empty());
+            assert_eq!(decoded.len(), samples * 2);
             std::fs::remove_dir_all(dir).unwrap();
         }
     }
 
     #[test]
-    fn recording_resamples_unsupported_device_rates_across_callbacks() {
-        for rate in [44_100, 48_000, 96_000] {
-            for sample_count in [1, rate / 50, rate] {
+    fn recording_duration_matches_input_across_sample_rates_and_callbacks() {
+        for rate in [8_000, 12_000, 16_000, 24_000, 44_100, 48_000, 96_000] {
+            for sample_count in [1, rate / 50, rate, rate + rate / 1000] {
                 let dir =
                     std::env::temp_dir().join(format!("voicex-ogg-test-{}", uuid::Uuid::new_v4()));
                 let mut sink = OggOpusSink::create(&dir, rate).unwrap();
@@ -1428,25 +1461,54 @@ mod opus_finalization_tests {
                 assert_eq!(&head.data[12..16], &rate.to_le_bytes());
                 assert_eq!(u16::from_le_bytes([head.data[10], head.data[11]]), 312);
                 reader.read_packet().unwrap().unwrap(); // OpusTags
-                let expected_packets = sample_count.div_ceil(rate / 50);
+                let duration = (u64::from(sample_count) * 48_000).div_ceil(u64::from(rate));
+                let end = duration + 312;
+                let expected_packets = end.div_ceil(960);
                 let mut packet_count = 0;
                 while let Some(packet) = reader.read_packet().unwrap() {
                     packet_count += 1;
                     assert!(!packet.data.is_empty());
                     assert_eq!(packet.last_in_stream(), packet_count == expected_packets);
                     if packet.last_in_stream() {
-                        assert_eq!(packet.absgp_page(), u64::from(expected_packets) * 960);
+                        assert_eq!(packet.absgp_page(), end);
                     }
                 }
                 assert_eq!(packet_count, expected_packets);
                 drop(reader);
                 let pcm = crate::asr::ogg_decoder::decode_ogg_opus_to_pcm16k(&path).unwrap();
-                assert!(!pcm.is_empty());
+                assert_eq!(pcm.len(), duration.div_ceil(3) as usize * 2);
                 if sample_count == rate {
                     assert!(pcm.iter().any(|&byte| byte != 0));
                 }
                 std::fs::remove_dir_all(dir).unwrap();
             }
+        }
+    }
+
+    #[test]
+    fn recording_keeps_pulses_near_both_ends_aligned() {
+        let dir = std::env::temp_dir().join(format!("voicex-ogg-test-{}", uuid::Uuid::new_v4()));
+        let mut sink = OggOpusSink::create(&dir, 16_000).unwrap();
+        let mut input = [0; 1_600];
+        input[32] = 24_000;
+        input[1_568] = 24_000;
+        sink.write(&input).unwrap();
+        let (path, _) = sink.finish().unwrap();
+        let pcm = crate::asr::ogg_decoder::decode_ogg_opus_to_pcm16k(&path).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+
+        assert_eq!(pcm.len(), input.len() * 2);
+        for (half, expected) in pcm.chunks_exact(1_600).zip([32, 768]) {
+            let (index, peak) = half
+                .chunks_exact(2)
+                .map(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs())
+                .enumerate()
+                .max_by_key(|&(_, value)| value)
+                .unwrap();
+            assert!(
+                peak > 1_000 && index.abs_diff(expected) <= 2,
+                "{index}: {peak}"
+            );
         }
     }
 
@@ -1531,7 +1593,7 @@ mod opus_finalization_tests {
         let (path, bytes) = output.sink.expect("opus sink present").finish().unwrap();
         assert!(bytes > 0);
         let decoded = crate::asr::ogg_decoder::decode_ogg_opus_to_pcm16k(&path).unwrap();
-        assert!(!decoded.is_empty());
+        assert_eq!(decoded.len(), refinement_pcm.len());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

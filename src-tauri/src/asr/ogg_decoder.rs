@@ -3,18 +3,14 @@
 use std::fs::File;
 use std::path::Path;
 
-use opusic_c::{Channels, Decoder as OpusDecoder, SampleRate as OpusSampleRate};
 use ogg::reading::PacketReader;
+use opusic_c::{Channels, Decoder as OpusDecoder, SampleRate as OpusSampleRate};
 
-use super::audio_utils::resample_to_16k;
-
-/// Maximum Opus frame size in samples per channel at 48kHz (120ms).
-const MAX_FRAME_SAMPLES: usize = 5760;
+// OpusHead pre-skip and Ogg granules always use a 48 kHz clock (RFC 7845 §4).
+const GRANULES_PER_SAMPLE: u64 = 48_000 / 16_000;
+const MAX_FRAME_SAMPLES: usize = 16_000 * 120 / 1000;
 
 /// Decode an OGG/Opus file to 16-bit LE PCM at 16kHz mono.
-///
-/// Reads the OpusHead header to determine the encoded sample rate and channel
-/// count, then decodes the audio packets using libopus.
 pub fn decode_ogg_opus_to_pcm16k(path: &Path) -> Result<Vec<u8>, String> {
     let file = File::open(path)
         .map_err(|e| format!("Failed to open audio file {}: {}", path.display(), e))?;
@@ -32,7 +28,7 @@ pub fn decode_ogg_opus_to_pcm16k(path: &Path) -> Result<Vec<u8>, String> {
     }
 
     let channel_count = head[9] as u16;
-    let pre_skip = u16::from_le_bytes([head[10], head[11]]) as usize;
+    let pre_skip = u64::from(u16::from_le_bytes([head[10], head[11]]));
     let input_sample_rate = u32::from_le_bytes([head[12], head[13], head[14], head[15]]);
 
     log::info!(
@@ -42,25 +38,13 @@ pub fn decode_ogg_opus_to_pcm16k(path: &Path) -> Result<Vec<u8>, String> {
         input_sample_rate,
     );
 
-    // Map the stored input sample rate to the OpusSampleRate enum used by the
-    // encoder.  Our encoder (capture.rs) picks the OpusSampleRate matching the
-    // capture rate, so we mirror that mapping here for the decoder.
-    let opus_rate = match input_sample_rate {
-        8000 => OpusSampleRate::Hz8000,
-        12000 => OpusSampleRate::Hz12000,
-        16000 => OpusSampleRate::Hz16000,
-        24000 => OpusSampleRate::Hz24000,
-        _ => OpusSampleRate::Hz48000,
-    };
-    let decode_rate = opus_rate as u32;
+    if !matches!(channel_count, 1 | 2) {
+        return Err(format!("Unsupported channel count: {}", channel_count));
+    }
 
-    let channels = match channel_count {
-        1 => Channels::Mono,
-        2 => Channels::Stereo,
-        _ => return Err(format!("Unsupported channel count: {}", channel_count)),
-    };
-
-    let mut decoder = OpusDecoder::new(channels, opus_rate)
+    // The header's input rate is informational. Let libopus downmix and
+    // produce the ASR format directly, without another full recording buffer.
+    let mut decoder = OpusDecoder::new(Channels::Mono, OpusSampleRate::Hz16000)
         .map_err(|err| format!("Failed to create Opus decoder: {}", err.message()))?;
 
     // --- Packet 1: OpusTags (skip) ---
@@ -68,55 +52,46 @@ pub fn decode_ogg_opus_to_pcm16k(path: &Path) -> Result<Vec<u8>, String> {
         .read_packet()
         .map_err(|e| format!("Failed to read OGG OpusTags packet: {}", e))?;
 
-    // --- Audio packets ---
-    let mut all_samples: Vec<i16> = Vec::new();
-    let mut decode_buf = vec![0i16; MAX_FRAME_SAMPLES * channel_count as usize];
+    let mut pcm_bytes = Vec::new();
+    let mut decode_buf = [0u16; MAX_FRAME_SAMPLES];
+    let mut skip = pre_skip.div_ceil(GRANULES_PER_SAMPLE) as usize;
+    let mut decoded_granules = 0;
+    let mut origin = None;
 
-    loop {
-        let packet = match reader.read_packet() {
-            Ok(Some(p)) => p,
-            Ok(None) => break,
-            Err(e) => return Err(format!("Failed to read OGG audio packet: {}", e)),
-        };
-
-        // Skip empty packets (padding, end-of-stream markers)
-        if packet.data.is_empty() {
-            continue;
+    while let Some(packet) = reader
+        .read_packet()
+        .map_err(|e| format!("Failed to read OGG audio packet: {}", e))?
+    {
+        // Older VoiceX files may have a separate empty EOS packet.
+        if !packet.data.is_empty() {
+            let count = decoder
+                .decode_to_slice(&packet.data, &mut decode_buf, false)
+                .map_err(|err| format!("Opus decode error: {}", err.message()))?;
+            decoded_granules += count as u64 * GRANULES_PER_SAMPLE;
+            let skipped = skip.min(count);
+            skip -= skipped;
+            pcm_bytes.extend(
+                decode_buf[skipped..count]
+                    .iter()
+                    .flat_map(|s| s.to_le_bytes()),
+            );
         }
 
-        let decoded_samples = decoder
-            .decode_to_slice(&packet.data, bytemuck::cast_slice_mut(&mut decode_buf), false)
-            .map_err(|err| format!("Opus decode error: {}", err.message()))?;
-
-        // decoded_samples is per-channel count
-        let total = decoded_samples * channel_count as usize;
-        all_samples.extend_from_slice(&decode_buf[..total]);
-    }
-
-    // Skip pre-skip samples (pre_skip is in units of the decode sample rate)
-    let skip_samples = pre_skip * channel_count as usize;
-    if skip_samples < all_samples.len() {
-        all_samples = all_samples[skip_samples..].to_vec();
-    }
-
-    // Downmix stereo to mono if needed
-    if channel_count == 2 {
-        let mono: Vec<i16> = all_samples
-            .chunks_exact(2)
-            .map(|pair| ((pair[0] as i32 + pair[1] as i32) / 2) as i16)
-            .collect();
-        all_samples = mono;
-    }
-
-    // Convert i16 samples to bytes
-    let mut pcm_bytes: Vec<u8> = Vec::with_capacity(all_samples.len() * 2);
-    for sample in &all_samples {
-        pcm_bytes.extend_from_slice(&sample.to_le_bytes());
-    }
-
-    // Resample to 16kHz if the decode rate differs
-    if decode_rate != 16000 {
-        pcm_bytes = resample_to_16k(&pcm_bytes, decode_rate);
+        // Cropped streams can start at a nonzero granule. Only the last
+        // completed packet on a page carries that page's timestamp.
+        if !packet.last_in_page() {
+            continue;
+        }
+        let granule = packet.absgp_page();
+        let start = *origin.get_or_insert_with(|| granule.saturating_sub(decoded_granules));
+        if packet.last_in_stream() {
+            let duration = granule
+                .checked_sub(start)
+                .and_then(|end| end.checked_sub(pre_skip))
+                .ok_or("Invalid Opus end granule before pre-skip")?;
+            pcm_bytes.truncate(duration.div_ceil(GRANULES_PER_SAMPLE) as usize * 2);
+            break;
+        }
     }
 
     log::info!(
@@ -133,11 +108,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn handles_pre_skip_across_packets_and_legacy_empty_eos() {
+        use ogg::writing::{
+            PacketWriteEndInfo::{EndPage, EndStream, NormalPacket},
+            PacketWriter,
+        };
+
+        let path = std::env::temp_dir().join(format!("{}.opus", uuid::Uuid::new_v4()));
+        let mut writer = PacketWriter::new(File::create_new(&path).unwrap());
+        let mut head = b"OpusHead\x01\x01".to_vec();
+        head.extend_from_slice(&1_200u16.to_le_bytes());
+        head.extend_from_slice(&16_000u32.to_le_bytes());
+        head.extend_from_slice(&[0; 3]);
+        writer.write_packet(head, 1, EndPage, 0).unwrap();
+        let tags = b"OpusTags\0\0\0\0\0\0\0\0".to_vec();
+        writer.write_packet(tags, 1, EndPage, 0).unwrap();
+        // Two 20 ms silence packets in a stream cropped at a nonzero offset.
+        let start = 4_800;
+        let silence = vec![0xf8, 0xff, 0xfe];
+        writer
+            .write_packet(silence.clone(), 1, EndPage, start + 960)
+            .unwrap();
+        writer
+            .write_packet(silence, 1, NormalPacket, start + 1_920)
+            .unwrap();
+        // The empty marker on the last page trims 120 granules from the audio.
+        writer
+            .write_packet(Vec::new(), 1, EndStream, start + 1_800)
+            .unwrap();
+        drop(writer);
+
+        let pcm = decode_ogg_opus_to_pcm16k(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(pcm.len(), (1_800 - 1_200) / 3 * 2);
+    }
+
+    #[test]
     fn decodes_the_existing_opus_probe_to_signed_mono_pcm() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("provider-probe.ogg");
         let pcm = decode_ogg_opus_to_pcm16k(&path).unwrap();
 
-        assert!((16_000 * 3..16_000 * 4).contains(&(pcm.len() / 2)));
+        // The probe's last granule is 184906, including 312 samples of pre-skip.
+        assert_eq!(pcm.len() / 2, (184_906usize - 312).div_ceil(3));
         let mut samples = pcm
             .chunks_exact(2)
             .map(|bytes| i16::from_le_bytes([bytes[0], bytes[1]]));
