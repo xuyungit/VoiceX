@@ -18,7 +18,16 @@ export type ProviderSelectOption = ProviderOption<string> | ProviderGroupOption
 
 type Translate = (key: string) => string
 
-export const LLM_PROVIDER_VALUES = ['volcengine', 'openai', 'qwen', 'deepseek', 'gemini', 'anthropic', 'custom'] as const
+const BUILTIN_PROVIDER_LABEL_KEYS = [
+  { key: 'llm.providerVolcengine', value: 'volcengine', short: 'Volcengine' },
+  { key: 'llm.providerOpenAI', value: 'openai', short: 'OpenAI' },
+  { key: 'llm.providerQwen', value: 'qwen', short: 'Qwen' },
+  { key: 'llm.providerDeepSeek', value: 'deepseek', short: 'DeepSeek' },
+  { key: 'llm.providerGemini', value: 'gemini', short: 'Google Gemini' },
+  { key: 'llm.providerAnthropic', value: 'anthropic', short: 'Anthropic' }
+] as const
+
+export const LLM_PROVIDER_VALUES = [...BUILTIN_PROVIDER_LABEL_KEYS.map(item => item.value), 'custom'] as const
 export type LlmProviderValue = typeof LLM_PROVIDER_VALUES[number]
 
 export const LLM_MODEL_FIELDS = {
@@ -72,20 +81,33 @@ export const CUSTOM_ENDPOINT_PREFIX = 'custom:'
 // Sentinel dropdown value for the "add a new custom endpoint" action.
 export const ADD_CUSTOM_ENDPOINT_VALUE = '__add_custom_endpoint__'
 
-const BUILTIN_PROVIDER_LABEL_KEYS: Array<{ key: string; value: Exclude<LlmProviderValue, 'custom'> }> = [
-  { key: 'llm.providerVolcengine', value: 'volcengine' },
-  { key: 'llm.providerOpenAI', value: 'openai' },
-  { key: 'llm.providerQwen', value: 'qwen' },
-  { key: 'llm.providerDeepSeek', value: 'deepseek' },
-  { key: 'llm.providerGemini', value: 'gemini' },
-  { key: 'llm.providerAnthropic', value: 'anthropic' }
-]
-
 const LLM_API_MODE_LABEL_KEYS: Array<{ key: string; value: LlmApiModeValue }> = [
   { key: 'llm.apiModeChatCompletions', value: 'chat_completions' },
   { key: 'llm.apiModeResponses', value: 'responses' },
   { key: 'llm.apiModeGemini', value: 'gemini' }
 ]
+
+export function activeLlmEndpoint(endpoints: CustomLlmEndpoint[], activeId: string): CustomLlmEndpoint | null {
+  return endpoints.find(endpoint => endpoint.id === activeId) ?? endpoints[0] ?? null
+}
+
+function endpointLabel(endpoint: Pick<CustomLlmEndpoint, 'name'>, t: Translate) {
+  return endpoint.name.trim() || t('llm.customEndpointUnnamed')
+}
+
+export function llmProviderLabel(
+  settings: Pick<AppSettings, 'llmProviderType' | 'llmCustomEndpoints' | 'llmActiveCustomEndpointId'>,
+  t: Translate,
+  format: 'full' | 'short' = 'full'
+): string {
+  if (settings.llmProviderType === 'custom') {
+    const endpoint = activeLlmEndpoint(settings.llmCustomEndpoints, settings.llmActiveCustomEndpointId)
+    return endpoint ? endpointLabel(endpoint, t) : t('llm.providerCustom')
+  }
+  const provider = BUILTIN_PROVIDER_LABEL_KEYS.find(item => item.value === settings.llmProviderType)
+  if (!provider) return settings.llmProviderType
+  return format === 'short' ? provider.short : t(provider.key)
+}
 
 /**
  * Build the provider dropdown options: the built-in providers, then a group of
@@ -103,7 +125,7 @@ export function buildLlmProviderOptions(
   }))
 
   const children: Array<ProviderOption<string>> = endpoints.map((endpoint) => ({
-    label: endpoint.name.trim() || t('llm.customEndpointUnnamed'),
+    label: endpointLabel(endpoint, t),
     value: `${CUSTOM_ENDPOINT_PREFIX}${endpoint.id}`
   }))
 
@@ -132,8 +154,7 @@ export function providerSelectionKey(
   if (providerType !== 'custom') {
     return providerType
   }
-  const active = endpoints.find((endpoint) => endpoint.id === activeEndpointId)
-  const id = active?.id ?? endpoints[0]?.id ?? ''
+  const id = activeLlmEndpoint(endpoints, activeEndpointId)?.id ?? ''
   return `${CUSTOM_ENDPOINT_PREFIX}${id}`
 }
 
@@ -148,7 +169,7 @@ export function selectedLlmLabel(t: Translate, settings: AppSettings, selection:
   }
   const endpoint = settings.llmCustomEndpoints.find(item => CUSTOM_ENDPOINT_PREFIX + item.id === key)
   return endpoint
-    ? [endpoint.name.trim() || t('llm.customEndpointUnnamed'), endpoint.model].filter(Boolean).join(' · ')
+    ? [endpointLabel(endpoint, t), endpoint.model].filter(Boolean).join(' · ')
     : ''
 }
 

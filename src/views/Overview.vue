@@ -7,6 +7,7 @@ import { useSettingsStore } from '../stores/settings'
 import { useSyncStore } from '../stores/sync'
 import { formatDictationHotkey } from '../utils/hotkey'
 import { asrProviderLabel } from '../utils/providerOptions'
+import { llmProviderLabel } from '../utils/llmOptions'
 import {
   buildActivityGrid,
   type ActivityCell,
@@ -37,39 +38,11 @@ const gridPanelRef = ref<HTMLElement | null>(null)
 
 const hotkeyDisplay = computed(() => formatDictationHotkey(settingsStore.settings.hotkeyConfig))
 
-const ASR_DISPLAY_NAMES: Record<string, string> = {
-  volcengine: 'Volcengine',
-  google: 'Google',
-  funasr: 'Fun-ASR',
-  qwen: 'Qwen',
-  gemini: 'Gemini',
-  cohere: 'Cohere',
-  openai: 'OpenAI',
-  soniox: 'Soniox',
-  stepaudio: 'StepAudio',
-  mimo: 'MiMo',
-  deepseek: 'DeepSeek',
-  coli: 'coli (local)'
-}
-
-const LLM_DISPLAY_NAMES: Record<string, string> = {
-  volcengine: 'Volcengine',
-  openai: 'OpenAI',
-  qwen: 'Qwen',
-  gemini: 'Google Gemini',
-  anthropic: 'Anthropic',
-  custom: 'Custom'
-}
-
-const asrDisplay = computed(() => {
-  const provider = settingsStore.settings.asrProviderType
-  return ASR_DISPLAY_NAMES[provider] || asrProviderLabel(provider, t)
-})
-
-const llmDisplay = computed(() => {
-  if (!settingsStore.settings.enableLlmCorrection) return t('overview.off')
-  return LLM_DISPLAY_NAMES[settingsStore.settings.llmProviderType] || settingsStore.settings.llmProviderType
-})
+const asrDisplay = computed(() => asrProviderLabel(settingsStore.settings.asrProviderType, t, 'short'))
+const llmDisplay = computed(() => settingsStore.settings.enableLlmCorrection
+  ? llmProviderLabel(settingsStore.settings, t, 'short')
+  : t('overview.off')
+)
 
 const syncActive = computed(() => {
   const v2 = syncStore.v2Status
@@ -506,7 +479,7 @@ onMounted(() => historyStore.loadStats())
         </div>
         <div class="info-pill">
           <span class="info-pill-label">{{ t('overview.llmCorrection') }}</span>
-          <span class="info-pill-value" :class="{ off: !settingsStore.settings.enableLlmCorrection }">{{ llmDisplay }}</span>
+          <span class="info-pill-value llm-name" :title="llmDisplay" :class="{ off: !settingsStore.settings.enableLlmCorrection }">{{ llmDisplay }}</span>
         </div>
         <div class="info-pill">
           <span class="info-pill-label">{{ t('overview.syncStatus') }}</span>
@@ -876,6 +849,12 @@ onMounted(() => historyStore.loadStats())
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.llm-name {
+  max-width: 22ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .stat-section {

@@ -3,8 +3,34 @@ import { createServer, type ViteDevServer } from 'vite'
 import llmModels from '../shared/llmModels.json'
 import asrModels from '../shared/asrModels.json'
 import { useSettingsStore } from './settings'
-import { buildReasoningEffortOptions, selectedLlmLabel } from '../utils/llmOptions'
-import { buildAsrProviderOptions } from '../utils/providerOptions'
+import { buildReasoningEffortOptions, llmProviderLabel, selectedLlmLabel } from '../utils/llmOptions'
+import { asrProviderLabel, buildAsrProviderOptions } from '../utils/providerOptions'
+
+export function checkOverviewProviderLabels() {
+  const pinia = createPinia()
+  try {
+    const { settings } = useSettingsStore(pinia)
+    const t = (key: string) => key
+    const label = () => llmProviderLabel(settings, t, 'short')
+    settings.llmProviderType = 'deepseek'
+    if (label() !== 'DeepSeek' || asrProviderLabel('deepseek', t, 'short') !== 'DeepSeek') {
+      throw new Error('Overview must display the DeepSeek brand for both services')
+    }
+    settings.llmProviderType = 'custom'
+    settings.llmActiveCustomEndpointId = 'work'
+    settings.llmCustomEndpoints = [{
+      id: 'work', name: '  Team  ', apiKey: 'secret', baseUrl: 'https://private.invalid',
+      model: 'test-model', apiMode: 'responses', reasoningEffort: '', extraBody: ''
+    }]
+    if (label() !== 'Team') throw new Error('Overview should show only the configured name')
+    settings.llmCustomEndpoints[0].name = ''
+    if (label() !== 'llm.customEndpointUnnamed') throw new Error('Never substitute the endpoint URL')
+    settings.llmCustomEndpoints = []
+    if (label() !== 'llm.providerCustom') throw new Error('Deleted endpoints must not leave a stale name')
+  } finally {
+    disposePinia(pinia)
+  }
+}
 
 export function checkReadingModelLabel() {
   const pinia = createPinia()

@@ -26,19 +26,20 @@ type Translate = (key: string) => string
 const ASR_PROVIDER_LABEL_KEYS: Array<{
   key: string
   value: Exclude<AsrProviderValue, 'coli'>
+  short?: string
 }> = [
-  { key: 'asr.providerVolcengine', value: 'volcengine' },
-  { key: 'asr.providerGoogle', value: 'google' },
-  { key: 'asr.providerFunAsr', value: 'funasr' },
-  { key: 'asr.providerQwen', value: 'qwen' },
-  { key: 'asr.providerGemini', value: 'gemini' },
-  { key: 'asr.providerCohere', value: 'cohere' },
-  { key: 'asr.providerOpenAI', value: 'openai' },
-  { key: 'asr.providerElevenLabs', value: 'elevenlabs' },
-  { key: 'asr.providerSoniox', value: 'soniox' },
+  { key: 'asr.providerVolcengine', value: 'volcengine', short: 'Volcengine' },
+  { key: 'asr.providerGoogle', value: 'google', short: 'Google' },
+  { key: 'asr.providerFunAsr', value: 'funasr', short: 'Fun-ASR' },
+  { key: 'asr.providerQwen', value: 'qwen', short: 'Qwen' },
+  { key: 'asr.providerGemini', value: 'gemini', short: 'Gemini' },
+  { key: 'asr.providerCohere', value: 'cohere', short: 'Cohere' },
+  { key: 'asr.providerOpenAI', value: 'openai', short: 'OpenAI' },
+  { key: 'asr.providerElevenLabs', value: 'elevenlabs', short: 'ElevenLabs' },
+  { key: 'asr.providerSoniox', value: 'soniox', short: 'Soniox' },
   { key: 'asr.providerStepAudio', value: 'stepaudio' },
-  { key: 'asr.providerMimo', value: 'mimo' },
-  { key: 'asr.providerDeepSeek', value: 'deepseek' },
+  { key: 'asr.providerMimo', value: 'mimo', short: 'MiMo' },
+  { key: 'asr.providerDeepSeek', value: 'deepseek', short: 'DeepSeek' },
   { key: 'asr.providerBaidu', value: 'baidu' },
   { key: 'asr.providerTencent', value: 'tencent' },
   { key: 'asr.providerQwenLocal', value: 'qwen-local' },
@@ -87,8 +88,11 @@ export const ELEVENLABS_BATCH_MODEL_OPTIONS = ASR_MODELS
   .filter(model => model.provider === 'elevenlabs' && model.modes.includes('batch'))
   .map(model => ({ label: model.id, value: model.id }))
 
-export function asrProviderLabel(provider: AsrProviderValue, t: Translate): string {
+export function asrProviderLabel(
+  provider: AsrProviderValue, t: Translate, format: 'full' | 'short' = 'full'
+): string {
   const option = ASR_PROVIDER_LABEL_KEYS.find(option => option.value === provider)
+  if (format === 'short' && option?.short) return option.short
   if (option) return t(option.key)
   return provider === 'coli' ? t('asr.providerColi') : provider
 }

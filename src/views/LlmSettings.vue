@@ -13,6 +13,7 @@ import {
   buildLlmProviderOptions,
   buildReasoningEffortOptions,
   isOfficialOpenAiBaseUrl,
+  activeLlmEndpoint,
   providerSelectionKey,
   LLM_MODEL_FIELDS,
   ADD_CUSTOM_ENDPOINT_VALUE,
@@ -179,11 +180,7 @@ const llmAnthropicReasoningEffort = computed({
 // Custom-specific: the currently selected named endpoint within llmCustomEndpoints.
 const activeCustomEndpoint = computed<CustomLlmEndpoint | null>(() => {
   const { llmCustomEndpoints, llmActiveCustomEndpointId } = settingsStore.settings
-  return (
-    llmCustomEndpoints.find((endpoint) => endpoint.id === llmActiveCustomEndpointId) ??
-    llmCustomEndpoints[0] ??
-    null
-  )
+  return activeLlmEndpoint(llmCustomEndpoints, llmActiveCustomEndpointId)
 })
 
 const llmCustomName = computed({
