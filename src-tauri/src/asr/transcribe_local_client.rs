@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use libloading::Library;
 use tokio_util::sync::CancellationToken;
 
-use super::audio_utils::{downmix_to_mono, resampled_pcm16};
+use super::audio_utils::{resampled_pcm16, wav_mono_pcm16};
 use super::config::AsrConfig;
 use super::protocol::AsrError;
 use super::transcribe_models::{self, TranscribeModels};
@@ -1433,7 +1433,7 @@ fn decode_audio_to_f32_16k(path: &Path) -> Result<Vec<f32>, AsrError> {
             path.display()
         ))
     })?;
-    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
+    if crate::audio::wav::is_wave(&bytes) {
         return decode_wav_to_f32_16k(&bytes);
     }
 
@@ -1447,60 +1447,8 @@ fn decode_audio_to_f32_16k(path: &Path) -> Result<Vec<f32>, AsrError> {
 }
 
 fn decode_wav_to_f32_16k(bytes: &[u8]) -> Result<Vec<f32>, AsrError> {
-    let mut pos = 12;
-    let mut audio_format: Option<u16> = None;
-    let mut channels: Option<u16> = None;
-    let mut sample_rate: Option<u32> = None;
-    let mut bits_per_sample: Option<u16> = None;
-    let mut data: Option<&[u8]> = None;
-
-    while pos + 8 <= bytes.len() {
-        let chunk_id = &bytes[pos..pos + 4];
-        let chunk_size = u32::from_le_bytes([
-            bytes[pos + 4],
-            bytes[pos + 5],
-            bytes[pos + 6],
-            bytes[pos + 7],
-        ]) as usize;
-        pos += 8;
-        let end = pos.saturating_add(chunk_size).min(bytes.len());
-        if chunk_id == b"fmt " && end - pos >= 16 {
-            audio_format = Some(u16::from_le_bytes([bytes[pos], bytes[pos + 1]]));
-            channels = Some(u16::from_le_bytes([bytes[pos + 2], bytes[pos + 3]]));
-            sample_rate = Some(u32::from_le_bytes([
-                bytes[pos + 4],
-                bytes[pos + 5],
-                bytes[pos + 6],
-                bytes[pos + 7],
-            ]));
-            bits_per_sample = Some(u16::from_le_bytes([bytes[pos + 14], bytes[pos + 15]]));
-        } else if chunk_id == b"data" {
-            data = Some(&bytes[pos..end]);
-            break;
-        }
-        // Chunks are word-aligned (padded to even byte count).
-        pos = end + (chunk_size & 1);
-    }
-
-    let (Some(fmt), Some(ch), Some(sr), Some(bits), Some(raw)) =
-        (audio_format, channels, sample_rate, bits_per_sample, data)
-    else {
-        return Err(AsrError::ProtocolError("Invalid WAV header".into()));
-    };
-    if fmt != 1 || bits != 16 || ch == 0 || sr == 0 {
-        return Err(AsrError::ProtocolError(format!(
-            "Unsupported WAV format (fmt={fmt}, bits={bits}, channels={ch}, sample_rate={sr})"
-        )));
-    }
-
-    let mono;
-    let samples = if ch == 1 {
-        raw
-    } else {
-        mono = downmix_to_mono(raw, ch);
-        &mono
-    };
-    Ok(pcm16le_bytes_to_f32_16k(samples, sr))
+    let (rate, mono) = wav_mono_pcm16(bytes).map_err(AsrError::ProtocolError)?;
+    Ok(pcm16le_bytes_to_f32_16k(&mono, rate))
 }
 
 fn pcm16le_bytes_to_f32_16k(bytes: &[u8], rate: u32) -> Vec<f32> {

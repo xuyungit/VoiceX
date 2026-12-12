@@ -10,6 +10,7 @@ mod device;
 pub mod output_mute;
 mod recording_meter;
 pub(crate) mod resample;
+pub(crate) mod wav;
 
 use std::{path::PathBuf, sync::Mutex};
 

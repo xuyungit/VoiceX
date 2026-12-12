@@ -203,7 +203,7 @@ fn is_riff_wave(path: &Path) -> Result<bool, AsrError> {
     })?;
 
     match file.read_exact(&mut header) {
-        Ok(()) => Ok(&header[0..4] == b"RIFF" && &header[8..12] == b"WAVE"),
+        Ok(()) => Ok(crate::audio::wav::is_wave(&header)),
         // Too short to be a WAV; let the decoder produce the real diagnosis.
         Err(_) => Ok(false),
     }
