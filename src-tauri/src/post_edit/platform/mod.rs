@@ -60,13 +60,18 @@ pub struct OwnedSnapshot {
     pub target: u64,
     pub process_id: u32,
     pub text: String,
-    pub selection_utf16: Range<usize>,
+    pub selection_utf16: Option<Range<usize>>,
     pub read_at: Instant,
     pub event_driven: bool,
     pub composition: CompositionState,
     /// The reader can positively identify a reset to non-editable display
     /// text for this target, and would report it as `FieldCleared`.
     pub reset_detection: bool,
+}
+
+/// A value-only control can imply a caret position only when it is empty.
+fn selection_for_value_only(is_empty: bool) -> Option<Range<usize>> {
+    is_empty.then_some(0..0)
 }
 
 /// Empty composers leave the caret before their non-editable hints, possibly
@@ -448,6 +453,12 @@ impl ObserverWorker {
 mod tests {
     use super::*;
     #[test]
+    fn only_an_empty_value_implies_a_caret() {
+        assert_eq!(selection_for_value_only(true), Some(0..0));
+        assert_eq!(selection_for_value_only(false), None);
+    }
+
+    #[test]
     fn reset_caret_must_precede_the_display_text() {
         assert!(empty_caret_prefix("和 Codex 一起工作", &(0..0)));
         assert!(empty_caret_prefix(" \n提示", &(2..2)));
@@ -477,7 +488,7 @@ mod tests {
                 target: generation,
                 process_id: 1,
                 text: "synthetic".into(),
-                selection_utf16: 0..0,
+                selection_utf16: Some(0..0),
                 read_at: Instant::now(),
                 event_driven: false,
                 composition: CompositionState::Unknown,

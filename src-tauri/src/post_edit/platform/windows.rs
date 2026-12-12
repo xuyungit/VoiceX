@@ -158,11 +158,7 @@ impl NativeReader {
             if composition_after == super::CompositionState::Active {
                 return Err(ReadError::CompositionActive);
             }
-            let selection_utf16 = if text.is_empty() {
-                0..0
-            } else {
-                usize::MAX..0
-            };
+            let selection_utf16 = super::selection_for_value_only(text.is_empty());
             return Ok(OwnedSnapshot {
                 target: *token,
                 process_id: unsafe { element.CurrentProcessId() }.map_err(native)? as u32,
@@ -335,7 +331,7 @@ impl NativeReader {
             target: *token,
             process_id: unsafe { element.CurrentProcessId() }.map_err(native)? as u32,
             text,
-            selection_utf16,
+            selection_utf16: Some(selection_utf16),
             read_at: Instant::now(),
             event_driven: false,
             composition: if composition_before == composition_after {

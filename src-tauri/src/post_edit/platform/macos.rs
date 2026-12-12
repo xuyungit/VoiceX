@@ -482,7 +482,10 @@ impl NativeReader {
             return Err(ReadError::CompositionActive);
         }
         if target.chromium_text
-            && super::empty_caret_prefix(&local.text, &local.selection_utf16)
+            && local
+                .selection_utf16
+                .as_ref()
+                .is_some_and(|selection| super::empty_caret_prefix(&local.text, selection))
             && non_editable_text_only(element)?
         {
             return Err(ReadError::FieldCleared);
@@ -589,7 +592,7 @@ fn non_editable_text_only(root: &Element) -> Result<bool, ReadError> {
 
 struct LocalText {
     text: String,
-    selection_utf16: std::ops::Range<usize>,
+    selection_utf16: Option<std::ops::Range<usize>>,
 }
 
 fn read_selected_range(
@@ -641,21 +644,26 @@ fn read_text_control_value(
         return Err(ReadError::TooLarge);
     }
     let count = native_text.char_len() as usize;
-    let (selection, has_selection) = match read_selected_range(element, count) {
-        Ok(range) => (range, true),
-        Err(ReadError::NoValue | ReadError::Native(-25205)) => (0..0, count == 0),
+    let selection = match read_selected_range(element, count) {
+        Ok(range) => Some(range),
+        Err(ReadError::NoValue | ReadError::Native(-25205)) => {
+            super::selection_for_value_only(count == 0)
+        }
         Err(error) => return Err(error),
     };
     if window_slot.is_none() {
-        *window_slot = Some(ReadWindow::new(
-            count,
-            selection.clone(),
-            if has_selection { lookbehind } else { count },
-        )?);
+        // Without a caret, read from the start but keep the selection unknown.
+        let anchor = selection.clone().unwrap_or(0..0);
+        *window_slot = Some(ReadWindow::new(count, anchor, lookbehind)?);
     }
     let window = window_slot.as_mut().unwrap();
     let mut bounds = window.range(count)?;
-    if has_selection && (selection.start < bounds.start || selection.end > bounds.end) {
+    let outside_window = |bounds: &std::ops::Range<usize>| {
+        selection
+            .as_ref()
+            .is_some_and(|s| s.start < bounds.start || s.end > bounds.end)
+    };
+    if outside_window(&bounds) {
         return Err(ReadError::WindowChanged);
     }
     let mut units = vec![0u16; bounds.len()];
@@ -670,17 +678,13 @@ fn read_text_control_value(
         );
     }
     let text = window.decode(&units, &mut bounds)?;
-    if has_selection && (selection.start < bounds.start || selection.end > bounds.end) {
+    if outside_window(&bounds) {
         return Err(ReadError::WindowChanged);
     }
     window.check(&text)?;
     Ok(LocalText {
         text,
-        selection_utf16: if has_selection {
-            selection.start - bounds.start..selection.end - bounds.start
-        } else {
-            usize::MAX..0
-        },
+        selection_utf16: selection.map(|s| s.start - bounds.start..s.end - bounds.start),
     })
 }
 
@@ -789,7 +793,7 @@ fn read_text_control(
     window.check(&text)?;
     Ok(LocalText {
         text,
-        selection_utf16: selection.start - bounds.start..selection.end - bounds.start,
+        selection_utf16: Some(selection.start - bounds.start..selection.end - bounds.start),
     })
 }
 
@@ -906,7 +910,7 @@ fn read_web_area(
         }
         return Ok(LocalText {
             text: String::new(),
-            selection_utf16: 0..0,
+            selection_utf16: Some(0..0),
         });
     }
     let selected = attribute(element, "AXSelectedTextMarkerRange")?;
@@ -1004,7 +1008,9 @@ fn read_web_area_selection(
     window.check(&text)?;
     Ok(LocalText {
         text,
-        selection_utf16: prefix_start.encode_utf16().count()..prefix_end.encode_utf16().count(),
+        selection_utf16: Some(
+            prefix_start.encode_utf16().count()..prefix_end.encode_utf16().count(),
+        ),
     })
 }
 

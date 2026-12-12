@@ -155,12 +155,12 @@ mod tests {
             &Snapshot {
                 target: 1,
                 text: &local_before,
-                selection_utf16: CONTEXT_UNITS..CONTEXT_UNITS + 2,
+                selection_utf16: Some(CONTEXT_UNITS..CONTEXT_UNITS + 2),
             },
             &Snapshot {
                 target: 1,
                 text: &local_after,
-                selection_utf16: CONTEXT_UNITS + 4..CONTEXT_UNITS + 4,
+                selection_utf16: Some(CONTEXT_UNITS + 4..CONTEXT_UNITS + 4),
             },
             "支座返力",
         )
@@ -170,7 +170,7 @@ mod tests {
             tracker.slice(&Snapshot {
                 target: 1,
                 text: &corrected,
-                selection_utf16: 0..0
+                selection_utf16: Some(0..0)
             }),
             Ok("支座反力")
         );

@@ -1038,7 +1038,7 @@ mod tests {
             target: 1,
             process_id: 1,
             text: text.into(),
-            selection_utf16: text.encode_utf16().count()..text.encode_utf16().count(),
+            selection_utf16: Some(text.encode_utf16().count()..text.encode_utf16().count()),
             read_at: at,
             event_driven: false,
             composition: CompositionState::Inactive,
@@ -1197,7 +1197,7 @@ mod tests {
             }
             let mut after = snapshot(&format!("前{}后", self.injected), self.clock.now());
             let caret = 1 + self.injected.encode_utf16().count();
-            after.selection_utf16 = caret..caret;
+            after.selection_utf16 = Some(caret..caret);
             Ok(after)
         }
         fn clear(&mut self) {}
@@ -1691,19 +1691,19 @@ mod tests {
         let before = Snapshot {
             target: 1,
             text: "前后",
-            selection_utf16: 1..1,
+            selection_utf16: Some(1..1),
         };
         let after = Snapshot {
             target: 1,
             text: "前返利后",
-            selection_utf16: 3..3,
+            selection_utf16: Some(3..3),
         };
         let tracker = RangeTracker::from_before_after(&before, &after, "返利").unwrap();
         let mut observation = Observation::new(1, tracker, at);
         let edited = Snapshot {
             target: 1,
             text: "前反力后",
-            selection_utf16: 3..3,
+            selection_utf16: Some(3..3),
         };
         observation
             .sample(1, &edited, at + Duration::from_secs(1))

@@ -27,7 +27,8 @@ pub enum RangeEvidence {
 pub struct Snapshot<'a> {
     pub target: u64,
     pub text: &'a str,
-    pub selection_utf16: Range<usize>,
+    /// Missing when the control provides text but no selection information.
+    pub selection_utf16: Option<Range<usize>>,
 }
 
 pub struct RangeTracker {
@@ -99,11 +100,15 @@ impl RangeTracker {
         check_size(before.text)?;
         check_size(after.text)?;
         check_size(injected)?;
-        if injected.is_empty() || before.selection_utf16.start > before.selection_utf16.end {
+        let selection = before
+            .selection_utf16
+            .as_ref()
+            .ok_or(RangeError::InvalidSelection)?;
+        if injected.is_empty() || selection.start > selection.end {
             return Err(RangeError::InvalidSelection);
         }
-        let start = byte_offset(before.text, before.selection_utf16.start)?;
-        let end = byte_offset(before.text, before.selection_utf16.end)?;
+        let start = byte_offset(before.text, selection.start)?;
+        let end = byte_offset(before.text, selection.end)?;
         let expected = format!(
             "{}{}{}",
             &before.text[..start],
@@ -130,10 +135,11 @@ impl RangeTracker {
     pub fn from_post_anchored(after: &Snapshot<'_>, injected: &str) -> Result<Self, RangeError> {
         check_size(after.text)?;
         check_size(injected)?;
-        if after.selection_utf16.start != after.selection_utf16.end {
+        let selection = after.selection_utf16.as_ref().ok_or(RangeError::Ambiguous)?;
+        if selection.start != selection.end {
             return Err(RangeError::Ambiguous);
         }
-        let caret = byte_offset(after.text, after.selection_utf16.end)?;
+        let caret = byte_offset(after.text, selection.end)?;
         let start = unique_match(after.text, injected).ok_or(RangeError::Ambiguous)?;
         if start + injected.len() != caret || !grapheme_boundary(after.text, start) {
             return Err(RangeError::Ambiguous);
@@ -297,8 +303,28 @@ mod tests {
         Snapshot {
             target: 1,
             text,
-            selection_utf16: selection,
+            selection_utf16: Some(selection),
         }
+    }
+
+    #[test]
+    fn missing_selection_cannot_anchor_but_preserves_verified_text_tracking() {
+        let text_only = |text| Snapshot {
+            target: 1,
+            text,
+            selection_utf16: None,
+        };
+        let after = text_only("返力");
+        assert!(matches!(
+            RangeTracker::from_before_after(&text_only("力"), &after, "返"),
+            Err(RangeError::InvalidSelection)
+        ));
+        assert!(matches!(
+            RangeTracker::from_post_anchored(&after, "返力"),
+            Err(RangeError::Ambiguous)
+        ));
+        let tracker = RangeTracker::from_before_after(&snap("", 0..0), &after, "返力").unwrap();
+        assert_eq!(tracker.slice(&text_only("反力")), Ok("反力"));
     }
 
     #[test]
@@ -356,7 +382,7 @@ mod tests {
         let other = Snapshot {
             target: 2,
             text: "axb",
-            selection_utf16: 2..2,
+            selection_utf16: Some(2..2),
         };
         assert!(matches!(
             RangeTracker::from_before_after(&before, &other, "x"),

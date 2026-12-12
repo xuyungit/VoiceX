@@ -331,14 +331,14 @@ mod tests {
         Snapshot {
             target: 1,
             text,
-            selection_utf16: 0..0,
+            selection_utf16: Some(0..0),
         }
     }
     fn observation(now: Instant) -> Observation {
         let before = Snapshot {
             target: 1,
             text: "前后",
-            selection_utf16: 1..1,
+            selection_utf16: Some(1..1),
         };
         let after = snapshot("前返利后");
         Observation::new(
@@ -365,7 +365,7 @@ mod tests {
             target: 1,
             process_id: 1,
             text: text.into(),
-            selection_utf16: 0..0,
+            selection_utf16: Some(0..0),
             read_at: at,
             event_driven: false,
             composition: CompositionState::Inactive,
@@ -528,7 +528,7 @@ mod tests {
             &Snapshot {
                 target: 1,
                 text: &original,
-                selection_utf16: 2052..2052,
+                selection_utf16: Some(2052..2052),
             },
             "支座返力",
         )

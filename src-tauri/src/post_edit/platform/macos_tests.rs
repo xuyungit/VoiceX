@@ -366,7 +366,7 @@ fn live_macos_session_scenarios() {
         .capture(0, f.child.id(), Duration::from_millis(300))
         .unwrap();
     assert_eq!(local.text.encode_utf16().count(), 4096);
-    assert_eq!(local.selection_utf16, 2048..2048);
+    assert_eq!(local.selection_utf16, Some(2048..2048));
     drop(probe);
     f.inject("支座返力", TextInjectionMode::Typing);
     f.edit_at(&format!("{prefix}支座反力{suffix}"), 30_004);
