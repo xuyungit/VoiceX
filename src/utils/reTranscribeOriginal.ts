@@ -1,4 +1,5 @@
 import type { HistoryRecord } from '../stores/history'
+import { hasRecordText, isFailedRecord, isTranslateMode } from './historyRecord'
 
 export interface ReTranscribeOriginalView {
   /** Raw ASR recognition text from the original recording, when available. */
@@ -15,14 +16,6 @@ export interface ReTranscribeOriginalView {
   llmUnchanged: boolean
 }
 
-function isTranslateMode(record: HistoryRecord): boolean {
-  return record.mode.startsWith('translate_en') || record.mode === 'translate_read'
-}
-
-function isFailedRecord(record: HistoryRecord): boolean {
-  return record.errorCode !== 0
-}
-
 /**
  * Resolves which original comparison blocks to display in the Re-transcribe dialog.
  * Ensures the previous run's raw ASR output is visible alongside (or instead of an
@@ -30,7 +23,7 @@ function isFailedRecord(record: HistoryRecord): boolean {
  */
 export function resolveReTranscribeOriginal(record: HistoryRecord): ReTranscribeOriginalView {
   const finalText = record.text
-  const hasFinalText = !isFailedRecord(record) && finalText.trim().length > 0
+  const hasFinalText = !isFailedRecord(record) && hasRecordText(record)
 
   if (isFailedRecord(record)) {
     return {

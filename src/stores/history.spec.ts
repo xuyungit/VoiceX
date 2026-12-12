@@ -1,4 +1,6 @@
 import { createPinia, disposePinia } from 'pinia'
+import { useHistoryEditConflicts } from '../utils/historyEditConflicts'
+import { canCompare, resolvedOriginalText } from '../utils/historyRecord'
 import { createCopyText } from '../utils/clipboard'
 import { finalText, useHistoryStore, type AppUsageStat, type HistoryRecord } from './history'
 
@@ -238,6 +240,53 @@ const record = (index: number): HistoryRecord => ({
   asrModelName: null, llmModelName: null,
   targetAppPlatform: null, targetAppKey: null, targetAppName: null
 })
+
+export async function checkHistoryConflictIsolation() {
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  let finish!: () => void
+  const saving = new Promise<void>(resolve => { finish = resolve })
+  const writes: string[] = []
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: {
+    __TAURI_INTERNALS__: { async invoke(command: string, args: { recordId: string, expectedParentEditIds: string[], chosenText: string }) {
+      if (command === 'sync_v2_list_edit_conflicts') return [{ editId: args.recordId + '-other' }]
+      if (command !== 'sync_v2_resolve_edit_conflict') throw new Error(command)
+      writes.push([args.recordId, ...args.expectedParentEditIds, args.chosenText].join())
+      await saving
+    } }
+  } })
+  try {
+    const first = { ...record(1), activeEditId: 'current', hasEditConflict: true }
+    const a = useHistoryEditConflicts(first)
+    await flushIpc()
+    const pending = a.resolve('反力')
+    check(a.resolving.value && !(await a.resolve(null)), 'Ignore a double click during a save')
+    const b = useHistoryEditConflicts({ ...record(2), hasEditConflict: true })
+    await flushIpc()
+    check(!b.resolving.value, 'A different record should be immediately actionable')
+    finish()
+    await pending
+    check(writes.join() === '1,current,1-other,反力', 'Only send the versions visible for the selected record')
+    check(!first.hasEditConflict && first.editedText === '反力', 'Apply the result to the original row')
+    check(b.alternatives.value[0]?.editId === '2-other', 'Finishing the old save must preserve the new choices')
+  } finally {
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
+    else Reflect.deleteProperty(globalThis, 'window')
+  }
+}
+
+export function checkHistoryDetailOriginal() {
+  const row = { ...record(1), llmInvoked: true, aiCorrectionApplied: true }
+  check(resolvedOriginalText(row) === row.text, 'An unchanged dictation can reuse its output as the original')
+  row.originalText = row.text + '。'
+  check(!canCompare(row), 'Punctuation alone does not count as a correction')
+  row.mode = 'translate_read'
+  row.originalText = null
+  check(resolvedOriginalText(row) === null, 'Never substitute a translation for missing source text')
+  row.originalText = 'Source'
+  check(canCompare(row) && resolvedOriginalText(row) === 'Source', 'Show the source of a translated selection')
+  row.errorCode = 1
+  check(!canCompare(row) && resolvedOriginalText(row) === null, 'Failed records have no original to copy')
+}
 
 export async function checkCopyFeedback() {
   const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')

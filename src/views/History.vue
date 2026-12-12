@@ -6,9 +6,10 @@ import { useI18n } from 'vue-i18n'
 import { createCopyText } from '../utils/clipboard'
 import { useHistoryStore, finalText, type HistoryRecord, type HistoryRecordType } from '../stores/history'
 import { usePostEditStore } from '../stores/postEdit'
-import { useSyncStore } from '../stores/sync'
-import { useSetting, useSettingsStore } from '../stores/settings'
-import { trimTrailingPunctuation } from '../utils/text'
+import { useSetting } from '../stores/settings'
+import { useHistoryDisplay } from '../utils/historyDisplay'
+import { canCompare, formatDuration, hasRecordText, isFailedRecord, isTranslateMode } from '../utils/historyRecord'
+import HistoryRecordDetail from '../components/HistoryRecordDetail.vue'
 import ReTranscribeDialog from '../components/ReTranscribeDialog.vue'
 import HistoryTranslationDialog from '../components/HistoryTranslationDialog.vue'
 import PostEditHistory from '../components/PostEditHistory.vue'
@@ -21,8 +22,7 @@ import { useHistoryPlayback } from '../utils/historyPlayback'
 
 const activeTab = ref('dictations')
 const historyStore = useHistoryStore()
-const settingsStore = useSettingsStore()
-const syncStore = useSyncStore()
+const { formatDevice, displayText, failureMessage, modeLabel } = useHistoryDisplay()
 const postEditStore = usePostEditStore()
 const dialog = useDialog()
 const message = useMessage()
@@ -182,16 +182,6 @@ const groupedRecords = computed(() => {
 
 const detailVisible = ref(false)
 const detailRecord = ref<HistoryRecord | null>(null)
-interface EditConflictAlternative {
-  editId: string
-  sourceDeviceId: string
-  editKind: string
-  hlc: string
-  editedAt: string
-  finalText: string | null
-}
-const detailConflicts = ref<EditConflictAlternative[]>([])
-const resolvingConflict = ref(false)
 const reTranscribeVisible = ref(false)
 const reTranscribeRecord = ref<HistoryRecord | null>(null)
 const translationVisible = ref(false)
@@ -277,30 +267,6 @@ function formatTime(timestamp: string): string {
   })
 }
 
-function formatDuration(ms: number): string {
-  if (!ms || ms <= 0) return '--'
-  const seconds = Math.floor(ms / 1000)
-  const minutes = Math.floor(seconds / 60)
-  const remainingSeconds = seconds % 60
-  return `${minutes}:${remainingSeconds.toString().padStart(2, '0')}`
-}
-
-function formatDevice(record: HistoryRecord): string {
-  if (record.sourceDeviceName && record.sourceDeviceName.trim()) {
-    return record.sourceDeviceName
-  }
-  if (!syncStore.v2Status.configured && !settingsStore.settings.syncEnabled) {
-    return t('common.thisDevice')
-  }
-  if (record.sourceDeviceId && record.sourceDeviceId === syncStore.deviceId) {
-    return t('common.thisDevice')
-  }
-  if (record.sourceDeviceId) {
-    return t('history.devicePrefix', { id: record.sourceDeviceId.slice(0, 6) })
-  }
-  return t('common.thisDevice')
-}
-
 function togglePlayback(record: HistoryRecord) {
   if (!record.audioPath) {
     dialog.warning({
@@ -316,45 +282,7 @@ function togglePlayback(record: HistoryRecord) {
 
 function openDetails(record: HistoryRecord) {
   detailRecord.value = record
-  detailConflicts.value = []
   detailVisible.value = true
-  if (record.hasEditConflict) {
-    void invoke<EditConflictAlternative[]>('sync_v2_list_edit_conflicts', { recordId: record.id })
-      .then(list => {
-        if (detailRecord.value?.id === record.id) {
-          detailConflicts.value = list
-        }
-      })
-      .catch(err => console.error('Failed to load edit conflicts:', err))
-  }
-}
-
-async function resolveEditConflict(chosenText: string | null) {
-  const current = detailRecord.value
-  if (!current || resolvingConflict.value) return
-  resolvingConflict.value = true
-  try {
-    const visibleParents = Array.from(
-      new Set([
-        ...(current.activeEditId ? [current.activeEditId] : []),
-        ...detailConflicts.value.map(c => c.editId),
-      ]),
-    )
-    await invoke('sync_v2_resolve_edit_conflict', {
-      recordId: current.id,
-      chosenText,
-      expectedParentEditIds: visibleParents,
-    })
-    detailConflicts.value = []
-    current.hasEditConflict = false
-    current.editedText = chosenText === current.text ? null : chosenText
-    message.success(t('history.editConflictResolved'))
-    await historyStore.loadHistory(true)
-  } catch (err) {
-    message.error(String(err))
-  } finally {
-    resolvingConflict.value = false
-  }
 }
 
 // A click anywhere on the row opens its details, except on the row's own
@@ -368,68 +296,10 @@ function onRowClick(event: MouseEvent, record: HistoryRecord) {
   openDetails(record)
 }
 
-/// A translate-and-read session: the text is the translation, the original
-/// is the selection it came from, and there is no recording behind it.
-function isTranslateRead(record: HistoryRecord): boolean {
-  return record.mode === 'translate_read'
-}
-
-function isTranslateMode(record: HistoryRecord): boolean {
-  return record.mode.startsWith('translate_en') || isTranslateRead(record)
-}
-
-function isFailedRecord(record: HistoryRecord): boolean {
-  return record.errorCode !== 0
-}
-
-function hasRecordText(record: HistoryRecord): boolean {
-  return record.text.trim().length > 0
-}
-
-function displayText(record: HistoryRecord): string {
-  if (hasRecordText(record)) {
-    return finalText(record)
-  }
-  if (isFailedRecord(record)) {
-    return t('history.failedPlaceholder')
-  }
-  return t('common.notRecorded')
-}
-
-function failureMessage(record: HistoryRecord): string {
-  const message = record.errorMessage?.trim()
-  return message && message.length > 0 ? message : t('history.failedNoReason')
-}
-
-function canCompare(record: HistoryRecord) {
-  if (isFailedRecord(record)) return false
-  if (!record.originalText) return false
-  if (!isTranslateMode(record) && !record.aiCorrectionApplied) return false
-
-  const originalProcessed = trimTrailingPunctuation(record.originalText)
-  const textProcessed = trimTrailingPunctuation(record.text)
-
-  return originalProcessed !== textProcessed
-}
-
 function modeBadge(record: HistoryRecord): string | null {
-  if (isFailedRecord(record)) {
-    return null
-  }
-  if (isTranslateRead(record)) {
-    return t('history.translateRead')
-  }
-  if (record.mode.startsWith('translate_en')) {
-    return t('history.englishTranslation')
-  }
-  if (record.mode.startsWith('assistant')) {
-    return 'Assistant'
-  }
-  return null
-}
-
-function compareTagLabel(record: HistoryRecord): string {
-  return isTranslateMode(record) ? t('history.compareTranslation') : t('history.aiCorrection')
+  if (isFailedRecord(record)) return null
+  if (isTranslateMode(record)) return modeLabel(record)
+  return record.mode.startsWith('assistant') ? 'Assistant' : null
 }
 
 function showCompareTag(record: HistoryRecord): boolean {
@@ -439,13 +309,6 @@ function showCompareTag(record: HistoryRecord): boolean {
 function closeDetails() {
   detailVisible.value = false
   detailRecord.value = null
-}
-
-async function copyOriginal() {
-  if (!detailRecord.value) return
-  const original = resolvedOriginalText(detailRecord.value)
-  if (!original) return
-  await copyText(original)
 }
 
 async function openRecordingsFolder() {
@@ -468,79 +331,6 @@ function confirmDelete(record: HistoryRecord) {
     negativeText: t('common.cancel'),
     onPositiveClick: () => handleDelete(record)
   })
-}
-
-function formatDateTime(timestamp: string): string {
-  const date = new Date(timestamp)
-  return date.toLocaleString(locale.value, {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false
-  })
-}
-
-function modeLabel(record: HistoryRecord): string {
-  if (isFailedRecord(record)) {
-    return t('history.transcriptionFailed')
-  }
-  if (isTranslateRead(record)) {
-    return t('history.translateRead')
-  }
-  if (record.mode.startsWith('translate_en')) {
-    return t('history.englishTranslation')
-  }
-  if (record.mode.startsWith('assistant')) {
-    return t('history.assistantMode')
-  }
-  return t('history.plainTranscription')
-}
-
-function modelLabel(value: string | null | undefined, fallback?: string): string {
-  const fallbackText = fallback ?? t('common.notRecorded')
-  if (!value) return fallbackText
-  const trimmed = value.trim()
-  return trimmed || fallbackText
-}
-
-// Nothing was recognised for a translate-and-read; showing "not recorded"
-// there would read as a missing value rather than an inapplicable one.
-function asrModelLabel(record: HistoryRecord): string {
-  return isTranslateRead(record) ? t('common.none') : modelLabel(record.asrModelName)
-}
-
-function originalHeading(record: HistoryRecord): string {
-  return isTranslateRead(record) ? t('history.sourceText') : t('history.originalRecognition')
-}
-
-function llmModelLabel(record: HistoryRecord): string {
-  if (isFailedRecord(record)) {
-    return t('common.none')
-  }
-  if (record.llmInvoked) {
-    return modelLabel(record.llmModelName)
-  }
-  return t('common.none')
-}
-
-function resolvedOriginalText(record: HistoryRecord): string | null {
-  if (isFailedRecord(record)) {
-    return null
-  }
-  if (record.originalText) {
-    return record.originalText
-  }
-  if (record.llmInvoked && !isTranslateMode(record)) {
-    return record.text
-  }
-  return null
-}
-
-function showNoCorrectionTag(record: HistoryRecord): boolean {
-  return record.llmInvoked && !isTranslateMode(record) && !canCompare(record)
 }
 
 function renderIcon(path: string) {
@@ -718,7 +508,7 @@ function handleMoreAction(key: string | number, record: HistoryRecord) {
                   v-if="showCompareTag(record)"
                   class="tag row-tag"
                 >
-                  {{ compareTagLabel(record) }}
+                  {{ t('history.aiCorrection') }}
                 </span>
                 <span v-if="record.editedText !== null" class="tag row-tag">
                   {{ t('postEdit.editedTag') }}
@@ -848,160 +638,8 @@ function handleMoreAction(key: string | number, record: HistoryRecord) {
       style="max-width: 720px;"
       @after-leave="closeDetails"
     >
-      <div v-if="detailRecord" class="detail-panel">
-        <div class="detail-summary">
-          <div class="detail-summary-row">
-            <span class="detail-item" :title="formatDateTime(detailRecord.timestamp)">
-              <svg viewBox="0 0 24 24" fill="currentColor" width="14" height="14" aria-hidden="true">
-                <path d="M19 4h-1V2h-2v2H8V2H6v2H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm0 15H5V10h14v9zm0-11H5V6h14v2z" />
-              </svg>
-              <span class="detail-text">{{ formatDateTime(detailRecord.timestamp) }}</span>
-            </span>
-            <span class="detail-item" :title="formatDevice(detailRecord)">
-              <svg viewBox="0 0 24 24" fill="currentColor" width="14" height="14" aria-hidden="true">
-                <path d="M4 6h16a1 1 0 0 1 1 1v10H3V7a1 1 0 0 1 1-1zm-1 13h18v1H3v-1z" />
-              </svg>
-              <span class="detail-text">{{ formatDevice(detailRecord) }}</span>
-            </span>
-            <span v-if="detailRecord.targetAppName" class="detail-item" :title="`${t('history.targetAppLabel')}: ${detailRecord.targetAppName}`">
-              <AppIcon
-                :platform="detailRecord.targetAppPlatform"
-                :app-key="detailRecord.targetAppKey"
-                :app-name="detailRecord.targetAppName"
-                size="xs"
-                fallback="window-svg"
-              />
-              <span class="detail-text">{{ detailRecord.targetAppName }}</span>
-            </span>
-            <span class="detail-item" :title="modeLabel(detailRecord)">
-              <svg viewBox="0 0 24 24" fill="currentColor" width="14" height="14" aria-hidden="true">
-                <path d="M12 3 1 9l11 6 9-4.91V17h2V9L12 3zm0 9.82L5.04 9 12 5.18 18.96 9 12 12.82zM5 13.18l7 3.82 7-3.82V17l-7 4-7-4v-3.82z" />
-              </svg>
-              <span class="detail-text">{{ modeLabel(detailRecord) }}</span>
-            </span>
-            <span class="detail-item" :title="formatDuration(detailRecord.durationMs)">
-              <svg viewBox="0 0 24 24" fill="currentColor" width="14" height="14" aria-hidden="true">
-                <path d="M12 1a11 11 0 1 0 11 11A11 11 0 0 0 12 1zm1 11.41 3.29 3.3-1.41 1.41L11 13V6h2z" />
-              </svg>
-              <span class="detail-text">{{ formatDuration(detailRecord.durationMs) }}</span>
-            </span>
-          </div>
-          <div class="detail-summary-row detail-summary-models">
-            <span class="detail-item detail-item-model" :title="`ASR ${asrModelLabel(detailRecord)}`">
-              <svg viewBox="0 0 24 24" fill="currentColor" width="14" height="14" aria-hidden="true">
-                <path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v5a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11z" />
-              </svg>
-              <span class="detail-text">{{ asrModelLabel(detailRecord) }}</span>
-            </span>
-            <span class="detail-item detail-item-model" :title="`LLM ${llmModelLabel(detailRecord)}`">
-              <svg viewBox="0 0 24 24" fill="currentColor" width="14" height="14" aria-hidden="true">
-                <path d="M12 2 4 6v6c0 5 3.4 9.74 8 11 4.6-1.26 8-6 8-11V6l-8-4zm-1 15-4-4 1.41-1.41L11 14.17l4.59-4.58L17 11l-6 6z" />
-              </svg>
-              <span class="detail-text">{{ llmModelLabel(detailRecord) }}</span>
-            </span>
-          </div>
-        </div>
-
-        <div class="detail-section">
-          <div class="detail-header">
-            <div class="detail-title">
-              {{ t('history.finalText') }}
-              <span v-if="detailRecord.editedText !== null" class="tag detail-tag">
-                {{ t('postEdit.editedTag') }}
-              </span>
-              <!-- Describes the LLM step, so it sits on whichever section shows its output. -->
-              <span v-else-if="showNoCorrectionTag(detailRecord)" class="tag detail-tag no-correction-tag">
-                {{ t('history.noCorrection') }}
-              </span>
-              <span v-if="isFailedRecord(detailRecord)" class="tag detail-tag failed-tag">
-                {{ t('history.transcriptionFailed') }}
-              </span>
-            </div>
-            <NButton quaternary size="tiny" :disabled="!hasRecordText(detailRecord)" @click="handleCopy(detailRecord)">
-              {{ t('common.copy') }}
-            </NButton>
-          </div>
-          <div class="detail-body" :class="{ failed: isFailedRecord(detailRecord) }">
-            {{ displayText(detailRecord) }}
-          </div>
-        </div>
-
-        <div v-if="detailConflicts.length > 0" class="detail-section conflict-section">
-          <div class="detail-header">
-            <div class="detail-title">{{ t('history.editConflictSection') }}</div>
-            <NButton
-              quaternary
-              size="tiny"
-              :loading="resolvingConflict"
-              @click="resolveEditConflict(detailRecord.editedText ?? detailRecord.text)"
-            >
-              {{ t('history.editConflictKeepCurrent') }}
-            </NButton>
-          </div>
-          <div v-for="alt in detailConflicts" :key="alt.editId" class="conflict-card">
-            <div class="detail-body muted">
-              {{ alt.finalText ?? t('history.editConflictRestoredOriginal') }}
-            </div>
-            <div class="conflict-card-footer">
-              <span class="conflict-meta">{{ formatDateTime(alt.editedAt) }}</span>
-              <NButton
-                size="tiny"
-                type="primary"
-                secondary
-                :loading="resolvingConflict"
-                @click="resolveEditConflict(alt.finalText)"
-              >
-                {{ t('history.editConflictUseVersion') }}
-              </NButton>
-            </div>
-          </div>
-        </div>
-
-        <div v-if="detailRecord.editedText !== null" class="detail-section">
-          <div class="detail-header">
-            <div class="detail-title">
-              {{ t('postEdit.beforeEdit') }}
-              <span v-if="showNoCorrectionTag(detailRecord)" class="tag detail-tag no-correction-tag">
-                {{ t('history.noCorrection') }}
-              </span>
-            </div>
-            <NButton quaternary size="tiny" @click="copyText(detailRecord.text)">
-              {{ t('common.copy') }}
-            </NButton>
-          </div>
-          <div class="detail-body muted">{{ detailRecord.text }}</div>
-        </div>
-
-        <div v-if="isFailedRecord(detailRecord)" class="detail-section">
-          <div class="detail-header">
-            <div class="detail-title">{{ t('history.failureReason') }}</div>
-          </div>
-          <div class="detail-body failed-detail">
-            {{ failureMessage(detailRecord) }}
-          </div>
-        </div>
-
-        <div class="detail-section">
-          <div class="detail-header">
-            <div class="detail-title">{{ originalHeading(detailRecord) }}</div>
-            <NButton
-              quaternary
-              size="tiny"
-              :disabled="!resolvedOriginalText(detailRecord)"
-              @click="copyOriginal"
-            >
-              {{ t('common.copy') }}
-            </NButton>
-          </div>
-          <div class="detail-body muted" v-if="resolvedOriginalText(detailRecord)">
-            {{ resolvedOriginalText(detailRecord) }}
-          </div>
-          <div class="detail-body muted" v-else>
-            {{ t('history.noOriginalText') }}
-          </div>
-        </div>
-
-      </div>
+      <!-- Key the conflict requests to the selected record, including during the leave transition. -->
+      <HistoryRecordDetail v-if="detailRecord" :key="detailRecord.id" :record="detailRecord" />
     </NModal>
 
     <ReTranscribeDialog
@@ -1292,11 +930,6 @@ function handleMoreAction(key: string | number, record: HistoryRecord) {
   color: var(--color-accent);
 }
 
-.failed-tag {
-  background: color-mix(in srgb, var(--color-error) 14%, transparent);
-  color: var(--color-error);
-}
-
 .load-error {
   display: flex;
   align-items: center;
@@ -1306,128 +939,9 @@ function handleMoreAction(key: string | number, record: HistoryRecord) {
   overflow-wrap: anywhere;
 }
 
-.detail-panel {
-  display: flex;
-  flex-direction: column;
-  gap: var(--spacing-lg);
-}
-
-.detail-summary {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  background: var(--color-bg-tertiary);
-}
-
-.detail-summary-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  align-items: center;
-}
-
-.detail-summary-models {
-  padding-top: 8px;
-  border-top: 1px solid var(--color-divider);
-}
-
-.detail-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  max-width: 100%;
-  color: var(--color-text-tertiary);
-  font-size: var(--font-xs);
-  line-height: 1.3;
-}
-
-.detail-item-model {
-  min-width: min(320px, 100%);
-}
-
-.detail-item svg {
-  flex: 0 0 auto;
-  opacity: 0.6;
-}
-
-.detail-text {
-  word-break: break-word;
-  color: var(--color-text-tertiary);
-}
-
-.detail-section {
-  display: flex;
-  flex-direction: column;
-  gap: var(--spacing-sm);
-}
-
-.detail-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.detail-title {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--spacing-sm);
-  font-weight: 600;
-}
-
-.detail-tag {
-  font-size: var(--font-xs);
-}
-
-.no-correction-tag {
-  background: color-mix(in srgb, var(--color-success) 14%, transparent);
-  color: var(--color-success);
-}
-
-.detail-body {
-  border-radius: var(--radius-md);
-  padding: var(--spacing-md);
-  background: var(--color-bg-tertiary);
-  white-space: pre-wrap;
-  min-height: 120px;
-  font-size: var(--font-md);
-}
-
-.detail-body.failed {
-  color: var(--color-text-secondary);
-}
-
-.failed-detail {
-  color: var(--color-error);
-}
-
 .conflict-tag {
   color: var(--color-accent);
   border-color: color-mix(in srgb, var(--color-accent) 45%, var(--color-border));
-}
-
-.conflict-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid color-mix(in srgb, var(--color-accent) 35%, var(--color-border));
-  background: var(--color-bg-secondary);
-}
-
-.conflict-card-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.conflict-meta {
-  font-size: var(--font-xs);
-  color: var(--color-text-tertiary);
 }
 
 @media (max-width: 640px) {
@@ -1439,18 +953,6 @@ function handleMoreAction(key: string | number, record: HistoryRecord) {
   .list-actions {
     justify-content: flex-start;
     flex-wrap: wrap;
-  }
-
-  .detail-summary {
-    padding: 10px;
-  }
-
-  .detail-summary-row {
-    gap: 8px 10px;
-  }
-
-  .detail-item-model {
-    min-width: 0;
   }
 }
 </style>

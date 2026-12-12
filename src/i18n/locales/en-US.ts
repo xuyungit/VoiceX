@@ -219,7 +219,6 @@ const enUS = {
     translationCopyFailed: 'Copy failed. You can select the translation and copy it manually. Reason: {reason}',
     translationCancelFailed: 'Could not cancel translation: {reason}',
     viewDetails: 'View details',
-    compareTranslation: 'Translation diff',
     aiCorrection: 'AI correction',
     englishTranslation: 'English translation',
     assistantMode: 'Assistant mode',

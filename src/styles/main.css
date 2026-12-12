@@ -219,3 +219,8 @@ a {
     color: var(--color-text-secondary);
     font-size: var(--font-xs);
 }
+
+.tag.failed-tag {
+    background: color-mix(in srgb, var(--color-error) 14%, transparent);
+    color: var(--color-error);
+}

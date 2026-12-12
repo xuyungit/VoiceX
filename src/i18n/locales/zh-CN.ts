@@ -219,7 +219,6 @@ const zhCN = {
     translationCopyFailed: '复制失败，可选中译文手动复制。原因：{reason}',
     translationCancelFailed: '取消翻译失败：{reason}',
     viewDetails: '查看详情',
-    compareTranslation: '译文对比',
     aiCorrection: 'AI 纠错',
     englishTranslation: '英文翻译',
     assistantMode: 'Assistant 模式',
