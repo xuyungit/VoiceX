@@ -101,23 +101,8 @@ impl GeminiLiveClient {
             };
 
             match msg {
-                Some(Ok(Message::Text(text))) => {
-                    let payload = parse_json_message(Message::Text(text), "setup")?;
-                    if diagnostics_enabled {
-                        log::info!("Gemini Live setup inbound: {}", payload);
-                    }
-
-                    if let Some(reason) = extract_server_error(&payload) {
-                        return Err(AsrError::ServerError(reason));
-                    }
-
-                    if payload.get("setupComplete").is_some() {
-                        log::info!("Gemini Live setupComplete received");
-                        break;
-                    }
-                }
-                Some(Ok(Message::Binary(bin))) => {
-                    let payload = parse_json_message(Message::Binary(bin), "setup")?;
+                Some(Ok(message @ (Message::Text(_) | Message::Binary(_)))) => {
+                    let payload = parse_json_message(message, "setup")?;
                     if diagnostics_enabled {
                         log::info!("Gemini Live setup inbound: {}", payload);
                     }
@@ -432,27 +417,7 @@ fn handle_runtime_payload(
 }
 
 fn parse_json_message(msg: Message, stage: &str) -> Result<Value, AsrError> {
-    match msg {
-        Message::Text(text) => serde_json::from_str(&text).map_err(|e| {
-            AsrError::ProtocolError(format!("Invalid Gemini Live {stage} JSON text event: {e}"))
-        }),
-        Message::Binary(bin) => {
-            let text = std::str::from_utf8(&bin).map_err(|e| {
-                AsrError::ProtocolError(format!(
-                    "Invalid Gemini Live {stage} UTF-8 binary event: {e}"
-                ))
-            })?;
-            serde_json::from_str(text).map_err(|e| {
-                AsrError::ProtocolError(format!(
-                    "Invalid Gemini Live {stage} JSON binary event: {e}"
-                ))
-            })
-        }
-        other => Err(AsrError::ProtocolError(format!(
-            "Unsupported Gemini Live {stage} message: {:?}",
-            other
-        ))),
-    }
+    super::websocket_json::parse(msg, "Gemini Live", stage)
 }
 
 fn summarize_runtime_payload(payload: &Value) -> String {

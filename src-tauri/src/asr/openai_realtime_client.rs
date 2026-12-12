@@ -571,29 +571,7 @@ fn handle_runtime_payload(
 }
 
 fn parse_json_message(msg: Message, stage: &str) -> Result<Value, AsrError> {
-    match msg {
-        Message::Text(text) => serde_json::from_str(&text).map_err(|e| {
-            AsrError::ProtocolError(format!(
-                "Invalid OpenAI Realtime {stage} JSON text event: {e}"
-            ))
-        }),
-        Message::Binary(bin) => {
-            let text = std::str::from_utf8(&bin).map_err(|e| {
-                AsrError::ProtocolError(format!(
-                    "Invalid OpenAI Realtime {stage} UTF-8 binary event: {e}"
-                ))
-            })?;
-            serde_json::from_str(text).map_err(|e| {
-                AsrError::ProtocolError(format!(
-                    "Invalid OpenAI Realtime {stage} JSON binary event: {e}"
-                ))
-            })
-        }
-        other => Err(AsrError::ProtocolError(format!(
-            "Unsupported OpenAI Realtime {stage} message: {:?}",
-            other
-        ))),
-    }
+    super::websocket_json::parse(msg, "OpenAI Realtime", stage)
 }
 
 #[derive(Debug, Default)]

@@ -413,29 +413,8 @@ fn build_realtime_ws_url(config: &AsrConfig) -> String {
 
 fn parse_json_message(message: Message, stage: &str) -> Result<Option<Value>, AsrError> {
     match message {
-        Message::Text(text) => serde_json::from_str(&text).map(Some).map_err(|e| {
-            AsrError::ProtocolError(format!(
-                "Invalid ElevenLabs Realtime {stage} JSON text event: {e}"
-            ))
-        }),
-        Message::Binary(bin) => {
-            let text = std::str::from_utf8(&bin).map_err(|e| {
-                AsrError::ProtocolError(format!(
-                    "Invalid ElevenLabs Realtime {stage} UTF-8 binary event: {e}"
-                ))
-            })?;
-            serde_json::from_str(text).map(Some).map_err(|e| {
-                AsrError::ProtocolError(format!(
-                    "Invalid ElevenLabs Realtime {stage} JSON binary event: {e}"
-                ))
-            })
-        }
-        Message::Ping(_) | Message::Pong(_) => Ok(None),
-        Message::Close(_) => Ok(None),
-        other => Err(AsrError::ProtocolError(format!(
-            "Unsupported ElevenLabs Realtime {stage} message: {:?}",
-            other
-        ))),
+        Message::Ping(_) | Message::Pong(_) | Message::Close(_) => Ok(None),
+        _ => super::websocket_json::parse(message, "ElevenLabs Realtime", stage).map(Some),
     }
 }
 
