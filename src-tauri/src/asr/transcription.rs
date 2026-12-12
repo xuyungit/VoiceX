@@ -4,16 +4,13 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-use crate::asr::baidu_client;
-use crate::asr::funasr_client::qwen_uses_inference_protocol;
-use crate::asr::tencent_client;
+use crate::asr::{baidu_client, streaming::StreamClient, tencent_client};
 use crate::asr::{
-    AsrClient, AsrConfig, AsrEvent, AsrProviderType, CohereTranscriptionClient, ColiAsrClient,
-    ColiRefinementMode, DeepSeekTranscriptionClient, ElevenLabsRealtimeClient, ElevenLabsRecognitionMode,
-    ElevenLabsTranscriptionClient, FunAsrRealtimeClient, GeminiLiveClient,
-    GeminiTranscriptionClient, GoogleSttClient, MimoTranscriptionClient, OpenAIRealtimeClient,
-    OpenAITranscriptionClient, QwenLocalAsrClient, QwenRealtimeClient, QwenRecognitionMode,
-    QwenTranscriptionClient, SonioxClient, StepAudioTranscriptionClient, TranscribeLocalAsrClient,
+    AsrConfig, AsrEvent, AsrProviderType, CohereTranscriptionClient, ColiAsrClient,
+    ColiRefinementMode, DeepSeekTranscriptionClient, ElevenLabsRecognitionMode,
+    ElevenLabsTranscriptionClient, GeminiTranscriptionClient, GoogleSttClient,
+    MimoTranscriptionClient, OpenAITranscriptionClient, QwenLocalAsrClient, QwenRecognitionMode,
+    QwenTranscriptionClient, StepAudioTranscriptionClient, TranscribeLocalAsrClient,
 };
 use crate::services::history_service::HistoryService;
 
@@ -512,19 +509,17 @@ async fn run_streaming_asr(
     let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(32);
 
     let feeder_cancel = cancel.clone();
-    let pacing_ms: u64 = match config.provider_type {
+    let client = StreamClient::select(config).expect("file-only ASR must not enter streaming");
+    let pacing_ms = match client {
         // Tencent paces the stream after repacketizing, including file input.
-        AsrProviderType::Google | AsrProviderType::Tencent => 0,
-        AsrProviderType::FunAsr => 30,
-        AsrProviderType::Gemini => unreachable!("Gemini should use file-based transcription"),
-        AsrProviderType::GeminiLive | AsrProviderType::Baidu => 100,
-        AsrProviderType::Soniox => 50,
-        AsrProviderType::Cohere => unreachable!("Cohere should use file-based transcription"),
-        AsrProviderType::OpenAI if config.openai_asr_mode == "realtime" => 50,
-        AsrProviderType::OpenAI => unreachable!("OpenAI should use file-based transcription"),
-        AsrProviderType::ElevenLabs => 100,
-        AsrProviderType::StepAudio => unreachable!("StepAudio should use file-based transcription"),
-        _ => 30,
+        StreamClient::Google | StreamClient::Tencent => 0,
+        StreamClient::Volcengine
+        | StreamClient::FunAsr
+        | StreamClient::Qwen
+        | StreamClient::QwenInference => 30,
+        StreamClient::Soniox | StreamClient::OpenAI => 50,
+        StreamClient::GeminiLive | StreamClient::Baidu | StreamClient::ElevenLabs => 100,
+        StreamClient::Coli => unreachable!("Coli files use refine_file"),
     };
     tokio::spawn(async move {
         for chunk in pcm_data.chunks(CHUNK_BYTES) {
@@ -546,108 +541,9 @@ async fn run_streaming_asr(
         move |event| transcript.record(event)
     };
 
-    let history = if config.enable_context {
-        HistoryService::new().get_recent_history(3)
-    } else {
-        Vec::new()
-    };
-
-    let result = match config.provider_type {
-        AsrProviderType::Volcengine => {
-            let client = AsrClient::new(config.clone());
-            client
-                .stream_session(16000, 1, rx, cancel.clone(), history, on_event)
-                .await
-        }
-        AsrProviderType::Google => {
-            let client = GoogleSttClient::new(config.clone());
-            client
-                .stream_session(16000, 1, rx, cancel.clone(), history, on_event)
-                .await
-        }
-        AsrProviderType::FunAsr => {
-            let client = FunAsrRealtimeClient::new(config.clone());
-            client
-                .stream_session(16000, 1, rx, cancel.clone(), history, on_event)
-                .await
-        }
-        AsrProviderType::Qwen => {
-            if qwen_uses_inference_protocol(&config.qwen_model) {
-                let client = FunAsrRealtimeClient::new_qwen(config.clone());
-                client
-                    .stream_session(16000, 1, rx, cancel.clone(), history, on_event)
-                    .await
-            } else {
-                let client = QwenRealtimeClient::new(config.clone());
-                client
-                    .stream_session(16000, 1, rx, cancel.clone(), history, on_event)
-                    .await
-            }
-        }
-        AsrProviderType::Gemini => {
-            unreachable!("Gemini should use file-based transcription")
-        }
-        AsrProviderType::GeminiLive => {
-            let client = GeminiLiveClient::new(config.clone());
-            client
-                .stream_session(16000, 1, rx, cancel.clone(), history, on_event)
-                .await
-        }
-        AsrProviderType::Cohere => {
-            unreachable!("Cohere should use file-based transcription")
-        }
-        AsrProviderType::OpenAI => {
-            if config.openai_asr_mode != "realtime" {
-                unreachable!("OpenAI batch should use file-based transcription")
-            }
-            let client = OpenAIRealtimeClient::new(config.clone());
-            client
-                .stream_session(16000, 1, rx, cancel.clone(), history, on_event)
-                .await
-        }
-        AsrProviderType::ElevenLabs => {
-            if config.elevenlabs_recognition_mode != ElevenLabsRecognitionMode::Realtime {
-                unreachable!("ElevenLabs batch should use file-based transcription")
-            }
-            let client = ElevenLabsRealtimeClient::new(config.clone());
-            client
-                .stream_session(16000, 1, rx, cancel.clone(), history, on_event)
-                .await
-        }
-        AsrProviderType::Soniox => {
-            let client = SonioxClient::new(config.clone());
-            client
-                .stream_session(16000, 1, rx, cancel.clone(), history, on_event)
-                .await
-        }
-        AsrProviderType::StepAudio => {
-            unreachable!("StepAudio should use file-based transcription")
-        }
-        AsrProviderType::Mimo => {
-            unreachable!("MiMo should use file-based transcription")
-        }
-        AsrProviderType::DeepSeek => unreachable!("DeepSeek should use file-based transcription"),
-        AsrProviderType::Baidu => {
-            baidu_client::stream_session(
-                &config.baidu_api_key,
-                16_000,
-                1,
-                rx,
-                cancel.clone(),
-                on_event,
-            )
-            .await
-        }
-        AsrProviderType::Tencent => {
-            tencent_client::stream_session(config, 16_000, 1, rx, cancel.clone(), on_event).await
-        }
-        AsrProviderType::QwenLocal | AsrProviderType::TranscribeLocal => {
-            unreachable!("Local batch ASR should use file-based transcription")
-        }
-        AsrProviderType::Coli => {
-            unreachable!("Coli should use refine_file path")
-        }
-    };
+    let result = client
+        .run(config.clone(), 16_000, 1, rx, cancel.clone(), on_event)
+        .await;
 
     Ok(AsrTranscriptionOutcome {
         text: transcript.finish(&cancel, result)?,
