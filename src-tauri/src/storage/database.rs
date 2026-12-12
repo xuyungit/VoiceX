@@ -1,11 +1,10 @@
 //! Database operations
 
-use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, Utc};
+use chrono::{DateTime, Duration, Local, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json;
 use std::cmp::Reverse;
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -1074,31 +1073,6 @@ fn remove_audio_file_if_needed(path: &str) -> Result<(), StorageError> {
     }
 }
 
-/// Get usage statistics
-pub fn get_usage_stats() -> Result<UsageStats, StorageError> {
-    with_db(|conn| {
-        let mut stmt = conn.prepare(
-            "SELECT total_duration_ms, total_characters, llm_correction_count, total_recording_count,
-                    tts_read_count, tts_translate_count, tts_characters, tts_duration_ms, tts_llm_count
-             FROM usage_stats WHERE id = 1"
-        ).map_err(|e| StorageError::QueryFailed(e.to_string()))?;
-
-        let stats = stmt
-            .query_row([], |row| {
-                Ok(UsageStats {
-                    total_duration_ms: row.get(0)?,
-                    total_characters: row.get(1)?,
-                    llm_correction_count: row.get(2)?,
-                    total_recording_count: row.get(3)?,
-                    tts: TtsCounters::from_row(row, 4, summary_count_in(conn, None)?)?,
-                })
-            })
-            .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
-
-        Ok(stats)
-    })
-}
-
 fn seed_device_usage_stats_if_missing_conn(
     conn: &Connection,
     device_id: &str,
@@ -1892,248 +1866,6 @@ fn increment_local_usage_stats_for_record_conn(
     crate::sync_v2::store::on_local_history_inserted_tx(conn, record, &local_date)
 }
 
-fn range_start_date(range: AppUsageRange, today: NaiveDate) -> Option<String> {
-    let date = match range {
-        AppUsageRange::Today => today,
-        AppUsageRange::Week => {
-            today - Duration::days(i64::from(today.weekday().num_days_from_monday()))
-        }
-        AppUsageRange::Month => NaiveDate::from_ymd_opt(today.year(), today.month(), 1)?,
-        AppUsageRange::All => return None,
-    };
-    Some(date.format("%Y-%m-%d").to_string())
-}
-
-pub fn get_app_usage_stats(
-    device_id: &str,
-    range: AppUsageRange,
-) -> Result<Vec<AppUsageStat>, StorageError> {
-    let trimmed = device_id.trim();
-    if trimmed.is_empty() {
-        return Ok(Vec::new());
-    }
-    let today = Local::now().date_naive();
-    with_db(|conn| get_app_usage_stats_in(conn, trimmed, range, today))
-}
-
-fn get_app_usage_stats_in(
-    conn: &Connection,
-    device_id: &str,
-    range: AppUsageRange,
-    today: NaiveDate,
-) -> Result<Vec<AppUsageStat>, StorageError> {
-    let since_date = range_start_date(range, today);
-    let mut stmt = if since_date.is_some() {
-        conn.prepare(
-            "SELECT platform, app_key, app_name, usage_count, total_characters,
-                    total_duration_ms, llm_count, last_used_at
-             FROM daily_usage_stats
-             WHERE device_id = ?1
-               AND feature_kind = ?2
-               AND app_key != ?3
-               AND local_date >= ?4",
-        )
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?
-    } else {
-        conn.prepare(
-            "SELECT platform, app_key, app_name, usage_count, total_characters,
-                    total_duration_ms, llm_count, last_used_at
-             FROM daily_usage_stats
-             WHERE device_id = ?1
-               AND feature_kind = ?2
-               AND app_key != ?3",
-        )
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?
-    };
-
-    let map_row = |row: &rusqlite::Row<'_>| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, i64>(3)?,
-            row.get::<_, i64>(4)?,
-            row.get::<_, i64>(5)?,
-            row.get::<_, i64>(6)?,
-            row.get::<_, String>(7)?,
-        ))
-    };
-
-    let rows = if let Some(ref since) = since_date {
-        stmt.query_map(
-            params![device_id, FEATURE_KIND_DICTATION, UNTRACKED_APP_KEY, since],
-            map_row,
-        )
-    } else {
-        stmt.query_map(
-            params![device_id, FEATURE_KIND_DICTATION, UNTRACKED_APP_KEY],
-            map_row,
-        )
-    }
-    .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
-
-    let mut grouped: HashMap<(String, String), AppUsageStat> = HashMap::new();
-    for row in rows {
-        let (platform, app_key, app_name, count, chars, duration_ms, llm_count, last_used_at) =
-            row.map_err(|e| StorageError::QueryFailed(e.to_string()))?;
-        let entry = grouped
-            .entry((platform.clone(), app_key.clone()))
-            .or_insert_with(|| AppUsageStat {
-                platform,
-                app_key,
-                app_name: app_name.clone(),
-                usage_count: 0,
-                total_characters: 0,
-                total_duration_ms: 0,
-                llm_count: 0,
-                last_used_at: last_used_at.clone(),
-            });
-        entry.usage_count += count;
-        entry.total_characters += chars;
-        entry.total_duration_ms += duration_ms;
-        entry.llm_count += llm_count;
-        if last_used_at >= entry.last_used_at {
-            entry.last_used_at = last_used_at;
-            if !app_name.is_empty() {
-                entry.app_name = app_name;
-            }
-        }
-    }
-
-    let mut items: Vec<AppUsageStat> = grouped.into_values().collect();
-    items.sort_by(|a, b| {
-        b.usage_count
-            .cmp(&a.usage_count)
-            .then_with(|| b.total_characters.cmp(&a.total_characters))
-            .then_with(|| a.app_name.cmp(&b.app_name))
-    });
-    Ok(items)
-}
-
-pub fn get_daily_activity(device_id: &str) -> Result<DailyActivityResponse, StorageError> {
-    let trimmed = device_id.trim();
-    let today = Local::now().date_naive();
-    if trimmed.is_empty() {
-        let end_week_monday =
-            today - Duration::days(i64::from(today.weekday().num_days_from_monday()));
-        let start_date = end_week_monday - Duration::weeks(51);
-        return Ok(DailyActivityResponse {
-            start_date: start_date.format("%Y-%m-%d").to_string(),
-            end_date: today.format("%Y-%m-%d").to_string(),
-            prior_count: 0,
-            prior_characters: 0,
-            prior_duration_ms: 0,
-            undated_count: 0,
-            undated_characters: 0,
-            undated_duration_ms: 0,
-            days: Vec::new(),
-        });
-    }
-    with_db(|conn| get_daily_activity_in(conn, trimmed, today))
-}
-
-fn get_daily_activity_in(
-    conn: &Connection,
-    device_id: &str,
-    today: NaiveDate,
-) -> Result<DailyActivityResponse, StorageError> {
-    let end_week_monday = today - Duration::days(i64::from(today.weekday().num_days_from_monday()));
-    let start_date = end_week_monday - Duration::weeks(51);
-    let start_str = start_date.format("%Y-%m-%d").to_string();
-    let end_str = today.format("%Y-%m-%d").to_string();
-
-    let (prior_count, prior_characters, prior_duration_ms): (i64, i64, i64) = conn
-        .query_row(
-            "SELECT COALESCE(SUM(usage_count), 0),
-                    COALESCE(SUM(total_characters), 0),
-                    COALESCE(SUM(total_duration_ms), 0)
-             FROM daily_usage_stats
-             WHERE device_id = ?1 AND feature_kind = ?2 AND local_date < ?3",
-            params![device_id, FEATURE_KIND_DICTATION, start_str],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
-
-    let mut stmt = conn
-        .prepare(
-            "SELECT local_date,
-                    SUM(usage_count),
-                    SUM(total_characters),
-                    SUM(total_duration_ms),
-                    SUM(llm_count)
-             FROM daily_usage_stats
-             WHERE device_id = ?1
-               AND feature_kind = ?2
-               AND local_date >= ?3
-               AND local_date <= ?4
-             GROUP BY local_date
-             ORDER BY local_date ASC",
-        )
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
-
-    let rows = stmt
-        .query_map(
-            params![device_id, FEATURE_KIND_DICTATION, start_str, end_str],
-            |row| {
-                Ok(DailyActivityPoint {
-                    local_date: row.get(0)?,
-                    usage_count: row.get(1)?,
-                    total_characters: row.get(2)?,
-                    total_duration_ms: row.get(3)?,
-                    llm_count: row.get(4)?,
-                })
-            },
-        )
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
-
-    let days = rows
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
-
-    let window_count: i64 = days.iter().map(|d| d.usage_count).sum();
-    let window_characters: i64 = days.iter().map(|d| d.total_characters).sum();
-    let window_duration_ms: i64 = days.iter().map(|d| d.total_duration_ms).sum();
-
-    // Retention may have removed history from inside or outside this window
-    // before backfill. Keep that undated remainder out of the dated baseline.
-    let device_totals: Option<(i64, i64, i64)> = conn
-        .query_row(
-            "SELECT COALESCE(total_recording_count, 0),
-                    COALESCE(total_characters, 0),
-                    COALESCE(total_duration_ms, 0)
-             FROM device_usage_stats
-             WHERE device_id = ?1
-             LIMIT 1",
-            params![device_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
-
-    let (undated_count, undated_characters, undated_duration_ms) =
-        if let Some((dev_count, dev_chars, dev_duration_ms)) = device_totals {
-            (
-                (dev_count - prior_count - window_count).max(0),
-                (dev_chars - prior_characters - window_characters).max(0),
-                (dev_duration_ms - prior_duration_ms - window_duration_ms).max(0),
-            )
-        } else {
-            (0, 0, 0)
-        };
-
-    Ok(DailyActivityResponse {
-        start_date: start_str,
-        end_date: end_str,
-        prior_count,
-        prior_characters,
-        prior_duration_ms,
-        undated_count,
-        undated_characters,
-        undated_duration_ms,
-        days,
-    })
-}
-
 /// Get settings as a shared read-only snapshot from the write-through cache.
 ///
 /// Prefer this on read-only hot paths to avoid cloning [`AppSettings`].
@@ -2774,6 +2506,7 @@ mod tests {
         get_app_usage_stats_scoped_in, get_daily_activity_scoped_in, get_overview_usage_stats_in,
         OverviewScope,
     };
+    use chrono::NaiveDate;
 
     fn search_conn() -> Connection {
         let conn = recording_conn();
