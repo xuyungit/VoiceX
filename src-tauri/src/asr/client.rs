@@ -1,7 +1,7 @@
 //! ASR WebSocket client (Volcengine bigmodel_async).
 
 use crate::network::connect_async;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::time::Duration;
 
 use flate2::{write::GzEncoder, Compression};
@@ -14,8 +14,8 @@ use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::HeaderValu
 use super::audio_utils::resample_to_16k;
 use super::config::AsrConfig;
 use super::protocol::{
-    decode_server_error_frame, decode_server_response, encode_audio_packet, encode_full_request,
-    parse_header_size, parse_message_type, AsrError, AsrEvent,
+    decode_server_error_frame, decode_server_payload, decode_server_response, encode_audio_packet,
+    encode_full_request, parse_header_size, parse_message_type, AsrError, AsrEvent,
 };
 
 /// ASR client for streaming speech recognition
@@ -222,28 +222,17 @@ impl AsrClient {
                         };
                         let payload_slice = &bin[cursor..cursor + effective_payload];
 
-                        let payload_owned;
-                        let payload = if compression == 0x01 {
-                            match flate2::read::GzDecoder::new(payload_slice)
-                                .bytes()
-                                .collect::<Result<Vec<u8>, _>>()
-                            {
-                                Ok(decompressed) => {
-                                    payload_owned = decompressed;
-                                    payload_owned.as_slice()
-                                }
-                                Err(e) => {
-                                    log::error!("ASR payload gzip decompress failed: {}", e);
-                                    continue;
-                                }
+                        let payload = match decode_server_payload(payload_slice, compression) {
+                            Ok(payload) => payload,
+                            Err(e) => {
+                                log::error!("ASR payload gzip decompress failed: {}", e);
+                                continue;
                             }
-                        } else {
-                            payload_slice
                         };
 
                         match msg_type {
                             0b1001 => {
-                                if let Some(mut evt) = decode_server_response(payload) {
+                                if let Some(mut evt) = decode_server_response(&payload) {
                                     if evt.prefetch {
                                         log::info!(
                                             "ASR 1st-pass (prefetch): len={}",
@@ -283,7 +272,7 @@ impl AsrClient {
                                     log::debug!(
                                         "ASR response could not be decoded (serialization={}): {}",
                                         serialization,
-                                        String::from_utf8_lossy(payload)
+                                        String::from_utf8_lossy(&payload)
                                     );
                                 }
                             }
@@ -480,21 +469,40 @@ mod tests {
 
     #[tokio::test]
     async fn terminal_packet_finishes_without_waiting_for_websocket_close() {
-        let (result, events) = receive_segments(0x92).await;
+        let (result, events) = receive_segments(0x92, 0, FINAL_BODY).await;
         result.unwrap();
         assert_eq!(events, ["one", "one two"]);
     }
 
     #[tokio::test]
     async fn error_packet_after_a_segment_must_not_complete_the_dictation() {
-        let (result, events) = receive_segments(0xf0).await;
+        let (result, events) = receive_segments(0xf0, 0, FINAL_BODY).await;
         assert!(
             matches!(result, Err(AsrError::ServerError(reason)) if reason.contains("45000001"))
         );
         assert_eq!(events, ["one"]);
     }
 
-    async fn receive_segments(last_flags: u8) -> (Result<(), AsrError>, Vec<String>) {
+    const FINAL_BODY: &[u8] = br#"{"result":{"text":"one two","definite":true}}"#;
+
+    #[tokio::test]
+    async fn gzip_terminal_packet_finishes_but_a_broken_error_frame_fails() {
+        let mut body = gzip_compress(FINAL_BODY).unwrap();
+        let (result, events) = receive_segments(0x92, 1, &body).await;
+        result.unwrap();
+        assert_eq!(events, ["one", "one two"]);
+
+        body.pop();
+        let (result, events) = receive_segments(0xf0, 1, &body).await;
+        assert!(matches!(result, Err(AsrError::ProtocolError(_))));
+        assert_eq!(events, ["one"]);
+    }
+
+    async fn receive_segments(
+        last_flags: u8,
+        compression: u8,
+        last_body: &[u8],
+    ) -> (Result<(), AsrError>, Vec<String>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let client = AsrClient::new(AsrConfig {
             app_key: "test".into(),
@@ -508,14 +516,17 @@ mod tests {
             let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
             ws.next().await.unwrap().unwrap(); // configuration
             ws.next().await.unwrap().unwrap(); // end of audio
-            for (flags, text) in [(0x90, "one"), (last_flags, "one two")] {
-                let body = json!({"result":{"text":text, "definite":true}}).to_string();
-                let mut packet = vec![0x11, flags, 0x10, 0];
+            let first = br#"{"result":{"text":"one","definite":true}}"#;
+            for (flags, encoding, body) in [
+                (0x90, 0, first.as_slice()),
+                (last_flags, compression, last_body),
+            ] {
+                let mut packet = vec![0x11, flags, 0x10 | encoding, 0];
                 if flags == 0xf0 {
                     packet.extend_from_slice(&45000001_u32.to_be_bytes());
                 }
                 packet.extend_from_slice(&(body.len() as u32).to_be_bytes());
-                packet.extend_from_slice(body.as_bytes());
+                packet.extend_from_slice(body);
                 ws.send(Message::Binary(packet.into())).await.unwrap();
             }
             // Keep the connection open until the client finishes.

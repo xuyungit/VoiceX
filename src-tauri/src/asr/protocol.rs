@@ -1,5 +1,6 @@
 //! ASR protocol helpers for the Volcengine streaming API.
 
+use std::borrow::Cow;
 use std::io::Read;
 
 use flate2::read::GzDecoder;
@@ -832,6 +833,18 @@ pub fn decode_server_response(payload: &[u8]) -> Option<AsrEvent> {
     None
 }
 
+pub(super) fn decode_server_payload(
+    payload: &[u8],
+    compression: u8,
+) -> std::io::Result<Cow<'_, [u8]>> {
+    if compression != 0x01 {
+        return Ok(Cow::Borrowed(payload));
+    }
+    let mut bytes = Vec::new();
+    GzDecoder::new(payload).read_to_end(&mut bytes)?;
+    Ok(Cow::Owned(bytes))
+}
+
 /// Decode a full server error frame according to the documented layout:
 /// header + error code (4B) + error size (4B) + error message bytes.
 pub fn decode_server_error_frame(frame: &[u8]) -> Option<AsrServerErrorFrame> {
@@ -864,16 +877,7 @@ pub fn decode_server_error_frame(frame: &[u8]) -> Option<AsrServerErrorFrame> {
     let effective_size = std::cmp::min(message_size, available);
     let message_slice = &frame[message_offset..message_offset + effective_size];
 
-    let message_bytes = if compression == 0x01 {
-        let mut decoder = GzDecoder::new(message_slice);
-        let mut buf = Vec::new();
-        if decoder.read_to_end(&mut buf).is_err() {
-            return None;
-        }
-        buf
-    } else {
-        message_slice.to_vec()
-    };
+    let message_bytes = decode_server_payload(message_slice, compression).ok()?;
 
     Some(AsrServerErrorFrame {
         code,
@@ -1057,6 +1061,21 @@ mod tests {
         let err = decode_server_error_frame(&frame).expect("error frame should decode");
         assert_eq!(err.code, 45000001);
         assert_eq!(err.message, String::from_utf8_lossy(message));
+    }
+
+    #[test]
+    fn server_payload_borrows_plain_bytes_and_rejects_partial_gzip_output() {
+        let text = "反力监测".repeat(2048);
+        let bytes = text.as_bytes();
+        assert!(matches!(decode_server_payload(bytes, 0), Ok(Cow::Borrowed(b)) if b == bytes));
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(bytes).unwrap();
+        let mut compressed = encoder.finish().unwrap();
+        assert_eq!(&*decode_server_payload(&compressed, 1).unwrap(), bytes);
+        let end = compressed.len();
+        assert!(decode_server_payload(&compressed[..end - 1], 1).is_err());
+        compressed[end - 8] ^= 1; // corrupt the checksum after a valid body
+        assert!(decode_server_payload(&compressed, 1).is_err());
     }
 
     #[test]
