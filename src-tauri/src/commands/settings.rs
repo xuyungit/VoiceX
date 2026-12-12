@@ -871,6 +871,34 @@ pub fn default_tts_provider_type() -> &'static str {
     }
 }
 
+/// Before the model picker, all configured Volcengine voices used Seed 2.0.
+/// Even unused providers were serialized with their default speaker and resource.
+pub fn migrate_legacy_volc_tts_model(value: &mut serde_json::Value) -> bool {
+    use crate::tts::{controller::PROVIDER_VOLCENGINE, volcengine::DEFAULT_RESOURCE_ID};
+
+    if value.get("volcTtsModel").is_some() {
+        return false;
+    }
+    let configured = |field: &serde_json::Value, default: &str| {
+        field
+            .as_str()
+            .map(str::trim)
+            .is_some_and(|v| !v.is_empty() && v != default)
+    };
+    let used_v2 = value["ttsProviderType"] == PROVIDER_VOLCENGINE
+        || configured(&value["volcTtsApiKey"], "")
+        || configured(&value["volcTtsSpeaker"], SeedTtsModel::V2.default_speaker())
+        || configured(&value["volcTtsResourceId"], DEFAULT_RESOURCE_ID)
+        || configured(
+            &value["ttsTranslateVoiceOverrides"][PROVIDER_VOLCENGINE],
+            "",
+        );
+    if used_v2 {
+        value["volcTtsModel"] = serde_json::json!(SeedTtsModel::V2);
+    }
+    used_v2
+}
+
 /// Settings stored before reading worked on Windows carry the old shared
 /// default, `system`, which never spoke there. It was nobody's choice — the
 /// picker offered nothing that worked — so it becomes this platform's

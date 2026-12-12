@@ -882,13 +882,14 @@ mod tests {
     }
 
     #[test]
-    fn missing_seed_model_defaults_to_v3_and_preserves_v2_settings() {
-        let legacy: AppSettings = serde_json::from_value(serde_json::json!({
-            "ttsProviderType": "volcengine", "volcTtsSpeaker": "custom-v2",
-            "volcTtsResourceId": "seed-icl-2.0", "ttsTranslateVoiceOverrides": {"volcengine":"translator-v2"}
-        })).unwrap();
+    fn fresh_seed_model_defaults_to_v3_and_preserves_explicit_v2_settings() {
+        let fresh = AppSettings {
+            tts_provider_type: "volcengine".into(),
+            tts_translate_voice_overrides: [("volcengine".into(), "translator-v2".into())].into(),
+            ..Default::default()
+        };
         let (v3, new) =
-            build_render_request(&legacy, &RenderOptions::default(), "old".into()).unwrap();
+            build_render_request(&fresh, &RenderOptions::default(), "new".into()).unwrap();
         assert_eq!(
             new.voice.as_deref(),
             Some("multi_female_tuanzi_v3_uranus_bigtts")
@@ -896,9 +897,12 @@ mod tests {
         assert!(!v3
             .tts_translate_voice_overrides
             .contains_key(&crate::tts::controller::translate_voice_key(&v3)));
-        let mut saved = serde_json::to_value(&legacy).unwrap();
-        saved["volcTtsModel"] = "seed-tts-2.0".into();
-        let saved_v2 = serde_json::from_value(saved).unwrap();
+        let saved_v2 = serde_json::from_value(serde_json::json!({
+            "ttsProviderType": "volcengine", "volcTtsModel": "seed-tts-2.0",
+            "volcTtsSpeaker": "custom-v2", "volcTtsResourceId": "seed-icl-2.0",
+            "ttsTranslateVoiceOverrides": {"volcengine":"translator-v2"}
+        }))
+        .unwrap();
         let (v2, old) =
             build_render_request(&saved_v2, &RenderOptions::default(), "old".into()).unwrap();
         assert_eq!(old.voice.as_deref(), Some("custom-v2"));

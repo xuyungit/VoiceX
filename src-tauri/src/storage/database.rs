@@ -429,6 +429,7 @@ fn migrate_settings_blob(conn: &Connection) {
     let migrated_model_defaults =
         crate::commands::settings::migrate_scheduled_model_defaults(&mut value);
     let migrated_asr_models = crate::asr::models::migrate_known_model_settings(&mut value);
+    let migrated_volc_tts = crate::commands::settings::migrate_legacy_volc_tts_model(&mut value);
     let migrated_tts_provider =
         crate::commands::settings::migrate_tts_provider_without_system_voice(&mut value);
     let migrated_hotkey_default = crate::commands::settings::migrate_hotkey_defaults(&mut value);
@@ -441,6 +442,7 @@ fn migrate_settings_blob(conn: &Connection) {
         && !migrated_volcengine_model
         && !migrated_model_defaults
         && !migrated_asr_models
+        && !migrated_volc_tts
         && !migrated_tts_provider
         && !migrated_hotkey_default
     {
@@ -472,7 +474,7 @@ fn migrate_settings_blob(conn: &Connection) {
         Ok(_) => log::info!(
             "Migrated persisted settings (custom LLM endpoints: {}, override restore flag: {}, \
              hotkey digit key codes: {}, Volcengine reasoning: {}, Volcengine model: {}, \
-             scheduled model defaults: {}, ASR models: {}, hotkey default: {})",
+             scheduled model defaults: {}, ASR models: {}, Volcengine TTS: {}, hotkey default: {})",
             migrated_endpoints,
             migrated_restore,
             migrated_hotkeys,
@@ -480,6 +482,7 @@ fn migrate_settings_blob(conn: &Connection) {
             migrated_volcengine_model,
             migrated_model_defaults,
             migrated_asr_models,
+            migrated_volc_tts,
             migrated_hotkey_default
         ),
         Err(e) => log::warn!("Settings migration write-back failed: {}", e),
@@ -2165,6 +2168,7 @@ fn decode_settings(mut raw: serde_json::Value) -> serde_json::Result<AppSettings
     crate::commands::settings::migrate_retired_volcengine_default(&mut raw);
     crate::commands::settings::migrate_scheduled_model_defaults(&mut raw);
     crate::asr::models::migrate_known_model_settings(&mut raw);
+    crate::commands::settings::migrate_legacy_volc_tts_model(&mut raw);
     crate::commands::settings::migrate_tts_provider_without_system_voice(&mut raw);
     crate::commands::settings::migrate_hotkey_defaults(&mut raw);
     let mut settings = serde_json::from_value::<AppSettings>(raw)?;
@@ -3142,6 +3146,82 @@ mod tests {
             crate::asr::AsrProviderType::GeminiLive
         );
         assert!(!config.post_recording_batch_refine_enabled());
+    }
+
+    #[test]
+    fn legacy_volc_tts_preserves_reading_and_translation_voices_across_migration() {
+        use crate::tts::{controller, volcengine::SeedTtsModel};
+
+        let conn = setup_conn();
+        let speaker = "zh_male_liufei_uranus_bigtts";
+        let legacy = serde_json::json!({
+            "ttsProviderType": "volcengine",
+            "volcTtsSpeaker": speaker,
+            "volcTtsResourceId": "seed-icl-2.0",
+            "ttsTranslateVoiceOverrides": {"volcengine": "translator-v2"}
+        });
+        conn.execute(
+            "INSERT INTO user_config (key, value) VALUES ('app_settings', ?1)",
+            [legacy.to_string()],
+        )
+        .unwrap();
+
+        let check_voices = || {
+            let settings = read_settings_for_update(&conn).unwrap();
+            assert_eq!(settings.volc_tts_model, SeedTtsModel::V2);
+            assert_eq!(settings.volc_tts_resource_id, "seed-icl-2.0");
+            let request = controller::voice_request(&settings, "中文".into());
+            assert_eq!(request.voice.as_deref(), Some(speaker));
+            let key = controller::translate_voice_key(&settings);
+            assert_eq!(
+                settings.tts_translate_voice_overrides[&key],
+                "translator-v2"
+            );
+        };
+        check_voices();
+        assert_eq!(read_settings_blob(&conn), legacy);
+        migrate_settings_blob(&conn);
+        check_voices();
+        let saved = read_settings_blob(&conn);
+        assert_eq!(saved["volcTtsModel"], "seed-tts-2.0");
+        migrate_settings_blob(&conn);
+        assert_eq!(read_settings_blob(&conn), saved);
+    }
+
+    #[test]
+    fn only_configured_legacy_volc_tts_uses_v2() {
+        use crate::tts::volcengine::SeedTtsModel::{V2, V3};
+        use serde_json::json;
+
+        let model = |raw| decode_settings(raw).unwrap().volc_tts_model;
+        assert_eq!(model(json!({})), V3);
+        assert_eq!(
+            model(json!({
+                "ttsProviderType": "edge", "volcTtsSpeaker": "zh_female_vv_uranus_bigtts",
+                "volcTtsResourceId": "seed-tts-2.0", "volcTtsApiKey": ""
+            })),
+            V3
+        );
+        assert_eq!(model(json!({"ttsProviderType": "volcengine"})), V2);
+        for mut raw in [
+            json!({"volcTtsSpeaker": "custom-v2"}),
+            json!({"volcTtsResourceId": "seed-icl-2.0"}),
+            json!({"volcTtsApiKey": "configured"}),
+            json!({"ttsTranslateVoiceOverrides": {"volcengine":"translator-v2"}}),
+        ] {
+            raw["ttsProviderType"] = "edge".into();
+            let settings = decode_settings(raw).unwrap();
+            assert_eq!(settings.tts_provider_type, "edge");
+            assert_eq!(settings.volc_tts_model, V2);
+        }
+        for saved in [V2, V3] {
+            assert_eq!(
+                model(json!({
+                    "volcTtsModel": saved, "ttsProviderType": "volcengine", "volcTtsSpeaker": "custom-v2"
+                })),
+                saved
+            );
+        }
     }
 
     #[test]
