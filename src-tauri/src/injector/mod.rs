@@ -54,6 +54,8 @@ pub fn inject_serialized_with_receipt(
     resolve: impl FnOnce() -> (TextInjector, Option<ResolvedApp>),
 ) -> InjectionReceipt {
     let tracker = DispatchTracker::default();
+    #[cfg(target_os = "macos")]
+    let guard = guard.with_injection_id(tracker.injection_id);
     let result = with_injection_lock(&INJECTION_MUTEX, &guard, || {
         if text.is_empty() {
             return Err(InjectorError::EmptyText);

@@ -20,6 +20,8 @@ use crate::session::{SessionCoordinator, SessionMessage};
 use crate::tts::TtsController;
 
 #[cfg(target_os = "macos")]
+use crate::mac_modifiers;
+#[cfg(target_os = "macos")]
 mod macos;
 
 #[derive(Debug)]
@@ -46,18 +48,10 @@ enum HookEvent {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     Diag(DiagSnapshot),
     #[cfg(target_os = "macos")]
-    RightShiftEdge {
-        pressed: bool,
-        event_flags: u64,
-        session_mods: u32,
-        session_fn: bool,
-        was_down: bool,
-        is_down: bool,
-        suspended: u32,
-        suppressed: bool,
-    },
+    ModifierEdge(mac_modifiers::Edge),
     #[cfg(target_os = "macos")]
     TapDisabled {
+        seq: u64,
         reason: &'static str,
         enabled: bool,
     },
@@ -319,6 +313,8 @@ where
             Ok(callback) => callback(event),
             Err(TryLockError::Poisoned(poisoned)) => (poisoned.into_inner())(event),
             Err(TryLockError::WouldBlock) => {
+                #[cfg(target_os = "macos")]
+                mac_modifiers::listener_gap();
                 self.reentries.fetch_add(1, Ordering::SeqCst);
                 Some(event)
             }
@@ -352,7 +348,8 @@ fn run_grab_until_installed<C>(
             rdev::grab_with_tap_status(
                 move |event| shared.call(event),
                 move |reason, enabled| {
-                    let _ = tx.send(HookEvent::TapDisabled { reason, enabled });
+                    let seq = mac_modifiers::listener_gap();
+                    let _ = tx.send(HookEvent::TapDisabled { seq, reason, enabled });
                 },
             )
         };
@@ -513,30 +510,12 @@ impl HotkeyManager {
                             }
                         }
                         #[cfg(target_os = "macos")]
-                        HookEvent::RightShiftEdge {
-                            pressed,
-                            event_flags,
-                            session_mods,
-                            session_fn,
-                            was_down,
-                            is_down,
-                            suspended,
-                            suppressed,
-                        } => {
-                            let edge = if pressed { "down" } else { "up" };
-                            let action = if suppressed { "swallow" } else { "pass" };
-                            log::info!(
-                                target: "voicex::hotkey",
-                                "event=right_shift edge={edge} flags={event_flags:#x} \
-                                 session_mods={session_mods:#x} fn={session_fn} \
-                                 latch={was_down}->{is_down} suspended={suspended} action={action}"
-                            );
-                        }
+                        HookEvent::ModifierEdge(edge) => edge.record(),
                         #[cfg(target_os = "macos")]
-                        HookEvent::TapDisabled { reason, enabled } => {
+                        HookEvent::TapDisabled { seq, reason, enabled } => {
                             log::warn!(
                                 target: "voicex::hotkey",
-                                "event=tap_disabled reason={reason} enabled_after_recovery={enabled}"
+                                "event=tap_disabled reason={reason} enabled_after_recovery={enabled} seq={seq}"
                             );
                         }
                         #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -619,30 +598,46 @@ impl HotkeyManager {
                     _ => return Some(event),
                 };
                 #[cfg(target_os = "macos")]
-                let event_modifiers = match event.event_type {
-                    EventType::KeyPress(key) | EventType::KeyRelease(key) => {
-                        macos::event_modifiers(key, event.keyboard_flags, macos::fn_key_down)
-                    }
-                    _ => return Some(event),
-                };
-                // Only trace the configured bare right Shift, including edges that
-                // fail matching. A stale dictation latch can swallow the next
-                // press without sending a new recording action.
-                #[cfg(target_os = "macos")]
-                let shift_state_before = (matches!(
-                    event.event_type,
-                    EventType::KeyPress(Key::ShiftRight) | EventType::KeyRelease(Key::ShiftRight)
-                ) && active_enabled.load(Ordering::SeqCst)
-                    && active_key_code.load(Ordering::SeqCst) == key_code_from_key(Key::ShiftRight)
-                    && active_modifiers.load(Ordering::SeqCst) == 0
-                    && !active_uses_fn.load(Ordering::SeqCst))
-                    .then(|| {
-                        (
-                            *active_hotkey_pressed.borrow(),
-                            suspension_count.load(Ordering::SeqCst),
-                            macos::session_modifiers(),
-                        )
+                let (event_modifiers, trace_key, latches) = {
+                    let key = match event.event_type {
+                        EventType::KeyPress(key) | EventType::KeyRelease(key) => key,
+                        _ => return Some(event),
+                    };
+                    let mods = macos::event_modifiers(
+                        key,
+                        event.keyboard_flags,
+                        mac_modifiers::fn_key_down,
+                    );
+                    let trace_key = macos::traced_modifier(key, |code, bit| {
+                        let uses =
+                            |main: &AtomicU32, modifiers: &AtomicU32, uses_fn: &AtomicBool| {
+                                macos::binding_uses(
+                                    code,
+                                    bit,
+                                    main.load(Ordering::Relaxed),
+                                    modifiers.load(Ordering::Relaxed),
+                                    uses_fn.load(Ordering::Relaxed),
+                                )
+                            };
+                        (active_enabled.load(Ordering::Relaxed)
+                            && uses(&active_key_code, &active_modifiers, &active_uses_fn))
+                            || [&read_selection, &translate_selection, &summary_selection]
+                                .iter()
+                                .any(|b| {
+                                    b.is_enabled() && uses(&b.key_code, &b.modifiers, &b.uses_fn)
+                                })
                     });
+                    // One bit for each action, in binding priority order.
+                    let latches = || {
+                        u8::from(*active_hotkey_pressed.borrow())
+                            | (u8::from(read_selection_key.borrow().is_some()) << 1)
+                            | (u8::from(translate_selection_key.borrow().is_some()) << 2)
+                            | (u8::from(summary_selection_key.borrow().is_some()) << 3)
+                    };
+                    (mods, trace_key, latches)
+                };
+                #[cfg(target_os = "macos")]
+                let before = latches();
                 match event.event_type {
                     EventType::KeyPress(key) => {
                         let mut mods = modifier_state.borrow_mut();
@@ -876,17 +871,19 @@ impl HotkeyManager {
                     _ => {}
                 }
                 #[cfg(target_os = "macos")]
-                if let Some((was_down, suspended, session)) = shift_state_before {
-                    let _ = hook_tx.send(HookEvent::RightShiftEdge {
-                        pressed: matches!(event.event_type, EventType::KeyPress(_)),
-                        event_flags: event.keyboard_flags,
-                        session_mods: session.modifiers_bits(),
-                        session_fn: session.fn_key,
-                        was_down,
-                        is_down: *active_hotkey_pressed.borrow(),
-                        suspended,
-                        suppressed: suppress,
-                    });
+                {
+                    let after = latches();
+                    if trace_key.is_some() || before != after {
+                        let edge = mac_modifiers::Edge::capture(
+                            trace_key,
+                            matches!(event.event_type, EventType::KeyPress(_)),
+                            event.keyboard_flags,
+                            [before, after],
+                            suspension_count.load(Ordering::Relaxed),
+                            suppress,
+                        );
+                        let _ = hook_tx.send(HookEvent::ModifierEdge(edge));
+                    }
                 }
                 if suppress {
                     None

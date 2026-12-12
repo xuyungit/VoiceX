@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
-use core_graphics::event::{CGEventFlags, CGKeyCode, KeyCode};
+use crate::mac_modifiers::{ModifierSample, WaitSamples};
+#[cfg(all(target_os = "macos", test))]
+use core_graphics::event::CGEventFlags;
 #[cfg(target_os = "macos")]
 use core_graphics::event_source::CGEventSourceStateID;
 
@@ -14,26 +16,14 @@ const POLL_INTERVAL: Duration = Duration::from_millis(10);
 #[cfg(target_os = "macos")]
 const MODIFIER_RELEASE_TIMEOUT: Duration = Duration::from_secs(3);
 
-// Caps Lock is a toggle. Fn is checked by keycode below.
-#[cfg(target_os = "macos")]
-const SHORTCUT_FLAGS: CGEventFlags = CGEventFlags::CGEventFlagCommand
-    .union(CGEventFlags::CGEventFlagControl)
-    .union(CGEventFlags::CGEventFlagAlternate)
-    .union(CGEventFlags::CGEventFlagShift);
-
-#[cfg(target_os = "macos")]
-#[link(name = "CoreGraphics", kind = "framework")]
-extern "C" {
-    fn CGEventSourceFlagsState(state_id: u32) -> u64;
-    fn CGEventSourceKeyState(state_id: CGEventSourceStateID, key: CGKeyCode) -> bool;
-}
-
 /// A cancellation predicate belongs to one attempt. Session callers include
 /// their generation in it, so resetting a shared cancel flag cannot revive an
 /// older attempt that was waiting for the injection lock.
 #[derive(Clone)]
 pub struct InjectionGuard {
     cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
+    #[cfg(target_os = "macos")]
+    injection_id: Option<uuid::Uuid>,
     #[cfg(target_os = "windows")]
     pub(super) paste_target: Option<super::windows_paste::Target>,
 }
@@ -48,9 +38,17 @@ impl InjectionGuard {
     pub fn new(cancelled: impl Fn() -> bool + Send + Sync + 'static) -> Self {
         Self {
             cancelled: Arc::new(cancelled),
+            #[cfg(target_os = "macos")]
+            injection_id: None,
             #[cfg(target_os = "windows")]
             paste_target: None,
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn with_injection_id(mut self, id: uuid::Uuid) -> Self {
+        self.injection_id = Some(id);
+        self
     }
 
     pub(super) fn check_cancelled(&self) -> Result<(), InjectorError> {
@@ -67,10 +65,11 @@ impl InjectionGuard {
         self.check_cancelled()?;
         // The user chooses the destination by placing focus. A focus change
         // must not cancel input or bind it back to the recording's original app.
-        if !ModifierSample::read(CGEventSourceStateID::HIDSystemState)
-            .held()
-            .is_empty()
-        {
+        let sample = ModifierSample::read(CGEventSourceStateID::HIDSystemState);
+        if !sample.held().is_empty() {
+            let mut samples = WaitSamples::default();
+            samples.observe(sample);
+            samples.report("before_event", self.injection_id);
             return Err(InjectorError::ModifiersHeld);
         }
         Ok(())
@@ -79,29 +78,32 @@ impl InjectionGuard {
     /// Bind the destination after queueing, just before resolving per-app
     /// settings. Focus during recording does not constrain the destination.
     pub(super) fn for_dispatch(&self) -> Result<Self, InjectorError> {
-        self.wait_until_ready()?;
+        #[cfg(target_os = "macos")]
+        self.wait_until_ready("dispatch_wait")?;
+        #[cfg(not(target_os = "macos"))]
+        self.check_cancelled()?;
         Ok(Self {
             cancelled: self.cancelled.clone(),
+            #[cfg(target_os = "macos")]
+            injection_id: self.injection_id,
             #[cfg(target_os = "windows")]
             paste_target: super::windows_paste::Target::current(),
         })
     }
 
-    pub(super) fn wait_until_ready(&self) -> Result<(), InjectorError> {
+    #[cfg(target_os = "macos")]
+    pub(super) fn wait_until_ready(&self, stage: &str) -> Result<(), InjectorError> {
         self.check_cancelled()?;
-        #[cfg(target_os = "macos")]
-        {
-            let mut hid = ModifierSample::default();
-            let result = self.wait_for_release(MODIFIER_RELEASE_TIMEOUT, || {
-                hid = ModifierSample::read(CGEventSourceStateID::HIDSystemState);
-                !hid.held().is_empty()
-            });
-            if matches!(result, Err(InjectorError::ModifiersHeld)) {
-                log_modifier_timeout(hid);
-            }
-            result?;
+        let mut samples = WaitSamples::default();
+        let result = self.wait_for_release(MODIFIER_RELEASE_TIMEOUT, || {
+            let sample = ModifierSample::read(CGEventSourceStateID::HIDSystemState);
+            samples.observe(sample);
+            !sample.held().is_empty()
+        });
+        if matches!(result, Err(InjectorError::ModifiersHeld)) {
+            samples.report(stage, self.injection_id);
         }
-        Ok(())
+        result
     }
 
     #[cfg(any(target_os = "macos", test))]
@@ -137,61 +139,6 @@ impl InjectionGuard {
             std::thread::sleep(remaining.min(POLL_INTERVAL));
         }
     }
-}
-
-#[cfg(target_os = "macos")]
-#[derive(Default)]
-struct ModifierSample {
-    flags: CGEventFlags,
-    fn_down: bool,
-}
-
-#[cfg(target_os = "macos")]
-impl ModifierSample {
-    fn read(state_id: CGEventSourceStateID) -> Self {
-        Self {
-            flags: CGEventFlags::from_bits_retain(unsafe {
-                CGEventSourceFlagsState(state_id as u32)
-            }),
-            fn_down: unsafe { CGEventSourceKeyState(state_id, KeyCode::FUNCTION) },
-        }
-    }
-
-    fn held(&self) -> CGEventFlags {
-        // Navigation and function-key events can carry SecondaryFn with Fn up.
-        let mut held = self.flags & SHORTCUT_FLAGS;
-        held.set(CGEventFlags::CGEventFlagSecondaryFn, self.fn_down);
-        held
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn log_modifier_timeout(hid: ModifierSample) {
-    use CGEventSourceStateID::{CombinedSessionState, HIDSystemState};
-
-    // Use the HID sample that triggered the timeout. The other reads are taken
-    // immediately afterwards and may already reflect a change in key state.
-    let session = ModifierSample::read(CombinedSessionState);
-    let shift_keys = |state_id| unsafe {
-        (
-            CGEventSourceKeyState(state_id, KeyCode::SHIFT),
-            CGEventSourceKeyState(state_id, KeyCode::RIGHT_SHIFT),
-        )
-    };
-    let (hid_left_shift, hid_right_shift) = shift_keys(HIDSystemState);
-    let (session_left_shift, session_right_shift) = shift_keys(CombinedSessionState);
-    log::warn!(
-        "Injection modifier wait timed out: hid_flags={:#010x} hid_modifiers={:?} hid_fn_down={} \
-         hid_left_shift={hid_left_shift} hid_right_shift={hid_right_shift} \
-         session_flags={:#010x} session_modifiers={:?} session_fn_down={} \
-         session_left_shift={session_left_shift} session_right_shift={session_right_shift}",
-        hid.flags.bits(),
-        hid.held(),
-        hid.fn_down,
-        session.flags.bits(),
-        session.held(),
-        session.fn_down,
-    );
 }
 
 /// Bound the lifetime of queued main-thread work. A rendezvous cannot leave

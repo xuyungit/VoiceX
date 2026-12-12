@@ -1,13 +1,6 @@
 use super::ModifierState;
-use core_graphics::event::{CGEventFlags, CGKeyCode, KeyCode};
-use core_graphics::event_source::CGEventSourceStateID;
+use core_graphics::event::{CGEventFlags, KeyCode};
 use rdev::Key;
-
-#[link(name = "CoreGraphics", kind = "framework")]
-extern "C" {
-    fn CGEventSourceFlagsState(state_id: u32) -> u64;
-    fn CGEventSourceKeyState(state_id: CGEventSourceStateID, key: CGKeyCode) -> bool;
-}
 
 fn quartz_modifiers(flags: u64) -> ModifierState {
     let flags = CGEventFlags::from_bits_retain(flags);
@@ -21,16 +14,18 @@ fn quartz_modifiers(flags: u64) -> ModifierState {
     }
 }
 
-/// Diagnostic comparison only: the combined session can still reflect the
-/// preceding event while the HID tap is deciding whether to forward this one.
-pub(super) fn session_modifiers() -> ModifierState {
-    quartz_modifiers(unsafe {
-        CGEventSourceFlagsState(CGEventSourceStateID::CombinedSessionState as u32)
-    })
+/// Both sides of the configured modifier matter when releasing a chord.
+/// The non-modifier main key of a binding never enters the trace.
+pub(super) fn traced_modifier(key: Key, uses: impl Fn(u32, u32) -> bool) -> Option<Key> {
+    let code = super::key_code_from_key(key);
+    let bit = super::own_modifier_bit(code);
+    ((bit != 0 || key == Key::Function) && uses(code, bit)).then_some(key)
 }
 
-pub(super) fn fn_key_down() -> bool {
-    unsafe { CGEventSourceKeyState(CGEventSourceStateID::HIDSystemState, KeyCode::FUNCTION) }
+pub(super) fn binding_uses(code: u32, bit: u32, main: u32, modifiers: u32, uses_fn: bool) -> bool {
+    code == main
+        || (bit != 0 && (super::own_modifier_bit(main) | modifiers) & bit != 0)
+        || (code == 63 && uses_fn)
 }
 
 pub(super) fn event_modifiers(
@@ -107,6 +102,26 @@ mod tests {
     use super::super::{ActionBinding, HotkeyConfiguration, HotkeySnapshot};
     use super::*;
 
+    #[test]
+    fn trace_follows_configured_modifier_families_without_letter_keys() {
+        for (main, bits, uses_fn, key, traced) in [
+            (60, 0, false, Key::ShiftLeft, true),
+            (60, 0, false, Key::ShiftRight, true),
+            (60, 0, false, Key::Alt, false),
+            (82, 0x1900, false, Key::ControlRight, true),
+            (82, 0x1900, false, Key::MetaLeft, true),
+            (82, 0x1900, false, Key::AltGr, true),
+            (82, 0x1900, false, Key::KeyR, false),
+            (82, 0, true, Key::Function, true),
+            (63, 0, true, Key::Function, true),
+        ] {
+            let found = traced_modifier(key, |code, bit| {
+                binding_uses(code, bit, main, bits, uses_fn)
+            });
+            assert_eq!(found.is_some(), traced, "{key:?}");
+        }
+    }
+
     fn press(key: Key, flags: u64) -> HotkeySnapshot {
         let mods = event_modifiers(key, flags, || panic!("unexpected Fn key-state query"));
         HotkeySnapshot::from_event(key, &mods).unwrap()
@@ -179,7 +194,7 @@ mod tests {
     #[test]
     fn quartz_main_keys_round_trip_without_aliasing_another_binding() {
         use core_graphics::event::CGEvent;
-        use core_graphics::event_source::CGEventSource;
+        use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 
         let source = CGEventSource::new(CGEventSourceStateID::Private).unwrap();
         let mut codes = std::collections::HashSet::new();

@@ -50,7 +50,7 @@ struct Progress {
 
 #[derive(Clone)]
 pub(super) struct DispatchTracker {
-    injection_id: uuid::Uuid,
+    pub(super) injection_id: uuid::Uuid,
     progress: Arc<Mutex<Progress>>,
 }
 

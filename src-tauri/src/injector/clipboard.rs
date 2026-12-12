@@ -1096,7 +1096,7 @@ impl TextInjector {
                 }
 
                 // 4. Recheck after the wait, before sending any paste keys.
-                self.guard.wait_until_ready()?;
+                self.guard.wait_until_ready("paste_wait")?;
                 self.check_paste_before_dispatch(
                     &pasteboard,
                     written_change_count,
