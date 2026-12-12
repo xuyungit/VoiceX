@@ -13,14 +13,9 @@ use enigo::{Enigo, Keyboard, Settings};
 #[cfg(target_os = "macos")]
 use objc2::rc::autoreleasepool;
 #[cfg(target_os = "macos")]
-use objc2::runtime::ProtocolObject;
+use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardTypeString};
 #[cfg(target_os = "macos")]
-use objc2_app_kit::{
-    NSPasteboard, NSPasteboardContentsOptions, NSPasteboardItem, NSPasteboardTypeString,
-    NSPasteboardWriting,
-};
-#[cfg(target_os = "macos")]
-use objc2_foundation::{NSArray, NSString};
+use objc2_foundation::NSString;
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 use rdev::{simulate, EventType, Key};
 use std::thread;
@@ -31,7 +26,7 @@ use super::receipt::DispatchTracker;
 use super::windows_paste;
 use super::InjectionGuard;
 #[cfg(target_os = "macos")]
-use crate::mac_pasteboard::{PasteboardSnapshot, Unrestorable};
+use crate::mac_pasteboard::{write_if_unchanged, PasteboardSnapshot, Unrestorable};
 
 /// Maximum characters to inject via typing mode before falling back to clipboard.
 /// Typing is slower but avoids clipboard sync issues; use clipboard for long text.
@@ -762,6 +757,7 @@ fn type_unicode_text_macos(
 #[cfg(target_os = "macos")]
 fn write_pasteboard_text(
     pasteboard: &NSPasteboard,
+    expected: isize,
     text: &str,
     transient: bool,
 ) -> Result<isize, InjectorError> {
@@ -771,24 +767,17 @@ fn write_pasteboard_text(
             "Failed to set the dictated text on a pasteboard item".to_string(),
         ));
     }
-    let written_change_count = if transient {
+    if transient {
         let empty = NSString::from_str("");
         for marker in PASTEBOARD_TRANSIENT_MARKERS {
             item.setString_forType(&empty, &NSString::from_str(marker));
         }
-        pasteboard.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly)
-    } else {
-        pasteboard.clearContents()
-    };
-
-    let writable: [&ProtocolObject<dyn NSPasteboardWriting>; 1] =
-        [ProtocolObject::from_ref(&*item)];
-    ensure_pasteboard_unchanged(pasteboard, written_change_count)?;
-    if !pasteboard.writeObjects(&NSArray::from_slice(&writable)) {
-        return Err(InjectorError::ClipboardError(
-            "writeObjects returned false".to_string(),
-        ));
     }
+    let written_change_count = write_if_unchanged(pasteboard, expected, &[item], transient)
+        .map_err(InjectorError::ClipboardError)?
+        .ok_or_else(|| {
+            InjectorError::ClipboardError("Clipboard changed while preparing paste".into())
+        })?;
 
     verify_pasteboard_text(pasteboard, text, written_change_count)?;
     Ok(written_change_count)
@@ -831,12 +820,12 @@ fn restore_pasteboard_if_unchanged(
     backup: &PasteboardSnapshot,
     written_change_count: isize,
 ) {
-    if pasteboard.changeCount() != written_change_count {
-        log::info!("Skipping clipboard restore because clipboard changed after injection");
-        return;
-    }
-    if let Err(err) = backup.restore(pasteboard, true) {
-        log::warn!("Failed to restore the clipboard after injection: {err}");
+    match backup.restore_if_unchanged(pasteboard, written_change_count, true) {
+        Ok(true) => {}
+        Ok(false) => {
+            log::info!("Skipping clipboard restore because clipboard changed after injection")
+        }
+        Err(err) => log::warn!("Failed to restore the clipboard after injection: {err}"),
     }
 }
 
@@ -1029,6 +1018,7 @@ impl TextInjector {
         autoreleasepool(|_| {
             let pasteboard = NSPasteboard::generalPasteboard();
 
+            let before = pasteboard.changeCount();
             // 1. Back up every item and type. Promised or unreadable types cannot
             // be put back, so they are left out instead of costing the rest.
             let backup = if self.skip_clipboard_restore {
@@ -1060,7 +1050,7 @@ impl TextInjector {
             // 2. Set new text
             self.guard.check_before_event()?;
             let written_change_count =
-                write_pasteboard_text(&pasteboard, text, !self.skip_clipboard_restore)?;
+                write_pasteboard_text(&pasteboard, before, text, !self.skip_clipboard_restore)?;
 
             let pasted = (|| {
                 // 3. Allow clipboard observers to see our payload. A cancelled
@@ -1083,7 +1073,12 @@ impl TextInjector {
             // 5. Schedule the clipboard restore off the injection critical path.
             if let Some(backup) = backup {
                 if pasted.is_ok() {
-                    self.schedule_pasteboard_restore(backup, written_change_count);
+                    self.schedule_clipboard_restore(move || {
+                        autoreleasepool(|_| {
+                            let board = NSPasteboard::generalPasteboard();
+                            restore_pasteboard_if_unchanged(&board, &backup, written_change_count);
+                        });
+                    });
                 } else {
                     // No paste was sent: undo our temporary clipboard write
                     // immediately, provided no newer copy owns the board.
@@ -1099,29 +1094,6 @@ impl TextInjector {
             log::debug!("Injected {} characters via pasteboard", text.len());
             Ok(())
         })
-    }
-
-    /// Restore the clipboard on a detached thread after `restore_delay_ms`.
-    ///
-    /// The delay gives the paste target time to read the injected payload.
-    /// The restore only fires if the pasteboard's change count is still the
-    /// one our write left: any write since — the user copying something,
-    /// another app — owns the clipboard now and must not be reverted. The
-    /// thread re-acquires the global injection lock (see `INJECTION_MUTEX`)
-    /// so the restore cannot interleave with a newer injection.
-    #[cfg(target_os = "macos")]
-    fn schedule_pasteboard_restore(&self, backup: PasteboardSnapshot, written_change_count: isize) {
-        let delay = Duration::from_millis(self.restore_delay_ms);
-        thread::spawn(move || {
-            thread::sleep(delay);
-            autoreleasepool(|_| {
-                let _guard = super::INJECTION_MUTEX
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                let pasteboard = NSPasteboard::generalPasteboard();
-                restore_pasteboard_if_unchanged(&pasteboard, &backup, written_change_count);
-            });
-        });
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -1428,7 +1400,6 @@ impl TextInjector {
     /// injection lock (see `INJECTION_MUTEX`) before touching the clipboard
     /// so the restore cannot interleave with a newer injection's
     /// write → verify → paste sequence.
-    #[cfg(not(target_os = "macos"))]
     fn schedule_clipboard_restore(&self, restore: impl FnOnce() + Send + 'static) {
         let delay = Duration::from_millis(self.restore_delay_ms);
         thread::spawn(move || {
@@ -1678,7 +1649,8 @@ mod tests {
         with_test_pasteboard(|pasteboard| {
             for transient in [false, true] {
                 let before = pasteboard.changeCount();
-                let written = write_pasteboard_text(pasteboard, "识别文本 😀", transient).unwrap();
+                let written =
+                    write_pasteboard_text(pasteboard, before, "识别文本 😀", transient).unwrap();
                 assert_ne!(written, before);
                 assert_eq!(written, pasteboard.changeCount());
                 verify_pasteboard_text(pasteboard, "识别文本 😀", written).unwrap();
@@ -1691,7 +1663,8 @@ mod tests {
     fn a_later_copy_of_identical_text_does_not_pass_write_verification() {
         with_test_pasteboard(|pasteboard| {
             let text = "相同的文字";
-            let written = write_pasteboard_text(pasteboard, text, true).unwrap();
+            let written =
+                write_pasteboard_text(pasteboard, pasteboard.changeCount(), text, true).unwrap();
 
             // A new copy owns a new revision even when the text is identical.
             pasteboard.clearContents();
@@ -1703,6 +1676,20 @@ mod tests {
             let err = verify_pasteboard_text(pasteboard, text, written).unwrap_err();
             assert!(err.to_string().contains("Clipboard changed"));
             assert_eq!(pasteboard.changeCount(), later_copy);
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_copy_during_backup_prevents_a_stale_pasteboard_write() {
+        with_test_pasteboard(|board| {
+            for transient in [false, true] {
+                let before = board.changeCount();
+                let user = write_pasteboard_text(board, before, "new copy", false).unwrap();
+                let result = write_pasteboard_text(board, before, "dictation", transient);
+                assert!(matches!(result, Err(InjectorError::ClipboardError(_))));
+                verify_pasteboard_text(board, "new copy", user).unwrap();
+            }
         });
     }
 
@@ -1721,13 +1708,15 @@ mod tests {
                 &objc2_foundation::NSData::with_bytes(&[0, 1, 2]),
                 &extra_type,
             ));
-            let writable = [ProtocolObject::<dyn NSPasteboardWriting>::from_ref(&*item)];
-            pasteboard.clearContents();
-            assert!(pasteboard.writeObjects(&NSArray::from_slice(&writable)));
+            write_if_unchanged(pasteboard, pasteboard.changeCount(), &[item], false)
+                .unwrap()
+                .unwrap();
             let backup =
                 PasteboardSnapshot::capture(pasteboard, 4096, Unrestorable::Refuse).unwrap();
 
-            let written = write_pasteboard_text(pasteboard, "dictated", true).unwrap();
+            let written =
+                write_pasteboard_text(pasteboard, pasteboard.changeCount(), "dictated", true)
+                    .unwrap();
             restore_pasteboard_if_unchanged(pasteboard, &backup, written);
             assert_eq!(
                 unsafe { pasteboard.stringForType(NSPasteboardTypeString) }
@@ -1746,7 +1735,9 @@ mod tests {
                 [0, 1, 2]
             );
 
-            let written = write_pasteboard_text(pasteboard, "dictated", true).unwrap();
+            let written =
+                write_pasteboard_text(pasteboard, pasteboard.changeCount(), "dictated", true)
+                    .unwrap();
             pasteboard.clearContents();
             assert!(unsafe {
                 pasteboard
@@ -1810,7 +1801,8 @@ mod tests {
         #[test]
         fn paste_rechecks_cancellation_and_new_copies_after_the_foreground_lookup() {
             with_test_pasteboard(|board| {
-                let revision = write_pasteboard_text(board, "dictation", false).unwrap();
+                let revision =
+                    write_pasteboard_text(board, board.changeCount(), "dictation", false).unwrap();
                 let cancelled = Arc::new(AtomicBool::new(false));
                 let flag = cancelled.clone();
                 let target = std::process::id() + 1;
@@ -1829,7 +1821,7 @@ mod tests {
 
                 cancelled.store(false, Ordering::Release);
                 let result = injector.check_paste_before_dispatch(board, revision, || {
-                    write_pasteboard_text(board, "new copy", false).unwrap();
+                    write_pasteboard_text(board, board.changeCount(), "new copy", false).unwrap();
                     Some(on_target)
                 });
                 assert!(matches!(result, Err(InjectorError::ClipboardError(_))));

@@ -175,9 +175,9 @@ fn copy_on(
     let text = unsafe { board.stringForType(NSPasteboardTypeString) }
         .map(|value| value.to_string())
         .unwrap_or_default();
-    ensure_revision(board, observed)?;
-    let restored = match snapshot.restore(board, false) {
-        Ok(()) => true,
+    let restored = match snapshot.restore_if_unchanged(board, observed, false) {
+        Ok(true) => true,
+        Ok(false) => return Err(refuse("pasteboard changed during restore")),
         Err(err) => {
             log::warn!("Failed to restore the clipboard after a copy fallback: {err}");
             false

@@ -131,11 +131,15 @@ impl PasteboardSnapshot {
     /// `current_host_only` keeps the write off Universal Clipboard: a restore
     /// is not something the user copied, so it should not reach their other
     /// devices.
-    pub(crate) fn restore(
+    pub(crate) fn restore_if_unchanged(
         &self,
         pasteboard: &NSPasteboard,
+        expected: isize,
         current_host_only: bool,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
+        if pasteboard.changeCount() != expected {
+            return Ok(false);
+        }
         let mut rebuilt: Vec<Retained<NSPasteboardItem>> = Vec::with_capacity(self.items.len());
         for types in &self.items {
             let item = NSPasteboardItem::new();
@@ -149,25 +153,40 @@ impl PasteboardSnapshot {
             rebuilt.push(item);
         }
 
-        if current_host_only {
-            pasteboard
-                .prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
-        } else {
-            pasteboard.clearContents();
-        }
-        if rebuilt.is_empty() {
-            return Ok(());
-        }
-
-        let writable: Vec<&ProtocolObject<dyn NSPasteboardWriting>> = rebuilt
-            .iter()
-            .map(|item| ProtocolObject::from_ref(&**item))
-            .collect();
-        if !pasteboard.writeObjects(&NSArray::from_slice(&writable)) {
-            return Err("writeObjects returned false".to_string());
-        }
-        Ok(())
+        write_if_unchanged(pasteboard, expected, &rebuilt, current_host_only)
+            .map(|revision| revision.is_some())
     }
+}
+
+/// Publish prepared items, or skip if another copy has taken ownership.
+/// AppKit cannot atomically compare and clear. Keep allocation and conversion
+/// outside the window between the final check and the destructive operation.
+pub(crate) fn write_if_unchanged(
+    pasteboard: &NSPasteboard,
+    expected: isize,
+    items: &[Retained<NSPasteboardItem>],
+    current_host_only: bool,
+) -> Result<Option<isize>, String> {
+    let writable: Vec<&ProtocolObject<dyn NSPasteboardWriting>> = items
+        .iter()
+        .map(|item| ProtocolObject::from_ref(&**item))
+        .collect();
+    let objects = NSArray::from_slice(&writable);
+    if pasteboard.changeCount() != expected {
+        return Ok(None);
+    }
+    let revision = if current_host_only {
+        pasteboard.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly)
+    } else {
+        pasteboard.clearContents()
+    };
+    if pasteboard.changeCount() != revision {
+        return Ok(None);
+    }
+    if !items.is_empty() && !pasteboard.writeObjects(&objects) {
+        return Err("writeObjects returned false".to_string());
+    }
+    Ok((pasteboard.changeCount() == revision).then_some(revision))
 }
 
 #[cfg(test)]
@@ -188,6 +207,40 @@ mod tests {
     use super::*;
 
     const BUDGET: usize = 32 * 1024 * 1024;
+
+    #[test]
+    fn empty_and_multi_item_snapshots_round_trip_in_order() {
+        with_test_pasteboard(|board| {
+            board.clearContents();
+            let empty = PasteboardSnapshot::capture(board, BUDGET, Unrestorable::Refuse).unwrap();
+            let items = ["first", "second"].map(|text| {
+                let item = NSPasteboardItem::new();
+                assert!(item.setString_forType(&NSString::from_str(text), unsafe {
+                    objc2_app_kit::NSPasteboardTypeString
+                }));
+                item
+            });
+            let written = write_if_unchanged(board, board.changeCount(), &items, false)
+                .unwrap()
+                .unwrap();
+            let original =
+                PasteboardSnapshot::capture(board, BUDGET, Unrestorable::Refuse).unwrap();
+            assert_eq!(original.items.len(), 2);
+            assert!(empty.restore_if_unchanged(board, written, true).unwrap());
+            assert!(
+                PasteboardSnapshot::capture(board, BUDGET, Unrestorable::Refuse)
+                    .unwrap()
+                    .items
+                    .is_empty()
+            );
+            assert!(original
+                .restore_if_unchanged(board, board.changeCount(), false)
+                .unwrap());
+            let restored =
+                PasteboardSnapshot::capture(board, BUDGET, Unrestorable::Refuse).unwrap();
+            assert_eq!(restored.items, original.items);
+        });
+    }
 
     #[test]
     fn promise_types_are_recognised() {
