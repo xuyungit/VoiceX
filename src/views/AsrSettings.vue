@@ -388,7 +388,7 @@ async function clearSonioxDebugOverrides() {
       <div v-if="probeErrorMessage && !providerProbeLoading" class="settings-callout is-error">
         {{ probeErrorMessage }}
       </div>
-      <SettingRow :label="t('asr.asrProvider')">
+      <SettingRow :label="t('asr.asrProvider')" :help="t('common.nextDictation')">
         <NSelect
           v-model:value="asrProviderType"
           :options="providerOptions"

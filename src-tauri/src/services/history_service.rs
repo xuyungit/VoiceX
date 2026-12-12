@@ -53,19 +53,6 @@ impl HistoryService {
         Self
     }
 
-    pub fn capture_model_snapshot() -> (Option<String>, Option<String>) {
-        match storage::get_settings_cached() {
-            Ok(settings) => (
-                Self::resolve_asr_model_name(settings.as_ref()),
-                Self::resolve_llm_model_name(settings.as_ref()),
-            ),
-            Err(err) => {
-                log::warn!("Failed to capture history model snapshot: {}", err);
-                (None, None)
-            }
-        }
-    }
-
     pub fn persist(
         &self,
         final_text: String,
@@ -356,7 +343,10 @@ impl HistoryService {
     }
 
     pub fn resolve_asr_model_name(settings: &AppSettings) -> Option<String> {
-        let config = AsrConfig::from(settings);
+        Self::asr_model_from_config(&AsrConfig::from(settings))
+    }
+
+    pub(crate) fn asr_model_from_config(config: &AsrConfig) -> Option<String> {
         let snapshot = match config.provider_type {
             AsrProviderType::Google => Some("Google / chirp_3".to_string()),
             AsrProviderType::FunAsr => Self::format_provider_model("Fun-ASR", &config.funasr_model),

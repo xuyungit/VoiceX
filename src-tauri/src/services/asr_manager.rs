@@ -8,7 +8,6 @@ use crate::asr::{
     ElevenLabsRealtimeClient, ElevenLabsRecognitionMode, FunAsrRealtimeClient, GeminiLiveClient,
     GoogleSttClient, OpenAIRealtimeClient, QwenRealtimeClient, QwenRecognitionMode, SonioxClient,
 };
-use crate::storage;
 
 #[derive(Clone, Default)]
 pub struct AsrManager;
@@ -59,31 +58,7 @@ impl AsrManager {
         Self
     }
 
-    pub async fn stream(
-        &self,
-        sample_rate: u32,
-        channels: u16,
-        rx: Receiver<Vec<u8>>,
-        cancel: tokio_util::sync::CancellationToken,
-        on_event: impl Fn(AsrEvent) + Send + Sync + 'static,
-        on_finished: impl Fn(Option<AsrFailure>) + Send + Sync + 'static,
-    ) -> Result<(), String> {
-        let settings = storage::get_settings_cached().map_err(|err| err.to_string())?;
-        let config = AsrConfig::from(settings.as_ref());
-        self.stream_with_config(
-            config,
-            sample_rate,
-            channels,
-            rx,
-            cancel,
-            on_event,
-            on_finished,
-        )
-        .await;
-        Ok(())
-    }
-
-    async fn stream_with_config(
+    pub(crate) async fn stream_with_config(
         &self,
         config: AsrConfig,
         sample_rate: u32,

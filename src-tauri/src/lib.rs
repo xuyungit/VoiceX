@@ -225,20 +225,7 @@ pub fn init_app(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         asr_debug_service.clear_soniox_debug_overrides_now()?;
     }
     let session_coordinator = SessionCoordinator::new(session_controller.clone());
-    session_controller.apply_settings(
-        persisted_settings.hold_threshold_ms,
-        persisted_settings.max_recording_minutes,
-        &persisted_settings.text_injection_mode,
-        persisted_settings.text_injection_overrides.clone(),
-        persisted_settings.input_device_uid.clone(),
-        persisted_settings.remove_trailing_punctuation,
-        persisted_settings.short_sentence_threshold,
-        persisted_settings.remove_blank_lines,
-        persisted_settings.replacement_rules.clone(),
-        persisted_settings.translation_enabled,
-        &persisted_settings.translation_trigger_mode,
-        persisted_settings.double_tap_window_ms,
-    );
+    session_controller.apply_settings(&persisted_settings);
     sync_service.apply_settings(&persisted_settings);
 
     let tts_controller: tauri::State<'_, TtsController> = app.state();

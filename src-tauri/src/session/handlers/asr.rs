@@ -95,7 +95,16 @@ impl SessionController {
         }
     }
 
-    pub fn spawn_asr(&self, sample_rate: u32, channels: u16) {
+    pub(in crate::session) fn spawn_asr(
+        &self,
+        state: &mut AppState,
+        sample_rate: u32,
+        channels: u16,
+    ) {
+        let Some(config) = state.session_asr().cloned() else {
+            self.on_asr_startup_failed_state(state, "Missing dictation settings".into());
+            return;
+        };
         let Some(rx) = self.take_asr_attempt_receiver() else {
             log::warn!("ASR spawn skipped: audio bridge not available");
             return;
@@ -118,31 +127,26 @@ impl SessionController {
                     // The manager owns validation and always reports it through
                     // on_finished. A HUD is an observer, not a startup precondition.
                     let asr = crate::services::asr_manager::AsrManager::new();
-                    let result = asr
-                        .stream(
-                            sample_rate,
-                            channels,
-                            rx,
-                            cancel_token,
-                            move |evt| {
-                                controller_for_events.send_message(SessionMessage::AsrEvent {
-                                    audio_epoch,
-                                    event: evt,
-                                });
-                            },
-                            move |error| {
-                                controller_for_finish.send_message(
-                                    SessionMessage::AsrStreamFinished { audio_epoch, error },
-                                );
-                            },
-                        )
-                        .await;
-                    if let Err(reason) = result {
-                        controller.send_message(SessionMessage::AsrStartupFailed {
-                            audio_epoch,
-                            reason,
-                        });
-                    }
+                    asr.stream_with_config(
+                        config,
+                        sample_rate,
+                        channels,
+                        rx,
+                        cancel_token,
+                        move |evt| {
+                            controller_for_events.send_message(SessionMessage::AsrEvent {
+                                audio_epoch,
+                                event: evt,
+                            });
+                        },
+                        move |error| {
+                            controller_for_finish.send_message(SessionMessage::AsrStreamFinished {
+                                audio_epoch,
+                                error,
+                            });
+                        },
+                    )
+                    .await;
                 });
 
             *guard = Some(task);
@@ -172,7 +176,11 @@ impl SessionController {
             "ASR stream finished (has_final={}, len={}, refinement_mode_active={})",
             has_final,
             final_text_len,
-            self.should_run_post_recording_refinement(state),
+            !state.is_recording
+                && state
+                    .session_asr()
+                    .and_then(PostRecordingRefineProvider::from_config)
+                    .is_some(),
         );
         if !final_text_prev.is_empty() {
             log::debug!("ASR final preview: {}", final_text_prev);
@@ -328,16 +336,12 @@ impl SessionController {
             log::debug!("Inject skip: ASR refinement still in progress");
             return;
         }
-        if self.should_defer_injection_until_asr_finished(state) {
-            log::debug!(
-                "Inject defer: waiting for ASR stream to finish before post-recording refinement"
-            );
-            return;
-        }
         if !state.asr_refinement_done {
-            if self.configured_post_recording_refine_provider().is_some() {
-                if !state.is_recording && state.asr_stream_finished {
-                    self.start_post_recording_refinement(state);
+            if let Some(config) = state.session_asr() {
+                if let Some(provider) = PostRecordingRefineProvider::from_config(config) {
+                    if state.asr_stream_finished {
+                        self.start_post_recording_refinement(state, provider, config.clone());
+                    }
                     return;
                 }
             }
@@ -350,9 +354,18 @@ impl SessionController {
             return;
         }
 
+        let Some(session) = &state.dictation else {
+            self.fail_asr_with_recording_state(
+                state,
+                "无法加载本次录音的识别设置，请重试。".into(),
+            );
+            return;
+        };
+        let settings = session.settings.clone();
         let text = state.session_final_text.clone();
-        let default_mode = state.text_injection_mode;
-        let text_injection_overrides = state.text_injection_overrides.clone();
+        let default_mode =
+            crate::injector::TextInjectionMode::from_str(&settings.text_injection_mode);
+        let text_injection_overrides = settings.text_injection_overrides.clone();
         let duration_ms = state.session_duration_ms;
         let audio_path = state
             .session_audio_path
@@ -374,9 +387,9 @@ impl SessionController {
         };
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let post_edit_attempt = crate::post_edit::coordinator::begin_attempt();
-        let remove_punctuation = state.remove_trailing_punctuation;
-        let threshold = state.short_sentence_threshold;
-        let remove_blank_lines = state.remove_blank_lines;
+        let remove_punctuation = settings.remove_trailing_punctuation;
+        let threshold = settings.short_sentence_threshold;
+        let remove_blank_lines = settings.remove_blank_lines;
         let rules = std::sync::Arc::clone(&state.compiled_replacement_rules);
         // Reset cancel flag for this injection.
         self.injection_cancel_flag
@@ -396,13 +409,7 @@ impl SessionController {
         state.last_injected_text = text.clone();
         self.emit_transcript(&text, true);
         state.injection_in_progress = true;
-        let correction = match crate::storage::get_settings_cached() {
-            Ok(settings) => LlmService::for_dictation(settings, &text, intent),
-            Err(err) => {
-                log::warn!("LLM correction skipped (load settings failed): {}", err);
-                None
-            }
-        };
+        let correction = LlmService::for_dictation(settings, &text, intent);
         state.is_correcting = correction.is_some();
         if state.is_correcting {
             self.cancel_auto_hide();
@@ -660,54 +667,12 @@ impl SessionController {
         });
     }
 
-    fn should_run_post_recording_refinement(&self, state: &AppState) -> bool {
-        if state.is_recording || !state.asr_stream_finished {
-            return false;
-        }
-
-        self.configured_post_recording_refine_provider().is_some()
-    }
-
-    fn should_defer_injection_until_asr_finished(&self, state: &AppState) -> bool {
-        if state.is_recording || state.asr_stream_finished || state.asr_refinement_done {
-            return false;
-        }
-
-        self.configured_post_recording_refine_provider().is_some()
-    }
-
-    fn configured_post_recording_refine_provider(&self) -> Option<PostRecordingRefineProvider> {
-        let settings = match crate::storage::get_settings_cached() {
-            Ok(settings) => settings,
-            Err(err) => {
-                log::warn!(
-                    "Inject defer check skipped, failed to load settings: {}",
-                    err
-                );
-                return None;
-            }
-        };
-        let config = AsrConfig::from(settings.as_ref());
-        PostRecordingRefineProvider::from_config(&config)
-    }
-
-    fn start_post_recording_refinement(&self, state: &mut AppState) {
-        let settings = match crate::storage::get_settings_cached() {
-            Ok(settings) => settings,
-            Err(err) => {
-                log::warn!("ASR refinement skipped, failed to load settings: {}", err);
-                self.on_asr_refinement_failed_state(state, err.to_string());
-                return;
-            }
-        };
-        let config = AsrConfig::from(settings.as_ref());
-        let Some(provider) = PostRecordingRefineProvider::from_config(&config) else {
-            log::info!("ASR_REFINE skipped reason=mode_off");
-            state.asr_refinement_done = true;
-            self.maybe_inject_final_state(state);
-            return;
-        };
-
+    fn start_post_recording_refinement(
+        &self,
+        state: &mut AppState,
+        provider: PostRecordingRefineProvider,
+        config: AsrConfig,
+    ) {
         let audio_path = match provider.audio_path(state) {
             Some(path) => path,
             None => {
@@ -876,11 +841,9 @@ impl SessionController {
         let message = provider.map(|provider| provider.failure_message_for_reason(state, &reason));
         if has_stream_fallback_result(state) {
             if let Some(streaming_model) = provider.and_then(|provider| {
-                crate::storage::get_settings_cached()
-                    .ok()
-                    .and_then(|settings| {
-                        provider.streaming_model_name_from_settings(settings.as_ref())
-                    })
+                state
+                    .session_asr()
+                    .and_then(|config| provider.streaming_model_name(config))
             }) {
                 state.session_asr_model_name = Some(streaming_model);
             }
@@ -920,26 +883,12 @@ impl SessionController {
     // ── Batch ASR ───────────────────────────────────────────────────────
 
     /// Start batch ASR on the recorded audio file after capture stops.
-    pub fn start_batch_asr(&self, state: &mut AppState) {
-        let settings = match crate::storage::get_settings_cached() {
-            Ok(s) => s,
-            Err(e) => {
-                log::warn!("Batch ASR skipped, failed to load settings: {}", e);
-                self.fail_asr_with_recording_state(state, "无法加载设置，请稍后重试。".to_string());
-                return;
-            }
-        };
-        let mut config = AsrConfig::from(settings.as_ref());
+    pub(in crate::session) fn start_batch_asr(&self, state: &mut AppState, mut config: AsrConfig) {
         if let Err(failure) = config.validate_for_recognition(crate::asr::AsrPhase::Finalizing) {
             failure.log("Batch ASR configuration validation failed");
             self.fail_asr_with_recording_state(state, failure.display_message);
             return;
         }
-        state.session_asr_model_name =
-            crate::services::history_service::HistoryService::resolve_asr_model_name(
-                settings.as_ref(),
-            );
-
         let audio_path = match select_batch_audio_path(state, &config) {
             Some(path) => path,
             None => {
@@ -1011,9 +960,7 @@ impl SessionController {
         let trimmed = text.trim().to_string();
         if trimmed.is_empty() {
             log::info!("Batch ASR returned empty result; surfacing visible failure");
-            let provider = crate::storage::get_settings_cached()
-                .ok()
-                .map(|settings| AsrConfig::from(settings.as_ref()).provider_type);
+            let provider = state.session_asr().map(|config| config.provider_type);
             self.fail_asr_with_recording_state(
                 state,
                 build_batch_asr_hud_message(provider, "Batch ASR returned empty result"),
@@ -1046,9 +993,7 @@ impl SessionController {
             hud.emit_recognizing(None);
         }
 
-        let provider = crate::storage::get_settings_cached()
-            .ok()
-            .map(|settings| AsrConfig::from(settings.as_ref()).provider_type);
+        let provider = state.session_asr().map(|config| config.provider_type);
         self.fail_asr_with_recording_state(
             state,
             build_batch_asr_hud_message(provider, reason.as_str()),
@@ -1074,7 +1019,11 @@ impl SessionController {
         }
     }
 
-    fn fail_asr_with_recording_state(&self, state: &mut AppState, message: String) {
+    pub(in crate::session) fn fail_asr_with_recording_state(
+        &self,
+        state: &mut AppState,
+        message: String,
+    ) {
         self.persist_failed_asr_recording(state, &message);
         state.terminal_error_message = Some(message.clone());
         state.terminal_asr_failure = None;
@@ -1235,36 +1184,6 @@ impl PostRecordingRefineProvider {
             Self::Qwen => crate::services::history_service::HistoryService::format_provider_model(
                 "Qwen",
                 &config.qwen_model,
-            ),
-        }
-    }
-
-    fn streaming_model_name_from_settings(
-        self,
-        settings: &crate::commands::settings::AppSettings,
-    ) -> Option<String> {
-        match self {
-            Self::Coli => None,
-            Self::Gemini => {
-                crate::services::history_service::HistoryService::format_provider_model(
-                    "Gemini Live",
-                    &settings.gemini_live_model,
-                )
-            }
-            Self::ElevenLabs => {
-                crate::services::history_service::HistoryService::elevenlabs_realtime_model_name(
-                    &settings.elevenlabs_realtime_model,
-                )
-            }
-            Self::OpenAI => {
-                crate::services::history_service::HistoryService::format_provider_model(
-                    "OpenAI Realtime",
-                    &settings.openai_asr_model,
-                )
-            }
-            Self::Qwen => crate::services::history_service::HistoryService::format_provider_model(
-                "Qwen",
-                &settings.qwen_asr_model,
             ),
         }
     }

@@ -1,7 +1,9 @@
 //! Exercise the real batch/retranscribe and history paths with an isolated DB.
 use super::*;
+use crate::asr::AsrProviderType;
 use crate::commands::retranscribe::{re_transcribe, ReTranscribeRequest};
-use crate::commands::settings::AppSettings;
+use crate::commands::settings::{AppSettings, ReplacementRule};
+use crate::storage::{get_settings_cached, save_settings};
 use std::io::{Read, Write};
 use std::path::Path;
 
@@ -43,29 +45,12 @@ async fn run_regressions(directory: &Path) {
     crate::logging::init(directory).unwrap();
     let log_path = directory.join("voicex.log");
 
-    // Settings load failure takes the explicit startup-error path and releases
-    // recording state, rather than disappearing before on_finished.
-    let (audio_tx, audio_rx) = tokio::sync::mpsc::channel(1);
-    let reason = crate::services::asr_manager::AsrManager::new()
-        .stream(
-            16_000,
-            1,
-            audio_rx,
-            tokio_util::sync::CancellationToken::new(),
-            |_| panic!("settings failure cannot emit text"),
-            |_| panic!("settings failure is returned to the session"),
-        )
-        .await
-        .unwrap_err();
-    assert!(audio_tx.is_closed());
+    // Fail before opening the microphone if the session cannot be bound.
     let controller = SessionController::default();
     let mut state = AppState::new();
-    state.handle_hotkey_pressed();
-    let audio_epoch = controller.next_audio_epoch();
-    controller.handle_message(
-        &mut state,
-        SessionMessage::AsrStartupFailed { audio_epoch, reason },
-    );
+    controller.on_hotkey_pressed(&mut state);
+    assert!(state.dictation.is_none());
+    assert_eq!(controller.current_audio_epoch(), 0);
     assert!(!state.is_recording);
     assert!(state
         .terminal_error_message
@@ -80,6 +65,7 @@ async fn run_regressions(directory: &Path) {
     settings.openai_asr_mode = "batch".into();
     settings.openai_asr_model = "whisper-1".into();
     settings.openai_asr_api_key = "private-test-credential".into();
+    verify_dictation_routes(directory, &settings).await;
     let raw_body =
         r#"{"request_id":"abc413def","message":"upstream unavailable","trace":"raw-detail-xyz"}"#;
     for (index, duration_ms, status, body, expected) in [
@@ -88,13 +74,23 @@ async fn run_regressions(directory: &Path) {
     ] {
         let (endpoint, server) = mock_transcription(status, body);
         settings.openai_asr_base_url = endpoint;
-        crate::storage::save_settings(&settings).unwrap();
+        save_settings(&settings).unwrap();
         let path = directory.join(format!("short_{duration_ms}.wav"));
         write_wav(&path, duration_ms);
         let controller = SessionController::default();
         let (tx, mut rx) = unbounded_channel();
         controller.attach_sender(tx);
         let mut state = AppState::new();
+        state.handle_hotkey_pressed();
+        state.bind_dictation(get_settings_cached().unwrap());
+        let mut next = settings.clone();
+        if index == 1 {
+            next.asr_provider_type = "transcribe-local".into();
+        } else {
+            next.openai_asr_mode = "realtime".into();
+            next.openai_asr_base_url = "http://127.0.0.1:1/v1".into();
+        }
+        save_settings(&next).unwrap();
         state.transition_to_finalizing();
         // Start at the capture-complete boundary; this invokes the actual HTTP
         // client, batch completion handler, async DB writer, and cleanup.
@@ -126,6 +122,7 @@ async fn run_regressions(directory: &Path) {
             record.error_code,
             crate::services::history_service::HISTORY_ERROR_ASR_FAILED
         );
+        assert_eq!(record.asr_model_name.as_deref(), Some("OpenAI / whisper-1"));
         assert_eq!(record.audio_path.as_deref(), path.to_str());
         assert!(record.error_message.as_deref().unwrap().contains(expected));
         assert!(!record
@@ -142,11 +139,12 @@ async fn run_regressions(directory: &Path) {
 
     // Local validation is visible and persists its actionable explanation.
     settings.openai_asr_api_key.clear();
-    crate::storage::save_settings(&settings).unwrap();
+    save_settings(&settings).unwrap();
     let path = directory.join("short_500.wav");
     write_wav(&path, 500);
     let controller = SessionController::default();
     let mut state = AppState::new();
+    state.bind_dictation(get_settings_cached().unwrap());
     state.transition_to_finalizing();
     controller.handle_audio_stopped_state(
         &mut state,
@@ -171,7 +169,7 @@ async fn run_regressions(directory: &Path) {
 
     // A broken local OGG never reaches the network or blames provider capability.
     settings.qwen_asr_api_key = "private-test-credential".into();
-    crate::storage::save_settings(&settings).unwrap();
+    save_settings(&settings).unwrap();
     let broken = directory.join("500_test.ogg");
     std::fs::write(&broken, b"invalid ogg container").unwrap();
     let error = re_transcribe(request(&broken, "qwen")).await.unwrap_err();
@@ -179,11 +177,12 @@ async fn run_regressions(directory: &Path) {
     assert!(!error.contains("Qwen"));
 
     settings.asr_provider_type = "qwen".into();
-    crate::storage::save_settings(&settings).unwrap();
+    save_settings(&settings).unwrap();
     for (index, asr_finishes_first) in [(4, false), (5, true)] {
         let path = directory.join(format!("realtime_{index}.wav"));
         write_wav(&path, 1_000);
         let mut state = AppState::new();
+        state.bind_dictation(get_settings_cached().unwrap());
         state.handle_hotkey_pressed();
         controller.handle_audio_started_state(
             &mut state,
@@ -217,8 +216,9 @@ async fn run_regressions(directory: &Path) {
 
     // A realtime provider can still be producing its final text after capture stops.
     settings.asr_provider_type = "tencent".into();
-    crate::storage::save_settings(&settings).unwrap();
+    save_settings(&settings).unwrap();
     let mut state = AppState::new();
+    state.bind_dictation(get_settings_cached().unwrap());
     state.handle_hotkey_pressed();
     controller.handle_asr_event_state(
         &mut state,
@@ -236,11 +236,12 @@ async fn run_regressions(directory: &Path) {
     settings.asr_provider_type = "gemini".into();
     settings.gemini_recognition_mode = "realtime".into();
     settings.gemini_live_model = "gemini-4-live".into();
-    crate::storage::save_settings(&settings).unwrap();
+    save_settings(&settings).unwrap();
     for (index, audio_stops_first) in [(6, true), (7, false)] {
         let path = directory.join(format!("gemini_final_timeout_{index}.wav"));
         write_wav(&path, 1_000);
         let mut state = AppState::new();
+        state.bind_dictation(get_settings_cached().unwrap());
         state.handle_hotkey_pressed();
         controller.handle_audio_started_state(
             &mut state,
@@ -300,7 +301,7 @@ async fn run_regressions(directory: &Path) {
             mock_transcription("200 OK", r#"{"text":"第一段。\n\n \t\n第二段。"}"#);
         settings.openai_asr_base_url = endpoint;
         settings.remove_blank_lines = remove_blank_lines;
-        crate::storage::save_settings(&settings).unwrap();
+        save_settings(&settings).unwrap();
         let result = re_transcribe(request(&failed_gemini_audio, "openai")).await.unwrap();
         server.join().unwrap();
         assert_eq!(result.asr_text, raw_text);
@@ -319,6 +320,165 @@ async fn run_regressions(directory: &Path) {
     assert!(logs.contains("Batch ASR returned empty result"));
     assert!(!logs.contains("No ASR final before stop"));
     assert!(!logs.contains("private-test-credential"));
+}
+
+// The child process owns the settings cache. Exercise actual saves between
+// capture and dispatch, without initializing the user's model store or devices.
+async fn verify_dictation_routes(directory: &Path, cloud: &AppSettings) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut next = cloud.clone();
+    next.openai_asr_base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let mut local = next.clone();
+    local.asr_provider_type = "transcribe-local".into();
+    local.max_recording_minutes = 7;
+    local.replacement_rules.push(ReplacementRule {
+        enabled: true,
+        id: "test".into(),
+        match_mode: "exact".into(),
+        keyword: "before".into(),
+        replacement: "after".into(),
+    });
+    verify_local_to_cloud(directory, &local, &next);
+    let mut stream = next.clone();
+    stream.openai_asr_mode = "realtime".into();
+    stream.openai_asr_model = "gpt-live-transcribe".into();
+    verify_reconnect(stream.clone(), &local).await;
+    verify_refinement(directory, stream, &next).await;
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+fn verify_local_to_cloud(directory: &Path, local: &AppSettings, next: &AppSettings) {
+    save_settings(local).unwrap();
+    let controller = SessionController::default();
+    let mut state = AppState::new();
+    controller.on_hotkey_pressed(&mut state);
+    assert_eq!(
+        state.session_asr().unwrap().provider_type,
+        AsrProviderType::TranscribeLocal
+    );
+    let path = directory.join("local.wav");
+    write_wav(&path, 500);
+    controller.handle_audio_started_state(&mut state, 16_000, 1, None);
+    save_settings(next).unwrap();
+    controller.handle_message(
+        &mut state,
+        SessionMessage::ApplySettings {
+            input_device_uid: None,
+            replacement_rules: vec![],
+        },
+    );
+    assert_eq!(state.compiled_replacement_rules.len(), 1);
+    assert_eq!(controller.effective_max_recording_minutes(&state), 7);
+    state.transition_to_finalizing();
+    controller.handle_audio_stopped_state(
+        &mut state,
+        None,
+        Some(path.to_string_lossy().into()),
+        Some(500),
+    );
+    // The local engine is deliberately absent. Its failure must be terminal,
+    // even though a fully configured cloud endpoint is available now.
+    assert!(state
+        .terminal_error_message
+        .as_deref()
+        .unwrap()
+        .contains("本地模型"));
+    assert!(state
+        .session_asr_model_name
+        .as_deref()
+        .unwrap()
+        .starts_with("Local / transcribe.cpp"));
+    controller.on_error_display_done_state(&mut state);
+    assert!(state.dictation.is_none());
+    controller.on_hotkey_pressed(&mut state);
+    assert_eq!(
+        state.session_asr().unwrap().provider_type,
+        AsrProviderType::OpenAI
+    );
+    assert_eq!(
+        state.session_asr().unwrap().openai_asr_base_url,
+        next.openai_asr_base_url
+    );
+    assert!(state.compiled_replacement_rules.is_empty());
+    controller.handle_cancel_session_state(&mut state, CancelReason::EscapeKey);
+}
+
+async fn verify_reconnect(mut stream: AppSettings, local: &AppSettings) {
+    let mut state = AppState::new();
+    // A reconnect must validate the original streaming provider, even after
+    // switching to local dictation. No credential or real connection needed.
+    stream.openai_asr_api_key.clear();
+    save_settings(&stream).unwrap();
+    let controller = SessionController::default();
+    let (tx, mut rx) = unbounded_channel();
+    controller.attach_sender(tx);
+    state.handle_hotkey_pressed();
+    state.bind_dictation(get_settings_cached().unwrap());
+    controller.handle_audio_started_state(&mut state, 16_000, 1, None);
+    let (_audio_tx, audio_rx) = tokio::sync::mpsc::channel(1);
+    controller.start_asr_audio_bridge(audio_rx);
+    save_settings(local).unwrap();
+    state.asr_reconnect_in_progress = true;
+    controller.on_retry_asr_reconnect_state(&mut state);
+    let msg = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap();
+    let Some(SessionMessage::AsrStreamFinished {
+        error: Some(error), ..
+    }) = msg
+    else {
+        panic!("expected a configuration failure on reconnect");
+    };
+    assert_eq!(error.provider, AsrProviderType::OpenAI);
+    assert_eq!(error.kind, crate::asr::AsrFailureKind::Config);
+    controller.stop_asr_audio_bridge();
+}
+
+async fn verify_refinement(directory: &Path, mut stream: AppSettings, next: &AppSettings) {
+    let mut state = AppState::new();
+    let controller = SessionController::default();
+    let (tx, mut rx) = unbounded_channel();
+    controller.attach_sender(tx);
+    // Refinement must still POST to the original endpoint with its original model.
+    let (endpoint, server) = mock_transcription("200 OK", r#"{"text":"refined"}"#);
+    stream.enable_llm_correction = true;
+    stream.llm_provider_type = "custom".into();
+    stream.openai_asr_base_url = endpoint;
+    stream.openai_asr_post_recording_refine = "batch_refine".into();
+    stream.openai_asr_refine_model = "whisper-1".into();
+    save_settings(&stream).unwrap();
+    state.handle_hotkey_pressed();
+    state.bind_dictation(get_settings_cached().unwrap());
+    save_settings(next).unwrap();
+    let settings = &state.dictation.as_ref().unwrap().settings;
+    assert!(settings.enable_llm_correction);
+    assert_eq!(settings.llm_provider_type, "custom");
+    let path = directory.join("refine.wav");
+    write_wav(&path, 500);
+    state.transition_to_finalizing();
+    state.asr_stream_finished = true;
+    controller.handle_audio_stopped_state(
+        &mut state,
+        Some(path.to_string_lossy().into()),
+        None,
+        Some(500),
+    );
+    let msg = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap();
+    let Some(SessionMessage::AsrRefinementDone {
+        text, model_name, ..
+    }) = msg
+    else {
+        panic!("expected refinement from the original endpoint");
+    };
+    assert_eq!(text.as_deref(), Some("refined"));
+    assert!(model_name.unwrap().contains("whisper-1"));
+    server.join().unwrap();
 }
 
 fn request(path: &Path, provider: &str) -> ReTranscribeRequest {
@@ -366,7 +526,21 @@ fn mock_transcription(
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
     let thread = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::WouldBlock
+                        && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(err) => panic!("no transcription request received: {err}"),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
@@ -391,6 +565,9 @@ fn mock_transcription(
             }
         }
         assert!(request.starts_with(b"POST /v1/audio/transcriptions "));
+        assert!(request
+            .windows(b"whisper-1".len())
+            .any(|w| w == b"whisper-1"));
         assert!(
             request.windows(4).any(|w| w == b"RIFF"),
             "short recording must be uploaded"

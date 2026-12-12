@@ -1,6 +1,7 @@
 const enUS = {
   common: {
     appName: 'VoiceX',
+    nextDictation: 'Changes made during dictation apply to the next recording.',
     system: 'Follow system',
     languages: {
       zhCN: 'Simplified Chinese',

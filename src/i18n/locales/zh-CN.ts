@@ -1,6 +1,7 @@
 const zhCN = {
   common: {
     appName: 'VoiceX',
+    nextDictation: '听写过程中修改的设置，从下次录音生效。',
     system: '跟随系统',
     languages: {
       zhCN: '简体中文',

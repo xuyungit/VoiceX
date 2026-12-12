@@ -1628,35 +1628,18 @@ pub fn save_settings(
         }
     }
 
-    apply_session_settings(&session, &settings);
+    session.apply_settings(&settings);
 
     sync.apply_settings(&settings);
 
     Ok(crate::sync_v2::knowledge::KnowledgeFields::from(&settings))
 }
 
-fn apply_session_settings(session: &SessionController, settings: &AppSettings) {
-    session.apply_settings(
-        settings.hold_threshold_ms,
-        settings.max_recording_minutes,
-        &settings.text_injection_mode,
-        settings.text_injection_overrides.clone(),
-        settings.input_device_uid.clone(),
-        settings.remove_trailing_punctuation,
-        settings.short_sentence_threshold,
-        settings.remove_blank_lines,
-        settings.replacement_rules.clone(),
-        settings.translation_enabled,
-        &settings.translation_trigger_mode,
-        settings.double_tap_window_ms,
-    );
-}
-
 pub(crate) fn knowledge_changed(app: &AppHandle) {
     use tauri::Manager;
     if let Ok(settings) = crate::storage::get_settings_cached() {
         if let Some(session) = app.try_state::<SessionController>() {
-            apply_session_settings(&session, &settings);
+            session.apply_settings(&settings);
         }
         let _ = app.emit(
             "sync_v2:knowledge",

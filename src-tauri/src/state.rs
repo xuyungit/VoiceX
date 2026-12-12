@@ -1,8 +1,8 @@
 //! Application state machine
 
-use crate::asr::{AsrFailure, AsrProviderType};
-use crate::foreground_app::{ForegroundAppInfo, TextInjectionAppOverride};
-use crate::injector::TextInjectionMode;
+use crate::asr::{AsrConfig, AsrFailure, AsrProviderType};
+use crate::commands::settings::{AppSettings, ReplacementRule};
+use crate::foreground_app::ForegroundAppInfo;
 use crate::services::post_processing_service::CompiledReplacementRule;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -76,6 +76,13 @@ impl TranslationTriggerMode {
     }
 }
 
+/// Held only for the current dictation. Neither the settings nor their
+/// credentials belong in session messages, logs, or history.
+pub(crate) struct DictationConfig {
+    pub settings: Arc<AppSettings>,
+    pub asr: AsrConfig,
+}
+
 /// Application state
 pub struct AppState {
     // Session state
@@ -87,6 +94,7 @@ pub struct AppState {
     pub transcript_text: String,
 
     // Session data
+    pub(crate) dictation: Option<DictationConfig>,
     pub(crate) session_id: Option<uuid::Uuid>,
     pub(crate) session_record_id: Option<uuid::Uuid>,
     pub(crate) session_start: Option<Instant>,
@@ -114,8 +122,6 @@ pub struct AppState {
     pub(crate) hold_threshold_ms: u64,
     pub(crate) max_recording_minutes: u32,
     pub(crate) max_recording_countdown: Option<u32>,
-    pub(crate) text_injection_mode: TextInjectionMode,
-    pub(crate) text_injection_overrides: Vec<TextInjectionAppOverride>,
     pub(crate) has_final_result: bool,
     pub(crate) final_injected: bool,
     pub(crate) last_injected_text: String,
@@ -133,9 +139,7 @@ pub struct AppState {
     pub(crate) active_asr_refinement_provider: Option<AsrProviderType>,
 
     // Post-processing
-    pub(crate) remove_trailing_punctuation: bool,
-    pub(crate) short_sentence_threshold: u32,
-    pub(crate) remove_blank_lines: bool,
+    replacement_rules: Vec<ReplacementRule>,
     pub(crate) compiled_replacement_rules: Arc<[CompiledReplacementRule]>,
 
     // Gesture/intent settings
@@ -164,6 +168,7 @@ impl AppState {
             transcribe_prewarm_guard: None,
             session_audio_path: None,
             session_refinement_audio_path: None,
+            dictation: None,
             session_id: None,
             session_record_id: None,
             session_duration_ms: None,
@@ -181,8 +186,6 @@ impl AppState {
             hold_threshold_ms: 1000,
             max_recording_minutes: 5,
             max_recording_countdown: None,
-            text_injection_mode: TextInjectionMode::Pasteboard,
-            text_injection_overrides: Vec::new(),
             has_final_result: false,
             final_injected: false,
             last_injected_text: String::new(),
@@ -198,9 +201,7 @@ impl AppState {
             asr_refinement_done: false,
             refinement_fallback_notice: None,
             active_asr_refinement_provider: None,
-            remove_trailing_punctuation: true,
-            short_sentence_threshold: 5,
-            remove_blank_lines: false,
+            replacement_rules: Vec::new(),
             compiled_replacement_rules: Arc::from([]),
             translation_enabled: true,
             translation_trigger_mode: TranslationTriggerMode::DoubleTap,
@@ -209,6 +210,39 @@ impl AppState {
             double_tap_upgrade_deadline: None,
             pending_translation_upgrade: false,
         }
+    }
+
+    pub(crate) fn set_replacement_rules(&mut self, rules: &[ReplacementRule]) {
+        if self.replacement_rules != rules {
+            self.compiled_replacement_rules =
+                crate::services::post_processing_service::PostProcessingService::compile_rules(
+                    rules,
+                );
+            self.replacement_rules = rules.to_vec();
+        }
+    }
+
+    pub(crate) fn bind_dictation(&mut self, settings: Arc<AppSettings>) {
+        use crate::services::history_service::HistoryService;
+        self.hold_threshold_ms = u64::from(settings.hold_threshold_ms);
+        self.max_recording_minutes = settings.max_recording_minutes;
+        self.translation_enabled = settings.translation_enabled;
+        self.translation_trigger_mode =
+            TranslationTriggerMode::from_str(&settings.translation_trigger_mode);
+        self.double_tap_window_ms = u64::from(settings.double_tap_window_ms);
+        self.set_replacement_rules(&settings.replacement_rules);
+        let asr = AsrConfig::from(settings.as_ref());
+        self.session_asr_model_name = HistoryService::asr_model_from_config(&asr);
+        self.session_llm_model_name = HistoryService::resolve_llm_model_name(&settings);
+        self.dictation = Some(DictationConfig { settings, asr });
+    }
+
+    pub(crate) fn session_asr(&self) -> Option<&AsrConfig> {
+        self.dictation.as_ref().map(|session| &session.asr)
+    }
+
+    pub(crate) fn session_is_batch(&self) -> bool {
+        self.session_asr().is_some_and(AsrConfig::is_batch)
     }
 
     /// Handle hotkey pressed event
@@ -403,6 +437,7 @@ impl AppState {
         self.audio_capture_started = false;
         self.audio_feedback = None;
         self.transcribe_prewarm_guard = None;
+        self.dictation = None;
         self.session_id = None;
         self.session_record_id = None;
         self.session_audio_path = None;

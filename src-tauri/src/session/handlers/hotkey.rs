@@ -13,18 +13,23 @@ impl SessionController {
         }
         self.cancel_auto_hide();
 
-        let mut start_hold_timer = None;
-        let mut start_recording = false;
         let prev_state = state.session_state;
         state.handle_hotkey_pressed();
-        if state.session_state == HotkeySessionState::Pending
-            && prev_state == HotkeySessionState::Idle
-        {
-            start_hold_timer = Some(state.hold_threshold_ms);
-            start_recording = true;
-        }
+        let start_recording = state.session_state == HotkeySessionState::Pending
+            && prev_state == HotkeySessionState::Idle;
 
         if start_recording {
+            let settings = match crate::storage::get_settings_cached() {
+                Ok(settings) => settings,
+                Err(err) => {
+                    self.show_hud(state);
+                    state.transition_to_finalizing();
+                    self.on_asr_startup_failed_state(state, err.to_string());
+                    return;
+                }
+            };
+            self.set_preferred_device(settings.input_device_uid.as_deref());
+            state.bind_dictation(settings);
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             crate::post_edit::coordinator::next_recording();
             let recent_app = match self.capture_foreground_app() {
@@ -53,11 +58,6 @@ impl SessionController {
                 }
             };
 
-            let (asr_model_name, llm_model_name) =
-                crate::services::history_service::HistoryService::capture_model_snapshot();
-            state.session_asr_model_name = asr_model_name;
-            state.session_llm_model_name = llm_model_name;
-
             // Default HUD to hands-free icon immediately; will switch to push-to-talk if hold threshold is reached.
             state.recording_style = Some(RecordingStyle::HandsFree);
             if let Some(hud) = self.hud_service() {
@@ -71,7 +71,7 @@ impl SessionController {
             // again — on the press that stops a hands-free recording, or the
             // second tap of a translation upgrade — restarts the capsule's
             // entrance under a capsule already on screen, and it flickers.
-            self.show_hud();
+            self.show_hud(state);
             self.emit_state_from(state);
 
             self.start_audio_capture(state);
@@ -97,12 +97,8 @@ impl SessionController {
                     }
                 });
             }
-        }
-
-        if let Some(threshold) = start_hold_timer {
-            self.start_hold_timer(threshold);
-        }
-        if !start_recording {
+            self.start_hold_timer(state.hold_threshold_ms);
+        } else {
             self.emit_state_from(state);
         }
     }

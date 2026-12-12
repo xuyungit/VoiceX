@@ -20,13 +20,10 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    injector::TextInjectionMode,
     services::{
-        audio_manager::AudioManager,
-        countdown_service::CountdownService,
-        hud_service::HudService,
+        audio_manager::AudioManager, countdown_service::CountdownService, hud_service::HudService,
     },
-    state::{AppState, HotkeySessionState, TranslationTriggerMode},
+    state::{AppState, HotkeySessionState},
 };
 
 const FINALIZE_HIDE_DELAY_MS: u64 = 1200;
@@ -285,115 +282,18 @@ impl SessionController {
         }
     }
 
-    /// Update runtime settings that affect timers and restart hands-free countdowns if needed.
-    pub fn apply_settings(
-        &self,
-        hold_threshold_ms: u32,
-        max_recording_minutes: u32,
-        text_injection_mode: &str,
-        text_injection_overrides: Vec<crate::foreground_app::TextInjectionAppOverride>,
-        input_device_uid: Option<String>,
-        remove_trailing_punctuation: bool,
-        short_sentence_threshold: u32,
-        remove_blank_lines: bool,
-        replacement_rules: Vec<crate::commands::settings::ReplacementRule>,
-        translation_enabled: bool,
-        translation_trigger_mode: &str,
-        double_tap_window_ms: u32,
-    ) {
-        // If coordinator is attached, route through message loop; otherwise apply directly (startup).
-        if self
-            .coordinator_tx
-            .lock()
-            .ok()
-            .and_then(|g| g.as_ref().cloned())
-            .is_some()
-        {
-            self.send_message(SessionMessage::ApplySettings {
-                hold_threshold_ms,
-                max_recording_minutes,
-                text_injection_mode: text_injection_mode.to_string(),
-                text_injection_overrides,
-                input_device_uid,
-                remove_trailing_punctuation,
-                short_sentence_threshold,
-                remove_blank_lines,
-                replacement_rules,
-                translation_enabled,
-                translation_trigger_mode: translation_trigger_mode.to_string(),
-                double_tap_window_ms,
-            });
-            return;
-        }
-
-        // If coordinator not attached, apply directly (should be rare).
-        let mut state = AppState::new();
-        self.handle_apply_settings_state(
-            &mut state,
-            hold_threshold_ms,
-            max_recording_minutes,
-            text_injection_mode,
-            text_injection_overrides,
-            input_device_uid.as_deref(),
-            remove_trailing_punctuation,
-            short_sentence_threshold,
-            remove_blank_lines,
-            replacement_rules,
-            translation_enabled,
-            translation_trigger_mode,
-            double_tap_window_ms,
-        );
+    /// Prepare the next recording. Active dictations keep their device,
+    /// gesture, countdown and processing settings through finalization.
+    pub fn apply_settings(&self, settings: &crate::commands::settings::AppSettings) {
+        self.send_message(SessionMessage::ApplySettings {
+            input_device_uid: settings.input_device_uid.clone(),
+            replacement_rules: settings.replacement_rules.clone(),
+        });
     }
 
-    fn handle_apply_settings_state(
-        &self,
-        state: &mut AppState,
-        hold_threshold_ms: u32,
-        max_recording_minutes: u32,
-        text_injection_mode: &str,
-        text_injection_overrides: Vec<crate::foreground_app::TextInjectionAppOverride>,
-        input_device_uid: Option<&str>,
-        remove_trailing_punctuation: bool,
-        short_sentence_threshold: u32,
-        remove_blank_lines: bool,
-        replacement_rules: Vec<crate::commands::settings::ReplacementRule>,
-        translation_enabled: bool,
-        translation_trigger_mode: &str,
-        double_tap_window_ms: u32,
-    ) {
-        state.hold_threshold_ms = hold_threshold_ms as u64;
-        state.max_recording_minutes = max_recording_minutes;
-        state.text_injection_mode = TextInjectionMode::from_str(text_injection_mode);
-        state.text_injection_overrides = text_injection_overrides;
-        state.remove_trailing_punctuation = remove_trailing_punctuation;
-        state.short_sentence_threshold = short_sentence_threshold;
-        state.remove_blank_lines = remove_blank_lines;
-        state.compiled_replacement_rules =
-            crate::services::post_processing_service::PostProcessingService::compile_rules(
-                &replacement_rules,
-            );
-        state.translation_enabled = translation_enabled;
-        state.translation_trigger_mode = TranslationTriggerMode::from_str(translation_trigger_mode);
-        state.double_tap_window_ms = double_tap_window_ms as u64;
-        if !state.translation_enabled
-            || state.translation_trigger_mode == TranslationTriggerMode::Off
-        {
-            state.pending_translation_upgrade = false;
-            state.double_tap_upgrade_deadline = None;
-        }
-        let should_restart_timeout =
-            state.session_state == HotkeySessionState::HandsFree && state.is_recording;
-
-        // Always cancel existing countdowns so new limits take effect immediately.
-        self.cancel_recording_timeout();
-
-        if should_restart_timeout {
-            self.start_recording_timeout(self.effective_max_recording_minutes(state), state);
-        }
-
+    fn set_preferred_device(&self, input_device_uid: Option<&str>) {
         if let Some(manager) = self.audio_manager() {
-            if let Err(err) = manager.set_preferred_device(input_device_uid.map(|s| s.to_string()))
-            {
+            if let Err(err) = manager.set_preferred_device(input_device_uid.map(str::to_owned)) {
                 log::warn!("Failed to set preferred audio device: {}", err);
             }
         }
@@ -468,45 +368,20 @@ impl SessionController {
                     self.on_asr_stream_finished_state(state)
                 }
             }
-            SessionMessage::AsrStartupFailed { audio_epoch, reason } => {
-                if self.is_current_audio_epoch(audio_epoch) && state.terminal_error_message.is_none()
-                {
-                    self.on_asr_startup_failed_state(state, reason);
-                }
-            }
             SessionMessage::CorrectingStop { injection_epoch } => {
                 if self.injection_epoch.load(Ordering::SeqCst) == injection_epoch {
                     self.on_correcting_stop(state);
                 }
             }
             SessionMessage::ApplySettings {
-                hold_threshold_ms,
-                max_recording_minutes,
-                text_injection_mode,
-                text_injection_overrides,
                 input_device_uid,
-                remove_trailing_punctuation,
-                short_sentence_threshold,
-                remove_blank_lines,
                 replacement_rules,
-                translation_enabled,
-                translation_trigger_mode,
-                double_tap_window_ms,
-            } => self.handle_apply_settings_state(
-                state,
-                hold_threshold_ms,
-                max_recording_minutes,
-                &text_injection_mode,
-                text_injection_overrides,
-                input_device_uid.as_deref(),
-                remove_trailing_punctuation,
-                short_sentence_threshold,
-                remove_blank_lines,
-                replacement_rules,
-                translation_enabled,
-                &translation_trigger_mode,
-                double_tap_window_ms,
-            ),
+            } => {
+                if state.dictation.is_none() {
+                    state.set_replacement_rules(&replacement_rules);
+                    self.set_preferred_device(input_device_uid.as_deref());
+                }
+            }
             SessionMessage::RetryAsrStartup { audio_epoch } => {
                 if self.is_current_audio_epoch(audio_epoch) {
                     self.on_retry_asr_startup_state(state);
@@ -749,11 +624,9 @@ impl SessionController {
         self.send_message(SessionMessage::HoldThresholdReached);
     }
 
-    pub(crate) fn show_hud(&self) {
+    pub(crate) fn show_hud(&self, state: &AppState) {
         if let Some(hud) = self.hud_service() {
-            let is_batch = crate::storage::get_settings_cached()
-                .map(|s| crate::asr::AsrConfig::from(s.as_ref()).is_batch())
-                .unwrap_or(false);
+            let is_batch = state.session_is_batch();
             hud.show(if is_batch {
                 crate::services::hud_service::HudPresentation::Batch
             } else {
@@ -877,13 +750,16 @@ impl SessionController {
         let controller = self.clone();
         let mut total_secs = (minutes as u64) * 60;
         // Leave time for the capture thread to stop before hard provider limits.
-        // A settings update must count audio already captured toward the limit.
-        if matches!(minutes, 2 | 5) && crate::storage::get_settings_cached().ok().is_some_and(|s| {
-            (minutes == 2 && s.asr_provider_type == "deepseek")
-                || (s.asr_provider_type == "tencent"
-                    && crate::asr::models::max_recording_minutes("tencent", &s.tencent_asr_model) == Some(minutes))
+        if state.session_asr().is_some_and(|config| {
+            matches!(
+                config.provider_type,
+                crate::asr::AsrProviderType::DeepSeek | crate::asr::AsrProviderType::Tencent
+            ) && config.max_recording_minutes_limit() == Some(minutes)
         }) {
-            let elapsed = state.session_start.map(|start| start.elapsed().as_secs()).unwrap_or(0);
+            let elapsed = state
+                .session_start
+                .map(|start| start.elapsed().as_secs())
+                .unwrap_or(0);
             total_secs = total_secs.saturating_sub(2 + elapsed).max(1);
         }
 
@@ -1085,9 +961,7 @@ impl SessionController {
                 HotkeySessionState::Idle | HotkeySessionState::Finalizing => None,
                 _ => state.recording_style,
             };
-            let is_batch = crate::storage::get_settings_cached()
-                .map(|s| crate::asr::AsrConfig::from(s.as_ref()).is_batch())
-                .unwrap_or(false);
+            let is_batch = state.session_is_batch();
             hud.emit_recording_style(recording_style_for_hud, is_batch);
             hud.emit_correcting(state.is_correcting);
             hud.emit_intent(state.intent);
@@ -1126,10 +1000,9 @@ impl SessionController {
 
     fn effective_max_recording_minutes(&self, state: &AppState) -> u32 {
         let user_limit = state.max_recording_minutes;
-        let provider_limit = crate::storage::get_settings_cached()
-            .ok()
-            .map(|settings| crate::asr::AsrConfig::from(settings.as_ref()))
-            .and_then(|config| config.max_recording_minutes_limit());
+        let provider_limit = state
+            .session_asr()
+            .and_then(crate::asr::AsrConfig::max_recording_minutes_limit);
 
         match provider_limit {
             Some(limit) if user_limit == 0 => limit,
@@ -1184,7 +1057,7 @@ impl SessionController {
             state.asr_startup_retry_count,
             ASR_STARTUP_RETRY_MAX_ATTEMPTS
         );
-        self.spawn_asr(sample_rate, channels);
+        self.spawn_asr(state, sample_rate, channels);
     }
 
     fn on_retry_asr_reconnect_state(&self, state: &mut AppState) {
@@ -1206,7 +1079,7 @@ impl SessionController {
             state.asr_reconnect_retry_count,
             ASR_RECONNECT_MAX_ATTEMPTS
         );
-        self.spawn_asr(sample_rate, channels);
+        self.spawn_asr(state, sample_rate, channels);
     }
 
     fn set_escape_swallowing(&self, enabled: bool) {
@@ -1248,19 +1121,15 @@ impl SessionController {
 
     fn start_audio_capture(&self, state: &mut AppState) {
         let audio_epoch = self.next_audio_epoch();
-        let settings = match crate::storage::get_settings_cached() {
-            Ok(settings) => Some(settings),
-            Err(err) => {
-                log::warn!("Cannot read settings for capture, using defaults: {}", err);
-                None
-            }
+        let Some(session) = &state.dictation else {
+            self.on_asr_startup_failed_state(state, "Missing dictation settings".into());
+            return;
         };
-        // Overlap LLM connection warm-up with microphone startup too.
-        crate::llm::warm::begin_session(
-            settings
-                .as_deref()
-                .and_then(crate::services::llm_service::dictation_llm_config),
-        );
+        let settings = &session.settings;
+        let asr_config = &session.asr;
+        crate::llm::warm::begin_session(crate::services::llm_service::dictation_llm_config(
+            settings,
+        ));
 
         let Some(manager) = self.audio_manager() else {
             let reason = "Audio manager not initialized; cannot start capture".to_string();
@@ -1273,34 +1142,19 @@ impl SessionController {
             return;
         };
 
-        let asr_config = settings.as_deref().map(crate::asr::AsrConfig::from);
-        // Overlap local transcribe.cpp runtime + model warm-up with microphone startup
-        // and user speech so recognition starts immediately on hotkey release. The guard
-        // keeps the model resident for the full session and starts idle unloading once
-        // the session finishes, cancels, or fails.
-        state.transcribe_prewarm_guard = asr_config.as_ref().and_then(|config| {
-            if config.provider_type == crate::asr::AsrProviderType::TranscribeLocal {
+        // Keep the selected local model resident until this session ends.
+        if asr_config.provider_type == crate::asr::AsrProviderType::TranscribeLocal {
+            state.transcribe_prewarm_guard =
                 crate::asr::transcribe_local_client::prewarm_for_recording(
-                    config.transcribe_local_model.clone(),
-                )
-            } else {
-                None
-            }
-        });
-        let is_batch = asr_config.as_ref().is_some_and(|config| config.is_batch());
-        // Batch mode always needs the full PCM buffer for post-recording recognition.
+                    asr_config.transcribe_local_model.clone(),
+                );
+        }
+        let is_batch = asr_config.is_batch();
         let capture_refinement_pcm = is_batch
-            || asr_config.as_ref().is_some_and(|config| {
-                config.provider_type == crate::asr::AsrProviderType::Coli
-                    && config.coli_final_refinement_mode != crate::asr::ColiRefinementMode::Off
-            });
-        let mute_output = settings
-            .as_ref()
-            .is_some_and(|settings| settings.mute_output_while_recording);
-        let play_ready_sound = settings
-            .as_ref()
-            .map(|settings| settings.play_recording_ready_sound)
-            .unwrap_or(true);
+            || (asr_config.provider_type == crate::asr::AsrProviderType::Coli
+                && asr_config.coli_final_refinement_mode != crate::asr::ColiRefinementMode::Off);
+        let mute_output = settings.mute_output_while_recording;
+        let play_ready_sound = settings.play_recording_ready_sound;
         log::info!(
             "capture_buffer_enabled={} is_batch={} ready_sound={}",
             capture_refinement_pcm,
@@ -1575,7 +1429,7 @@ impl SessionController {
         self.spawn_audio_level_bridge(audio_epoch, level_receiver, opening_silence);
         if !is_batch {
             self.start_asr_audio_bridge(receiver);
-            self.spawn_asr(sample_rate, channels);
+            self.spawn_asr(state, sample_rate, channels);
         }
         log::info!(
             "Audio capture opened ({} Hz, {} ch, batch={})",
@@ -1604,23 +1458,23 @@ impl SessionController {
             return;
         }
 
-        crate::llm::warm::rewarm(
-            crate::storage::get_settings_cached()
-                .ok()
-                .as_deref()
-                .and_then(crate::services::llm_service::dictation_llm_config),
-        );
+        let Some(session) = &state.dictation else {
+            self.fail_asr_with_recording_state(
+                state,
+                "无法加载本次录音的识别设置，请重试。".into(),
+            );
+            return;
+        };
+        crate::llm::warm::rewarm(crate::services::llm_service::dictation_llm_config(
+            &session.settings,
+        ));
 
-        // Batch mode: no streaming ASR was running — hand off to batch recognition.
-        let is_batch = crate::storage::get_settings_cached()
-            .map(|s| crate::asr::AsrConfig::from(s.as_ref()).is_batch())
-            .unwrap_or(false);
-        if is_batch {
+        if session.asr.is_batch() {
             log::info!(
                 "Recording stopped (batch mode): duration_ms={:?}, starting batch ASR",
                 duration_ms,
             );
-            self.start_batch_asr(state);
+            self.start_batch_asr(state, session.asr.clone());
             return;
         }
 
@@ -1792,13 +1646,6 @@ mod tests {
             SessionMessage::AsrStreamFinished {
                 audio_epoch: previous,
                 error: None,
-            },
-        );
-        controller.handle_message(
-            &mut state,
-            SessionMessage::AsrStartupFailed {
-                audio_epoch: previous,
-                reason: "old error".into(),
             },
         );
         assert!(!state.audio_capture_started);
@@ -1983,28 +1830,27 @@ mod tests {
         let controller = SessionController::with_work_gate(gate.clone());
         let install = gate.try_install().unwrap();
         let mut state = AppState::new();
-        controller.handle_coordinated_message(&mut state, SessionMessage::ApplySettings {
-            hold_threshold_ms: 410, max_recording_minutes: 12,
-            text_injection_mode: "clipboard".into(), text_injection_overrides: vec![],
-            input_device_uid: None, remove_trailing_punctuation: true,
-            short_sentence_threshold: 27, remove_blank_lines: true, replacement_rules: vec![],
-            translation_enabled: true, translation_trigger_mode: "double_tap".into(),
-            double_tap_window_ms: 320,
-        });
-        assert_eq!(state.hold_threshold_ms, 410);
-        assert_eq!(state.max_recording_minutes, 12);
-        assert!(state.remove_trailing_punctuation);
-        assert_eq!(state.short_sentence_threshold, 27);
-        assert!(state.remove_blank_lines);
-        assert!(state.translation_enabled);
-        assert_eq!(state.double_tap_window_ms, 320);
+        controller.handle_coordinated_message(
+            &mut state,
+            SessionMessage::ApplySettings {
+                input_device_uid: None,
+                replacement_rules: vec![crate::commands::settings::ReplacementRule {
+                    enabled: true,
+                    id: "example".into(),
+                    match_mode: "exact".into(),
+                    keyword: "original".into(),
+                    replacement: "corrected".into(),
+                }],
+            },
+        );
+        assert_eq!(state.compiled_replacement_rules.len(), 1);
         controller.handle_coordinated_message(&mut state, SessionMessage::HotkeyPressed);
         assert_eq!(state.session_state, HotkeySessionState::Idle);
         state.handle_hotkey_pressed();
         controller.handle_coordinated_message(&mut state, SessionMessage::CancelSession(CancelReason::EscapeKey));
         assert_eq!(state.session_state, HotkeySessionState::Idle);
         drop(install);
-        assert_eq!(state.hold_threshold_ms, 410);
+        assert_eq!(state.compiled_replacement_rules.len(), 1);
         controller.handle_coordinated_message(&mut state, SessionMessage::HotkeyPressed);
         assert_ne!(state.session_state, HotkeySessionState::Idle);
         controller.handle_coordinated_message(&mut state, SessionMessage::CancelSession(CancelReason::EscapeKey));
@@ -2095,6 +1941,7 @@ mod tests {
         let (tx, mut rx) = unbounded_channel();
         controller.attach_sender(tx);
         let mut state = AppState::new();
+        state.bind_dictation(Arc::new(crate::commands::settings::AppSettings::default()));
         state.asr_stream_finished = true;
         controller.handle_audio_stopped_state(
             &mut state,
@@ -2150,6 +1997,7 @@ mod tests {
     fn current_audio_epoch_messages_update_session_state() {
         let controller = SessionController::default();
         let mut state = AppState::new();
+        state.bind_dictation(Arc::new(crate::commands::settings::AppSettings::default()));
         let epoch = controller.next_audio_epoch();
 
         controller.handle_message(
@@ -2221,6 +2069,7 @@ mod tests {
             let controller = SessionController::default();
             let audio_epoch = controller.next_audio_epoch();
             let mut state = AppState::new();
+            state.bind_dictation(Arc::new(crate::commands::settings::AppSettings::default()));
             state.transition_to_finalizing();
             // A previous final has already started the injection's LLM step.
             state.asr_refinement_done = true;

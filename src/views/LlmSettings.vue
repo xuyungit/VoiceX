@@ -668,7 +668,7 @@ const probeUsageSummary = computed(() => {
         {{ probeErrorMessage }}
       </div>
 
-      <SettingRow :label="t('llm.provider')">
+      <SettingRow :label="t('llm.provider')" :help="t('common.nextDictation')">
         <div class="control-group">
           <NSelect v-model:value="selectedProviderKey" :options="providerOptions" />
           <NTooltip v-if="isCustom && activeCustomEndpoint" :delay="400">
