@@ -815,11 +815,11 @@ fn normalize_elevenlabs_settings(settings: &mut AppSettings) {
 }
 
 fn normalize_llm_settings(settings: &mut AppSettings) {
-    for endpoint in settings.llm_custom_endpoints.iter_mut() {
-        endpoint.api_mode = match endpoint.api_mode.as_str() {
-            "responses" => "responses".to_string(),
-            _ => "chat_completions".to_string(),
-        };
+    for endpoint in &mut settings.llm_custom_endpoints {
+        let mode = LLMApiMode::from_str(&endpoint.api_mode).as_str();
+        if endpoint.api_mode != mode {
+            endpoint.api_mode = mode.to_owned();
+        }
     }
 
     // Ensure the active endpoint id points to an existing endpoint; otherwise fall
@@ -1070,10 +1070,7 @@ pub fn migrate_llm_custom_endpoints(value: &mut serde_json::Value) -> bool {
         return false;
     }
 
-    let api_mode = match obj.get("llmCustomApiMode").and_then(|v| v.as_str()) {
-        Some("responses") => "responses",
-        _ => "chat_completions",
-    };
+    let api_mode = LLMApiMode::from_str(&read("llmCustomApiMode"));
     let id = uuid::Uuid::new_v4().to_string();
     let name = custom_endpoint_name_from_base_url(&base_url);
 
@@ -1085,7 +1082,7 @@ pub fn migrate_llm_custom_endpoints(value: &mut serde_json::Value) -> bool {
             "baseUrl": base_url,
             "apiKey": api_key,
             "model": model,
-            "apiMode": api_mode,
+            "apiMode": api_mode.as_str(),
         }]),
     );
     obj.insert(
@@ -2800,11 +2797,83 @@ mod tests {
         // Second run is a no-op.
         assert!(!super::migrate_non_official_gemini_endpoint(&mut value));
 
-        let settings: AppSettings = serde_json::from_value(value).unwrap();
+        let mut settings: AppSettings = serde_json::from_value(value).unwrap();
+        assert!(build_llm_config_from_settings(&settings).is_gemini_protocol());
+        settings.ui_theme = "dark".into();
+        super::normalize_llm_settings(&mut settings);
         let config = build_llm_config_from_settings(&settings);
         assert!(config.is_gemini_protocol());
         assert_eq!(config.base_url, "https://gemini-proxy.example.com/v1beta");
         assert_eq!(config.model_name, "gemini-2.5-flash");
+    }
+
+    #[test]
+    fn non_official_gemini_and_other_custom_modes_survive_repeated_saves() {
+        use crate::llm::LLMApiMode;
+        use crate::services::llm_service::build_llm_config_for_key;
+        use crate::storage::{read_settings_for_update, write_settings_in};
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE user_config (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            .unwrap();
+        let mut settings: AppSettings = serde_json::from_value(serde_json::json!({
+            "llmProviderType": "custom",
+            "llmActiveCustomEndpointId": "responses",
+            "llmCustomEndpoints": [
+                {"id":"chat", "name":"Chat", "apiMode":"chat_completions",
+                 "baseUrl":"https://chat.test", "apiKey":"a", "model":"one"},
+                {"id":"gem", "name":"Relay", "apiMode":"gemini",
+                 "baseUrl":"https://relay.test", "apiKey":"b", "model":"two",
+                 "reasoningEffort":"low", "extraBody":"{\"temperature\":0}"},
+                {"id":"responses", "name":"Responses", "apiMode":"responses",
+                 "baseUrl":"https://responses.test", "apiKey":"c", "model":"three"}
+            ]
+        }))
+        .unwrap();
+        let original = serde_json::to_value(&settings.llm_custom_endpoints).unwrap();
+        for (active, mode) in [
+            ("responses", LLMApiMode::Responses),
+            ("gem", LLMApiMode::Gemini),
+            ("chat", LLMApiMode::ChatCompletions),
+        ] {
+            settings.llm_active_custom_endpoint_id = active.into();
+            settings.enable_diagnostics = !settings.enable_diagnostics;
+            super::normalize_llm_settings(&mut settings);
+            write_settings_in(&conn, &settings).unwrap();
+            settings = read_settings_for_update(&conn).unwrap();
+            assert_eq!(settings.llm_active_custom_endpoint_id, active);
+            assert_eq!(build_llm_config_from_settings(&settings).api_mode, mode);
+            assert!(build_llm_config_for_key(&settings, "custom:gem").is_gemini_protocol());
+            assert_eq!(
+                serde_json::to_value(&settings.llm_custom_endpoints).unwrap(),
+                original
+            );
+        }
+    }
+
+    #[test]
+    fn non_official_gemini_survives_legacy_single_endpoint_migration() {
+        let mut value = legacy_custom_settings_json();
+        value["llmCustomApiMode"] = "gemini".into();
+        assert!(migrate_llm_custom_endpoints(&mut value));
+        assert_eq!(value["llmCustomEndpoints"][0]["apiMode"], "gemini");
+    }
+
+    #[test]
+    fn normalize_custom_settings_handles_unknown_mode_and_missing_selection() {
+        let mut value = legacy_custom_settings_json();
+        assert!(migrate_llm_custom_endpoints(&mut value));
+        let mut settings: AppSettings = serde_json::from_value(value).unwrap();
+        settings.llm_custom_endpoints[0].api_mode = "unknown".into();
+        settings.llm_active_custom_endpoint_id = "missing".into();
+        super::normalize_llm_settings(&mut settings);
+        let endpoint = &settings.llm_custom_endpoints[0];
+        assert_eq!(endpoint.api_mode, "chat_completions");
+        assert_eq!(settings.llm_active_custom_endpoint_id, endpoint.id);
+
+        settings.llm_custom_endpoints.clear();
+        super::normalize_llm_settings(&mut settings);
+        assert!(settings.llm_active_custom_endpoint_id.is_empty());
     }
 
     #[test]
