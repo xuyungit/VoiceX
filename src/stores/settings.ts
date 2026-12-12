@@ -1,4 +1,4 @@
-import { SEED_TTS_2, SEED_TTS_3, defaultSeedVoice, type SeedTtsModel, type TtsProviderValue } from '../utils/ttsOptions'
+import { SEED_TTS_2, SEED_TTS_3, defaultSeedVoice, type AliyunModel, type SeedTtsModel, type TtsProviderValue } from '../utils/ttsOptions'
 import { ASR_MODEL_DEFAULTS } from '../utils/asrModels'
 import llmModels from '../shared/llmModels.json'
 import localAsrModels from '../shared/localAsrModels.json'
@@ -262,7 +262,7 @@ export interface AppSettings {
     // TTS Provider: Alibaba Cloud Model Studio (百炼)
     aliyunTtsApiKey: string
     /** The models are separate services; the backend maps between them. */
-    aliyunTtsModel: 'qwen3-tts-flash' | 'qwen-audio-3.0-tts-flash' | 'qwen-audio-3.1-tts-flash' | 'cosyvoice-v3-flash' | 'cosyvoice-v3.5-flash'
+    aliyunTtsModel: AliyunModel
     /** One voice per model family — each rejects the others' ids outright. */
     aliyunTtsVoiceQwen3: string
     aliyunTtsVoiceQwenAudio: string

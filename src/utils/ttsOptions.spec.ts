@@ -1,0 +1,30 @@
+import { buildAliyunModelOptions, readingControls, SEED_TTS_2, SEED_TTS_3, TTS_PROVIDERS } from './ttsOptions'
+import readingOptions from '../shared/readingOptions.json'
+
+export function checkReadingControls() {
+  const base = { volcTtsModel: SEED_TTS_2, aliyunTtsModel: 'qwen-audio-3.1-tts-flash' } as const
+  for (const { value } of TTS_PROVIDERS) {
+    const controls = readingControls({ ...base, ttsProviderType: value })
+    const prefix = value === 'volcengine' ? 'volc' : value
+    const rate = ['deepseek', 'mimo'].includes(value) ? null : prefix + 'TtsRate'
+    if (controls.rate !== rate || controls.volume !== prefix + 'TtsVolume') {
+      throw new Error('Incorrect reading controls for ' + value)
+    }
+  }
+  const seed = { ...base, ttsProviderType: 'volcengine' } as const
+  if (readingControls(seed).voice !== 'volcTtsSpeaker' ||
+      readingControls({ ...seed, volcTtsModel: SEED_TTS_3 }).voice !== 'volcTtsSpeakerV3') {
+    throw new Error('Seed models must keep their own voice fields')
+  }
+}
+
+export function checkAliyunPicker() {
+  const options = buildAliyunModelOptions(key => key)
+  const voices = new Set<string>()
+  for (const id of Object.keys(readingOptions.aliyunModels) as Array<keyof typeof readingOptions.aliyunModels>) {
+    const fields = readingControls({ ttsProviderType: 'aliyun', aliyunTtsModel: id, volcTtsModel: SEED_TTS_2 })
+    voices.add(fields.voice)
+    if (!options.some(option => option.value === id)) throw new Error('Missing model ' + id)
+  }
+  if (voices.size !== options.length) throw new Error('Aliyun models must not share voice fields')
+}

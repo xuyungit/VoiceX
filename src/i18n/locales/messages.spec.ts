@@ -1,5 +1,6 @@
 import { createI18n } from 'vue-i18n'
 import asrCatalog from '../../shared/asrModels.json'
+import readingOptions from '../../shared/readingOptions.json'
 import zhCN from './zh-CN'
 import enUS from './en-US'
 
@@ -34,6 +35,8 @@ export function checkLocaleMessages() {
     if (model.note) keys.add(`asr.${model.note}`)
     if ('status' in model && model.status) keys.add(`asr.modelStatus_${model.status}`)
   }
+  for (const option of Object.values(readingOptions.aliyunModels)) keys.add(option.label)
+  for (const [, key] of readingOptions.languages) keys.add(key)
   let checked = 0
   for (const [locale, messages] of Object.entries(catalogs)) {
     const { global: composer } = createI18n({ legacy: false, locale, messages: { [locale]: messages } })

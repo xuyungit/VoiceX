@@ -1241,6 +1241,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn settings_picker_matches_the_native_model_and_voice_fields() {
+        use crate::commands::settings::AppSettings;
+        use crate::tts::controller::{
+            provider_voice_slot, translate_voice_key, voice_request, PROVIDER_ALIYUN,
+        };
+
+        let options: Value =
+            serde_json::from_str(include_str!("../../../src/shared/readingOptions.json")).unwrap();
+        let models = options["aliyunModels"].as_object().unwrap();
+        assert_eq!(models.len(), SPECS.len());
+        let mut settings = AppSettings {
+            tts_provider_type: PROVIDER_ALIYUN.into(),
+            ..AppSettings::default()
+        };
+        for spec in &SPECS {
+            let option = &models[spec.id];
+            assert_eq!(option["instruction"], spec.accepts_instruction);
+            settings.aliyun_tts_model = spec.id.to_string();
+            *provider_voice_slot(&mut settings) = format!("voice-{}", spec.id);
+            let key = option["voice"].as_str().unwrap();
+            assert_eq!(
+                serde_json::to_value(&settings).unwrap()[key],
+                format!("voice-{}", spec.id)
+            );
+            assert_eq!(
+                translate_voice_key(&settings),
+                format!("aliyun:{}", spec.id)
+            );
+        }
+        for id in models.keys() {
+            settings.aliyun_tts_model = id.clone();
+            assert_eq!(
+                voice_request(&settings, String::new()).voice,
+                Some(format!("voice-{id}"))
+            );
+        }
+    }
+
+    #[test]
     fn the_rate_scales_line_up_at_both_ends_and_the_middle() {
         // Stored 0..1 around a 0.5 default, shown as 0.5x-2x, sent as the same
         // 0.5-2.0 multiplier. Getting this wrong is silent: the voice just

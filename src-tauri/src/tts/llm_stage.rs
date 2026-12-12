@@ -430,6 +430,10 @@ mod tests {
     #[test]
     fn every_listed_language_has_a_distinct_code_and_name() {
         let mut codes: Vec<&str> = LANGUAGES.iter().map(|(code, _)| *code).collect();
+        let options: serde_json::Value =
+            serde_json::from_str(include_str!("../../../src/shared/readingOptions.json")).unwrap();
+        let picker = options["languages"].as_array().unwrap();
+        assert!(codes.iter().copied().eq(picker.iter().map(|row| row[0].as_str().unwrap())));
         codes.sort_unstable();
         codes.dedup();
         assert_eq!(codes.len(), LANGUAGES.len());

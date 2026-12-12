@@ -12,7 +12,12 @@ import { getDefaultPrompt, isBuiltInDefaultPrompt } from '../utils/llmPrompts'
 import { detailMarker, summaryDetails, summaryPrompts, summaryTemplateState } from '../utils/summaryReading'
 import ReadingPrompt from '../components/settings/ReadingPrompt.vue'
 import { isMacOS, isWindows } from '../utils/platform'
-import { SEED_TTS_2, SEED_TTS_3, seedTtsModels, buildTtsProviderOptions, type SeedTtsModel, type TtsProviderValue as ProviderValue } from '../utils/ttsOptions'
+import {
+  SEED_TTS_2, SEED_TTS_3, seedTtsModels, buildTtsProviderOptions,
+  aliyunModelSpec, buildAliyunModelOptions, readingControls,
+  type AliyunModel, type SeedTtsModel, type TtsProviderValue as ProviderValue
+} from '../utils/ttsOptions'
+import readingOptions from '../shared/readingOptions.json'
 import {
   buildTtsVoiceOptions,
   buildVoiceLanguageOptions,
@@ -101,8 +106,6 @@ const ttsEnabled = computed({
   }
 })
 
-type AliyunModel = 'qwen3-tts-flash' | 'qwen-audio-3.0-tts-flash' | 'qwen-audio-3.1-tts-flash' | 'cosyvoice-v3-flash' | 'cosyvoice-v3.5-flash'
-
 const providerOptions = computed(() =>
   buildTtsProviderOptions(t).map((option) =>
     option.value === 'system' && !systemVoiceSupported
@@ -137,7 +140,6 @@ const ttsProviderType = computed({
 
 const isVolcengine = computed(() => settingsStore.settings.ttsProviderType === 'volcengine')
 const isSeed3 = computed(() => isVolcengine.value && settingsStore.settings.volcTtsModel === SEED_TTS_3)
-const volcVoiceKey = computed(() => isSeed3.value ? 'volcTtsSpeakerV3' : 'volcTtsSpeaker')
 const isAliyun = computed(() => settingsStore.settings.ttsProviderType === 'aliyun')
 const isMimo = computed(() => settingsStore.settings.ttsProviderType === 'mimo')
 const isDeepSeek = computed(() => settingsStore.settings.ttsProviderType === 'deepseek')
@@ -155,30 +157,8 @@ const isSystemDefaultVoice = computed(
   () => !isCloud.value && !settingsStore.settings.systemTtsVoiceId
 )
 
-// Which delivery controls the selected engine honours — the same table as
-// `voice_request` in src-tauri/src/tts/controller.rs. A slider for a parameter
-// the engine drops would look like a broken setting, so the row is not shown.
-//   - MiMo has no speed parameter; its only delivery control is the
-//     instruction text. Volume is local playback gain, so that one is real.
-//   - Edge and Seed 3.0 have dedicated pitch controls with different units.
-//     Volume is local playback gain, not a synthesis parameter.
-//   - `say` (the system default voice) takes rate only. The compact AVSpeech
-//     voices take all three.
-const engineControls = computed(() => {
-  if (isEdge.value) return { rate: true, pitch: true, volume: true }
-  if (isMimo.value || isDeepSeek.value) return { rate: false, pitch: false, volume: true }
-  if (isCloud.value) return { rate: true, pitch: false, volume: true }
-  const compact = !isSystemDefaultVoice.value
-  return { rate: true, pitch: compact, volume: compact }
-})
-
-const aliyunModelOptions = computed(() => [
-  { label: t('reading.aliyunModelQwen3'), value: 'qwen3-tts-flash' },
-  { label: t('reading.aliyunModelQwenAudio31'), value: 'qwen-audio-3.1-tts-flash' },
-  { label: t('reading.aliyunModelQwenAudio'), value: 'qwen-audio-3.0-tts-flash' },
-  { label: t('reading.aliyunModelCosyVoice'), value: 'cosyvoice-v3-flash' },
-  { label: t('reading.aliyunModelCosyVoice35'), value: 'cosyvoice-v3.5-flash' }
-])
+const controls = computed(() => readingControls(settingsStore.settings))
+const aliyunModelOptions = computed(() => buildAliyunModelOptions(t))
 
 const aliyunTtsModel = computed({
   get: () => settingsStore.settings.aliyunTtsModel,
@@ -188,24 +168,6 @@ const aliyunTtsModel = computed({
     settingsStore.updateSetting('aliyunTtsModel', value)
     // The models have entirely separate voice tables.
     void loadVoices('aliyun')
-  }
-})
-
-// Which voice setting the picker is editing. The Alibaba Cloud models
-// reject each other's ids, so they cannot share one key: switching model would
-// otherwise leave a voice that fails on the next read.
-const aliyunVoiceKey = computed(() => {
-  switch (settingsStore.settings.aliyunTtsModel) {
-    case 'qwen-audio-3.0-tts-flash':
-      return 'aliyunTtsVoiceQwenAudio' as const
-    case 'qwen-audio-3.1-tts-flash':
-      return 'aliyunTtsVoiceQwenAudio31' as const
-    case 'cosyvoice-v3-flash':
-      return 'aliyunTtsVoiceCosyVoice' as const
-    case 'cosyvoice-v3.5-flash':
-      return 'aliyunTtsVoiceCosyVoiceV35' as const
-    default:
-      return 'aliyunTtsVoiceQwen3' as const
   }
 })
 
@@ -243,24 +205,8 @@ const voiceNote = computed(() => {
 
 // Voice identifiers do not carry across providers, so each keeps its own.
 const ttsVoiceId = computed({
-  get: () => {
-    if (isVolcengine.value) return settingsStore.settings[volcVoiceKey.value]
-    if (isAliyun.value) return settingsStore.settings[aliyunVoiceKey.value]
-    if (isMimo.value) return settingsStore.settings.mimoTtsVoice
-    if (isDeepSeek.value) return settingsStore.settings.deepseekTtsVoice
-    if (isAzure.value) return settingsStore.settings.azureTtsVoice
-    if (isEdge.value) return settingsStore.settings.edgeTtsVoice
-    return settingsStore.settings.systemTtsVoiceId
-  },
-  set: (value: string) => {
-    if (isVolcengine.value) settingsStore.updateSetting(volcVoiceKey.value, value)
-    else if (isAliyun.value) settingsStore.updateSetting(aliyunVoiceKey.value, value)
-    else if (isMimo.value) settingsStore.updateSetting('mimoTtsVoice', value)
-    else if (isDeepSeek.value) settingsStore.updateSetting('deepseekTtsVoice', value)
-    else if (isAzure.value) settingsStore.updateSetting('azureTtsVoice', value)
-    else if (isEdge.value) settingsStore.updateSetting('edgeTtsVoice', value)
-    else settingsStore.updateSetting('systemTtsVoiceId', value)
-  }
+  get: () => settingsStore.settings[controls.value.voice],
+  set: (value: string) => settingsStore.updateSetting(controls.value.voice, value)
 })
 
 const volcTtsModel = computed({
@@ -313,12 +259,7 @@ const aliyunTtsInstruction = computed({
   set: (value: string) => settingsStore.updateSetting('aliyunTtsInstruction', value)
 })
 
-// Mirrors `accepts_instruction` in src-tauri/src/tts/aliyun.rs. CosyVoice v3's
-// system voices reject free text outright, and Qwen3-TTS has no such field.
-const aliyunAcceptsInstruction = computed(() =>
-  ['qwen-audio-3.1-tts-flash', 'qwen-audio-3.0-tts-flash', 'cosyvoice-v3.5-flash']
-    .includes(settingsStore.settings.aliyunTtsModel)
-)
+const aliyunAcceptsInstruction = computed(() => aliyunModelSpec(settingsStore.settings.aliyunTtsModel).instruction)
 
 const mimoTtsInstruction = computed({
   get: () => settingsStore.settings.mimoTtsInstruction,
@@ -335,60 +276,20 @@ const azureTtsRegion = computed({
   set: (value: string) => settingsStore.updateSetting('azureTtsRegion', value)
 })
 
-// Rate and volume belong to the provider, not to the feature: engines differ
-// in baseline speed and loudness, so tuning one must not move the other.
-// MiMo is absent here on purpose: its API has no speed parameter, so the rate
-// slider is hidden for it rather than shown doing nothing.
 const rateMultiplier = computed({
   get: () => {
-    const stored = isVolcengine.value
-      ? settingsStore.settings.volcTtsRate
-      : isAliyun.value
-        ? settingsStore.settings.aliyunTtsRate
-        : isAzure.value
-          ? settingsStore.settings.azureTtsRate
-          : isEdge.value
-            ? settingsStore.settings.edgeTtsRate
-            : settingsStore.settings.systemTtsRate
-    return round2(stored / DEFAULT_RATE)
+    const key = controls.value.rate
+    return key && round2(settingsStore.settings[key] / DEFAULT_RATE)
   },
   set: (value: number) => {
-    const stored = clamp(value * DEFAULT_RATE, 0, 1)
-    if (isVolcengine.value) settingsStore.updateSetting('volcTtsRate', stored)
-    else if (isAliyun.value) settingsStore.updateSetting('aliyunTtsRate', stored)
-    else if (isAzure.value) settingsStore.updateSetting('azureTtsRate', stored)
-    else if (isEdge.value) settingsStore.updateSetting('edgeTtsRate', stored)
-    else settingsStore.updateSetting('systemTtsRate', stored)
+    const key = controls.value.rate
+    if (key) settingsStore.updateSetting(key, clamp(value * DEFAULT_RATE, 0, 1))
   }
 })
 
 const volumePercent = computed({
-  get: () => {
-    const stored = isVolcengine.value
-      ? settingsStore.settings.volcTtsVolume
-      : isAliyun.value
-        ? settingsStore.settings.aliyunTtsVolume
-        : isDeepSeek.value
-          ? settingsStore.settings.deepseekTtsVolume
-          : isMimo.value
-          ? settingsStore.settings.mimoTtsVolume
-          : isAzure.value
-            ? settingsStore.settings.azureTtsVolume
-            : isEdge.value
-              ? settingsStore.settings.edgeTtsVolume
-              : settingsStore.settings.systemTtsVolume
-    return Math.round(stored * 100)
-  },
-  set: (value: number) => {
-    const stored = clamp(value / 100, 0, 1)
-    if (isVolcengine.value) settingsStore.updateSetting('volcTtsVolume', stored)
-    else if (isAliyun.value) settingsStore.updateSetting('aliyunTtsVolume', stored)
-    else if (isMimo.value) settingsStore.updateSetting('mimoTtsVolume', stored)
-    else if (isDeepSeek.value) settingsStore.updateSetting('deepseekTtsVolume', stored)
-    else if (isAzure.value) settingsStore.updateSetting('azureTtsVolume', stored)
-    else if (isEdge.value) settingsStore.updateSetting('edgeTtsVolume', stored)
-    else settingsStore.updateSetting('systemTtsVolume', stored)
-  }
+  get: () => Math.round(settingsStore.settings[controls.value.volume] * 100),
+  set: (value: number) => settingsStore.updateSetting(controls.value.volume, clamp(value / 100, 0, 1))
 })
 
 const edgePitchHz = computed({
@@ -429,22 +330,6 @@ const clipboardFallbackNote = computed(() =>
 
 // --- Translate and read -----------------------------------------------------
 
-// Mirrors `LANGUAGES` in src-tauri/src/tts/llm_stage.rs. The code is what is
-// stored; the Rust side turns it into the language name the prompt receives.
-const TRANSLATE_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'fr', 'de', 'es', 'ru', 'pt'] as const
-type TranslateLanguage = (typeof TRANSLATE_LANGUAGES)[number]
-const LANGUAGE_LABEL_KEYS: Record<TranslateLanguage, string> = {
-  'zh-CN': 'reading.langZhCN',
-  'zh-TW': 'reading.langZhTW',
-  en: 'reading.langEn',
-  ja: 'reading.langJa',
-  ko: 'reading.langKo',
-  fr: 'reading.langFr',
-  de: 'reading.langDe',
-  es: 'reading.langEs',
-  ru: 'reading.langRu',
-  pt: 'reading.langPt'
-}
 const readingLengthOptions = computed(() => [
   { label: t('reading.lengthUnlimited'), value: 0 },
   ...readingLimits.maxCharsOptions.map(value => ({ label: `${value / 1000}K`, value }))
@@ -462,7 +347,7 @@ type PromptLocale = Parameters<typeof getDefaultPrompt>[1]
 const resolvedLocale = computed<PromptLocale>(() => (locale.value === 'zh-CN' ? 'zh-CN' : 'en-US'))
 
 const languageOptions = computed(() =>
-  TRANSLATE_LANGUAGES.map((code) => ({ label: t(LANGUAGE_LABEL_KEYS[code]), value: code }))
+  readingOptions.languages.map(([value, key]) => ({ label: t(key), value }))
 )
 const sourceLanguageOptions = computed(() => [
   { label: t('reading.langAuto'), value: 'auto' },
@@ -1155,9 +1040,7 @@ onBeforeUnmount(() => {
           {{ t('reading.voiceLoadFailed') }} — {{ voicesError }}
         </div>
 
-        <!-- Which of the three sliders exist is the engine's call; see
-             engineControls for the table. -->
-        <SettingRow v-if="engineControls.rate" :label="t('reading.rate')">
+        <SettingRow v-if="rateMultiplier !== null" :label="t('reading.rate')">
           <div class="control-group">
             <NSlider
               v-model:value="rateMultiplier"
@@ -1171,7 +1054,7 @@ onBeforeUnmount(() => {
           </div>
         </SettingRow>
 
-        <SettingRow v-if="engineControls.pitch && !isEdge" :label="t('reading.pitch')">
+        <SettingRow v-if="!isCloud && !isSystemDefaultVoice" :label="t('reading.pitch')">
           <div class="control-group">
             <NSlider
               v-model:value="pitchMultiplier"
@@ -1199,7 +1082,7 @@ onBeforeUnmount(() => {
           </div>
         </SettingRow>
 
-        <SettingRow v-if="engineControls.volume" :label="t('reading.volume')" :help="isCloud ? t('reading.volumeCloudNote') : undefined">
+        <SettingRow v-if="!isSystemDefaultVoice" :label="t('reading.volume')" :help="isCloud ? t('reading.volumeCloudNote') : undefined">
           <div class="control-group">
             <NSlider
               v-model:value="volumePercent"
