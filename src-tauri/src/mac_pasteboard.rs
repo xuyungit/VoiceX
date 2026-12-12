@@ -171,6 +171,19 @@ impl PasteboardSnapshot {
 }
 
 #[cfg(test)]
+pub(crate) fn with_test_pasteboard(test: fn(&NSPasteboard)) {
+    // AppKit can crash while updating its type cache during concurrent reads,
+    // even when each test uses a separately named pasteboard.
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap();
+    objc2::rc::autoreleasepool(|_| {
+        let board = NSPasteboard::pasteboardWithUniqueName();
+        test(&board);
+        board.clearContents();
+    });
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

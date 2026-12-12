@@ -1,11 +1,9 @@
 //! Copy compatibility mode: snapshot the pasteboard, synthesize Cmd-C, read the
 //! result, restore.
 //!
-//! Deliberately **not** built on `injector/clipboard.rs`. That path writes then
-//! pastes; this one reads what another app writes, so the ordering, the
-//! `changeCount` bookkeeping and the failure modes are different assumptions
-//! and are kept as separate code.
-//!
+//! Only a change seen within the copy deadline can be a result. Once the
+//! request ends, the next change may be the user's own copy.
+
 //! Fail-closed contract (plan §3.4): if any declared pasteboard type cannot be
 //! captured, the fallback is refused outright rather than clobbering the user's
 //! clipboard and hoping the restore works.
@@ -27,17 +25,6 @@ const MACOS_C_KEYCODE: u16 = 8;
 /// How long the target application gets to answer the copy (plan §4.3).
 const COPY_TIMEOUT_MS: u64 = 300;
 const COPY_POLL_INTERVAL_MS: u64 = 10;
-
-/// After a copy timeout, how much longer the pasteboard is watched for the
-/// copy landing anyway.
-///
-/// A timeout does not cancel the Cmd-C that was posted: an application busy
-/// enough to miss the budget still performs the copy once it gets around to
-/// it, and without this the user's clipboard would quietly end up holding the
-/// selection with nobody left to put the snapshot back. The read itself has
-/// already failed by then; this only settles what the clipboard is left with.
-const LATE_COPY_GRACE_MS: u64 = 2_000;
-const LATE_COPY_POLL_INTERVAL_MS: u64 = 25;
 
 /// How long we wait for the user to let go of the hotkey before synthesizing a
 /// copy. Posting Cmd-C while Option is physically down delivers Option+Cmd+C to
@@ -99,148 +86,104 @@ fn capture_snapshot(pasteboard: &NSPasteboard) -> Result<PasteboardSnapshot, Sel
         .map_err(refuse)
 }
 
-/// Whether the snapshot may be written back.
-///
-/// Only when the pasteboard still holds exactly what our own copy put there.
-/// A clipboard manager or another app writing in that window owns the
-/// clipboard now, and restoring over it would destroy their write — the user
-/// would see their clipboard silently revert.
-fn may_restore(change_count_after_copy: isize, change_count_now: isize) -> bool {
-    change_count_after_copy == change_count_now
+fn ensure_revision(board: &NSPasteboard, expected: isize) -> Result<(), SelectionError> {
+    if board.changeCount() != expected {
+        return Err(refuse("pasteboard changed during copy"));
+    }
+    Ok(())
 }
 
 pub struct CopyReadOutcome {
     pub text: String,
-    /// False when a concurrent clipboard change made restoring unsafe.
     pub restored: bool,
 }
 
-/// Synthesize Cmd-C against the foreground app and read back the plain text.
-///
-/// `expected` is the application the selection was read from; the copy is
-/// posted to whatever is frontmost *now*, so the caller's snapshot is
-/// re-verified immediately beforehand. Waiting for the modifiers to clear can
-/// take several seconds, which is ample time to switch windows, and posting
-/// Cmd-C into an app we never inspected could both read the wrong content and
-/// hit a control we never checked for secure input.
-///
-/// Returns [`SelectionError::CopyTimeout`] when the pasteboard never changed —
-/// which is also what an empty selection looks like from here; the caller
-/// disambiguates using what the Accessibility layer already reported.
 pub fn read_via_copy(
     request: &SelectionRequest,
     expected_pid: u32,
 ) -> Result<CopyReadOutcome, SelectionError> {
     wait_for_modifier_release(request)?;
-
-    let current = crate::foreground_app::detect_foreground_app(&request.app)
-        .map_err(|_| SelectionError::NoForegroundApp)?;
-    if current.process_id != expected_pid {
-        return Err(SelectionError::ForegroundChanged);
-    }
-
-    let pasteboard = NSPasteboard::generalPasteboard();
-    let snapshot = capture_snapshot(&pasteboard)?;
-    let change_count_before = pasteboard.changeCount();
-
-    post_copy_shortcut()?;
-
-    let deadline = Instant::now() + Duration::from_millis(COPY_TIMEOUT_MS);
-    loop {
-        if pasteboard.changeCount() != change_count_before {
-            break;
-        }
+    let check_target = || {
+        let current = crate::foreground_app::detect_foreground_app(&request.app)
+            .map_err(|_| SelectionError::NoForegroundApp)?;
         if request.is_cancelled() {
-            // The copy was already posted; nothing to undo — the pasteboard
-            // has not changed, so the user's clipboard is untouched.
             return Err(SelectionError::Cancelled);
         }
-        if Instant::now() >= deadline {
-            // Nothing has been written *yet*. The Cmd-C is still in the
-            // target's queue, so keep an eye on the pasteboard a little longer
-            // and restore if the copy lands late.
-            watch_for_late_copy(snapshot, change_count_before);
-            return Err(SelectionError::CopyTimeout);
+        if current.process_id != expected_pid {
+            return Err(SelectionError::ForegroundChanged);
         }
-        thread::sleep(Duration::from_millis(COPY_POLL_INTERVAL_MS));
-    }
-
-    let change_count_after_copy = pasteboard.changeCount();
-    let text = unsafe { pasteboard.stringForType(NSPasteboardTypeString) }
-        .map(|value| value.to_string())
-        .unwrap_or_default();
-
-    // Only restore if nothing else has touched the pasteboard since our copy;
-    // a clipboard manager or another app must not lose its write.
-    let restored = if may_restore(change_count_after_copy, pasteboard.changeCount()) {
-        match snapshot.restore(&pasteboard, false) {
-            Ok(()) => true,
-            Err(err) => {
-                log::warn!("Failed to restore the clipboard after a copy fallback: {err}");
-                false
-            }
+        if super::ax::secure_event_input_enabled() {
+            return Err(SelectionError::SecureInput);
         }
-    } else {
-        log::info!("Skipping clipboard restore: another process wrote to it during the copy");
-        false
+        Ok(())
     };
-
-    Ok(CopyReadOutcome { text, restored })
+    check_target()?;
+    // The selection worker is long-lived and has no AppKit event loop.
+    objc2::rc::autoreleasepool(|_| {
+        copy_on(
+            &NSPasteboard::generalPasteboard(),
+            || request.is_cancelled(),
+            check_target,
+            || {
+                if modifiers_held() {
+                    return Err(SelectionError::ModifiersHeld);
+                }
+                post_copy_shortcut()
+            },
+        )
+    })
 }
 
-/// Keep watching the pasteboard after a copy timeout and put the snapshot back
-/// if the copy lands within the grace period.
-///
-/// Runs on its own thread so the failed read can report immediately; the
-/// selection worker is free to serve the next hotkey. The same restore rule as
-/// the in-budget path applies: only if nothing else has written since the
-/// change we saw, so a clipboard manager or the user's own copy is never
-/// reverted. Either way the outcome is logged — a clipboard left holding the
-/// selection is something the user should be able to find in the log.
-fn watch_for_late_copy(snapshot: PasteboardSnapshot, change_count_before: isize) {
-    let spawned = thread::Builder::new()
-        .name("voicex-late-copy".to_string())
-        .spawn(move || {
-            let pasteboard = NSPasteboard::generalPasteboard();
-            let deadline = Instant::now() + Duration::from_millis(LATE_COPY_GRACE_MS);
-            let landed = loop {
-                let now = pasteboard.changeCount();
-                if now != change_count_before {
-                    break Some(now);
-                }
-                if Instant::now() >= deadline {
-                    break None;
-                }
-                thread::sleep(Duration::from_millis(LATE_COPY_POLL_INTERVAL_MS));
-            };
-
-            let Some(landed) = landed else {
-                crate::tts::log_event("copy_landed_late", &[("landed", "false".to_string())]);
-                return;
-            };
-
-            let restored = if may_restore(landed, pasteboard.changeCount()) {
-                match snapshot.restore(&pasteboard, false) {
-                    Ok(()) => true,
-                    Err(err) => {
-                        log::warn!("Failed to restore the clipboard after a late copy: {err}");
-                        false
-                    }
-                }
-            } else {
-                false
-            };
-            crate::tts::log_event(
-                "copy_landed_late",
-                &[
-                    ("landed", "true".to_string()),
-                    ("restored", restored.to_string()),
-                ],
-            );
-        });
-    if let Err(err) = spawned {
-        log::warn!("Could not watch for a late copy; the clipboard may hold the selection: {err}");
+fn copy_on(
+    board: &NSPasteboard,
+    cancelled: impl Fn() -> bool,
+    check_target: impl Fn() -> Result<(), SelectionError>,
+    post: impl FnOnce() -> Result<(), SelectionError>,
+) -> Result<CopyReadOutcome, SelectionError> {
+    let before = board.changeCount();
+    let snapshot = capture_snapshot(board)?;
+    // Rendering a lazy format and resolving foreground focus can take
+    // time. Never adopt a revision belonging to a newer copy as our baseline.
+    check_target()?;
+    ensure_revision(board, before)?;
+    if cancelled() {
+        return Err(SelectionError::Cancelled);
     }
+    post()?;
+
+    let deadline = Instant::now() + Duration::from_millis(COPY_TIMEOUT_MS);
+    let observed = loop {
+        if cancelled() {
+            return Err(SelectionError::Cancelled);
+        }
+        let revision = board.changeCount();
+        if Instant::now() >= deadline {
+            check_target()?;
+            // Only an unchanged board can mean an empty selection. Refuse
+            // a late change so it cannot be read as fallback clipboard text.
+            ensure_revision(board, before)?;
+            return Err(SelectionError::CopyTimeout);
+        }
+        if revision != before {
+            break revision;
+        }
+        thread::sleep(Duration::from_millis(COPY_POLL_INTERVAL_MS));
+    };
+
+    check_target()?;
+    ensure_revision(board, observed)?;
+    let text = unsafe { board.stringForType(NSPasteboardTypeString) }
+        .map(|value| value.to_string())
+        .unwrap_or_default();
+    ensure_revision(board, observed)?;
+    let restored = match snapshot.restore(board, false) {
+        Ok(()) => true,
+        Err(err) => {
+            log::warn!("Failed to restore the clipboard after a copy fallback: {err}");
+            false
+        }
+    };
+    Ok(CopyReadOutcome { text, restored })
 }
 
 /// Post Command+C as a raw CGEvent sourced from `HIDSystemState`, the same
@@ -281,14 +224,130 @@ fn post_copy_shortcut() -> Result<(), SelectionError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mac_pasteboard::with_test_pasteboard;
+    use objc2_foundation::NSString;
+    use std::cell::Cell;
+
+    fn write(board: &NSPasteboard, text: &str) {
+        board.clearContents();
+        assert!(unsafe {
+            board.setString_forType(&NSString::from_str(text), NSPasteboardTypeString)
+        });
+    }
+
+    fn value(board: &NSPasteboard) -> String {
+        unsafe { board.stringForType(NSPasteboardTypeString) }
+            .unwrap()
+            .to_string()
+    }
 
     #[test]
-    fn restore_is_skipped_when_anything_else_wrote_to_the_clipboard() {
-        // A clipboard manager writing between our copy and our restore now owns
-        // the clipboard. Restoring over it would destroy their write, and the
-        // user would see their clipboard silently revert.
-        assert!(may_restore(7, 7), "untouched since our own copy");
-        assert!(!may_restore(7, 8), "someone else wrote after us");
-        assert!(!may_restore(7, 6), "went backwards: not ours to overwrite");
+    fn timeout_leaves_the_next_user_copy_alone() {
+        with_test_pasteboard(|board| {
+            write(board, "original");
+            let result = copy_on(board, || false, || Ok(()), || Ok(()));
+            assert!(matches!(result, Err(SelectionError::CopyTimeout)));
+            write(board, "user copy");
+            let revision = board.changeCount();
+            thread::sleep(Duration::from_millis(75));
+            assert_eq!(value(board), "user copy");
+            assert_eq!(board.changeCount(), revision);
+        });
+    }
+
+    #[test]
+    fn a_timely_selection_is_read_and_the_original_is_restored() {
+        with_test_pasteboard(|board| {
+            write(board, "original");
+            let copied = copy_on(
+                board,
+                || false,
+                || Ok(()),
+                || {
+                    write(board, "选区");
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(copied.text, "选区");
+            assert!(copied.restored);
+            assert_eq!(value(board), "original");
+        });
+    }
+
+    #[test]
+    fn changing_apps_or_copying_during_snapshot_validation_prevents_dispatch() {
+        with_test_pasteboard(|board| {
+            write(board, "original");
+            let result = copy_on(
+                board,
+                || false,
+                || Err(SelectionError::ForegroundChanged),
+                || panic!(),
+            );
+            assert!(matches!(result, Err(SelectionError::ForegroundChanged)));
+            let result = copy_on(
+                board,
+                || false,
+                || {
+                    write(board, "new");
+                    Ok(())
+                },
+                || panic!(),
+            );
+            assert!(matches!(
+                result,
+                Err(SelectionError::ClipboardSnapshotRefused(_))
+            ));
+            assert_eq!(value(board), "new");
+        });
+    }
+
+    #[test]
+    fn a_new_revision_during_target_lookup_is_neither_read_nor_restored_over() {
+        with_test_pasteboard(|board| {
+            write(board, "original");
+            let posted = Cell::new(false);
+            let result = copy_on(
+                board,
+                || false,
+                || {
+                    if posted.get() {
+                        write(board, "newer");
+                    }
+                    Ok(())
+                },
+                || {
+                    posted.set(true);
+                    write(board, "selection");
+                    Ok(())
+                },
+            );
+            assert!(matches!(
+                result,
+                Err(SelectionError::ClipboardSnapshotRefused(_))
+            ));
+            assert_eq!(value(board), "newer");
+        });
+    }
+
+    #[test]
+    fn cancellation_wins_over_a_change_after_dispatch() {
+        with_test_pasteboard(|board| {
+            write(board, "original");
+            let cancelled = Cell::new(false);
+            let result = copy_on(
+                board,
+                || cancelled.get(),
+                || Ok(()),
+                || {
+                    cancelled.set(true);
+                    write(board, "newer");
+                    Ok(())
+                },
+            );
+            assert!(matches!(result, Err(SelectionError::Cancelled)));
+            assert_eq!(value(board), "newer");
+        });
     }
 }
