@@ -4,7 +4,7 @@ import { computed, ref, watch } from 'vue'
 import AsrModelSelect from './AsrModelSelect.vue'
 import { NAlert, NInput, NInputNumber, NSelect, NSwitch, NTag } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
-import { useSettingsStore } from '../../stores/settings'
+import { useSetting, useSettingsStore } from '../../stores/settings'
 import {
   QWEN_ASR_REGIONS,
   isQwenAudioMessageModel,
@@ -29,10 +29,7 @@ import SettingRow from '../settings/SettingRow.vue'
 
 const settingsStore = useSettingsStore()
 const { t } = useI18n()
-const qwenAsrApiKey = computed({
-  get: () => settingsStore.settings.qwenAsrApiKey,
-  set: (v: string) => settingsStore.updateSetting('qwenAsrApiKey', v)
-})
+const qwenAsrApiKey = useSetting('qwenAsrApiKey')
 
 const qwenAsrRecognitionMode = computed({
   get: () => settingsStore.settings.qwenAsrRecognitionMode,
@@ -50,30 +47,11 @@ const qwenAsrRecognitionMode = computed({
   }
 })
 
-const qwenAsrModel = computed({
-  get: () => settingsStore.settings.qwenAsrModel,
-  set: (v: string) => settingsStore.updateSetting('qwenAsrModel', v)
-})
-
-const qwenAsrWsUrl = computed({
-  get: () => settingsStore.settings.qwenAsrWsUrl,
-  set: (v: string) => settingsStore.updateSetting('qwenAsrWsUrl', v)
-})
-
-const qwenAsrWorkspaceId = computed({
-  get: () => settingsStore.settings.qwenAsrWorkspaceId,
-  set: (v: string) => settingsStore.updateSetting('qwenAsrWorkspaceId', v)
-})
-
-const qwenAsrBatchModel = computed({
-  get: () => settingsStore.settings.qwenAsrBatchModel,
-  set: (v: string) => settingsStore.updateSetting('qwenAsrBatchModel', v)
-})
-
-const qwenAsrLanguage = computed({
-  get: () => settingsStore.settings.qwenAsrLanguage,
-  set: (v: string) => settingsStore.updateSetting('qwenAsrLanguage', v)
-})
+const qwenAsrModel = useSetting('qwenAsrModel')
+const qwenAsrWsUrl = useSetting('qwenAsrWsUrl')
+const qwenAsrWorkspaceId = useSetting('qwenAsrWorkspaceId')
+const qwenAsrBatchModel = useSetting('qwenAsrBatchModel')
+const qwenAsrLanguage = useSetting('qwenAsrLanguage')
 
 const qwenAsrPostRecordingRefine = computed({
   get: (): 'off' | 'batch_refine' =>
@@ -88,40 +66,18 @@ const qwenAsrPostRecordingRefine = computed({
   }
 })
 
-const enableAsrContext = computed({
-  get: () => settingsStore.settings.enableAsrContext,
-  set: (v: boolean) => settingsStore.updateSetting('enableAsrContext', v)
-})
-
-const qwenAsrVocabularyId = computed({
-  get: () => settingsStore.settings.qwenAsrVocabularyId,
-  set: (v: string) => settingsStore.updateSetting('qwenAsrVocabularyId', v)
-})
-
-const qwenAsrHotwordWeight = computed({
-  get: () => settingsStore.settings.qwenAsrHotwordWeight,
-  set: (v: number) => settingsStore.updateSetting('qwenAsrHotwordWeight', v)
-})
-
-const qwenAsrSemanticPunctuationEnabled = computed({
-  get: () => settingsStore.settings.qwenAsrSemanticPunctuationEnabled,
-  set: (v: boolean) => settingsStore.updateSetting('qwenAsrSemanticPunctuationEnabled', v)
-})
-
-const qwenAsrNativePolish = computed({
-  get: () => settingsStore.settings.qwenAsrNativePolish,
-  set: (v: boolean) => settingsStore.updateSetting('qwenAsrNativePolish', v)
-})
+const enableAsrContext = useSetting('enableAsrContext')
+const qwenAsrVocabularyId = useSetting('qwenAsrVocabularyId')
+const qwenAsrHotwordWeight = useSetting('qwenAsrHotwordWeight')
+const qwenAsrSemanticPunctuationEnabled = useSetting('qwenAsrSemanticPunctuationEnabled')
+const qwenAsrNativePolish = useSetting('qwenAsrNativePolish')
 
 const qwenAsrMaxSentenceSilenceMs = computed({
   get: () => settingsStore.settings.qwenAsrMaxSentenceSilenceMs,
   set: (v: number | null) => settingsStore.updateSetting('qwenAsrMaxSentenceSilenceMs', v ?? 1300)
 })
 
-const qwenAsrHeartbeat = computed({
-  get: () => settingsStore.settings.qwenAsrHeartbeat,
-  set: (v: boolean) => settingsStore.updateSetting('qwenAsrHeartbeat', v)
-})
+const qwenAsrHeartbeat = useSetting('qwenAsrHeartbeat')
 
 
 

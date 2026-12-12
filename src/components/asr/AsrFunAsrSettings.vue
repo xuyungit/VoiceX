@@ -5,32 +5,17 @@ import { isAsrDictionaryEnabled } from '../../utils/asrDictionary'
 import AsrModelSelect from './AsrModelSelect.vue'
 import { NInput, NSelect, NTag, NAlert } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
-import { useSettingsStore } from '../../stores/settings'
+import { useSetting, useSettingsStore } from '../../stores/settings'
 import SettingsSection from '../settings/SettingsSection.vue'
 import SettingRow from '../settings/SettingRow.vue'
 
 const settingsStore = useSettingsStore()
 const { t } = useI18n()
 
-const funasrApiKey = computed({
-  get: () => settingsStore.settings.funasrApiKey,
-  set: (v: string) => settingsStore.updateSetting('funasrApiKey', v)
-})
-
-const funasrModel = computed({
-  get: () => settingsStore.settings.funasrModel,
-  set: (v: string) => settingsStore.updateSetting('funasrModel', v)
-})
-
-const funasrWsUrl = computed({
-  get: () => settingsStore.settings.funasrWsUrl,
-  set: (v: string) => settingsStore.updateSetting('funasrWsUrl', v)
-})
-
-const funasrLanguage = computed({
-  get: () => settingsStore.settings.funasrLanguage,
-  set: (v: string) => settingsStore.updateSetting('funasrLanguage', v)
-})
+const funasrApiKey = useSetting('funasrApiKey')
+const funasrModel = useSetting('funasrModel')
+const funasrWsUrl = useSetting('funasrWsUrl')
+const funasrLanguage = useSetting('funasrLanguage')
 
 // 用户词典是否非空（全局配置，来自 Dictionary.vue）
 const hasDictionary = computed(() => {

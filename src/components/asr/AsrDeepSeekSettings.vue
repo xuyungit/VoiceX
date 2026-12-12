@@ -1,16 +1,11 @@
 <script setup lang="ts">
-import { computed } from 'vue'
 import { NInput } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
-import { useSettingsStore } from '../../stores/settings'
+import { useSetting } from '../../stores/settings'
 import SettingsSection from '../settings/SettingsSection.vue'
 import SettingRow from '../settings/SettingRow.vue'
-const settings = useSettingsStore()
 const { t } = useI18n()
-const key = computed({
-  get: () => settings.settings.llmDeepseekApiKey,
-  set: (value: string) => settings.updateSetting('llmDeepseekApiKey', value)
-})
+const key = useSetting('llmDeepseekApiKey')
 </script>
 <template>
   <SettingsSection :title="t('asr.deepseekConfiguration')" :help="t('asr.deepseekConfigurationSub')">

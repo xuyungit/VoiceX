@@ -3,32 +3,16 @@ import { computed } from 'vue'
 import AsrModelSelect from './AsrModelSelect.vue'
 import { NInput, NSelect } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
-import { useSettingsStore } from '../../stores/settings'
+import { useSetting } from '../../stores/settings'
 import SettingsSection from '../settings/SettingsSection.vue'
 import SettingRow from '../settings/SettingRow.vue'
 
-const settingsStore = useSettingsStore()
 const { t } = useI18n()
 
-const mimoApiKey = computed({
-  get: () => settingsStore.settings.mimoApiKey,
-  set: (v: string) => settingsStore.updateSetting('mimoApiKey', v)
-})
-
-const mimoModel = computed({
-  get: () => settingsStore.settings.mimoModel,
-  set: (v: string) => settingsStore.updateSetting('mimoModel', v)
-})
-
-const mimoBaseUrl = computed({
-  get: () => settingsStore.settings.mimoBaseUrl,
-  set: (v: string) => settingsStore.updateSetting('mimoBaseUrl', v)
-})
-
-const mimoLanguage = computed({
-  get: () => settingsStore.settings.mimoLanguage,
-  set: (v: 'auto' | 'zh' | 'en' | '') => settingsStore.updateSetting('mimoLanguage', v)
-})
+const mimoApiKey = useSetting('mimoApiKey')
+const mimoModel = useSetting('mimoModel')
+const mimoBaseUrl = useSetting('mimoBaseUrl')
+const mimoLanguage = useSetting('mimoLanguage')
 
 const mimoLanguageOptions = computed(() => [
   { label: t('asr.mimoLanguageAuto'), value: 'auto' },

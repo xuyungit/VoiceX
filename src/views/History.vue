@@ -6,7 +6,7 @@ import { useI18n } from 'vue-i18n'
 import { useHistoryStore, finalText, type HistoryRecord, type HistoryRecordType } from '../stores/history'
 import { usePostEditStore } from '../stores/postEdit'
 import { useSyncStore } from '../stores/sync'
-import { useSettingsStore } from '../stores/settings'
+import { useSetting, useSettingsStore } from '../stores/settings'
 import { trimTrailingPunctuation } from '../utils/text'
 import ReTranscribeDialog from '../components/ReTranscribeDialog.vue'
 import HistoryTranslationDialog from '../components/HistoryTranslationDialog.vue'
@@ -136,15 +136,8 @@ const retentionOptions = computed(() => [
   { label: t('common.days', { count: 7 }), value: 7 }
 ])
 
-const textRetention = computed({
-  get: () => settingsStore.settings.textRetentionDays,
-  set: (v: number) => settingsStore.updateSetting('textRetentionDays', v)
-})
-
-const audioRetention = computed({
-  get: () => settingsStore.settings.audioRetentionDays,
-  set: (v: number) => settingsStore.updateSetting('audioRetentionDays', v)
-})
+const textRetention = useSetting('textRetentionDays')
+const audioRetention = useSetting('audioRetentionDays')
 
 function retentionLabel(days: number) {
   return retentionOptions.value.find(option => option.value === days)?.label ?? t('common.days', { count: days })

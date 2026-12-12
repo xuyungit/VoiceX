@@ -2,37 +2,18 @@
 import { computed } from 'vue'
 import { NInput, NInputNumber, NSelect } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
-import { useSettingsStore } from '../../stores/settings'
+import { useSetting, useSettingsStore } from '../../stores/settings'
 import SettingsSection from '../settings/SettingsSection.vue'
 import SettingRow from '../settings/SettingRow.vue'
 
 const settingsStore = useSettingsStore()
 const { t } = useI18n()
 
-const googleSttApiKey = computed({
-  get: () => settingsStore.settings.googleSttApiKey,
-  set: (v: string) => settingsStore.updateSetting('googleSttApiKey', v)
-})
-
-const googleSttProjectId = computed({
-  get: () => settingsStore.settings.googleSttProjectId,
-  set: (v: string) => settingsStore.updateSetting('googleSttProjectId', v)
-})
-
-const googleSttLocation = computed({
-  get: () => settingsStore.settings.googleSttLocation,
-  set: (v: string) => settingsStore.updateSetting('googleSttLocation', v)
-})
-
-const googleSttLanguageCode = computed({
-  get: () => settingsStore.settings.googleSttLanguageCode,
-  set: (v: string) => settingsStore.updateSetting('googleSttLanguageCode', v)
-})
-
-const googleSttEndpointing = computed({
-  get: () => settingsStore.settings.googleSttEndpointing,
-  set: (v: 'supershort' | 'short' | 'standard') => settingsStore.updateSetting('googleSttEndpointing', v)
-})
+const googleSttApiKey = useSetting('googleSttApiKey')
+const googleSttProjectId = useSetting('googleSttProjectId')
+const googleSttLocation = useSetting('googleSttLocation')
+const googleSttLanguageCode = useSetting('googleSttLanguageCode')
+const googleSttEndpointing = useSetting('googleSttEndpointing')
 
 const googleSttPhraseBoost = computed({
   get: () => settingsStore.settings.googleSttPhraseBoost,

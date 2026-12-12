@@ -2,14 +2,13 @@
 import { computed } from 'vue'
 import { NButton, NCheckbox, NInput, NInputNumber, NSelect } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
-import { useSettingsStore } from '../../stores/settings'
+import { useSetting, useSettingsStore } from '../../stores/settings'
 import type { LocalAsrStatus } from '../../types/asr'
 import {
   buildColiLanguageOptions,
   buildColiPostRecordingRefineOptions,
   buildColiRecognitionModeOptions,
   normalizeColiPostRecordingRefine,
-  type ColiLanguage,
 } from '../../utils/providerOptions'
 import SettingsSection from '../settings/SettingsSection.vue'
 import SettingRow from '../settings/SettingRow.vue'
@@ -27,25 +26,10 @@ const emit = defineEmits<{
 const settingsStore = useSettingsStore()
 const { t } = useI18n()
 
-const coliCommandPath = computed({
-  get: () => settingsStore.settings.coliCommandPath,
-  set: (v: string) => settingsStore.updateSetting('coliCommandPath', v)
-})
-
-const coliSensevoiceModelPath = computed({
-  get: () => settingsStore.settings.coliSensevoiceModelPath,
-  set: (v: string) => settingsStore.updateSetting('coliSensevoiceModelPath', v)
-})
-
-const coliLanguage = computed({
-  get: () => settingsStore.settings.coliLanguage,
-  set: (v: ColiLanguage) => settingsStore.updateSetting('coliLanguage', v)
-})
-
-const coliUseVad = computed({
-  get: () => settingsStore.settings.coliUseVad,
-  set: (v: boolean) => settingsStore.updateSetting('coliUseVad', v)
-})
+const coliCommandPath = useSetting('coliCommandPath')
+const coliSensevoiceModelPath = useSetting('coliSensevoiceModelPath')
+const coliLanguage = useSetting('coliLanguage')
+const coliUseVad = useSetting('coliUseVad')
 
 const coliAsrIntervalMs = computed({
   get: () => settingsStore.settings.coliAsrIntervalMs,

@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import AsrModelSelect from './AsrModelSelect.vue'
 import { NInput, NSelect } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
-import { useSettingsStore } from '../../stores/settings'
+import { useSetting, useSettingsStore } from '../../stores/settings'
 import {
   buildElevenLabsPostRecordingRefineOptions,
   buildElevenLabsRecognitionModeOptions,
@@ -15,10 +15,7 @@ import SettingRow from '../settings/SettingRow.vue'
 const settingsStore = useSettingsStore()
 const { t } = useI18n()
 
-const elevenlabsApiKey = computed({
-  get: () => settingsStore.settings.elevenlabsApiKey,
-  set: (value: string) => settingsStore.updateSetting('elevenlabsApiKey', value)
-})
+const elevenlabsApiKey = useSetting('elevenlabsApiKey')
 
 const elevenlabsRecognitionMode = computed({
   get: () => settingsStore.settings.elevenlabsRecognitionMode,
@@ -44,20 +41,9 @@ const elevenlabsPostRecordingRefine = computed({
   }
 })
 
-const elevenlabsRealtimeModel = computed({
-  get: () => settingsStore.settings.elevenlabsRealtimeModel,
-  set: (value: string) => settingsStore.updateSetting('elevenlabsRealtimeModel', value)
-})
-
-const elevenlabsBatchModel = computed({
-  get: () => settingsStore.settings.elevenlabsBatchModel,
-  set: (value: string) => settingsStore.updateSetting('elevenlabsBatchModel', value)
-})
-
-const elevenlabsLanguage = computed({
-  get: () => settingsStore.settings.elevenlabsLanguage,
-  set: (value: string) => settingsStore.updateSetting('elevenlabsLanguage', value)
-})
+const elevenlabsRealtimeModel = useSetting('elevenlabsRealtimeModel')
+const elevenlabsBatchModel = useSetting('elevenlabsBatchModel')
+const elevenlabsLanguage = useSetting('elevenlabsLanguage')
 
 const recognitionModeOptions = computed(() => buildElevenLabsRecognitionModeOptions(t))
 const postRecordingRefineOptions = computed(() => buildElevenLabsPostRecordingRefineOptions(t))

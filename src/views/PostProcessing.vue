@@ -2,27 +2,16 @@
 import { computed } from 'vue'
 import { NInput, NInputNumber, NSelect, NSwitch, NButton } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
-import { useSettingsStore } from '../stores/settings'
+import { useSetting, useSettingsStore } from '../stores/settings'
 import SettingsSection from '../components/settings/SettingsSection.vue'
 import SettingRow from '../components/settings/SettingRow.vue'
 
 const settingsStore = useSettingsStore()
 const { t } = useI18n()
 
-const removeTrailingPunctuation = computed({
-  get: () => settingsStore.settings.removeTrailingPunctuation,
-  set: (v) => settingsStore.updateSetting('removeTrailingPunctuation', v)
-})
-
-const shortSentenceThreshold = computed({
-  get: () => settingsStore.settings.shortSentenceThreshold,
-  set: (v) => settingsStore.updateSetting('shortSentenceThreshold', v)
-})
-
-const removeBlankLines = computed({
-  get: () => settingsStore.settings.removeBlankLines,
-  set: (v) => settingsStore.updateSetting('removeBlankLines', v)
-})
+const removeTrailingPunctuation = useSetting('removeTrailingPunctuation')
+const shortSentenceThreshold = useSetting('shortSentenceThreshold')
+const removeBlankLines = useSetting('removeBlankLines')
 
 const matchModeOptions = computed(() => [
   { label: t('postProcessing.exactMatch'), value: 'exact' },

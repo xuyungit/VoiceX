@@ -1,29 +1,16 @@
 <script setup lang="ts">
-import { computed } from 'vue'
 import AsrModelSelect from './AsrModelSelect.vue'
 import { NInput } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
-import { useSettingsStore } from '../../stores/settings'
+import { useSetting } from '../../stores/settings'
 import SettingsSection from '../settings/SettingsSection.vue'
 import SettingRow from '../settings/SettingRow.vue'
 
-const settingsStore = useSettingsStore()
 const { t } = useI18n()
 
-const cohereApiKey = computed({
-  get: () => settingsStore.settings.cohereApiKey,
-  set: (v: string) => settingsStore.updateSetting('cohereApiKey', v)
-})
-
-const cohereModel = computed({
-  get: () => settingsStore.settings.cohereModel,
-  set: (v: string) => settingsStore.updateSetting('cohereModel', v)
-})
-
-const cohereLanguage = computed({
-  get: () => settingsStore.settings.cohereLanguage,
-  set: (v: string) => settingsStore.updateSetting('cohereLanguage', v)
-})
+const cohereApiKey = useSetting('cohereApiKey')
+const cohereModel = useSetting('cohereModel')
+const cohereLanguage = useSetting('cohereLanguage')
 </script>
 
 <template>

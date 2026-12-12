@@ -1,35 +1,18 @@
 <script setup lang="ts">
-import { computed } from 'vue'
 import { isValidSonioxEndpointDelay } from '../../utils/sonioxSettings'
 import AsrModelSelect from './AsrModelSelect.vue'
 import { NInput, NInputNumber } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
-import { useSettingsStore } from '../../stores/settings'
+import { useSetting } from '../../stores/settings'
 import SettingsSection from '../settings/SettingsSection.vue'
 import SettingRow from '../settings/SettingRow.vue'
 
-const settingsStore = useSettingsStore()
 const { t } = useI18n()
 
-const sonioxApiKey = computed({
-  get: () => settingsStore.settings.sonioxApiKey,
-  set: (v: string) => settingsStore.updateSetting('sonioxApiKey', v)
-})
-
-const sonioxModel = computed({
-  get: () => settingsStore.settings.sonioxModel,
-  set: (v: string) => settingsStore.updateSetting('sonioxModel', v)
-})
-
-const sonioxLanguage = computed({
-  get: () => settingsStore.settings.sonioxLanguage,
-  set: (v: string) => settingsStore.updateSetting('sonioxLanguage', v)
-})
-
-const sonioxMaxEndpointDelayMs = computed({
-  get: () => settingsStore.settings.sonioxMaxEndpointDelayMs,
-  set: (v: number | null) => settingsStore.updateSetting('sonioxMaxEndpointDelayMs', v)
-})
+const sonioxApiKey = useSetting('sonioxApiKey')
+const sonioxModel = useSetting('sonioxModel')
+const sonioxLanguage = useSetting('sonioxLanguage')
+const sonioxMaxEndpointDelayMs = useSetting('sonioxMaxEndpointDelayMs')
 </script>
 
 <template>

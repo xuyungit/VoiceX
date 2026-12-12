@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { NInput, NSwitch, NButton, NSelect, NTabs, NTabPane, NTooltip, useDialog } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
 import type { ResolvedLocale } from '../i18n'
-import { useSettingsStore, type AppSettings, type CustomLlmEndpoint } from '../stores/settings'
+import { useSetting, useSettingsStore, type CustomLlmEndpoint } from '../stores/settings'
 import { buildModelCacheKey, shouldAutoFetchModels, useLlmModelCacheStore } from '../stores/llmModels'
 import llmModels from '../shared/llmModels.json'
 import { getDefaultPrompt } from '../utils/llmPrompts'
@@ -59,63 +59,25 @@ const providerOptions = computed(() =>
 const apiModeOptions = computed(() => buildLlmApiModeOptions(t))
 
 // Common settings
-const enableLlmCorrection = computed({
-  get: () => settingsStore.settings.enableLlmCorrection,
-  set: (v: boolean) => settingsStore.updateSetting('enableLlmCorrection', v)
-})
-
-const llmProviderType = computed({
-  get: () => settingsStore.settings.llmProviderType,
-  set: (v: AppSettings['llmProviderType']) => settingsStore.updateSetting('llmProviderType', v)
-})
-
-const llmPromptTemplate = computed({
-  get: () => settingsStore.settings.llmPromptTemplate,
-  set: (v: string) => settingsStore.updateSetting('llmPromptTemplate', v)
-})
-
-const translationPromptTemplate = computed({
-  get: () => settingsStore.settings.translationPromptTemplate,
-  set: (v: string) => settingsStore.updateSetting('translationPromptTemplate', v)
-})
-
-const enableLlmHistoryContext = computed({
-  get: () => settingsStore.settings.enableLlmHistoryContext,
-  set: (v: boolean) => settingsStore.updateSetting('enableLlmHistoryContext', v)
-})
-
-const translationEnabled = computed({
-  get: () => settingsStore.settings.translationEnabled,
-  set: (v: boolean) => settingsStore.updateSetting('translationEnabled', v)
-})
+const enableLlmCorrection = useSetting('enableLlmCorrection')
+const llmProviderType = useSetting('llmProviderType')
+const llmPromptTemplate = useSetting('llmPromptTemplate')
+const translationPromptTemplate = useSetting('translationPromptTemplate')
+const enableLlmHistoryContext = useSetting('enableLlmHistoryContext')
+const translationEnabled = useSetting('translationEnabled')
 
 // Volcengine-specific
-const llmVolcengineBaseUrl = computed({
-  get: () => settingsStore.settings.llmVolcengineBaseUrl,
-  set: (v: string) => settingsStore.updateSetting('llmVolcengineBaseUrl', v)
-})
-const llmVolcengineApiKey = computed({
-  get: () => settingsStore.settings.llmVolcengineApiKey,
-  set: (v: string) => settingsStore.updateSetting('llmVolcengineApiKey', v)
-})
+const llmVolcengineBaseUrl = useSetting('llmVolcengineBaseUrl')
+const llmVolcengineApiKey = useSetting('llmVolcengineApiKey')
 const llmVolcengineReasoningEffort = computed({
   get: () => settingsStore.settings.llmVolcengineReasoningEffort ?? '',
   set: (v: string) => settingsStore.updateSetting('llmVolcengineReasoningEffort', v || null)
 })
 
 // OpenAI-specific
-const llmOpenaiBaseUrl = computed({
-  get: () => settingsStore.settings.llmOpenaiBaseUrl,
-  set: (v: string) => settingsStore.updateSetting('llmOpenaiBaseUrl', v)
-})
-const llmOpenaiApiKey = computed({
-  get: () => settingsStore.settings.llmOpenaiApiKey,
-  set: (v: string) => settingsStore.updateSetting('llmOpenaiApiKey', v)
-})
-const llmOpenaiServiceTier = computed({
-  get: () => settingsStore.settings.llmOpenaiServiceTier,
-  set: (v: AppSettings['llmOpenaiServiceTier']) => settingsStore.updateSetting('llmOpenaiServiceTier', v)
-})
+const llmOpenaiBaseUrl = useSetting('llmOpenaiBaseUrl')
+const llmOpenaiApiKey = useSetting('llmOpenaiApiKey')
+const llmOpenaiServiceTier = useSetting('llmOpenaiServiceTier')
 const openaiServiceTierOptions = computed(() => [
   { label: t('llm.openaiServiceTierStandard'), value: 'default' },
   { label: t('llm.openaiServiceTierFast'), value: 'fast' }
@@ -126,52 +88,31 @@ const llmOpenaiReasoningEffort = computed({
 })
 
 // Qwen-specific
-const llmQwenBaseUrl = computed({
-  get: () => settingsStore.settings.llmQwenBaseUrl,
-  set: (v: string) => settingsStore.updateSetting('llmQwenBaseUrl', v)
-})
-const llmQwenApiKey = computed({
-  get: () => settingsStore.settings.llmQwenApiKey,
-  set: (v: string) => settingsStore.updateSetting('llmQwenApiKey', v)
-})
+const llmQwenBaseUrl = useSetting('llmQwenBaseUrl')
+const llmQwenApiKey = useSetting('llmQwenApiKey')
 const llmQwenReasoningEffort = computed({
   get: () => settingsStore.settings.llmQwenReasoningEffort ?? '',
   set: (v: string) => settingsStore.updateSetting('llmQwenReasoningEffort', v || null)
 })
 
 // DeepSeek-specific
-const llmDeepseekBaseUrl = computed({
-  get: () => settingsStore.settings.llmDeepseekBaseUrl,
-  set: (v: string) => settingsStore.updateSetting('llmDeepseekBaseUrl', v)
-})
-const llmDeepseekApiKey = computed({
-  get: () => settingsStore.settings.llmDeepseekApiKey,
-  set: (v: string) => settingsStore.updateSetting('llmDeepseekApiKey', v)
-})
+const llmDeepseekBaseUrl = useSetting('llmDeepseekBaseUrl')
+const llmDeepseekApiKey = useSetting('llmDeepseekApiKey')
 const llmDeepseekReasoningEffort = computed({
   get: () => settingsStore.settings.llmDeepseekReasoningEffort ?? '',
   set: (v: string) => settingsStore.updateSetting('llmDeepseekReasoningEffort', v || null)
 })
 
 // Gemini-specific (Google's official API)
-const llmGeminiApiKey = computed({
-  get: () => settingsStore.settings.llmGeminiApiKey,
-  set: (v: string) => settingsStore.updateSetting('llmGeminiApiKey', v)
-})
+const llmGeminiApiKey = useSetting('llmGeminiApiKey')
 const llmGeminiReasoningEffort = computed({
   get: () => settingsStore.settings.llmGeminiReasoningEffort ?? '',
   set: (v: string) => settingsStore.updateSetting('llmGeminiReasoningEffort', v || null)
 })
 
 // Anthropic-specific
-const llmAnthropicBaseUrl = computed({
-  get: () => settingsStore.settings.llmAnthropicBaseUrl,
-  set: (v: string) => settingsStore.updateSetting('llmAnthropicBaseUrl', v)
-})
-const llmAnthropicApiKey = computed({
-  get: () => settingsStore.settings.llmAnthropicApiKey,
-  set: (v: string) => settingsStore.updateSetting('llmAnthropicApiKey', v)
-})
+const llmAnthropicBaseUrl = useSetting('llmAnthropicBaseUrl')
+const llmAnthropicApiKey = useSetting('llmAnthropicApiKey')
 const llmAnthropicReasoningEffort = computed({
   get: () => settingsStore.settings.llmAnthropicReasoningEffort ?? '',
   set: (v: string) => settingsStore.updateSetting('llmAnthropicReasoningEffort', v || null)

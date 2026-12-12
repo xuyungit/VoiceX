@@ -2,7 +2,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { NInput, NButton, NDataTable, NTag, NSpace, NCard, NText, NDivider, useMessage } from 'naive-ui'
 import { invoke } from '@tauri-apps/api/core'
-import { useSettingsStore, type HotwordSyncResult } from '../stores/settings'
+import { useSetting, useSettingsStore, type HotwordSyncResult } from '../stores/settings'
 
 const settingsStore = useSettingsStore()
 const message = useMessage()
@@ -10,20 +10,9 @@ const isSyncing = ref(false)
 const isLoadingTables = ref(false)
 const remoteTables = ref<any[]>([])
 
-const volcAccessKey = computed({
-  get: () => settingsStore.settings.volcAccessKey,
-  set: (v) => settingsStore.updateSetting('volcAccessKey', v)
-})
-
-const volcSecretKey = computed({
-  get: () => settingsStore.settings.volcSecretKey,
-  set: (v) => settingsStore.updateSetting('volcSecretKey', v)
-})
-
-const volcAppId = computed({
-  get: () => settingsStore.settings.volcAppId,
-  set: (v) => settingsStore.updateSetting('volcAppId', v)
-})
+const volcAccessKey = useSetting('volcAccessKey')
+const volcSecretKey = useSetting('volcSecretKey')
+const volcAppId = useSetting('volcAppId')
 
 const localUpdatedAt = computed(() => settingsStore.settings.localHotwordUpdatedAt || 'Never')
 const remoteUpdatedAt = computed(() => settingsStore.settings.remoteHotwordUpdatedAt || 'Never')

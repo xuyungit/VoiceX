@@ -5,7 +5,7 @@ import { openUrl } from '@tauri-apps/plugin-opener'
 import { NButton, NSwitch, useMessage } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
 import appIcon from '../../src-tauri/icons/128x128@2x.png'
-import { useSettingsStore } from '../stores/settings'
+import { useSetting } from '../stores/settings'
 import { useUpdatesStore, UPDATE_ERROR_CODES, type ReleaseNoteEntry } from '../stores/updates'
 import SettingsSection from '../components/settings/SettingsSection.vue'
 import SettingRow from '../components/settings/SettingRow.vue'
@@ -32,15 +32,11 @@ const version = ref('—')
 const buildProfile = ref('—')
 const commit = ref('—')
 const builtAt = ref('—')
-const settingsStore = useSettingsStore()
 const updatesStore = useUpdatesStore()
 const message = useMessage()
 const { t, locale } = useI18n()
 
-const enableDiagnostics = computed({
-  get: () => settingsStore.settings.enableDiagnostics,
-  set: (v: boolean) => settingsStore.updateSetting('enableDiagnostics', v)
-})
+const enableDiagnostics = useSetting('enableDiagnostics')
 
 const versionBadge = computed(() => {
   if (!version.value || version.value === '—') return ''
@@ -75,10 +71,7 @@ const builtAtLabel = computed(() => {
   return formatTime(seconds)
 })
 
-const autoCheckUpdates = computed({
-  get: () => settingsStore.settings.autoCheckUpdates,
-  set: (v: boolean) => settingsStore.updateSetting('autoCheckUpdates', v)
-})
+const autoCheckUpdates = useSetting('autoCheckUpdates')
 
 const update = computed(() => updatesStore.status)
 const available = computed(() => update.value?.available ?? null)

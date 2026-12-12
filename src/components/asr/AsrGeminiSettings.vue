@@ -4,7 +4,7 @@ import AsrModelSelect from './AsrModelSelect.vue'
 import { findAsrModel } from '../../utils/asrModels'
 import { NInput, NSelect } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
-import { useSettingsStore } from '../../stores/settings'
+import { useSetting, useSettingsStore } from '../../stores/settings'
 import { buildBatchCapableRecognitionModeOptions, buildPostRecordingBatchRefineOptions, normalizeBatchCapablePostRecordingRefine } from '../../utils/providerOptions'
 import SettingsSection from '../settings/SettingsSection.vue'
 import SettingRow from '../settings/SettingRow.vue'
@@ -12,20 +12,9 @@ import SettingRow from '../settings/SettingRow.vue'
 const settingsStore = useSettingsStore()
 const { t } = useI18n()
 
-const geminiApiKey = computed({
-  get: () => settingsStore.settings.geminiApiKey,
-  set: (v: string) => settingsStore.updateSetting('geminiApiKey', v)
-})
-
-const geminiModel = computed({
-  get: () => settingsStore.settings.geminiModel,
-  set: (v: string) => settingsStore.updateSetting('geminiModel', v)
-})
-
-const geminiLiveModel = computed({
-  get: () => settingsStore.settings.geminiLiveModel,
-  set: (v: string) => settingsStore.updateSetting('geminiLiveModel', v)
-})
+const geminiApiKey = useSetting('geminiApiKey')
+const geminiModel = useSetting('geminiModel')
+const geminiLiveModel = useSetting('geminiLiveModel')
 
 const recognitionMode = computed({
   get: () => settingsStore.settings.geminiRecognitionMode,
@@ -34,10 +23,7 @@ const recognitionMode = computed({
     settingsStore.updateSetting('geminiPostRecordingRefine', normalizeBatchCapablePostRecordingRefine(v, settingsStore.settings.geminiPostRecordingRefine))
   }
 })
-const postRecordingRefine = computed({
-  get: () => settingsStore.settings.geminiPostRecordingRefine,
-  set: (v: 'off' | 'batch_refine') => settingsStore.updateSetting('geminiPostRecordingRefine', v)
-})
+const postRecordingRefine = useSetting('geminiPostRecordingRefine')
 const modeOptions = computed(() => buildBatchCapableRecognitionModeOptions(t))
 const refineOptions = computed(() => buildPostRecordingBatchRefineOptions(t))
 const liveModel = computed(() => findAsrModel('gemini-live', geminiLiveModel.value))
@@ -65,10 +51,7 @@ const languageNote = computed(() => {
   return batchTranscription.value ? 'asr.geminiTranscribeLanguageNote' : 'asr.geminiLanguageNote'
 })
 
-const geminiLanguage = computed({
-  get: () => settingsStore.settings.geminiLanguage,
-  set: (v: 'auto' | 'zh' | 'en' | 'zh-en') => settingsStore.updateSetting('geminiLanguage', v)
-})
+const geminiLanguage = useSetting('geminiLanguage')
 
 const geminiLanguageOptions = computed(() => [
   { label: t('asr.geminiLanguageAuto'), value: 'auto' },

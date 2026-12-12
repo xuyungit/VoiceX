@@ -2,32 +2,17 @@
 import { computed } from 'vue'
 import { NCheckbox, NInput, NInputNumber, NSelect } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
-import { useSettingsStore } from '../../stores/settings'
+import { useSetting, useSettingsStore } from '../../stores/settings'
 import SettingsSection from '../settings/SettingsSection.vue'
 import SettingRow from '../settings/SettingRow.vue'
 
 const settingsStore = useSettingsStore()
 const { t } = useI18n()
 
-const asrAppKey = computed({
-  get: () => settingsStore.settings.asrAppKey,
-  set: (v: string) => settingsStore.updateSetting('asrAppKey', v)
-})
-
-const asrAccessKey = computed({
-  get: () => settingsStore.settings.asrAccessKey,
-  set: (v: string) => settingsStore.updateSetting('asrAccessKey', v)
-})
-
-const asrResourceId = computed({
-  get: () => settingsStore.settings.asrResourceId,
-  set: (v: string) => settingsStore.updateSetting('asrResourceId', v)
-})
-
-const asrWsUrl = computed({
-  get: () => settingsStore.settings.asrWsUrl,
-  set: (v: string) => settingsStore.updateSetting('asrWsUrl', v)
-})
+const asrAppKey = useSetting('asrAppKey')
+const asrAccessKey = useSetting('asrAccessKey')
+const asrResourceId = useSetting('asrResourceId')
+const asrWsUrl = useSetting('asrWsUrl')
 
 const recognitionModeOptions = computed(() => [
   { label: t('asr.recognitionModeRealtime'), value: 'realtime_async' },
@@ -55,20 +40,9 @@ const recognitionMode = computed({
   }
 })
 
-const enableDdc = computed({
-  get: () => settingsStore.settings.enableDdc,
-  set: (v: boolean) => settingsStore.updateSetting('enableDdc', v)
-})
-
-const endWindowSize = computed({
-  get: () => settingsStore.settings.endWindowSize,
-  set: (v: number | null) => settingsStore.updateSetting('endWindowSize', v)
-})
-
-const forceToSpeechTime = computed({
-  get: () => settingsStore.settings.forceToSpeechTime,
-  set: (v: number | null) => settingsStore.updateSetting('forceToSpeechTime', v)
-})
+const enableDdc = useSetting('enableDdc')
+const endWindowSize = useSetting('endWindowSize')
+const forceToSpeechTime = useSetting('forceToSpeechTime')
 </script>
 
 <template>

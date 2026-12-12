@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { NButton, NSelect, NInputNumber, NCheckbox, NSwitch, NTooltip } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
-import { useSettingsStore, type AppSettings } from '../stores/settings'
+import { useSetting, useSettingsStore, type AppSettings } from '../stores/settings'
 import { usePostEditStore } from '../stores/postEdit'
 import { formatDictationHotkey } from '../utils/hotkey'
 import type { OutputMuteStatus } from '../utils/outputMute'
@@ -77,20 +77,14 @@ watch(() => postEditStore.settings?.mode, () => { if (showPostEditDiagnostics) v
 const loadingRecentTargetApps = ref(false)
 let unlistenRecentTargetApps: UnlistenFn | null = null
 
-const textInjectionMode = computed({
-  get: () => settingsStore.settings.textInjectionMode,
-  set: (v: TextInjectionModeValue) => settingsStore.updateSetting('textInjectionMode', v)
-})
+const textInjectionMode = useSetting('textInjectionMode')
 
 const injectionOptions = computed(() => [
   { label: t('input.pasteboard'), value: 'pasteboard' },
   { label: t('input.typing'), value: 'typing' }
 ])
 
-const translationTriggerMode = computed({
-  get: () => settingsStore.settings.translationTriggerMode,
-  set: (v: 'double_tap' | 'off') => settingsStore.updateSetting('translationTriggerMode', v)
-})
+const translationTriggerMode = useSetting('translationTriggerMode')
 
 const doubleTapWindowMs = computed({
   get: () => settingsStore.settings.doubleTapWindowMs,
@@ -100,10 +94,7 @@ const doubleTapWindowMs = computed({
   }
 })
 
-const translationEnabled = computed({
-  get: () => settingsStore.settings.translationEnabled,
-  set: (v: boolean) => settingsStore.updateSetting('translationEnabled', v)
-})
+const translationEnabled = useSetting('translationEnabled')
 
 // Mirrors can_open_double_tap_window in src-tauri/src/state.rs: the double tap
 // only does something when translation is on and bound to it.
@@ -132,10 +123,7 @@ const maxRecordingOptions = computed(() => [
   { label: t('asr.thirtyMinutes'), value: 30 }
 ])
 
-const maxRecordingMinutes = computed({
-  get: () => settingsStore.settings.maxRecordingMinutes,
-  set: (v: number) => settingsStore.updateSetting('maxRecordingMinutes', v)
-})
+const maxRecordingMinutes = useSetting('maxRecordingMinutes')
 
 const hudTransparent = computed({
   get: () => settingsStore.settings.hudTransparent,
@@ -150,12 +138,7 @@ const outputMuteQueryError = ref<string | null>(null)
 let unlistenOutputMute: UnlistenFn | null = null
 let inputSettingsDisposed = false
 
-const playRecordingReadySound = computed({
-  get: () => settingsStore.settings.playRecordingReadySound,
-  set: (v) => {
-    settingsStore.updateSetting('playRecordingReadySound', v)
-  }
-})
+const playRecordingReadySound = useSetting('playRecordingReadySound')
 
 const muteOutputWhileRecording = computed({
   get: () => settingsStore.settings.muteOutputWhileRecording,

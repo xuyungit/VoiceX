@@ -5,7 +5,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { NButton, NInput, NSelect, NSlider, NSwitch, NTooltip, type SelectOption } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { useSettingsStore } from '../stores/settings'
+import { useSetting, useSettingsStore } from '../stores/settings'
 import { formatHotkey } from '../utils/hotkey'
 import { buildLlmProviderOptions, selectedLlmLabel } from '../utils/llmOptions'
 import { getDefaultPrompt, isBuiltInDefaultPrompt } from '../utils/llmPrompts'
@@ -219,62 +219,20 @@ const volcTtsModel = computed({
   }
 })
 
-const volcTtsPitchV3 = computed({
-  get: () => settingsStore.settings.volcTtsPitchV3,
-  set: (value: number) => settingsStore.updateSetting('volcTtsPitchV3', value)
-})
-
-const volcTtsInstructionV3 = computed({
-  get: () => settingsStore.settings.volcTtsInstructionV3,
-  set: (value: string) => settingsStore.updateSetting('volcTtsInstructionV3', value)
-})
-
-const volcTtsApiKey = computed({
-  get: () => settingsStore.settings.volcTtsApiKey,
-  set: (value: string) => settingsStore.updateSetting('volcTtsApiKey', value)
-})
-
-const volcTtsResourceId = computed({
-  get: () => settingsStore.settings.volcTtsResourceId,
-  set: (value: string) => settingsStore.updateSetting('volcTtsResourceId', value)
-})
-
-const aliyunTtsApiKey = computed({
-  get: () => settingsStore.settings.aliyunTtsApiKey,
-  set: (value: string) => settingsStore.updateSetting('aliyunTtsApiKey', value)
-})
-
-const deepseekApiKey = computed({
-  get: () => settingsStore.settings.llmDeepseekApiKey,
-  set: (value: string) => settingsStore.updateSetting('llmDeepseekApiKey', value)
-})
-
-const mimoTtsApiKey = computed({
-  get: () => settingsStore.settings.mimoTtsApiKey,
-  set: (value: string) => settingsStore.updateSetting('mimoTtsApiKey', value)
-})
-
-const aliyunTtsInstruction = computed({
-  get: () => settingsStore.settings.aliyunTtsInstruction,
-  set: (value: string) => settingsStore.updateSetting('aliyunTtsInstruction', value)
-})
+const volcTtsPitchV3 = useSetting('volcTtsPitchV3')
+const volcTtsInstructionV3 = useSetting('volcTtsInstructionV3')
+const volcTtsApiKey = useSetting('volcTtsApiKey')
+const volcTtsResourceId = useSetting('volcTtsResourceId')
+const aliyunTtsApiKey = useSetting('aliyunTtsApiKey')
+const deepseekApiKey = useSetting('llmDeepseekApiKey')
+const mimoTtsApiKey = useSetting('mimoTtsApiKey')
+const aliyunTtsInstruction = useSetting('aliyunTtsInstruction')
 
 const aliyunAcceptsInstruction = computed(() => aliyunModelSpec(settingsStore.settings.aliyunTtsModel).instruction)
 
-const mimoTtsInstruction = computed({
-  get: () => settingsStore.settings.mimoTtsInstruction,
-  set: (value: string) => settingsStore.updateSetting('mimoTtsInstruction', value)
-})
-
-const azureTtsApiKey = computed({
-  get: () => settingsStore.settings.azureTtsApiKey,
-  set: (value: string) => settingsStore.updateSetting('azureTtsApiKey', value)
-})
-
-const azureTtsRegion = computed({
-  get: () => settingsStore.settings.azureTtsRegion,
-  set: (value: string) => settingsStore.updateSetting('azureTtsRegion', value)
-})
+const mimoTtsInstruction = useSetting('mimoTtsInstruction')
+const azureTtsApiKey = useSetting('azureTtsApiKey')
+const azureTtsRegion = useSetting('azureTtsRegion')
 
 const rateMultiplier = computed({
   get: () => {
@@ -303,10 +261,7 @@ const pitchMultiplier = computed({
   set: (value: number) => settingsStore.updateSetting('systemTtsPitch', clamp(value, 0.5, 2))
 })
 
-const clipboardFallback = computed({
-  get: () => settingsStore.settings.ttsClipboardFallback,
-  set: (value: boolean) => settingsStore.updateSetting('ttsClipboardFallback', value)
-})
+const clipboardFallback = useSetting('ttsClipboardFallback')
 
 const displayHotkey = computed(
   () =>
@@ -334,14 +289,8 @@ const readingLengthOptions = computed(() => [
   { label: t('reading.lengthUnlimited'), value: 0 },
   ...readingLimits.maxCharsOptions.map(value => ({ label: `${value / 1000}K`, value }))
 ])
-const readMaxChars = computed({
-  get: () => settingsStore.settings.ttsReadMaxChars,
-  set: (value: number) => settingsStore.updateSetting('ttsReadMaxChars', value)
-})
-const translateMaxChars = computed({
-  get: () => settingsStore.settings.ttsTranslateMaxChars,
-  set: (value: number) => settingsStore.updateSetting('ttsTranslateMaxChars', value)
-})
+const readMaxChars = useSetting('ttsReadMaxChars')
+const translateMaxChars = useSetting('ttsTranslateMaxChars')
 
 type PromptLocale = Parameters<typeof getDefaultPrompt>[1]
 const resolvedLocale = computed<PromptLocale>(() => (locale.value === 'zh-CN' ? 'zh-CN' : 'en-US'))
@@ -354,10 +303,7 @@ const sourceLanguageOptions = computed(() => [
   ...languageOptions.value
 ])
 
-const clipboardWhenNoSelection = computed({
-  get: () => settingsStore.settings.ttsClipboardWhenNoSelection,
-  set: (value: boolean) => settingsStore.updateSetting('ttsClipboardWhenNoSelection', value)
-})
+const clipboardWhenNoSelection = useSetting('ttsClipboardWhenNoSelection')
 
 const translateEnabled = computed({
   get: () => settingsStore.settings.ttsTranslateEnabled,
@@ -431,50 +377,15 @@ async function clearSummaryHotkey() {
   await applySummaryHotkey()
 }
 
-const translateSourceLanguage = computed({
-  get: () => settingsStore.settings.ttsTranslateSourceLanguage,
-  set: (value: string) => settingsStore.updateSetting('ttsTranslateSourceLanguage', value)
-})
-
-const translateTargetLanguage = computed({
-  get: () => settingsStore.settings.ttsTranslateTargetLanguage,
-  set: (value: string) => settingsStore.updateSetting('ttsTranslateTargetLanguage', value)
-})
-
-const translatePromptTemplate = computed({
-  get: () => settingsStore.settings.ttsTranslatePromptTemplate,
-  set: (value: string) => settingsStore.updateSetting('ttsTranslatePromptTemplate', value)
-})
-
-const translateCopyToClipboard = computed({
-  get: () => settingsStore.settings.ttsTranslateCopyToClipboard,
-  set: (value: boolean) => settingsStore.updateSetting('ttsTranslateCopyToClipboard', value)
-})
-
-const translateSaveHistory = computed({
-  get: () => settingsStore.settings.ttsTranslateSaveHistory,
-  set: (value: boolean) => settingsStore.updateSetting('ttsTranslateSaveHistory', value)
-})
-
-const captionsEnabled = computed({
-  get: () => settingsStore.settings.ttsCaptionsEnabled,
-  set: (value: boolean) => settingsStore.updateSetting('ttsCaptionsEnabled', value)
-})
-
-const ttsLlmProviderKey = computed({
-  get: () => settingsStore.settings.ttsLlmProviderKey,
-  set: (value: string) => settingsStore.updateSetting('ttsLlmProviderKey', value)
-})
-
-const preprocessEnabled = computed({
-  get: () => settingsStore.settings.ttsPreprocessEnabled,
-  set: (value: boolean) => settingsStore.updateSetting('ttsPreprocessEnabled', value)
-})
-
-const preprocessPromptTemplate = computed({
-  get: () => settingsStore.settings.ttsPreprocessPromptTemplate,
-  set: (value: string) => settingsStore.updateSetting('ttsPreprocessPromptTemplate', value)
-})
+const translateSourceLanguage = useSetting('ttsTranslateSourceLanguage')
+const translateTargetLanguage = useSetting('ttsTranslateTargetLanguage')
+const translatePromptTemplate = useSetting('ttsTranslatePromptTemplate')
+const translateCopyToClipboard = useSetting('ttsTranslateCopyToClipboard')
+const translateSaveHistory = useSetting('ttsTranslateSaveHistory')
+const captionsEnabled = useSetting('ttsCaptionsEnabled')
+const ttsLlmProviderKey = useSetting('ttsLlmProviderKey')
+const preprocessEnabled = useSetting('ttsPreprocessEnabled')
+const preprocessPromptTemplate = useSetting('ttsPreprocessPromptTemplate')
 
 // The same list as the LLM page, plus "follow": credentials and model names
 // stay there, this page only picks which one reading uses.

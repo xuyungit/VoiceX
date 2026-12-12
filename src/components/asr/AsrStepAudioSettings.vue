@@ -3,33 +3,17 @@ import { computed } from 'vue'
 import AsrModelSelect from './AsrModelSelect.vue'
 import { NInput, NSelect } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
-import { useSettingsStore } from '../../stores/settings'
+import { useSetting } from '../../stores/settings'
 import { ASR_MODEL_DEFAULTS } from '../../utils/asrModels'
 import SettingsSection from '../settings/SettingsSection.vue'
 import SettingRow from '../settings/SettingRow.vue'
 
-const settingsStore = useSettingsStore()
 const { t } = useI18n()
 
-const stepaudioApiKey = computed({
-  get: () => settingsStore.settings.stepaudioApiKey,
-  set: (v: string) => settingsStore.updateSetting('stepaudioApiKey', v)
-})
-
-const stepaudioModel = computed({
-  get: () => settingsStore.settings.stepaudioModel,
-  set: (v: string) => settingsStore.updateSetting('stepaudioModel', v)
-})
-
-const stepaudioBaseUrl = computed({
-  get: () => settingsStore.settings.stepaudioBaseUrl,
-  set: (v: string) => settingsStore.updateSetting('stepaudioBaseUrl', v)
-})
-
-const stepaudioLanguage = computed({
-  get: () => settingsStore.settings.stepaudioLanguage,
-  set: (v: 'auto' | 'zh' | 'en' | '') => settingsStore.updateSetting('stepaudioLanguage', v)
-})
+const stepaudioApiKey = useSetting('stepaudioApiKey')
+const stepaudioModel = useSetting('stepaudioModel')
+const stepaudioBaseUrl = useSetting('stepaudioBaseUrl')
+const stepaudioLanguage = useSetting('stepaudioLanguage')
 
 const stepaudioLanguageOptions = computed(() => [
   { label: t('asr.stepaudioLanguageAuto'), value: 'auto' },
