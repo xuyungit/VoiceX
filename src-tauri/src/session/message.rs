@@ -129,7 +129,7 @@ pub enum SessionMessage {
         duration_ms: Option<u64>,
         audio_path: Option<String>,
         original_for_history: Option<String>,
-        injection_version: u64,
+        injection_epoch: u64,
         intent: ProcessingIntent,
         outcome: InjectionOutcome,
         target_app: Option<crate::foreground_app::TargetAppIdentity>,

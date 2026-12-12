@@ -142,7 +142,7 @@ impl ElevenLabsRealtimeClient {
         let stream_end_started_at_reader = stream_end_started_at.clone();
         let on_event_reader = on_event.clone();
 
-        let reader_handle = tokio::spawn(async move {
+        let mut reader_handle = tokio::spawn(async move {
             let mut transcript = ElevenLabsTranscriptAccumulator::default();
             let mut last_relevant_event_at = Instant::now();
 
@@ -159,7 +159,8 @@ impl ElevenLabsRealtimeClient {
                                         .ok()
                                         .and_then(|guard| *guard);
                                     if let Some(stream_end_started_at) = stream_end_started_at {
-                                        if last_relevant_event_at > stream_end_started_at
+                                        if transcript.current_partial.is_empty()
+                                            && last_relevant_event_at > stream_end_started_at
                                             && last_relevant_event_at.elapsed()
                                                 >= Duration::from_millis(
                                                     ELEVENLABS_FINAL_IDLE_AFTER_COMMIT_MS,
@@ -170,11 +171,9 @@ impl ElevenLabsRealtimeClient {
                                         if stream_end_started_at.elapsed()
                                             >= Duration::from_millis(ELEVENLABS_FINAL_WAIT_MS)
                                         {
-                                            return Err(AsrError::ConnectionFailed(
-                                                "ElevenLabs Realtime timed out while waiting for final committed transcript"
-                                                    .to_string(),
-                                            )
-                                            .in_phase(AsrPhase::Finalizing));
+                                            return Err(AsrError::FinalTranscriptTimeout(
+                                                "ElevenLabs Realtime timed out waiting for final committed transcript".into(),
+                                            ));
                                         }
                                     }
                                     continue;
@@ -318,12 +317,13 @@ impl ElevenLabsRealtimeClient {
         }
 
         if let Some(last_chunk) = pending_chunk.take() {
-            send_audio_chunk(&mut ws_write, &last_chunk, true, previous_text.take()).await?;
-            audio_chunk_count = audio_chunk_count.saturating_add(1);
-            audio_byte_count = audio_byte_count.saturating_add(last_chunk.len() as u64);
+            // A fast server can acknowledge the commit before send returns.
             if let Ok(mut guard) = stream_end_started_at.lock() {
                 *guard = Some(Instant::now());
             }
+            send_audio_chunk(&mut ws_write, &last_chunk, true, previous_text.take()).await?;
+            audio_chunk_count = audio_chunk_count.saturating_add(1);
+            audio_byte_count = audio_byte_count.saturating_add(last_chunk.len() as u64);
         }
 
         log::info!(
@@ -334,10 +334,13 @@ impl ElevenLabsRealtimeClient {
 
         let read_result = tokio::time::timeout(
             Duration::from_millis(ELEVENLABS_FINAL_WAIT_MS + 2_000),
-            reader_handle,
+            &mut reader_handle,
         )
         .await;
 
+        if read_result.is_err() {
+            reader_handle.abort();
+        }
         let _ = ws_write.close().await;
 
         match read_result {
@@ -346,10 +349,9 @@ impl ElevenLabsRealtimeClient {
                 "ElevenLabs Realtime reader task failed: {e}"
             ))
             .in_phase(AsrPhase::Streaming)),
-            Err(_) => Err(AsrError::ConnectionFailed(
-                "ElevenLabs Realtime reader did not finish before timeout".to_string(),
-            )
-            .in_phase(AsrPhase::Finalizing)),
+            Err(_) => Err(AsrError::FinalTranscriptTimeout(
+                "ElevenLabs Realtime reader did not finish before timeout".into(),
+            )),
         }
     }
 }

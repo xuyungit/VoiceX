@@ -135,6 +135,7 @@ impl HistoryService {
         audio_path: Option<String>,
         asr_model_name: Option<String>,
         error_message: String,
+        draft: String,
         app_handle: Option<AppHandle>,
     ) {
         let settings = match storage::get_settings_cached() {
@@ -152,7 +153,7 @@ impl HistoryService {
         let record = HistoryRecord {
             id: Uuid::new_v4().to_string(),
             timestamp: Utc::now().to_rfc3339(),
-            text: String::new(),
+            text: draft,
             original_text: None,
             ai_correction_applied: false,
             llm_invoked: false,

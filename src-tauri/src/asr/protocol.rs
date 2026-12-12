@@ -15,6 +15,8 @@ pub struct AsrEvent {
     /// will not revise that part. The rest is its current hypothesis and may
     /// still change. All of `text` for a final. The HUD draws the two apart.
     pub committed_len: usize,
+    /// This cumulative segment is confirmed. More segments may follow.
+    /// The provider finishes the dictation by returning from stream_session.
     pub is_final: bool,
     /// True when server marks this as a first-pass/pre-fetch result in two-pass mode.
     pub prefetch: bool,

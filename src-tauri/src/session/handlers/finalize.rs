@@ -16,23 +16,10 @@ impl SessionController {
         duration_ms: Option<u64>,
         audio_path: Option<String>,
         original_for_history: Option<String>,
-        injection_version: u64,
         intent: ProcessingIntent,
         outcome: InjectionOutcome,
         target_app: Option<crate::foreground_app::TargetAppIdentity>,
     ) {
-        // If a newer final arrived while this injection was running, redo injection with the latest text.
-        if state.final_version > injection_version {
-            log::info!(
-                "Injection result stale (version {}), newer final {} exists; re-injecting",
-                injection_version,
-                state.final_version
-            );
-            state.injection_in_progress = false;
-            state.final_injected = false;
-            self.maybe_inject_final_state(state);
-            return;
-        }
         state.final_injected = true;
         state.injection_in_progress = false;
 
@@ -73,7 +60,6 @@ impl SessionController {
         state.session_audio_path = None;
         self.discard_session_refinement_audio_file(state, "refinement_complete");
 
-        state.injection_in_progress = false;
         if state.session_state == HotkeySessionState::Finalizing {
             match outcome {
                 InjectionOutcome::Failed => {
@@ -107,19 +93,15 @@ impl SessionController {
         if state.asr_stream_finished {
             return;
         }
-        // Fallback: use latest transcript as final if none arrived.
-        if !state.has_final_result && !state.transcript_text.is_empty() {
-            state.session_final_text = state.transcript_text.clone();
-            state.has_final_result = true;
-        }
-        log::warn!(
-            "ASR final timeout reached ({} ms); proceeding with latest text (len={}, has_final={})",
-            ASR_FINAL_WAIT_MS,
-            state.session_final_text.chars().count(),
-            state.has_final_result
-        );
-        state.asr_stream_finished = true;
-        self.maybe_inject_final_state(state);
+        let Some(config) = state.session_asr() else {
+            return;
+        };
+        let error = crate::asr::AsrError::FinalTranscriptTimeout(format!(
+            "ASR stream did not finish within {ASR_FINAL_WAIT_MS} ms of stopping"
+        ));
+        let failure = crate::asr::AsrFailure::from_error(config.provider_type, &error);
+        self.abort_asr_task();
+        self.on_asr_stream_failed_state(state, failure);
     }
 
     pub fn on_finalize_hide_ready_state(&self, state: &mut AppState) {

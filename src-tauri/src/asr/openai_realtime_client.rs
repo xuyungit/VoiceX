@@ -160,7 +160,7 @@ impl OpenAIRealtimeClient {
         let stream_end_started_at_reader = stream_end_started_at.clone();
         let pending_audio_bytes = Arc::new(Mutex::new(0usize));
         let pending_audio_bytes_reader = pending_audio_bytes.clone();
-        let reader_handle = tokio::spawn(async move {
+        let mut reader_handle = tokio::spawn(async move {
             let mut transcript = OpenAITranscriptAccumulator::default();
             let mut last_relevant_event_at = Instant::now();
 
@@ -181,8 +181,11 @@ impl OpenAIRealtimeClient {
                                     } else {
                                         stream_end_started_at
                                     };
-                                    if idle_since.elapsed()
-                                        >= Duration::from_millis(OPENAI_IDLE_AFTER_COMMIT_MS)
+                                    let waiting_for_first_item = transcript.order.is_empty()
+                                        && *pending_audio_bytes_reader.lock().unwrap()
+                                            >= OPENAI_MIN_COMMIT_AUDIO_BYTES;
+                                    if !waiting_for_first_item && transcript.all_items_complete()
+                                        && idle_since.elapsed() >= Duration::from_millis(OPENAI_IDLE_AFTER_COMMIT_MS)
                                     {
                                         break;
                                     }
@@ -330,7 +333,7 @@ impl OpenAIRealtimeClient {
 
         match tokio::time::timeout(
             Duration::from_millis(OPENAI_COMPLETION_WAIT_MS),
-            reader_handle,
+            &mut reader_handle,
         )
         .await
         {
@@ -339,12 +342,10 @@ impl OpenAIRealtimeClient {
                 "OpenAI Realtime reader task failed: {e}"
             ))),
             Err(_) => {
-                log::warn!(
-                    "OpenAI Realtime timed out waiting for stream completion ({} ms)",
-                    OPENAI_COMPLETION_WAIT_MS
-                );
-                let _ = ws_write.close().await;
-                Ok(())
+                reader_handle.abort();
+                Err(AsrError::FinalTranscriptTimeout(format!(
+                    "OpenAI Realtime timed out waiting for stream completion ({OPENAI_COMPLETION_WAIT_MS} ms)"
+                )))
             }
         }
     }
@@ -495,6 +496,12 @@ fn handle_runtime_payload(
                     item_id,
                     previous_item_id.as_deref().unwrap_or("none")
                 );
+                // VoiceX disables server VAD and sends its manual commit at stop.
+                // Its acknowledgement identifies the last item, not necessarily
+                // the last completion (items can finish out of order).
+                if stream_end_started_at.lock().unwrap().is_some() {
+                    transcript.final_commit_acknowledged = true;
+                }
                 transcript.register_commit(item_id, previous_item_id);
             }
         }
@@ -550,6 +557,7 @@ fn handle_runtime_payload(
             if let Some(text) = transcript.complete(item_id.to_string(), completed) {
                 on_event(AsrEvent::committed(text));
             }
+            return Ok(transcript.final_commit_acknowledged && transcript.all_items_complete());
         }
         "error" => {
             if diagnostics_enabled {
@@ -591,6 +599,7 @@ fn parse_json_message(msg: Message, stage: &str) -> Result<Value, AsrError> {
 #[derive(Debug, Default)]
 struct OpenAITranscriptAccumulator {
     order: Vec<String>,
+    final_commit_acknowledged: bool,
     finals: HashMap<String, String>,
     partials: HashMap<String, String>,
     last_emitted_partial: String,
@@ -598,6 +607,10 @@ struct OpenAITranscriptAccumulator {
 }
 
 impl OpenAITranscriptAccumulator {
+    fn all_items_complete(&self) -> bool {
+        self.order.iter().all(|id| self.finals.contains_key(id))
+    }
+
     fn register_commit(&mut self, item_id: String, previous_item_id: Option<String>) {
         self.ensure_item_known(&item_id);
 
@@ -722,6 +735,40 @@ impl OpenAITranscriptAccumulator {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn manual_commit_waits_for_earlier_items_even_if_last_item_finishes_first() {
+        use super::*;
+        let mut transcript = OpenAITranscriptAccumulator::default();
+        let end = Arc::new(Mutex::new(None));
+        let pending = Arc::new(Mutex::new(0));
+        let mut last = Instant::now();
+        let mut feed = |value: Value| {
+            handle_runtime_payload(
+                &value,
+                &mut transcript,
+                &Arc::new(|_| {}),
+                false,
+                &end,
+                &pending,
+                &mut last,
+            )
+            .unwrap()
+        };
+        let commit = |id: &str| json!({"type":"input_audio_buffer.committed", "item_id":id});
+        let done = |id: &str| {
+            json!({
+                "type":"conversation.item.input_audio_transcription.completed",
+                "item_id":id, "transcript":id,
+            })
+        };
+        assert!(!feed(commit("first")));
+        *end.lock().unwrap() = Some(Instant::now());
+        assert!(!feed(commit("last")));
+        assert!(!feed(done("last")));
+        assert!(feed(done("first")));
+        assert_eq!(transcript.last_emitted_final, "first last");
+    }
+
     #[test]
     fn received_text_is_committed_through_the_first_open_item() {
         let mut transcript = super::OpenAITranscriptAccumulator::default();

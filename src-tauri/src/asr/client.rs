@@ -130,7 +130,7 @@ impl AsrClient {
         let on_event_reader = on_event.clone();
         let mut msg_count: u32 = 0;
         let cancel_reader = cancel.clone();
-        let reader_handle = tokio::spawn(async move {
+        let mut reader_handle = tokio::spawn(async move {
             log::debug!("ASR reader task started");
             while let Some(msg) = tokio::select! {
                 _ = cancel_reader.cancelled() => None,
@@ -153,16 +153,14 @@ impl AsrClient {
                         let compression = bin[2] & 0x0f;
 
                         if msg_type == 0b1111 {
-                            if let Some(err) = decode_server_error_frame(&bin) {
-                                log::error!(
-                                    "ASR server error code={} message={}",
-                                    err.code,
-                                    err.message
-                                );
-                            } else {
-                                log::error!("ASR server error frame could not be decoded");
-                            }
-                            continue;
+                            let err = decode_server_error_frame(&bin).ok_or_else(|| {
+                                AsrError::ProtocolError("Invalid Volcengine ASR error frame".into())
+                            })?;
+                            log::debug!("Volcengine ASR error {}: {}", err.code, err.message);
+                            return Err(AsrError::ServerError(format!(
+                                "Volcengine ASR returned error code {}",
+                                err.code
+                            )));
                         }
 
                         let mut cursor = header_bytes;
@@ -277,7 +275,9 @@ impl AsrClient {
                                     }
                                     on_event_reader(evt);
                                     if is_last {
-                                        log::debug!("ASR final result received");
+                                        // The terminal packet ends this request even when the
+                                        // peer keeps the WebSocket open.
+                                        break;
                                     }
                                 } else {
                                     log::debug!(
@@ -300,12 +300,13 @@ impl AsrClient {
                         log::debug!("ASR received non-binary frame: {:?}", other);
                     }
                     Err(e) => {
-                        log::warn!("ASR WebSocket read error: {}", e);
-                        break;
+                        return Err(AsrError::ConnectionFailed(format!(
+                            "ASR WebSocket read failed: {e}"
+                        )));
                     }
                 }
             }
-            log::debug!("ASR reader task ended");
+            Ok::<(), AsrError>(())
         });
 
         let resample_needed = sample_rate != stream_rate;
@@ -351,19 +352,18 @@ impl AsrClient {
             .await
             .map_err(|e| AsrError::ConnectionFailed(format!("Send last packet failed: {e}")))?;
 
-        // Wait briefly for server final responses / close
-        match tokio::time::timeout(Duration::from_millis(5000), reader_handle).await {
-            Ok(_) => log::debug!("ASR reader completed after final packet"),
+        match tokio::time::timeout(Duration::from_secs(5), &mut reader_handle).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(err)) => Err(AsrError::ConnectionFailed(format!(
+                "ASR reader failed: {err}"
+            ))),
             Err(_) => {
-                if cancel.is_cancelled() {
-                    log::debug!("ASR reader aborted due to cancel");
-                } else {
-                    log::warn!("ASR reader timed out waiting for final response (waited 5s)");
-                }
+                reader_handle.abort();
+                Err(AsrError::FinalTranscriptTimeout(
+                    "Volcengine ASR timed out waiting for the last packet".into(),
+                ))
             }
         }
-
-        Ok(())
     }
 }
 
@@ -477,6 +477,70 @@ fn gzip_compress(data: &[u8]) -> Result<Vec<u8>, AsrError> {
 mod tests {
     use super::*;
     use crate::asr::config::AsrConfig;
+
+    #[tokio::test]
+    async fn terminal_packet_finishes_without_waiting_for_websocket_close() {
+        let (result, events) = receive_segments(0x92).await;
+        result.unwrap();
+        assert_eq!(events, ["one", "one two"]);
+    }
+
+    #[tokio::test]
+    async fn error_packet_after_a_segment_must_not_complete_the_dictation() {
+        let (result, events) = receive_segments(0xf0).await;
+        assert!(
+            matches!(result, Err(AsrError::ServerError(reason)) if reason.contains("45000001"))
+        );
+        assert_eq!(events, ["one"]);
+    }
+
+    async fn receive_segments(last_flags: u8) -> (Result<(), AsrError>, Vec<String>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = AsrClient::new(AsrConfig {
+            app_key: "test".into(),
+            access_key: "test".into(),
+            resource_id: "test".into(),
+            ws_url: format!("ws://{}", listener.local_addr().unwrap()),
+            ..Default::default()
+        });
+        let server = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+            ws.next().await.unwrap().unwrap(); // configuration
+            ws.next().await.unwrap().unwrap(); // end of audio
+            for (flags, text) in [(0x90, "one"), (last_flags, "one two")] {
+                let body = json!({"result":{"text":text, "definite":true}}).to_string();
+                let mut packet = vec![0x11, flags, 0x10, 0];
+                if flags == 0xf0 {
+                    packet.extend_from_slice(&45000001_u32.to_be_bytes());
+                }
+                packet.extend_from_slice(&(body.len() as u32).to_be_bytes());
+                packet.extend_from_slice(body.as_bytes());
+                ws.send(Message::Binary(packet.into())).await.unwrap();
+            }
+            // Keep the connection open until the client finishes.
+            let _ = ws.next().await;
+        };
+        let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let (_, audio) = tokio::sync::mpsc::channel(1);
+        let task = client.stream_session(
+            16_000,
+            1,
+            audio,
+            tokio_util::sync::CancellationToken::new(),
+            vec![],
+            move |event| tx.send(event.text).unwrap(),
+        );
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let ((), result) = tokio::join!(server, task);
+            (
+                result,
+                std::iter::from_fn(|| events.try_recv().ok()).collect(),
+            )
+        })
+        .await
+        .expect("ASR waited for the server to close")
+    }
 
     #[test]
     fn test_build_corpus_context_merged() {

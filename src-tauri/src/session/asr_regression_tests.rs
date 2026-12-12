@@ -9,12 +9,19 @@ use std::path::Path;
 
 #[test]
 fn short_batch_recordings_and_diagnostics_survive_failure() {
-    const CHILD: &str = "VOICEX_ASR_REGRESSION_DIR";
-    if let Some(directory) = std::env::var_os(CHILD) {
+    if let Some(directory) =
+        isolated_database("short_batch_recordings_and_diagnostics_survive_failure")
+    {
         tokio::runtime::Runtime::new()
             .unwrap()
-            .block_on(run_regressions(Path::new(&directory)));
-        return;
+            .block_on(run_regressions(&directory));
+    }
+}
+
+fn isolated_database(test: &str) -> Option<std::path::PathBuf> {
+    const CHILD: &str = "VOICEX_ASR_REGRESSION_DIR";
+    if let Some(directory) = std::env::var_os(CHILD) {
+        return Some(directory.into());
     }
     // DB is a process-wide OnceLock. A subprocess prevents this test's settings
     // from contaminating other tests and never opens the user's database.
@@ -23,7 +30,7 @@ fn short_batch_recordings_and_diagnostics_survive_failure() {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "session::asr_regression_tests::short_batch_recordings_and_diagnostics_survive_failure",
+            &format!("session::asr_regression_tests::{test}"),
             "--nocapture",
         ])
         .env(CHILD, &directory)
@@ -33,11 +40,209 @@ fn short_batch_recordings_and_diagnostics_survive_failure() {
         .unwrap();
     std::fs::remove_dir_all(directory).unwrap();
     assert!(
-        output.status.success(),
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed;"),
         "{}\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    None
+}
+
+#[tokio::test]
+async fn segment_finals_submit_one_complete_dictation() {
+    let Some(directory) = isolated_database("segment_finals_submit_one_complete_dictation") else {
+        return;
+    };
+    crate::storage::init_database(&directory.join("history.db")).unwrap();
+    for (index, correct, refine) in [(1, false, false), (2, true, false), (3, false, true)] {
+        let mut settings = AppSettings {
+            asr_provider_type: "google".into(),
+            enable_llm_correction: correct,
+            remove_trailing_punctuation: false,
+            ..Default::default()
+        };
+        let server = if correct {
+            let (url, server) = mock_post(
+                "200 OK",
+                r#"{"choices":[{"message":{"role":"assistant","content":"完整的纠错结果"},"finish_reason":"stop"}]}"#,
+                |request| {
+                    assert!(request.starts_with(b"POST /v1/chat/completions "));
+                    assert!(String::from_utf8_lossy(request).contains("第一段和第二段"));
+                },
+            );
+            settings.llm_provider_type = "openai".into();
+            settings.llm_openai_api_key = "test-only".into();
+            settings.llm_openai_base_url = url;
+            Some(server)
+        } else if refine {
+            // Empty refinement is a failure. Keep the entire realtime result.
+            let (url, server) = mock_transcription("200 OK", r#"{"text":""}"#);
+            settings.asr_provider_type = "openai".into();
+            settings.openai_asr_api_key = "test-only".into();
+            settings.openai_asr_base_url = url;
+            settings.openai_asr_mode = "realtime".into();
+            settings.openai_asr_post_recording_refine = "batch_refine".into();
+            settings.openai_asr_refine_model = "whisper-1".into();
+            Some(server)
+        } else {
+            None
+        };
+        let path = directory.join(format!("dictation-{index}.wav"));
+        write_wav(&path, 900);
+        let controller = SessionController::default();
+        let (tx, mut rx) = unbounded_channel();
+        controller.attach_sender(tx);
+        let audio_epoch = controller.next_audio_epoch();
+        let mut state = AppState::new();
+        state.handle_hotkey_pressed();
+        state.bind_dictation(Arc::new(settings));
+        controller.handle_audio_started_state(&mut state, 16_000, 1, None);
+        let segment = |text: &str| SessionMessage::AsrEvent {
+            audio_epoch,
+            event: crate::asr::AsrEvent::committed(text.into()),
+        };
+        let end = || SessionMessage::AsrStreamFinished {
+            audio_epoch,
+            error: None,
+        };
+        if correct {
+            controller.handle_message(&mut state, segment("第一段"));
+        }
+        state.transition_to_finalizing();
+        controller.handle_audio_stopped_state(
+            &mut state,
+            Some(path.to_string_lossy().into()),
+            None,
+            Some(900),
+        );
+        if !correct {
+            controller.handle_message(&mut state, segment("第一段"));
+        }
+        assert_eq!(state.transcript_text, "第一段");
+        assert!(
+            !state.injection_in_progress,
+            "first segment submitted before stream end"
+        );
+        controller.handle_message(&mut state, segment("第一段和第二段"));
+        assert!(
+            !state.is_correcting
+                && !state.injection_in_progress
+                && !state.asr_refinement_in_progress
+        );
+        assert!(controller.asr_final_timeout.lock().unwrap().is_some());
+        controller.handle_message(&mut state, end());
+        assert!(controller.asr_final_timeout.lock().unwrap().is_none());
+
+        let expected = if correct {
+            "完整的纠错结果"
+        } else {
+            "第一段和第二段"
+        };
+        if correct || refine {
+            // Slow receipt: late events cannot cancel the correction or refinement.
+            controller.handle_message(&mut state, segment("迟到的结果"));
+            controller.handle_message(&mut state, end());
+            assert_eq!(state.session_final_text, "第一段和第二段");
+        }
+        loop {
+            let mut msg = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            if let SessionMessage::InjectDone {
+                text,
+                llm_invoked,
+                outcome,
+                ..
+            } = &mut msg
+            {
+                assert_eq!(text, expected);
+                assert_eq!(*llm_invoked, correct);
+                assert_eq!(*outcome, InjectionOutcome::NotAttempted);
+                *outcome = InjectionOutcome::Dispatched;
+                controller.handle_message(&mut state, msg);
+                break;
+            }
+            controller.handle_message(&mut state, msg);
+        }
+        if let Some(server) = server {
+            server.join().unwrap();
+        }
+        if refine {
+            assert!(state.terminal_error_message.is_some());
+            controller.on_error_display_done_state(&mut state);
+        }
+        assert_eq!(state.session_state, HotkeySessionState::Idle);
+        // Fast receipt: the completed session must stay closed.
+        controller.handle_message(&mut state, segment("迟到的结果"));
+        controller.handle_message(&mut state, end());
+        let rows = wait_for_history(index).await;
+        assert_eq!(rows.len(), index);
+        let row = rows
+            .iter()
+            .find(|row| row.audio_path.as_deref() == path.to_str())
+            .unwrap();
+        assert_eq!(row.text, expected);
+        assert_eq!(row.llm_invoked, correct);
+        assert_eq!(controller.injection_epoch.load(Ordering::SeqCst), 1);
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn final_timeout_keeps_audio_and_draft_out_of_successful_history() {
+    let Some(directory) =
+        isolated_database("final_timeout_keeps_audio_and_draft_out_of_successful_history")
+    else {
+        return;
+    };
+    crate::storage::init_database(&directory.join("history.db")).unwrap();
+    let controller = SessionController::default();
+    let (tx, mut rx) = unbounded_channel();
+    controller.attach_sender(tx);
+    let audio_epoch = controller.next_audio_epoch();
+    let mut state = AppState::new();
+    state.handle_hotkey_pressed();
+    state.bind_dictation(Arc::new(AppSettings::default()));
+    let path = directory.join("unfinished.wav");
+    write_wav(&path, 750);
+    state.transition_to_finalizing();
+    controller.handle_audio_stopped_state(
+        &mut state,
+        Some(path.to_string_lossy().into()),
+        None,
+        Some(750),
+    );
+    for event in [
+        crate::asr::AsrEvent::committed("第一句".into()),
+        crate::asr::AsrEvent::interim("第一句和未完成的第二句".into(), "第一句".len()),
+    ] {
+        controller.handle_message(&mut state, SessionMessage::AsrEvent { audio_epoch, event });
+    }
+    controller.handle_message(&mut state, SessionMessage::AsrFinalTimeout { audio_epoch });
+    controller.handle_message(
+        &mut state,
+        SessionMessage::AsrStreamFinished {
+            audio_epoch,
+            error: None,
+        },
+    );
+    assert!(!state.injection_in_progress && !state.final_injected);
+    assert!(state.terminal_error_message.is_some());
+    assert!(state.session_audio_path.is_none());
+    controller.handle_message(&mut state, SessionMessage::ErrorDisplayDone);
+    let rows = wait_for_history(1).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].text, "第一句和未完成的第二句");
+    assert_eq!(
+        rows[0].error_code,
+        crate::services::history_service::HISTORY_ERROR_ASR_FAILED
+    );
+    assert_eq!(rows[0].audio_path.as_deref(), path.to_str());
+    assert!(path.exists() && rx.try_recv().is_err());
+    assert!(crate::services::history_service::HistoryService::new()
+        .get_recent_history(1)
+        .is_empty());
 }
 
 async fn run_regressions(directory: &Path) {
@@ -279,10 +484,19 @@ async fn run_regressions(directory: &Path) {
         assert!(state.terminal_error_message.as_deref().unwrap().contains("最终转写"));
         assert!(state.asr_stream_finished && !state.is_recording && !state.final_injected);
         assert_eq!(state.asr_reconnect_retry_count, 0);
-        controller.on_error_display_done_state(&mut state);
+        assert!(state.session_audio_path.is_none());
+        if audio_stops_first {
+            // Retry while the previous error is still visible.
+            controller.on_hotkey_pressed(&mut state);
+            assert!(state.is_recording);
+            controller.handle_cancel_session_state(&mut state, CancelReason::EscapeKey);
+        } else {
+            controller.on_error_display_done_state(&mut state);
+        }
         assert!(path.exists());
         assert!(wait_for_history(index).await.iter().any(|row| {
             row.error_code == crate::services::history_service::HISTORY_ERROR_ASR_FAILED
+                && row.text == "partial words"
                 && row.audio_path.as_deref() == path.to_str()
         }));
         assert_eq!(state.session_state, HotkeySessionState::Idle);
@@ -523,6 +737,23 @@ fn mock_transcription(
     status: &'static str,
     body: &'static str,
 ) -> (String, std::thread::JoinHandle<()>) {
+    mock_post(status, body, |request| {
+        assert!(request.starts_with(b"POST /v1/audio/transcriptions "));
+        assert!(request
+            .windows(b"whisper-1".len())
+            .any(|w| w == b"whisper-1"));
+        assert!(
+            request.windows(4).any(|w| w == b"RIFF"),
+            "short recording must be uploaded"
+        );
+    })
+}
+
+fn mock_post(
+    status: &'static str,
+    body: &'static str,
+    check: impl FnOnce(&[u8]) + Send + 'static,
+) -> (String, std::thread::JoinHandle<()>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
     let thread = std::thread::spawn(move || {
@@ -564,14 +795,7 @@ fn mock_transcription(
                 }
             }
         }
-        assert!(request.starts_with(b"POST /v1/audio/transcriptions "));
-        assert!(request
-            .windows(b"whisper-1".len())
-            .any(|w| w == b"whisper-1"));
-        assert!(
-            request.windows(4).any(|w| w == b"RIFF"),
-            "short recording must be uploaded"
-        );
+        check(&request);
         write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
     });
     (endpoint, thread)

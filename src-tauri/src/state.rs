@@ -124,8 +124,6 @@ pub struct AppState {
     pub(crate) max_recording_countdown: Option<u32>,
     pub(crate) has_final_result: bool,
     pub(crate) final_injected: bool,
-    pub(crate) last_injected_text: String,
-    pub(crate) final_version: u64,
     pub(crate) injection_in_progress: bool,
     pub(crate) asr_stream_finished: bool,
     pub(crate) asr_received_event: bool,
@@ -188,8 +186,6 @@ impl AppState {
             max_recording_countdown: None,
             has_final_result: false,
             final_injected: false,
-            last_injected_text: String::new(),
-            final_version: 0,
             injection_in_progress: false,
             asr_stream_finished: false,
             asr_received_event: false,
@@ -285,7 +281,6 @@ impl AppState {
                 self.max_recording_countdown = None;
                 self.final_injected = false;
                 self.has_final_result = false;
-                self.last_injected_text.clear();
                 self.double_tap_upgrade_deadline = None;
                 self.pending_translation_upgrade = false;
                 self.asr_received_event = false;
@@ -457,8 +452,6 @@ impl AppState {
         self.max_recording_countdown = None;
         self.final_injected = false;
         self.has_final_result = false;
-        self.last_injected_text.clear();
-        self.final_version = 0;
         self.injection_in_progress = false;
         self.asr_stream_finished = false;
         self.asr_received_event = false;

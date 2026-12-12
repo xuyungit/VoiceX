@@ -553,8 +553,11 @@ impl GoogleSttClient {
                     break;
                 }
                 Err(e) => {
-                    log::warn!("Google STT read error: {}", e);
-                    break;
+                    writer_handle.abort();
+                    return Err(AsrError::ConnectionFailed(format!(
+                        "Google STT read failed ({})",
+                        e.code()
+                    )));
                 }
             }
         }

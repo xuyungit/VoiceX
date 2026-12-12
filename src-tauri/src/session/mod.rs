@@ -343,22 +343,17 @@ impl SessionController {
                 }
             }
             SessionMessage::AsrEvent { audio_epoch, event } => {
-                if self.is_current_audio_epoch(audio_epoch) && state.terminal_error_message.is_none()
+                if self.is_current_audio_epoch(audio_epoch)
+                    && !state.asr_stream_finished
+                    && state.terminal_error_message.is_none()
                 {
-                    if let Some(hud) = self.hud_service() {
-                        hud.emit_transcript(&event.text, event.committed_len, event.is_final);
-                        let event_name = if event.is_final {
-                            "recognition:final"
-                        } else {
-                            "recognition:partial"
-                        };
-                        hud.emit_recognition(event_name, serde_json::json!({ "text": &event.text }));
-                    }
                     self.handle_asr_event_state(state, event);
                 }
             }
             SessionMessage::AsrStreamFinished { audio_epoch, error } => {
-                if !self.is_current_audio_epoch(audio_epoch) || state.terminal_error_message.is_some()
+                if !self.is_current_audio_epoch(audio_epoch)
+                    || state.asr_stream_finished
+                    || state.terminal_error_message.is_some()
                 {
                     return;
                 }
@@ -583,24 +578,30 @@ impl SessionController {
                 duration_ms,
                 audio_path,
                 original_for_history,
-                injection_version,
+                injection_epoch,
                 intent,
                 outcome,
                 target_app,
-            } => self.handle_inject_done_state(
-                state,
-                text,
-                corrected,
-                llm_invoked,
-                recording_style,
-                duration_ms,
-                audio_path,
-                original_for_history,
-                injection_version,
-                intent,
-                outcome,
-                target_app,
-            ),
+            } => {
+                if !state.injection_in_progress
+                    || self.injection_epoch.load(Ordering::SeqCst) != injection_epoch
+                {
+                    return;
+                }
+                self.handle_inject_done_state(
+                    state,
+                    text,
+                    corrected,
+                    llm_invoked,
+                    recording_style,
+                    duration_ms,
+                    audio_path,
+                    original_for_history,
+                    intent,
+                    outcome,
+                    target_app,
+                )
+            }
         }
     }
 
@@ -1452,8 +1453,9 @@ impl SessionController {
         state.session_duration_ms = duration_ms;
         state.session_start = None;
 
-        if state.terminal_error_message.is_some() {
+        if let Some(message) = state.terminal_error_message.clone() {
             log::info!("Audio capture stopped after ASR failure; skipping transcription pipeline");
+            self.persist_timed_out_dictation(state, &message);
             self.schedule_error_cleanup();
             return;
         }
@@ -1519,17 +1521,11 @@ impl SessionController {
     }
 
     fn on_error_display_done_state(&self, state: &mut AppState) {
-        let Some(message) = state.terminal_error_message.clone() else {
+        if state.terminal_error_message.is_none() {
             return;
-        };
-
+        }
         self.cancel_audio_level_task();
         self.stop_asr_audio_bridge();
-        if state.terminal_asr_failure.as_ref().is_some_and(|failure| {
-            failure.kind == crate::asr::AsrFailureKind::FinalTranscriptTimeout
-        }) {
-            self.persist_failed_asr_recording(state, &message);
-        }
         self.discard_session_audio_file(state, "asr_stream_failed");
         self.discard_session_refinement_audio_file(state, "asr_stream_failed");
         self.hide_hud_and_reset_state(state);
@@ -1899,23 +1895,23 @@ mod tests {
             state.transition_to_finalizing();
             state.injection_in_progress = true;
             state.refinement_fallback_notice = notice.map(str::to_owned);
-            let injection_version = state.final_version;
-            controller.handle_message(
-                &mut state,
-                SessionMessage::InjectDone {
-                    text: "hello".into(),
-                    corrected: false,
-                    llm_invoked: false,
-                    recording_style: None,
-                    duration_ms: None,
-                    audio_path: None,
-                    original_for_history: None,
-                    injection_version,
-                    intent: crate::state::ProcessingIntent::Assistant,
-                    outcome: InjectionOutcome::from(&dispatch),
-                    target_app: None,
-                },
-            );
+            controller.injection_epoch.store(2, Ordering::SeqCst);
+            let receipt = |injection_epoch| SessionMessage::InjectDone {
+                text: "hello".into(),
+                corrected: false,
+                llm_invoked: false,
+                recording_style: None,
+                duration_ms: None,
+                audio_path: None,
+                original_for_history: None,
+                injection_epoch,
+                intent: crate::state::ProcessingIntent::Assistant,
+                outcome: InjectionOutcome::from(&dispatch),
+                target_app: None,
+            };
+            controller.handle_message(&mut state, receipt(1));
+            assert!(state.injection_in_progress && !state.final_injected);
+            controller.handle_message(&mut state, receipt(2));
             assert_eq!(state.terminal_error_message.as_deref(), error, "{dispatch:?}");
             // A failure stays on screen until its error display ends; the
             // others end the session at once.
@@ -2061,55 +2057,66 @@ mod tests {
     }
 
     #[test]
-    fn empty_final_superseding_correction_releases_hud_until_stream_completion() {
+    fn multiple_segments_after_reconnect_keep_the_previous_connection_text_once() {
+        let controller = SessionController::default();
+        let mut state = AppState::new();
+        state.handle_hotkey_pressed();
+        state.asr_reconnect_in_progress = true;
+        state.asr_reconnect_prefix_text = "第一段".into();
+        for text in ["第二段", "第二段第三段"] {
+            controller
+                .handle_asr_event_state(&mut state, crate::asr::AsrEvent::committed(text.into()));
+        }
+        assert_eq!(state.transcript_text, "第一段第二段第三段");
+        assert_eq!(state.session_final_text, state.transcript_text);
+    }
+
+    #[test]
+    fn empty_segment_never_starts_correction_or_cancels_the_stream_deadline() {
         use crate::asr::AsrEvent;
         use crate::services::hud_service::RecognizingStage;
 
-        for stream_already_finished in [false, true] {
-            let controller = SessionController::default();
-            let audio_epoch = controller.next_audio_epoch();
-            let mut state = AppState::new();
-            state.bind_dictation(Arc::new(crate::commands::settings::AppSettings::default()));
-            state.transition_to_finalizing();
-            // A previous final has already started the injection's LLM step.
-            state.asr_refinement_done = true;
-            state.has_final_result = true;
-            state.session_final_text = "先前的最终文本".into();
-            state.asr_stream_finished = stream_already_finished;
-            if !stream_already_finished {
-                controller.handle_audio_stopped_state(&mut state, None, None, Some(1_000));
-            }
-            state.injection_in_progress = true;
-            state.is_correcting = true;
-            let old_epoch = controller.injection_epoch.load(Ordering::SeqCst);
-
+        let controller = SessionController::default();
+        let audio_epoch = controller.next_audio_epoch();
+        let mut state = AppState::new();
+        state.bind_dictation(Arc::new(crate::commands::settings::AppSettings {
+            enable_llm_correction: true,
+            ..Default::default()
+        }));
+        state.transition_to_finalizing();
+        controller.handle_audio_stopped_state(&mut state, None, None, Some(1_000));
+        for text in ["先前的最终文本", " "] {
             controller.handle_message(
                 &mut state,
-                SessionMessage::AsrEvent { audio_epoch, event: AsrEvent::committed(" ".into()) },
+                SessionMessage::AsrEvent {
+                    audio_epoch,
+                    event: AsrEvent::committed(text.into()),
+                },
             );
-            controller.handle_message(
-                &mut state,
-                SessionMessage::CorrectingStop { injection_epoch: old_epoch },
-            );
-            assert_ne!(controller.injection_epoch.load(Ordering::SeqCst), old_epoch);
             assert!(!state.is_correcting && !state.injection_in_progress);
-            if !stream_already_finished {
-                assert_eq!(
-                    resolve_hud_recognizing_stage(&state, false),
-                    Some(RecognizingStage::Finalizing)
-                );
-                assert!(state.terminal_error_message.is_none());
-                assert!(controller.asr_final_timeout.lock().unwrap().is_some());
-                controller.handle_message(&mut state, SessionMessage::AsrFinalTimeout { audio_epoch });
-            }
-            assert_eq!(state.terminal_error_message.as_deref(), Some("未识别到有效语音。"));
-            controller.handle_message(&mut state, SessionMessage::FinalizeHideReady);
-            assert_eq!(state.session_state, HotkeySessionState::Finalizing);
-            controller.handle_message(&mut state, SessionMessage::ErrorDisplayDone);
-            assert_eq!(state.session_state, HotkeySessionState::Idle);
-            state.handle_hotkey_pressed();
-            assert!(state.is_recording);
+            assert_eq!(
+                resolve_hud_recognizing_stage(&state, false),
+                Some(RecognizingStage::Finalizing)
+            );
+            assert!(controller.asr_final_timeout.lock().unwrap().is_some());
         }
+        controller.handle_message(
+            &mut state,
+            SessionMessage::AsrStreamFinished {
+                audio_epoch,
+                error: None,
+            },
+        );
+        assert_eq!(
+            state.terminal_error_message.as_deref(),
+            Some("未识别到有效语音。")
+        );
+        controller.handle_message(&mut state, SessionMessage::FinalizeHideReady);
+        assert_eq!(state.session_state, HotkeySessionState::Finalizing);
+        controller.handle_message(&mut state, SessionMessage::ErrorDisplayDone);
+        assert_eq!(state.session_state, HotkeySessionState::Idle);
+        state.handle_hotkey_pressed();
+        assert!(state.is_recording);
     }
 
     #[test]

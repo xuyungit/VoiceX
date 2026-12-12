@@ -16,49 +16,35 @@ use crate::session::{InjectionOutcome, SessionMessage};
 
 impl SessionController {
     pub fn handle_asr_event_state(&self, state: &mut AppState, evt: AsrEvent) {
-        if !state.asr_received_event {
-            state.asr_received_event = true;
-        }
+        state.asr_received_event = true;
         if state.asr_startup_retry_count > 0 || state.asr_reconnect_in_progress {
             self.clear_asr_error();
             state.asr_startup_retry_count = 0;
             state.asr_reconnect_retry_count = 0;
+            state.asr_reconnect_in_progress = false;
         }
 
-        let prefix = if state.asr_reconnect_in_progress {
-            state.asr_reconnect_prefix_text.as_str()
-        } else {
-            ""
-        };
-        let merged_text = if prefix.is_empty() {
-            evt.text.clone()
+        // Events are cumulative within a single connection. Retain the prefix
+        // from before a reconnect across every segment on the new connection.
+        let prefix = &state.asr_reconnect_prefix_text;
+        state.transcript_text = if prefix.is_empty() {
+            evt.text
         } else {
             format!("{}{}", prefix, evt.text)
         };
-
+        let text = &state.transcript_text;
+        if let Some(hud) = self.hud_service() {
+            hud.emit_transcript(text, prefix.len() + evt.committed_len, evt.is_final);
+            let name = if evt.is_final {
+                "recognition:final"
+            } else {
+                "recognition:partial"
+            };
+            hud.emit_recognition(name, serde_json::json!({ "text": text }));
+        }
         if evt.is_final {
-            let final_changed = merged_text.trim() != state.last_injected_text.trim();
-            let superseded_correction = state.injection_in_progress && state.is_correcting;
-            // If a new final arrives while injection is in progress, cancel the in-flight one.
-            if state.injection_in_progress {
-                self.injection_epoch
-                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                self.injection_cancel_flag
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
-                state.injection_in_progress = false;
-                // The old epoch's CorrectingStop can no longer clear this flag.
-                state.is_correcting = false;
-                state.final_injected = false;
-            } else if final_changed {
-                state.final_injected = false;
-            }
-
-            state.final_version = state.final_version.saturating_add(1);
-            state.session_final_text = merged_text.clone();
-            state.transcript_text = merged_text.clone();
-            state.last_injected_text = merged_text.clone();
+            state.session_final_text.clone_from(text);
             state.has_final_result = true;
-            state.asr_reconnect_in_progress = false;
             // A segment final does not close the stream. Keep the stop-time
             // deadline armed until the stream finishes or the session exits.
             self.mark_asr_replay_checkpoint();
@@ -70,27 +56,16 @@ impl SessionController {
             // the case that invariant ever breaks.
             log::debug!(
                 "ASR final (len={}, definite={}, prefetch={}): {}",
-                merged_text.chars().count(),
+                text.chars().count(),
                 evt.definite,
                 evt.prefetch,
-                preview(&merged_text)
+                preview(text)
             );
-
-            // Treat ASR final as the end of recognition and proceed to injection.
-            self.maybe_inject_final_state(state);
-            if superseded_correction
-                && !state.injection_in_progress
-                && !state.asr_refinement_in_progress
-                && state.terminal_error_message.is_none()
-            {
-                self.on_correcting_stop(state);
-            }
         } else {
-            state.transcript_text = merged_text.clone();
             log::debug!(
                 "ASR partial (len={}): {}",
-                merged_text.chars().count(),
-                preview(&merged_text)
+                text.chars().count(),
+                preview(text)
             );
         }
     }
@@ -201,7 +176,6 @@ impl SessionController {
         if self.should_retry_asr_startup_failure(state, &failure) {
             state.asr_startup_retry_count = state.asr_startup_retry_count.saturating_add(1);
             state.terminal_asr_failure = Some(failure.clone());
-            self.cancel_asr_final_timeout();
             let retry_message = format!(
                 "{} 当前服务异常，正在重试 ({}/{})…",
                 failure.provider.display_name(),
@@ -221,9 +195,10 @@ impl SessionController {
             } else {
                 String::new()
             };
-            state.transcript_text = state.asr_reconnect_prefix_text.clone();
+            if state.is_recording {
+                state.transcript_text = state.asr_reconnect_prefix_text.clone();
+            }
             state.terminal_asr_failure = Some(failure.clone());
-            self.cancel_asr_final_timeout();
             let retry_message = format!(
                 "{} 连接中断，正在重试 ({}/{})…",
                 failure.provider.display_name(),
@@ -259,6 +234,9 @@ impl SessionController {
             self.stop_audio_capture(state, "asr_stream_failed");
         }
         state.transition_to_finalizing();
+        if !state.audio_capture_started {
+            self.persist_timed_out_dictation(state, &message);
+        }
         self.stop_asr_audio_bridge();
         self.cancel_audio_level_task();
         self.emit_state_from(state);
@@ -308,13 +286,12 @@ impl SessionController {
         true
     }
 
-    /// The "Inject skip/defer" lines below are a decision trace: every one of
-    /// them is the ordinary "not yet" branch, hit once per final for the whole
-    /// duration of a hands-free read. They stay at debug; what the user or a
-    /// bug report needs is the outcome, and each outcome (closing the HUD,
-    /// discarding audio, injecting or failing) is logged at info where it
-    /// happens.
+    /// Begin processing only after both audio capture and ASR have finished.
+    /// Either completion can reach the coordinator first.
     pub fn maybe_inject_final_state(&self, state: &mut AppState) {
+        if !state.asr_stream_finished || state.terminal_error_message.is_some() {
+            return;
+        }
         if state.final_injected {
             log::debug!("Inject skip: already injected");
             return;
@@ -339,15 +316,13 @@ impl SessionController {
         if !state.asr_refinement_done {
             if let Some(config) = state.session_asr() {
                 if let Some(provider) = PostRecordingRefineProvider::from_config(config) {
-                    if state.asr_stream_finished {
-                        self.start_post_recording_refinement(state, provider, config.clone());
-                    }
+                    self.start_post_recording_refinement(state, provider, config.clone());
                     return;
                 }
             }
         }
         if !state.has_final_result || state.session_final_text.trim().is_empty() {
-            if state.asr_stream_finished && state.session_state == HotkeySessionState::Finalizing {
+            if state.session_state == HotkeySessionState::Finalizing {
                 log::info!("Realtime ASR finished without recognized text");
                 self.fail_asr_with_recording_state(state, "未识别到有效语音。".into());
             }
@@ -379,7 +354,6 @@ impl SessionController {
             .injection_epoch
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
             .wrapping_add(1);
-        let injection_version = state.final_version;
         let injection_identity = crate::injector::AttemptIdentity {
             session_id: *state.session_id.get_or_insert_with(uuid::Uuid::new_v4),
             record_id: *state.session_record_id.get_or_insert_with(uuid::Uuid::new_v4),
@@ -403,10 +377,17 @@ impl SessionController {
                     || epoch.load(std::sync::atomic::Ordering::SeqCst) != injection_epoch
             })
         };
+        // Headless session tests exercise the real worker and its receipt, but
+        // must never write to the developer's active app or clipboard.
+        #[cfg(test)]
+        let injection_guard = if self.app_handle().is_none() {
+            crate::injector::InjectionGuard::new(|| true)
+        } else {
+            injection_guard
+        };
         // Update local state with the to-be-injected final text so HUD has it if callbacks run before InjectDone.
         state.session_final_text = text.clone();
         state.transcript_text = text.clone();
-        state.last_injected_text = text.clone();
         self.emit_transcript(&text, true);
         state.injection_in_progress = true;
         let correction = LlmService::for_dictation(settings, &text, intent);
@@ -416,12 +397,12 @@ impl SessionController {
         }
         self.emit_state_from(state);
         log::info!(
-            "Inject attempt: len={}, default_mode={:?}, duration_ms={:?}, audio_path_set={}, version={}, recording_app={:?}",
+            "Inject attempt: len={}, default_mode={:?}, duration_ms={:?}, audio_path_set={}, epoch={}, recording_app={:?}",
             text.chars().count(),
             default_mode,
             duration_ms,
             audio_path.is_some(),
-            injection_version,
+            injection_epoch,
             state
                 .session_target_app
                 .as_ref()
@@ -439,7 +420,7 @@ impl SessionController {
             {
                 log::info!(
                     "Injection skipped: epoch changed before correction (v{})",
-                    injection_version
+                    injection_epoch
                 );
                 return;
             }
@@ -485,7 +466,7 @@ impl SessionController {
             {
                 log::info!(
                     "Injection skipped: epoch changed during post-processing (v{})",
-                    injection_version
+                    injection_epoch
                 );
                 return;
             }
@@ -659,7 +640,7 @@ impl SessionController {
                 duration_ms,
                 audio_path,
                 original_for_history,
-                injection_version,
+                injection_epoch,
                 intent,
                 outcome,
                 target_app,
@@ -810,7 +791,6 @@ impl SessionController {
                 }
                 state.session_final_text = refined.clone();
                 state.transcript_text = refined.clone();
-                state.last_injected_text = refined.clone();
                 state.has_final_result = true;
                 if let Some(model_name) = model_name {
                     state.session_asr_model_name = Some(match refinement_provider {
@@ -976,7 +956,6 @@ impl SessionController {
 
         state.session_final_text = trimmed.clone();
         state.transcript_text = trimmed.clone();
-        state.last_injected_text = trimmed.clone();
         state.has_final_result = true;
         state.asr_stream_finished = true;
         if let Some(name) = model_name {
@@ -1000,8 +979,24 @@ impl SessionController {
         );
     }
 
-    pub(in crate::session) fn persist_failed_asr_recording(&self, state: &mut AppState, message: &str) {
-        if let Some(path) = state.session_audio_path.take() {
+    // Transfer ownership when the failure and saved recording are both known.
+    // Dismissing the error or starting another recording must not delete it.
+    pub(in crate::session) fn persist_timed_out_dictation(
+        &self,
+        state: &mut AppState,
+        message: &str,
+    ) {
+        if state.terminal_asr_failure.as_ref().is_some_and(|failure| {
+            failure.kind == crate::asr::AsrFailureKind::FinalTranscriptTimeout
+        }) {
+            let draft = std::mem::take(&mut state.transcript_text);
+            self.persist_failed_asr_recording(state, message, draft);
+        }
+    }
+
+    fn persist_failed_asr_recording(&self, state: &mut AppState, message: &str, draft: String) {
+        let path = state.session_audio_path.take();
+        if path.is_some() || !draft.trim().is_empty() {
             let history = crate::services::history_service::HistoryService::new();
             history.persist_failed_asr(
                 crate::services::history_service::HistoryService::resolve_mode(
@@ -1010,9 +1005,10 @@ impl SessionController {
                     false,
                 ),
                 state.session_duration_ms,
-                Some(path.to_string_lossy().into()),
+                path.map(|path| path.to_string_lossy().into_owned()),
                 state.session_asr_model_name.clone(),
                 message.to_string(),
+                draft,
                 self.app_handle(),
             );
             self.discard_session_refinement_audio_file(state, "asr_failed_history");
@@ -1024,7 +1020,7 @@ impl SessionController {
         state: &mut AppState,
         message: String,
     ) {
-        self.persist_failed_asr_recording(state, &message);
+        self.persist_failed_asr_recording(state, &message, String::new());
         state.terminal_error_message = Some(message.clone());
         state.terminal_asr_failure = None;
         state.has_final_result = false;

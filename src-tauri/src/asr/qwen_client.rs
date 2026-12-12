@@ -92,7 +92,7 @@ impl QwenRealtimeClient {
         let on_event_reader = on_event.clone();
         let cancel_reader = cancel.clone();
         let diagnostics_reader = diagnostics_enabled;
-        let reader_handle = tokio::spawn(async move {
+        let mut reader_handle = tokio::spawn(async move {
             let mut transcript = TranscriptAccumulator::default();
             let mut saw_session_finished = false;
             // Qwen echoes corpus.text as a phantom first transcription item
@@ -325,15 +325,16 @@ impl QwenRealtimeClient {
                 AsrError::ConnectionFailed(format!("Failed to send Qwen session.finish: {e}"))
             })?;
 
-        match tokio::time::timeout(Duration::from_millis(10_000), reader_handle).await {
+        match tokio::time::timeout(Duration::from_millis(10_000), &mut reader_handle).await {
             Ok(Ok(result)) => result,
             Ok(Err(e)) => Err(AsrError::ConnectionFailed(format!(
                 "Qwen ASR reader task failed: {e}"
             ))),
             Err(_) => {
-                log::warn!("Qwen ASR timed out waiting for session.finished");
-                let _ = ws_write.close().await;
-                Ok(())
+                reader_handle.abort();
+                Err(AsrError::FinalTranscriptTimeout(
+                    "Qwen ASR timed out waiting for session.finished".into(),
+                ))
             }
         }
     }
