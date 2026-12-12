@@ -1,6 +1,6 @@
 //! macOS selection reader: layered Accessibility read with a Copy fallback.
 
-pub(crate) mod ax;
+mod ax;
 mod clipboard;
 
 use std::collections::HashSet;

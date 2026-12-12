@@ -7,7 +7,7 @@ use core_foundation::array::{CFArray, CFArrayRef};
 use core_foundation::base::{
     CFEqual, CFGetTypeID, CFRange, CFRelease, CFType, CFTypeID, CFTypeRef, TCFType,
 };
-use core_foundation::number::{CFNumber, CFNumberRef};
+use core_foundation::number::CFNumber;
 use core_foundation::runloop::{
     kCFRunLoopDefaultMode, CFRunLoopAddSource, CFRunLoopGetCurrent, CFRunLoopRemoveSource,
     CFRunLoopRunInMode, CFRunLoopSourceRef,
@@ -18,7 +18,10 @@ use objc2::rc::autoreleasepool;
 use super::window::ReadWindow;
 use super::{EventSignal, OwnedSnapshot, ReadError, DESTROYED, FOCUS_CHANGED, TEXT_CHANGED};
 
-use crate::mac_ax::{secure_event_input_enabled, AXUIElementRef as ElementRef, AX_DISABLED, AX_NO_VALUE, AX_SUCCESS};
+use crate::mac_ax::{
+    secure_event_input_enabled, AXUIElementRef as ElementRef, Attribute, Element, AX_DISABLED,
+    AX_NO_VALUE, AX_SUCCESS,
+};
 type ObserverRef = *const c_void;
 const AX_VALUE_CF_RANGE: u32 = 4;
 #[cfg(test)]
@@ -101,31 +104,12 @@ extern "C" {
         element: ElementRef,
         name: CFStringRef,
     ) -> i32;
-    fn AXUIElementCreateApplication(pid: i32) -> ElementRef;
-    fn AXUIElementGetTypeID() -> CFTypeID;
-    #[cfg(test)]
-    fn AXUIElementCopyAttributeNames(element: ElementRef, names: *mut CFArrayRef) -> i32;
-    fn AXUIElementCopyParameterizedAttributeNames(
-        element: ElementRef,
-        names: *mut CFArrayRef,
-    ) -> i32;
     fn AXUIElementGetPid(element: ElementRef, pid: *mut i32) -> i32;
     fn AXUIElementSetMessagingTimeout(element: ElementRef, seconds: f32) -> i32;
-    fn AXUIElementCopyAttributeValue(
-        element: ElementRef,
-        name: CFStringRef,
-        value: *mut CFTypeRef,
-    ) -> i32;
     fn AXUIElementIsAttributeSettable(
         element: ElementRef,
         name: CFStringRef,
         settable: *mut u8,
-    ) -> i32;
-    fn AXUIElementCopyParameterizedAttributeValue(
-        element: ElementRef,
-        name: CFStringRef,
-        parameter: CFTypeRef,
-        value: *mut CFTypeRef,
     ) -> i32;
     fn AXValueGetTypeID() -> CFTypeID;
     fn AXValueGetValue(value: CFTypeRef, kind: u32, out: *mut c_void) -> bool;
@@ -149,30 +133,22 @@ pub(super) fn fixture_role_diagnostic(pid: u32) -> Result<String, ReadError> {
 
 #[cfg(test)]
 pub(super) fn fixture_capabilities(pid: u32) -> Result<Vec<String>, ReadError> {
-    let focused = focused(pid)?;
-    let mut raw = std::ptr::null();
-    status(unsafe { AXUIElementCopyAttributeNames(focused.0, &mut raw) })?;
-    let names: CFArray<CFString> = unsafe { CFArray::wrap_under_create_rule(raw) };
-    Ok(names.iter().map(|name| name.to_string()).collect())
+    focused(pid)?
+        .attribute_names()
+        .map_err(read_error)?
+        .ok_or(ReadError::NoValue)
 }
 
 #[cfg(test)]
 pub(super) fn metadata_probe(pid: u32) -> Result<(), ReadError> {
     // The last focused node may be inspected while the app is in the
     // background. This probe requests metadata only, never text or selection.
-    let app = Element(unsafe { AXUIElementCreateApplication(pid as i32) });
-    status(unsafe { AXUIElementSetMessagingTimeout(app.0, 0.1) })?;
-    let value = attribute(&app, "AXFocusedUIElement")?;
-    if unsafe { CFGetTypeID(value.as_CFTypeRef()) } != unsafe { AXUIElementGetTypeID() } {
-        return Err(ReadError::Unsupported);
-    }
-    let node =
-        Element(unsafe { core_foundation::base::CFRetain(value.as_CFTypeRef()) } as ElementRef);
-    status(unsafe { AXUIElementSetMessagingTimeout(node.0, 0.1) })?;
-    let mut raw = std::ptr::null();
-    status(unsafe { AXUIElementCopyAttributeNames(node.0, &mut raw) })?;
-    let names: CFArray<CFString> = unsafe { CFArray::wrap_under_create_rule(raw) };
-    let names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+    let app = application_element(pid)?;
+    let node = focused_node(&app)?;
+    let names = node
+        .attribute_names()
+        .map_err(read_error)?
+        .ok_or(ReadError::NoValue)?;
     println!(
         "foreground={}, role={:?}, subrole={:?}, chromium_node={}, editable_ancestor={}, value={}",
         same_frontmost(pid).is_ok(),
@@ -183,15 +159,6 @@ pub(super) fn metadata_probe(pid: u32) -> Result<(), ReadError> {
         names.iter().any(|s| s == "AXValue")
     );
     Ok(())
-}
-
-struct Element(ElementRef);
-impl Drop for Element {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe { CFRelease(self.0 as CFTypeRef) }
-        }
-    }
 }
 
 pub(super) struct NativeReader {
@@ -248,7 +215,7 @@ extern "C" fn notification(
     let context = unsafe { &*(raw as *const Context) };
     let name = unsafe { CFString::wrap_under_get_rule(name) }.to_string();
     if name == "AXFocusedUIElementChanged"
-        && unsafe { CFEqual(element as CFTypeRef, context.target.0 as CFTypeRef) } != 0
+        && unsafe { CFEqual(element as CFTypeRef, context.target.as_raw() as CFTypeRef) } != 0
     {
         return;
     }
@@ -275,18 +242,11 @@ impl Subscription {
             _context: Box::new(Context {
                 events,
                 generation,
-                target: Element(
-                    unsafe { core_foundation::base::CFRetain(element.0 as CFTypeRef) }
-                        as ElementRef,
-                ),
+                target: element.clone(),
             }),
             text_supported: false,
         };
-        let app = Element(unsafe { AXUIElementCreateApplication(pid as i32) });
-        if app.0.is_null() {
-            return Err(ReadError::Unsupported);
-        }
-        status(unsafe { AXUIElementSetMessagingTimeout(app.0, 0.1) })?;
+        let app = application_element(pid)?;
         for (target, name) in [
             (element, "AXValueChanged"),
             (element, "AXUIElementDestroyed"),
@@ -297,7 +257,7 @@ impl Subscription {
             let code = unsafe {
                 AXObserverAddNotification(
                     observer,
-                    target.0,
+                    target.as_raw(),
                     name.as_concrete_TypeRef(),
                     &mut *subscription._context as *mut Context as *mut c_void,
                 )
@@ -306,13 +266,7 @@ impl Subscription {
                 if name.to_string() == "AXValueChanged" {
                     subscription.text_supported = true;
                 }
-                subscription.registrations.push((
-                    Element(
-                        unsafe { core_foundation::base::CFRetain(target.0 as CFTypeRef) }
-                            as ElementRef,
-                    ),
-                    name,
-                ));
+                subscription.registrations.push((target.clone(), name));
             } else if code != -25207 && code != -25208 {
                 return Err(ReadError::Native(code));
             }
@@ -339,7 +293,11 @@ impl Drop for Subscription {
         };
         for (element, name) in &self.registrations {
             unsafe {
-                AXObserverRemoveNotification(self.observer, element.0, name.as_concrete_TypeRef());
+                AXObserverRemoveNotification(
+                    self.observer,
+                    element.as_raw(),
+                    name.as_concrete_TypeRef(),
+                );
             }
         }
         unsafe { CFRelease(self.observer) };
@@ -384,8 +342,7 @@ impl NativeReader {
                 let (application, chromium) = capture_application(expected_pid)?;
                 let focused =
                     resolve_editable_focus(focused_raw(&application, expected_pid)?, expected_pid)?;
-                let mut pid = 0;
-                status(unsafe { AXUIElementGetPid(focused.0, &mut pid) })?;
+                let pid = element_pid(&focused)?;
                 if pid <= 0 || pid as u32 != expected_pid {
                     return Err(ReadError::TargetChanged);
                 }
@@ -506,11 +463,8 @@ impl NativeReader {
 /// incomplete/large tree is not evidence of a reset.
 fn non_editable_text_only(root: &Element) -> Result<bool, ReadError> {
     const MAX_NODES: usize = 64;
-    let mut expected_pid = 0;
-    status(unsafe { AXUIElementGetPid(root.0, &mut expected_pid) })?;
-    let mut pending = vec![Element(
-        unsafe { core_foundation::base::CFRetain(root.0 as CFTypeRef) } as ElementRef,
-    )];
+    let expected_pid = element_pid(root)?;
+    let mut pending = vec![root.clone()];
     let mut visited = 0;
     let mut saw_text = false;
     while let Some(node) = pending.pop() {
@@ -520,9 +474,8 @@ fn non_editable_text_only(root: &Element) -> Result<bool, ReadError> {
         }
         // Children do not inherit the bounded timeout; a stalled renderer
         // would otherwise hold the single worker for the system default.
-        status(unsafe { AXUIElementSetMessagingTimeout(node.0, 0.1) })?;
-        let mut pid = 0;
-        status(unsafe { AXUIElementGetPid(node.0, &mut pid) })?;
+        set_timeout(&node)?;
+        let pid = element_pid(&node)?;
         if pid != expected_pid {
             return Ok(false);
         }
@@ -532,7 +485,7 @@ fn non_editable_text_only(root: &Element) -> Result<bool, ReadError> {
             attribute_query();
             status(unsafe {
                 AXUIElementIsAttributeSettable(
-                    node.0,
+                    node.as_raw(),
                     CFString::new("AXSelectedTextRange").as_concrete_TypeRef(),
                     &mut settable,
                 )
@@ -549,7 +502,7 @@ fn non_editable_text_only(root: &Element) -> Result<bool, ReadError> {
                 Err(error) => return Err(error),
             }
         }
-        if node.0 != root.0
+        if node.as_raw() != root.as_raw()
             && matches!(
                 role.as_str(),
                 "AXTextField" | "AXTextArea" | "AXComboBox" | "AXWebArea"
@@ -571,12 +524,7 @@ fn non_editable_text_only(root: &Element) -> Result<bool, ReadError> {
             return Ok(false);
         }
         for child in children.iter() {
-            if unsafe { CFGetTypeID(child.as_CFTypeRef()) } != unsafe { AXUIElementGetTypeID() } {
-                return Err(ReadError::Unsupported);
-            }
-            pending.push(Element(
-                unsafe { core_foundation::base::CFRetain(child.as_CFTypeRef()) } as ElementRef,
-            ));
+            pending.push(Element::from_value(child.as_CFType()).ok_or(ReadError::Unsupported)?);
         }
     }
     Ok(saw_text)
@@ -627,11 +575,7 @@ fn read_text_control_value(
 ) -> Result<LocalText, ReadError> {
     #[cfg(test)]
     BODY_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let value = attribute(element, "AXValue")?;
-    if unsafe { CFGetTypeID(value.as_CFTypeRef()) } != CFString::type_id() {
-        return Err(ReadError::Unsupported);
-    }
-    let native_text = unsafe { CFString::wrap_under_get_rule(value.as_CFTypeRef() as CFStringRef) };
+    let native_text = as_string(attribute(element, "AXValue")?)?;
     if native_text.char_len() < 0 || native_text.char_len() as usize > super::window::MAX_UNITS {
         return Err(ReadError::TooLarge);
     }
@@ -692,15 +636,7 @@ fn read_text_control(
         }
         Err(error) => return Err(error),
     };
-    if unsafe { CFGetTypeID(count_value.as_CFTypeRef()) } != CFNumber::type_id() {
-        return Err(ReadError::Unsupported);
-    }
-    let count = unsafe { CFNumber::wrap_under_get_rule(count_value.as_CFTypeRef() as CFNumberRef) }
-        .to_i64()
-        .ok_or(ReadError::Unsupported)?;
-    if count < 0 || count > isize::MAX as i64 {
-        return Err(ReadError::Unsupported);
-    }
+    let count = character_count(count_value).ok_or(ReadError::Unsupported)?;
     let selection = read_selected_range(element, count as usize)?;
     if window_slot.is_none() {
         *window_slot = Some(ReadWindow::new(
@@ -724,38 +660,13 @@ fn read_text_control(
         return Err(ReadError::Unsupported);
     }
     let parameter = unsafe { CFType::wrap_under_create_rule(parameter) };
-    let name = CFString::new("AXStringForRange");
-    let mut raw: CFTypeRef = std::ptr::null();
-    attribute_query();
-    let result = unsafe {
-        AXUIElementCopyParameterizedAttributeValue(
-            element.0,
-            name.as_concrete_TypeRef(),
-            parameter.as_CFTypeRef(),
-            &mut raw,
-        )
-    };
-    if result != AX_SUCCESS {
-        if !raw.is_null() {
-            unsafe { CFRelease(raw) };
-        }
-        if result == -25205 {
-            return read_text_control_value(element, window_slot, lookbehind);
-        }
-        #[cfg(test)]
-        BODY_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        return status(result).and(Err(ReadError::NoValue));
+    let result = parameter_attribute(element, "AXStringForRange", &parameter);
+    if matches!(result, Err(ReadError::Native(-25205))) {
+        return read_text_control_value(element, window_slot, lookbehind);
     }
     #[cfg(test)]
     BODY_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    if raw.is_null() {
-        return Err(ReadError::NoValue);
-    }
-    let value = unsafe { CFType::wrap_under_create_rule(raw) };
-    if unsafe { CFGetTypeID(value.as_CFTypeRef()) } != CFString::type_id() {
-        return Err(ReadError::Unsupported);
-    }
-    let native_text = unsafe { CFString::wrap_under_get_rule(value.as_CFTypeRef() as CFStringRef) };
+    let native_text = as_string(result?)?;
     if native_text.char_len() != bounds.len() as isize {
         return Err(ReadError::Unsupported);
     }
@@ -775,11 +686,7 @@ fn read_text_control(
         return Err(ReadError::WindowChanged);
     }
     let after_count = attribute(element, "AXNumberOfCharacters")?;
-    if unsafe { CFGetTypeID(after_count.as_CFTypeRef()) } != CFNumber::type_id()
-        || unsafe { CFNumber::wrap_under_get_rule(after_count.as_CFTypeRef() as CFNumberRef) }
-            .to_i64()
-            != Some(count)
-    {
+    if character_count(after_count) != Some(count) {
         return Err(ReadError::WindowChanged);
     }
     window.check(&text)?;
@@ -789,11 +696,17 @@ fn read_text_control(
     })
 }
 
+fn character_count(value: CFType) -> Option<i64> {
+    value
+        .downcast_into::<CFNumber>()?
+        .to_i64()
+        .filter(|count| *count >= 0 && *count <= isize::MAX as i64)
+}
+
 fn native_index(value: &CFType) -> Result<usize, ReadError> {
-    if unsafe { CFGetTypeID(value.as_CFTypeRef()) } != CFNumber::type_id() {
-        return Err(ReadError::Unsupported);
-    }
-    let index = unsafe { CFNumber::wrap_under_get_rule(value.as_CFTypeRef() as CFNumberRef) }
+    let index = value
+        .downcast::<CFNumber>()
+        .ok_or(ReadError::Unsupported)?
         .to_i64()
         .filter(|i| *i >= 0 && *i < isize::MAX as i64)
         .ok_or(ReadError::NoValue)?;
@@ -805,50 +718,32 @@ fn marker_range(element: &Element, start: &CFType, end: &CFType) -> Result<CFTyp
     parameter_attribute(
         element,
         "AXTextMarkerRangeForUnorderedTextMarkers",
-        markers.as_CFTypeRef(),
+        &markers,
     )
 }
 
 /// Inspect only metadata on the caret/selection path. A web page focus must
 /// never bypass a protected descendant's role before any text is requested.
 fn check_marker_path(root: &Element, marker: &CFType) -> Result<(), ReadError> {
-    let owner = parameter_attribute(root, "AXUIElementForTextMarker", marker.as_CFTypeRef())?;
-    if unsafe { CFGetTypeID(owner.as_CFTypeRef()) } != unsafe { AXUIElementGetTypeID() } {
-        return Err(ReadError::SecurityUnknown);
-    }
-    let node =
-        Element(unsafe { core_foundation::base::CFRetain(owner.as_CFTypeRef()) } as ElementRef);
+    let owner = parameter_attribute(root, "AXUIElementForTextMarker", marker)?;
+    let node = Element::from_value(owner).ok_or(ReadError::SecurityUnknown)?;
     check_element_path(root, node)
 }
 
 fn check_element_path(root: &Element, mut node: Element) -> Result<(), ReadError> {
-    let mut expected_pid = 0;
-    status(unsafe { AXUIElementGetPid(root.0, &mut expected_pid) })?;
+    let expected_pid = element_pid(root)?;
     for _ in 0..32 {
-        status(unsafe { AXUIElementSetMessagingTimeout(node.0, 0.1) })?;
-        if unsafe { CFEqual(root.0 as CFTypeRef, node.0 as CFTypeRef) } != 0 {
+        set_timeout(&node)?;
+        if root == &node {
             return Ok(());
         }
-        let mut pid = 0;
-        status(unsafe { AXUIElementGetPid(node.0, &mut pid) })?;
+        let pid = element_pid(&node)?;
         if pid != expected_pid {
             return Err(ReadError::TargetChanged);
         }
-        if string_attribute(&node, "AXRole")? == "AXSecureTextField" {
-            return Err(ReadError::SecureInput);
-        }
-        match string_attribute(&node, "AXSubrole") {
-            Ok(role) if role == "AXSecureTextField" => return Err(ReadError::SecureInput),
-            Ok(_) | Err(ReadError::NoValue | ReadError::Native(-25205)) => {}
-            Err(error) => return Err(error),
-        }
+        reject_protected(&node)?;
         let parent = attribute(&node, "AXParent")?;
-        if unsafe { CFGetTypeID(parent.as_CFTypeRef()) } != unsafe { AXUIElementGetTypeID() } {
-            return Err(ReadError::SecurityUnknown);
-        }
-        node = Element(
-            unsafe { core_foundation::base::CFRetain(parent.as_CFTypeRef()) } as ElementRef,
-        );
+        node = Element::from_value(parent).ok_or(ReadError::SecurityUnknown)?;
     }
     Err(ReadError::SecurityUnknown)
 }
@@ -861,11 +756,11 @@ fn marker_text_units(
     let range = marker_range(element, start, end)?;
     #[cfg(test)]
     BODY_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let text = parameter_attribute(element, "AXStringForTextMarkerRange", range.as_CFTypeRef())?;
-    if unsafe { CFGetTypeID(text.as_CFTypeRef()) } != CFString::type_id() {
-        return Err(ReadError::Unsupported);
-    }
-    let text = unsafe { CFString::wrap_under_get_rule(text.as_CFTypeRef() as CFStringRef) };
+    let text = as_string(parameter_attribute(
+        element,
+        "AXStringForTextMarkerRange",
+        &range,
+    )?)?;
     if text.char_len() < 0 || text.char_len() as usize > super::window::MAX_UNITS {
         return Err(ReadError::TooLarge);
     }
@@ -894,7 +789,7 @@ fn read_web_area(
     let count = native_index(&parameter_attribute(
         element,
         "AXLengthForTextMarkerRange",
-        document.as_CFTypeRef(),
+        &document,
     )?)?;
     if count == 0 {
         if window_slot.is_none() {
@@ -937,12 +832,12 @@ fn read_web_area_selection(
     let selection = native_index(&parameter_attribute(
         element,
         "AXRelativeIndexForTextMarker",
-        start.as_CFTypeRef(),
+        &start,
     )?)?
         ..native_index(&parameter_attribute(
             element,
             "AXRelativeIndexForTextMarker",
-            end.as_CFTypeRef(),
+            &end,
         )?)?;
     if window_slot.is_none() {
         *window_slot = Some(ReadWindow::new(count, selection.clone(), lookbehind)?);
@@ -959,7 +854,7 @@ fn read_web_area_selection(
         parameter_attribute(
             element,
             "AXTextMarkerForIndex",
-            CFNumber::from(index as i64).as_CFTypeRef(),
+            &CFNumber::from(index as i64),
         )
     };
     let window_start = marker_at(bounds.start)?;
@@ -987,12 +882,11 @@ fn read_web_area_selection(
     let after_count = native_index(&parameter_attribute(
         element,
         "AXLengthForTextMarkerRange",
-        marker_range(
+        &marker_range(
             element,
             &attribute(element, "AXStartTextMarker")?,
             &attribute(element, "AXEndTextMarker")?,
-        )?
-        .as_CFTypeRef(),
+        )?,
     )?)?;
     if count != after_count {
         return Err(ReadError::WindowChanged);
@@ -1065,7 +959,7 @@ fn read_composition(
     element: &Element,
     reader: CompositionReader,
 ) -> Result<super::CompositionState, ReadError> {
-    let name = CFString::new(match reader {
+    let name = match reader {
         CompositionReader::NativeRange => "AXTextInputMarkedRange",
         CompositionReader::WebMarkers => "AXTextInputMarkedTextMarkerRange",
         CompositionReader::Both => {
@@ -1075,14 +969,17 @@ fn read_composition(
             ))
         }
         CompositionReader::Unknown => return Ok(super::CompositionState::Unknown),
-    });
+    };
     attribute_query();
-    let mut value = std::ptr::null();
-    let code =
-        unsafe { AXUIElementCopyAttributeValue(element.0, name.as_concrete_TypeRef(), &mut value) };
-    let value = (!value.is_null()).then(|| unsafe { CFType::wrap_under_create_rule(value) });
-    match code {
-        AX_SUCCESS if reader == CompositionReader::WebMarkers => {
+    composition_from_attribute(reader, element.attribute(name))
+}
+
+fn composition_from_attribute(
+    reader: CompositionReader,
+    result: Attribute,
+) -> Result<super::CompositionState, ReadError> {
+    match result {
+        Ok(value) if reader == CompositionReader::WebMarkers => {
             // AXWebConstants.h explicitly defines a successful null as idle.
             Ok(if value.is_some() {
                 super::CompositionState::Active
@@ -1090,7 +987,7 @@ fn read_composition(
                 super::CompositionState::Inactive
             })
         }
-        AX_SUCCESS => {
+        Ok(value) => {
             let Some(value) = value else {
                 return Ok(super::CompositionState::Unknown);
             };
@@ -1112,54 +1009,65 @@ fn read_composition(
             }
             Ok(marked_range_state(range.location, range.length))
         }
-        -25212 => Ok(super::CompositionState::Unknown),
-        code => status(code).map(|_| super::CompositionState::Unknown),
+        Err(AX_NO_VALUE) => Ok(super::CompositionState::Unknown),
+        Err(code) => Err(read_error(code)),
+    }
+}
+
+fn read_error(code: i32) -> ReadError {
+    match code {
+        AX_NO_VALUE => ReadError::NoValue,
+        AX_DISABLED => ReadError::PermissionDenied,
+        _ => ReadError::Native(code),
     }
 }
 
 fn status(code: i32) -> Result<(), ReadError> {
-    match code {
-        AX_SUCCESS => Ok(()),
-        AX_NO_VALUE => Err(ReadError::NoValue),
-        AX_DISABLED => Err(ReadError::PermissionDenied),
-        _ => Err(ReadError::Native(code)),
+    if code == AX_SUCCESS {
+        Ok(())
+    } else {
+        Err(read_error(code))
     }
+}
+
+fn required(result: Attribute) -> Result<CFType, ReadError> {
+    result.map_err(read_error)?.ok_or(ReadError::NoValue)
 }
 
 fn attribute(element: &Element, name: &str) -> Result<CFType, ReadError> {
     attribute_query();
-    let name = CFString::new(name);
-    let mut value: CFTypeRef = std::ptr::null();
-    let result =
-        unsafe { AXUIElementCopyAttributeValue(element.0, name.as_concrete_TypeRef(), &mut value) };
-    if result != AX_SUCCESS {
-        if !value.is_null() {
-            unsafe { CFRelease(value) };
-        }
-        return status(result).and(Err(ReadError::NoValue));
-    }
-    if value.is_null() {
-        return Err(ReadError::NoValue);
-    }
-    Ok(unsafe { CFType::wrap_under_create_rule(value) })
+    required(element.attribute(name))
+}
+
+fn as_string(value: CFType) -> Result<CFString, ReadError> {
+    value
+        .downcast_into::<CFString>()
+        .ok_or(ReadError::Unsupported)
 }
 
 fn string_attribute(element: &Element, name: &str) -> Result<String, ReadError> {
-    let value = attribute(element, name)?;
-    if unsafe { CFGetTypeID(value.as_CFTypeRef()) } != CFString::type_id() {
-        return Err(ReadError::Unsupported);
-    }
-    Ok(unsafe { CFString::wrap_under_get_rule(value.as_CFTypeRef() as CFStringRef) }.to_string())
+    Ok(as_string(attribute(element, name)?)?.to_string())
+}
+
+fn application_element(pid: u32) -> Result<Element, ReadError> {
+    let application = Element::application(pid as i32).ok_or(ReadError::Unsupported)?;
+    set_timeout(&application)?;
+    Ok(application)
+}
+
+fn element_pid(element: &Element) -> Result<i32, ReadError> {
+    let mut pid = 0;
+    status(unsafe { AXUIElementGetPid(element.as_raw(), &mut pid) })?;
+    Ok(pid)
+}
+
+fn set_timeout(element: &Element) -> Result<(), ReadError> {
+    status(unsafe { AXUIElementSetMessagingTimeout(element.as_raw(), 0.1) })
 }
 
 fn capture_application(pid: u32) -> Result<(Element, bool), ReadError> {
     let frontmost = frontmost_app(pid)?;
-    let application = unsafe { AXUIElementCreateApplication(pid as i32) };
-    if application.is_null() {
-        return Err(ReadError::Unsupported);
-    }
-    let application = Element(application);
-    status(unsafe { AXUIElementSetMessagingTimeout(application.0, 0.1) })?;
+    let application = application_element(pid)?;
     let electron = has_electron_framework(&frontmost);
     let bundle = frontmost.bundleIdentifier().map(|id| id.to_string());
     let chromium = uses_chromium_web_contract(bundle.as_deref(), electron);
@@ -1172,15 +1080,16 @@ fn capture_application(pid: u32) -> Result<(Element, bool), ReadError> {
     Ok((application, chromium))
 }
 
+fn focused_node(application: &Element) -> Result<Element, ReadError> {
+    let value = attribute(application, "AXFocusedUIElement")?;
+    let element = Element::from_value(value).ok_or(ReadError::Unsupported)?;
+    set_timeout(&element)?;
+    Ok(element)
+}
+
 fn focused_raw(application: &Element, pid: u32) -> Result<Element, ReadError> {
     same_frontmost(pid)?;
-    let value = attribute(application, "AXFocusedUIElement")?;
-    if unsafe { CFGetTypeID(value.as_CFTypeRef()) } != unsafe { AXUIElementGetTypeID() } {
-        return Err(ReadError::Unsupported);
-    }
-    let retained = unsafe { core_foundation::base::CFRetain(value.as_CFTypeRef()) };
-    let element = Element(retained as ElementRef);
-    status(unsafe { AXUIElementSetMessagingTimeout(element.0, 0.1) })?;
+    let element = focused_node(application)?;
     same_frontmost(pid)?;
     Ok(element)
 }
@@ -1216,17 +1125,12 @@ fn resolve_editable_focus(element: Element, pid: u32) -> Result<Element, ReadErr
         }
         Err(error) => return Err(error),
     };
-    if unsafe { CFGetTypeID(ancestor.as_CFTypeRef()) } != unsafe { AXUIElementGetTypeID() } {
-        return Err(ReadError::Unsupported);
-    }
-    if unsafe { CFEqual(ancestor.as_CFTypeRef(), element.0 as CFTypeRef) } != 0 {
+    let ancestor = Element::from_value(ancestor).ok_or(ReadError::Unsupported)?;
+    if ancestor == element {
         return Ok(element);
     }
-    let ancestor =
-        Element(unsafe { core_foundation::base::CFRetain(ancestor.as_CFTypeRef()) } as ElementRef);
-    status(unsafe { AXUIElementSetMessagingTimeout(ancestor.0, 0.1) })?;
-    let mut owner = 0;
-    status(unsafe { AXUIElementGetPid(ancestor.0, &mut owner) })?;
+    set_timeout(&ancestor)?;
+    let owner = element_pid(&ancestor)?;
     if owner as u32 != pid {
         return Err(ReadError::TargetChanged);
     }
@@ -1255,11 +1159,11 @@ fn same_focus(application: &Element, pid: u32, element: &Element) -> Result<(), 
     let raw = focused_raw(application, pid)?;
     // The common case needs no ancestor query or walk. The retained root's
     // secure role/subrole are checked immediately before/after the body read.
-    if unsafe { CFEqual(element.0 as CFTypeRef, raw.0 as CFTypeRef) } != 0 {
+    if element == &raw {
         return Ok(());
     }
     let current = resolve_editable_focus(raw, pid)?;
-    if unsafe { CFEqual(element.0 as CFTypeRef, current.0 as CFTypeRef) } == 0 {
+    if element != &current {
         return Err(ReadError::TargetChanged);
     }
     Ok(())
@@ -1327,7 +1231,7 @@ fn check_editable(element: &Element) -> Result<(), ReadError> {
         attribute_query();
         match status(unsafe {
             AXUIElementIsAttributeSettable(
-                element.0,
+                element.as_raw(),
                 attribute.as_concrete_TypeRef(),
                 &mut settable,
             )
@@ -1388,29 +1292,10 @@ fn webkit_text_contract(marker_is_valid: bool, parameters: &[String]) -> bool {
 fn parameter_attribute(
     element: &Element,
     name: &str,
-    parameter: CFTypeRef,
+    parameter: &impl TCFType,
 ) -> Result<CFType, ReadError> {
     attribute_query();
-    let name = CFString::new(name);
-    let mut value: CFTypeRef = std::ptr::null();
-    let code = unsafe {
-        AXUIElementCopyParameterizedAttributeValue(
-            element.0,
-            name.as_concrete_TypeRef(),
-            parameter,
-            &mut value,
-        )
-    };
-    if code != AX_SUCCESS {
-        if !value.is_null() {
-            unsafe { CFRelease(value) };
-        }
-        return status(code).and(Err(ReadError::NoValue));
-    }
-    if value.is_null() {
-        return Err(ReadError::NoValue);
-    }
-    Ok(unsafe { CFType::wrap_under_create_rule(value) })
+    required(element.parameter_attribute(name, parameter))
 }
 
 /// WebKit ordinary text controls return a nil subrole; protected fields return
@@ -1418,26 +1303,17 @@ fn parameter_attribute(
 /// field text. An advertised attribute alone is insufficient.
 fn verified_webkit_text_node(element: &Element) -> Result<bool, ReadError> {
     attribute_query();
-    let mut raw = std::ptr::null();
-    let code = unsafe { AXUIElementCopyParameterizedAttributeNames(element.0, &mut raw) };
-    if code == -25205 {
-        return Ok(false);
-    }
-    status(code)?;
-    if raw.is_null() {
-        return Ok(false);
-    }
-    let names: CFArray<CFString> = unsafe { CFArray::wrap_under_create_rule(raw) };
-    let names = names
-        .iter()
-        .map(|name| name.to_string())
-        .collect::<Vec<_>>();
+    let names = match element.parameterized_attribute_names() {
+        Ok(Some(names)) => names,
+        Ok(None) | Err(-25205) => return Ok(false),
+        Err(code) => return Err(read_error(code)),
+    };
     if !webkit_text_contract(true, &names) {
         return Ok(false);
     }
     let zero = CFNumber::from(0i32);
-    let marker = parameter_attribute(element, "AXTextMarkerForIndex", zero.as_CFTypeRef())?;
-    let valid = parameter_attribute(element, "AXTextMarkerIsValid", marker.as_CFTypeRef())?;
+    let marker = parameter_attribute(element, "AXTextMarkerForIndex", &zero)?;
+    let valid = parameter_attribute(element, "AXTextMarkerIsValid", &marker)?;
     if unsafe { CFGetTypeID(valid.as_CFTypeRef()) }
         != core_foundation::boolean::CFBoolean::type_id()
     {
@@ -1487,14 +1363,7 @@ fn verified_native_text_control(element: &Element) -> Result<bool, ReadError> {
         }
         Err(error) => return Err(error),
     };
-    if unsafe { CFGetTypeID(count_value.as_CFTypeRef()) } != CFNumber::type_id() {
-        return Ok(false);
-    }
-    let Some(count) =
-        (unsafe { CFNumber::wrap_under_get_rule(count_value.as_CFTypeRef() as CFNumberRef) })
-            .to_i64()
-            .filter(|count| *count >= 0 && *count <= isize::MAX as i64)
-    else {
+    let Some(count) = character_count(count_value) else {
         return Ok(false);
     };
     match read_selected_range(element, count as usize) {
@@ -1510,12 +1379,10 @@ fn verified_chromium_web_node(element: &Element) -> Result<bool, ReadError> {
         Err(ReadError::NoValue | ReadError::Native(-25205)) => return Ok(false),
         Err(error) => return Err(error),
     };
-    if unsafe { CFGetTypeID(node.as_CFTypeRef()) } != CFString::type_id() {
+    let Some(id) = node.downcast_into::<CFString>() else {
         return Ok(false);
-    }
-    let id =
-        unsafe { CFString::wrap_under_get_rule(node.as_CFTypeRef() as CFStringRef) }.to_string();
-    if id.parse::<i64>().is_err() {
+    };
+    if id.to_string().parse::<i64>().is_err() {
         return Ok(false);
     }
     let ancestor = match attribute(element, "AXEditableAncestor") {
@@ -1523,15 +1390,62 @@ fn verified_chromium_web_node(element: &Element) -> Result<bool, ReadError> {
         Err(ReadError::NoValue | ReadError::Native(-25205)) => return Ok(false),
         Err(error) => return Err(error),
     };
-    Ok(
-        unsafe { CFGetTypeID(ancestor.as_CFTypeRef()) } == unsafe { AXUIElementGetTypeID() }
-            && unsafe { CFEqual(ancestor.as_CFTypeRef(), element.0 as CFTypeRef) } != 0,
-    )
+    Ok(Element::from_value(ancestor).as_ref() == Some(element))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{uses_chromium_web_contract, webkit_text_contract};
+    use super::*;
+
+    #[test]
+    fn text_length_and_marker_index_keep_different_upper_bounds() {
+        let number = |n: i64| CFNumber::from(n).into_CFType();
+        assert_eq!(character_count(number(0)), Some(0));
+        assert_eq!(character_count(number(-1)), None);
+        let limit = isize::MAX as i64;
+        assert_eq!(character_count(number(limit)), Some(limit));
+        assert_eq!(native_index(&number(limit)), Err(ReadError::NoValue));
+        let string = CFString::new("3").into_CFType();
+        assert_eq!(native_index(&string), Err(ReadError::Unsupported));
+        assert_eq!(character_count(string), None);
+    }
+
+    #[test]
+    fn required_attributes_keep_missing_permission_and_native_errors_distinct() {
+        assert!(matches!(required(Ok(None)), Err(ReadError::NoValue)));
+        for (code, error) in [
+            (AX_NO_VALUE, ReadError::NoValue),
+            (AX_DISABLED, ReadError::PermissionDenied),
+            (-25205, ReadError::Native(-25205)),
+        ] {
+            assert_eq!(required(Err(code)).unwrap_err(), error);
+            assert_eq!(status(code), Err(error));
+        }
+    }
+
+    #[test]
+    fn only_successful_null_web_markers_prove_idle_composition() {
+        use super::super::CompositionState::*;
+        use CompositionReader::{NativeRange, WebMarkers};
+        assert_eq!(
+            composition_from_attribute(WebMarkers, Ok(None)),
+            Ok(Inactive)
+        );
+        assert_eq!(
+            composition_from_attribute(NativeRange, Ok(None)),
+            Ok(Unknown)
+        );
+        for reader in [NativeRange, WebMarkers] {
+            assert_eq!(
+                composition_from_attribute(reader, Err(AX_NO_VALUE)),
+                Ok(Unknown)
+            );
+            assert_eq!(
+                composition_from_attribute(reader, Err(AX_DISABLED)),
+                Err(ReadError::PermissionDenied)
+            );
+        }
+    }
 
     #[test]
     fn native_marked_ranges_keep_unknown_separate_from_idle() {

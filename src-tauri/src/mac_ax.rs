@@ -27,6 +27,10 @@ extern "C" {
         value: *mut CFTypeRef,
     ) -> AXError;
     fn AXUIElementCopyAttributeNames(element: AXUIElementRef, names: *mut CFArrayRef) -> AXError;
+    fn AXUIElementCopyParameterizedAttributeNames(
+        element: AXUIElementRef,
+        names: *mut CFArrayRef,
+    ) -> AXError;
     fn AXUIElementCopyParameterizedAttributeValue(
         element: AXUIElementRef,
         parameterized_attribute: CFStringRef,
@@ -64,7 +68,7 @@ fn copy_value(copy: impl FnOnce(*mut CFTypeRef) -> AXError) -> Attribute {
 }
 
 /// An owned AXUIElement. Cloning retains the same object on this worker.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Element(CFType);
 
 impl Element {
@@ -106,8 +110,19 @@ impl Element {
     }
 
     pub(crate) fn attribute_names(&self) -> Result<Option<Vec<String>>, AXError> {
+        self.names(AXUIElementCopyAttributeNames)
+    }
+
+    pub(crate) fn parameterized_attribute_names(&self) -> Result<Option<Vec<String>>, AXError> {
+        self.names(AXUIElementCopyParameterizedAttributeNames)
+    }
+
+    fn names(
+        &self,
+        copy: unsafe extern "C" fn(AXUIElementRef, *mut CFArrayRef) -> AXError,
+    ) -> Result<Option<Vec<String>>, AXError> {
         let mut raw = std::ptr::null();
-        let status = unsafe { AXUIElementCopyAttributeNames(self.as_raw(), &mut raw) };
+        let status = unsafe { copy(self.as_raw(), &mut raw) };
         let names =
             (!raw.is_null()).then(|| unsafe { CFArray::<CFString>::wrap_under_create_rule(raw) });
         if status != AX_SUCCESS {

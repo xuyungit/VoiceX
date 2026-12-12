@@ -20,7 +20,7 @@ use std::thread;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 mod copy;
 #[cfg(target_os = "macos")]
-pub(crate) mod macos;
+mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 // The Windows reader's pure decisions, compiled everywhere so their tests run
