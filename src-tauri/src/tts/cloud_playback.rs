@@ -8,13 +8,14 @@
 //! Captions can follow that boundary (see [`Playback::begin_piece`]) or add
 //! provider timestamps within each piece through `CaptionTimeline`.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 
+use super::cloud_backend::CloudRead;
 use super::decode::{decode_mp3_stream, ChunkSource, RECV_POLL};
-use super::playback::{Playback, PlaybackHandle};
-use super::{log_event, split_for_backend, CancelToken, SpeechProgress};
+use super::playback::Playback;
+use super::{log_event, CancelToken, TtsError};
 
 /// One synthesis request's audio bytes, streamed as they arrive. The sender
 /// closing it is what tells the sink the piece is complete.
@@ -32,53 +33,40 @@ pub(super) fn receive<T>(rx: &Receiver<T>, token: &CancelToken, playback: &Playb
     None
 }
 
-/// Decode and play every piece on a worker because both operations block.
-///
-/// `network_error` lets the producer tell "the provider failed" apart from
-/// "the audio ended", which otherwise both look like a closed channel.
-#[allow(clippy::too_many_arguments)]
-pub fn run_playback(
-    pieces: Receiver<PieceStream>,
+/// Launch a decoder at the sample rate negotiated with the provider.
+pub(super) fn start_mp3(
+    read: &Arc<CloudRead>,
+    token: &CancelToken,
     sample_rate: u32,
     gain: f32,
     prebuffer: u64,
-    token: CancelToken,
-    network_error: Arc<Mutex<Option<String>>>,
-    handle_slot: Arc<Mutex<Option<PlaybackHandle>>>,
-    speaking: Arc<AtomicBool>,
-) {
-    run_playback_with_rates(
-        pieces,
-        sample_rate,
-        sample_rate,
-        gain,
-        prebuffer,
+) -> Result<Sender<PieceStream>, TtsError> {
+    read.spawn(
         token,
-        network_error,
-        handle_slot,
-        speaking,
-    );
+        "voicex-tts-cloud",
+        "failed to spawn the decoder",
+        move |rx, token, read| {
+            run_playback_with_rates(rx, sample_rate, sample_rate, gain, prebuffer, token, read);
+        },
+    )
 }
 
-/// Fixed-rate cloud audio is resampled to the output device's supported rate.
-#[allow(clippy::too_many_arguments)]
-pub fn run_playback_with_rates(
+/// Edge streams at a fixed rate, so it may need resampling on the way to the device.
+pub(super) fn run_playback_with_rates(
     pieces: Receiver<PieceStream>,
     stream_rate: u32,
     sample_rate: u32,
     gain: f32,
     prebuffer: u64,
     token: CancelToken,
-    network_error: Arc<Mutex<Option<String>>>,
-    handle_slot: Arc<Mutex<Option<PlaybackHandle>>>,
-    speaking: Arc<AtomicBool>,
+    read: &CloudRead,
 ) {
     let mut resampler = crate::audio::resample::LinearResampler::new(stream_rate, sample_rate);
     let mut samples_out = Vec::new();
     let playback = match Playback::open(sample_rate, gain, prebuffer) {
         Ok(playback) => playback,
         Err(err) => {
-            if let Ok(mut slot) = network_error.lock() {
+            if let Ok(mut slot) = read.error.lock() {
                 *slot = Some(err.to_string());
             }
             if token.finish() {
@@ -94,7 +82,7 @@ pub fn run_playback_with_rates(
         }
     };
 
-    if let Ok(mut slot) = handle_slot.lock() {
+    if let Ok(mut slot) = read.playback.lock() {
         *slot = Some(playback.handle());
     }
 
@@ -112,7 +100,7 @@ pub fn run_playback_with_rates(
             |samples| {
                 if !started {
                     started = true;
-                    speaking.store(true, Ordering::SeqCst);
+                    read.speaking.store(true, Ordering::SeqCst);
                     log_event("speak_started", &[]);
                 }
                 resampler.process(samples, &mut samples_out);
@@ -129,7 +117,7 @@ pub fn run_playback_with_rates(
     finish(
         &playback,
         &token,
-        &network_error,
+        &read.error,
         decoded.err().map(|err| err.to_string()),
     );
 }
@@ -173,36 +161,4 @@ pub(super) fn finish(
     } else {
         log_event("speak_cancelled", &[]);
     }
-}
-
-/// The piece being heard, for `TtsBackend::progress`: the sink's sample
-/// position mapped back to the text the producer split.
-///
-/// `speaking` gates it because the handle and the pieces outlive the read
-/// they belong to — `stop` needs the handle until the next read replaces it —
-/// and without the gate the last piece of the previous read would show as a
-/// caption while the next one is still being translated.
-pub fn progress(
-    speaking: &AtomicBool,
-    pieces: &Mutex<Vec<String>>,
-    playback: &Mutex<Option<PlaybackHandle>>,
-) -> Option<SpeechProgress> {
-    if !speaking.load(Ordering::SeqCst) {
-        return None;
-    }
-    let index = playback.lock().ok()?.as_ref()?.current_piece()?;
-    let pieces = pieces.lock().ok()?;
-    SpeechProgress::at(index, &pieces)
-}
-
-/// Split a request for the sink and remember the pieces for [`progress`].
-pub fn split_pieces(text: &str, limit: usize, pieces: &Mutex<Vec<String>>) -> Vec<String> {
-    let split = split_for_backend(text, limit);
-    if split.len() > 1 {
-        log_event("speak_chunked", &[("pieces", split.len().to_string())]);
-    }
-    if let Ok(mut slot) = pieces.lock() {
-        *slot = split.clone();
-    }
-    split
 }

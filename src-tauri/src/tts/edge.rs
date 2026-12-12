@@ -8,7 +8,7 @@
 //! and v2 authentication as edge-tts 7.3.1 for synthesis and voice discovery.
 
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -19,14 +19,17 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error as WsError, Message};
 
-use super::caption_timeline::{self, CaptionTimeline};
-use super::cloud_playback::{self, PieceStream};
+use super::caption_timeline::CaptionTimeline;
+use super::cloud_backend::{CloudProvider, CloudRead, ReadSlot};
+use super::cloud_playback;
 use super::playback::{negotiate_sample_rate_among, prebuffer_samples, PlaybackHandle};
 use super::render::{collect_piece, PieceSink};
 use super::{
     cloud_http_client, log_cloud_retry, log_event, split_for_backend, CancelToken,
-    CloudStreamError, SpeechProgress, TtsBackend, TtsError, TtsRequest, TtsStatus, TtsVoice,
+    CloudStreamError, TtsError, TtsRequest, TtsVoice,
 };
+#[cfg(test)]
+use super::{TtsBackend, TtsStatus};
 
 mod captions;
 mod drm;
@@ -239,26 +242,8 @@ async fn fetch_voices(clock: &EdgeClock) -> Result<Vec<TtsVoice>, String> {
     Err("Edge voice list authentication failed".to_string())
 }
 
-// Each read owns separate playback state. A late decoder from a cancelled
-// read cannot clear a newer read's speaking flag, handle, captions or error.
-struct EdgeRead {
-    playback: Arc<Mutex<Option<PlaybackHandle>>>,
-    speaking: Arc<AtomicBool>,
-    timeline: Arc<Mutex<CaptionTimeline>>,
-    error: Arc<Mutex<Option<String>>>,
-}
-impl EdgeRead {
-    fn new(rate: u32) -> Self {
-        Self {
-            playback: Arc::new(Mutex::new(None)),
-            speaking: Arc::new(AtomicBool::new(false)),
-            timeline: Arc::new(Mutex::new(CaptionTimeline::new(rate))),
-            error: Arc::new(Mutex::new(None)),
-        }
-    }
-}
 pub struct EdgeBackend {
-    read: Mutex<Option<Arc<EdgeRead>>>,
+    reads: ReadSlot,
     clock: Arc<EdgeClock>,
 }
 impl Default for EdgeBackend {
@@ -269,53 +254,50 @@ impl Default for EdgeBackend {
 impl EdgeBackend {
     pub fn new() -> Self {
         Self {
-            read: Mutex::new(None),
+            reads: ReadSlot::default(),
             clock: Arc::new(EdgeClock::default()),
         }
     }
-    fn current_read(&self) -> Option<Arc<EdgeRead>> {
-        self.read.lock().ok()?.clone()
+}
+impl CloudProvider for EdgeBackend {
+    const NAME: &'static str = "edge";
+
+    fn reads(&self) -> &ReadSlot {
+        &self.reads
     }
-    fn begin(&self, request: TtsRequest, token: CancelToken) -> Result<(), TtsError> {
-        *self
-            .read
-            .lock()
-            .map_err(|_| TtsError::Backend("Edge read lock is poisoned".to_string()))? = None;
+
+    fn voices(&self) -> Result<Vec<TtsVoice>, TtsError> {
+        tauri::async_runtime::block_on(fetch_voices(&self.clock)).map_err(TtsError::Backend)
+    }
+
+    fn begin(
+        &self,
+        request: TtsRequest,
+        token: CancelToken,
+        read: Arc<CloudRead>,
+    ) -> Result<(), TtsError> {
         let (voice, pace, pitch, pieces) = prepare_pieces(&request).map_err(TtsError::Backend)?;
         let rate = negotiate_sample_rate_among(&[48_000, 44_100, STREAM_RATE])
             .map_err(|e| TtsError::Backend(e.to_string()))?;
         let caption_limit = request.piece_limit.unwrap_or(DEFAULT_CAPTION_CHARS);
-        let read = Arc::new(EdgeRead::new(rate));
-        *self
-            .read
-            .lock()
-            .map_err(|_| TtsError::Backend("Edge read lock is poisoned".to_string()))? =
-            Some(read.clone());
-        let timeline = read.timeline.clone();
-        let error = read.error.clone();
-        let (tx, rx) = mpsc::channel::<PieceStream>();
-        let handle = read.playback.clone();
-        let speaking = read.speaking.clone();
-        let decode_token = token.clone();
-        let decode_error = error.clone();
+        let timeline = read.timeline(rate);
         let gain = request.volume.unwrap_or(1.0).clamp(0.0, 1.0);
-        std::thread::Builder::new()
-            .name("voicex-tts-edge".to_string())
-            .spawn(move || {
+        let tx = read.spawn(
+            &token,
+            "voicex-tts-edge",
+            "Failed to start Edge playback",
+            move |rx, token, read| {
                 cloud_playback::run_playback_with_rates(
                     rx,
                     STREAM_RATE,
                     rate,
                     gain,
                     prebuffer_samples(pace, rate),
-                    decode_token,
-                    decode_error,
-                    handle,
-                    speaking.clone(),
+                    token,
+                    read,
                 );
-                speaking.store(false, Ordering::SeqCst);
-            })
-            .map_err(|e| TtsError::Backend(format!("Failed to start Edge playback: {e}")))?;
+            },
+        )?;
         let clock = self.clock.clone();
         tauri::async_runtime::spawn(async move {
             for (index, piece) in pieces.iter().enumerate() {
@@ -339,7 +321,7 @@ impl EdgeBackend {
                 // Publish the failure before closing the audio channel: the
                 // sink must not mistake a truncated response for completion.
                 if let Err(detail) = &outcome {
-                    if let Ok(mut slot) = error.lock() {
+                    if let Ok(mut slot) = read.error.lock() {
                         *slot = Some(detail.clone());
                     }
                 }
@@ -351,58 +333,6 @@ impl EdgeBackend {
             drop(tx);
         });
         Ok(())
-    }
-}
-impl TtsBackend for EdgeBackend {
-    fn name(&self) -> &'static str {
-        "edge"
-    }
-    fn list_voices(&self) -> Result<Vec<TtsVoice>, TtsError> {
-        tauri::async_runtime::block_on(fetch_voices(&self.clock)).map_err(TtsError::Backend)
-    }
-    fn start(&self, request: TtsRequest, token: CancelToken) -> Result<(), TtsError> {
-        self.begin(request, token.clone()).inspect_err(|_| {
-            token.finish();
-        })
-    }
-    fn stop(&self) -> Result<(), TtsError> {
-        if let Some(read) = self.current_read() {
-            read.speaking.store(false, Ordering::SeqCst);
-            if let Ok(slot) = read.playback.lock() {
-                if let Some(handle) = slot.as_ref() {
-                    handle.stop();
-                }
-            }
-        }
-        Ok(())
-    }
-    fn status(&self) -> TtsStatus {
-        if self
-            .current_read()
-            .is_some_and(|r| r.speaking.load(Ordering::SeqCst))
-        {
-            TtsStatus::Speaking
-        } else {
-            TtsStatus::Idle
-        }
-    }
-    fn failure(&self) -> Option<String> {
-        let read = self.current_read()?;
-        let error = read.error.lock().ok()?.clone();
-        error
-    }
-    fn audio_level(&self) -> Option<f32> {
-        let read = self.current_read()?;
-        let level = read.playback.lock().ok()?.as_ref()?.level();
-        level
-    }
-    fn reports_progress(&self) -> bool {
-        true
-    }
-    fn progress(&self) -> Option<SpeechProgress> {
-        let read = self.current_read()?;
-        let timeline = read.timeline.lock().ok()?;
-        caption_timeline::progress(&read.speaking, &timeline, &read.playback)
     }
 }
 
@@ -758,20 +688,6 @@ async fn stream_audio(
 mod tests {
     use super::super::SessionSlot;
     use super::*;
-
-    #[test]
-    fn a_previous_decoder_cannot_change_the_current_read() {
-        let backend = EdgeBackend::new();
-        let old = Arc::new(EdgeRead::new(48_000));
-        let next = Arc::new(EdgeRead::new(48_000));
-        *backend.read.lock().unwrap() = Some(old.clone());
-        next.speaking.store(true, Ordering::SeqCst);
-        *backend.read.lock().unwrap() = Some(next);
-        old.speaking.store(false, Ordering::SeqCst);
-        *old.error.lock().unwrap() = Some("old failure".to_string());
-        assert_eq!(backend.status(), TtsStatus::Speaking);
-        assert_eq!(backend.failure(), None);
-    }
 
     #[test]
     #[ignore = "contacts Microsoft and opens the local audio device (muted)"]

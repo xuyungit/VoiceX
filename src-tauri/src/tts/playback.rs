@@ -784,6 +784,49 @@ mod tests {
     }
 
     #[test]
+    fn cloud_playback_keeps_levels_captions_and_stop_on_the_current_read() {
+        use crate::tts::cloud_backend::CloudProvider;
+        use crate::tts::edge::EdgeBackend;
+        use crate::tts::{SessionSlot, TtsBackend, TtsStatus};
+
+        let backend = EdgeBackend::new();
+        let session = SessionSlot::default();
+        let old_token = session.claim();
+        let old = backend.reads().replace(&old_token).unwrap();
+        *old.error.lock().unwrap() = Some("old failure".into());
+        assert_eq!(backend.failure().as_deref(), Some("old failure"));
+
+        let next = backend.reads().replace(&session.claim()).unwrap();
+        let shared = Arc::new(PlaybackShared::default());
+        shared.piece_starts.lock().unwrap().push(0);
+        shared.gain.store(1.0f32.to_bits(), Ordering::Relaxed);
+        *next.playback.lock().unwrap() = Some(PlaybackHandle {
+            shared: shared.clone(),
+        });
+        let pieces = next.split("《朗读》", 20);
+        assert!(backend.progress().is_none());
+        assert!(backend.audio_level().is_none());
+        next.speaking.store(true, Ordering::SeqCst);
+        push(&shared, &[0.8, -0.8]);
+        drain_into::<f32>(&shared, &mut VecDeque::new(), 2, 1);
+
+        assert_eq!(backend.status(), TtsStatus::Speaking);
+        assert_eq!(backend.failure(), None);
+        assert!(backend.audio_level().unwrap() > 0.0);
+        assert_eq!(backend.progress().unwrap().text, pieces[0]);
+
+        let timeline = next.timeline(48_000);
+        timeline.lock().unwrap().begin_request(0);
+        timeline.lock().unwrap().push(0, 0, "（字幕）".into());
+        assert_eq!(backend.progress().unwrap().text, "（字幕）");
+        session.release();
+        backend.stop().unwrap();
+        assert!(shared.stopped.load(Ordering::SeqCst));
+        assert_eq!(backend.status(), TtsStatus::Idle);
+        assert!(backend.progress().is_none());
+    }
+
+    #[test]
     fn the_current_piece_is_the_last_one_the_device_has_started_on() {
         // Strictly "started on", not "reached": with the second piece
         // starting at sample 4, having played exactly 4 samples means the

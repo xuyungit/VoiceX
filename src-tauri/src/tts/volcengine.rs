@@ -11,9 +11,9 @@
 //! start speaking at the first chunk rather than after the last one.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock};
+#[cfg(test)]
 use std::thread;
 
 use base64::Engine;
@@ -22,13 +22,16 @@ use serde::{Deserialize, Serialize};
 
 mod seed3;
 
-use super::cloud_playback::{self, PieceStream};
-use super::playback::{negotiate_sample_rate, prebuffer_samples, PlaybackHandle};
+use super::cloud_backend::{CloudProvider, CloudRead, ReadSlot};
+use super::cloud_playback;
+use super::playback::{negotiate_sample_rate, prebuffer_samples};
 use super::render::{collect_piece, require_api_key, PieceSink, RENDER_SAMPLE_RATE};
 use super::{
     cloud_http_client, log_cloud_retry, piece_limit_for, split_for_backend, CancelToken,
-    CloudStreamError, SpeechProgress, TtsBackend, TtsError, TtsRequest, TtsStatus, TtsVoice,
+    CloudStreamError, TtsError, TtsRequest, TtsVoice,
 };
+#[cfg(test)]
+use super::{TtsBackend, TtsStatus};
 
 const ENDPOINT: &str = "https://openspeech.bytedance.com/api/v3/tts/unidirectional";
 
@@ -165,27 +168,14 @@ fn speech_rate_from_normalized(rate: Option<f32>) -> i32 {
 
 pub struct VolcengineBackend {
     config: VolcengineConfig,
-    // Each read owns its error slot. A cancelled worker may finish after the next preview starts.
-    last_failure: Mutex<Arc<Mutex<Option<String>>>>,
-    /// Filled in by the decode thread once it owns the output device, so `stop`
-    /// can cut the audio immediately instead of waiting for the network side to
-    /// notice. Shared rather than copied: the handle does not exist yet when
-    /// `start` returns.
-    playback: Arc<Mutex<Option<PlaybackHandle>>>,
-    speaking: Arc<AtomicBool>,
-    /// The current request's text as the pieces it was synthesized in,
-    /// which is what `progress` reports on.
-    pieces: Mutex<Vec<String>>,
+    reads: ReadSlot,
 }
 
 impl VolcengineBackend {
     pub fn new(config: VolcengineConfig) -> Self {
         Self {
             config,
-            last_failure: Mutex::default(),
-            playback: Arc::new(Mutex::new(None)),
-            speaking: Arc::new(AtomicBool::new(false)),
-            pieces: Mutex::new(Vec::new()),
+            reads: ReadSlot::default(),
         }
     }
 
@@ -198,72 +188,23 @@ impl VolcengineBackend {
     }
 }
 
-impl TtsBackend for VolcengineBackend {
-    fn name(&self) -> &'static str {
-        "volcengine"
+impl CloudProvider for VolcengineBackend {
+    const NAME: &'static str = "volcengine";
+
+    fn reads(&self) -> &ReadSlot {
+        &self.reads
     }
 
-    fn list_voices(&self) -> Result<Vec<TtsVoice>, TtsError> {
+    fn voices(&self) -> Result<Vec<TtsVoice>, TtsError> {
         Ok(self.config.model.list_voices())
     }
 
-    fn start(&self, request: TtsRequest, token: CancelToken) -> Result<(), TtsError> {
-        // Every failure path has to hand the session back. The trait requires
-        // it, and the cost of missing one is not subtle: the session stays
-        // claimed, so the hotkey is stuck in "stop" mode from then on and the
-        // HUD shows "preparing" forever. The prologue below has three fallible
-        // steps, which is why this wraps rather than repeating `finish` at each.
-        self.begin(request, token.clone()).inspect_err(|_| {
-            token.finish();
-        })
-    }
-
-    fn stop(&self) -> Result<(), TtsError> {
-        self.speaking.store(false, Ordering::SeqCst);
-        if let Ok(slot) = self.playback.lock() {
-            if let Some(handle) = slot.as_ref() {
-                handle.stop();
-            }
-        }
-        Ok(())
-    }
-
-    fn status(&self) -> TtsStatus {
-        if self.speaking.load(Ordering::SeqCst) {
-            TtsStatus::Speaking
-        } else {
-            TtsStatus::Idle
-        }
-    }
-
-    fn audio_level(&self) -> Option<f32> {
-        self.playback
-            .lock()
-            .ok()
-            .and_then(|slot| slot.as_ref().and_then(|handle| handle.level()))
-    }
-
-    fn failure(&self) -> Option<String> {
-        self.last_failure.lock().ok()?.lock().ok()?.clone()
-    }
-
-    fn reports_progress(&self) -> bool {
-        true
-    }
-
-    fn progress(&self) -> Option<SpeechProgress> {
-        cloud_playback::progress(&self.speaking, &self.pieces, &self.playback)
-    }
-}
-
-impl VolcengineBackend {
-    fn begin(&self, request: TtsRequest, token: CancelToken) -> Result<(), TtsError> {
-        let network_error = Arc::new(Mutex::new(None));
-        *self
-            .last_failure
-            .lock()
-            .map_err(|_| TtsError::Backend("failure slot is poisoned".into()))? =
-            Arc::clone(&network_error);
+    fn begin(
+        &self,
+        request: TtsRequest,
+        token: CancelToken,
+        read: Arc<CloudRead>,
+    ) -> Result<(), TtsError> {
         let config = self.config()?;
         let sample_rate = negotiate_sample_rate()
             .map_err(|err| TtsError::Backend(format!("{} ({})", err, err.code())))?;
@@ -279,49 +220,14 @@ impl VolcengineBackend {
         // a request, not a read, and the pieces end on sentence boundaries,
         // so a seam is audible only as an ordinary pause. Split before
         // anything starts, so `progress` can name the piece the sink is on.
-        let pieces = cloud_playback::split_pieces(
+        let pieces = read.split(
             &request.text,
             piece_limit_for(request.piece_limit, config.model.max_chars()),
-            &self.pieces,
         );
 
-        let (tx, rx) = mpsc::channel::<PieceStream>();
-
-        let decode_token = token.clone();
-        let decode_error = network_error.clone();
-
-        // Clear any handle left by the previous utterance before publishing the
-        // slot, so a stop arriving now cannot reach a device we already closed.
-        if let Ok(mut slot) = self.playback.lock() {
-            *slot = None;
-        }
-
-        let playback_slot = self.playback.clone();
-        // Raised by the decode thread when the first samples reach the device,
-        // not here: a request in flight is not a sound, and the HUD tells those
-        // two states apart — the 300-700 ms between them is what it shows.
-        let speaking = self.speaking.clone();
-        thread::Builder::new()
-            .name("voicex-tts-cloud".to_string())
-            .spawn(move || {
-                cloud_playback::run_playback(
-                    rx,
-                    sample_rate,
-                    gain,
-                    prebuffer,
-                    decode_token,
-                    decode_error,
-                    playback_slot,
-                    speaking.clone(),
-                );
-                speaking.store(false, Ordering::SeqCst);
-            })
-            .map_err(|err| TtsError::Backend(format!("failed to spawn the decoder: {err}")))?;
-
-        let http_token = token;
-        let http_error = network_error;
+        let tx = cloud_playback::start_mp3(&read, &token, sample_rate, gain, prebuffer)?;
         tauri::async_runtime::spawn(async move {
-            for piece in &pieces {
+            for piece in pieces.iter() {
                 // Handed over before any of its bytes, so the sink can mark
                 // where the piece begins in the sample stream.
                 let (piece_tx, piece_rx) = mpsc::channel::<Vec<u8>>();
@@ -337,7 +243,7 @@ impl VolcengineBackend {
                     sample_rate,
                     speech_rate,
                     &piece_tx,
-                    &http_token,
+                    &token,
                 )
                 .await;
                 // On failure publish the provider error before dropping piece_tx:
@@ -348,7 +254,7 @@ impl VolcengineBackend {
                     // remaining pieces would only bill text nobody hears.
                     Ok(false) => break,
                     Err(err) => {
-                        if let Ok(mut slot) = http_error.lock() {
+                        if let Ok(mut slot) = read.error.lock() {
                             *slot = Some(err);
                         }
                         break;

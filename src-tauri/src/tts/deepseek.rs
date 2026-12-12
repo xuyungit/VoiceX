@@ -1,17 +1,12 @@
 //! DeepSeek WebSocket TTS. Each piece requires an explicit successful finish.
-use super::cloud_playback::{self, PieceStream};
-use super::playback::{negotiate_sample_rate, PlaybackHandle};
-use super::{
-    piece_limit_for, CancelToken, SpeechProgress, TtsBackend, TtsError, TtsRequest, TtsStatus,
-    TtsVoice,
-};
+use super::cloud_backend::{CloudProvider, CloudRead, ReadSlot};
+use super::playback::negotiate_sample_rate;
+#[cfg(test)]
+use super::TtsBackend;
+use super::{piece_limit_for, CancelToken, TtsError, TtsRequest, TtsVoice};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    mpsc, Arc, Mutex,
-};
-use std::thread;
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
 
@@ -23,23 +18,40 @@ const VOICES: [(&str, &str); 2] = [("stella", "Stella"), ("tide", "Tide")];
 
 pub struct DeepSeekBackend {
     key: String,
-    playback: Arc<Mutex<Option<PlaybackHandle>>>,
-    speaking: Arc<AtomicBool>,
-    pieces: Mutex<Vec<String>>,
-    failure: Arc<Mutex<Option<String>>>,
+    reads: ReadSlot,
 }
 impl DeepSeekBackend {
     pub fn new(key: String) -> Self {
         Self {
             key,
-            playback: Arc::new(Mutex::new(None)),
-            speaking: Arc::new(AtomicBool::new(false)),
-            pieces: Mutex::new(Vec::new()),
-            failure: Arc::new(Mutex::new(None)),
+            reads: ReadSlot::default(),
         }
     }
+}
+impl CloudProvider for DeepSeekBackend {
+    const NAME: &'static str = "deepseek";
 
-    fn begin(&self, request: TtsRequest, token: CancelToken) -> Result<(), TtsError> {
+    fn reads(&self) -> &ReadSlot {
+        &self.reads
+    }
+
+    fn voices(&self) -> Result<Vec<TtsVoice>, TtsError> {
+        Ok(VOICES
+            .iter()
+            .map(|(id, name)| TtsVoice {
+                id: (*id).into(),
+                name: (*name).into(),
+                language: "mul".into(),
+            })
+            .collect())
+    }
+
+    fn begin(
+        &self,
+        request: TtsRequest,
+        token: CancelToken,
+        read: Arc<CloudRead>,
+    ) -> Result<(), TtsError> {
         let key = self.key.clone();
         if key.trim().is_empty() {
             return Err(TtsError::Backend("no DeepSeek API key configured".into()));
@@ -51,41 +63,19 @@ impl DeepSeekBackend {
             )));
         }
         let device_rate = negotiate_sample_rate().map_err(|e| TtsError::Backend(e.to_string()))?;
-        let pieces = cloud_playback::split_pieces(
+        let pieces = read.split(
             &request.text,
             piece_limit_for(request.piece_limit, MAX_CHARS),
-            &self.pieces,
         );
-        let (tx, rx) = mpsc::channel::<PieceStream>();
-        if let Ok(mut slot) = self.playback.lock() {
-            *slot = None;
-        }
-        if let Ok(mut slot) = self.failure.lock() {
-            *slot = None;
-        }
-        let failure = self.failure.clone();
-        let playback_slot = self.playback.clone();
-        let speaking = self.speaking.clone();
-        let decode_token = token.clone();
-        let decode_failure = failure.clone();
         let gain = request.volume.unwrap_or(1.0);
-        thread::Builder::new()
-            .name("voicex-tts-deepseek".into())
-            .spawn(move || {
-                super::mimo::run_playback(
-                    rx,
-                    device_rate,
-                    gain,
-                    decode_token,
-                    decode_failure,
-                    playback_slot,
-                    speaking.clone(),
-                );
-                speaking.store(false, Ordering::SeqCst);
-            })
-            .map_err(|e| TtsError::Backend(format!("failed to spawn playback: {e}")))?;
+        let tx = read.spawn(
+            &token,
+            "voicex-tts-deepseek",
+            "failed to spawn playback",
+            move |rx, token, read| super::mimo::run_playback(rx, device_rate, gain, token, read),
+        )?;
         tauri::async_runtime::spawn(async move {
-            for piece in pieces {
+            for piece in pieces.iter() {
                 if token.is_cancelled() {
                     break;
                 }
@@ -93,10 +83,10 @@ impl DeepSeekBackend {
                 if tx.send(piece_rx).is_err() {
                     break;
                 }
-                let outcome = stream_piece(&key, &voice, &piece, &piece_tx, &token).await;
+                let outcome = stream_piece(&key, &voice, piece, &piece_tx, &token).await;
                 if let Err(error) = outcome {
                     if !token.is_cancelled() {
-                        if let Ok(mut slot) = failure.lock() {
+                        if let Ok(mut slot) = read.error.lock() {
                             *slot = Some(error);
                         }
                     }
@@ -108,57 +98,6 @@ impl DeepSeekBackend {
             drop(tx);
         });
         Ok(())
-    }
-}
-impl TtsBackend for DeepSeekBackend {
-    fn name(&self) -> &'static str {
-        "deepseek"
-    }
-    fn list_voices(&self) -> Result<Vec<TtsVoice>, TtsError> {
-        Ok(VOICES
-            .iter()
-            .map(|(id, name)| TtsVoice {
-                id: (*id).into(),
-                name: (*name).into(),
-                language: "mul".into(),
-            })
-            .collect())
-    }
-    fn start(&self, request: TtsRequest, token: CancelToken) -> Result<(), TtsError> {
-        self.begin(request, token.clone()).inspect_err(|_| {
-            token.finish();
-        })
-    }
-    fn stop(&self) -> Result<(), TtsError> {
-        self.speaking.store(false, Ordering::SeqCst);
-        if let Ok(slot) = self.playback.lock() {
-            if let Some(handle) = slot.as_ref() {
-                handle.stop();
-            }
-        }
-        Ok(())
-    }
-    fn status(&self) -> TtsStatus {
-        if self.speaking.load(Ordering::SeqCst) {
-            TtsStatus::Speaking
-        } else {
-            TtsStatus::Idle
-        }
-    }
-    fn failure(&self) -> Option<String> {
-        self.failure.lock().ok().and_then(|s| s.clone())
-    }
-    fn audio_level(&self) -> Option<f32> {
-        self.playback
-            .lock()
-            .ok()
-            .and_then(|s| s.as_ref().and_then(|h| h.level()))
-    }
-    fn reports_progress(&self) -> bool {
-        true
-    }
-    fn progress(&self) -> Option<SpeechProgress> {
-        cloud_playback::progress(&self.speaking, &self.pieces, &self.playback)
     }
 }
 

@@ -20,9 +20,9 @@
 //! probe results, including the several documented parameters that do not exist
 //! and the several undocumented ones that do.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
+#[cfg(test)]
 use std::thread;
 
 use base64::Engine;
@@ -30,13 +30,16 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 
 use super::caption_timeline::{self, CaptionTimeline};
-use super::cloud_playback::{self, PieceStream};
-use super::playback::{negotiate_sample_rate_among, prebuffer_samples, PlaybackHandle};
+use super::cloud_backend::{CloudProvider, CloudRead, ReadSlot};
+use super::cloud_playback;
+use super::playback::{negotiate_sample_rate_among, prebuffer_samples};
 use super::render::{collect_piece, require_api_key, PieceSink, RENDER_SAMPLE_RATE};
 use super::{
     cloud_http_client, log_cloud_retry, log_event, piece_limit_for, split_for_backend, CancelToken,
-    CloudStreamError, SpeechProgress, TtsBackend, TtsError, TtsRequest, TtsStatus, TtsVoice,
+    CloudStreamError, TtsError, TtsRequest, TtsVoice,
 };
+#[cfg(test)]
+use super::{SpeechProgress, TtsBackend, TtsStatus};
 
 /// Region host. The workspace-scoped `{id}.cn-beijing.maas.aliyuncs.com` form
 /// is what the documentation now advertises, but the plain host still serves
@@ -531,31 +534,14 @@ fn number_spacing_kept(chars: &[char]) -> Vec<usize> {
 
 pub struct AliyunBackend {
     config: AliyunConfig,
-    /// Filled in by the decode thread once it owns the output device, so `stop`
-    /// can cut the audio immediately instead of waiting for the network side to
-    /// notice. Shared rather than copied: the handle does not exist yet when
-    /// `start` returns.
-    playback: Arc<Mutex<Option<PlaybackHandle>>>,
-    speaking: Arc<AtomicBool>,
-    failure: Arc<Mutex<Option<String>>>,
-    /// The current request's text as the pieces it was synthesized in,
-    /// which is what `progress` reports on.
-    pieces: Mutex<Vec<String>>,
-    /// Set instead for a read whose captions the service times; `progress`
-    /// then reports on this. Each read gets its own, so a superseded read
-    /// still finishing a frame cannot place captions in the next one.
-    timeline: Mutex<Option<Arc<Mutex<CaptionTimeline>>>>,
+    reads: ReadSlot,
 }
 
 impl AliyunBackend {
     pub fn new(config: AliyunConfig) -> Self {
         Self {
             config,
-            playback: Arc::new(Mutex::new(None)),
-            speaking: Arc::new(AtomicBool::new(false)),
-            failure: Arc::default(),
-            pieces: Mutex::new(Vec::new()),
-            timeline: Mutex::new(None),
+            reads: ReadSlot::default(),
         }
     }
 
@@ -572,12 +558,14 @@ impl AliyunBackend {
     }
 }
 
-impl TtsBackend for AliyunBackend {
-    fn name(&self) -> &'static str {
-        "aliyun"
+impl CloudProvider for AliyunBackend {
+    const NAME: &'static str = "aliyun";
+
+    fn reads(&self) -> &ReadSlot {
+        &self.reads
     }
 
-    fn list_voices(&self) -> Result<Vec<TtsVoice>, TtsError> {
+    fn voices(&self) -> Result<Vec<TtsVoice>, TtsError> {
         Ok(self
             .spec()
             .presets()
@@ -590,65 +578,16 @@ impl TtsBackend for AliyunBackend {
             .collect())
     }
 
-    fn custom_voice_only(&self) -> bool {
+    fn requires_custom_voice(&self) -> bool {
         self.spec().custom_voice_only()
     }
 
-    fn start(&self, request: TtsRequest, token: CancelToken) -> Result<(), TtsError> {
-        // Every failure path has to hand the session back, or the session stays
-        // claimed: the hotkey is stuck in "stop" mode from then on and the HUD
-        // sits on "preparing" forever.
-        self.begin(request, token.clone()).inspect_err(|_| {
-            token.finish();
-        })
-    }
-
-    fn stop(&self) -> Result<(), TtsError> {
-        self.speaking.store(false, Ordering::SeqCst);
-        if let Ok(slot) = self.playback.lock() {
-            if let Some(handle) = slot.as_ref() {
-                handle.stop();
-            }
-        }
-        Ok(())
-    }
-
-    fn status(&self) -> TtsStatus {
-        if self.speaking.load(Ordering::SeqCst) {
-            TtsStatus::Speaking
-        } else {
-            TtsStatus::Idle
-        }
-    }
-
-    fn failure(&self) -> Option<String> {
-        self.failure.lock().ok()?.clone()
-    }
-
-    fn audio_level(&self) -> Option<f32> {
-        self.playback
-            .lock()
-            .ok()
-            .and_then(|slot| slot.as_ref().and_then(|handle| handle.level()))
-    }
-
-    fn reports_progress(&self) -> bool {
-        true
-    }
-
-    fn progress(&self) -> Option<SpeechProgress> {
-        let timeline = self.timeline.lock().ok().and_then(|slot| slot.clone());
-        match timeline {
-            Some(timeline) => {
-                caption_timeline::progress(&self.speaking, &*timeline.lock().ok()?, &self.playback)
-            }
-            None => cloud_playback::progress(&self.speaking, &self.pieces, &self.playback),
-        }
-    }
-}
-
-impl AliyunBackend {
-    fn begin(&self, request: TtsRequest, token: CancelToken) -> Result<(), TtsError> {
+    fn begin(
+        &self,
+        request: TtsRequest,
+        token: CancelToken,
+        read: Arc<CloudRead>,
+    ) -> Result<(), TtsError> {
         let config = self.config()?;
         let spec = spec_for(&config.model);
         let voice = voice_for(spec, &request).map_err(TtsError::Backend)?;
@@ -677,56 +616,15 @@ impl AliyunBackend {
         let instruction = instruction_for(spec, &config);
 
         let (split_limit, caption_limit) = piece_plan(spec, request.piece_limit);
-        let written = cloud_playback::split_pieces(&request.text, split_limit, &self.pieces);
-        let timeline =
-            caption_limit.map(|_| Arc::new(Mutex::new(CaptionTimeline::new(sample_rate))));
-        if let Ok(mut slot) = self.timeline.lock() {
-            *slot = timeline.clone();
-        }
+        let written = read.split(&request.text, split_limit);
+        let timeline = caption_limit.map(|_| read.timeline(sample_rate));
         let pieces: Vec<SentPiece> = written
             .iter()
             .enumerate()
             .map(|(index, piece)| SentPiece::new(index, piece, caption_limit.zip(timeline.clone())))
             .collect();
 
-        let (tx, rx) = mpsc::channel::<PieceStream>();
-        // Lets the decode side tell "the provider failed" apart from "the audio
-        // ended", which otherwise both look like a closed channel.
-        let network_error = self.failure.clone();
-
-        let decode_token = token.clone();
-        let decode_error = network_error.clone();
-
-        // Clear any handle left by the previous utterance before publishing the
-        // slot, so a stop arriving now cannot reach a device we already closed.
-        if let Ok(mut slot) = self.playback.lock() {
-            *slot = None;
-        }
-
-        let playback_slot = self.playback.clone();
-        // Raised by the decode thread when the first samples reach the device,
-        // not here: a request in flight is not a sound, and the HUD tells those
-        // two states apart.
-        let speaking = self.speaking.clone();
-        thread::Builder::new()
-            .name("voicex-tts-cloud".to_string())
-            .spawn(move || {
-                cloud_playback::run_playback(
-                    rx,
-                    sample_rate,
-                    gain,
-                    prebuffer,
-                    decode_token,
-                    decode_error,
-                    playback_slot,
-                    speaking.clone(),
-                );
-                speaking.store(false, Ordering::SeqCst);
-            })
-            .map_err(|err| TtsError::Backend(format!("failed to spawn the decoder: {err}")))?;
-
-        let http_token = token;
-        let http_error = network_error;
+        let tx = cloud_playback::start_mp3(&read, &token, sample_rate, gain, prebuffer)?;
         tauri::async_runtime::spawn(async move {
             for piece in &pieces {
                 // Handed over before any of its bytes, so the sink can mark
@@ -750,7 +648,7 @@ impl AliyunBackend {
                     },
                     &piece_tx,
                     piece.captions.as_ref(),
-                    &http_token,
+                    &token,
                 )
                 .await;
                 // Publish errors before dropping the sender wakes the decoder.
@@ -760,7 +658,7 @@ impl AliyunBackend {
                     // remaining pieces would only bill text nobody hears.
                     Ok(false) => break,
                     Err(err) => {
-                        if let Ok(mut slot) = http_error.lock() {
+                        if let Ok(mut slot) = read.error.lock() {
                             *slot = Some(err);
                         }
                         break;

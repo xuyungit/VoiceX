@@ -87,9 +87,8 @@ impl CaptionTimeline {
     }
 }
 
-/// The caption being heard, for `TtsBackend::progress`. Gated on `speaking`
-/// for the reason [`cloud_playback::progress`](super::cloud_playback::progress)
-/// is: the handle outlives the read it belongs to.
+/// Report the current timed caption only while this read is speaking.
+/// The playback handle can outlive its final audible sample.
 pub fn progress(
     speaking: &AtomicBool,
     timeline: &CaptionTimeline,

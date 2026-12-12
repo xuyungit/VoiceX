@@ -18,22 +18,26 @@
 //! `scripts/tts/mimo_probe.py` for what the docs left open and what the
 //! service actually does.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(test)]
 use std::thread;
 
 use base64::Engine;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 
+use super::cloud_backend::{CloudProvider, CloudRead, ReadSlot};
 use super::cloud_playback::{self, PieceStream};
-use super::playback::{negotiate_sample_rate, Playback, PlaybackHandle};
+use super::playback::{negotiate_sample_rate, Playback};
 use super::render::{require_api_key, PieceSink};
 use super::{
     cloud_http_client, log_cloud_retry, log_event, piece_limit_for, split_for_backend, CancelToken,
-    CloudStreamError, SpeechProgress, TtsBackend, TtsError, TtsRequest, TtsStatus, TtsVoice,
+    CloudStreamError, TtsError, TtsRequest, TtsVoice,
 };
+#[cfg(test)]
+use super::{TtsBackend, TtsStatus};
 use crate::audio::resample::LinearResampler;
 
 const ENDPOINT: &str = "https://api.xiaomimimo.com/v1/chat/completions";
@@ -105,26 +109,14 @@ fn voice_for(request: &TtsRequest) -> String {
 
 pub struct MimoBackend {
     config: MimoConfig,
-    /// Filled in by the decode thread once it owns the output device, so `stop`
-    /// can cut the audio immediately instead of waiting for the network side to
-    /// notice. Shared rather than copied: the handle does not exist yet when
-    /// `start` returns.
-    playback: Arc<Mutex<Option<PlaybackHandle>>>,
-    speaking: Arc<AtomicBool>,
-    failure: Arc<Mutex<Option<String>>>,
-    /// The current request's text as the pieces it was synthesized in,
-    /// which is what `progress` reports on.
-    pieces: Mutex<Vec<String>>,
+    reads: ReadSlot,
 }
 
 impl MimoBackend {
     pub fn new(config: MimoConfig) -> Self {
         Self {
             config,
-            playback: Arc::new(Mutex::new(None)),
-            speaking: Arc::new(AtomicBool::new(false)),
-            failure: Arc::default(),
-            pieces: Mutex::new(Vec::new()),
+            reads: ReadSlot::default(),
         }
     }
 
@@ -137,12 +129,14 @@ impl MimoBackend {
     }
 }
 
-impl TtsBackend for MimoBackend {
-    fn name(&self) -> &'static str {
-        "mimo"
+impl CloudProvider for MimoBackend {
+    const NAME: &'static str = "mimo";
+
+    fn reads(&self) -> &ReadSlot {
+        &self.reads
     }
 
-    fn list_voices(&self) -> Result<Vec<TtsVoice>, TtsError> {
+    fn voices(&self) -> Result<Vec<TtsVoice>, TtsError> {
         Ok(VOICES
             .iter()
             .map(|(id, name, language)| TtsVoice {
@@ -153,55 +147,12 @@ impl TtsBackend for MimoBackend {
             .collect())
     }
 
-    fn start(&self, request: TtsRequest, token: CancelToken) -> Result<(), TtsError> {
-        // Every failure path has to hand the session back, or the session stays
-        // claimed: the hotkey is stuck in "stop" mode from then on and the HUD
-        // sits on "preparing" forever.
-        self.begin(request, token.clone()).inspect_err(|_| {
-            token.finish();
-        })
-    }
-
-    fn stop(&self) -> Result<(), TtsError> {
-        self.speaking.store(false, Ordering::SeqCst);
-        if let Ok(slot) = self.playback.lock() {
-            if let Some(handle) = slot.as_ref() {
-                handle.stop();
-            }
-        }
-        Ok(())
-    }
-
-    fn status(&self) -> TtsStatus {
-        if self.speaking.load(Ordering::SeqCst) {
-            TtsStatus::Speaking
-        } else {
-            TtsStatus::Idle
-        }
-    }
-
-    fn failure(&self) -> Option<String> {
-        self.failure.lock().ok()?.clone()
-    }
-
-    fn audio_level(&self) -> Option<f32> {
-        self.playback
-            .lock()
-            .ok()
-            .and_then(|slot| slot.as_ref().and_then(|handle| handle.level()))
-    }
-
-    fn reports_progress(&self) -> bool {
-        true
-    }
-
-    fn progress(&self) -> Option<SpeechProgress> {
-        cloud_playback::progress(&self.speaking, &self.pieces, &self.playback)
-    }
-}
-
-impl MimoBackend {
-    fn begin(&self, request: TtsRequest, token: CancelToken) -> Result<(), TtsError> {
+    fn begin(
+        &self,
+        request: TtsRequest,
+        token: CancelToken,
+        read: Arc<CloudRead>,
+    ) -> Result<(), TtsError> {
         let config = self.config()?;
         // The device's own preference, not the stream's fixed 24 kHz: the
         // stream is resampled to whatever this returns.
@@ -219,51 +170,19 @@ impl MimoBackend {
         // way a long selection is read in full. The pieces end on sentence
         // boundaries, so a seam is just an ordinary pause. Split before
         // anything starts, so `progress` can name the piece the sink is on.
-        let pieces = cloud_playback::split_pieces(
+        let pieces = read.split(
             &request.text,
             piece_limit_for(request.piece_limit, MAX_CHARS),
-            &self.pieces,
         );
 
-        let (tx, rx) = mpsc::channel::<PieceStream>();
-        // Lets the decode side tell "the provider failed" apart from "the audio
-        // ended", which otherwise both look like a closed channel.
-        let network_error = self.failure.clone();
-
-        let decode_token = token.clone();
-        let decode_error = network_error.clone();
-
-        // Clear any handle left by the previous utterance before publishing the
-        // slot, so a stop arriving now cannot reach a device we already closed.
-        if let Ok(mut slot) = self.playback.lock() {
-            *slot = None;
-        }
-
-        let playback_slot = self.playback.clone();
-        // Raised by the decode thread when the first samples reach the device,
-        // not here: a request in flight is not a sound, and the HUD tells those
-        // two states apart.
-        let speaking = self.speaking.clone();
-        thread::Builder::new()
-            .name("voicex-tts-cloud".to_string())
-            .spawn(move || {
-                run_playback(
-                    rx,
-                    device_rate,
-                    gain,
-                    decode_token,
-                    decode_error,
-                    playback_slot,
-                    speaking.clone(),
-                );
-                speaking.store(false, Ordering::SeqCst);
-            })
-            .map_err(|err| TtsError::Backend(format!("failed to spawn the decoder: {err}")))?;
-
-        let http_token = token;
-        let http_error = network_error;
+        let tx = read.spawn(
+            &token,
+            "voicex-tts-cloud",
+            "failed to spawn the decoder",
+            move |rx, token, read| run_playback(rx, device_rate, gain, token, read),
+        )?;
         tauri::async_runtime::spawn(async move {
-            for piece in &pieces {
+            for piece in pieces.iter() {
                 // Handed over before any of its bytes, so the sink can mark
                 // where the piece begins in the sample stream.
                 let (piece_tx, piece_rx) = mpsc::channel::<Vec<u8>>();
@@ -276,7 +195,7 @@ impl MimoBackend {
                     &config.api_key,
                     &build_body(piece, &voice, &config.instruction),
                     &piece_tx,
-                    &http_token,
+                    &token,
                 )
                 .await;
                 // Publish errors before dropping the sender wakes the decoder.
@@ -286,7 +205,7 @@ impl MimoBackend {
                     // remaining pieces would only bill text nobody hears.
                     Ok(false) => break,
                     Err(err) => {
-                        if let Ok(mut slot) = http_error.lock() {
+                        if let Ok(mut slot) = read.error.lock() {
                             *slot = Some(err);
                         }
                         break;
@@ -479,21 +398,19 @@ impl PcmConverter {
 /// always [`STREAM_RATE`] raw PCM, and the gap is closed by resampling. No
 /// decoder sits in this path — raw PCM has nothing to decode, which is the
 /// point (see the module docs).
-pub(crate) fn run_playback(
+pub(super) fn run_playback(
     pieces: Receiver<PieceStream>,
     device_rate: u32,
     gain: f32,
     token: CancelToken,
-    network_error: Arc<Mutex<Option<String>>>,
-    handle_slot: Arc<Mutex<Option<PlaybackHandle>>>,
-    speaking: Arc<AtomicBool>,
+    read: &CloudRead,
 ) {
     // No prebuffer: MiMo has no speed parameter, so playback never outpaces
     // synthesis the way fast speech does on the rate-capable providers.
     let playback = match Playback::open(device_rate, gain, 0) {
         Ok(playback) => playback,
         Err(err) => {
-            if let Ok(mut slot) = network_error.lock() {
+            if let Ok(mut slot) = read.error.lock() {
                 *slot = Some(err.to_string());
             }
             if token.finish() {
@@ -509,7 +426,7 @@ pub(crate) fn run_playback(
         }
     };
 
-    if let Ok(mut slot) = handle_slot.lock() {
+    if let Ok(mut slot) = read.playback.lock() {
         *slot = Some(playback.handle());
     }
 
@@ -533,7 +450,7 @@ pub(crate) fn run_playback(
             }
             if !started {
                 started = true;
-                speaking.store(true, Ordering::SeqCst);
+                read.speaking.store(true, Ordering::SeqCst);
                 log_event("speak_started", &[]);
             }
             resampler.process(&samples, &mut resampled);
@@ -543,7 +460,7 @@ pub(crate) fn run_playback(
         }
     }
 
-    cloud_playback::finish(&playback, &token, &network_error, None);
+    cloud_playback::finish(&playback, &token, &read.error, None);
 }
 
 /// Stream one synthesis response, forwarding PCM bytes to `tx`.

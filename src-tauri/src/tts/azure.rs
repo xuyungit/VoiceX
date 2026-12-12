@@ -13,20 +13,23 @@
 //! voices, and `/cognitiveservices/voices/list` exists if a live list is ever
 //! worth a settings-page roundtrip.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(test)]
 use std::thread;
 
 use futures_util::StreamExt;
 
-use super::cloud_playback::{self, PieceStream};
-use super::playback::{negotiate_sample_rate_among, prebuffer_samples, PlaybackHandle};
+use super::cloud_backend::{CloudProvider, CloudRead, ReadSlot};
+use super::cloud_playback;
+use super::playback::{negotiate_sample_rate_among, prebuffer_samples};
 use super::render::{collect_piece, require_api_key, PieceSink, RENDER_SAMPLE_RATE};
 use super::{
     cloud_http_client, log_cloud_retry, piece_limit_for, split_for_backend, CancelToken,
-    CloudStreamError, SpeechProgress, TtsBackend, TtsError, TtsRequest, TtsStatus, TtsVoice,
+    CloudStreamError, TtsError, TtsRequest, TtsVoice,
 };
+#[cfg(test)]
+use super::{TtsBackend, TtsStatus};
 
 /// Speech resources are bound to one region and the key only works there, so
 /// the region is configuration, not a constant. This is the fallback for an
@@ -179,26 +182,14 @@ fn synthesis_url(region: &str) -> String {
 
 pub struct AzureBackend {
     config: AzureConfig,
-    /// Filled in by the decode thread once it owns the output device, so `stop`
-    /// can cut the audio immediately instead of waiting for the network side to
-    /// notice. Shared rather than copied: the handle does not exist yet when
-    /// `start` returns.
-    playback: Arc<Mutex<Option<PlaybackHandle>>>,
-    speaking: Arc<AtomicBool>,
-    failure: Arc<Mutex<Option<String>>>,
-    /// The current request's text as the pieces it was synthesized in,
-    /// which is what `progress` reports on.
-    pieces: Mutex<Vec<String>>,
+    reads: ReadSlot,
 }
 
 impl AzureBackend {
     pub fn new(config: AzureConfig) -> Self {
         Self {
             config,
-            playback: Arc::new(Mutex::new(None)),
-            speaking: Arc::new(AtomicBool::new(false)),
-            failure: Arc::default(),
-            pieces: Mutex::new(Vec::new()),
+            reads: ReadSlot::default(),
         }
     }
 
@@ -211,12 +202,14 @@ impl AzureBackend {
     }
 }
 
-impl TtsBackend for AzureBackend {
-    fn name(&self) -> &'static str {
-        "azure"
+impl CloudProvider for AzureBackend {
+    const NAME: &'static str = "azure";
+
+    fn reads(&self) -> &ReadSlot {
+        &self.reads
     }
 
-    fn list_voices(&self) -> Result<Vec<TtsVoice>, TtsError> {
+    fn voices(&self) -> Result<Vec<TtsVoice>, TtsError> {
         Ok(VOICES
             .iter()
             .map(|(id, name, language)| TtsVoice {
@@ -227,55 +220,12 @@ impl TtsBackend for AzureBackend {
             .collect())
     }
 
-    fn start(&self, request: TtsRequest, token: CancelToken) -> Result<(), TtsError> {
-        // Every failure path has to hand the session back, or the session stays
-        // claimed: the hotkey is stuck in "stop" mode from then on and the HUD
-        // sits on "preparing" forever.
-        self.begin(request, token.clone()).inspect_err(|_| {
-            token.finish();
-        })
-    }
-
-    fn stop(&self) -> Result<(), TtsError> {
-        self.speaking.store(false, Ordering::SeqCst);
-        if let Ok(slot) = self.playback.lock() {
-            if let Some(handle) = slot.as_ref() {
-                handle.stop();
-            }
-        }
-        Ok(())
-    }
-
-    fn status(&self) -> TtsStatus {
-        if self.speaking.load(Ordering::SeqCst) {
-            TtsStatus::Speaking
-        } else {
-            TtsStatus::Idle
-        }
-    }
-
-    fn failure(&self) -> Option<String> {
-        self.failure.lock().ok()?.clone()
-    }
-
-    fn audio_level(&self) -> Option<f32> {
-        self.playback
-            .lock()
-            .ok()
-            .and_then(|slot| slot.as_ref().and_then(|handle| handle.level()))
-    }
-
-    fn reports_progress(&self) -> bool {
-        true
-    }
-
-    fn progress(&self) -> Option<SpeechProgress> {
-        cloud_playback::progress(&self.speaking, &self.pieces, &self.playback)
-    }
-}
-
-impl AzureBackend {
-    fn begin(&self, request: TtsRequest, token: CancelToken) -> Result<(), TtsError> {
+    fn begin(
+        &self,
+        request: TtsRequest,
+        token: CancelToken,
+        read: Arc<CloudRead>,
+    ) -> Result<(), TtsError> {
         let config = self.config()?;
         let sample_rate = negotiate_sample_rate_among(&SAMPLE_RATES)
             .map_err(|err| TtsError::Backend(format!("{} ({})", err, err.code())))?;
@@ -295,52 +245,14 @@ impl AzureBackend {
         // time, and 0.5x speech reaches it in half the characters. Split
         // before anything starts, so `progress` can name the piece the sink
         // is on.
-        let pieces = cloud_playback::split_pieces(
+        let pieces = read.split(
             &request.text,
             piece_limit_for(request.piece_limit, piece_chars_for(speed)),
-            &self.pieces,
         );
 
-        let (tx, rx) = mpsc::channel::<PieceStream>();
-        // Lets the decode side tell "the provider failed" apart from "the audio
-        // ended", which otherwise both look like a closed channel.
-        let network_error = self.failure.clone();
-
-        let decode_token = token.clone();
-        let decode_error = network_error.clone();
-
-        // Clear any handle left by the previous utterance before publishing the
-        // slot, so a stop arriving now cannot reach a device we already closed.
-        if let Ok(mut slot) = self.playback.lock() {
-            *slot = None;
-        }
-
-        let playback_slot = self.playback.clone();
-        // Raised by the decode thread when the first samples reach the device,
-        // not here: a request in flight is not a sound, and the HUD tells those
-        // two states apart.
-        let speaking = self.speaking.clone();
-        thread::Builder::new()
-            .name("voicex-tts-cloud".to_string())
-            .spawn(move || {
-                cloud_playback::run_playback(
-                    rx,
-                    sample_rate,
-                    gain,
-                    prebuffer,
-                    decode_token,
-                    decode_error,
-                    playback_slot,
-                    speaking.clone(),
-                );
-                speaking.store(false, Ordering::SeqCst);
-            })
-            .map_err(|err| TtsError::Backend(format!("failed to spawn the decoder: {err}")))?;
-
-        let http_token = token;
-        let http_error = network_error;
+        let tx = cloud_playback::start_mp3(&read, &token, sample_rate, gain, prebuffer)?;
         tauri::async_runtime::spawn(async move {
-            for piece in &pieces {
+            for piece in pieces.iter() {
                 // Handed over before any of its bytes, so the sink can mark
                 // where the piece begins in the sample stream.
                 let (piece_tx, piece_rx) = mpsc::channel::<Vec<u8>>();
@@ -358,7 +270,7 @@ impl AzureBackend {
                         rate: speed,
                     },
                     &piece_tx,
-                    &http_token,
+                    &token,
                 )
                 .await;
                 // Publish errors before dropping the sender wakes the decoder.
@@ -368,7 +280,7 @@ impl AzureBackend {
                     // remaining pieces would only bill text nobody hears.
                     Ok(false) => break,
                     Err(err) => {
-                        if let Ok(mut slot) = http_error.lock() {
+                        if let Ok(mut slot) = read.error.lock() {
                             *slot = Some(err);
                         }
                         break;

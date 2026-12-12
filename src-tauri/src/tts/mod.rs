@@ -13,6 +13,7 @@ pub mod aliyun;
 pub mod azure;
 pub mod caption_timeline;
 pub mod clipboard_text;
+mod cloud_backend;
 pub mod cloud_playback;
 pub mod controller;
 pub mod decode;
