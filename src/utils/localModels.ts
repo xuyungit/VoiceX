@@ -10,7 +10,17 @@ const engines = {
     download: 'download_local_model',
     pause: 'pause_local_model_download',
     remove: 'delete_local_model',
-    mirror: 'modelscope'
+    mirror: 'modelscope',
+    modelKey: 'qwenLocalModel',
+    languageKey: 'qwenLocalLanguage',
+    versionPrefix: '',
+    title: 'asr.qwenLocalConfiguration',
+    help: 'asr.qwenLocalConfigurationSub',
+    modelHelp: 'asr.managedModelHelp',
+    sourceHelp: 'asr.managedSourceHelp',
+    engineHelp: 'asr.managedEngineHelp',
+    unsupported: 'asr.managedUnsupported',
+    devEngineMissing: 'asr.managedDevEngineMissing'
   },
   transcribe: {
     event: 'transcribe-models:updated',
@@ -18,16 +28,26 @@ const engines = {
     download: 'download_transcribe_model',
     pause: 'pause_transcribe_model_download',
     remove: 'delete_transcribe_model',
-    mirror: 'hfMirror'
+    mirror: 'hfMirror',
+    modelKey: 'transcribeLocalModel',
+    languageKey: 'transcribeLocalLanguage',
+    versionPrefix: 'transcribe.cpp ',
+    title: 'asr.transcribeLocalConfiguration',
+    help: 'asr.transcribeLocalConfigurationSub',
+    modelHelp: 'asr.transcribeLocalModelHelp',
+    sourceHelp: 'asr.transcribeLocalSourceHelp',
+    engineHelp: 'asr.transcribeLocalEngineHelp',
+    unsupported: 'asr.transcribeLocalUnsupported',
+    devEngineMissing: 'asr.transcribeLocalDevEngineMissing'
   }
 } as const
 
 export type LocalEngine = keyof typeof engines
 
 export function createLocalModelSession(engine: LocalEngine, message: (reason: unknown) => string) {
-  const commands = engines[engine]
+  const config = engines[engine]
   const status = shallowRef<LocalModelsStatus | null>(null)
-  const source = ref<ModelDownloadSource>(commands.mirror)
+  const source = ref<ModelDownloadSource>(config.mirror)
   const error = ref('')
   const loading = ref(true)
   const busy = ref(false)
@@ -50,7 +70,7 @@ export function createLocalModelSession(engine: LocalEngine, message: (reason: u
     try {
       if (!unlisten) {
         subscribing = true
-        const stop = await listen<LocalModelsStatus>(commands.event, event => {
+        const stop = await listen<LocalModelsStatus>(config.event, event => {
           if (disposed) return
           generation++
           apply(event.payload)
@@ -60,7 +80,7 @@ export function createLocalModelSession(engine: LocalEngine, message: (reason: u
         unlisten = stop
         if (request !== generation) return
       }
-      const next = await invoke<LocalModelsStatus>(commands.status)
+      const next = await invoke<LocalModelsStatus>(config.status)
       if (disposed || request !== generation) return
       apply(next)
     } catch (reason) {
@@ -94,9 +114,9 @@ export function createLocalModelSession(engine: LocalEngine, message: (reason: u
   }
 
   return {
-    status, source, error, loading, busy, refresh, dispose,
-    download: (id: string, restart = false) => run(commands.download, { id, source: source.value, restart }),
-    pause: (id: string) => run(commands.pause, { id }),
-    remove: (id: string, partialOnly: boolean) => run(commands.remove, { id, partialOnly })
+    config, status, source, error, loading, busy, refresh, dispose,
+    download: (id: string, restart = false) => run(config.download, { id, source: source.value, restart }),
+    pause: (id: string) => run(config.pause, { id }),
+    remove: (id: string, partialOnly: boolean) => run(config.remove, { id, partialOnly })
   }
 }
