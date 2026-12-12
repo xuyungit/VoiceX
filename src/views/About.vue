@@ -142,6 +142,7 @@ const updateStatusLabel = computed(() => {
   if (status.phase === 'checking') return t('about.updateChecking')
   if (status.available) return t('about.updateAvailable', { version: status.available.version })
   if (status.phase === 'upToDate') return t('about.updateUpToDate')
+  if (status.phase === 'awaitingPackage') return t('about.updateAwaitingPackage')
   if (status.phase === 'error') return t('about.updateCheckFailed')
   return t('about.updateNotChecked')
 })
@@ -184,6 +185,7 @@ async function installUpdate() {
     const outcome = await updatesStore.install(expectedVersion)
     if (outcome === 'refreshed') message.info(t('about.updateRefreshed'))
     if (outcome === 'upToDate') message.info(t('about.updateUpToDate'))
+    if (outcome === 'awaitingPackage') message.info(t('about.updateAwaitingPackage'))
   } catch (error) {
     reportActionError(error)
   }

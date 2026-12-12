@@ -1243,6 +1243,7 @@ const enUS = {
     updateChecking: 'Checking for updates…',
     updateAvailable: 'Version {version} is available',
     updateUpToDate: 'VoiceX is up to date',
+    updateAwaitingPackage: 'The new version is not yet available for this platform',
     updateCheckFailed: 'Update check failed',
     updateNotChecked: 'Not checked yet',
     updateLastChecked: 'Last checked {time}',

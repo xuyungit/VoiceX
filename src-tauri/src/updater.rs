@@ -63,6 +63,7 @@ pub enum Phase {
     Idle,
     Checking,
     UpToDate,
+    AwaitingPackage,
     Available,
     Downloading,
     Installing,
@@ -101,6 +102,8 @@ pub struct AvailableUpdate {
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateStatus {
+    /// Orders events and command replies, which arrive over different IPC paths.
+    pub revision: u64,
     /// False in debug and local builds, which never check.
     pub enabled: bool,
     pub phase: Phase,
@@ -119,6 +122,7 @@ pub enum InstallOutcome {
     Installed,
     Refreshed,
     UpToDate,
+    AwaitingPackage,
 }
 
 #[derive(Default)]
@@ -187,25 +191,24 @@ impl Inner {
         Ok(offered)
     }
 
-    fn offer_with_releases(&mut self, update: Update, history: Option<Vec<ReleaseNoteEntry>>) {
+    fn offer(&mut self, update: Update) {
         self.retain_package(&PackageIdentity::from(&update));
         let latest_entry = ReleaseNoteEntry {
             version: update.version.clone(),
             notes: update.body.clone(),
             published_at: update.date.map(|d| d.unix_timestamp()),
         };
-        let releases = match history {
-            Some(items) => merge_release_history(&update.current_version, latest_entry, items),
-            None => self
-                .status
-                .available
-                .as_ref()
-                .filter(|existing| {
-                    existing.version == update.version && !existing.releases.is_empty()
-                })
-                .map(|existing| existing.releases.clone())
-                .unwrap_or_else(|| vec![latest_entry]),
-        };
+        // A repeated check keeps the intermediate notes, but the current
+        // manifest is always authoritative for its own release.
+        let mut releases = vec![latest_entry];
+        if let Some(previous) = self
+            .status
+            .available
+            .take()
+            .filter(|a| a.version == update.version)
+        {
+            releases.extend(previous.releases.into_iter().skip(1));
+        }
         self.status.available = Some(AvailableUpdate {
             version: update.version.clone(),
             notes: update.body.clone(),
@@ -229,11 +232,31 @@ impl Inner {
         }
     }
 
-    fn finish_check_with_releases(
+    fn apply_history(
+        &mut self,
+        revision: u64,
+        history: Vec<ReleaseNoteEntry>,
+    ) -> Option<UpdateStatus> {
+        // A later check, even for the same version, or an install supersedes this request.
+        if self.status.revision != revision || self.status.phase != Phase::Available {
+            return None;
+        }
+        let current = &self.pending.as_ref()?.current_version;
+        let offer = self.status.available.as_mut()?;
+        let latest = offer.releases.first()?.clone();
+        let releases = merge_release_history(current, latest, history);
+        if releases == offer.releases {
+            return None;
+        }
+        offer.releases = releases;
+        self.status.revision += 1;
+        Some(self.status.clone())
+    }
+
+    fn finish_check(
         &mut self,
         result: tauri_plugin_updater::Result<Option<Update>>,
         expected_version: Option<&str>,
-        history: Option<Vec<ReleaseNoteEntry>>,
     ) -> Result<Option<PreparedDownload>, String> {
         match result {
             Ok(Some(update)) => {
@@ -242,7 +265,7 @@ impl Inner {
                     update.current_version,
                     update.version
                 );
-                self.offer_with_releases(update, history);
+                self.offer(update);
                 // Compare against the version the user actually saw, including
                 // when a background check has already replaced the old offer.
                 let update = self.pending.as_ref().expect("offered update");
@@ -260,9 +283,13 @@ impl Inner {
                 tauri_plugin_updater::Error::TargetNotFound(_)
                 | tauri_plugin_updater::Error::TargetsNotFound(_),
             ) => {
-                // A platform may not have its package yet while a release is
-                // being published. Clear the old offer in that case too.
-                self.status.phase = Phase::UpToDate;
+                // A newer release without this platform's package is not
+                // installable yet. Both outcomes invalidate the old package.
+                self.status.phase = if result.is_err() {
+                    Phase::AwaitingPackage
+                } else {
+                    Phase::UpToDate
+                };
                 self.status.available = None;
                 self.status.last_checked_at = Some(now_secs());
                 self.status.downloaded = 0;
@@ -374,16 +401,25 @@ impl UpdateService {
     }
 
     /// Apply `change` and push the result to the UI.
-    fn update<T>(&self, app: &AppHandle, change: impl FnOnce(&mut Inner) -> T) -> T {
+    fn update<T>(
+        &self,
+        app: &AppHandle<impl tauri::Runtime>,
+        change: impl FnOnce(&mut Inner) -> T,
+    ) -> T {
         let (result, status) = {
             let mut inner = self.lock();
+            inner.status.revision += 1;
             let result = change(&mut inner);
             (result, inner.status.clone())
         };
-        if let Err(err) = app.emit(STATUS_EVENT, &status) {
+        Self::emit_status(app, &status);
+        result
+    }
+
+    fn emit_status(app: &AppHandle<impl tauri::Runtime>, status: &UpdateStatus) {
+        if let Err(err) = app.emit(STATUS_EVENT, status) {
             log::warn!("Failed to emit update status: {err}");
         }
-        result
     }
 }
 
@@ -470,11 +506,17 @@ fn background_check_due(app: &AppHandle) -> bool {
 }
 
 fn check_due(status: &UpdateStatus, now: i64) -> bool {
+    // Reuse the existing hourly wake-up while platform builds are still arriving.
+    let interval = if status.phase == Phase::AwaitingPackage {
+        WAKE_INTERVAL.as_secs() as i64
+    } else {
+        CHECK_INTERVAL_SECS
+    };
     status.enabled
         && !status.phase.is_working()
         && status
             .last_checked_at
-            .is_none_or(|last| now - last >= CHECK_INTERVAL_SECS)
+            .is_none_or(|last| now - last >= interval)
 }
 
 /// Ask the update endpoint whether a newer version exists.
@@ -781,20 +823,41 @@ async fn finish_refresh(
 ) -> Result<Option<PreparedDownload>, String> {
     let service = app.state::<UpdateService>();
     let result = check_release(app).await;
-    let history = match &result {
-        Ok(Some(update)) if expected_version != Some(update.version.as_str()) => {
-            fetch_release_history().await
-        }
-        _ => None,
-    };
-    let outcome = service.update(app, |inner| {
-        inner.finish_check_with_releases(result, expected_version, history)
-    });
-
+    let outcome = publish_manifest(app, result, expected_version, fetch_release_history());
     if service.available_version() != offered_before {
         refresh_tray(app);
     }
     outcome
+}
+
+/// Publish the manifest first. Notes for intermediate versions are optional
+/// and must never delay the offer or a confirmed download.
+fn publish_manifest<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    result: tauri_plugin_updater::Result<Option<Update>>,
+    expected_version: Option<&str>,
+    fetch_history: impl std::future::Future<Output = Option<Vec<ReleaseNoteEntry>>> + Send + 'static,
+) -> Result<Option<PreparedDownload>, String> {
+    let service = app.state::<UpdateService>();
+    let (prepared, history_revision) = service.update(app, |inner| {
+        let prepared = inner.finish_check(result, expected_version)?;
+        let revision = (inner.status.phase == Phase::Available).then_some(inner.status.revision);
+        Ok::<_, String>((prepared, revision))
+    })?;
+    if let Some(revision) = history_revision {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let Some(history) = fetch_history.await else {
+                return;
+            };
+            let service = app.state::<UpdateService>();
+            let status = service.lock().apply_history(revision, history);
+            if let Some(status) = status {
+                UpdateService::emit_status(&app, &status);
+            }
+        });
+    }
+    Ok(prepared)
 }
 
 /// Install the version the user clicked. A downloaded package is installed
@@ -890,6 +953,8 @@ pub async fn install(app: &AppHandle, expected_version: &str) -> Result<InstallO
 fn refreshed_outcome(status: &UpdateStatus) -> InstallOutcome {
     if status.available.is_some() {
         InstallOutcome::Refreshed
+    } else if status.phase == Phase::AwaitingPackage {
+        InstallOutcome::AwaitingPackage
     } else {
         InstallOutcome::UpToDate
     }
@@ -1108,7 +1173,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_platform_target_errors_mark_up_to_date() {
+    fn missing_platform_clears_stale_packages_and_rechecks_after_an_hour() {
         for err in [
             tauri_plugin_updater::Error::TargetNotFound("windows-x86_64".into()),
             tauri_plugin_updater::Error::TargetsNotFound(vec![
@@ -1129,10 +1194,15 @@ mod tests {
             inner.begin_check().unwrap();
 
             assert!(inner
-                .finish_check_with_releases(Err(err), Some("0.22.3"), None)
+                .finish_check(Err(err), Some("0.22.3"))
                 .unwrap()
                 .is_none());
-            assert_eq!(inner.status.phase, Phase::UpToDate);
+            assert_eq!(inner.status.phase, Phase::AwaitingPackage);
+            let checked = inner.status.last_checked_at.unwrap();
+            assert!(!check_due(&inner.status, checked + 3599));
+            assert!(check_due(&inner.status, checked + 3600));
+            inner.status.enabled = false;
+            assert!(!check_due(&inner.status, checked + 3600));
             assert!(inner.status.available.is_none());
             assert!(inner.status.error.is_none());
             assert!(inner.downloaded_package.is_none());

@@ -7,6 +7,7 @@ export type UpdatePhase =
   | 'idle'
   | 'checking'
   | 'upToDate'
+  | 'awaitingPackage'
   | 'available'
   | 'downloading'
   | 'installing'
@@ -26,6 +27,7 @@ export interface AvailableUpdate {
 }
 
 export interface UpdateStatus {
+  revision: number
   enabled: boolean
   phase: UpdatePhase
   available: AvailableUpdate | null
@@ -35,7 +37,7 @@ export interface UpdateStatus {
   lastCheckedAt: number | null
 }
 
-export type InstallOutcome = 'installed' | 'refreshed' | 'upToDate'
+export type InstallOutcome = 'installed' | 'refreshed' | 'upToDate' | 'awaitingPackage'
 
 // Error codes the backend returns for its own refusals; anything else is the
 // updater's message and is shown as is.
@@ -52,19 +54,24 @@ export const useUpdatesStore = defineStore('updates', () => {
 
   const hasUpdate = computed(() => Boolean(status.value?.available))
 
+  // A delayed command reply must not replace newer release notes or progress.
+  function applyStatus(next: UpdateStatus) {
+    if (!status.value || next.revision > status.value.revision) status.value = next
+  }
+
   async function init() {
     if (!unlisten) {
       unlisten = await listen<UpdateStatus>('update:status', (event) => {
-        status.value = event.payload
+        applyStatus(event.payload)
       })
     }
-    status.value = await invoke<UpdateStatus>('get_update_status')
+    applyStatus(await invoke<UpdateStatus>('get_update_status'))
   }
 
   // Both reject with an error code or message; the status event carries the
   // resulting state, so callers only need to show the rejection.
   async function check() {
-    status.value = await invoke<UpdateStatus>('check_for_update')
+    applyStatus(await invoke<UpdateStatus>('check_for_update'))
   }
 
   // 'refreshed' means a newer version replaced the clicked one; nothing was

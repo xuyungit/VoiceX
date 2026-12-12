@@ -1243,6 +1243,7 @@ const zhCN = {
     updateChecking: '正在检查更新…',
     updateAvailable: '新版本 {version} 可用',
     updateUpToDate: 'VoiceX 已是最新版本',
+    updateAwaitingPackage: '新版本暂未提供适用于本平台的安装包',
     updateCheckFailed: '检查更新失败',
     updateNotChecked: '尚未检查',
     updateLastChecked: '上次检查：{time}',

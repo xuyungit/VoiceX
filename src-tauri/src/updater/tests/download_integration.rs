@@ -82,18 +82,101 @@ async fn mirror_check(
         .await
 }
 
-impl Inner {
-    fn offer(&mut self, update: Update) {
-        self.offer_with_releases(update, None);
-    }
+#[tokio::test]
+async fn manifest_is_ready_before_history_and_the_latest_notes_stay_authoritative() {
+    use tauri::Listener;
 
-    fn finish_check(
-        &mut self,
-        result: tauri_plugin_updater::Result<Option<Update>>,
-        expected_version: Option<&str>,
-    ) -> Result<Option<PreparedDownload>, String> {
-        self.finish_check_with_releases(result, expected_version, None)
-    }
+    let app = mock_app();
+    app.manage(UpdateService::default());
+    let service = app.state::<UpdateService>();
+    service.lock().status.enabled = true;
+    service.lock().begin_check().unwrap();
+    let mirror = Mirror::start().await;
+    let result = mirror_check(&app, &mirror, "darwin-aarch64").await;
+    let (release, wait) = tokio::sync::oneshot::channel();
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    app.listen(STATUS_EVENT, move |event| {
+        let status: serde_json::Value = serde_json::from_str(event.payload()).unwrap();
+        tx.send(status).unwrap();
+    });
+    let (url, request) = serve_one(
+        "/releases.json",
+        "200 OK".into(),
+        serde_json::json!({"releases": [
+            {"version":"0.2.0", "notes":"outdated"},
+            {"version":"0.1.5", "notes":"middle"}
+        ]})
+        .to_string(),
+    )
+    .await;
+
+    publish_manifest(app.handle(), result, None, async move {
+        wait.await.unwrap();
+        Some(
+            fetch_release_history_from(url.as_str(), None)
+                .await
+                .unwrap(),
+        )
+    })
+    .unwrap();
+
+    let timeout = Duration::from_secs(3);
+    let first = tokio::time::timeout(timeout, events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first["phase"], "available");
+    assert_eq!(first["available"]["releases"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        first["available"]["releases"][0]["notes"],
+        "Notes for 0.2.0"
+    );
+    release.send(()).unwrap();
+    let full = tokio::time::timeout(timeout, events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(full["available"]["releases"][0]["notes"], "Notes for 0.2.0");
+    assert_eq!(full["available"]["releases"][1]["version"], "0.1.5");
+    assert!(full["revision"].as_u64() > first["revision"].as_u64());
+    assert!(!request.await.unwrap().contains(INSTALL_TOKEN_HEADER));
+}
+
+#[tokio::test]
+async fn old_history_cannot_overwrite_a_new_offer_or_a_download() {
+    let app = mock_app();
+    let service = UpdateService::default();
+    service.lock().status.enabled = true;
+    let mirror = Mirror::start().await;
+    let update = mirror_check(&app, &mirror, "windows-x86_64")
+        .await
+        .unwrap()
+        .unwrap();
+    service.update(app.handle(), |inner| inner.offer(update.clone()));
+    let first = service.status().revision;
+    let mut revised = update.clone();
+    revised.body = Some("corrected".into());
+    service.update(app.handle(), |inner| inner.offer(revised));
+    let second = service.status().revision;
+    let history = vec![ReleaseNoteEntry {
+        version: "0.1.5".into(),
+        notes: Some("middle".into()),
+        published_at: None,
+    }];
+    assert!(service
+        .lock()
+        .apply_history(first, history.clone())
+        .is_none());
+    let current = service.status().available.unwrap();
+    assert_eq!(current.releases.len(), 1);
+    assert_eq!(current.releases[0].notes.as_deref(), Some("corrected"));
+
+    service.update(app.handle(), |inner| {
+        inner.start_install("0.2.0").unwrap();
+        inner.finish_check(Ok(Some(update)), Some("0.2.0")).unwrap();
+    });
+    assert!(service.lock().apply_history(second, history).is_none());
+    assert_eq!(service.status().phase, Phase::Downloading);
 }
 
 #[tokio::test]
@@ -174,8 +257,13 @@ async fn failed_checks_keep_the_offer_and_empty_manifests_clear_the_cache() {
         inner.status.downloaded = 3;
         inner.status.total = Some(3);
         inner.begin_check().unwrap();
+        let expected = if result.is_err() {
+            InstallOutcome::AwaitingPackage
+        } else {
+            InstallOutcome::UpToDate
+        };
         assert!(inner.finish_check(result, Some("0.2.0")).unwrap().is_none());
-        assert_eq!(refreshed_outcome(&inner.status), InstallOutcome::UpToDate);
+        assert_eq!(refreshed_outcome(&inner.status), expected);
         assert!(inner.pending.is_none() && inner.downloaded_package.is_none());
         assert_eq!(inner.status.downloaded, 0);
         assert!(inner.status.total.is_none());
