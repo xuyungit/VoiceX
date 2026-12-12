@@ -9,6 +9,53 @@ function check(condition: boolean, message: string) {
 // deliberately held page/count request.
 const flushIpc = () => new Promise<void>(resolve => setTimeout(resolve, 0))
 
+export async function checkOverviewOutOfOrderResponses() {
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const pinia = createPinia()
+  const pending: Array<(count: number) => void> = []
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: {
+    __TAURI_INTERNALS__: { invoke(command: string) {
+      return new Promise(resolve => pending.push(count => {
+        if (command === 'get_daily_activity') resolve({ priorCount: count })
+        else if (command === 'get_model_usage_stats') resolve({ totalDictations: count })
+        else if (command === 'get_app_usage_stats') resolve([{ usageCount: count }])
+        else resolve({ totalRecordingCount: count })
+      }))
+    } }
+  } })
+  try {
+    const store = useHistoryStore(pinia)
+    const start = (scope: 'all' | 'local') => {
+      const done = Promise.all([
+        store.setOverviewScope(scope), store.loadDailyActivity(),
+        store.loadAppStats('week'), store.loadModelStats('week')
+      ])
+      const requests = pending.splice(0)
+      return async (count: number) => {
+        requests.forEach(resolve => resolve(count))
+        await flushIpc()
+        pending.splice(0).forEach(resolve => resolve(count))
+        await done
+      }
+    }
+    const old = start('local')
+    const other = start('all')
+    const current = start('local')
+    await current(3)
+    await other(2)
+    await old(1)
+    check(store.stats.totalRecordingCount === 3 && store.localStats.totalRecordingCount === 3,
+      'Late totals must not replace a newer scope or refresh')
+    check(store.dailyActivity?.priorCount === 3 && store.modelStats.totalDictations === 3 &&
+      store.appStats[0].usageCount === 3 && store.weeklyTotalCount === 3,
+      'Late activity and rankings must not replace the latest refresh')
+  } finally {
+    disposePinia(pinia)
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
+    else Reflect.deleteProperty(globalThis, 'window')
+  }
+}
+
 export async function checkAppStatsRequests() {
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
   const pinia = createPinia()

@@ -144,7 +144,6 @@ onMounted(async () => {
   // Load initial data
   await Promise.all([
     settingsStore.loadSettings(),
-    historyStore.loadStats(),
     syncStore.loadState(),
     syncStore.loadV2Status(),
     postEditStore.load()

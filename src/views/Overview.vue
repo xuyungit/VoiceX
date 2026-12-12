@@ -461,9 +461,7 @@ watch(
   },
 )
 
-onMounted(async () => {
-  await Promise.all([historyStore.loadStats(), refreshInsights()])
-})
+onMounted(() => historyStore.loadStats())
 </script>
 
 <template>

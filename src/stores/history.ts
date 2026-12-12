@@ -118,22 +118,28 @@ const emptyTtsCounters = (): TtsCounters => ({
     llmCount: 0
 })
 
+const emptyStats = (): UsageStats => ({
+    totalDurationMs: 0,
+    totalCharacters: 0,
+    llmCorrectionCount: 0,
+    totalRecordingCount: 0,
+    tts: emptyTtsCounters()
+})
+
+const emptyModelStats = (): ModelUsageResponse => ({
+    asrModels: [],
+    llmModels: [],
+    totalDictations: 0,
+    unattributedAsrCount: 0,
+    unattributedLlmCount: 0,
+    noLlmCount: 0,
+    undatedCount: 0,
+})
+
 export const useHistoryStore = defineStore('history', () => {
     const records = ref<HistoryRecord[]>([])
-    const stats = ref<UsageStats>({
-        totalDurationMs: 0,
-        totalCharacters: 0,
-        llmCorrectionCount: 0,
-        totalRecordingCount: 0,
-        tts: emptyTtsCounters()
-    })
-    const localStats = ref<UsageStats>({
-        totalDurationMs: 0,
-        totalCharacters: 0,
-        llmCorrectionCount: 0,
-        totalRecordingCount: 0,
-        tts: emptyTtsCounters()
-    })
+    const stats = ref(emptyStats())
+    const localStats = ref(emptyStats())
     const isLoading = ref(false)
     const loadError = ref<string | null>(null)
     const hasMore = ref(true)
@@ -149,20 +155,24 @@ export const useHistoryStore = defineStore('history', () => {
     const weeklyTotalCount = ref(0)
     const allAppsForFilter = ref<AppUsageStat[]>([])
     const dailyActivity = ref<DailyActivityResponse | null>(null)
-    const modelStats = ref<ModelUsageResponse>({
-        asrModels: [],
-        llmModels: [],
-        totalDictations: 0,
-        unattributedAsrCount: 0,
-        unattributedLlmCount: 0,
-        noLlmCount: 0,
-        undatedCount: 0,
-    })
+    const modelStats = ref(emptyModelStats())
     const overviewDevices = ref<OverviewDeviceSyncInfo[]>([])
-    let appStatsGeneration = 0
-    let modelStatsGeneration = 0
+
+    // A new refresh invalidates every panel. Changing the time range only
+    // supersedes requests for the panel being reloaded.
+    function statsRequestTracker() {
+        let generation = 0
+        return () => {
+            const request = ++generation
+            const revision = statsRevision.value
+            return () => request === generation && revision === statsRevision.value
+        }
+    }
+    const beginAppStats = statsRequestTracker()
+    const beginModelStats = statsRequestTracker()
+    const beginActivity = statsRequestTracker()
     // The app list and teaser can request weekly data independently.
-    let weeklyStatsGeneration = 0
+    const beginWeeklyStats = statsRequestTracker()
     const pageSize = 20
     let refreshQueued = false
     let searchGeneration = 0
@@ -226,21 +236,16 @@ export const useHistoryStore = defineStore('history', () => {
     const formattedLocalStats = computed(() => formatStats(localStats.value))
 
     async function loadStats() {
-        try {
-            const result = await invoke<UsageStats>('get_usage_stats', { scope: overviewScope.value })
-            stats.value = result
-        } catch (error) {
-            console.error('Failed to load stats:', error)
-        }
-
-        try {
-            const result = await invoke<UsageStats>('get_local_usage_stats')
-            localStats.value = result
-        } catch (error) {
-            console.error('Failed to load local stats:', error)
-        }
-
-        statsRevision.value++
+        // Notify the mounted page once, without waiting for either total.
+        const revision = ++statsRevision.value
+        await Promise.all([
+            invoke<UsageStats>('get_usage_stats', { scope: overviewScope.value })
+                .then(result => { if (revision === statsRevision.value) stats.value = result })
+                .catch(error => console.error('Failed to load stats:', error)),
+            invoke<UsageStats>('get_local_usage_stats')
+                .then(result => { if (revision === statsRevision.value) localStats.value = result })
+                .catch(error => console.error('Failed to load local stats:', error))
+        ])
     }
 
     function applyWeeklySnapshot(result: AppUsageStat[]) {
@@ -250,17 +255,17 @@ export const useHistoryStore = defineStore('history', () => {
 
     async function loadAppStats(range: AppUsageRange = appUsageRange.value) {
         appUsageRange.value = range
-        const generation = ++appStatsGeneration
-        const weeklyGeneration = range === 'week' ? ++weeklyStatsGeneration : null
+        const current = beginAppStats()
+        const currentWeek = range === 'week' ? beginWeeklyStats() : null
         try {
             const result = await invoke<AppUsageStat[]>('get_app_usage_stats', {
                 range,
                 scope: overviewScope.value,
             })
-            if (generation === appStatsGeneration) {
+            if (current()) {
                 appStats.value = result
             }
-            if (weeklyGeneration === weeklyStatsGeneration) {
+            if (currentWeek?.()) {
                 applyWeeklySnapshot(result)
             }
         } catch (error) {
@@ -269,13 +274,13 @@ export const useHistoryStore = defineStore('history', () => {
     }
 
     async function loadWeeklyTopApps() {
-        const generation = ++weeklyStatsGeneration
+        const current = beginWeeklyStats()
         try {
             const result = await invoke<AppUsageStat[]>('get_app_usage_stats', {
                 range: 'week',
                 scope: overviewScope.value,
             })
-            if (generation === weeklyStatsGeneration) {
+            if (current()) {
                 applyWeeklySnapshot(result)
             }
         } catch (error) {
@@ -295,23 +300,25 @@ export const useHistoryStore = defineStore('history', () => {
     }
 
     async function loadDailyActivity() {
+        const current = beginActivity()
         try {
-            dailyActivity.value = await invoke<DailyActivityResponse>('get_daily_activity', {
+            const result = await invoke<DailyActivityResponse>('get_daily_activity', {
                 scope: overviewScope.value,
             })
+            if (current()) dailyActivity.value = result
         } catch (error) {
             console.error('Failed to load daily activity:', error)
         }
     }
 
     async function loadModelStats(range: AppUsageRange = appUsageRange.value) {
-        const generation = ++modelStatsGeneration
+        const current = beginModelStats()
         try {
             const result = await invoke<ModelUsageResponse>('get_model_usage_stats', {
                 range,
                 scope: overviewScope.value,
             })
-            if (generation === modelStatsGeneration) {
+            if (current()) {
                 modelStats.value = result
             }
         } catch (error) {
@@ -330,6 +337,11 @@ export const useHistoryStore = defineStore('history', () => {
     async function setOverviewScope(scope: OverviewScope) {
         if (overviewScope.value === scope) return
         overviewScope.value = scope
+        stats.value = emptyStats()
+        appStats.value = []
+        applyWeeklySnapshot([])
+        modelStats.value = emptyModelStats()
+        dailyActivity.value = null
         await loadStats()
     }
 
