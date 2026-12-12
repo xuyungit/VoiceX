@@ -42,9 +42,25 @@ export function aliyunModelSpec(id: AliyunModel) {
   return Object.prototype.hasOwnProperty.call(models, id) ? models[id] : models['qwen3-tts-flash']
 }
 
+type ReadingEngine = Pick<AppSettings, 'ttsProviderType' | 'volcTtsModel' | 'aliyunTtsModel'>
+
+// Pass the active model explicitly: the backend may still have the last debounced save.
+export function readingVoiceSource(settings: ReadingEngine) {
+  const provider = settings.ttsProviderType
+  const model = provider === 'volcengine' ? settings.volcTtsModel
+    : provider === 'aliyun' ? settings.aliyunTtsModel : undefined
+  return { provider, model }
+}
+
+// Match controller::translate_voice_key, including the original Seed 2.0 slot.
+export function translationVoiceKey({ provider, model }: ReturnType<typeof readingVoiceSource>) {
+  return provider === 'aliyun' || (provider === 'volcengine' && model === SEED_TTS_3)
+    ? provider + ':' + model : provider
+}
+
 // The same keys drive the slider visibility, displayed values and writes.
 // Edge and Seed 3 use their own pitch units, independent of system pitch.
-export function readingControls(settings: Pick<AppSettings, 'ttsProviderType' | 'volcTtsModel' | 'aliyunTtsModel'>) {
+export function readingControls(settings: ReadingEngine) {
   switch (settings.ttsProviderType) {
     case 'volcengine':
       return {

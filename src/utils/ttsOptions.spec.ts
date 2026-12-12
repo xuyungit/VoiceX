@@ -1,4 +1,7 @@
-import { buildAliyunModelOptions, readingControls, SEED_TTS_2, SEED_TTS_3, TTS_PROVIDERS } from './ttsOptions'
+import {
+  buildAliyunModelOptions, readingControls, readingVoiceSource, translationVoiceKey,
+  SEED_TTS_2, SEED_TTS_3, TTS_PROVIDERS,
+} from './ttsOptions'
 import readingOptions from '../shared/readingOptions.json'
 
 export function checkReadingControls() {
@@ -7,11 +10,16 @@ export function checkReadingControls() {
     const controls = readingControls({ ...base, ttsProviderType: value })
     const prefix = value === 'volcengine' ? 'volc' : value
     const rate = ['deepseek', 'mimo'].includes(value) ? null : prefix + 'TtsRate'
+    const source = readingVoiceSource({ ...base, ttsProviderType: value })
+    const key = value === 'aliyun' ? 'aliyun:' + base.aliyunTtsModel : value
+    if (translationVoiceKey(source) !== key) throw new Error('Incorrect translation voice key for ' + value)
     if (controls.rate !== rate || controls.volume !== prefix + 'TtsVolume') {
       throw new Error('Incorrect reading controls for ' + value)
     }
   }
   const seed = { ...base, ttsProviderType: 'volcengine' } as const
+  const seed3 = readingVoiceSource({ ...seed, volcTtsModel: SEED_TTS_3 })
+  if (translationVoiceKey(seed3) !== 'volcengine:doubao-seed-tts-3.0') throw new Error('Missing Seed 3.0 slot')
   if (readingControls(seed).voice !== 'volcTtsSpeaker' ||
       readingControls({ ...seed, volcTtsModel: SEED_TTS_3 }).voice !== 'volcTtsSpeakerV3') {
     throw new Error('Seed models must keep their own voice fields')

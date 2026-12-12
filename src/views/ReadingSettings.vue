@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { NButton, NInput, NSelect, NSlider, NSwitch, NTooltip, type SelectOption, useMessage } from 'naive-ui'
@@ -14,9 +14,9 @@ import ReadingPrompt from '../components/settings/ReadingPrompt.vue'
 import { isMacOS, isWindows } from '../utils/platform'
 import {
   SEED_TTS_2, SEED_TTS_3, seedTtsModels, buildTtsProviderOptions,
-  aliyunModelSpec, buildAliyunModelOptions, readingControls,
-  type AliyunModel, type SeedTtsModel, type TtsProviderValue as ProviderValue
+  aliyunModelSpec, buildAliyunModelOptions, readingControls, translationVoiceKey
 } from '../utils/ttsOptions'
+import { useReadingVoices } from '../utils/readingVoices'
 import readingOptions from '../shared/readingOptions.json'
 import {
   buildTtsVoiceOptions,
@@ -30,12 +30,6 @@ import SettingsSection from '../components/settings/SettingsSection.vue'
 import SettingRow from '../components/settings/SettingRow.vue'
 import HelpTip from '../components/settings/HelpTip.vue'
 import ReadingHotkeys from '../components/settings/ReadingHotkeys.vue'
-
-interface TtsVoiceList {
-  voices: TtsVoiceOption[]
-  /** The model lists nothing and takes a typed (cloned or designed) id. */
-  customVoiceOnly: boolean
-}
 
 // The engine's own default rate, i.e. where the 1x mark sits on the stored
 // 0..1 scale. Everything the sliders show is a multiple of it.
@@ -52,21 +46,19 @@ const { t, locale } = useI18n()
 const copyText = createCopyText(useMessage(), t)
 const router = useRouter()
 
-const voices = ref<TtsVoiceOption[]>([])
+const {
+  source, voices, customVoiceOnly, unavailable: showSystemVoiceUnsupported,
+  loading: voicesLoading, error: voicesError, refresh: refreshVoices,
+} = useReadingVoices()
 const voiceLanguage = ref('')
-// Declared by the backend with the list, so a model with no presets gets a
-// text field without the view having to know which models those are.
-const customVoiceOnly = ref(false)
-const voicesError = ref('')
-const voicesLoading = ref(false)
-let voiceLoadGeneration = 0
 const previewLoading = ref(false)
 const previewError = ref('')
 // Speech is in progress. Known because the backend reports the end now; before
 // the delegate existed there was no such event, which is why this used to be
 // two buttons instead of one toggle.
 const previewSpeaking = ref(false)
-let unlistenPreviewEnded: UnlistenFn | null = null
+let unlistenPreviewEnded: UnlistenFn | undefined
+let disposed = false
 
 const DIAGNOSE_COUNTDOWN_S = 5
 const diagnoseCountdown = ref(0)
@@ -89,22 +81,14 @@ const providerOptions = computed(() =>
   )
 )
 
-// The stored default on a platform without a system voice: every read would
-// stop at "no engine", so the page says so where the engine is chosen.
-const showSystemVoiceUnsupported = computed(
-  () => !systemVoiceSupported && settingsStore.settings.ttsProviderType === 'system'
-)
+const ttsProviderType = useSetting('ttsProviderType')
+const aliyunTtsModel = useSetting('aliyunTtsModel')
+const volcTtsModel = useSetting('volcTtsModel')
 
-const ttsProviderType = computed({
-  get: () => settingsStore.settings.ttsProviderType,
-  set: (value: ProviderValue) => {
-    if (previewSpeaking.value) void stopPreview()
-    previewError.value = ''
-    voiceLanguage.value = ''
-    settingsStore.updateSetting('ttsProviderType', value)
-    // The voice list is per provider and shares nothing across them.
-    void loadVoices(value)
-  }
+watch(source, () => {
+  if (previewSpeaking.value) void stopPreview()
+  previewError.value = ''
+  voiceLanguage.value = ''
 })
 
 const isVolcengine = computed(() => settingsStore.settings.ttsProviderType === 'volcengine')
@@ -114,12 +98,7 @@ const isMimo = computed(() => settingsStore.settings.ttsProviderType === 'mimo')
 const isDeepSeek = computed(() => settingsStore.settings.ttsProviderType === 'deepseek')
 const isAzure = computed(() => settingsStore.settings.ttsProviderType === 'azure')
 const isEdge = computed(() => settingsStore.settings.ttsProviderType === 'edge')
-// Everything that distinguishes "speaks over the network" from "speaks through
-// macOS" — voice list availability, supported controls, whether the
-// controls work off macOS at all.
-const isCloud = computed(
-  () => isVolcengine.value || isAliyun.value || isMimo.value || isDeepSeek.value || isAzure.value || isEdge.value
-)
+const isCloud = computed(() => ttsProviderType.value !== 'system')
 // Empty id is the `say` path (Siri / Spoken Content). Compact AVSpeech voices
 // are everything else in the picker; pitch and volume only exist there.
 const isSystemDefaultVoice = computed(
@@ -128,17 +107,6 @@ const isSystemDefaultVoice = computed(
 
 const controls = computed(() => readingControls(settingsStore.settings))
 const aliyunModelOptions = computed(() => buildAliyunModelOptions(t))
-
-const aliyunTtsModel = computed({
-  get: () => settingsStore.settings.aliyunTtsModel,
-  set: (value: AliyunModel) => {
-    if (previewSpeaking.value) void stopPreview()
-    previewError.value = ''
-    settingsStore.updateSetting('aliyunTtsModel', value)
-    // The models have entirely separate voice tables.
-    void loadVoices('aliyun')
-  }
-})
 
 const listedVoiceOptions = computed(() =>
   buildTtsVoiceOptions(voices.value, ttsProviderType.value, locale.value)
@@ -176,16 +144,6 @@ const voiceNote = computed(() => {
 const ttsVoiceId = computed({
   get: () => settingsStore.settings[controls.value.voice],
   set: (value: string) => settingsStore.updateSetting(controls.value.voice, value)
-})
-
-const volcTtsModel = computed({
-  get: () => settingsStore.settings.volcTtsModel,
-  set: (value: SeedTtsModel) => {
-    if (previewSpeaking.value) void stopPreview()
-    previewError.value = ''
-    settingsStore.updateSetting('volcTtsModel', value)
-    void loadVoices('volcengine')
-  }
 })
 
 const volcTtsPitchV3 = useSetting('volcTtsPitchV3')
@@ -288,12 +246,7 @@ const llmProviderOptions = computed(() => [
   ...buildLlmProviderOptions(t, settingsStore.settings.llmCustomEndpoints)
 ])
 
-// Keep the original Volcengine key for saved 2.0 translation voices.
-const translateVoiceKey = computed(() => {
-  if (isSeed3.value) return `volcengine:${SEED_TTS_3}`
-  if (isAliyun.value) return `aliyun:${settingsStore.settings.aliyunTtsModel}`
-  return settingsStore.settings.ttsProviderType
-})
+const translateVoiceKey = computed(() => translationVoiceKey(source.value))
 
 const translateVoiceOverride = computed({
   get: () => settingsStore.settings.ttsTranslateVoiceOverrides[translateVoiceKey.value] ?? '',
@@ -348,46 +301,6 @@ function clamp(value: number, min: number, max: number) {
 
 function round2(value: number) {
   return Math.round(value * 100) / 100
-}
-
-async function loadVoices(
-  provider: ProviderValue = settingsStore.settings.ttsProviderType
-) {
-  const generation = ++voiceLoadGeneration
-  voicesError.value = ''
-  // The cloud providers are network-only, so their voice lists work everywhere;
-  // only the system voice needs macOS.
-  if (!systemVoiceSupported && provider === 'system') {
-    voices.value = []
-    customVoiceOnly.value = false
-    voicesLoading.value = false
-    return
-  }
-  // Clear first: a slow reply must not leave the previous provider's voices on
-  // screen, which is how system voices used to show up under the cloud engine.
-  // Reset the custom-voice flag too: it belongs to the previous provider/model.
-  voices.value = []
-  customVoiceOnly.value = false
-  voicesLoading.value = true
-  try {
-    // Both passed explicitly — the store's save is debounced, so the backend
-    // would still read the previous provider and model from the database.
-    let model: string | undefined
-    if (provider === 'volcengine') model = settingsStore.settings.volcTtsModel
-    if (provider === 'aliyun') model = settingsStore.settings.aliyunTtsModel
-    const list = await invoke<TtsVoiceList>('list_tts_voices', { provider, model })
-    if (generation !== voiceLoadGeneration) return
-    voices.value = list.voices
-    customVoiceOnly.value = list.customVoiceOnly
-    voicesError.value = ''
-  } catch (error) {
-    if (generation !== voiceLoadGeneration) return
-    voices.value = []
-    customVoiceOnly.value = false
-    voicesError.value = error instanceof Error ? error.message : String(error)
-  } finally {
-    if (generation === voiceLoadGeneration) voicesLoading.value = false
-  }
 }
 
 async function togglePreview() {
@@ -456,17 +369,17 @@ async function runDiagnostics() {
 }
 
 onMounted(async () => {
-  unlistenPreviewEnded = await listen<string | null>('tts:preview_ended', (event) => {
+  const stop = await listen<string | null>('tts:preview_ended', (event) => {
     previewSpeaking.value = false
     if (event.payload) previewError.value = event.payload
   })
-  await loadVoices()
+  if (disposed) stop()
+  else unlistenPreviewEnded = stop
 })
 
 onBeforeUnmount(() => {
-  voiceLoadGeneration += 1
+  disposed = true
   unlistenPreviewEnded?.()
-  unlistenPreviewEnded = null
   if (diagnoseTimer !== null) {
     clearInterval(diagnoseTimer)
     diagnoseTimer = null
@@ -661,7 +574,7 @@ onBeforeUnmount(() => {
                 class="icon-button"
                 :disabled="voicesLoading"
                 :aria-label="t('reading.refreshVoices')"
-                @click="loadVoices()"
+                @click="refreshVoices"
               >
                 <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" :class="{ spinning: voicesLoading }">
                   <path
