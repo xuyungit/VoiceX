@@ -39,7 +39,6 @@ protoc-bin-vendored = "3"
 tauri = { version = "2.13", features = ["image-png", "tray-icon", "macos-private-api"] }
 tauri-plugin-opener = "2.7.3"
 tauri-plugin-single-instance = "2.5.5"
-rfd = "0.17"
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
@@ -62,9 +61,9 @@ arboard = "3.7"
 # Compression (for ASR protocol)
 flate2 = "1"
 
-# HTTP clients use native TLS by default. Updates and model downloads select rustls with ring.
+# HTTP clients use native TLS by default. Updates and model downloads select rustls with AWS-LC.
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "rustls-no-provider", "system-proxy", "http2", "charset", "json", "multipart", "stream", "query", "form"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 
 # Logging
 log = "0.4"
@@ -91,7 +90,7 @@ tokio-native-tls = "0.3"
 ipnet = "2"
 
 # gRPC (Google Cloud Speech-to-Text V2)
-tonic = { version = "0.14", features = ["tls-ring", "tls-native-roots", "transport"] }
+tonic = { version = "0.14", features = ["tls-aws-lc", "tls-native-roots", "transport"] }
 tonic-prost = "0.14"
 prost = "0.14"
 prost-types = "0.14"
@@ -125,7 +124,9 @@ regex = "1.12.2"
 sys-locale = "0.3"
 
 # In-app update (official release builds only; see src/updater.rs).
-tauri-plugin-updater = "2.14.1"
+# The plugin's rustls-tls feature installs ring before our client hook runs.
+# Keep its proxy/archive support and explicitly select rustls in configure_update_client.
+tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["system-proxy", "zip", "native-tls"] }
 # Runtime dynamic loading for the bundled transcribe.cpp C ABI library.
 libloading = "0.8"
 

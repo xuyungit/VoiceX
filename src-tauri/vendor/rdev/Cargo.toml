@@ -15,7 +15,6 @@ name = "rdev"
 version = "0.5.3"
 authors = ["Nicolas Patry <patry.nicolas@protonmail.com>"]
 description = "Listen and send keyboard and mouse events on Windows, Linux and MacOS."
-homepage = "https://github.com/Narsil/rdev"
 documentation = "https://docs.rs/rdev/"
 readme = "README.md"
 keywords = [
@@ -104,8 +103,8 @@ features = [
     "xinput",
 ]
 
-[target."cfg(target_os = \"macos\")".dependencies.cocoa]
-version = "0.22"
+[target."cfg(target_os = \"macos\")".dependencies.objc2]
+version = "0.6"
 
 [target."cfg(target_os = \"macos\")".dependencies.core-foundation]
 version = "0.7"

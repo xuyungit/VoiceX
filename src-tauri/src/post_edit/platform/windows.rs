@@ -8,8 +8,11 @@ use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement,
     IUIAutomationTextEditPattern, IUIAutomationTextPattern, IUIAutomationTextRange,
     IUIAutomationValuePattern, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start,
-    TextUnit_Character, UIA_ComboBoxControlTypeId, UIA_DocumentControlTypeId,
-    UIA_EditControlTypeId, UIA_IsReadOnlyAttributeId, UIA_TextControlTypeId, UIA_TextEditPatternId,
+    TextUnit_Character,
+    UIA_ComboBoxControlTypeId as UIA_COMBO_BOX_CONTROL_TYPE_ID,
+    UIA_DocumentControlTypeId as UIA_DOCUMENT_CONTROL_TYPE_ID,
+    UIA_EditControlTypeId as UIA_EDIT_CONTROL_TYPE_ID,
+    UIA_IsReadOnlyAttributeId, UIA_TextControlTypeId, UIA_TextEditPatternId,
     UIA_TextPatternId, UIA_ValuePatternId,
 };
 
@@ -594,10 +597,10 @@ fn check_editable(
     match control_type {
         // Non-text dropdowns (<select> / CBS_DROPDOWNLIST) only expose
         // ValuePattern; require TextPattern on ComboBox controls.
-        UIA_ComboBoxControlTypeId if text_read_only.is_none() => Err(ReadError::Unsupported),
+        UIA_COMBO_BOX_CONTROL_TYPE_ID if text_read_only.is_none() => Err(ReadError::Unsupported),
         // Whole-page web Document roots expose TextPattern + IsKeyboardFocusable;
         // require positive evidence of editability for Document controls.
-        UIA_DocumentControlTypeId
+        UIA_DOCUMENT_CONTROL_TYPE_ID
             if text_read_only != Some(ReadOnly::No) && value_writable != Some(true) =>
         {
             Err(ReadError::Unsupported)
@@ -617,7 +620,7 @@ fn check_control(
     let control_type = unsafe { element.CurrentControlType() }.map_err(native)?;
     if !matches!(
         control_type,
-        UIA_EditControlTypeId | UIA_DocumentControlTypeId | UIA_ComboBoxControlTypeId
+        UIA_EDIT_CONTROL_TYPE_ID | UIA_DOCUMENT_CONTROL_TYPE_ID | UIA_COMBO_BOX_CONTROL_TYPE_ID
     ) {
         return Err(ReadError::Unsupported);
     }

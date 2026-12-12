@@ -1,6 +1,5 @@
 #![allow(clippy::upper_case_acronyms, improper_ctypes_definitions)]
 use crate::rdev::{Button, Event, EventType};
-use cocoa::base::id;
 use core_graphics::event::{CGEvent, CGEventTapLocation, CGEventType, EventField};
 use std::convert::TryInto;
 use std::os::raw::c_void;
@@ -10,11 +9,11 @@ use crate::macos::keycodes::key_from_code;
 
 pub type CFMachPortRef = *const c_void;
 pub type CFIndex = u64;
-pub type CFAllocatorRef = id;
-pub type CFRunLoopSourceRef = id;
-pub type CFRunLoopRef = id;
-pub type CFRunLoopMode = id;
-pub type CGEventTapProxy = id;
+pub type CFAllocatorRef = *mut c_void;
+pub type CFRunLoopSourceRef = *mut c_void;
+pub type CFRunLoopRef = *mut c_void;
+pub type CFRunLoopMode = *mut c_void;
+pub type CGEventTapProxy = *mut c_void;
 pub type CGEventRef = CGEvent;
 
 // https://developer.apple.com/documentation/coregraphics/cgeventtapplacement?language=objc
@@ -124,6 +123,9 @@ mod flags_changed_tests {
         // The generic shift bit stays set because the other side is still
         // down; only the device bit tells the sides apart. The upstream
         // whole-value comparison got exactly this case wrong.
+        let left_still_held = SHIFT | L_SHIFT_DEV;
+        assert_eq!(flags_changed_is_press(60, left_still_held), Some(false));
+        assert_eq!(flags_changed_is_press(56, left_still_held), Some(true));
         let right_still_held = SHIFT | R_SHIFT_DEV;
         assert_eq!(flags_changed_is_press(56, right_still_held), Some(false));
         assert_eq!(flags_changed_is_press(60, right_still_held), Some(true));
@@ -176,7 +178,7 @@ extern "C" {
         options: CGEventTapOption,
         eventsOfInterest: CGEventMask,
         callback: QCallback,
-        user_info: id,
+        user_info: *mut c_void,
     ) -> CFMachPortRef;
     pub fn CFMachPortCreateRunLoopSource(
         allocator: CFAllocatorRef,

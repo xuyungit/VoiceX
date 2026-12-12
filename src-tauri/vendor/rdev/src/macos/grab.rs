@@ -1,10 +1,9 @@
 #![allow(improper_ctypes_definitions)]
 use crate::macos::common::*;
 use crate::rdev::{Event, GrabError};
-use cocoa::base::nil;
-use cocoa::foundation::NSAutoreleasePool;
 use core_graphics::event::{CGEventTapLocation, CGEventType};
 use lazy_static::lazy_static;
+use objc2::rc::autoreleasepool;
 use std::cell::RefCell;
 use std::os::raw::c_void;
 use std::sync::atomic::{AtomicPtr, Ordering};
@@ -82,26 +81,25 @@ where
     T: FnMut(Event) -> Option<Event> + Send + 'static,
     S: Fn(&'static str, bool) + Send + 'static,
 {
-    unsafe {
+    autoreleasepool(|_| unsafe {
         if let Ok(mut guard) = GLOBAL_CALLBACK.lock() {
             *guard = Some(Box::new(callback));
         } else {
             return Err(GrabError::EventTapError);
         }
-        let _pool = NSAutoreleasePool::new(nil);
         let tap = CGEventTapCreate(
             CGEventTapLocation::HID, // HID, Session, AnnotatedSession,
             kCGHeadInsertEventTap,
             CGEventTapOption::Default,
             kCGEventMaskForAllEvents,
             raw_callback,
-            nil,
+            std::ptr::null_mut(),
         );
         if tap.is_null() {
             return Err(GrabError::EventTapError);
         }
         TAP.store(tap as *mut c_void, Ordering::SeqCst);
-        let _loop = CFMachPortCreateRunLoopSource(nil, tap, 0);
+        let _loop = CFMachPortCreateRunLoopSource(std::ptr::null_mut(), tap, 0);
         if _loop.is_null() {
             return Err(GrabError::LoopSourceError);
         }
@@ -113,6 +111,6 @@ where
         CGEventTapEnable(tap, true);
         CFRunLoopRun();
         TAP_DISABLED.with(|slot| *slot.borrow_mut() = None);
-    }
-    Ok(())
+        Ok(())
+    })
 }

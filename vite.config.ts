@@ -12,6 +12,12 @@ export default defineConfig(async () => ({
   // Multi-entry build configuration
   build: {
     rollupOptions: {
+      // Cache the Vue runtime separately. The HUD uses plain TypeScript.
+      output: {
+        manualChunks(id) {
+          if (/\/node_modules\/(@vue|vue|vue-router|pinia)\//.test(id)) return 'vue'
+        },
+      },
       input: {
         main: resolve(__dirname, 'index.html'),
         hud: resolve(__dirname, 'src/hud/index.html'),

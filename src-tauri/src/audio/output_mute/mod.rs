@@ -62,6 +62,7 @@ struct OutputDevice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DeviceMute {
     Settable { muted: bool },
+    #[cfg(any(target_os = "macos", test))]
     Unsupported,
     Absent,
 }
@@ -293,6 +294,7 @@ impl<B: Backend> Muter<B> {
                     owned.next_restore_attempt = None;
                 }
             }
+            #[cfg(any(target_os = "macos", test))]
             Ok(DeviceMute::Unsupported) => {}
             Ok(DeviceMute::Absent) => {}
             Err(err) => {
@@ -334,6 +336,7 @@ impl<B: Backend> Muter<B> {
                     continue
                 }
                 Ok(DeviceMute::Settable { muted: true }) => self.backend.set_mute(&id, false),
+                #[cfg(any(target_os = "macos", test))]
                 Ok(DeviceMute::Unsupported) => Err("the device no longer has a mute switch".into()),
                 Err(err) => Err(err),
                 Ok(DeviceMute::Absent) => unreachable!(),
@@ -372,6 +375,7 @@ impl<B: Backend> Muter<B> {
                 Ok(DeviceMute::Settable { .. }) => OutputMuteSupport::Supported {
                     device: device.name,
                 },
+                #[cfg(any(target_os = "macos", test))]
                 Ok(DeviceMute::Unsupported) => OutputMuteSupport::Unsupported {
                     device: device.name,
                 },

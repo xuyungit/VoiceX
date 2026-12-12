@@ -1,10 +1,9 @@
 #![allow(improper_ctypes_definitions)]
 use crate::macos::common::*;
 use crate::rdev::{Event, ListenError};
-use cocoa::base::nil;
-use cocoa::foundation::NSAutoreleasePool;
 use core_graphics::event::{CGEventTapLocation, CGEventType};
 use lazy_static::lazy_static;
+use objc2::rc::autoreleasepool;
 use std::os::raw::c_void;
 use std::sync::Mutex;
 
@@ -35,25 +34,24 @@ pub fn listen<T>(callback: T) -> Result<(), ListenError>
 where
     T: FnMut(Event) + Send + 'static,
 {
-    unsafe {
+    autoreleasepool(|_| unsafe {
         if let Ok(mut guard) = GLOBAL_CALLBACK.lock() {
             *guard = Some(Box::new(callback));
         } else {
             return Err(ListenError::EventTapError);
         }
-        let _pool = NSAutoreleasePool::new(nil);
         let tap = CGEventTapCreate(
             CGEventTapLocation::HID, // HID, Session, AnnotatedSession,
             kCGHeadInsertEventTap,
             CGEventTapOption::ListenOnly,
             kCGEventMaskForAllEvents,
             raw_callback,
-            nil,
+            std::ptr::null_mut(),
         );
         if tap.is_null() {
             return Err(ListenError::EventTapError);
         }
-        let _loop = CFMachPortCreateRunLoopSource(nil, tap, 0);
+        let _loop = CFMachPortCreateRunLoopSource(std::ptr::null_mut(), tap, 0);
         if _loop.is_null() {
             return Err(ListenError::LoopSourceError);
         }
@@ -63,6 +61,6 @@ where
 
         CGEventTapEnable(tap, true);
         CFRunLoopRun();
-    }
-    Ok(())
+        Ok(())
+    })
 }
