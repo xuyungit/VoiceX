@@ -5,7 +5,7 @@
 //! everyone else, so [`OpenClipboard`] is held only as long as a scope needs
 //! it and opening retries briefly instead of failing on the first refusal.
 
-use super::{formats::cf, ClipboardSnapshot};
+use super::{formats::cf, ClipboardSnapshot, CF_UNICODETEXT};
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
 use std::thread;
@@ -17,8 +17,8 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
-    GetClipboardFormatNameW, GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
-    RegisterClipboardFormatW, SetClipboardData,
+    GetClipboardFormatNameW, GetClipboardOwner, GetClipboardSequenceNumber,
+    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
@@ -28,10 +28,6 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_CONTROL,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HWND_MESSAGE};
-
-/// `CF_UNICODETEXT`. Spelled out rather than imported so this module and the
-/// platform-neutral format rules agree on one number without a dependency.
-pub const CF_UNICODETEXT: u32 = 13;
 
 /// How often a refused `OpenClipboard` is retried while another process holds
 /// the clipboard. Clipboard managers and `rdpclip` open it for a few
@@ -133,6 +129,19 @@ impl OpenClipboardGuard {
         }
     }
 
+    /// CloseClipboard can finalize synthesized formats. Read the revision
+    /// after close, but retain our unique HWND until ownership is confirmed.
+    /// A new copy (even of identical text) must not become our revision.
+    pub fn finish_paste(mut self) -> Result<u32, String> {
+        let owner = self.owner.take().ok_or("Missing clipboard owner")?;
+        drop(self);
+        let revision = sequence_number();
+        if revision == 0 || unsafe { GetClipboardOwner() } != owner.0 {
+            return Err("Clipboard changed while publishing paste".into());
+        }
+        Ok(revision)
+    }
+
     /// Every format on the clipboard, in the order `EnumClipboardFormats`
     /// lists them: the ones the writer placed first, in placement order, then
     /// the ones the system can synthesize from them.
@@ -199,10 +208,10 @@ impl OpenClipboardGuard {
     /// failure it is still the caller's to free.
     fn set_handle(&self, format: u32, handle: HANDLE) -> Result<(), String> {
         if unsafe { SetClipboardData(format, handle) }.is_null() {
+            let error = unsafe { GetLastError() };
             return Err(format!(
-                "SetClipboardData failed for {} (error {})",
-                format_name(format),
-                unsafe { GetLastError() }
+                "SetClipboardData failed for {} (error {error})",
+                format_name(format)
             ));
         }
         Ok(())
@@ -320,11 +329,11 @@ impl ClipboardShortcut {
 }
 
 impl ClipboardSnapshot {
-    pub fn capture(clipboard: &OpenClipboardGuard) -> Result<Self, String> {
+    pub fn capture(clipboard: &OpenClipboardGuard, limit: usize) -> Result<Self, String> {
         let started = Instant::now();
         Self::capture_with(
             &clipboard.formats()?,
-            super::MAX_SNAPSHOT_BYTES,
+            limit,
             || started.elapsed(),
             |format, remaining| {
                 let handle = clipboard
@@ -349,20 +358,25 @@ impl ClipboardSnapshot {
         )
     }
 
-    /// Allocate every handle before clearing the clipboard. Each successful
-    /// transfer gives Windows ownership; Drop frees any handles still ours.
     pub fn restore(&self, clipboard: &OpenClipboardGuard) -> Result<(), String> {
-        let prepared = self
-            .formats
-            .iter()
-            .map(|(format, bytes)| PreparedHandle::build(*format, bytes))
-            .collect::<Result<Vec<_>, _>>()?;
-        clipboard.empty()?;
-        for mut item in prepared {
-            clipboard.set_handle(item.format, item.handle)?;
-            item.handle = null_mut();
-        }
-        Ok(())
+        self.publish(clipboard, None)
+    }
+
+    pub fn publish(
+        &self,
+        clipboard: &OpenClipboardGuard,
+        original: Option<&Self>,
+    ) -> Result<(), String> {
+        self.write_with(
+            PreparedHandle::build,
+            || clipboard.empty(),
+            |mut item| {
+                clipboard.set_handle(item.format, item.handle)?;
+                item.handle = null_mut(); // Windows owns it now.
+                Ok(())
+            },
+            || original.map_or(Ok(()), |backup| backup.restore(clipboard)),
+        )
     }
 }
 

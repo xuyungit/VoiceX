@@ -318,6 +318,7 @@ function setHudLocale(locale: string | undefined) {
 /// Anything else is shown as sent.
 const errorCodeMessages: Record<string, keyof typeof zhCN.hud> = {
   // The final text did not reach the app (session/handlers/finalize.rs).
+  injection_clipboard_refused: "injectionClipboardRefused",
   injection_failed: "injectionFailed",
   // The microphone never opened (session/message.rs, AudioStartFailure).
   no_input_device: "noInputDevice",

@@ -622,7 +622,7 @@ impl SessionController {
                             .resolved_app
                             .as_ref()
                             .and_then(|app| app.target_app.clone());
-                        if outcome == InjectionOutcome::Failed {
+                        if outcome.failure_notice().is_some() {
                             log::warn!("Injection dispatch {} failed: {:?}", receipt.injection_id, receipt.outcome);
                         } else {
                             log::debug!("Injection dispatch {}: {:?}", receipt.injection_id, receipt.outcome);

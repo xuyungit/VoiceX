@@ -1226,6 +1226,7 @@ const zhCN = {
     readingClipboardNotText: '读不到选中文字，剪贴板里也不是文字',
     readingClipboardConcealed: '读不到选中文字，剪贴板里是密码，未朗读',
     readingClipboardUnavailable: '读不到选中文字，剪贴板也读取失败',
+    injectionClipboardRefused: '无法备份剪贴板，听写已存入历史记录',
     injectionFailed: '文字未能完整输入，已保存到历史记录',
     noInputDevice: '未检测到麦克风，请连接后重试',
     audioStartFailed: '无法打开麦克风，请在设置中检查输入设备'

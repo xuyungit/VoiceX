@@ -3,8 +3,6 @@ use crate::state::{AppState, HotkeySessionState, ProcessingIntent, RecordingStyl
 
 use super::super::SessionController;
 
-/// Read by the HUD (`hud.ts`, error code messages).
-const INJECTION_FAILED_CODE: &str = "injection_failed";
 impl SessionController {
     pub fn handle_inject_done_state(
         &self,
@@ -61,20 +59,17 @@ impl SessionController {
         self.discard_session_refinement_audio_file(state, "refinement_complete");
 
         if state.session_state == HotkeySessionState::Finalizing {
-            match outcome {
-                InjectionOutcome::Failed => {
-                    self.show_final_notice(state, INJECTION_FAILED_CODE.into());
-                }
-                InjectionOutcome::Dispatched => {
-                    if let Some(message) = state.refinement_fallback_notice.take() {
-                        self.show_final_notice(state, message);
-                    } else {
-                        self.hide_hud_and_reset_state(state);
-                    }
-                }
-                InjectionOutcome::NotAttempted => self.hide_hud_and_reset_state(state),
+            let notice = if outcome == InjectionOutcome::Dispatched {
+                state.refinement_fallback_notice.take()
+            } else {
+                outcome.failure_notice().map(str::to_owned)
+            };
+            if let Some(message) = notice {
+                self.show_final_notice(state, message);
+            } else {
+                self.hide_hud_and_reset_state(state);
             }
-        } else if outcome == InjectionOutcome::Failed {
+        } else if outcome.failure_notice().is_some() {
             log::warn!("Injection failed after its session moved on; nothing to report it on");
         }
     }

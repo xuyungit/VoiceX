@@ -9,7 +9,8 @@ use formats::{plan_formats, FormatPlan};
 pub(crate) use native::*;
 use std::time::Duration;
 
-const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const SELECTION_MAX_BYTES: usize = 32 * 1024 * 1024;
+const CF_UNICODETEXT: u32 = 13;
 const SNAPSHOT_TIME_BUDGET: Duration = Duration::from_millis(1500);
 
 /// Empty means a successful enumeration returned no formats. Never turn
@@ -19,6 +20,69 @@ pub(crate) struct ClipboardSnapshot {
 }
 
 impl ClipboardSnapshot {
+    /// Temporary text and the optional original contents to put back.
+    /// Remote desktop needs a normal clipboard write that can be bridged.
+    pub(crate) fn for_paste(
+        text: &str,
+        skip_restore: bool,
+        capture: impl FnOnce() -> Result<Self, String>,
+        register: impl Fn(&str) -> Option<u32>,
+    ) -> Result<(Self, Option<Self>), String> {
+        let bytes = text
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let mut paste = Self {
+            formats: vec![(CF_UNICODETEXT, bytes)],
+        };
+        if skip_restore {
+            return Ok((paste, None));
+        }
+
+        let mut backup = capture()?;
+        // Preserve the previous Windows exclusion policy on both writes.
+        // Publish it first so a failed later format cannot expose the text.
+        for name in ["CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"] {
+            let marker = register(name).ok_or_else(|| format!("Cannot register {name}"))?;
+            for payload in [&mut paste, &mut backup] {
+                if !payload.formats.is_empty() {
+                    payload.formats.retain(|(format, _)| *format != marker);
+                    payload
+                        .formats
+                        .insert(0, (marker, 0u32.to_le_bytes().to_vec()));
+                }
+            }
+        }
+        Ok((paste, Some(backup)))
+    }
+
+    /// Build everything before clearing. If publishing temporary text fails
+    /// after the clear, put the user's snapshot back under the same lock.
+    fn write_with<T>(
+        &self,
+        mut prepare: impl FnMut(u32, &[u8]) -> Result<T, String>,
+        empty: impl FnOnce() -> Result<(), String>,
+        mut publish: impl FnMut(T) -> Result<(), String>,
+        rollback: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let handles = self
+            .formats
+            .iter()
+            .map(|(format, bytes)| prepare(*format, bytes))
+            .collect::<Result<Vec<_>, _>>()?;
+        empty()?;
+        for handle in handles {
+            if let Err(error) = publish(handle) {
+                return match rollback() {
+                    Ok(()) => Err(error),
+                    Err(reason) => Err(format!("{error}, rollback failed: {reason}")),
+                };
+            }
+        }
+        Ok(())
+    }
+
     fn capture_with(
         listed: &[u32],
         mut remaining: usize,
@@ -71,7 +135,7 @@ mod tests {
         let capture = |formats: &[u32]| {
             ClipboardSnapshot::capture_with(
                 formats,
-                MAX_SNAPSHOT_BYTES,
+                SELECTION_MAX_BYTES,
                 || Duration::ZERO,
                 |format, _| {
                     if format == TEXT {
@@ -105,10 +169,10 @@ mod tests {
         let mut calls = 0;
         let snapshot = ClipboardSnapshot::capture_with(
             &listed,
-            MAX_SNAPSHOT_BYTES,
+            SELECTION_MAX_BYTES,
             || Duration::ZERO,
             |format, remaining| {
-                assert_eq!(remaining, MAX_SNAPSHOT_BYTES - calls * 4);
+                assert_eq!(remaining, SELECTION_MAX_BYTES - calls * 4);
                 calls += 1;
                 Ok(format.to_le_bytes().to_vec())
             },
@@ -139,7 +203,7 @@ mod tests {
         let clock = Cell::new(Duration::ZERO);
         let result = ClipboardSnapshot::capture_with(
             &[TEXT],
-            MAX_SNAPSHOT_BYTES,
+            SELECTION_MAX_BYTES,
             || clock.get(),
             |_, _| {
                 clock.set(SNAPSHOT_TIME_BUDGET + Duration::from_millis(1));
@@ -147,5 +211,87 @@ mod tests {
             },
         );
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn remote_paste_skips_capture_and_exclusions_and_encodes_utf16() {
+        let (paste, backup) =
+            ClipboardSnapshot::for_paste("字😀", true, || panic!(), |_| panic!()).unwrap();
+        assert!(backup.is_none());
+        assert_eq!(
+            paste.formats,
+            [(
+                CF_UNICODETEXT,
+                vec![0x57, 0x5b, 0x3d, 0xd8, 0x00, 0xde, 0, 0]
+            )]
+        );
+    }
+
+    #[test]
+    fn local_paste_excludes_both_writes_from_history_but_preserves_empty() {
+        let prepare = |formats| {
+            ClipboardSnapshot::for_paste(
+                "x",
+                false,
+                || Ok(ClipboardSnapshot { formats }),
+                |name| match name {
+                    "CanIncludeInClipboardHistory" => Some(101),
+                    "CanUploadToCloudClipboard" => Some(102),
+                    _ => None,
+                },
+            )
+            .unwrap()
+        };
+        let (paste, backup) = prepare(vec![(FILES, vec![5]), (101, vec![1; 4]), (HTML, vec![6])]);
+        let backup = backup.unwrap();
+        for payload in [paste, backup] {
+            assert_eq!(payload.formats[..2], [(102, vec![0; 4]), (101, vec![0; 4])]);
+            assert_eq!(
+                payload
+                    .formats
+                    .iter()
+                    .filter(|(format, _)| *format == 101)
+                    .count(),
+                1
+            );
+        }
+        assert!(prepare(vec![]).1.unwrap().formats.is_empty());
+        assert!(
+            ClipboardSnapshot::for_paste("x", false, || Err("busy".into()), |_| panic!()).is_err()
+        );
+    }
+
+    #[test]
+    fn failed_preparation_keeps_original_and_failed_publish_attempts_rollback() {
+        let original = ClipboardSnapshot {
+            formats: vec![(TEXT, vec![1]), (HTML, vec![2])],
+        };
+        let result = original.write_with(
+            |id, _| {
+                if id == HTML {
+                    Err("allocation".into())
+                } else {
+                    Ok(id)
+                }
+            },
+            || panic!(),
+            |_| panic!(),
+            || panic!(),
+        );
+        assert_eq!(result.unwrap_err(), "allocation");
+        let result = original.write_with(
+            |id, _| Ok(id),
+            || Ok(()),
+            |id| {
+                if id == HTML {
+                    Err("publish".into())
+                } else {
+                    Ok(())
+                }
+            },
+            || Err("restore".into()),
+        );
+        let message = result.unwrap_err();
+        assert!(message.contains("publish") && message.contains("restore"));
     }
 }

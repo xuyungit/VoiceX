@@ -1226,6 +1226,7 @@ const enUS = {
     readingClipboardNotText: 'No readable selection, and the clipboard holds no text',
     readingClipboardConcealed: 'No readable selection; the clipboard holds a password, not read',
     readingClipboardUnavailable: 'No readable selection, and the clipboard could not be read',
+    injectionClipboardRefused: 'Couldn’t back up the clipboard. Dictation saved in History',
     injectionFailed: 'Couldn’t type all of the text; it’s saved in History',
     noInputDevice: 'No microphone found; connect one and try again',
     audioStartFailed: 'Couldn’t open the microphone; check the input device in Settings'

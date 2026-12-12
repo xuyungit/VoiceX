@@ -115,7 +115,8 @@ pub fn read_via_copy(
     let snapshot = {
         let clipboard = OpenClipboardGuard::open(SNAPSHOT_OPEN_BUDGET)
             .map_err(SelectionError::ClipboardSnapshotRefused)?;
-        ClipboardSnapshot::capture(&clipboard).map_err(SelectionError::ClipboardSnapshotRefused)?
+        ClipboardSnapshot::capture(&clipboard, crate::win_clipboard::SELECTION_MAX_BYTES)
+            .map_err(SelectionError::ClipboardSnapshotRefused)?
     };
     // Taken after the capture: rendering a delayed format during the capture
     // is itself a clipboard write and moves the number.

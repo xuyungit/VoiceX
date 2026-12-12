@@ -1,7 +1,9 @@
 //! Clipboard-based text injection
 
 #[cfg(not(target_os = "macos"))]
-use arboard::{Clipboard, ImageData};
+use arboard::Clipboard;
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+use arboard::ImageData;
 #[cfg(target_os = "macos")]
 use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation, EventField};
 #[cfg(target_os = "macos")]
@@ -41,11 +43,8 @@ const CLIPBOARD_WRITE_VERIFY_RETRIES: usize = 5;
 #[cfg(not(target_os = "macos"))]
 const CLIPBOARD_WRITE_VERIFY_INTERVAL_MS: u64 = 20;
 
-/// Upper bound on the clipboard backup taken before a pasteboard injection.
-/// Generous because it covers images: a screenshot on the clipboard carries
-/// PNG and uncompressed TIFF flavours side by side. Past it the clipboard is
-/// left holding the dictated text rather than holding a huge copy in memory.
-#[cfg(target_os = "macos")]
+/// A screenshot may include PNG and uncompressed bitmap formats together.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const PASTEBOARD_BACKUP_MAX_BYTES: usize = 256 * 1024 * 1024;
 
 /// nspasteboard.org markers asking clipboard managers (Maccy, Alfred, Paste,
@@ -863,21 +862,16 @@ impl TextInjectionMode {
     }
 }
 
-#[cfg(target_os = "windows")]
-type ClipboardRevision = u32;
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-type ClipboardRevision = String;
-
 /// Backup of clipboard content before injection
 /// Supports text and image formats (the two main formats arboard can handle)
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 enum ClipboardBackup {
     Text(String),
     Image(ImageData<'static>),
     None,
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 impl ClipboardBackup {
     /// Save current clipboard content (tries text first, then image)
     fn save(clipboard: &mut Clipboard) -> Result<Self, InjectorError> {
@@ -893,40 +887,21 @@ impl ClipboardBackup {
         }
     }
 
-    /// On Windows arboard opens the clipboard in set()/clear_with() and
-    /// holds it until the operation completes. Check the sequence *after*
-    /// opening so a copy made while waiting for that lock wins too.
-    fn restore_if_unchanged(self, clipboard: &mut Clipboard, revision: ClipboardRevision) {
-        #[cfg(target_os = "windows")]
-        let unchanged =
-            || windows_paste::owns_clipboard(revision, crate::win_clipboard::sequence_number());
-        #[cfg(not(target_os = "windows"))]
+    fn restore_if_unchanged(self, revision: String) {
+        let mut clipboard = match Clipboard::new() {
+            Ok(clipboard) => clipboard,
+            Err(err) => {
+                log::warn!("Failed to open clipboard for restore: {err}");
+                return;
+            }
+        };
         if clipboard.get_text().as_ref().ok() != Some(&revision) {
             return;
         }
-
-        let result = if matches!(self, Self::None) {
-            let clear = clipboard.clear_with();
-            #[cfg(target_os = "windows")]
-            if !unchanged() {
-                return;
-            }
-            clear.default()
-        } else {
-            let writer = clipboard.set();
-            #[cfg(target_os = "windows")]
-            let writer = {
-                use arboard::SetExtWindows;
-                if !unchanged() {
-                    return;
-                }
-                writer.exclude_from_history().exclude_from_cloud()
-            };
-            match self {
-                Self::Text(text) => writer.text(text),
-                Self::Image(img) => writer.image(img),
-                Self::None => unreachable!(),
-            }
+        let result = match self {
+            Self::Text(text) => clipboard.set_text(text),
+            Self::Image(img) => clipboard.set_image(img),
+            Self::None => clipboard.clear(),
         };
         if let Err(err) = result {
             log::warn!("Failed to restore clipboard after injection: {err}");
@@ -1155,33 +1130,23 @@ impl TextInjector {
             Clipboard::new().map_err(|e| InjectorError::ClipboardError(e.to_string()))?;
 
         #[cfg(target_os = "windows")]
-        let before = crate::win_clipboard::sequence_number();
-        // A busy clipboard is not an empty one. A bridge never restores, so
-        // avoid fetching its potentially large or delayed previous payload.
-        let backup = (!self.skip_clipboard_restore)
-            .then(|| ClipboardBackup::save(&mut clipboard))
-            .transpose()?;
+        let (written, backup) = self.write_windows_paste(text)?;
+        #[cfg(target_os = "windows")]
+        let restore = backup.map(|original| move || windows_paste::restore(original, written));
 
-        let writer = clipboard.set();
-        #[cfg(target_os = "windows")]
-        let writer = {
-            use arboard::SetExtWindows;
-            // The clipboard may change during a slow image backup or while
-            // waiting to acquire the writer. Don't overwrite a newer copy.
-            self.check_windows_paste(before)?;
-            if self.skip_clipboard_restore {
-                writer
-            } else {
-                writer.exclude_from_history().exclude_from_cloud()
-            }
-        };
-        writer
-            .text(text)
-            .map_err(|e| InjectorError::ClipboardError(e.to_string()))?;
-        #[cfg(target_os = "windows")]
-        let written = crate::win_clipboard::sequence_number();
         #[cfg(not(target_os = "windows"))]
-        let written = text.to_owned();
+        let restore = {
+            let backup = (!self.skip_clipboard_restore)
+                .then(|| ClipboardBackup::save(&mut clipboard))
+                .transpose()?;
+            clipboard
+                .set_text(text)
+                .map_err(|e| InjectorError::ClipboardError(e.to_string()))?;
+            backup.map(|original| {
+                let written = text.to_owned();
+                move || original.restore_if_unchanged(written)
+            })
+        };
         let pasted = (|| {
             self.verify_clipboard_text(&mut clipboard, text)?;
             self.guard
@@ -1197,17 +1162,47 @@ impl TextInjector {
             self.send_paste_command()
         })();
 
-        if let Some(backup) = backup {
-            // A partial native call may already have delivered Ctrl+V. Give
-            // the target its usual time to consume the text in that case.
+        if let Some(restore) = restore {
+            // Even a partial shortcut may already have delivered Ctrl+V.
             if matches!(pasted, Ok(()) | Err(InjectorError::PasteCommandFailed(_))) {
-                self.schedule_clipboard_restore(backup, written);
-            } else if clipboard.get_text().is_ok_and(|current| current == text) {
-                // On failure before dispatch, undo only our verified write.
-                backup.restore_if_unchanged(&mut clipboard, written);
+                self.schedule_clipboard_restore(restore);
+            } else {
+                restore();
             }
         }
         pasted
+    }
+
+    #[cfg(target_os = "windows")]
+    fn write_windows_paste(
+        &self,
+        text: &str,
+    ) -> Result<(u32, Option<crate::win_clipboard::ClipboardSnapshot>), InjectorError> {
+        use crate::win_clipboard::{
+            registered_format, sequence_number, ClipboardSnapshot, OpenClipboardGuard,
+        };
+        let before = sequence_number();
+        let clipboard = OpenClipboardGuard::open_for_write(Duration::from_millis(500))
+            .map_err(InjectorError::ClipboardError)?;
+        // Any copy while we waited for the lock wins. Keep the same lock
+        // through delayed rendering, target revalidation and the write.
+        self.check_windows_paste(before)?;
+        let (paste, backup) = ClipboardSnapshot::for_paste(
+            text,
+            self.skip_clipboard_restore,
+            || ClipboardSnapshot::capture(&clipboard, PASTEBOARD_BACKUP_MAX_BYTES),
+            registered_format,
+        )
+        .map_err(InjectorError::ClipboardSnapshotRefused)?;
+        // Rendering may advance the sequence under our lock.
+        self.check_windows_paste(sequence_number())?;
+        paste
+            .publish(&clipboard, backup.as_ref())
+            .map_err(InjectorError::ClipboardError)?;
+        let written = clipboard
+            .finish_paste()
+            .map_err(InjectorError::ClipboardError)?;
+        Ok((written, backup))
     }
 
     #[cfg(target_os = "windows")]
@@ -1434,21 +1429,14 @@ impl TextInjector {
     /// so the restore cannot interleave with a newer injection's
     /// write → verify → paste sequence.
     #[cfg(not(target_os = "macos"))]
-    fn schedule_clipboard_restore(&self, backup: ClipboardBackup, revision: ClipboardRevision) {
+    fn schedule_clipboard_restore(&self, restore: impl FnOnce() + Send + 'static) {
         let delay = Duration::from_millis(self.restore_delay_ms);
         thread::spawn(move || {
             thread::sleep(delay);
             let _guard = super::INJECTION_MUTEX
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let mut clipboard = match Clipboard::new() {
-                Ok(clipboard) => clipboard,
-                Err(err) => {
-                    log::warn!("Failed to open clipboard for delayed restore: {}", err);
-                    return;
-                }
-            };
-            backup.restore_if_unchanged(&mut clipboard, revision);
+            restore();
         });
     }
 
@@ -1618,6 +1606,9 @@ pub enum InjectorError {
     #[error("Shortcut modifiers are still held; automatic input was skipped")]
     ModifiersHeld,
 
+    #[error("Clipboard backup refused: {0}")]
+    ClipboardSnapshotRefused(String),
+
     #[error("Clipboard error: {0}")]
     ClipboardError(String),
 
@@ -1640,6 +1631,7 @@ impl InjectorError {
             Self::EmptyText => "empty_text",
             Self::Cancelled => "cancelled",
             Self::ModifiersHeld => "modifiers_held",
+            Self::ClipboardSnapshotRefused(_) => "clipboard_snapshot_refused",
             Self::ClipboardError(_) => "clipboard_error",
             Self::PasteCommandFailed(_) => "paste_command_failed",
             Self::FocusTargetMismatch(_) => "focus_target_mismatch",

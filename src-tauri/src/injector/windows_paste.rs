@@ -37,6 +37,24 @@ pub(super) fn owns_clipboard(written: u32, current: u32) -> bool {
     written != 0 && written == current
 }
 
+/// Only compare revisions after acquiring the write lock. A copy that
+/// happened while waiting for a clipboard manager must also win.
+#[cfg(target_os = "windows")]
+pub(super) fn restore(backup: crate::win_clipboard::ClipboardSnapshot, written: u32) {
+    use crate::win_clipboard::{sequence_number, OpenClipboardGuard};
+    let result = OpenClipboardGuard::open_for_write(std::time::Duration::from_secs(1)).and_then(
+        |clipboard| {
+            if owns_clipboard(written, sequence_number()) {
+                backup.restore(&clipboard)?;
+            }
+            Ok(())
+        },
+    );
+    if let Err(err) = result {
+        log::warn!("Failed to restore clipboard after injection: {err}");
+    }
+}
+
 pub(super) fn check(
     guard: &InjectionGuard,
     target: Option<Target>,

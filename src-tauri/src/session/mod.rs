@@ -2003,6 +2003,7 @@ mod tests {
             (DispatchOutcome::CommandsPosted, None, None),
             (DispatchOutcome::PartialOrUncertain, None, Some("injection_failed")),
             (DispatchOutcome::Failed { code: "clipboard_error" }, None, Some("injection_failed")),
+            (DispatchOutcome::Failed { code: "clipboard_snapshot_refused" }, fallback, Some("injection_clipboard_refused")),
             (DispatchOutcome::CancelledBeforeDispatch, None, None),
             (DispatchOutcome::CommandsPosted, fallback, fallback),
             (DispatchOutcome::PartialOrUncertain, fallback, Some("injection_failed")),
