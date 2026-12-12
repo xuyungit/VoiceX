@@ -1118,15 +1118,6 @@ impl Default for HotkeyManager {
 
 #[derive(Debug, thiserror::Error)]
 pub enum HotkeyError {
-    #[error("Failed to register hotkey: {0}")]
-    RegistrationFailed(String),
-
-    #[error("Hotkey conflict with another application")]
-    Conflict,
-
-    #[error("Permission denied - accessibility access required")]
-    PermissionDenied,
-
     #[error("Timed out waiting for hotkey input")]
     Timeout,
 }

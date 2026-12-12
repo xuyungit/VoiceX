@@ -333,9 +333,7 @@ impl ManagedModels {
         let service = Arc::get_mut(&mut manager.0).expect("new model service");
         service.work_gate = app.state::<crate::updater::UpdateService>().work_gate();
         service.app = Some(app.clone());
-        GLOBAL
-            .set(manager.clone())
-            .map_err(|_| "Local models already initialized")?;
+        manager.install_global()?;
         app.manage(manager);
         Ok(())
     }

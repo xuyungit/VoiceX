@@ -98,7 +98,7 @@ impl Default for LlmMode {
 
 /// Progress notification emitted as the pipeline advances.
 #[derive(Debug, Clone)]
-pub enum RenderEvent<'a> {
+pub enum RenderEvent {
     LlmChunk {
         index: usize,
         total: usize,
@@ -122,8 +122,6 @@ pub enum RenderEvent<'a> {
         chars: usize,
         bytes: usize,
     },
-    #[allow(dead_code)]
-    PreparedText(&'a str),
 }
 
 /// Default `.mp3` path for `input`: appends `.mp3` to the full file name
@@ -367,7 +365,7 @@ pub fn optimize_text_for_speech(
     config: &LLMConfig,
     system_prompt: &str,
     text: &str,
-    on_event: impl FnMut(RenderEvent<'_>),
+    on_event: impl FnMut(RenderEvent),
 ) -> Result<String, LlmStageError> {
     optimize_text_with_retry_wait(config, system_prompt, text, on_event, wait_before_retry)
 }
@@ -376,7 +374,7 @@ fn optimize_text_with_retry_wait(
     config: &LLMConfig,
     system_prompt: &str,
     text: &str,
-    mut on_event: impl FnMut(RenderEvent<'_>),
+    mut on_event: impl FnMut(RenderEvent),
     wait_for_retry: fn(&CancelToken, Duration) -> Result<(), LlmStageError>,
 ) -> Result<String, LlmStageError> {
     let trimmed = text.trim();
@@ -487,7 +485,7 @@ pub fn synthesize_to_writer<W: Write>(
     settings: &AppSettings,
     request: &TtsRequest,
     writer: &mut W,
-    mut on_event: impl FnMut(RenderEvent<'_>),
+    mut on_event: impl FnMut(RenderEvent),
 ) -> Result<u64, String> {
     if request.text.trim().is_empty() {
         return Err("input text is empty after preparation".to_string());

@@ -210,8 +210,7 @@ fn platform_settings(url: &Url) -> Result<Settings, String> {
     }
     let mut settings = Settings {
         exclude_simple: number("ExcludeSimpleHostnames") == Some(1),
-        automatic: number("ProxyAutoConfigEnable") == Some(1)
-            || number("ProxyAutoDiscoveryEnable") == Some(1),
+        automatic: number("ProxyAutoDiscoveryEnable") == Some(1),
         ..Settings::default()
     };
     for (prefix, scheme, transport) in [

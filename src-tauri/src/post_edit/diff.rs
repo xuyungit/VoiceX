@@ -136,10 +136,6 @@ pub fn track_changes(
     Ok((changes, start..end))
 }
 
-pub fn changes(before: &str, after: &str) -> Result<Vec<Change>, DiffError> {
-    compute(before, after).map(|(_, changes)| changes)
-}
-
 /// Unit-cost Levenshtein counts and range mapping use the same edit script.
 pub fn analyze(before: &str, after: &str) -> Result<NetEdits, DiffError> {
     compute(before, after).map(|(counts, _)| counts)
