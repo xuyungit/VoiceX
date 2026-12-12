@@ -23,7 +23,7 @@ pub(crate) mod macos;
 mod windows;
 // The Windows reader's pure decisions, compiled everywhere so their tests run
 // on every development machine.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg(any(target_os = "windows", test))]
 mod windows_rules;
 
 /// Which layer of the fallback chain produced the text.

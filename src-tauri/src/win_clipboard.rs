@@ -13,6 +13,18 @@ pub(crate) const SELECTION_MAX_BYTES: usize = 32 * 1024 * 1024;
 const CF_UNICODETEXT: u32 = 13;
 const SNAPSHOT_TIME_BUDGET: Duration = Duration::from_millis(1500);
 
+/// The foreground window and focused control bound before a shortcut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ClipboardTarget {
+    pub process_id: u32,
+    pub window: usize,
+    pub focus: usize,
+}
+
+pub(crate) fn same_revision(written: u32, current: u32) -> bool {
+    written != 0 && written == current
+}
+
 /// Empty means a successful enumeration returned no formats. Never turn
 /// an unreadable format into an empty or partial snapshot.
 pub(crate) struct ClipboardSnapshot {

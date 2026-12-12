@@ -107,6 +107,10 @@ pub fn read_selection(
     // Distinguishes "the control says nothing is selected" from "the control
     // does not answer", which decides how a silent copy is reported.
     let mut uia_reported_empty = false;
+    // If UIA comes up empty, do not copy from a different control that
+    // gained focus during the query (including one in the same process).
+    let copy_target = crate::win_clipboard::ClipboardTarget::current()
+        .filter(|target| target.process_id == app_pid);
 
     match FocusedElement::read() {
         Ok(Some(element)) => {
@@ -171,7 +175,8 @@ pub fn read_selection(
     }
 
     probe.used_clipboard_fallback = true;
-    let copied = match clipboard::read_via_copy(request, app_pid) {
+    let target = copy_target.ok_or(SelectionError::ForegroundChanged)?;
+    let copied = match clipboard::read_via_copy(request, target) {
         Ok(copied) => copied,
         // A copy that changes nothing is indistinguishable from an empty
         // selection at the clipboard level; trust UI Automation when it

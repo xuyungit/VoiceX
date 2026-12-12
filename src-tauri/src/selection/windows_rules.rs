@@ -1,5 +1,56 @@
 //! Platform-independent decisions for the Windows selection reader.
 
+use super::SelectionError;
+use crate::win_clipboard::{same_revision, ClipboardTarget};
+
+pub(super) fn check_copy_target(
+    target: ClipboardTarget,
+    current: Option<ClipboardTarget>,
+    cancelled: bool,
+) -> Result<(), SelectionError> {
+    if cancelled {
+        return Err(SelectionError::Cancelled);
+    }
+    if current != Some(target) {
+        return Err(SelectionError::ForegroundChanged);
+    }
+    Ok(())
+}
+
+/// A silent timeout can mean an empty selection. A change first observed
+/// after the deadline is ambiguous and must not trigger clipboard reading.
+pub(super) fn poll_copy(
+    before: u32,
+    current: u32,
+    expired: bool,
+) -> Result<Option<u32>, SelectionError> {
+    if current == 0 || (expired && current != before) {
+        return Err(SelectionError::ClipboardSnapshotRefused(
+            "unattributed clipboard change after Ctrl+C".into(),
+        ));
+    }
+    if expired {
+        return Err(SelectionError::CopyTimeout);
+    }
+    Ok((current != before).then_some(current))
+}
+
+/// The first change after Ctrl+C may also come from another application.
+/// Refuse ambiguous data before reading it or restoring an older snapshot.
+pub(super) fn check_copy_result(
+    target: ClipboardTarget,
+    owner_pid: Option<u32>,
+    observed: u32,
+    locked: u32,
+) -> Result<(), SelectionError> {
+    if owner_pid != Some(target.process_id) || !same_revision(observed, locked) {
+        return Err(SelectionError::ClipboardSnapshotRefused(
+            "clipboard owner or revision changed during copy".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Ctrl+C is an interrupt in terminals when nothing is selected. Only the
 /// UI Automation path may read those controls; a failed read must not send
 /// a keystroke that can terminate the foreground command or its children.
@@ -101,6 +152,72 @@ pub fn control_type_name(id: i32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TARGET: ClipboardTarget = ClipboardTarget {
+        process_id: 5,
+        window: 7,
+        focus: 11,
+    };
+
+    #[test]
+    fn copy_rechecks_cancellation_window_and_control_after_rendering() {
+        assert!(check_copy_target(TARGET, Some(TARGET), false).is_ok());
+        assert!(matches!(
+            check_copy_target(TARGET, Some(TARGET), true),
+            Err(SelectionError::Cancelled)
+        ));
+        for current in [
+            None,
+            Some(ClipboardTarget {
+                window: 8,
+                ..TARGET
+            }),
+            Some(ClipboardTarget {
+                focus: 12,
+                ..TARGET
+            }),
+            Some(ClipboardTarget {
+                process_id: 6,
+                ..TARGET
+            }),
+        ] {
+            assert!(matches!(
+                check_copy_target(TARGET, current, false),
+                Err(SelectionError::ForegroundChanged)
+            ));
+        }
+    }
+
+    #[test]
+    fn a_late_change_is_neither_a_copy_result_nor_an_empty_selection() {
+        assert_eq!(poll_copy(9, 9, false).unwrap(), None);
+        assert_eq!(poll_copy(9, 10, false).unwrap(), Some(10));
+        assert!(matches!(
+            poll_copy(9, 9, true),
+            Err(SelectionError::CopyTimeout)
+        ));
+        assert!(matches!(
+            poll_copy(9, 10, true),
+            Err(SelectionError::ClipboardSnapshotRefused(_))
+        ));
+        assert!(poll_copy(9, 0, false).is_err());
+    }
+
+    #[test]
+    fn unverified_or_replaced_copies_cannot_be_read_or_restored() {
+        assert!(check_copy_result(TARGET, Some(5), 12, 12).is_ok());
+        for (owner, observed, locked) in [
+            (None, 12, 12),
+            (Some(6), 12, 12),
+            (Some(5), 12, 13),
+            (Some(5), 0, 0),
+        ] {
+            assert!(matches!(
+                check_copy_result(TARGET, owner, observed, locked),
+                Err(SelectionError::ClipboardSnapshotRefused(_))
+            ));
+        }
+    }
 
     #[test]
     fn terminal_controls_must_not_receive_a_copy_shortcut() {

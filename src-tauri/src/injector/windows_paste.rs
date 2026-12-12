@@ -2,40 +2,8 @@
 
 use super::{InjectionGuard, InjectorError};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Target {
-    window: usize,
-    focus: usize,
-}
-
-#[cfg(target_os = "windows")]
-impl Target {
-    pub(super) fn current() -> Option<Self> {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetForegroundWindow, GetGUIThreadInfo, GUITHREADINFO,
-        };
-        let mut info = GUITHREADINFO {
-            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
-            ..unsafe { std::mem::zeroed() }
-        };
-        // Thread zero asks for the foreground input queue. Also compare the
-        // top-level HWND since a foreground transition can straddle the call.
-        if unsafe { GetGUIThreadInfo(0, &mut info) } == 0
-            || info.hwndActive.is_null()
-            || info.hwndActive != unsafe { GetForegroundWindow() }
-        {
-            return None;
-        }
-        Some(Self {
-            window: info.hwndActive as usize,
-            focus: info.hwndFocus as usize,
-        })
-    }
-}
-
-pub(super) fn owns_clipboard(written: u32, current: u32) -> bool {
-    written != 0 && written == current
-}
+use crate::win_clipboard::same_revision;
+pub(super) use crate::win_clipboard::ClipboardTarget as Target;
 
 /// Only compare revisions after acquiring the write lock. A copy that
 /// happened while waiting for a clipboard manager must also win.
@@ -44,7 +12,7 @@ pub(super) fn restore(backup: crate::win_clipboard::ClipboardSnapshot, written: 
     use crate::win_clipboard::{sequence_number, OpenClipboardGuard};
     let result = OpenClipboardGuard::open_for_write(std::time::Duration::from_secs(1)).and_then(
         |clipboard| {
-            if owns_clipboard(written, sequence_number()) {
+            if same_revision(written, sequence_number()) {
                 backup.restore(&clipboard)?;
             }
             Ok(())
@@ -70,7 +38,7 @@ pub(super) fn check(
             "Windows paste destination changed or is unavailable".into(),
         ));
     }
-    if !owns_clipboard(sequence, revision) {
+    if !same_revision(sequence, revision) {
         return Err(InjectorError::ClipboardError(
             "Clipboard changed while preparing paste".into(),
         ));
@@ -87,6 +55,7 @@ mod tests {
     };
 
     const TARGET: Option<Target> = Some(Target {
+        process_id: 17,
         window: 7,
         focus: 9,
     });
@@ -97,7 +66,11 @@ mod tests {
         let verify = |current| check(&guard, TARGET, 10, || current, || 10);
         assert!(verify(TARGET).is_ok());
         for (window, focus) in [(8, 9), (7, 12)] {
-            let result = verify(Some(Target { window, focus }));
+            let result = verify(Some(Target {
+                process_id: 17,
+                window,
+                focus,
+            }));
             assert!(matches!(result, Err(InjectorError::FocusTargetMismatch(_))));
         }
         assert!(verify(None).is_err());
@@ -108,9 +81,9 @@ mod tests {
     fn a_new_copy_even_of_identical_text_prevents_paste_and_restore() {
         let result = check(&InjectionGuard::default(), TARGET, 10, || TARGET, || 11);
         assert!(matches!(result, Err(InjectorError::ClipboardError(_))));
-        assert!(!owns_clipboard(10, 11));
-        assert!(!owns_clipboard(0, 0));
-        assert!(owns_clipboard(10, 10));
+        assert!(!same_revision(10, 11));
+        assert!(!same_revision(0, 0));
+        assert!(same_revision(10, 10));
     }
 
     #[test]

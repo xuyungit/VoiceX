@@ -5,7 +5,7 @@
 //! everyone else, so [`OpenClipboard`] is held only as long as a scope needs
 //! it and opening retries briefly instead of failing on the first refusal.
 
-use super::{formats::cf, ClipboardSnapshot, CF_UNICODETEXT};
+use super::{formats::cf, ClipboardSnapshot, ClipboardTarget, CF_UNICODETEXT};
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
 use std::thread;
@@ -163,6 +163,10 @@ impl OpenClipboardGuard {
         }
     }
 
+    pub fn owner_pid(&self) -> Option<u32> {
+        window_pid(unsafe { GetClipboardOwner() })
+    }
+
     pub fn has_format(&self, format: u32) -> bool {
         unsafe { IsClipboardFormatAvailable(format) != 0 }
     }
@@ -263,6 +267,41 @@ fn alloc_global(bytes: &[u8]) -> Result<HGLOBAL, String> {
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer, bytes.len());
         GlobalUnlock(memory);
         Ok(memory)
+    }
+}
+
+fn window_pid(window: HWND) -> Option<u32> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    if window.is_null() {
+        return None;
+    }
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(window, &mut pid) };
+    (pid != 0).then_some(pid)
+}
+
+impl ClipboardTarget {
+    pub(crate) fn current() -> Option<Self> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetGUIThreadInfo, GUITHREADINFO,
+        };
+        let mut info = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..unsafe { std::mem::zeroed() }
+        };
+        // Thread zero asks for the foreground input queue. Also compare the
+        // top-level HWND since a foreground transition can straddle the call.
+        if unsafe { GetGUIThreadInfo(0, &mut info) } == 0
+            || info.hwndActive.is_null()
+            || info.hwndActive != unsafe { GetForegroundWindow() }
+        {
+            return None;
+        }
+        Some(Self {
+            process_id: window_pid(info.hwndActive)?,
+            window: info.hwndActive as usize,
+            focus: info.hwndFocus as usize,
+        })
     }
 }
 
