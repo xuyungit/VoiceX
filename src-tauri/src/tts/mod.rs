@@ -378,6 +378,33 @@ pub(crate) fn cloud_http_client() -> Result<reqwest::Client, CloudStreamError> {
         })
 }
 
+/// Only retry a transport failure while the current piece has not delivered
+/// any audio. The provider owns the emitted flag and protocol-specific errors.
+async fn retry_cloud_stream<F>(
+    backend: &str,
+    token: &CancelToken,
+    mut attempt: impl FnMut() -> F,
+) -> Result<bool, String>
+where
+    F: std::future::Future<Output = Result<bool, CloudStreamError>>,
+{
+    let mut retries = 0;
+    while !token.is_cancelled() {
+        let error = match attempt().await {
+            Ok(done) => return Ok(done),
+            Err(_) if token.is_cancelled() => return Ok(false),
+            Err(error) => error,
+        };
+        let Some(delay) = error.retry_delay_ms(retries) else {
+            return Err(error.into_detail());
+        };
+        log_cloud_retry(backend, retries, delay, error.reason());
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+        retries += 1;
+    }
+    Ok(false)
+}
+
 pub(crate) fn log_cloud_retry(
     backend: &str,
     retries_done: usize,
@@ -632,6 +659,49 @@ mod tests {
         assert_eq!(sanitize_field("Google Chrome"), "Google_Chrome");
         assert_eq!(sanitize_field("a=b"), "a_b");
         assert_eq!(sanitize_field(""), "-");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retries_stop_at_the_budget_or_first_delivered_audio() {
+        for (emitted, attempts, delay) in [(false, 3, 1300), (true, 1, 0)] {
+            let token = SessionSlot::default().claim();
+            let start = tokio::time::Instant::now();
+            let mut calls = 0;
+            let result = retry_cloud_stream("test", &token, || {
+                calls += 1;
+                std::future::ready(Err(CloudStreamError::new(
+                    "lost connection".into(),
+                    true,
+                    emitted,
+                    "transport",
+                )))
+            })
+            .await;
+            assert_eq!(result.unwrap_err(), "lost connection");
+            assert_eq!(calls, attempts);
+            assert_eq!(start.elapsed(), Duration::from_millis(delay));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancellation_during_backoff_prevents_the_next_request() {
+        let slot = SessionSlot::default();
+        let token = slot.claim();
+        let mut calls = 0;
+        let retry = retry_cloud_stream("test", &token, || {
+            calls += 1;
+            std::future::ready(Err(CloudStreamError::http(
+                reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                String::new(),
+            )))
+        });
+        let cancel = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            slot.release();
+        };
+        let (result, ()) = tokio::join!(retry, cancel);
+        assert!(!result.unwrap());
+        assert_eq!(calls, 1);
     }
 
     #[test]

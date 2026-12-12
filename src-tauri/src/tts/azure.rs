@@ -25,7 +25,7 @@ use super::cloud_playback;
 use super::playback::{negotiate_sample_rate_among, prebuffer_samples};
 use super::render::{collect_piece, require_api_key, PieceSink, RENDER_SAMPLE_RATE};
 use super::{
-    cloud_http_client, log_cloud_retry, piece_limit_for, split_for_backend, CancelToken,
+    cloud_http_client, piece_limit_for, retry_cloud_stream, split_for_backend, CancelToken,
     CloudStreamError, TtsError, TtsRequest, TtsVoice,
 };
 #[cfg(test)]
@@ -253,14 +253,9 @@ impl CloudProvider for AzureBackend {
         let tx = cloud_playback::start_mp3(&read, &token, sample_rate, gain, prebuffer)?;
         tauri::async_runtime::spawn(async move {
             for piece in pieces.iter() {
-                // Handed over before any of its bytes, so the sink can mark
-                // where the piece begins in the sample stream.
-                let (piece_tx, piece_rx) = mpsc::channel::<Vec<u8>>();
-                if tx.send(piece_rx).is_err() {
-                    // The sink is gone — it could not open the device, or the
-                    // read was stopped — so nobody would hear the rest.
+                let Some(piece_tx) = CloudRead::open_piece(&tx, &token) else {
                     break;
-                }
+                };
                 let outcome = stream_audio_with_retry(
                     &config,
                     &Synthesis {
@@ -273,22 +268,10 @@ impl CloudProvider for AzureBackend {
                     &token,
                 )
                 .await;
-                // Publish errors before dropping the sender wakes the decoder.
-                match outcome {
-                    Ok(true) => {}
-                    // Cancelled, or the decoder hung up: synthesizing the
-                    // remaining pieces would only bill text nobody hears.
-                    Ok(false) => break,
-                    Err(err) => {
-                        if let Ok(mut slot) = read.error.lock() {
-                            *slot = Some(err);
-                        }
-                        break;
-                    }
+                if !read.finish_piece(piece_tx, outcome) {
+                    break;
                 }
             }
-            // Closing the channel is what ends the sink's loop.
-            drop(tx);
         });
 
         Ok(())
@@ -350,27 +333,10 @@ async fn stream_audio_with_retry(
     tx: &Sender<Vec<u8>>,
     token: &CancelToken,
 ) -> Result<bool, String> {
-    let mut retries_done = 0;
-    loop {
-        match stream_audio(config, synthesis, tx, token).await {
-            Ok(outcome) => return Ok(outcome),
-            Err(err) => {
-                if token.is_cancelled() {
-                    return Ok(false);
-                }
-                if let Some(delay_ms) = err.retry_delay_ms(retries_done) {
-                    log_cloud_retry("azure", retries_done, delay_ms, err.reason());
-                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-                    if token.is_cancelled() {
-                        return Ok(false);
-                    }
-                    retries_done += 1;
-                    continue;
-                }
-                return Err(err.into_detail());
-            }
-        }
-    }
+    retry_cloud_stream("azure", token, || {
+        stream_audio(config, synthesis, tx, token)
+    })
+    .await
 }
 
 async fn stream_audio(

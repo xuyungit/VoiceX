@@ -159,6 +159,29 @@ impl CloudRead {
             .clone()
     }
 
+    pub fn open_piece(tx: &Sender<PieceStream>, token: &CancelToken) -> Option<Sender<Vec<u8>>> {
+        if token.is_cancelled() {
+            return None;
+        }
+        let (audio_tx, audio_rx) = mpsc::channel();
+        // Hand over the boundary first. A closed sink cannot use another request.
+        tx.send(audio_rx).ok()?;
+        Some(audio_tx)
+    }
+
+    /// Publish any network error before dropping the sender wakes the decoder.
+    pub fn finish_piece(&self, _sender: Sender<Vec<u8>>, outcome: Result<bool, String>) -> bool {
+        match outcome {
+            Ok(done) => done,
+            Err(err) => {
+                if let Ok(mut slot) = self.error.lock() {
+                    *slot = Some(err);
+                }
+                false
+            }
+        }
+    }
+
     pub fn spawn(
         self: &Arc<Self>,
         token: &CancelToken,
@@ -185,6 +208,24 @@ impl CloudRead {
 mod tests {
     use super::*;
     use crate::tts::{edge::EdgeBackend, SessionSlot};
+
+    #[test]
+    fn failed_cancelled_and_closed_pieces_stop_the_producer() {
+        let read = CloudRead::default();
+        let slot = SessionSlot::default();
+        let token = slot.claim();
+        let (tx, rx) = mpsc::channel();
+        let audio = CloudRead::open_piece(&tx, &token).unwrap();
+        let piece = rx.recv().unwrap();
+        audio.send(vec![1]).unwrap();
+        assert!(!read.finish_piece(audio, Err("interrupted".into())));
+        assert_eq!(piece.into_iter().collect::<Vec<_>>(), [vec![1]]);
+        assert_eq!(read.error.lock().unwrap().as_deref(), Some("interrupted"));
+        slot.release();
+        assert!(CloudRead::open_piece(&tx, &token).is_none());
+        drop(rx);
+        assert!(CloudRead::open_piece(&tx, &slot.claim()).is_none());
+    }
 
     #[test]
     fn late_decoder_cannot_publish_an_error_or_finish_the_next_read() {
