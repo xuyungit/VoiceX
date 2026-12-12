@@ -92,16 +92,16 @@ function clearSearch() {
   searchAppKey.value = ''
 }
 
-function onSearchEnter(event: KeyboardEvent) {
-  if (!event.isComposing) applySearch()
-}
-
 const searchInputRef = ref<InputInst | null>(null)
 
-function onSearchEscape(event: KeyboardEvent) {
-  if (event.isComposing || !searchInput.value) return
-  event.stopPropagation()
-  searchInput.value = ''
+function onSearchKeydown(event: KeyboardEvent) {
+  if (event.isComposing) return
+  if (event.key === 'Enter') {
+    applySearch()
+  } else if (event.key === 'Escape' && searchInput.value) {
+    event.stopPropagation()
+    searchInput.value = ''
+  }
 }
 
 // ⌘F / Ctrl+F finds in history, from either tab.
@@ -435,8 +435,7 @@ function handleMoreAction(key: string | number, record: HistoryRecord) {
         class="history-search"
         :placeholder="t('history.searchPlaceholder')"
         :input-props="{ 'aria-label': t('history.searchPlaceholder') }"
-        @keydown.enter="onSearchEnter"
-        @keydown.esc="onSearchEscape"
+        @keydown="onSearchKeydown"
       >
         <template #prefix>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" width="16" height="16" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>
