@@ -14,6 +14,7 @@ mod config;
 pub mod models;
 pub mod managed_models;
 mod model_download;
+mod model_storage;
 pub mod elevenlabs_client;
 pub mod elevenlabs_realtime_client;
 pub mod funasr_client;

@@ -4,6 +4,9 @@
 //! mirrors are transport only. Stored separately from `qwen3-asr` so macOS users can
 //! keep and A/B test both local engines side by side.
 
+use super::model_storage::{
+    available_space, metadata_len, prepare_download, remove_directory, ModelFiles,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -42,6 +45,14 @@ pub struct ModelSpec {
     pub repository: String,
     pub huggingface_revision: String,
     pub files: Vec<ModelFile>,
+}
+
+impl ModelSpec {
+    pub(super) fn required_space(&self) -> u64 {
+        let total: u64 = self.files.iter().map(|file| file.bytes).sum();
+        // GGUF weights are memory-mapped without an INT8 sidecar cache.
+        total + 64 * 1024 * 1024
+    }
 }
 
 pub fn catalog() -> &'static Catalog {
@@ -157,15 +168,6 @@ struct Service {
     inner: Mutex<Inner>,
 }
 
-#[derive(Clone, Default)]
-struct ModelFiles {
-    installed: bool,
-    installed_bytes: u64,
-    downloaded_bytes: u64,
-    partial_bytes: u64,
-    error: Option<String>,
-}
-
 #[derive(Default)]
 struct Inner {
     initialized: bool,
@@ -205,64 +207,6 @@ impl Drop for TranscribeModelLease {
     }
 }
 
-fn metadata_len(path: &Path) -> Result<u64, String> {
-    match fs::metadata(path) {
-        Ok(m) => Ok(m.len()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
-        Err(e) => Err(e.to_string()),
-    }
-}
-
-/// GGUF weights are memory-mapped without an extra quantized sidecar cache;
-/// keep 64 MiB of headroom above the remaining download size.
-const DOWNLOAD_HEADROOM_BYTES: u64 = 64 * 1024 * 1024;
-
-/// Checks whether the filesystem has enough room for the download.
-/// When `restart` is true, existing staging files will be deleted before downloading,
-/// so their reclaimed bytes count toward available space.
-fn has_sufficient_space_for_download(
-    available_bytes: u64,
-    staging_bytes: u64,
-    total_bytes: u64,
-    restart: bool,
-) -> bool {
-    if restart {
-        let effective_available = available_bytes.saturating_add(staging_bytes);
-        effective_available >= total_bytes.saturating_add(DOWNLOAD_HEADROOM_BYTES)
-    } else {
-        let remaining = total_bytes.saturating_sub(staging_bytes.min(total_bytes));
-        available_bytes >= remaining.saturating_add(DOWNLOAD_HEADROOM_BYTES)
-    }
-}
-
-fn disk_bytes(path: &Path) -> Result<u64, String> {
-    if !path.exists() {
-        return Ok(0);
-    }
-    let mut total = 0;
-    for entry in fs::read_dir(path).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let kind = entry.file_type().map_err(|e| e.to_string())?;
-        if kind.is_dir() {
-            total += disk_bytes(&entry.path())?;
-        } else if kind.is_file() {
-            total += entry.metadata().map_err(|e| e.to_string())?.len();
-        }
-    }
-    Ok(total)
-}
-
-fn remove_directory(path: &Path) -> Result<(), String> {
-    match fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() => {
-            Err("Managed model directory is a symbolic link".into())
-        }
-        Ok(_) => fs::remove_dir_all(path).map_err(|e| e.to_string()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e.to_string()),
-    }
-}
-
 fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     let temporary = path.with_extension("json.tmp");
     fs::write(
@@ -276,48 +220,6 @@ fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
         fs::remove_file(path).map_err(|e| e.to_string())?;
     }
     fs::rename(temporary, path).map_err(|e| e.to_string())
-}
-
-#[cfg(target_os = "macos")]
-fn available_space(path: &Path) -> Result<u64, String> {
-    use std::os::unix::ffi::OsStrExt;
-    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
-    let mut info = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    if unsafe { libc::statvfs(path.as_ptr(), info.as_mut_ptr()) } != 0 {
-        return Err(std::io::Error::last_os_error().to_string());
-    }
-    let info = unsafe { info.assume_init() };
-    Ok(info.f_bavail as u64 * info.f_frsize as u64)
-}
-
-#[cfg(target_os = "windows")]
-fn available_space(path: &Path) -> Result<u64, String> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-
-    let wide: Vec<u16> = path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let mut free_bytes_available: u64 = 0;
-    let ok = unsafe {
-        GetDiskFreeSpaceExW(
-            wide.as_ptr(),
-            &mut free_bytes_available,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    };
-    if ok == 0 {
-        return Err(std::io::Error::last_os_error().to_string());
-    }
-    Ok(free_bytes_available)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn available_space(_: &Path) -> Result<u64, String> {
-    Err("unsupported_platform".into())
 }
 
 impl TranscribeModels {
@@ -469,22 +371,12 @@ impl TranscribeModels {
     }
 
     fn read_model_files(&self, spec: &ModelSpec) -> Result<ModelFiles, String> {
-        let (installed, error) = match self.installed(spec) {
-            Ok(value) => (value, None),
-            Err(error) => (false, Some(error)),
-        };
-        let mut downloaded_bytes = 0;
-        for file in &spec.files {
-            downloaded_bytes +=
-                metadata_len(&self.staging(&spec.id).join(&file.name))?.min(file.bytes);
-        }
-        Ok(ModelFiles {
-            installed,
-            error,
-            downloaded_bytes,
-            installed_bytes: disk_bytes(&self.directory(&spec.id))?,
-            partial_bytes: disk_bytes(&self.staging(&spec.id))?,
-        })
+        ModelFiles::read(
+            &self.directory(&spec.id),
+            &self.staging(&spec.id),
+            &spec.files,
+            self.installed(spec),
+        )
     }
 
     fn refresh_model(&self, state: &mut Inner, id: &str) -> Result<(), String> {
@@ -515,11 +407,12 @@ impl TranscribeModels {
             } else {
                 Phase::Missing
             };
-            let (mut phase, error, speed) = state
-                .states
-                .get(&spec.id)
-                .cloned()
-                .unwrap_or((default_phase, None, 0));
+            let (mut phase, error, speed) =
+                state
+                    .states
+                    .get(&spec.id)
+                    .cloned()
+                    .unwrap_or((default_phase, None, 0));
             if files.error.is_some() && !state.job.as_ref().is_some_and(|job| job.id == spec.id) {
                 phase = Phase::Error;
             }
@@ -530,7 +423,7 @@ impl TranscribeModels {
                 installed: files.installed,
                 download_bytes: spec.files.iter().map(|f| f.bytes).sum(),
                 downloaded_bytes: files.downloaded_bytes,
-                disk_bytes: files.installed_bytes + files.partial_bytes,
+                disk_bytes: files.disk_bytes(),
                 speed_bytes_per_second: speed,
                 in_use: state.leases.get(&spec.id).copied().unwrap_or(0) > 0,
                 error: error.or(files.error),
@@ -557,10 +450,11 @@ impl TranscribeModels {
 
     fn progress(&self, id: &str, phase: Phase, speed: u64, downloaded: u64) {
         let mut state = self.0.inner.lock().unwrap();
-        let files = state.files.entry(id.into()).or_default();
-        let added = downloaded.saturating_sub(files.downloaded_bytes);
-        files.downloaded_bytes += added;
-        files.partial_bytes += added;
+        state
+            .files
+            .entry(id.into())
+            .or_default()
+            .record_progress(downloaded);
         state.states.insert(id.into(), (phase, None, speed));
         drop(state);
         self.emit();
@@ -584,20 +478,25 @@ impl TranscribeModels {
             if state.job.is_some() {
                 return Err("download_in_progress".into());
             }
-            let total: u64 = spec.files.iter().map(|file| file.bytes).sum();
-            let staging_bytes = disk_bytes(&self.staging(id))?;
-            if !has_sufficient_space_for_download(
-                available_space(&self.0.root)?,
-                staging_bytes,
-                total,
+            let prepared = prepare_download(
+                &self.staging(id),
+                &spec.files,
+                spec.required_space(),
                 restart,
-            ) {
-                return Err("insufficient_space".into());
+                || available_space(&self.0.root),
+            );
+            if let Err(error) = prepared {
+                if restart {
+                    // Cleanup may have succeeded even when too little space was freed.
+                    self.refresh_model(&mut state, id)?;
+                    if state.files[id].downloaded_bytes == 0 {
+                        state.states.remove(id);
+                    }
+                    drop(state);
+                    self.emit();
+                }
+                return Err(error);
             }
-            if restart {
-                remove_directory(&self.staging(id))?;
-            }
-            fs::create_dir_all(self.staging(id)).map_err(|e| e.to_string())?;
             self.refresh_model(&mut state, id)?;
             write_json(&self.0.root.join("source.json"), &source)?;
             state.source = source;
@@ -838,8 +737,12 @@ mod tests {
         let file = &spec.files[0];
         let mirror = TranscribeSource::HfMirror.url(spec, file);
         let hf = TranscribeSource::Huggingface.url(spec, file);
-        assert!(mirror.starts_with("https://hf-mirror.com/handy-computer/Qwen3-ASR-0.6B-gguf/resolve/"));
-        assert!(hf.starts_with("https://huggingface.co/handy-computer/Qwen3-ASR-0.6B-gguf/resolve/"));
+        assert!(
+            mirror.starts_with("https://hf-mirror.com/handy-computer/Qwen3-ASR-0.6B-gguf/resolve/")
+        );
+        assert!(
+            hf.starts_with("https://huggingface.co/handy-computer/Qwen3-ASR-0.6B-gguf/resolve/")
+        );
         assert!(mirror.ends_with("/Qwen3-ASR-0.6B-Q4_K_M.gguf"));
         assert!(hf.ends_with("/Qwen3-ASR-0.6B-Q4_K_M.gguf"));
     }
@@ -882,38 +785,5 @@ mod tests {
             assert_eq!(model.downloaded_bytes, expected);
             assert_eq!(model.disk_bytes, expected);
         }
-    }
-
-    #[test]
-    fn restart_download_counts_reclaimable_staging_space() {
-        let total = 562 * 1024 * 1024;
-        let staging = 400 * 1024 * 1024;
-        // 300 MiB free + 400 MiB reclaimed staging = 700 MiB >= 562 + 64 = 626 MiB.
-        assert!(has_sufficient_space_for_download(
-            300 * 1024 * 1024,
-            staging,
-            total,
-            true
-        ));
-        // 200 MiB free + 400 MiB reclaimed staging = 600 MiB < 626 MiB.
-        assert!(!has_sufficient_space_for_download(
-            200 * 1024 * 1024,
-            staging,
-            total,
-            true
-        ));
-        // Resume needs only (562 - 400) + 64 = 226 MiB free.
-        assert!(has_sufficient_space_for_download(
-            230 * 1024 * 1024,
-            staging,
-            total,
-            false
-        ));
-        assert!(!has_sufficient_space_for_download(
-            220 * 1024 * 1024,
-            staging,
-            total,
-            false
-        ));
     }
 }

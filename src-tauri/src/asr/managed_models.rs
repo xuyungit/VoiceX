@@ -1,6 +1,9 @@
 //! VoiceX-owned Qwen models. No remote catalog or model updater: identities,
 //! revisions and checksums ship with the app.
 
+use super::model_storage::{
+    available_space, metadata_len, prepare_download, remove_directory, ModelFiles,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -42,6 +45,14 @@ pub struct ModelFile {
     pub name: String,
     pub bytes: u64,
     pub sha256: String,
+}
+
+impl ModelSpec {
+    pub(super) fn required_space(&self) -> u64 {
+        let total: u64 = self.files.iter().map(|file| file.bytes).sum();
+        // Reserve space for the engine's generated INT8 cache.
+        total + total / 2
+    }
 }
 
 pub fn catalog() -> &'static Catalog {
@@ -150,14 +161,6 @@ struct Service {
     work_gate: crate::work_gate::WorkGate,
     inner: Mutex<Inner>,
 }
-#[derive(Clone, Default)]
-struct ModelFiles {
-    installed: bool,
-    installed_bytes: u64,
-    downloaded_bytes: u64,
-    partial_bytes: u64,
-    error: Option<String>,
-}
 #[derive(Default)]
 struct Inner {
     initialized: bool,
@@ -193,39 +196,6 @@ impl Drop for ModelLease {
     }
 }
 
-fn metadata_len(path: &Path) -> Result<u64, String> {
-    match fs::metadata(path) {
-        Ok(m) => Ok(m.len()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
-        Err(e) => Err(e.to_string()),
-    }
-}
-fn disk_bytes(path: &Path) -> Result<u64, String> {
-    if !path.exists() {
-        return Ok(0);
-    }
-    let mut total = 0;
-    for entry in fs::read_dir(path).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let kind = entry.file_type().map_err(|e| e.to_string())?;
-        if kind.is_dir() {
-            total += disk_bytes(&entry.path())?;
-        } else if kind.is_file() {
-            total += entry.metadata().map_err(|e| e.to_string())?.len();
-        }
-    }
-    Ok(total)
-}
-fn remove_directory(path: &Path) -> Result<(), String> {
-    match fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() => {
-            Err("Managed model directory is a symbolic link".into())
-        }
-        Ok(_) => fs::remove_dir_all(path).map_err(|e| e.to_string()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e.to_string()),
-    }
-}
 fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     let temporary = path.with_extension("json.tmp");
     fs::write(
@@ -235,22 +205,6 @@ fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     fs::rename(temporary, path).map_err(|e| e.to_string())
 }
-#[cfg(target_os = "macos")]
-fn available_space(path: &Path) -> Result<u64, String> {
-    use std::os::unix::ffi::OsStrExt;
-    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
-    let mut info = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    if unsafe { libc::statvfs(path.as_ptr(), info.as_mut_ptr()) } != 0 {
-        return Err(std::io::Error::last_os_error().to_string());
-    }
-    let info = unsafe { info.assume_init() };
-    Ok(info.f_bavail as u64 * info.f_frsize as u64)
-}
-#[cfg(not(target_os = "macos"))]
-fn available_space(_: &Path) -> Result<u64, String> {
-    Err("unsupported_platform".into())
-}
-
 impl ManagedModels {
     pub fn open(root: PathBuf, engine: PathBuf) -> Result<Self, String> {
         let manager = Self::new(root, engine);
@@ -383,22 +337,12 @@ impl ManagedModels {
         Ok(true)
     }
     fn read_model_files(&self, spec: &ModelSpec) -> Result<ModelFiles, String> {
-        let (installed, error) = match self.installed(spec) {
-            Ok(value) => (value, None),
-            Err(error) => (false, Some(error)),
-        };
-        let mut downloaded_bytes = 0;
-        for file in &spec.files {
-            downloaded_bytes +=
-                metadata_len(&self.staging(&spec.id).join(&file.name))?.min(file.bytes);
-        }
-        Ok(ModelFiles {
-            installed,
-            error,
-            downloaded_bytes,
-            installed_bytes: disk_bytes(&self.directory(&spec.id))?,
-            partial_bytes: disk_bytes(&self.staging(&spec.id))?,
-        })
+        ModelFiles::read(
+            &self.directory(&spec.id),
+            &self.staging(&spec.id),
+            &spec.files,
+            self.installed(spec),
+        )
     }
 
     fn refresh_model(&self, state: &mut Inner, id: &str) -> Result<(), String> {
@@ -447,7 +391,7 @@ impl ManagedModels {
                 installed: files.installed,
                 download_bytes: spec.files.iter().map(|f| f.bytes).sum(),
                 downloaded_bytes: files.downloaded_bytes,
-                disk_bytes: files.installed_bytes + files.partial_bytes,
+                disk_bytes: files.disk_bytes(),
                 speed_bytes_per_second: speed,
                 in_use: state.leases.get(&spec.id).copied().unwrap_or(0) > 0,
                 error: error.or(files.error),
@@ -472,12 +416,11 @@ impl ManagedModels {
     }
     fn progress(&self, id: &str, phase: Phase, speed: u64, downloaded: u64) {
         let mut state = self.0.inner.lock().unwrap();
-        let files = state.files.entry(id.into()).or_default();
-        // Hash verification reads existing bytes again; it must not lower
-        // progress or count those bytes twice. No filesystem work per tick.
-        let added = downloaded.saturating_sub(files.downloaded_bytes);
-        files.downloaded_bytes += added;
-        files.partial_bytes += added;
+        state
+            .files
+            .entry(id.into())
+            .or_default()
+            .record_progress(downloaded);
         state.states.insert(id.into(), (phase, None, speed));
         drop(state);
         self.emit();
@@ -495,20 +438,25 @@ impl ManagedModels {
             if state.job.is_some() {
                 return Err("download_in_progress".into());
             }
-            let total: u64 = spec.files.iter().map(|file| file.bytes).sum();
-            let partial = if restart {
-                0
-            } else {
-                disk_bytes(&self.staging(id))?.min(total)
-            };
-            // Reserve space for the engine's generated INT8 cache as well as weights.
-            if available_space(&self.0.root)? < total - partial + total / 2 {
-                return Err("insufficient_space".into());
+            let prepared = prepare_download(
+                &self.staging(id),
+                &spec.files,
+                spec.required_space(),
+                restart,
+                || available_space(&self.0.root),
+            );
+            if let Err(error) = prepared {
+                if restart {
+                    // Cleanup may have succeeded even when too little space was freed.
+                    self.refresh_model(&mut state, id)?;
+                    if state.files[id].downloaded_bytes == 0 {
+                        state.states.remove(id);
+                    }
+                    drop(state);
+                    self.emit();
+                }
+                return Err(error);
             }
-            if restart {
-                remove_directory(&self.staging(id))?;
-            }
-            fs::create_dir_all(self.staging(id)).map_err(|e| e.to_string())?;
             self.refresh_model(&mut state, id)?;
             write_json(&self.0.root.join("source.json"), &source)?;
             state.source = source;
