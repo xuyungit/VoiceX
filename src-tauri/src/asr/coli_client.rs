@@ -20,6 +20,7 @@ use tokio::{
 use super::audio_utils::resample_to_16k;
 use super::config::AsrConfig;
 use super::protocol::{AsrError, AsrEvent};
+use super::transcript_accumulator::TranscriptAccumulator;
 
 const COLI_DEFAULT_INTERVAL_MS: u32 = 1000;
 const COLI_EXIT_GRACE_MS: u64 = 10_000;
@@ -125,86 +126,6 @@ impl ColiCommandInvocation {
         command.creation_flags(CREATE_NO_WINDOW);
         command
     }
-}
-
-#[derive(Debug, Default)]
-struct TranscriptAccumulator {
-    accumulated_final: String,
-    pending_partial: String,
-    last_emitted_final: String,
-}
-
-impl TranscriptAccumulator {
-    fn push_partial(&mut self, text: &str) -> Option<String> {
-        let incoming = text.trim();
-        if incoming.is_empty() {
-            return None;
-        }
-
-        let combined = merge_transcript(&self.accumulated_final, incoming);
-        self.pending_partial = combined
-            .strip_prefix(&self.accumulated_final)
-            .unwrap_or(incoming)
-            .to_string();
-
-        Some(combined)
-    }
-
-    /// Byte length of the committed text at the head of what `push_partial`
-    /// returned: `merge_transcript` keeps the accumulated finals as its prefix.
-    fn committed_len(&self) -> usize {
-        self.accumulated_final.len()
-    }
-
-    fn push_final(&mut self, text: &str) -> Option<String> {
-        let incoming = text.trim();
-        if incoming.is_empty() {
-            return self.flush_pending();
-        }
-
-        let combined = merge_transcript(&self.accumulated_final, incoming);
-        self.pending_partial.clear();
-
-        if combined == self.last_emitted_final {
-            self.accumulated_final = combined;
-            return None;
-        }
-
-        self.accumulated_final = combined.clone();
-        self.last_emitted_final = combined.clone();
-        Some(combined)
-    }
-
-    fn flush_pending(&mut self) -> Option<String> {
-        if self.pending_partial.is_empty() {
-            return None;
-        }
-
-        let combined = format!("{}{}", self.accumulated_final, self.pending_partial);
-        self.pending_partial.clear();
-
-        if combined == self.last_emitted_final {
-            self.accumulated_final = combined;
-            return None;
-        }
-
-        self.accumulated_final = combined.clone();
-        self.last_emitted_final = combined.clone();
-        Some(combined)
-    }
-}
-
-fn merge_transcript(accumulated: &str, incoming: &str) -> String {
-    if accumulated.is_empty() {
-        return incoming.to_string();
-    }
-    if incoming.starts_with(accumulated) {
-        return incoming.to_string();
-    }
-    if accumulated.ends_with(incoming) {
-        return accumulated.to_string();
-    }
-    format!("{}{}", accumulated, incoming)
 }
 
 pub struct ColiAsrClient {
@@ -333,7 +254,7 @@ impl ColiAsrClient {
                             continue;
                         }
                         let event = if evt.is_final {
-                            transcript.push_final(text).map(AsrEvent::committed)
+                            transcript.finish_with_text(text).map(AsrEvent::committed)
                         } else {
                             transcript
                                 .push_partial(text)
@@ -1127,7 +1048,6 @@ mod tests {
     use super::{
         extract_windows_command_shim_script, parse_json_suffix, sensevoice_files_installed,
         ColiAsrClient, ColiCommandInvocation, ColiFileAsrOutput, ColiRefinementMode,
-        TranscriptAccumulator,
     };
     use crate::asr::AsrConfig;
     use std::{fs, path::PathBuf};
@@ -1209,36 +1129,6 @@ mod tests {
         assert_eq!(
             ColiRefinementMode::from_str("unknown"),
             ColiRefinementMode::Off
-        );
-    }
-
-    #[test]
-    fn stream_finals_are_accumulated() {
-        let mut accumulator = TranscriptAccumulator::default();
-
-        assert_eq!(accumulator.push_final("第一句").as_deref(), Some("第一句"));
-        assert_eq!(
-            accumulator.push_final("第二句").as_deref(),
-            Some("第一句第二句")
-        );
-        assert_eq!(
-            accumulator.push_final("第三句").as_deref(),
-            Some("第一句第二句第三句")
-        );
-    }
-
-    #[test]
-    fn pending_partial_flushes_as_final() {
-        let mut accumulator = TranscriptAccumulator::default();
-
-        assert_eq!(accumulator.push_final("第一句").as_deref(), Some("第一句"));
-        assert_eq!(
-            accumulator.push_partial("第二句前半段").as_deref(),
-            Some("第一句第二句前半段")
-        );
-        assert_eq!(
-            accumulator.flush_pending().as_deref(),
-            Some("第一句第二句前半段")
         );
     }
 

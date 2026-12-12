@@ -15,6 +15,7 @@ use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::HeaderValu
 use super::audio_utils::resample_to_16k;
 use super::config::AsrConfig;
 use super::protocol::{AsrError, AsrEvent};
+use super::transcript_accumulator::TranscriptAccumulator;
 
 pub struct QwenRealtimeClient {
     config: AsrConfig,
@@ -181,7 +182,7 @@ impl QwenRealtimeClient {
                                 }
 
                                 if let Some(text) = completed_text {
-                                    if let Some(combined) = transcript.push_final(&text) {
+                                    if let Some(combined) = transcript.finish_with_text(&text) {
                                         on_event_reader(AsrEvent::committed(combined));
                                     }
                                 }
@@ -338,90 +339,6 @@ impl QwenRealtimeClient {
             }
         }
     }
-}
-
-#[derive(Debug, Default)]
-struct TranscriptAccumulator {
-    accumulated_final: String,
-    pending_partial: String,
-    last_emitted_final: String,
-}
-
-impl TranscriptAccumulator {
-    fn push_partial(&mut self, text: &str) -> Option<String> {
-        let incoming = text.trim();
-        if incoming.is_empty() {
-            return None;
-        }
-
-        let combined = merge_transcript(&self.accumulated_final, incoming);
-        self.pending_partial = combined
-            .strip_prefix(&self.accumulated_final)
-            .unwrap_or(incoming)
-            .to_string();
-
-        Some(combined)
-    }
-
-    /// Byte length of the committed text at the head of what `push_partial`
-    /// returned: `merge_transcript` keeps the accumulated finals as its prefix.
-    fn committed_len(&self) -> usize {
-        self.accumulated_final.len()
-    }
-
-    fn push_final(&mut self, text: &str) -> Option<String> {
-        self.finish_with_text(text)
-    }
-
-    fn finish_with_text(&mut self, text: &str) -> Option<String> {
-        let incoming = text.trim();
-        if incoming.is_empty() {
-            return self.flush_pending();
-        }
-
-        let combined = merge_transcript(&self.accumulated_final, incoming);
-        self.pending_partial.clear();
-
-        if combined == self.last_emitted_final {
-            self.accumulated_final = combined;
-            return None;
-        }
-
-        self.accumulated_final = combined.clone();
-        self.last_emitted_final = combined.clone();
-        Some(combined)
-    }
-
-    fn flush_pending(&mut self) -> Option<String> {
-        if self.pending_partial.is_empty() {
-            return None;
-        }
-
-        let combined = format!("{}{}", self.accumulated_final, self.pending_partial);
-        self.pending_partial.clear();
-
-        if combined == self.last_emitted_final {
-            self.accumulated_final = combined;
-            return None;
-        }
-
-        self.accumulated_final = combined.clone();
-        self.last_emitted_final = combined.clone();
-        Some(combined)
-    }
-}
-
-fn merge_transcript(accumulated: &str, incoming: &str) -> String {
-    if accumulated.is_empty() {
-        return incoming.to_string();
-    }
-    if incoming.starts_with(accumulated) {
-        return incoming.to_string();
-    }
-    if accumulated.ends_with(incoming) {
-        return accumulated.to_string();
-    }
-    format!("{}{}", accumulated, incoming)
 }
 
 fn build_ws_url(base_url: &str, model: &str) -> String {
@@ -581,7 +498,7 @@ fn extract_error_message(payload: &Value) -> String {
 mod tests {
     use super::{
         build_corpus_text, build_session_update, build_ws_url, extract_partial_text,
-        is_corpus_echo, is_corpus_echo_partial, should_filter_corpus_echo, TranscriptAccumulator,
+        is_corpus_echo, is_corpus_echo_partial, should_filter_corpus_echo,
     };
     use serde_json::json;
 
@@ -645,33 +562,6 @@ mod tests {
     fn test_should_filter_corpus_echo_only_for_multi_term_lists() {
         assert!(should_filter_corpus_echo("VoiceX, Qwen", "VoiceX, Qwen"));
         assert!(!should_filter_corpus_echo("VoiceX", "VoiceX"));
-    }
-
-    #[test]
-    fn test_transcript_accumulator_merges_partial_and_final() {
-        let mut accumulator = TranscriptAccumulator::default();
-
-        assert_eq!(accumulator.push_partial("你好").as_deref(), Some("你好"));
-        assert_eq!(
-            accumulator.push_final("你好世界").as_deref(),
-            Some("你好世界")
-        );
-        assert_eq!(
-            accumulator.push_partial("，再次问好").as_deref(),
-            Some("你好世界，再次问好")
-        );
-        assert_eq!(
-            accumulator.flush_pending().as_deref(),
-            Some("你好世界，再次问好")
-        );
-    }
-
-    #[test]
-    fn test_transcript_accumulator_deduplicates_session_finish() {
-        let mut accumulator = TranscriptAccumulator::default();
-
-        assert_eq!(accumulator.push_final("第一句").as_deref(), Some("第一句"));
-        assert_eq!(accumulator.finish_with_text("第一句").as_deref(), None);
     }
 
     #[test]
