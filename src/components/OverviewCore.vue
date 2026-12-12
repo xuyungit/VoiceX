@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useHistoryStore, type UsageStats } from '../stores/history'
 import { useOverviewFormat } from '../utils/overviewFormat'
+import { usageShare } from '../utils/overviewUsage'
 import AppIcon from './AppIcon.vue'
 
 const emit = defineEmits<{ insights: [] }>()
@@ -83,11 +84,6 @@ function localWithoutSharedUnit(local: string, total: string) {
   const value = local.slice(0, -suffix.length)
   return /^[\d.,]+$/.test(value) ? value : local
 }
-
-function weeklyShare(count: number) {
-  const total = historyStore.weeklyTotalCount
-  return total > 0 ? Math.round((count / total) * 100) : 0
-}
 </script>
 
 <template>
@@ -121,7 +117,7 @@ function weeklyShare(count: number) {
         <span v-for="app in historyStore.weeklyTopApps" :key="`${app.platform}:${app.appKey}`" class="teaser-pill">
           <AppIcon :platform="app.platform" :app-key="app.appKey" :app-name="app.appName" size="xs" />
           <span class="teaser-name">{{ app.appName }}</span>
-          <span class="teaser-pct">{{ weeklyShare(app.usageCount) }}%</span>
+          <span class="teaser-pct">{{ usageShare(app.usageCount, historyStore.weeklyTotalCount) }}%</span>
         </span>
       </div>
     </div>

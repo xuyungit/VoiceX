@@ -1,13 +1,8 @@
-<script lang="ts">
-export type AppSortBy = 'count' | 'chars' | 'duration'
-export type ModelKindTab = 'asr' | 'llm'
-</script>
-
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { NEmpty } from 'naive-ui'
-import { useHistoryStore, type AppUsageRange, type AppUsageStat, type ModelUsageItem } from '../stores/history'
+import { useHistoryStore, type AppUsageRange } from '../stores/history'
 import {
   buildActivityGrid,
   type ActivityCell,
@@ -15,7 +10,8 @@ import {
   type ActivityMode,
 } from '../utils/activityGrid'
 import { useOverviewFormat } from '../utils/overviewFormat'
-import AppIcon from './AppIcon.vue'
+import type { AppSortBy, ModelKindTab } from '../utils/overviewUsage'
+import OverviewUsageList from './OverviewUsageList.vue'
 import SegmentedControl from './SegmentedControl.vue'
 
 const historyStore = useHistoryStore()
@@ -29,12 +25,7 @@ const hoveredCell = ref<ActivityCell | null>(null)
 const tooltipStyle = ref<{ left: string; top: string }>({ left: '0px', top: '0px' })
 const gridPanelRef = ref<HTMLElement | null>(null)
 
-const { formatDuration, formatShortDuration, formatCharacters, formatCount } = useOverviewFormat()
-
-const formatCompactAppDuration = (durationMs: number) => {
-  if (durationMs >= 60000) return formatDuration(durationMs)
-  return formatShortDuration(durationMs)
-}
+const { formatCharacters, formatCount } = useOverviewFormat()
 
 const activityGrid = computed(() => {
   const data = historyStore.dailyActivity
@@ -126,101 +117,11 @@ const sortOptions = computed<Array<{ value: AppSortBy; label: string }>>(() => [
   { value: 'duration', label: t('overview.sortByDuration') },
 ])
 
-function metricValue(item: AppUsageStat, sortBy: AppSortBy): number {
-  if (sortBy === 'chars') return item.totalCharacters
-  if (sortBy === 'duration') return item.totalDurationMs
-  return item.usageCount
-}
-
-const sortedApps = computed(() => {
-  const items = [...historyStore.appStats]
-  items.sort((a, b) => metricValue(b, appSortBy.value) - metricValue(a, appSortBy.value))
-  return items
-})
-
-const periodTotals = computed(() => {
-  const items = sortedApps.value
-  const totalCount = items.reduce((sum, item) => sum + item.usageCount, 0)
-  const totalChars = items.reduce((sum, item) => sum + item.totalCharacters, 0)
-  const totalDurationMs = items.reduce((sum, item) => sum + item.totalDurationMs, 0)
-  const totalMetric = items.reduce((sum, item) => sum + metricValue(item, appSortBy.value), 0)
-  const maxMetric = items.reduce((max, item) => Math.max(max, metricValue(item, appSortBy.value)), 0)
-  const topApp = items[0] ?? null
-  const topShare =
-    topApp && totalMetric > 0 ? Math.round((metricValue(topApp, appSortBy.value) / totalMetric) * 100) : 0
-  return { totalCount, totalChars, totalDurationMs, totalMetric, maxMetric, topApp, topShare }
-})
-
-function appSharePct(item: AppUsageStat): number {
-  const total = periodTotals.value.totalMetric
-  if (total <= 0) return 0
-  return Math.round((metricValue(item, appSortBy.value) / total) * 100)
-}
-
-function appBarWidthPct(item: AppUsageStat): number {
-  const max = periodTotals.value.maxMetric
-  if (max <= 0) return 0
-  return Math.max(4, Math.round((metricValue(item, appSortBy.value) / max) * 100))
-}
-
-function primaryAppMetric(item: AppUsageStat): string {
-  if (appSortBy.value === 'chars') {
-    return t('overview.charsUnit', { count: formatCharacters(item.totalCharacters) })
-  }
-  if (appSortBy.value === 'duration') {
-    return formatCompactAppDuration(item.totalDurationMs)
-  }
-  return t('overview.countUnit', { count: formatCount(item.usageCount) })
-}
-
-function secondaryAppMetric(item: AppUsageStat): string {
-  const avg = t('overview.avgCharsPerUse', {
-    count: formatCount(Math.round(item.totalCharacters / Math.max(1, item.usageCount))),
-  })
-  if (appSortBy.value === 'chars') {
-    return `${t('overview.countUnit', { count: formatCount(item.usageCount) })} · ${formatCompactAppDuration(item.totalDurationMs)} · ${avg}`
-  }
-  if (appSortBy.value === 'duration') {
-    return `${t('overview.countUnit', { count: formatCount(item.usageCount) })} · ${t('overview.charsUnit', { count: formatCharacters(item.totalCharacters) })} · ${avg}`
-  }
-  return `${t('overview.charsUnit', { count: formatCharacters(item.totalCharacters) })} · ${formatCompactAppDuration(item.totalDurationMs)} · ${avg}`
-}
-
-function showAppSubKey(item: AppUsageStat): boolean {
-  return item.appKey.trim().toLowerCase() !== item.appName.trim().toLowerCase()
-}
-
-function formatPlatformLabel(platform: string): string {
-  const lower = platform.trim().toLowerCase()
-  if (lower === 'macos') return 'macOS'
-  if (lower === 'windows') return 'Windows'
-  return platform
-}
-
-const activeModelItems = computed<ModelUsageItem[]>(() =>
+const activeModelItems = computed(() =>
   modelKindTab.value === 'asr'
     ? historyStore.modelStats.asrModels
     : historyStore.modelStats.llmModels,
 )
-
-const activeModelTotals = computed(() => {
-  const items = activeModelItems.value
-  const totalCount = items.reduce((sum, item) => sum + item.usageCount, 0)
-  const maxCount = items.reduce((max, item) => Math.max(max, item.usageCount), 0)
-  return { totalCount, maxCount }
-})
-
-function modelSharePct(item: ModelUsageItem): number {
-  const total = activeModelTotals.value.totalCount
-  if (total <= 0) return 0
-  return Math.round((item.usageCount / total) * 100)
-}
-
-function modelBarWidthPct(item: ModelUsageItem): number {
-  const max = activeModelTotals.value.maxCount
-  if (max <= 0) return 0
-  return Math.max(4, Math.round((item.usageCount / max) * 100))
-}
 
 const modelFootnoteParts = computed<string[]>(() => {
   const m = historyStore.modelStats
@@ -339,72 +240,15 @@ const modelFootnoteParts = computed<string[]>(() => {
     </div>
 
     <div class="surface-card app-panel">
-      <div v-if="sortedApps.length === 0" class="app-empty">
+      <div v-if="historyStore.appStats.length === 0" class="app-empty">
         <NEmpty :description="t('overview.emptyApps')" />
       </div>
-      <template v-else>
-        <div class="app-summary-strip">
-          <div class="summary-cell">
-            <div class="summary-label">{{ t('overview.activeApps') }}</div>
-            <div class="summary-value">{{ t('overview.appsCountUnit', { count: formatCount(sortedApps.length) }) }}</div>
-          </div>
-          <div class="summary-cell">
-            <div class="summary-label">{{ t('overview.mostUsedApp') }}</div>
-            <div class="summary-value summary-top-app truncate">
-              <AppIcon
-                v-if="periodTotals.topApp"
-                :platform="periodTotals.topApp.platform"
-                :app-key="periodTotals.topApp.appKey"
-                :app-name="periodTotals.topApp.appName"
-                size="sm"
-              />
-              <span class="truncate">{{ periodTotals.topApp?.appName ?? '—' }}</span>
-              <span v-if="periodTotals.topApp" class="summary-sub">{{ periodTotals.topShare }}%</span>
-            </div>
-          </div>
-          <div class="summary-cell">
-            <div class="summary-label">{{ t('overview.periodTotal') }}</div>
-            <div class="summary-value">
-              {{ t('overview.countUnit', { count: formatCount(periodTotals.totalCount) }) }}
-              · {{ t('overview.charsUnit', { count: formatCharacters(periodTotals.totalChars) }) }}
-              · {{ formatCompactAppDuration(periodTotals.totalDurationMs) }}
-            </div>
-          </div>
-        </div>
-
-        <div class="app-list">
-          <div v-for="(item, index) in sortedApps" :key="`${item.platform}:${item.appKey}`" class="app-row">
-            <div class="app-main">
-              <AppIcon :platform="item.platform" :app-key="item.appKey" :app-name="item.appName" size="md" />
-              <div class="app-info">
-                <div class="app-title-line">
-                  <span class="app-rank">{{ index + 1 }}.</span>
-                  <span class="app-name">{{ item.appName }}</span>
-                  <span
-                    v-if="historyStore.overviewScope === 'all' && item.platform"
-                    class="platform-tag"
-                  >
-                    {{ formatPlatformLabel(item.platform) }}
-                  </span>
-                  <span v-if="showAppSubKey(item)" class="app-key">{{ item.appKey }}</span>
-                </div>
-                <div class="app-bar-track">
-                  <div class="app-bar-fill" :style="{ width: `${appBarWidthPct(item)}%` }" />
-                </div>
-              </div>
-            </div>
-            <div class="app-metrics">
-              <div class="app-metric-primary">
-                {{ primaryAppMetric(item) }}
-                <span class="app-share">({{ appSharePct(item) }}%)</span>
-              </div>
-              <div class="app-metric-secondary">
-                {{ secondaryAppMetric(item) }}
-              </div>
-            </div>
-          </div>
-        </div>
-      </template>
+      <OverviewUsageList
+        v-else
+        :items="historyStore.appStats"
+        :sort-by="appSortBy"
+        :show-platform="historyStore.overviewScope === 'all'"
+      />
     </div>
   </section>
 
@@ -428,31 +272,7 @@ const modelFootnoteParts = computed<string[]>(() => {
       <div v-if="activeModelItems.length === 0" class="app-empty">
         <NEmpty :description="t('overview.emptyModels')" />
       </div>
-      <div v-else class="app-list">
-        <div v-for="(item, index) in activeModelItems" :key="item.modelName" class="app-row">
-          <div class="app-main">
-            <div class="app-info">
-              <div class="app-title-line">
-                <span class="app-rank">{{ index + 1 }}.</span>
-                <span class="app-name">{{ item.modelName }}</span>
-              </div>
-              <div class="app-bar-track">
-                <div class="app-bar-fill" :style="{ width: `${modelBarWidthPct(item)}%` }" />
-              </div>
-            </div>
-          </div>
-          <div class="app-metrics">
-            <div class="app-metric-primary">
-              {{ t('overview.countUnit', { count: formatCount(item.usageCount) }) }}
-              <span class="app-share">({{ modelSharePct(item) }}%)</span>
-            </div>
-            <div class="app-metric-secondary">
-              {{ t('overview.charsUnit', { count: formatCharacters(item.totalCharacters) }) }}
-              · {{ formatCompactAppDuration(item.totalDurationMs) }}
-            </div>
-          </div>
-        </div>
-      </div>
+      <OverviewUsageList v-else :items="activeModelItems" />
       <div v-if="modelFootnoteParts.length > 0" class="model-footnote">
         {{ modelFootnoteParts.join(' · ') }}
       </div>
@@ -633,159 +453,6 @@ const modelFootnoteParts = computed<string[]>(() => {
 
 .app-empty {
   padding: 32px 16px;
-}
-
-.app-summary-strip {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
-  padding: 10px 16px;
-  background: var(--color-bg-tertiary);
-  border-bottom: 1px solid var(--color-divider);
-}
-
-.summary-cell {
-  min-width: 0;
-}
-
-.summary-label {
-  font-size: var(--font-xs);
-  color: var(--color-text-tertiary);
-}
-
-.summary-value {
-  margin-top: 2px;
-  font-size: var(--font-md);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: var(--color-text-primary);
-}
-
-.summary-top-app {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.summary-sub {
-  margin-left: 2px;
-  flex-shrink: 0;
-  font-size: var(--font-xs);
-  font-weight: 400;
-  color: var(--color-text-secondary);
-}
-
-.app-list {
-  display: flex;
-  flex-direction: column;
-}
-
-.app-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 11px 16px;
-  border-top: 1px solid var(--color-divider);
-}
-
-.app-row:first-child {
-  border-top: none;
-}
-
-.app-main {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex: 1;
-  min-width: 0;
-}
-
-.app-info {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.app-title-line {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  min-width: 0;
-}
-
-.app-rank {
-  font-size: var(--font-xs);
-  color: var(--color-text-tertiary);
-  font-variant-numeric: tabular-nums;
-}
-
-.app-name {
-  font-size: var(--font-md);
-  font-weight: 600;
-  color: var(--color-text-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.app-key {
-  font-size: var(--font-xs);
-  color: var(--color-text-tertiary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.app-bar-track {
-  height: 5px;
-  width: 100%;
-  border-radius: 999px;
-  background: var(--color-bg-tertiary);
-  overflow: hidden;
-}
-
-.app-bar-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: var(--color-accent);
-  transition: width 0.25s ease;
-}
-
-.app-metrics {
-  flex-shrink: 0;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-
-.app-metric-primary {
-  font-size: var(--font-md);
-  font-weight: 600;
-  color: var(--color-text-primary);
-}
-
-.app-share {
-  font-size: var(--font-xs);
-  font-weight: 400;
-  color: var(--color-text-secondary);
-}
-
-.app-metric-secondary {
-  margin-top: 2px;
-  font-size: var(--font-xs);
-  color: var(--color-text-tertiary);
-}
-
-.platform-tag {
-  flex-shrink: 0;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 500;
-  color: var(--color-text-secondary);
-  background: var(--color-bg-tertiary);
 }
 
 .model-footnote {
