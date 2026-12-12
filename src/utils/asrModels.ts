@@ -3,6 +3,8 @@ import catalog from '../shared/asrModels.json'
 export type ModelMode = 'realtime' | 'batch'
 export const ASR_MODEL_DEFAULTS = catalog.defaults
 export const ASR_MODELS = catalog.models
+// Match the most specific ID first without changing the order shown in pickers.
+const modelsByIdLength = [...ASR_MODELS].sort((a, b) => b.id.length - a.id.length)
 
 export function findRetiredAsrModel(provider: string, id: string) {
   // Match only confirmed IDs, not future snapshots or user deployment names.
@@ -13,9 +15,10 @@ export function findRetiredAsrModel(provider: string, id: string) {
 }
 
 export function findAsrModel(provider: string, id: string) {
-  return [...ASR_MODELS].sort((a, b) => b.id.length - a.id.length).find(model =>
+  const value = id.trim()
+  return modelsByIdLength.find(model =>
     (model.provider === provider || (provider.startsWith('gemini') && model.provider.startsWith('gemini'))) &&
-    (model.id === id.trim() || id.trim().startsWith(model.id + '-'))
+    (model.id === value || value.startsWith(model.id + '-'))
   )
 }
 

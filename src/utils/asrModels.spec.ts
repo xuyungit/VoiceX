@@ -19,6 +19,15 @@ export function checkOpenAiModelModes() {
   assert(findAsrModel('openai', live)?.delay === true && !findAsrModel('openai', batch)?.delay, 'Delay only applies to live model')
 }
 
+export function checkAsrModelLookupPriority() {
+  const dated = 'fun-asr-realtime-2026-02-28'
+  assert(findAsrModel('funasr', dated)?.id === dated, 'Exact model wins over shorter prefixes')
+  assert(findAsrModel('funasr', '  ' + dated + '-preview  ')?.id === dated, 'Longest prefix wins for snapshots')
+  assert(findAsrModel('gemini', 'gemini-3.5-transcribe-live')?.provider === 'gemini-live', 'Cross-mode IDs keep their identity')
+  assert(!findAsrModel('custom', dated), 'A deployment on another provider is not a preset')
+  assert(!findAsrModel('funasr', 'fun-asrX'), 'Prefixes require a hyphen boundary')
+}
+
 export function checkAsrModelPresets() {
   for (const [provider, id, mode] of [
     ['gemini-live', ASR_MODEL_DEFAULTS.geminiLive, 'realtime'],
