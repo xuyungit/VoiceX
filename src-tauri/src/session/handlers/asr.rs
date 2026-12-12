@@ -4,10 +4,8 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     asr::{
         transcribe_audio_path_detailed, AsrConfig, AsrEvent, AsrFailure, AsrProviderType,
-        ColiAsrClient, ColiRefinementMode, ElevenLabsTranscriptionClient,
-        GeminiTranscriptionClient, OpenAITranscriptionClient, QwenTranscriptionClient,
+        refinement::PostRecordingRefineProvider,
     },
-    services::history_service::HistoryService,
     services::llm_service::{LlmCorrectionResult, LlmService},
     state::{AppState, HotkeySessionState, ProcessingIntent},
 };
@@ -748,7 +746,7 @@ impl SessionController {
             match result {
                 Ok((text, resolved_model_name)) => {
                     controller.send_message(SessionMessage::AsrRefinementDone {
-                        text,
+                        text: Some(text),
                         model_name: resolved_model_name.or(model_name),
                         audio_epoch,
                     });
@@ -1060,74 +1058,7 @@ fn select_batch_audio_path(state: &AppState, config: &AsrConfig) -> Option<PathB
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PostRecordingRefineProvider {
-    Coli,
-    ElevenLabs,
-    Gemini,
-    OpenAI,
-    Qwen,
-}
-
 impl PostRecordingRefineProvider {
-    fn from_config(config: &AsrConfig) -> Option<Self> {
-        match config.provider_type {
-            AsrProviderType::Coli
-                if config.coli_realtime
-                    && config.coli_final_refinement_mode != ColiRefinementMode::Off =>
-            {
-                Some(Self::Coli)
-            }
-            _ if !config.post_recording_batch_refine_enabled() => None,
-            AsrProviderType::ElevenLabs => Some(Self::ElevenLabs),
-            AsrProviderType::GeminiLive => Some(Self::Gemini),
-            AsrProviderType::OpenAI => Some(Self::OpenAI),
-            AsrProviderType::Qwen => Some(Self::Qwen),
-            _ => None,
-        }
-    }
-
-    fn from_asr_provider(provider: AsrProviderType) -> Option<Self> {
-        match provider {
-            AsrProviderType::Coli => Some(Self::Coli),
-            AsrProviderType::ElevenLabs => Some(Self::ElevenLabs),
-            AsrProviderType::GeminiLive => Some(Self::Gemini),
-            AsrProviderType::OpenAI => Some(Self::OpenAI),
-            AsrProviderType::Qwen => Some(Self::Qwen),
-            _ => None,
-        }
-    }
-
-    fn as_asr_provider_type(self) -> AsrProviderType {
-        match self {
-            Self::Coli => AsrProviderType::Coli,
-            Self::ElevenLabs => AsrProviderType::ElevenLabs,
-            Self::Gemini => AsrProviderType::GeminiLive,
-            Self::OpenAI => AsrProviderType::OpenAI,
-            Self::Qwen => AsrProviderType::Qwen,
-        }
-    }
-
-    fn display_name(self) -> &'static str {
-        match self {
-            Self::Coli => "coli",
-            Self::ElevenLabs => "ElevenLabs",
-            Self::Gemini => "Gemini",
-            Self::OpenAI => "OpenAI",
-            Self::Qwen => "Qwen",
-        }
-    }
-
-    fn log_tag(self) -> &'static str {
-        match self {
-            Self::Coli => "COLI_REFINE",
-            Self::ElevenLabs => "ELEVENLABS_REFINE",
-            Self::Gemini => "GEMINI_REFINE",
-            Self::OpenAI => "OPENAI_REFINE",
-            Self::Qwen => "QWEN_REFINE",
-        }
-    }
-
     fn audio_path(self, state: &AppState) -> Option<PathBuf> {
         match self {
             Self::Coli => state
@@ -1151,95 +1082,6 @@ impl PostRecordingRefineProvider {
             Self::Gemini => "Gemini batch refine audio file is missing".to_string(),
             Self::OpenAI => "OpenAI batch refine audio file is missing".to_string(),
             Self::Qwen => "Qwen batch refine audio file is missing".to_string(),
-        }
-    }
-
-    fn empty_result_message(self) -> String {
-        match self {
-            Self::Coli => "Local ASR refinement returned empty result".to_string(),
-            Self::ElevenLabs => "ElevenLabs batch refine returned empty result".to_string(),
-            Self::Gemini => "Gemini batch refine returned empty result".to_string(),
-            Self::OpenAI => "OpenAI batch refine returned empty result".to_string(),
-            Self::Qwen => "Qwen batch refine returned empty result".to_string(),
-        }
-    }
-
-    fn target_model_name(self, config: &AsrConfig) -> Option<String> {
-        match self {
-            Self::Coli => config
-                .coli_final_refinement_mode
-                .display_name()
-                .map(str::to_owned),
-            _ => HistoryService::asr_model_from_config(config),
-        }
-    }
-
-    async fn refine_file(
-        self,
-        config: AsrConfig,
-        audio_path: &PathBuf,
-    ) -> Result<(Option<String>, Option<String>), String> {
-        match self {
-            Self::Coli => {
-                let client = ColiAsrClient::new(config);
-                match client.refine_file(audio_path).await {
-                    Ok(Some((text, model_name))) => Ok((Some(text), Some(model_name))),
-                    Ok(None) => Ok((None, None)),
-                    Err(err) => Err(err.to_string()),
-                }
-            }
-            Self::ElevenLabs => {
-                let client = ElevenLabsTranscriptionClient::new(config);
-                let refined = client
-                    .transcribe_file(audio_path)
-                    .await
-                    .map_err(|err| err.to_string())?;
-                let refined = refined.trim().to_string();
-                if refined.is_empty() {
-                    Err(self.empty_result_message())
-                } else {
-                    Ok((Some(refined), None))
-                }
-            }
-            Self::Gemini => {
-                let client = GeminiTranscriptionClient::new(config);
-                let refined = client
-                    .transcribe_file(audio_path)
-                    .await
-                    .map_err(|err| err.to_string())?;
-                let refined = refined.trim().to_string();
-                if refined.is_empty() {
-                    Err(self.empty_result_message())
-                } else {
-                    Ok((Some(refined), None))
-                }
-            }
-            Self::OpenAI => {
-                let client = OpenAITranscriptionClient::new(config.openai_refinement_config());
-                let refined = client
-                    .transcribe_file(audio_path)
-                    .await
-                    .map_err(|err| err.to_string())?;
-                let refined = refined.trim().to_string();
-                if refined.is_empty() {
-                    Err(self.empty_result_message())
-                } else {
-                    Ok((Some(refined), None))
-                }
-            }
-            Self::Qwen => {
-                let client = QwenTranscriptionClient::new(config);
-                let refined = client
-                    .transcribe_file(audio_path)
-                    .await
-                    .map_err(|err| err.to_string())?;
-                let refined = refined.trim().to_string();
-                if refined.is_empty() {
-                    Err(self.empty_result_message())
-                } else {
-                    Ok((Some(refined), None))
-                }
-            }
         }
     }
 

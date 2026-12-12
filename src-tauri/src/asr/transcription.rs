@@ -4,13 +4,15 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-use crate::asr::{streaming::StreamClient, tencent_client};
+use crate::asr::{
+    refinement::PostRecordingRefineProvider, streaming::StreamClient, tencent_client,
+};
 use crate::asr::{
     AsrConfig, AsrEvent, AsrProviderType, CohereTranscriptionClient, ColiAsrClient,
-    ColiRefinementMode, DeepSeekTranscriptionClient, ElevenLabsRecognitionMode,
-    ElevenLabsTranscriptionClient, GeminiTranscriptionClient, GoogleSttClient,
-    MimoTranscriptionClient, OpenAITranscriptionClient, QwenLocalAsrClient, QwenRecognitionMode,
-    QwenTranscriptionClient, StepAudioTranscriptionClient, TranscribeLocalAsrClient,
+    ColiRefinementMode, DeepSeekTranscriptionClient, ElevenLabsTranscriptionClient,
+    GeminiTranscriptionClient, GoogleSttClient, MimoTranscriptionClient, OpenAITranscriptionClient,
+    QwenLocalAsrClient, QwenTranscriptionClient, StepAudioTranscriptionClient,
+    TranscribeLocalAsrClient,
 };
 use crate::services::history_service::HistoryService;
 
@@ -55,59 +57,58 @@ async fn transcribe_file(
     cancel: CancellationToken,
 ) -> Result<AsrTranscriptionOutcome, String> {
     config.validate_model_selection()?;
+    use AsrProviderType::*;
+    // Coli reads a file directly even when microphone input uses its stream.
+    // Google first tries sync Recognize and only streams after a failure.
     match config.provider_type {
-        AsrProviderType::Coli => run_coli_asr(path, config).await,
-        AsrProviderType::QwenLocal => run_qwen_local_asr(path, config).await,
-        AsrProviderType::TranscribeLocal => run_transcribe_local_asr(path, config, cancel).await,
-        AsrProviderType::FunAsr => run_streaming_asr(path, config, cancel).await,
-        AsrProviderType::Qwen => run_qwen_asr(path, config, cancel).await,
-        AsrProviderType::Gemini => run_gemini_asr(path, config).await,
-        AsrProviderType::GeminiLive => run_gemini_live_asr(path, config, cancel).await,
-        AsrProviderType::Cohere => run_cohere_asr(path, config).await,
-        AsrProviderType::OpenAI => run_openai_asr(path, config, cancel).await,
-        AsrProviderType::ElevenLabs => run_elevenlabs_asr(path, config, cancel).await,
-        AsrProviderType::StepAudio => run_stepaudio_asr(path, config).await,
-        AsrProviderType::Mimo => run_mimo_asr(path, config).await,
-        AsrProviderType::DeepSeek => {
-            let client = DeepSeekTranscriptionClient::new(config.deepseek_api_key.clone());
-            let text = client
-                .transcribe_file(path)
-                .await
-                .map_err(|e| format!("DeepSeek ASR 失败: {e}"))?;
-            Ok(AsrTranscriptionOutcome {
-                text,
-                model_name: HistoryService::initial_asr_model(config),
-            })
-        }
-        AsrProviderType::Google => run_google_asr(path, config, cancel).await,
-        _ => run_streaming_asr(path, config, cancel).await,
+        Coli => return run_coli_asr(path, config).await,
+        Google => return run_google_asr(path, config, cancel).await,
+        TranscribeLocal => return run_transcribe_local_asr(path, config, cancel).await,
+        _ => {}
     }
-}
+    if let Some(client) = StreamClient::select(config) {
+        return run_streaming_asr(path, config, client, cancel).await;
+    }
 
-async fn run_stepaudio_asr(
-    path: &PathBuf,
-    config: &AsrConfig,
-) -> Result<AsrTranscriptionOutcome, String> {
-    let client = StepAudioTranscriptionClient::new(config.clone());
-    let text = client
-        .transcribe_file(path)
-        .await
-        .map_err(|e| format!("StepAudio ASR 失败: {}", e))?;
-    Ok(AsrTranscriptionOutcome {
-        text,
-        model_name: HistoryService::initial_asr_model(config),
-    })
-}
-
-async fn run_qwen_local_asr(
-    path: &PathBuf,
-    config: &AsrConfig,
-) -> Result<AsrTranscriptionOutcome, String> {
-    let client = QwenLocalAsrClient::new(config.clone());
-    let text = client
-        .transcribe_file(path)
-        .await
-        .map_err(|e| format!("Qwen 本地 ASR 失败: {}", e))?;
+    let text = match config.provider_type {
+        Qwen => QwenTranscriptionClient::new(config.clone())
+            .transcribe_file(path)
+            .await
+            .map_err(|e| format!("Qwen ASR 失败: {e}"))?,
+        QwenLocal => QwenLocalAsrClient::new(config.clone())
+            .transcribe_file(path)
+            .await
+            .map_err(|e| format!("Qwen 本地 ASR 失败: {e}"))?,
+        Gemini => GeminiTranscriptionClient::new(config.clone())
+            .transcribe_file(path)
+            .await
+            .map_err(|e| format!("Gemini ASR 失败: {e}"))?,
+        Cohere => CohereTranscriptionClient::new(config.clone())
+            .transcribe_file(path)
+            .await
+            .map_err(|e| format!("Cohere ASR 失败: {e}"))?,
+        OpenAI => OpenAITranscriptionClient::new(config.clone())
+            .transcribe_file(path)
+            .await
+            .map_err(|e| format!("OpenAI ASR 失败: {e}"))?,
+        ElevenLabs => ElevenLabsTranscriptionClient::new(config.clone())
+            .transcribe_file(path)
+            .await
+            .map_err(|e| format!("ElevenLabs ASR 失败: {e}"))?,
+        StepAudio => StepAudioTranscriptionClient::new(config.clone())
+            .transcribe_file(path)
+            .await
+            .map_err(|e| format!("StepAudio ASR 失败: {e}"))?,
+        Mimo => MimoTranscriptionClient::new(config.clone())
+            .transcribe_file(path)
+            .await
+            .map_err(|e| format!("MiMo ASR 失败: {e}"))?,
+        DeepSeek => DeepSeekTranscriptionClient::new(config.deepseek_api_key.clone())
+            .transcribe_file(path)
+            .await
+            .map_err(|e| format!("DeepSeek ASR 失败: {e}"))?,
+        _ => unreachable!("streaming or specialized file client already selected"),
+    };
     Ok(AsrTranscriptionOutcome {
         text,
         model_name: HistoryService::initial_asr_model(config),
@@ -139,83 +140,6 @@ async fn run_transcribe_local_asr(
     })
 }
 
-async fn run_mimo_asr(
-    path: &PathBuf,
-    config: &AsrConfig,
-) -> Result<AsrTranscriptionOutcome, String> {
-    let client = MimoTranscriptionClient::new(config.clone());
-    let text = client
-        .transcribe_file(path)
-        .await
-        .map_err(|e| format!("MiMo ASR 失败: {}", e))?;
-    Ok(AsrTranscriptionOutcome {
-        text,
-        model_name: HistoryService::initial_asr_model(config),
-    })
-}
-
-async fn run_qwen_asr(
-    path: &PathBuf,
-    config: &AsrConfig,
-    cancel: CancellationToken,
-) -> Result<AsrTranscriptionOutcome, String> {
-    if config.qwen_recognition_mode == QwenRecognitionMode::Batch {
-        let client = QwenTranscriptionClient::new(config.clone());
-        let text = client
-            .transcribe_file(path)
-            .await
-            .map_err(|e| format!("Qwen ASR 失败: {}", e))?;
-        return Ok(AsrTranscriptionOutcome {
-            text,
-            model_name: HistoryService::initial_asr_model(config),
-        });
-    }
-
-    let streaming = run_streaming_asr(path, config, cancel).await?;
-    let trimmed_streaming = streaming.text.trim().to_string();
-    if trimmed_streaming.is_empty() {
-        return Err("Qwen Realtime 返回空结果".into());
-    }
-
-    if !config.post_recording_batch_refine_enabled() {
-        return Ok(AsrTranscriptionOutcome {
-            text: trimmed_streaming,
-            model_name: HistoryService::initial_asr_model(config),
-        });
-    }
-
-    let client = QwenTranscriptionClient::new(config.clone());
-    match client.transcribe_file(path).await {
-        Ok(refined) => {
-            let refined = refined.trim().to_string();
-            if refined.is_empty() {
-                log::warn!(
-                    "Qwen batch refine returned empty result during transcription; falling back to realtime transcript"
-                );
-                Ok(AsrTranscriptionOutcome {
-                    text: trimmed_streaming,
-                    model_name: HistoryService::initial_asr_model(config),
-                })
-            } else {
-                Ok(AsrTranscriptionOutcome {
-                    text: refined,
-                    model_name: HistoryService::asr_model_from_config(config),
-                })
-            }
-        }
-        Err(err) => {
-            log::warn!(
-                "Qwen batch refine failed during transcription; falling back to realtime transcript: {}",
-                err
-            );
-            Ok(AsrTranscriptionOutcome {
-                text: trimmed_streaming,
-                model_name: HistoryService::initial_asr_model(config),
-            })
-        }
-    }
-}
-
 async fn run_coli_asr(
     path: &PathBuf,
     config: &mut AsrConfig,
@@ -232,197 +156,6 @@ async fn run_coli_asr(
         }),
         Ok(None) => Err("Coli ASR 返回空结果".into()),
         Err(e) => Err(format!("Coli ASR 失败: {}", e)),
-    }
-}
-
-async fn run_gemini_asr(
-    path: &PathBuf,
-    config: &AsrConfig,
-) -> Result<AsrTranscriptionOutcome, String> {
-    let client = GeminiTranscriptionClient::new(config.clone());
-    let text = client
-        .transcribe_file(path)
-        .await
-        .map_err(|e| format!("Gemini ASR 失败: {}", e))?;
-    Ok(AsrTranscriptionOutcome {
-        text,
-        model_name: HistoryService::initial_asr_model(config),
-    })
-}
-
-async fn run_gemini_live_asr(
-    path: &PathBuf,
-    config: &AsrConfig,
-    cancel: CancellationToken,
-) -> Result<AsrTranscriptionOutcome, String> {
-    let streaming = run_streaming_asr(path, config, cancel.clone()).await?;
-    if !config.post_recording_batch_refine_enabled() {
-        return Ok(streaming);
-    }
-    let result = GeminiTranscriptionClient::new(config.clone())
-        .transcribe_file(path)
-        .await;
-    if cancel.is_cancelled() {
-        return Err("转录已取消".into());
-    }
-    match result {
-        Ok(text) if !text.trim().is_empty() => Ok(AsrTranscriptionOutcome {
-            text: text.trim().to_string(),
-            model_name: HistoryService::asr_model_from_config(config),
-        }),
-        Ok(_) => {
-            log::warn!("Gemini batch refinement returned empty text; keeping live transcription");
-            Ok(streaming)
-        }
-        Err(err) => {
-            log::warn!(
-                "Gemini batch refinement failed; keeping live transcription: {}",
-                err
-            );
-            Ok(streaming)
-        }
-    }
-}
-
-async fn run_cohere_asr(
-    path: &PathBuf,
-    config: &AsrConfig,
-) -> Result<AsrTranscriptionOutcome, String> {
-    let client = CohereTranscriptionClient::new(config.clone());
-    let text = client
-        .transcribe_file(path)
-        .await
-        .map_err(|e| format!("Cohere ASR 失败: {}", e))?;
-    Ok(AsrTranscriptionOutcome {
-        text,
-        model_name: HistoryService::initial_asr_model(config),
-    })
-}
-
-async fn run_openai_asr(
-    path: &PathBuf,
-    config: &AsrConfig,
-    cancel: CancellationToken,
-) -> Result<AsrTranscriptionOutcome, String> {
-    if config.openai_asr_mode == "realtime" {
-        let streaming = run_streaming_asr(path, config, cancel).await?;
-        let trimmed_streaming = streaming.text.trim().to_string();
-        if trimmed_streaming.is_empty() {
-            return Err("OpenAI Realtime 返回空结果".into());
-        }
-
-        if !config.post_recording_batch_refine_enabled() {
-            return Ok(AsrTranscriptionOutcome {
-                text: trimmed_streaming,
-                model_name: HistoryService::initial_asr_model(config),
-            });
-        }
-
-        let client = OpenAITranscriptionClient::new(config.openai_refinement_config());
-        return match client.transcribe_file(path).await {
-            Ok(refined) => {
-                let refined = refined.trim().to_string();
-                if refined.is_empty() {
-                    log::warn!(
-                        "OpenAI batch refine returned empty result during transcription; falling back to realtime transcript"
-                    );
-                    Ok(AsrTranscriptionOutcome {
-                        text: trimmed_streaming,
-                        model_name: HistoryService::initial_asr_model(config),
-                    })
-                } else {
-                    Ok(AsrTranscriptionOutcome {
-                        text: refined,
-                        model_name: HistoryService::asr_model_from_config(config),
-                    })
-                }
-            }
-            Err(err) => {
-                log::warn!(
-                    "OpenAI batch refine failed during transcription; falling back to realtime transcript: {}",
-                    err
-                );
-                Ok(AsrTranscriptionOutcome {
-                    text: trimmed_streaming,
-                    model_name: HistoryService::initial_asr_model(config),
-                })
-            }
-        };
-    }
-
-    let client = OpenAITranscriptionClient::new(config.clone());
-    let text = client
-        .transcribe_file(path)
-        .await
-        .map_err(|e| format!("OpenAI ASR 失败: {}", e))?;
-    Ok(AsrTranscriptionOutcome {
-        text,
-        model_name: HistoryService::initial_asr_model(config),
-    })
-}
-
-async fn run_elevenlabs_asr(
-    path: &PathBuf,
-    config: &AsrConfig,
-    cancel: CancellationToken,
-) -> Result<AsrTranscriptionOutcome, String> {
-    match config.elevenlabs_recognition_mode {
-        ElevenLabsRecognitionMode::Batch => {
-            let client = ElevenLabsTranscriptionClient::new(config.clone());
-            let text = client
-                .transcribe_file(path)
-                .await
-                .map_err(|e| format!("ElevenLabs ASR 失败: {}", e))?;
-            Ok(AsrTranscriptionOutcome {
-                text,
-                model_name: HistoryService::initial_asr_model(config),
-            })
-        }
-        ElevenLabsRecognitionMode::Realtime => {
-            let streaming = run_streaming_asr(path, config, cancel).await?;
-            let trimmed_streaming = streaming.text.trim().to_string();
-            if trimmed_streaming.is_empty() {
-                return Err("ElevenLabs Realtime 返回空结果".into());
-            }
-
-            if !config.post_recording_batch_refine_enabled() {
-                return Ok(AsrTranscriptionOutcome {
-                    text: trimmed_streaming,
-                    model_name: HistoryService::initial_asr_model(config),
-                });
-            }
-
-            let client = ElevenLabsTranscriptionClient::new(config.clone());
-            match client.transcribe_file(path).await {
-                Ok(refined) => {
-                    let refined = refined.trim().to_string();
-                    if refined.is_empty() {
-                        log::warn!(
-                            "ElevenLabs batch refine returned empty result during transcription; falling back to realtime transcript"
-                        );
-                        Ok(AsrTranscriptionOutcome {
-                            text: trimmed_streaming,
-                            model_name: HistoryService::initial_asr_model(config),
-                        })
-                    } else {
-                        Ok(AsrTranscriptionOutcome {
-                            text: refined,
-                            model_name: HistoryService::asr_model_from_config(config),
-                        })
-                    }
-                }
-                Err(err) => {
-                    log::warn!(
-                        "ElevenLabs batch refine failed during transcription; falling back to realtime transcript: {}",
-                        err
-                    );
-                    Ok(AsrTranscriptionOutcome {
-                        text: trimmed_streaming,
-                        model_name: HistoryService::initial_asr_model(config),
-                    })
-                }
-            }
-        }
     }
 }
 
@@ -449,16 +182,22 @@ async fn run_google_asr(
         }
     }
 
-    run_streaming_asr(path, config, cancel).await
+    run_streaming_asr(path, config, StreamClient::Google, cancel).await
 }
 
 async fn run_streaming_asr(
     path: &PathBuf,
     config: &AsrConfig,
+    client: StreamClient,
     cancel: CancellationToken,
 ) -> Result<AsrTranscriptionOutcome, String> {
-    let pcm_data = if matches!(config.provider_type, AsrProviderType::Baidu | AsrProviderType::Tencent) {
-        super::audio_utils::load_pcm16_mono_16k(path).await.map_err(|e| e.to_string())?
+    let pcm_data = if matches!(
+        config.provider_type,
+        AsrProviderType::Baidu | AsrProviderType::Tencent
+    ) {
+        super::audio_utils::load_pcm16_mono_16k(path)
+            .await
+            .map_err(|e| e.to_string())?
     } else {
         crate::asr::ogg_decoder::decode_ogg_opus_to_pcm16k(path)?
     };
@@ -466,7 +205,9 @@ async fn run_streaming_asr(
         return Err("音频文件解码后为空".into());
     }
     if config.provider_type == AsrProviderType::Tencent {
-        config.validate_for_recognition(super::AsrPhase::Connect).map_err(|e| e.display_message)?;
+        config
+            .validate_for_recognition(super::AsrPhase::Connect)
+            .map_err(|e| e.display_message)?;
         if let Some(minutes) = config.max_recording_minutes_limit() {
             if pcm_data.len() > minutes as usize * 60 * tencent_client::PCM_BYTES_PER_SECOND {
                 return Err(format!("当前腾讯云模型单次最多识别 {minutes} 分钟音频。"));
@@ -477,7 +218,6 @@ async fn run_streaming_asr(
     let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(32);
 
     let feeder_cancel = cancel.clone();
-    let client = StreamClient::select(config).expect("file-only ASR must not enter streaming");
     let pacing_ms = match client {
         // Tencent paces the stream after repacketizing, including file input.
         StreamClient::Google | StreamClient::Tencent => 0,
@@ -513,10 +253,63 @@ async fn run_streaming_asr(
         .run(config.clone(), 16_000, 1, rx, cancel.clone(), on_event)
         .await;
 
+    let text = transcript.finish(&cancel, result)?;
+    let streaming = file_stream_outcome(config, text)?;
+    let Some(provider) = PostRecordingRefineProvider::from_config(config) else {
+        return Ok(streaming);
+    };
+    let result = provider.refine_file(config.clone(), path).await;
+    finish_file_refinement(config, streaming, result, &cancel)
+}
+
+fn file_stream_outcome(
+    config: &AsrConfig,
+    mut text: String,
+) -> Result<AsrTranscriptionOutcome, String> {
+    // Gemini Live can still recover an empty stream with its final pass.
+    let require_text = match config.provider_type {
+        AsrProviderType::Qwen => Some("Qwen"),
+        AsrProviderType::OpenAI => Some("OpenAI"),
+        AsrProviderType::ElevenLabs => Some("ElevenLabs"),
+        _ => None,
+    };
+    if let Some(name) = require_text {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err(format!("{name} Realtime 返回空结果"));
+        }
+        if trimmed.len() != text.len() {
+            text = trimmed.to_owned();
+        }
+    }
     Ok(AsrTranscriptionOutcome {
-        text: transcript.finish(&cancel, result)?,
+        text,
         model_name: HistoryService::initial_asr_model(config),
     })
+}
+
+fn finish_file_refinement(
+    config: &AsrConfig,
+    streaming: AsrTranscriptionOutcome,
+    result: Result<(String, Option<String>), String>,
+    cancel: &CancellationToken,
+) -> Result<AsrTranscriptionOutcome, String> {
+    if cancel.is_cancelled() {
+        return Err("转录已取消".into());
+    }
+    match result {
+        Ok((text, model)) => Ok(AsrTranscriptionOutcome {
+            text,
+            model_name: model.or_else(|| HistoryService::asr_model_from_config(config)),
+        }),
+        Err(err) => {
+            log::warn!(
+                "{} batch refinement failed during file transcription, keeping stream: {err}",
+                config.provider_type.display_name()
+            );
+            Ok(streaming)
+        }
+    }
 }
 
 /// File streams report cumulative text. Keep only the last event at the
@@ -566,6 +359,46 @@ impl FileTranscript {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_refinement_preserves_the_stream_on_failure_and_honors_cancellation() {
+        use super::super::PostRecordingBatchRefineMode::BatchRefine;
+        let mut config = AsrConfig {
+            qwen_post_recording_refine: true,
+            openai_asr_mode: "realtime".into(),
+            openai_asr_post_recording_refine: BatchRefine,
+            elevenlabs_post_recording_refine: BatchRefine,
+            gemini_post_recording_refine: BatchRefine,
+            ..Default::default()
+        };
+        for key in [
+            AsrProviderType::Qwen,
+            AsrProviderType::OpenAI,
+            AsrProviderType::ElevenLabs,
+            AsrProviderType::GeminiLive,
+        ] {
+            config.provider_type = key;
+            let provider = PostRecordingRefineProvider::from_config(&config).unwrap();
+            let gemini = key == AsrProviderType::GeminiLive;
+            assert_eq!(file_stream_outcome(&config, " ".into()).is_ok(), gemini);
+            let cancel = CancellationToken::new();
+            let finish = |result| {
+                let stream = file_stream_outcome(&config, " 实时 ".into()).unwrap();
+                finish_file_refinement(&config, stream, result, &cancel)
+            };
+            for err in [provider.empty_result_message(), "offline".into()] {
+                let kept = finish(Err(err)).unwrap();
+                assert_eq!(kept.text, if gemini { " 实时 " } else { "实时" });
+                assert!(!kept.model_name.unwrap().contains("batch refine"));
+            }
+            let refined = finish(Ok(("精修".into(), None))).unwrap();
+            assert_eq!(refined.text, "精修");
+            assert!(refined.model_name.unwrap().contains("batch refine"));
+            cancel.cancel();
+            assert_eq!(finish(Ok(("迟到".into(), None))).unwrap_err(), "转录已取消");
+            assert_eq!(finish(Err("offline".into())).unwrap_err(), "转录已取消");
+        }
+    }
 
     #[test]
     fn file_transcript_matches_reverse_search_for_all_short_flag_sequences() {

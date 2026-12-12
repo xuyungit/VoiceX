@@ -810,26 +810,7 @@ impl AsrConfig {
 
     pub fn post_recording_batch_refine_enabled(&self) -> bool {
         self.capabilities().supports_post_recording_batch_refine
-            && match self.provider_type {
-                AsrProviderType::GeminiLive => {
-                    self.gemini_post_recording_refine == PostRecordingBatchRefineMode::BatchRefine
-                }
-                AsrProviderType::ElevenLabs => {
-                    self.elevenlabs_recognition_mode == ElevenLabsRecognitionMode::Realtime
-                        && self.elevenlabs_post_recording_refine
-                            == PostRecordingBatchRefineMode::BatchRefine
-                }
-                AsrProviderType::Qwen => {
-                    self.qwen_recognition_mode == QwenRecognitionMode::Realtime
-                        && self.qwen_post_recording_refine
-                }
-                AsrProviderType::OpenAI => {
-                    self.openai_asr_mode == "realtime"
-                        && self.openai_asr_post_recording_refine
-                            == PostRecordingBatchRefineMode::BatchRefine
-                }
-                _ => false,
-            }
+            && self.pipeline_mode() == AsrPipelineMode::RealtimeWithFinalPass
     }
 
     /// Returns true when the provider does not support streaming and requires
