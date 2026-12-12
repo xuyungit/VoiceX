@@ -931,11 +931,6 @@ impl HotkeyManager {
         self.refresh_reading_bindings();
     }
 
-    /// Get current configuration.
-    pub fn current_config(&self) -> Option<HotkeyConfiguration> {
-        self.config.lock().ok().and_then(|c| c.clone())
-    }
-
     /// Set the selected-text reading binding. `None` unbinds it, which is how
     /// the master switch in the reading settings turns the feature off.
     pub fn set_read_selection_config(&self, config: Option<HotkeyConfiguration>) {

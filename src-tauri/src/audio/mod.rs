@@ -53,15 +53,7 @@ impl AudioService {
         Ok(())
     }
 
-    pub fn start_capture(
-        &self,
-        capture_refinement_pcm: bool,
-    ) -> Result<AudioCaptureHandle, AudioCaptureError> {
-        self.start_capture_if_current(0, capture_refinement_pcm, || true)
-    }
-
     /// Serialize release of a superseded session with opening the next one.
-    /// Epoch zero belongs to direct capture callers outside the session.
     pub fn start_capture_if_current(
         &self,
         epoch: u64,
@@ -128,15 +120,6 @@ impl AudioService {
             || true,
             |service| service.start_synthetic_capture(samples),
         )
-    }
-
-    pub fn stop_capture(&self) -> Result<AudioRecordingResult, AudioCaptureError> {
-        let mut slot = self
-            .capture
-            .lock()
-            .map_err(|_| AudioCaptureError::StopFailed("Audio service poisoned".into()))?;
-        slot.active_epoch = 0;
-        slot.service.stop()
     }
 
     /// Stop capture only if it still belongs to `epoch`. Returns `Ok(None)`

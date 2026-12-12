@@ -38,9 +38,3 @@ pub async fn apply_hotkey_config(
     manager.set_config(parsed);
     Ok(())
 }
-
-/// Get the current active hotkey configuration string.
-#[tauri::command]
-pub fn current_hotkey(manager: State<'_, HotkeyManager>) -> Option<String> {
-    manager.current_config().map(|c| c.display_string())
-}
