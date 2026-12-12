@@ -376,115 +376,74 @@ fn count_recording_conn(conn: &Connection, record: &HistoryRecord) -> Result<(),
     Ok(())
 }
 
-/// One-time, idempotent upgrade of the `app_settings` JSON blob at startup.
-///
-/// Settings are stored as a single JSON document (no per-field columns), so
-/// schema "migrations" here are JSON-shape transforms. `get_settings` already
-/// applies them on read; doing it once eagerly at startup persists the cleaned
-/// form (dropping legacy fields, stabilizing generated ids) instead of leaving
-/// it to the next user-triggered save.
-///
-/// Best-effort by design: any failure is logged and startup proceeds, because
-/// `get_settings` still migrates on read as a fallback.
+/// Run the same ordered transforms before decoding old settings and when upgrading
+/// a database. The legacy single endpoint must precede adding a Gemini relay.
+fn migrate_settings(value: &mut serde_json::Value) -> Vec<&'static str> {
+    use crate::commands::settings::*;
+
+    type Step = (&'static str, fn(&mut serde_json::Value) -> bool);
+    const STEPS: &[Step] = &[
+        ("custom LLM endpoints", migrate_llm_custom_endpoints),
+        ("Gemini relay", migrate_non_official_gemini_endpoint),
+        (
+            "override restore flag",
+            migrate_text_injection_override_restore_flag,
+        ),
+        ("OpenAI refine model", migrate_openai_refine_model),
+        ("hotkey digit key codes", migrate_hotkey_digit_key_codes),
+        ("Volcengine reasoning", migrate_volcengine_minimal_effort),
+        ("Volcengine model", migrate_retired_volcengine_default),
+        ("scheduled model defaults", migrate_scheduled_model_defaults),
+        (
+            "ASR models",
+            crate::asr::models::migrate_known_model_settings,
+        ),
+        ("Volcengine TTS", migrate_legacy_volc_tts_model),
+        ("TTS provider", migrate_tts_provider_without_system_voice),
+        ("hotkey default", migrate_hotkey_defaults),
+    ];
+
+    let mut changed = Vec::new();
+    for &(name, apply) in STEPS {
+        if apply(value) {
+            changed.push(name);
+        }
+    }
+    changed
+}
+
+/// Persist upgrades once to stabilize generated endpoint IDs and drop legacy fields.
+/// Failure leaves the original blob in place. Reads still migrate it in memory.
 fn migrate_settings_blob(conn: &Connection) {
-    let raw_json: Option<String> = match conn
-        .query_row(
-            "SELECT value FROM user_config WHERE key = 'app_settings' LIMIT 1",
-            [],
-            |row| row.get(0),
-        )
-        .optional()
-    {
-        Ok(value) => value,
+    let json = match get_user_config_value_in(conn, "app_settings") {
+        Ok(Some(json)) => json,
+        Ok(None) => return,
         Err(e) => {
             log::warn!("Settings migration skipped (read failed): {}", e);
             return;
         }
     };
-
-    let Some(json) = raw_json else {
-        return; // No settings persisted yet; nothing to migrate.
-    };
-
-    let mut value: serde_json::Value = match serde_json::from_str(&json) {
+    let mut value = match serde_json::from_str(&json) {
         Ok(value) => value,
         Err(e) => {
-            // Leave the blob untouched; get_settings handles the fallback.
             log::warn!("Settings migration skipped (parse failed): {}", e);
             return;
         }
     };
 
-    let migrated_endpoints = crate::commands::settings::migrate_llm_custom_endpoints(&mut value);
-    let migrated_gemini_relay =
-        crate::commands::settings::migrate_non_official_gemini_endpoint(&mut value);
-    let migrated_restore =
-        crate::commands::settings::migrate_text_injection_override_restore_flag(&mut value);
-    let migrated_asr = crate::commands::settings::migrate_openai_refine_model(&mut value);
-    let migrated_hotkeys = crate::commands::settings::migrate_hotkey_digit_key_codes(&mut value);
-    let migrated_reasoning =
-        crate::commands::settings::migrate_volcengine_minimal_effort(&mut value);
-    let migrated_volcengine_model =
-        crate::commands::settings::migrate_retired_volcengine_default(&mut value);
-    let migrated_model_defaults =
-        crate::commands::settings::migrate_scheduled_model_defaults(&mut value);
-    let migrated_asr_models = crate::asr::models::migrate_known_model_settings(&mut value);
-    let migrated_volc_tts = crate::commands::settings::migrate_legacy_volc_tts_model(&mut value);
-    let migrated_tts_provider =
-        crate::commands::settings::migrate_tts_provider_without_system_voice(&mut value);
-    let migrated_hotkey_default = crate::commands::settings::migrate_hotkey_defaults(&mut value);
-    if !migrated_endpoints
-        && !migrated_gemini_relay
-        && !migrated_restore
-        && !migrated_asr
-        && !migrated_hotkeys
-        && !migrated_reasoning
-        && !migrated_volcengine_model
-        && !migrated_model_defaults
-        && !migrated_asr_models
-        && !migrated_volc_tts
-        && !migrated_tts_provider
-        && !migrated_hotkey_default
-    {
+    let changed = migrate_settings(&mut value);
+    if changed.is_empty() {
         return;
     }
-
-    // Re-serialize through AppSettings so legacy fields are dropped and the
-    // canonical shape is persisted.
-    let settings: AppSettings = match serde_json::from_value(value) {
+    let settings = match serde_json::from_value(value) {
         Ok(settings) => settings,
         Err(e) => {
             log::warn!("Settings migration skipped (deserialize failed): {}", e);
             return;
         }
     };
-    let payload = match serde_json::to_string(&settings) {
-        Ok(payload) => payload,
-        Err(e) => {
-            log::warn!("Settings migration skipped (serialize failed): {}", e);
-            return;
-        }
-    };
-
-    match conn.execute(
-        "INSERT INTO user_config (key, value) VALUES ('app_settings', ?1)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![payload],
-    ) {
-        Ok(_) => log::info!(
-            "Migrated persisted settings (custom LLM endpoints: {}, override restore flag: {}, \
-             hotkey digit key codes: {}, Volcengine reasoning: {}, Volcengine model: {}, \
-             scheduled model defaults: {}, ASR models: {}, Volcengine TTS: {}, hotkey default: {})",
-            migrated_endpoints,
-            migrated_restore,
-            migrated_hotkeys,
-            migrated_reasoning,
-            migrated_volcengine_model,
-            migrated_model_defaults,
-            migrated_asr_models,
-            migrated_volc_tts,
-            migrated_hotkey_default
-        ),
+    match write_settings_in(conn, &settings) {
+        Ok(()) => log::info!("Migrated persisted settings: {}", changed.join(", ")),
         Err(e) => log::warn!("Settings migration write-back failed: {}", e),
     }
 }
@@ -1892,18 +1851,7 @@ pub fn load_settings_from_path(path: &Path) -> Result<AppSettings, StorageError>
 }
 
 fn decode_settings(mut raw: serde_json::Value) -> serde_json::Result<AppSettings> {
-    crate::commands::settings::migrate_llm_custom_endpoints(&mut raw);
-    crate::commands::settings::migrate_non_official_gemini_endpoint(&mut raw);
-    crate::commands::settings::migrate_openai_refine_model(&mut raw);
-    crate::commands::settings::migrate_text_injection_override_restore_flag(&mut raw);
-    crate::commands::settings::migrate_hotkey_digit_key_codes(&mut raw);
-    crate::commands::settings::migrate_volcengine_minimal_effort(&mut raw);
-    crate::commands::settings::migrate_retired_volcengine_default(&mut raw);
-    crate::commands::settings::migrate_scheduled_model_defaults(&mut raw);
-    crate::asr::models::migrate_known_model_settings(&mut raw);
-    crate::commands::settings::migrate_legacy_volc_tts_model(&mut raw);
-    crate::commands::settings::migrate_tts_provider_without_system_voice(&mut raw);
-    crate::commands::settings::migrate_hotkey_defaults(&mut raw);
+    migrate_settings(&mut raw);
     let mut settings = serde_json::from_value::<AppSettings>(raw)?;
     crate::commands::settings::normalize_text_injection_overrides(&mut settings);
     Ok(settings)
@@ -1923,16 +1871,7 @@ pub(crate) fn read_settings_from_connection(
 
 /// A sync write must never replace unreadable settings (including local credentials) with defaults.
 pub(crate) fn read_settings_for_update(conn: &Connection) -> Result<AppSettings, StorageError> {
-    let value: Option<String> = conn
-        .query_row(
-            "SELECT value FROM user_config WHERE key = 'app_settings' LIMIT 1",
-            [],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
-
-    let Some(json) = value else {
+    let Some(json) = get_user_config_value_in(conn, "app_settings")? else {
         return Ok(AppSettings::default());
     };
     serde_json::from_str(&json)
@@ -2026,8 +1965,7 @@ pub(crate) fn write_settings_in(
 ) -> Result<(), StorageError> {
     let payload = serde_json::to_string(settings)
         .map_err(|e| StorageError::SerializeFailed(e.to_string()))?;
-    conn.execute("INSERT INTO user_config(key,value) VALUES('app_settings',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[payload]).map_err(|e|StorageError::QueryFailed(e.to_string()))?;
-    Ok(())
+    set_user_config_value_in(conn, "app_settings", &payload)
 }
 
 pub(crate) fn invalidate_settings_cache() {
@@ -2982,6 +2920,83 @@ mod tests {
             Some("assistant_raw")
         );
         assert_eq!(history_record_mode_in(&conn, "missing").unwrap(), None);
+    }
+
+    #[test]
+    fn legacy_settings_read_and_startup_agree_without_repeated_writes() {
+        use serde_json::json;
+
+        for model_version in [0, 1] {
+            for hotkey_version in [0, 1] {
+                let conn = setup_conn();
+                let raw = json!({
+                    "modelDefaultsVersion": model_version,
+                    "hotkeyDefaultsVersion": hotkey_version,
+                    "llmOpenaiModel": "gpt-4o-mini",
+                    "openaiAsrModel": "my-deployment",
+                    "ttsHotkeyConfig": "50|2304|0",
+                    "textInjectionOverrides": [{
+                        "platform": "macos", "appName": "Windows App", "mode": "pasteboard",
+                        "matchKind": "bundle_id", "matchValue": " COM.MICROSOFT.RDC.MACOS "
+                    }],
+                    "unknownField": "untouched on read"
+                });
+                set_user_config_value_in(&conn, "app_settings", &raw.to_string()).unwrap();
+                let writes = conn.total_changes();
+                let read = read_settings_for_update(&conn).unwrap();
+                assert_eq!(conn.total_changes(), writes);
+                assert_eq!(read_settings_blob(&conn), raw);
+                assert_eq!(read.openai_asr_refine_model, "my-deployment");
+                let expected = if model_version == 0 {
+                    crate::llm::default_openai_model()
+                } else {
+                    "gpt-4o-mini"
+                };
+                assert_eq!(read.llm_openai_model, expected);
+                assert!(read.text_injection_overrides[0].skip_clipboard_restore);
+                assert_eq!(
+                    read.text_injection_overrides[0].match_value,
+                    "com.microsoft.rdc.macos"
+                );
+
+                migrate_settings_blob(&conn);
+                let stored = read_settings_blob(&conn);
+                assert_eq!(
+                    stored["textInjectionOverrides"][0]["matchValue"],
+                    " COM.MICROSOFT.RDC.MACOS "
+                );
+                assert_eq!(stored["ttsHotkeyConfig"], "306|2304|0");
+                assert!(stored.get("unknownField").is_none());
+                assert_eq!(
+                    serde_json::to_value(read_settings_for_update(&conn).unwrap()).unwrap(),
+                    serde_json::to_value(read).unwrap()
+                );
+                migrate_settings_blob(&conn);
+                assert_eq!(conn.total_changes(), writes + 1);
+            }
+        }
+    }
+
+    #[test]
+    fn startup_leaves_current_and_unreadable_settings_intact() {
+        let conn = setup_conn();
+        let mut current = serde_json::to_value(AppSettings::default()).unwrap();
+        current["unknownField"] = true.into();
+        for (raw, readable) in [
+            (current.to_string(), true),
+            ("{".into(), false),
+            (r#"{"hotkeyConfig":[]}"#.into(), false),
+        ] {
+            set_user_config_value_in(&conn, "app_settings", &raw).unwrap();
+            let writes = conn.total_changes();
+            migrate_settings_blob(&conn);
+            assert_eq!(read_settings_for_update(&conn).is_ok(), readable);
+            assert_eq!(conn.total_changes(), writes);
+            assert_eq!(
+                get_user_config_value_in(&conn, "app_settings").unwrap(),
+                Some(raw)
+            );
+        }
     }
 
     #[test]
