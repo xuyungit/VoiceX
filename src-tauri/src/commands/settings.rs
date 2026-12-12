@@ -1125,44 +1125,46 @@ pub fn migrate_non_official_gemini_endpoint(value: &mut serde_json::Value) -> bo
             model
         };
         let reasoning_effort = read("llmGeminiReasoningEffort");
-        let id = uuid::Uuid::new_v4().to_string();
-        let name = custom_endpoint_name_from_base_url(&base_url);
-        let endpoints = obj
+        let Some(endpoints) = obj
             .entry("llmCustomEndpoints")
-            .or_insert_with(|| serde_json::Value::Array(Vec::new()));
-        if let Some(arr) = endpoints.as_array_mut() {
-            let duplicate = arr.iter().any(|item| {
-                item.get("apiMode").and_then(|v| v.as_str()) == Some("gemini")
-                    && item.get("baseUrl").and_then(|v| v.as_str()).map(str::trim) == Some(base_url.as_str())
-                    && item.get("apiKey").and_then(|v| v.as_str()).map(str::trim) == Some(api_key.as_str())
-            });
-            if !duplicate {
-                arr.push(serde_json::json!({
-                    "id": id,
-                    "name": name,
-                    "baseUrl": base_url,
-                    "apiKey": api_key,
-                    "model": endpoint_model,
-                    "apiMode": "gemini",
-                    "reasoningEffort": reasoning_effort,
-                    "extraBody": "",
-                }));
-                if provider_type == "gemini" {
-                    obj.insert(
-                        "llmProviderType".to_string(),
-                        serde_json::Value::String("custom".to_string()),
-                    );
-                    obj.insert(
-                        "llmActiveCustomEndpointId".to_string(),
-                        serde_json::Value::String(id),
-                    );
-                }
-            }
+            .or_insert_with(|| serde_json::Value::Array(Vec::new()))
+            .as_array_mut()
+        else {
+            return false;
+        };
+
+        // Multiple deployments can share credentials. Reuse only the same request
+        // configuration, and select it even when no new entry needs to be added.
+        let existing = endpoints.iter().find(|item| {
+            let field = |key: &str| item[key].as_str().unwrap_or_default().trim();
+            item["apiMode"] == "gemini"
+                && field("baseUrl") == base_url
+                && field("apiKey") == api_key
+                && field("model") == endpoint_model
+                && field("reasoningEffort") == reasoning_effort
+                && field("extraBody").is_empty()
+        });
+        let id = if let Some(endpoint) = existing {
+            endpoint["id"].clone()
+        } else {
+            let id = uuid::Uuid::new_v4().to_string();
+            endpoints.push(serde_json::json!({
+                "id": id,
+                "name": custom_endpoint_name_from_base_url(&base_url),
+                "baseUrl": base_url,
+                "apiKey": api_key,
+                "model": endpoint_model,
+                "apiMode": "gemini",
+                "reasoningEffort": reasoning_effort,
+                "extraBody": "",
+            }));
+            id.into()
+        };
+        if provider_type == "gemini" {
+            obj.insert("llmProviderType".into(), "custom".into());
+            obj.insert("llmActiveCustomEndpointId".into(), id);
         }
-        obj.insert(
-            "llmGeminiApiKey".to_string(),
-            serde_json::Value::String(String::new()),
-        );
+        obj.insert("llmGeminiApiKey".into(), String::new().into());
     }
 
     obj.insert(
@@ -2795,6 +2797,48 @@ mod tests {
         assert!(config.is_gemini_protocol());
         assert_eq!(config.base_url, "https://gemini-proxy.example.com/v1beta");
         assert_eq!(config.model_name, "gemini-2.5-flash");
+    }
+
+    #[test]
+    fn legacy_active_gemini_reuses_only_an_equivalent_relay() {
+        use serde_json::json;
+
+        let url = "https://relay.example.org/v1beta";
+        let existing = json!({
+            "id": "saved", "name": "Saved", "apiMode": "gemini", "baseUrl": url,
+            "apiKey": "example", "model": "custom-model"
+        });
+        for (difference, reuse) in [
+            (json!({}), true),
+            (json!({"model": "other-model"}), false),
+            (json!({"reasoningEffort": "high"}), false),
+            (json!({"extraBody": r#"{"example":true}"#}), false),
+        ] {
+            let mut saved = existing.clone();
+            saved
+                .as_object_mut()
+                .unwrap()
+                .extend(difference.as_object().unwrap().clone());
+            let mut raw = json!({
+                "llmProviderType": "gemini", "llmGeminiBaseUrl": url,
+                "llmGeminiApiKey": "example", "llmGeminiModel": "custom-model",
+                "llmCustomEndpoints": [saved]
+            });
+            assert!(super::migrate_non_official_gemini_endpoint(&mut raw));
+            assert!(!super::migrate_non_official_gemini_endpoint(&mut raw));
+            let settings: AppSettings = serde_json::from_value(raw.clone()).unwrap();
+            let config = build_llm_config_from_settings(&settings);
+            assert_eq!(config.base_url, url);
+            assert_eq!(config.api_key, "example");
+            assert_eq!(config.model_name, "custom-model");
+            assert!(config.is_gemini_protocol() && config.extra_body.is_none());
+            assert_eq!(settings.llm_active_custom_endpoint_id == "saved", reuse);
+            assert_eq!(
+                settings.llm_custom_endpoints.len(),
+                if reuse { 1 } else { 2 }
+            );
+            assert_eq!(raw["llmCustomEndpoints"][0], saved);
+        }
     }
 
     #[test]

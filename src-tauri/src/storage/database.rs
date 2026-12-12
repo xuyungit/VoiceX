@@ -3174,6 +3174,24 @@ mod tests {
     }
 
     #[test]
+    fn migrating_an_inactive_gemini_relay_keeps_the_selected_custom_endpoint() {
+        let conn = setup_conn();
+        let raw = serde_json::json!({
+            "llmProviderType": "custom", "llmCustomBaseUrl": "https://custom.example.org",
+            "llmCustomModel": "my-model", "llmCustomApiMode": "responses",
+            "llmGeminiBaseUrl": "https://relay.example.org", "llmGeminiApiKey": "example"
+        });
+        set_user_config_value_in(&conn, "app_settings", &raw.to_string()).unwrap();
+        migrate_settings_blob(&conn);
+        let settings = read_settings_for_update(&conn).unwrap();
+        let endpoints = &settings.llm_custom_endpoints;
+        assert_eq!(endpoints.len(), 2);
+        assert_eq!(settings.llm_active_custom_endpoint_id, endpoints[0].id);
+        assert_eq!(endpoints[0].api_mode, "responses");
+        assert_eq!(endpoints[1].api_mode, "gemini");
+    }
+
+    #[test]
     fn migrate_settings_blob_persists_named_endpoint_and_drops_legacy_fields() {
         let conn = setup_conn();
         let legacy = r#"{
