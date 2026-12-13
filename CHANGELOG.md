@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.23.0] - 2026-12-13
+
+### Added
+
+- Add **Summary reading** for selected text and clipboard content, reusing the existing reading controls with customizable summary prompts, detail levels, clear playback captions, and per-device usage tracking.
+
+### Changed
+
+- Retire legacy Sync v1 (keeping device history and statistics on Sync v2) and remove Volcengine online vocabulary management while retaining inline dictionary hints.
+- Broadly streamline internal ASR, TTS, local model, settings, and storage code paths alongside general performance improvements across audio resampling, HUD updates, history persistence, overview loading, and HTTP client reuse.
+
+### Fixed
+
+- **Dictation, audio & text injection**: Improve reliability across recording, transcription cancellation, HUD phase recovery, Windows 24-bit microphone capture, and macOS/Windows clipboard protection against stale restores or accidental overwrites.
+- **Reading, sync & updater**: Fix TTS engine switching, cancellation, and preview races; harden Sync v2 status and batch acknowledgement handling; and fix updater mirror checks when a platform package is not yet published.
+- **Settings, UI & logging**: Eliminate main-thread blocking when opening General settings, improve hotkey capture isolation, IME-safe history search, and Overview stats refreshes, and keep sensitive dictation data out of default logs.
+
 ## [0.22.3] - 2026-12-11
 
 ### Added
