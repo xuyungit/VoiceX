@@ -1601,6 +1601,13 @@ pub fn on_local_history_deleted_tx(
     record_id: &str,
     is_user_delete: bool,
 ) -> Result<(), StorageError> {
+    conn.prepare_cached("DELETE FROM history_edit_versions WHERE record_id = ?1")?
+        .execute([record_id])?;
+
+    if !is_user_delete {
+        return Ok(());
+    }
+
     let rec_meta: Option<(bool, Option<String>)> = conn
         .query_row(
             "SELECT sync_eligible, sync_space_id FROM history_record WHERE id = ?1",
@@ -1609,15 +1616,6 @@ pub fn on_local_history_deleted_tx(
         )
         .optional()?;
     let (sync_eligible, record_space) = rec_meta.unwrap_or((false, None));
-
-    conn.execute(
-        "DELETE FROM history_edit_versions WHERE record_id = ?1",
-        params![record_id],
-    )?;
-
-    if !is_user_delete {
-        return Ok(());
-    }
 
     let Some(space) = active_space_in(conn)? else {
         return Ok(());

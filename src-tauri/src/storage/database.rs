@@ -984,11 +984,20 @@ fn delete_history_record_conn(
     id: &str,
     warn_on_missing: bool,
 ) -> Result<(), StorageError> {
-    let tx = conn
-        .unchecked_transaction()?;
+    let tx = conn.unchecked_transaction()?;
+    delete_history_record_in(&tx, id, warn_on_missing)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn delete_history_record_in(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    warn_on_missing: bool,
+) -> Result<(), StorageError> {
     if warn_on_missing
-        && legacy_outbox_enabled(&tx)?
-        && history_record_mode_in(&tx, id)?.as_deref() != Some(HISTORY_MODE_TRANSLATE_READ)
+        && legacy_outbox_enabled(tx)?
+        && history_record_mode_in(tx, id)?.as_deref() != Some(HISTORY_MODE_TRANSLATE_READ)
     {
         tx.execute(
             "DELETE FROM sync_outbox WHERE event_type='history.upsert' AND record_id=?1",
@@ -1005,15 +1014,15 @@ fn delete_history_record_conn(
             ],
         )?;
     }
-    crate::post_edit::records::delete_source(&tx, id)?;
-    crate::sync_v2::store::on_local_history_deleted_tx(&tx, id, warn_on_missing)?;
+    crate::post_edit::records::delete_source(tx, id)?;
+    crate::sync_v2::store::on_local_history_deleted_tx(tx, id, warn_on_missing)?;
     let affected = tx
-        .execute("DELETE FROM history_record WHERE id = ?1", params![id])?;
+        .prepare_cached("DELETE FROM history_record WHERE id = ?1")?
+        .execute([id])?;
     if affected == 0 && warn_on_missing {
         log::warn!("History delete: record not found id={}", id);
     }
-    tx.commit()
-        .map_err(StorageError::from)
+    Ok(())
 }
 
 fn remove_audio_file_if_needed(path: &str) -> Result<(), StorageError> {
@@ -1153,91 +1162,130 @@ pub fn set_usage_stats(stats: &UsageStats) -> Result<(), StorageError> {
     })
 }
 
-/// Apply retention policies: delete expired text records and prune audio files.
+// An expired text removes its recording too. Audio-only expiry keeps the
+// transcript, except for failed dictations that can no longer be retried.
+struct RetentionCandidate {
+    id: String,
+    timestamp: String,
+    audio_path: Option<String>,
+    error_code: Option<i32>,
+    purge_row: bool,
+}
+
+fn retention_candidates(
+    conn: &Connection,
+    text_before: Option<&str>,
+    audio_before: Option<&str>,
+) -> Result<Vec<RetentionCandidate>, StorageError> {
+    // Two disjoint ranges on the timestamp index. A disabled policy has a
+    // NULL upper bound, so its range is empty.
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, timestamp, audio_path, error_code, 1 FROM history_record
+         WHERE timestamp < ?1
+         UNION ALL
+         SELECT id, timestamp, audio_path, error_code, error_code != ?3 FROM history_record
+         WHERE timestamp < ?2 AND audio_path IS NOT NULL AND TRIM(audio_path) != ''
+           AND error_code IS NOT NULL AND (?1 IS NULL OR timestamp >= ?1)",
+    )?;
+    let rows = stmt.query_map(
+        params![text_before, audio_before, HISTORY_ERROR_NONE],
+        |row| {
+            Ok(RetentionCandidate {
+                id: row.get(0)?,
+                timestamp: row.get(1)?,
+                audio_path: row.get(2)?,
+                error_code: row.get(3)?,
+                purge_row: row.get(4)?,
+            })
+        },
+    )?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn prune_recordings(batch: &[RetentionCandidate]) -> Vec<&RetentionCandidate> {
+    batch
+        .iter()
+        .filter(|row| {
+            if let Some(path) = &row.audio_path {
+                if let Err(err) = remove_audio_file_if_needed(path) {
+                    log::warn!("Failed to prune recording id={}: {}", row.id, err);
+                    return false;
+                }
+            }
+            true
+        })
+        .collect()
+}
+
+fn apply_retention_batch(
+    conn: &Connection,
+    rows: &[&RetentionCandidate],
+) -> Result<bool, StorageError> {
+    let tx = conn.unchecked_transaction()?;
+    let mut deleted = false;
+    // File removal happens without the DB mutex. Only modify the exact
+    // snapshot we pruned, including NULL paths and the ASR failure state.
+    {
+        let mut matches = tx.prepare_cached(
+            "SELECT 1 FROM history_record
+             WHERE id = ?1 AND timestamp = ?2 AND audio_path IS ?3 AND error_code IS ?4",
+        )?;
+        let mut clear = tx.prepare_cached(
+            "UPDATE history_record SET audio_path = NULL
+             WHERE id = ?1 AND timestamp = ?2 AND audio_path IS ?3 AND error_code IS ?4",
+        )?;
+        for row in rows {
+            let snapshot = params![row.id, row.timestamp, row.audio_path, row.error_code];
+            if !row.purge_row {
+                clear.execute(snapshot)?;
+            } else if matches.exists(snapshot)? {
+                delete_history_record_in(&tx, &row.id, false)?;
+                deleted = true;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(deleted)
+}
+
+/// Apply local retention without holding the writer across filesystem I/O.
 pub fn cleanup_history_retention(
     text_retention_days: u32,
     audio_retention_days: u32,
 ) -> Result<(), StorageError> {
+    if text_retention_days == 0 && audio_retention_days == 0 {
+        return Ok(());
+    }
     let now = Utc::now();
-    if text_retention_days > 0 {
-        let cutoff = (now - Duration::days(text_retention_days as i64)).to_rfc3339();
-        let expired_ids: Vec<String> = with_db(|conn| {
-            let mut stmt = conn
-                .prepare("SELECT id FROM history_record WHERE timestamp < ?1")?;
-            let rows = stmt
-                .query_map(params![cutoff], |row| row.get::<_, String>(0))?;
-            Ok(rows.filter_map(|r| r.ok()).collect())
-        })?;
+    let cutoff =
+        |days: u32| (days > 0).then(|| (now - Duration::days(i64::from(days))).to_rfc3339());
+    let text = cutoff(text_retention_days);
+    let audio = cutoff(audio_retention_days);
+    let candidates = with_db(|conn| retention_candidates(conn, text.as_deref(), audio.as_deref()))?;
 
-        for id in expired_ids {
-            if let Err(err) = delete_history_record_allow_missing(&id) {
-                log::warn!("Failed to purge expired history record id={}: {}", id, err);
+    // Bound the time a settings save or a new dictation waits on the writer.
+    // A missing file counts as success, so an interrupted batch can be retried.
+    let mut deleted = false;
+    let mut result = Ok(());
+    const BATCH_SIZE: usize = 8;
+    for batch in candidates.chunks(BATCH_SIZE) {
+        let ready = prune_recordings(batch);
+        if ready.is_empty() {
+            continue;
+        }
+        match with_db(|conn| apply_retention_batch(conn, &ready)) {
+            Ok(changed) => deleted |= changed,
+            Err(err) => {
+                // Do not remove more files if the database cannot record progress.
+                result = Err(err);
+                break;
             }
         }
     }
-
-    if audio_retention_days > 0 {
-        let cutoff = (now - Duration::days(audio_retention_days as i64)).to_rfc3339();
-        let candidates: Vec<(String, String, i32)> = with_db(|conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id, audio_path, error_code
-                     FROM history_record
-                     WHERE timestamp < ?1
-                       AND audio_path IS NOT NULL
-                       AND TRIM(audio_path) != ''",
-                )?;
-            let rows = stmt
-                .query_map(params![cutoff], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, i32>(2)?,
-                    ))
-                })?;
-            Ok(rows.filter_map(|r| r.ok()).collect())
-        })?;
-
-        for (id, path, error_code) in candidates {
-            if let Err(err) = remove_audio_file_if_needed(&path) {
-                log::warn!(
-                    "Failed to prune expired audio file id={} path={} err={}",
-                    id,
-                    path,
-                    err
-                );
-                continue;
-            }
-
-            if let Err(err) = with_db(|conn| {
-                conn.execute(
-                    "UPDATE history_record SET audio_path = NULL WHERE id = ?1",
-                    params![&id],
-                )?;
-                Ok(())
-            }) {
-                log::warn!(
-                    "Failed to clear audio path after pruning file id={} path={} err={}",
-                    id,
-                    path,
-                    err
-                );
-                continue;
-            }
-
-            if error_code != 0 {
-                if let Err(err) = delete_history_record_allow_missing(&id) {
-                    log::warn!(
-                        "Failed to purge expired failed history record id={} after audio prune: {}",
-                        id,
-                        err
-                    );
-                }
-            }
-        }
+    if deleted {
+        crate::post_edit::records::changed();
     }
-
-    Ok(())
+    result
 }
 
 fn increment_usage_stats_conn(
@@ -3191,6 +3239,141 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         migrate_schema(&conn).unwrap();
         conn
+    }
+
+    #[test]
+    fn retention_respects_both_cutoffs_and_only_purges_failures_with_audio() {
+        let conn = daily_stats_conn();
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old.opus");
+        let audio = dir.path().join("audio.opus");
+        std::fs::write(&old, b"old").unwrap();
+        std::fs::write(&audio, b"audio").unwrap();
+        conn.execute(
+            "INSERT INTO history_record(id,timestamp,text,mode,duration_ms,audio_path,error_code) VALUES
+             ('old','01','','raw',0,?1,0), ('text','01','','raw',0,NULL,0),
+             ('audio','02','','raw',0,?2,0), ('failed','02','','raw',0,?3,1),
+             ('empty','02','','raw',0,'  ',1), ('recent','03','','raw',0,?4,0)",
+            params![old.to_str(), audio.to_str(), dir.path().join("missing").to_str(), dir.path().join("recent").to_str()],
+        ).unwrap();
+        let candidates = |t, a| retention_candidates(&conn, t, a).unwrap();
+        let (text, audio_cutoff) = (Some("02"), Some("03"));
+        assert!(candidates(None, None).is_empty());
+        assert_eq!(candidates(text, None).len(), 2);
+        assert_eq!(candidates(None, audio_cutoff).len(), 3);
+        assert_eq!(candidates(audio_cutoff, text).len(), 5);
+        let batch = candidates(text, audio_cutoff);
+        assert_eq!(batch.len(), 4);
+        assert!(apply_retention_batch(&conn, &prune_recordings(&batch)).unwrap());
+        assert!(!old.exists() && !audio.exists());
+        let mut stmt = conn
+            .prepare("SELECT id, audio_path IS NULL FROM history_record ORDER BY id")
+            .unwrap();
+        let rows: Vec<(String, bool)> = stmt
+            .query_map([], |r| r.try_into())
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            [
+                ("audio".into(), true),
+                ("empty".into(), false),
+                ("recent".into(), false)
+            ]
+        );
+        assert!(candidates(text, audio_cutoff).is_empty());
+    }
+
+    #[test]
+    fn retention_preserves_replaced_paths_and_retries_file_errors() {
+        let conn = daily_stats_conn();
+        let dir = tempfile::tempdir().unwrap();
+        let replacement = dir.path().join("new.opus");
+        std::fs::write(&replacement, b"new").unwrap();
+        let blocked = dir.path().join("blocked");
+        std::fs::create_dir(&blocked).unwrap();
+        conn.execute(
+            "INSERT INTO history_record(id,timestamp,text,mode,duration_ms,audio_path,error_code) VALUES
+             ('expired','01','','raw',0,NULL,0), ('ok','02','','raw',0,?1,0),
+             ('failed','02','','raw',0,?2,1), ('retry','02','','raw',0,?3,1)",
+            params![dir.path().join("old").to_str(), dir.path().join("failed").to_str(), blocked.to_str()],
+        ).unwrap();
+        let pending = || retention_candidates(&conn, Some("02"), Some("03")).unwrap();
+        let batch = pending();
+        conn.execute(
+            "UPDATE history_record SET audio_path = ?1 WHERE id != 'retry'",
+            [replacement.to_str().unwrap()],
+        )
+        .unwrap();
+        let ready = prune_recordings(&batch);
+        assert_eq!(ready.len(), 3);
+        assert!(!apply_retention_batch(&conn, &ready).unwrap());
+        assert_eq!(std::fs::read(&replacement).unwrap(), b"new");
+        let kept: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM history_record WHERE audio_path = ?1",
+                [replacement.to_str().unwrap()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, 3);
+        conn.execute(
+            "UPDATE history_record SET timestamp = '04' WHERE id != 'retry'",
+            [],
+        )
+        .unwrap();
+        std::fs::remove_dir(&blocked).unwrap();
+        std::fs::write(&blocked, b"retry").unwrap();
+        assert!(apply_retention_batch(&conn, &prune_recordings(&pending())).unwrap());
+        assert!(!blocked.exists());
+        assert!(pending().is_empty());
+    }
+
+    #[test]
+    fn retention_retries_after_rollback_without_losing_usage_or_leaving_edits() {
+        let conn = daily_stats_conn();
+        let file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+        let mut record = recording("old");
+        record.audio_path = Some(file.to_str().unwrap().to_owned());
+        insert_history_record_with_stats_conn(&conn, &record, true, true).unwrap();
+        let totals = recording_totals(&conn);
+        let usage = || -> (i64, i64) {
+            conn.query_row(
+                "SELECT (SELECT total_characters FROM device_usage_stats WHERE device_id='device-a'),
+                        (SELECT SUM(total_characters) FROM daily_usage_stats)",
+                [], |r| r.try_into(),
+            ).unwrap()
+        };
+        let baseline = usage();
+        conn.execute_batch(
+            "INSERT INTO post_edit_record(id,source_id,timestamp,payload) VALUES ('p','old','t','{}');
+             INSERT INTO history_edit_versions(edit_id,record_id,source_device_id,edit_kind,hlc,edited_at,created_at)
+                VALUES ('v','old','device-a','manual','h','t','t');
+             CREATE TRIGGER reject_delete BEFORE DELETE ON history_record
+             BEGIN SELECT RAISE(ABORT,'interrupted'); END;",
+        ).unwrap();
+        let cleanup = || {
+            let rows = retention_candidates(&conn, Some("9999"), None).unwrap();
+            apply_retention_batch(&conn, &prune_recordings(&rows))
+        };
+        let counts = || -> (i64, i64, i64, i64, i64, i64) {
+            conn.query_row(
+                "SELECT (SELECT COUNT(*) FROM history_record WHERE audio_path IS NOT NULL),
+                        (SELECT COUNT(*) FROM post_edit_record), (SELECT COUNT(*) FROM history_edit_versions),
+                        (SELECT COUNT(*) FROM post_edit_deleted), (SELECT COUNT(*) FROM history_tombstones),
+                        (SELECT COUNT(*) FROM sync_outbox)",
+                [], |r| r.try_into(),
+            ).unwrap()
+        };
+        assert!(cleanup().is_err());
+        assert!(!file.exists());
+        assert_eq!(counts(), (1, 1, 1, 0, 0, 0));
+        conn.execute_batch("DROP TRIGGER reject_delete").unwrap();
+        assert!(cleanup().unwrap());
+        assert_eq!(counts(), (0, 0, 0, 1, 0, 0));
+        assert_eq!(recording_totals(&conn), totals);
+        assert_eq!(usage(), baseline);
     }
 
     #[test]

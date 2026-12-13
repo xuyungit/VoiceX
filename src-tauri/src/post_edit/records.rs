@@ -585,17 +585,17 @@ fn list_in(conn: &Connection, limit: u32, offset: u32) -> Result<Vec<ListedRecor
 }
 
 fn delete(conn: &Connection, kind: &str, id: &str) -> Result<(), StorageError> {
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO post_edit_deleted(kind,id,timestamp) VALUES (?1,?2,?3)
          ON CONFLICT(kind,id) DO UPDATE SET timestamp=excluded.timestamp",
-        params![kind, id, timestamp(Utc::now())],
-    )?;
+    )?
+    .execute(params![kind, id, timestamp(Utc::now())])?;
     let query = if kind == "source" {
         "DELETE FROM post_edit_record WHERE source_id=?1"
     } else {
         "DELETE FROM post_edit_record WHERE id=?1"
     };
-    conn.execute(query, [id])?;
+    conn.prepare_cached(query)?.execute([id])?;
     Ok(())
 }
 /// Called inside the history-deletion transaction, including sync deletions.
