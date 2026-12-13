@@ -5,7 +5,7 @@ use arboard::Clipboard;
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 use arboard::ImageData;
 #[cfg(target_os = "macos")]
-use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation, EventField};
+use core_graphics::event::{CGEvent, CGEventFlags, EventField};
 #[cfg(target_os = "macos")]
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 #[cfg(target_os = "windows")]
@@ -709,8 +709,8 @@ fn type_unicode_text_macos(
             if let Some(tracker) = tracker {
                 tracker.attempting_input();
             }
-            down.post(CGEventTapLocation::HID);
-            up.post(CGEventTapLocation::HID);
+            crate::input_host::post_event(&down);
+            crate::input_host::post_event(&up);
             if let Some(tracker) = tracker {
                 tracker.input_returned();
             }
@@ -996,7 +996,7 @@ impl TextInjector {
         // Tauri reuses these blocking worker threads without an AppKit event
         // loop to drain their autoreleased clipboard objects.
         autoreleasepool(|_| {
-            let pasteboard = NSPasteboard::generalPasteboard();
+            let pasteboard = crate::input_host::pasteboard();
 
             let before = pasteboard.changeCount();
             // 1. Back up every item and type. Promised or unreadable types cannot
@@ -1055,7 +1055,7 @@ impl TextInjector {
                 if pasted.is_ok() {
                     self.schedule_clipboard_restore(move || {
                         autoreleasepool(|_| {
-                            let board = NSPasteboard::generalPasteboard();
+                            let board = crate::input_host::pasteboard();
                             restore_pasteboard_if_unchanged(&board, &backup, written_change_count);
                         });
                     });
@@ -1518,7 +1518,7 @@ impl TextInjector {
                 if let Some(tracker) = &self.dispatch_tracker {
                     tracker.attempting_input();
                 }
-                event.post(CGEventTapLocation::HID);
+                crate::input_host::post_event(&event);
                 if let Some(tracker) = &self.dispatch_tracker {
                     tracker.input_returned();
                 }

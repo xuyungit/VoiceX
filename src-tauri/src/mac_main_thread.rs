@@ -10,7 +10,7 @@ use std::time::Duration;
 /// a target lookup could make dictation use the global injection mode instead.
 #[cfg(target_os = "macos")]
 pub(crate) fn run<T: Send + 'static>(
-    app: Option<&tauri::AppHandle>,
+    app: Option<&crate::input_host::AppHandle>,
     timeout: Option<Duration>,
     work: impl FnOnce(objc2::MainThreadMarker) -> T + Send + 'static,
 ) -> Result<T, String> {
@@ -23,7 +23,7 @@ pub(crate) fn run<T: Send + 'static>(
             app.run_on_main_thread(task)
                 .map_err(|err| format!("Main thread dispatch failed: {err}"))
         },
-        move || work(objc2::MainThreadMarker::new().expect("Tauri dispatched off main thread")),
+        move || work(objc2::MainThreadMarker::new().expect("Host dispatched off main thread")),
         timeout,
     )
 }

@@ -2,12 +2,16 @@
 
 mod clipboard;
 mod guard;
+mod options;
+mod outcome;
 mod receipt;
 #[cfg(any(target_os = "windows", test))]
 mod windows_paste;
 
 pub use clipboard::{InjectorError, TextInjectionMode, TextInjector};
 pub use guard::InjectionGuard;
+pub(crate) use options::InjectionOptions;
+pub use outcome::InjectionOutcome;
 use receipt::DispatchTracker;
 pub use receipt::{AttemptIdentity, DispatchOutcome, InjectionReceipt, ResolvedApp};
 
@@ -17,7 +21,7 @@ use std::sync::Mutex;
 /// (the pasteboard focus round-trip's activation dance). Registered once
 /// during app setup; macOS only.
 #[cfg(target_os = "macos")]
-pub(crate) static MAIN_THREAD_APP: std::sync::OnceLock<tauri::AppHandle> =
+pub(crate) static MAIN_THREAD_APP: std::sync::OnceLock<crate::input_host::AppHandle> =
     std::sync::OnceLock::new();
 
 /// Global mutex to prevent concurrent text injections.
@@ -37,7 +41,7 @@ pub fn inject_serialized_with_resolver(
         }
         let guard = guard.for_dispatch()?;
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        crate::post_edit::coordinator::dispatch_boundary();
+        crate::input_host::dispatch_boundary();
         let injector = resolve();
         // Foreground-app lookup may wait on the main thread. Cancellation
         // during that lookup must also prevent native Windows input.
@@ -62,7 +66,7 @@ pub fn inject_serialized_with_receipt(
         }
         let guard = guard.for_dispatch()?;
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        crate::post_edit::coordinator::dispatch_boundary();
+        crate::input_host::dispatch_boundary();
         let (injector, resolved_app) = resolve();
         tracker.resolved_app(resolved_app);
         guard.check_cancelled()?;

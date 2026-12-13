@@ -1,7 +1,9 @@
 //! Shared Windows clipboard snapshot. The capture policy runs in unit tests
 //! on all hosts. Only the handle conversions and OS calls require Win32.
+#[path = "win_clipboard/formats.rs"]
 mod formats;
 #[cfg(target_os = "windows")]
+#[path = "win_clipboard/native.rs"]
 mod native;
 
 use formats::{plan_formats, FormatPlan};

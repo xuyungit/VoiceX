@@ -13,6 +13,7 @@ pub mod hotkey;
 pub mod hud;
 pub mod i18n;
 pub mod injector;
+mod input_host;
 pub mod llm;
 mod logging;
 #[cfg(target_os = "macos")]

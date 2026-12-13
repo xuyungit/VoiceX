@@ -1,8 +1,8 @@
 //! macOS modifier evidence. Only ModifierSample::held decides whether input is
 //! safe. The history is process-wide context, never a per-session key state.
-use core_graphics::event::{CGEventFlags as Flags, CGKeyCode, KeyCode};
+use core_graphics::event::{CGEventFlags as Flags, KeyCode};
 use core_graphics::event_source::CGEventSourceStateID::{
-    self as State, CombinedSessionState, HIDSystemState,
+    CombinedSessionState, HIDSystemState,
 };
 use rdev::Key;
 use std::{
@@ -15,45 +15,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[link(name = "CoreGraphics", kind = "framework")]
-extern "C" {
-    fn CGEventSourceFlagsState(state_id: u32) -> u64;
-    fn CGEventSourceKeyState(state_id: State, key: CGKeyCode) -> bool;
-}
-
-fn flags(state: State) -> Flags {
-    Flags::from_bits_retain(unsafe { CGEventSourceFlagsState(state as u32) })
-}
-
-pub(crate) fn fn_key_down() -> bool {
-    unsafe { CGEventSourceKeyState(HIDSystemState, KeyCode::FUNCTION) }
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct ModifierSample {
-    pub flags: Flags,
-    pub fn_down: bool,
-}
-
-impl ModifierSample {
-    pub fn read(state: State) -> Self {
-        Self {
-            flags: flags(state),
-            fn_down: unsafe { CGEventSourceKeyState(state, KeyCode::FUNCTION) },
-        }
-    }
-
-    pub fn held(self) -> Flags {
-        // Caps Lock is a toggle. Navigation keys can carry SecondaryFn with Fn up.
-        let mut held = self.flags
-            & (Flags::CGEventFlagCommand
-                | Flags::CGEventFlagControl
-                | Flags::CGEventFlagAlternate
-                | Flags::CGEventFlagShift);
-        held.set(Flags::CGEventFlagSecondaryFn, self.fn_down);
-        held
-    }
-}
+#[path = "mac_modifier_sample.rs"]
+mod sample;
+pub(crate) use sample::{fn_key_down, ModifierSample, WaitSamples};
+use sample::{flags, CGEventSourceKeyState};
 
 fn family(key: Key) -> Option<Flags> {
     Some(match key {
@@ -318,26 +283,7 @@ impl History {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct WaitSamples {
-    first: Option<(Instant, Flags)>,
-    last: ModifierSample,
-    polls: u32,
-    changes: u32,
-}
-
 impl WaitSamples {
-    pub fn observe(&mut self, sample: ModifierSample) {
-        let held = sample.held();
-        if self.first.is_none() {
-            self.first = Some((Instant::now(), sample.flags));
-        } else if self.last.held() != held {
-            self.changes += 1;
-        }
-        self.polls += 1;
-        self.last = sample;
-    }
-
     pub fn report(&self, stage: &str, injection_id: Option<uuid::Uuid>) {
         let now = Instant::now();
         let hid = self.last;
