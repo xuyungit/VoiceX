@@ -1,6 +1,6 @@
 [package]
 name = "voicex-gpui"
-version = "0.8.0"
+version = "0.8.1"
 edition = "2024"
 
 [features]
@@ -22,6 +22,8 @@ tray-icon = "0.27"
 rdev = { version = "0.5", features = ["unstable_grab"] }
 symphonia = { version = "0.6", default-features = false, features = ["mp3"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
+# The WebSocket connector needs a rustls provider even without Tauri's HTTP dependencies.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 tokio-socks = "0.5"
 tokio-native-tls = "0.3"
