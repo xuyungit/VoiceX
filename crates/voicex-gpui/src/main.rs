@@ -83,7 +83,7 @@ enum Event {
     PickFile,
     Import(PathBuf),
     EnableHotkey,
-    ReadSelection,
+    ReadSelection(tts::reading::ReadKind),
     ReadStarted(u64, reading::Started),
     ReadTick(u64),
     Captured(u64, Audio),
@@ -102,7 +102,7 @@ enum Event {
     GlobalEscape,
     LoadedStyle(String),
     Inputs(inputs::Action),
-    InputSaved(Result<inputs::Settings, String>),
+    InputSaved(Result<Box<inputs::Settings>, String>),
     HotkeyRecorded(u64, Option<hotkey::Binding>),
     StorageError(String),
     DictationReleased,
@@ -503,7 +503,7 @@ impl Lab {
                 w.refresh();
             })?,
             Event::Inputs(action) => self.input_action(action, cx)?,
-            Event::InputSaved(result) => self.settings_saved(result, cx),
+            Event::InputSaved(result) => self.settings_saved(result.map(|settings| *settings), cx),
             Event::HotkeyRecorded(id, cfg) => self.captured(id, cfg, cx)?,
             Event::LoadedStyle(value) if !self.style_changed => {
                 if value == "classic" || value == "enhanced" {
@@ -540,7 +540,7 @@ impl Lab {
             Event::Preview => self.start(Instant::now(), Source::Preview, cx)?,
             Event::Probe => self.start(Instant::now(), Source::Meter, cx)?,
             Event::EnableHotkey => self.toggle_hotkey(cx),
-            Event::ReadSelection => self.toggle_reading(cx)?,
+            Event::ReadSelection(kind) => self.toggle_reading(kind, cx)?,
             Event::ReadStarted(seq, started) => self.read_tick(seq, Some(started), cx)?,
             Event::ReadTick(seq) if self.session.accepts(seq) => self.read_tick(seq, None, cx)?,
             Event::Press(at)
@@ -759,11 +759,13 @@ impl Lab {
             }
             Event::CopyLatest => {
                 let s = self.shell.read(cx);
-                match s
-                    .pending
-                    .as_ref()
-                    .or_else(|| s.history.as_ref()?.rows.first())
-                {
+                match s.pending.as_ref().or_else(|| {
+                    s.history
+                        .as_ref()?
+                        .rows
+                        .iter()
+                        .find(|r| r.mode != voicex_core::storage::HISTORY_MODE_TRANSLATE_READ)
+                }) {
                     Some(row) => {
                         let text = row.edited_text.as_ref().unwrap_or(&row.text).clone();
                         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));

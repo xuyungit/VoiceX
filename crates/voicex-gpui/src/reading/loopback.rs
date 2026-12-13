@@ -1,0 +1,244 @@
+//! Synthetic selections, a real local HTTP connection and a speech request
+//! recorder. No access to the system selection, clipboard, key store or audio.
+use super::*;
+use crate::tts::read_session::tests::Speech;
+use serde_json::json;
+use std::{net::TcpListener, thread};
+#[path = "../../tests/support/llm.rs"]
+mod server;
+
+fn speak(
+    kind: ReadKind,
+    mut settings: AppSettings,
+    text: &str,
+    progress: Progress,
+    slot: &SessionSlot,
+    backend: &Arc<Speech>,
+    jobs: crossbeam_channel::Sender<Job>,
+) -> Result<TtsCounters, ReadError> {
+    validate_read_settings(kind, Some(&settings)).map_err(ReadError::Stage)?;
+    assert!(!settings.tts_translate_copy_to_clipboard);
+    let request = Request {
+        id: 1,
+        progress,
+        token: slot.claim(),
+        backend: backend.clone(),
+        jobs,
+    };
+    plan_for(kind, &mut settings)
+        .speak(
+            (ReadingSource::Selection, text.into()),
+            &request.token,
+            backend.as_ref(),
+            |source, text| request.stage(&settings, source, text),
+        )
+        .map(Started::counters)
+}
+
+fn respond(listener: &TcpListener, status: u16, text: &str) -> (String, String) {
+    let (mut stream, _) = listener.accept().unwrap();
+    let (_, body) = server::request(&mut stream);
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    let system = messages[0]["content"].as_str().unwrap();
+    let input = messages[1]["content"].as_str().unwrap();
+    assert!(!system.contains("测试术语"));
+    server::reply(
+        &mut stream,
+        status,
+        json!({"choices":[{"message":{"content":text}}]}),
+    );
+    (system.into(), input.into())
+}
+
+#[test]
+fn translation_uses_its_voice_and_saves_only_local_translation_history() {
+    let (server, mut s) = server::setup();
+    s.tts_provider_type = PROVIDER_EDGE.into();
+    s.edge_tts_voice = "normal".into();
+    s.tts_translate_voice_overrides
+        .insert(PROVIDER_EDGE.into(), "english".into());
+    s.enable_llm_correction = false;
+    s.translation_enabled = false;
+    s.tts_preprocess_enabled = true;
+    s.tts_translate_prompt_template = "To {{TARGET_LANGUAGE}}".into();
+    s.tts_translate_save_history = true;
+    let worker = thread::spawn(move || {
+        let pair = respond(&server, 200, "Good morning.");
+        assert_eq!(pair, ("To English".into(), "早上好".into()));
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let (bus, events) = async_channel::unbounded();
+    let jobs = crate::dictation::worker(bus, dir.path().into(), Default::default());
+    let backend = Arc::new(Speech::default());
+    let delta = speak(
+        ReadKind::Translate,
+        s,
+        "早上好",
+        Progress::new(ReadKind::Translate),
+        &SessionSlot::default(),
+        &backend,
+        jobs.clone(),
+    )
+    .unwrap();
+    worker.join().unwrap();
+    let req = backend.requests.lock().unwrap().pop().unwrap();
+    assert_eq!(req.voice.as_deref(), Some("english"));
+    assert_eq!(req.text, "Good morning.");
+    assert_eq!(
+        (delta.translate_count, delta.llm_count, delta.characters),
+        (1, 1, 13)
+    );
+    jobs.send(Job::ReadUsage(delta)).unwrap();
+    jobs.send(Job::Quit).unwrap();
+    let mut latest = None;
+    loop {
+        match events.recv_blocking().unwrap() {
+            Event::History(h) => latest = Some(h),
+            Event::DictationReleased => break,
+            Event::StorageError(e) => panic!("{e}"),
+            _ => {}
+        }
+    }
+    let h = latest.unwrap();
+    assert_eq!(h.rows.len(), 1);
+    let row = &h.rows[0];
+    assert_eq!(row.mode, voicex_core::storage::HISTORY_MODE_TRANSLATE_READ);
+    assert_eq!(row.original_text.as_deref(), Some("早上好"));
+    assert_eq!(row.text, req.text);
+    assert_eq!(row.llm_model_name.as_deref(), Some("OpenAI / fixture"));
+    assert!(row.audio_path.is_none() && row.asr_model_name.is_none());
+    assert_eq!(
+        (h.totals.total_recording_count, h.totals.tts.translate_count),
+        (0, 1)
+    );
+}
+
+#[test]
+fn only_ordinary_reading_can_continue_after_a_model_error() {
+    let (server, mut s) = server::setup();
+    s.tts_preprocess_enabled = true;
+    s.tts_preprocess_prompt_template = "Make speakable".into();
+    let worker = thread::spawn(move || {
+        let (system, raw) = respond(&server, 200, "三公斤");
+        assert_eq!((system, raw), ("Make speakable".into(), "3 kg".into()));
+        for _ in 0..3 {
+            respond(&server, 401, "private failure");
+        }
+    });
+    let (jobs, rx) = crossbeam_channel::unbounded();
+    let backend = Arc::new(Speech::default());
+    let run = |kind, text| {
+        speak(
+            kind,
+            s.clone(),
+            text,
+            Progress::new(kind),
+            &SessionSlot::default(),
+            &backend,
+            jobs.clone(),
+        )
+    };
+    assert_eq!(run(ReadKind::Read, "3 kg").unwrap().llm_count, 1);
+    assert_eq!(run(ReadKind::Read, "原文").unwrap().llm_count, 0);
+    assert!(matches!(
+        run(ReadKind::Translate, "原文"),
+        Err(ReadError::Stage(LlmStageError::Failed(_)))
+    ));
+    assert!(matches!(
+        run(ReadKind::Summary, "|数据|内容|"),
+        Err(ReadError::Stage(LlmStageError::Summary("summary_failed")))
+    ));
+    worker.join().unwrap();
+    let requests = backend.requests.lock().unwrap();
+    assert_eq!(
+        requests.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(),
+        ["三公斤", "原文"]
+    );
+    assert!(rx.is_empty());
+}
+
+#[test]
+fn summary_bypasses_prose_and_merges_all_parts_after_a_context_rejection() {
+    let (server, mut s) = server::setup();
+    s.tts_summary_max_chars = 0;
+    let worker = thread::spawn(move || {
+        let (_, raw) = respond(&server, 413, "too long");
+        assert!(raw.chars().count() >= 2000);
+        let (_, part) = respond(&server, 200, "甲");
+        assert!(part.starts_with("Document part 1/2"));
+        let (_, part) = respond(&server, 200, "乙");
+        assert!(part.starts_with("Document part 2/2"));
+        let (_, merge) = respond(&server, 200, "完整概要。");
+        assert!(merge.contains("甲") && merge.contains("乙"));
+    });
+    let (jobs, rx) = crossbeam_channel::unbounded();
+    let backend = Arc::new(Speech::default());
+    let run = |text| {
+        speak(
+            ReadKind::Summary,
+            s.clone(),
+            text,
+            Progress::new(ReadKind::Summary),
+            &SessionSlot::default(),
+            &backend,
+            jobs.clone(),
+        )
+    };
+    let short = run("今天下午开会。").unwrap();
+    assert_eq!((short.summary_count, short.llm_count), (1, 0));
+    let long = run(&"甲".repeat(2400)).unwrap();
+    worker.join().unwrap();
+    assert_eq!((long.summary_count, long.llm_count), (1, 4));
+    let requests = backend.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].text, "今天下午开会。");
+    assert_eq!(requests[1].text, "完整概要。");
+    assert!(rx.is_empty());
+}
+
+#[test]
+fn escape_during_processing_keeps_the_speaker_and_history_idle() {
+    for kind in KINDS {
+        let (listener, mut s) = server::setup();
+        s.tts_preprocess_enabled = true;
+        let slot = SessionSlot::default();
+        let stop = slot.clone();
+        let progress = Progress::new(kind);
+        let hud_phase = progress.clone();
+        let worker = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            server::request(&mut stream);
+            let mut hud = HudSharedState::new();
+            hud.presentation = HudPresentation::Caption;
+            hud_phase.update(&mut hud);
+            assert_eq!(
+                hud.raw_display_text(),
+                match kind {
+                    ReadKind::Read => "正在整理文本…",
+                    ReadKind::Translate => "正在翻译…",
+                    ReadKind::Summary => "正在生成概要…",
+                }
+            );
+            stop.release();
+            use std::io::Read;
+            let mut buf = [0; 1];
+            let closed = stream.read(&mut buf);
+            assert!(
+                matches!(closed, Ok(0))
+                    || closed.is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionReset)
+            );
+        });
+        let backend = Arc::new(Speech::default());
+        let (jobs, rx) = crossbeam_channel::unbounded();
+        let start = Instant::now();
+        assert!(matches!(
+            speak(kind, s, "|数据|内容|", progress, &slot, &backend, jobs),
+            Err(ReadError::Cancelled)
+        ));
+        assert!(start.elapsed() < std::time::Duration::from_secs(3));
+        worker.join().unwrap();
+        assert!(backend.requests.lock().unwrap().is_empty());
+        assert!(rx.is_empty());
+    }
+}

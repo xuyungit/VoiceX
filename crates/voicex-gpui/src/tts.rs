@@ -30,4 +30,13 @@ pub mod read_session;
 #[path = "../../../src-tauri/src/tts/reading.rs"]
 pub mod reading;
 
+#[path = "../../../src-tauri/src/tts/reading_llm.rs"]
+pub mod llm_stage;
+#[path = "../../../src-tauri/src/tts/summary.rs"]
+pub mod summary;
+#[path = "../../../src-tauri/src/tts/text_stage.rs"]
+pub mod text_stage;
+
 use crate::runtime;
+pub use voicex_core::settings::Detail;
+use voicex_core::{llm, ui_locale};

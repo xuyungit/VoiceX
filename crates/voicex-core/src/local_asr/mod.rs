@@ -200,28 +200,9 @@ impl Recognizer {
 /// The same uncommitted history candidate for local and streaming dictation.
 pub fn dictation_record(text: String, duration_ms: i64, model: String) -> HistoryRecord {
     HistoryRecord {
-        id: uuid::Uuid::new_v4().to_string(),
-        timestamp: chrono::Utc::now().to_rfc3339(),
-        text,
-        original_text: None,
-        ai_correction_applied: false,
-        llm_invoked: false,
-        mode: "assistant_raw".into(),
         duration_ms,
-        audio_path: None,
-        is_final: true,
-        error_code: 0,
-        error_message: None,
-        source_device_id: None,
-        source_device_name: None,
         asr_model_name: Some(model),
-        llm_model_name: None,
-        edited_text: None,
-        target_app_platform: None,
-        target_app_key: None,
-        target_app_name: None,
-        has_edit_conflict: false,
-        active_edit_id: None,
+        ..HistoryRecord::text_result(text, "assistant_raw")
     }
 }
 

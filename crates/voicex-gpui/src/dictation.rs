@@ -22,6 +22,7 @@ pub enum Job {
     Warm(u64),
     Recognize(Turn, Input),
     Save(Box<HistoryRecord>),
+    Read(crate::reading::Request),
     ReadUsage(voicex_core::storage::TtsCounters),
     Style(&'static str),
     SetInput(inputs::Edit),
@@ -190,7 +191,11 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
             .as_ref()
             .map_err(|e| e.to_string())
             .and_then(|db| db.get_settings().map_err(|e| e.to_string()))
-            .inspect(|settings| send(Event::InputSaved(inputs::Settings::try_from(settings))));
+            .inspect(|settings| {
+                send(Event::InputSaved(
+                    inputs::Settings::try_from(settings).map(Box::new),
+                ))
+            });
         let output = prefs.as_ref().ok().cloned().map(output::Settings::from);
         let mut polisher = prefs.as_ref().ok().map(Polisher::new);
         if let Err(error) = &prefs {
@@ -237,7 +242,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                         prefs = Ok(saved);
                         Ok(inputs)
                     });
-                    send(Event::InputSaved(result));
+                    send(Event::InputSaved(result.map(Box::new)));
                 }
                 Job::Deliver(id, mut row, cancel) => {
                     let result = match &output {
@@ -286,6 +291,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                         Err(e) => send(Event::Failed(id, e.to_string())),
                     }
                 }
+                Job::Read(request) => request.start(bus.clone(), prefs.as_ref().ok().cloned()),
                 Job::ReadUsage(delta) => {
                     if let Ok(db) = &db {
                         match db
@@ -305,7 +311,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                     {
                         Ok(_) => refresh(),
                         Err(e) => send(Event::StorageError(format!(
-                            "听写未保存，请先复制结果 · {e}"
+                            "记录未保存，请先复制结果 · {e}"
                         ))),
                     }
                 }
@@ -400,12 +406,24 @@ mod tests {
         assert!(matches!(next(), Event::InputSaved(Ok(_))));
         assert!(matches!(next(), Event::History(_)));
         let chord = crate::hotkey::Binding::from_storage("311|4608|0").unwrap();
-        use crate::{inputs::Shortcut, reading::Engine};
+        use crate::{
+            inputs::Shortcut,
+            reading::Engine,
+            tts::{Detail, reading::ReadKind},
+        };
         let read = crate::hotkey::Binding::new('K' as u32, 0x1000, false);
+        let summary = crate::hotkey::Binding::new('S' as u32, 0x1000, false);
         for edit in [
-            Edit::Hotkey(Shortcut::Read, Some(read.clone())),
+            Edit::Hotkey(Shortcut::Reading(ReadKind::Summary), Some(summary.clone())),
+            Edit::Hotkey(Shortcut::Reading(ReadKind::Read), Some(read.clone())),
             Edit::Provider(Engine::Edge),
             Edit::Voice(Engine::Edge, "synthetic-voice".into()),
+            Edit::TranslateVoice("translated-voice".into()),
+            Edit::Target("ja".into()),
+            Edit::Preprocess(true),
+            Edit::Detail(Detail::Detailed),
+            Edit::TranslateHistory(false),
+            Edit::TranslateCopy(true),
             Edit::Rate(Engine::Edge, 0.75),
             Edit::ReadClipboard(false),
             Edit::Captions(false),
@@ -422,7 +440,7 @@ mod tests {
             assert!(matches!(next(), Event::InputSaved(Ok(_))));
         }
         jobs.send(Job::SetInput(Edit::Hotkey(
-            Shortcut::Read,
+            Shortcut::Reading(ReadKind::Read),
             Some(chord.clone()),
         )))
         .unwrap();
@@ -444,6 +462,16 @@ mod tests {
         assert_eq!(saved.qwen_asr_api_key, "test-asr-only");
         assert_eq!(input.binding, chord);
         assert_eq!(input.read.binding, read);
+        assert_eq!(input.read.key(ReadKind::Summary), Some(&summary));
+        assert_eq!(input.read.detail, Detail::Detailed);
+        assert_eq!(input.read.target, "ja");
+        assert_eq!(
+            input.read.voice_override.as_deref(),
+            Some("translated-voice")
+        );
+        assert!(
+            input.read.preprocess && input.read.copy_translation && !input.read.save_translation
+        );
         assert_eq!(
             input.read.plan.request.voice.as_deref(),
             Some("synthetic-voice")

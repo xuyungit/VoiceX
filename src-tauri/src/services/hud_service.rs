@@ -83,41 +83,7 @@ pub struct HudService {
     snapshot: Arc<Mutex<HudSnapshot>>,
 }
 
-/// What a selected-text read is doing, as the HUD shows it.
-///
-/// The two phases exist because a cloud provider takes 300–700 ms to produce
-/// its first audio (plan §5.4). Without something on screen, that gap is
-/// indistinguishable from the hotkey not having worked at all.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReadingPhase {
-    /// Reading the selection and waiting for the engine's first audio.
-    Preparing,
-    /// The LLM stage (translation or preprocessing) is in flight. Shown
-    /// distinctly because it is the one wait that can run for seconds.
-    Translating,
-    Summarizing,
-    Extracting(usize, usize),
-    Merging,
-    Short,
-    /// Audio is actually coming out.
-    Speaking,
-}
-
-impl ReadingPhase {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ReadingPhase::Preparing => "preparing",
-            ReadingPhase::Translating => "translating",
-            ReadingPhase::Summarizing => "summarizing",
-            ReadingPhase::Extracting(..) => "extracting",
-            ReadingPhase::Merging => "merging",
-            ReadingPhase::Short => "short",
-            ReadingPhase::Speaking => "speaking",
-        }
-    }
-}
-
-pub use crate::tts::reading::{ReadKind as ReadingKind, ReadingSource};
+pub use crate::tts::reading::{ReadKind as ReadingKind, ReadingPhase, ReadingSource};
 
 #[derive(Default)]
 struct HudSnapshot {

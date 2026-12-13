@@ -32,7 +32,18 @@ pub mod volcengine;
 
 mod piece;
 mod read_session;
+mod text_stage;
 pub(crate) mod reading;
+use crate::{llm, ui_locale};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Detail {
+    Brief,
+    Standard,
+    Detailed,
+}
+
 use crate::commands::settings::AppSettings;
 use crate::storage::TtsCounters;
 pub use controller::TtsController;

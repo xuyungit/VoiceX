@@ -17,28 +17,7 @@ pub(crate) use crate::llm::dictation::CorrectionRequest;
 #[cfg(test)]
 use crate::llm::{LLMApiMode, LLMProviderType, ReasoningChoice};
 
-/// `tts_llm_provider_key` value meaning "whatever the LLM page has active".
-pub const LLM_PROVIDER_FOLLOW: &str = "follow";
-
-/// The settings as the LLM layer should see them for provider `key`.
-///
-/// `follow` (or an empty key) is the LLM page's own selection, returned as-is.
-/// Any other key — a provider name or `custom:<id>` — is applied onto a copy
-/// exactly the way the LLM page would apply it, so `build_llm_config_from_settings`
-/// and `HistoryService::resolve_llm_model_name` both see the same provider
-/// without either learning about the reading feature.
-pub fn settings_for_llm_key<'a>(
-    settings: &'a AppSettings,
-    key: &str,
-) -> std::borrow::Cow<'a, AppSettings> {
-    let key = key.trim();
-    if key.is_empty() || key == LLM_PROVIDER_FOLLOW {
-        return std::borrow::Cow::Borrowed(settings);
-    }
-    let mut selected = settings.clone();
-    crate::commands::settings::apply_llm_provider_selection(&mut selected, key);
-    std::borrow::Cow::Owned(selected)
-}
+pub use crate::llm::dictation::{build_llm_config_for_key, settings_for_llm_key, LLM_PROVIDER_FOLLOW};
 
 /// The LLM configuration a dictation may call with these settings, or `None`
 /// when neither correction nor translation can run. Decides whether a
@@ -49,10 +28,6 @@ pub fn dictation_llm_config(settings: &AppSettings) -> Option<LLMConfig> {
     }
     let config = build_llm_config_from_settings(settings);
     config.is_valid().then_some(config)
-}
-
-pub fn build_llm_config_for_key(settings: &AppSettings, key: &str) -> LLMConfig {
-    build_llm_config_from_settings(&settings_for_llm_key(settings, key))
 }
 
 #[derive(Debug, Clone)]

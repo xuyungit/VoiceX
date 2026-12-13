@@ -57,12 +57,7 @@ pub fn translate_voice_key(settings: &AppSettings) -> String {
 /// or blank override keeps the reading voice.
 pub(super) fn apply_translate_voice_override(settings: &mut AppSettings) -> Option<String> {
     let key = translate_voice_key(settings);
-    let voice = settings
-        .tts_translate_voice_overrides
-        .get(&key)
-        .map(|v| v.trim())
-        .filter(|v| !v.is_empty())?
-        .to_owned();
+    let voice = crate::tts::reading::translation_voice(settings, &key)?.to_owned();
     provider_voice_slot(settings).clone_from(&voice);
     Some(voice)
 }

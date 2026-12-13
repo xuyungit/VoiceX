@@ -3,78 +3,85 @@ use super::*;
 use crate::{
     hotkey,
     inputs::{Action, Edit, Shortcut},
-    reading::{Engine, Preferences},
+    reading::{Engine, KINDS, Preferences},
+    tts::{Detail, llm_stage::LANGUAGES, reading::ReadKind},
 };
 
 impl Shell {
-    pub(super) fn read_section(&self, locked: bool, read: &Preferences) -> gpui_kit::Div {
+    fn read_shortcut(&self, locked: bool, read: &Preferences, kind: ReadKind) -> gpui_kit::Div {
         let pane = &self.inputs;
-        let capturing = matches!(pane.capture, Some((_, Shortcut::Read)));
+        let which = Shortcut::Reading(kind);
+        let capturing = pane.capture.is_some_and(|(_, key)| key == which);
+        let binding = read.key(kind);
         let label = if capturing {
             "请按下热键…".into()
         } else {
-            hotkey::label(&read.binding)
+            binding
+                .map(hotkey::label)
+                .unwrap_or_else(|| "未设置".into())
         };
-        let active = pane.read_enabled;
-        let stop = self.stage == Stage::Active(Source::Reading);
-        let key = line().child(div().text_sm().child("朗读热键")).child(
+        let active = pane.read_enabled.contains(&kind);
+        let toggle = self
+            .button(
+                format!("enable-{}", kind.as_str()),
+                if active {
+                    "关闭热键"
+                } else {
+                    "启用热键"
+                },
+                move || Event::Inputs(Action::ToggleReading(kind)),
+            )
+            .disabled(locked || binding.is_none());
+        let reset = match kind {
+            ReadKind::Read => binding == Some(&hotkey::Binding::default_read_selection()),
+            ReadKind::Translate => binding == Some(&hotkey::Binding::default_translate_selection()),
+            ReadKind::Summary => binding.is_none(),
+        };
+        line().child(div().text_sm().child(kind.label())).child(
             div()
                 .flex()
-                .gap_2()
                 .items_center()
+                .gap_2()
                 .child(div().text_sm().text_color(rgb(0x9bcaff)).child(label))
                 .child(
                     self.button(
-                        "record-read",
+                        format!("capture-{}", kind.as_str()),
                         if capturing { "取消" } else { "录制热键" },
-                        || Event::Inputs(Action::Capture(Shortcut::Read)),
+                        move || Event::Inputs(Action::Capture(which)),
                     )
                     .disabled(locked && !capturing),
                 )
                 .child(
-                    self.edit("reset-read", "恢复默认", Edit::Hotkey(Shortcut::Read, None))
-                        .ghost()
-                        .disabled(
-                            locked || read.binding == hotkey::Binding::default_read_selection(),
-                        ),
-                ),
-        );
-        let toggle = self
-            .button(
-                "enable-read",
-                if stop {
-                    "停止朗读"
-                } else if active {
-                    "关闭朗读热键"
-                } else {
-                    "启用朗读热键"
-                },
-                if stop {
-                    || Event::Cancel
-                } else {
-                    || Event::Inputs(Action::ToggleReading)
-                },
-            )
-            .disabled(locked && !stop);
-        let mut body = section()
-            .flex_shrink_0()
-            .child(
-                line()
-                    .child(
-                        div()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child("选中文字朗读"),
+                    self.edit(
+                        format!("reset-{}", kind.as_str()),
+                        if kind == ReadKind::Summary {
+                            "清除"
+                        } else {
+                            "恢复默认"
+                        },
+                        Edit::Hotkey(which, None),
                     )
-                    .child(if active {
-                        toggle.primary()
-                    } else {
-                        toggle.secondary()
-                    }),
-            )
-            .child(key)
-            .child(hint(
-                "切到其他应用，选中文字后按一次朗读。再按一次或 Esc 停止。请与正式版错开热键。",
-            ));
+                    .ghost()
+                    .disabled(locked || reset),
+                )
+                .child(if active {
+                    toggle.primary()
+                } else {
+                    toggle.secondary()
+                }),
+        )
+    }
+
+    pub(super) fn read_section(&self, locked: bool, read: &Preferences) -> gpui_kit::Div {
+        let pane = &self.inputs;
+        let mut body = section().flex_shrink_0()
+            .child(line()
+                .child(div().font_weight(gpui_kit::FontWeight::SEMIBOLD).child("选中文字朗读"))
+                .when(self.stage == Stage::Active(Source::Reading), |v| v.child(
+                    self.button("stop-read", "停止朗读", || Event::Cancel))))
+            .children(KINDS.into_iter().map(|kind| self.read_shortcut(locked,read,kind)))
+            .child(hint("切到其他应用选中文字后按热键，再按或 Esc 停止。请与正式版错开热键。"))
+            .child(hint("朗读前整理、翻译和生成概要会把正文发给所选模型。开启剪贴板朗读后，正文也可能来自剪贴板。"));
         let select = |engine: Engine, name: &'static str| {
             let b = self
                 .edit(engine.id(), name, Edit::Provider(engine))
@@ -105,30 +112,34 @@ impl Shell {
         let plan = &read.plan;
         let say = !cloud && plan.request.voice.is_none();
         let current = plan.request.voice.as_deref().unwrap_or("系统默认");
-        let name = pane
-            .voices
-            .as_ref()
-            .and_then(|list| list.iter().find(|v| v.id == current))
-            .map(|v| v.name.as_str())
-            .unwrap_or(current);
-        let bus = self.bus.clone();
-        let list = Button::new("list-voices")
-            .label(if pane.loading.is_some() {
-                "加载中…"
-            } else if pane.voices_open {
-                "收起"
-            } else if cloud && pane.voices.is_none() {
-                "获取在线音色"
-            } else {
-                "选择音色"
-            })
-            .disabled(locked || pane.loading.is_some())
-            .on_click(move |_, _, _| {
-                let _ = bus.try_send(Event::Inputs(Action::ListVoices(engine)));
-            });
-        body = body.child(
+        let voice_line = |translate: bool, title: &'static str, value: &str| {
+            let name = pane
+                .voices
+                .as_ref()
+                .and_then(|list| list.iter().find(|v| v.id == value))
+                .map(|v| v.name.as_str())
+                .unwrap_or(value);
+            let list = self
+                .button(
+                    if translate {
+                        "translation-voices"
+                    } else {
+                        "list-voices"
+                    },
+                    if pane.loading.is_some() {
+                        "加载中…"
+                    } else if pane.voices_open && pane.translate_voices == translate {
+                        "收起"
+                    } else if cloud && pane.voices.is_none() {
+                        "获取在线音色"
+                    } else {
+                        "选择音色"
+                    },
+                    move || Event::Inputs(Action::ListVoices(engine, translate)),
+                )
+                .disabled(locked || pane.loading.is_some());
             line()
-                .child(div().text_sm().child("音色"))
+                .child(div().text_sm().child(title))
                 .child(
                     div()
                         .flex_1()
@@ -138,20 +149,40 @@ impl Shell {
                         .text_color(rgb(0x9bcaff))
                         .child(name.to_owned()),
                 )
-                .child(list),
-        );
+                .child(list)
+        };
+        body = body
+            .child(voice_line(false, "朗读音色", current))
+            .child(voice_line(
+                true,
+                "翻译音色",
+                read.voice_override.as_deref().unwrap_or("跟随朗读音色"),
+            ));
         if pane.voices_open
             && let Some(voices) = &pane.voices
         {
+            let translate = pane.translate_voices;
+            let selected = if translate {
+                read.voice_override.as_deref()
+            } else {
+                Some(current)
+            };
+            let set = |voice| {
+                if translate {
+                    Edit::TranslateVoice(voice)
+                } else {
+                    Edit::Voice(engine, voice)
+                }
+            };
             let buttons = voices.iter().enumerate().map(|(i, voice)| {
                 let b = self
                     .edit(
                         format!("voice-{i}"),
                         format!("{} · {}", voice.name, voice.language),
-                        Edit::Voice(engine, voice.id.clone()),
+                        set(voice.id.clone()),
                     )
                     .disabled(locked);
-                if voice.id == current {
+                if selected == Some(voice.id.as_str()) {
                     b.primary()
                 } else {
                     b.secondary()
@@ -165,12 +196,16 @@ impl Shell {
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .when(!cloud, |v| {
+                    .when(!cloud || translate, |v| {
                         v.child(
                             self.edit(
                                 "default-voice",
-                                "系统默认",
-                                Edit::Voice(engine, String::new()),
+                                if translate {
+                                    "跟随朗读音色"
+                                } else {
+                                    "系统默认"
+                                },
+                                set(String::new()),
                             )
                             .disabled(locked),
                         )
@@ -215,6 +250,11 @@ impl Shell {
                     ),
             ),
         );
+        body = body.when(say, |d| {
+            d.child(hint(
+                "系统默认声音只显示朗读图标。选定具体音色后可显示逐句字幕。",
+            ))
+        });
         let option = |id: &'static str, text: &'static str, value: bool, change: Edit| {
             let b = self
                 .edit(id, if value { "已开启" } else { "已关闭" }, change)
@@ -225,12 +265,7 @@ impl Shell {
                 b.secondary()
             })
         };
-        body.when(say, |d| {
-            d.child(hint(
-                "系统默认声音只显示朗读图标。选定具体音色后可显示逐句字幕。",
-            ))
-        })
-        .when(!say, |d| {
+        body.when(!say || read.voice_override.is_some(), |d| {
             d.child(option(
                 "captions",
                 "朗读字幕",
@@ -249,6 +284,90 @@ impl Shell {
             "没有可读选区时朗读剪贴板",
             plan.clipboard,
             Edit::ReadClipboard(!plan.clipboard),
+        ))
+        .child(
+            div()
+                .mt_2()
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .child("朗读文本处理"),
+        )
+        .child(hint(match &read.model {
+            Some(model) => format!("使用 {model} · 独立于听写润色开关"),
+            None => "请在「润色与翻译」保存模型和密钥。无需开启听写润色。".into(),
+        }))
+        .child(option(
+            "preprocess",
+            "普通朗读前整理文字",
+            read.preprocess,
+            Edit::Preprocess(!read.preprocess),
+        ))
+        .child(hint("保留原意并整理格式，整理失败时直接读原文。"))
+        .child(div().text_sm().child("翻译目标语言"))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .children(LANGUAGES.iter().map(|&(code, _)| {
+                    let name = match code {
+                        "zh-CN" => "简体中文",
+                        "zh-TW" => "繁体中文",
+                        "en" => "英语",
+                        "ja" => "日语",
+                        "ko" => "韩语",
+                        "fr" => "法语",
+                        "de" => "德语",
+                        "es" => "西班牙语",
+                        "ru" => "俄语",
+                        "pt" => "葡萄牙语",
+                        _ => code,
+                    };
+                    let b = self
+                        .edit(format!("target-{code}"), name, Edit::Target(code.into()))
+                        .disabled(locked);
+                    if read.target == code {
+                        b.primary()
+                    } else {
+                        b.secondary()
+                    }
+                })),
+        )
+        .child(option(
+            "translate-history",
+            "原文和译文保存到 Lab 历史",
+            read.save_translation,
+            Edit::TranslateHistory(!read.save_translation),
+        ))
+        .child(option(
+            "translate-copy",
+            "用译文替换剪贴板内容",
+            read.copy_translation,
+            Edit::TranslateCopy(!read.copy_translation),
+        ))
+        .child(
+            line().child(div().text_sm().child("概要详略")).child(
+                div().flex().gap_2().children(
+                    [
+                        (Detail::Brief, "简短"),
+                        (Detail::Standard, "标准"),
+                        (Detail::Detailed, "详细"),
+                    ]
+                    .into_iter()
+                    .map(|(detail, label)| {
+                        let b = self
+                            .edit(format!("summary-{label}"), label, Edit::Detail(detail))
+                            .disabled(locked);
+                        if read.detail == detail {
+                            b.primary()
+                        } else {
+                            b.secondary()
+                        }
+                    }),
+                ),
+            ),
+        )
+        .child(hint(
+            "普通短文直接朗读。长文、表格等先生成概要，生成失败时停止朗读。",
         ))
     }
 }

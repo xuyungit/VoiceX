@@ -11,9 +11,12 @@ use super::aliyun::{AliyunBackend, AliyunConfig};
 use super::azure::{AzureBackend, AzureConfig};
 use super::deepseek::DeepSeekBackend;
 use super::edge::EdgeBackend;
-use super::llm_stage::{self, LlmStageError};
+use super::llm_stage::LlmStageError;
+#[cfg(test)]
+use super::text_stage::stage_text;
+use super::text_stage::{prepare_text, validate_read_settings};
 use super::mimo::{MimoBackend, MimoConfig};
-use super::read_session::{read_action, ReadAction, ReadError, ReadPlan, StagedText, Started};
+use super::read_session::{read_action, ReadAction, ReadError, ReadPlan, Started};
 pub use super::reading::ReadKind;
 use super::reading::{
     lingers_after_read, next_caption, uses_say_voice, ReadingSource, HUD_ERROR_LINGER_MS,
@@ -28,7 +31,7 @@ use crate::commands::settings::AppSettings;
 use crate::selection::SelectionTarget;
 use crate::services::history_service::{HistoryService, HISTORY_MODE_TRANSLATE_READ};
 use crate::services::hud_service::{HudPresentation, HudService, ReadingPhase};
-use crate::services::llm_service::{build_llm_config_for_key, settings_for_llm_key};
+use crate::services::llm_service::settings_for_llm_key;
 
 mod voice;
 use voice::apply_translate_voice_override;
@@ -833,15 +836,16 @@ impl TtsController {
                         if source == ReadingSource::Clipboard {
                             from_clipboard.store(true, Ordering::SeqCst);
                         }
-                        let original = (kind == ReadKind::Translate).then(|| text.clone());
-                        let staged =
-                            stage_text(kind, settings.as_ref(), text, &token, &stage_phase)?;
-                        if !token.is_cancelled() {
-                            if let (Some(settings), Some(original)) = (&settings, original) {
-                                retain_translation(settings, &original, &staged.text, &app);
-                            }
-                        }
-                        Ok(staged)
+                        prepare_text(
+                            kind,
+                            settings.as_ref(),
+                            text,
+                            &token,
+                            &stage_phase,
+                            |settings, original, translated| {
+                                save_translation(settings, original, translated, &app)
+                            },
+                        )
                     },
                 );
                 let code = match result {
@@ -867,142 +871,24 @@ impl TtsController {
     }
 }
 
-/// Translation requires the reading feature's selected LLM, even when the
-/// dictation LLM switch is off. Plain reading can proceed without one.
-fn validate_read_settings(kind: ReadKind, settings: Option<&AppSettings>) -> Result<(), LlmStageError> {
-    if kind == ReadKind::Translate {
-        let settings = settings.ok_or(LlmStageError::NotConfigured)?;
-        if !build_llm_config_for_key(settings, &settings.tts_llm_provider_key).is_valid() {
-            return Err(LlmStageError::NotConfigured);
-        }
-    }
-    Ok(())
-}
-
-/// Run the LLM stage the kind calls for, or pass the text through.
-///
-/// Translate needs the stage to succeed: there is nothing sensible to say in
-/// the wrong language. Preprocessing is best-effort by design (requirements
-/// doc §4.3): its failure is logged by the stage and the raw text is read,
-/// because "read this" still has an answer without the cleanup.
-fn stage_text(
-    kind: ReadKind,
-    settings: Option<&AppSettings>,
-    text: String,
-    token: &super::CancelToken,
-    stage_phase: &Mutex<ReadingPhase>,
-) -> Result<StagedText, LlmStageError> {
-    match kind {
-        ReadKind::Summary => {
-            if token.is_cancelled() {
-                return Err(LlmStageError::Cancelled);
-            }
-            let settings = settings.ok_or(LlmStageError::Summary("summary_not_configured"))?;
-            if super::summary::direct(&text) {
-                *stage_phase.lock().unwrap() = ReadingPhase::Short;
-                return Ok(StagedText::plain(text));
-            }
-            let (text, llm_calls) = super::summary::generate(settings, &text, token, stage_phase)?;
-            Ok(StagedText { text, llm_calls })
-        }
-        ReadKind::Translate => {
-            let Some(settings) = settings else {
-                log_event(
-                    "speak_err",
-                    &[("error", "settings_unavailable".to_string())],
-                );
-                return Err(LlmStageError::NotConfigured);
-            };
-            let prompt = llm_stage::fill_translate_prompt(
-                &settings.tts_translate_prompt_template,
-                &settings.tts_translate_source_language,
-                &settings.tts_translate_target_language,
-            );
-            let config = build_llm_config_for_key(settings, &settings.tts_llm_provider_key);
-            run_stage("translate", config, &prompt, &text, token, stage_phase).map(|translated| {
-                StagedText {
-                    text: translated,
-                    llm_calls: 1,
-                }
-            })
-        }
-        ReadKind::Read => {
-            let Some(settings) = settings.filter(|s| s.tts_preprocess_enabled) else {
-                return Ok(StagedText::plain(text));
-            };
-            let config = build_llm_config_for_key(settings, &settings.tts_llm_provider_key);
-            match run_stage(
-                "preprocess",
-                config,
-                &settings.tts_preprocess_prompt_template,
-                &text,
-                token,
-                stage_phase,
-            ) {
-                Ok(cleaned) => Ok(StagedText {
-                    text: cleaned,
-                    llm_calls: 1,
-                }),
-                Err(LlmStageError::Cancelled) => Err(LlmStageError::Cancelled),
-                Err(_) => Ok(StagedText::plain(text)),
-            }
-        }
-    }
-}
-
-fn run_stage(
-    stage: &str,
-    config: crate::llm::LLMConfig,
-    prompt: &str,
-    text: &str,
-    token: &super::CancelToken,
-    stage_phase: &Mutex<ReadingPhase>,
-) -> Result<String, LlmStageError> {
-    *stage_phase.lock().unwrap() = ReadingPhase::Translating;
-    let started = std::time::Instant::now();
-    let result = llm_stage::run_llm_stage(config, prompt, text, token);
-    *stage_phase.lock().unwrap() = ReadingPhase::Preparing;
-    llm_stage::log_stage_result(
-        stage,
-        text.chars().count(),
-        started.elapsed().as_millis(),
-        &result,
+fn save_translation(settings: &AppSettings, source: String, translated: &str, app: &AppHandle) {
+    let llm_model_name = HistoryService::resolve_llm_model_name(&settings_for_llm_key(
+        settings,
+        &settings.tts_llm_provider_key,
+    ));
+    HistoryService::new().persist(
+        translated.to_string(),
+        Some(source),
+        true,
+        true,
+        HISTORY_MODE_TRANSLATE_READ.to_string(),
+        None,
+        None,
+        None,
+        llm_model_name,
+        Some(app.clone()),
     );
-    result
-}
-
-/// Keep the translation where the settings say to: the clipboard, history,
-/// both or neither. Runs before speech starts so the text is there even if
-/// the user stops the read a second in.
-fn retain_translation(settings: &AppSettings, source: &str, translated: &str, app: &AppHandle) {
-    if settings.tts_translate_copy_to_clipboard {
-        match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(translated)) {
-            Ok(()) => log_event(
-                "translate_clipboard",
-                &[("chars", translated.chars().count().to_string())],
-            ),
-            Err(err) => log_event("translate_clipboard_err", &[("detail", err.to_string())]),
-        }
-    }
-    if settings.tts_translate_save_history {
-        let llm_model_name = HistoryService::resolve_llm_model_name(&settings_for_llm_key(
-            settings,
-            &settings.tts_llm_provider_key,
-        ));
-        HistoryService::new().persist(
-            translated.to_string(),
-            Some(source.to_string()),
-            true,
-            true,
-            HISTORY_MODE_TRANSLATE_READ.to_string(),
-            None,
-            None,
-            None,
-            llm_model_name,
-            Some(app.clone()),
-        );
-        log_event("translate_history", &[]);
-    }
+    log_event("translate_history", &[]);
 }
 
 /// Count one read, once it is over.

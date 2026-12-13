@@ -4,7 +4,7 @@ use crate::settings::{AppSettings, CustomLlmEndpoint, ReplacementRule};
 #[path = "../../../../src-tauri/src/llm/client.rs"]
 #[allow(
     dead_code,
-    reason = "The reading and retry APIs are only used by the original host."
+    reason = "Some retry and document rendering APIs are only used by the original host."
 )]
 mod client;
 #[path = "../../../../src-tauri/src/llm/config.rs"]
@@ -27,15 +27,19 @@ mod reasoning;
 mod timeout;
 
 pub use config::{default_gemini_base_url, LLMApiMode, LLMConfig, LLMProviderType};
-pub use dictation::{active_custom_endpoint, build_llm_config_from_settings};
+pub use dictation::{
+    active_custom_endpoint, build_llm_config_for_key, build_llm_config_from_settings,
+    settings_for_llm_key,
+};
 pub use reasoning::{supported_efforts, ReasoningChoice};
+pub use timeout::correction_timeout_for_text;
 
 use crate::{
     gesture::ProcessingIntent,
     local_asr::Cancel,
     storage::{Database, HistoryRecord},
 };
-use client::{LLMClient, LLMError};
+pub use client::{LLMClient, LLMError};
 use dictation::{eligible, CorrectionRequest};
 pub use dictation::{LLM_HISTORY_LIMIT, MIN_CORRECTION_CHARS};
 use post_processing::{CompiledReplacementRule, PostProcessingService};
@@ -71,7 +75,7 @@ pub struct Turn {
     pub cancel: Cancel,
 }
 
-fn model_label(settings: &AppSettings, config: &LLMConfig) -> String {
+pub fn model_label(settings: &AppSettings, config: &LLMConfig) -> String {
     let provider = match config.provider_type {
         LLMProviderType::Volcengine => "Volcengine",
         LLMProviderType::Gemini => "Gemini",
@@ -167,12 +171,8 @@ impl Polisher {
             );
         }
         if self.pool.as_ref().map(|p| p.0) != Some(id) {
-            let mut builder = Client::builder().redirect(reqwest::redirect::Policy::none());
-            if reqwest::Url::parse(&config.base_url).is_ok_and(|url| {
-                matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
-            }) {
-                builder = builder.no_proxy();
-            }
+            let builder =
+                LLMClient::http_builder(config).redirect(reqwest::redirect::Policy::none());
             self.pool = Some((id, builder.build().map_err(|_| Failure::Connection)?));
         }
         Ok((

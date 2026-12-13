@@ -6,7 +6,7 @@ pub mod local_asr;
 pub mod settings;
 pub mod storage;
 pub mod sync_v2;
-mod ui_locale;
+pub mod ui_locale;
 
 #[cfg(feature = "polish")]
 #[path = "../../../src-tauri/src/gemini.rs"]

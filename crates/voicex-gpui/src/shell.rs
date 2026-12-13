@@ -232,9 +232,9 @@ impl Render for Shell {
 impl Shell {
     fn button(
         &self,
-        id: &'static str,
+        id: impl Into<gpui_kit::ElementId>,
         label: impl Into<gpui_kit::SharedString>,
-        action: fn() -> Event,
+        action: impl Fn() -> Event + 'static,
     ) -> Button {
         let tx = self.bus.clone();
         Button::new(id)
@@ -313,29 +313,34 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_xs().text_color(rgb(0xa4afc2)).child(format!(
-                            "{time}     ·     {:.1} 秒{}{}",
-                            row.duration_ms as f64 / 1000.,
-                            if row
-                                .mode
-                                .starts_with(voicex_core::storage::HISTORY_MODE_TRANSLATE_PREFIX)
-                            {
-                                "     ·     英文翻译"
-                            } else if row.llm_invoked {
-                                if row.original_text.is_some() {
-                                    "     ·     已润色"
+                    .child(div().text_xs().text_color(rgb(0xa4afc2)).child(
+                        if row.mode == voicex_core::storage::HISTORY_MODE_TRANSLATE_READ {
+                            format!("{time}     ·     翻译朗读")
+                        } else {
+                            format!(
+                                "{time}     ·     {:.1} 秒{}{}",
+                                row.duration_ms as f64 / 1000.,
+                                if row.mode.starts_with(
+                                    voicex_core::storage::HISTORY_MODE_TRANSLATE_PREFIX
+                                ) {
+                                    "     ·     英文翻译"
+                                } else if row.llm_invoked {
+                                    if row.original_text.is_some() {
+                                        "     ·     已润色"
+                                    } else {
+                                        "     ·     已调用润色"
+                                    }
                                 } else {
-                                    "     ·     已调用润色"
+                                    ""
+                                },
+                                if pending {
+                                    "     ·     尚未保存"
+                                } else {
+                                    ""
                                 }
-                            } else {
-                                ""
-                            },
-                            if pending {
-                                "     ·     尚未保存"
-                            } else {
-                                ""
-                            }
-                        )))
+                            )
+                        },
+                    ))
                     .child(controls),
             )
             .child(
@@ -384,7 +389,9 @@ impl Shell {
                     "听写 {} 次 · {} 字    朗读 {} 次 · {} 字",
                     h.totals.total_recording_count,
                     h.totals.total_characters,
-                    h.totals.tts.read_count,
+                    h.totals.tts.read_count
+                        + h.totals.tts.translate_count
+                        + h.totals.tts.summary_count,
                     h.totals.tts.characters
                 )
             })
@@ -563,7 +570,7 @@ impl Shell {
                     .child(
                         div()
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child("最近听写"),
+                            .child("最近记录"),
                     )
                     .child(div().text_xs().text_color(rgb(0x9ca9bd)).child(totals)),
             )
@@ -588,7 +595,7 @@ impl Shell {
                                 .child(
                                     div()
                                         .text_color(rgb(0xc6d1e1))
-                                        .child("听写结果会显示在这里"),
+                                        .child("听写和翻译朗读会显示在这里"),
                                 )
                                 .child(div().text_sm().text_color(rgb(0x93a2bb)).child(
                                     format!("按住 {label} 说话，或点按开始、再按结束。文字写入发送时聚焦的输入框。"),

@@ -6,6 +6,44 @@ use super::{
     ReasoningChoice,
 };
 
+/// Apply a provider dropdown selection key (`volcengine` | `openai` | `qwen` |
+/// `deepseek` | `gemini` | `anthropic` | `custom:<id>`) onto a settings struct. Used by re-transcribe provider overrides.
+pub fn apply_llm_provider_selection(settings: &mut AppSettings, key: &str) {
+    if let Some(id) = key.strip_prefix("custom:") {
+        settings.llm_provider_type = "custom".to_string();
+        settings.llm_active_custom_endpoint_id = id.to_string();
+    } else {
+        settings.llm_provider_type = key.to_string();
+    }
+}
+
+/// `tts_llm_provider_key` value meaning "whatever the LLM page has active".
+pub const LLM_PROVIDER_FOLLOW: &str = "follow";
+
+/// The settings as the LLM layer should see them for provider `key`.
+///
+/// `follow` (or an empty key) is the LLM page's own selection, returned as-is.
+/// Any other key — a provider name or `custom:<id>` — is applied onto a copy
+/// exactly the way the LLM page would apply it, so `build_llm_config_from_settings`
+/// and `HistoryService::resolve_llm_model_name` both see the same provider
+/// without either learning about the reading feature.
+pub fn settings_for_llm_key<'a>(
+    settings: &'a AppSettings,
+    key: &str,
+) -> std::borrow::Cow<'a, AppSettings> {
+    let key = key.trim();
+    if key.is_empty() || key == LLM_PROVIDER_FOLLOW {
+        return std::borrow::Cow::Borrowed(settings);
+    }
+    let mut selected = settings.clone();
+    apply_llm_provider_selection(&mut selected, key);
+    std::borrow::Cow::Owned(selected)
+}
+
+pub fn build_llm_config_for_key(settings: &AppSettings, key: &str) -> LLMConfig {
+    build_llm_config_from_settings(&settings_for_llm_key(settings, key))
+}
+
 pub const LLM_HISTORY_LIMIT: u32 = 5;
 pub const MIN_CORRECTION_CHARS: usize = 5;
 

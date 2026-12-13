@@ -11,16 +11,21 @@ use crate::{
     tts::{
         self, SessionSlot, SpeechProgress, TtsBackend, TtsStatus,
         clipboard_text::ClipboardTextError,
-        read_session::{ReadAction, ReadError, ReadPlan, StagedText, read_action},
+        read_session::{ReadAction, ReadError, ReadPlan, read_action},
         reading::*,
+        text_stage::{prepare_text, validate_read_settings},
     },
 };
 use gpui_kit::App;
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::{Arc, Mutex, OnceLock},
+    time::Instant,
+};
 use voicex_core::{
     dictation::{Source, Stage},
+    llm,
     settings::AppSettings,
-    storage::TtsCounters,
+    storage::{HistoryRecord, TtsCounters},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,16 +53,50 @@ impl Engine {
     }
 }
 
+impl ReadKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Read => "普通朗读",
+            Self::Translate => "翻译朗读",
+            Self::Summary => "概要朗读",
+        }
+    }
+}
+pub const KINDS: [ReadKind; 3] = [ReadKind::Read, ReadKind::Translate, ReadKind::Summary];
+
 #[derive(Clone)]
 pub struct Preferences {
     pub binding: Binding,
+    translate: Binding,
+    summary: Option<Binding>,
     pub engine: Option<Engine>,
     pub plan: ReadPlan,
+    pub preprocess: bool,
+    pub target: String,
+    pub detail: tts::Detail,
+    pub save_translation: bool,
+    pub copy_translation: bool,
+    pub voice_override: Option<String>,
+    pub model: Option<String>,
 }
 impl Preferences {
-    pub fn new(s: &AppSettings, binding: Binding) -> Self {
-        Self {
-            binding,
+    pub fn from_settings(s: &AppSettings) -> Result<Self, String> {
+        let key = |raw: &Option<String>| {
+            raw.as_deref()
+                .map(|v| {
+                    Binding::from_storage(v)
+                        .filter(crate::inputs::supported)
+                        .ok_or("无法读取朗读热键")
+                })
+                .transpose()
+        };
+        let selected = llm::settings_for_llm_key(s, &s.tts_llm_provider_key);
+        let config = llm::build_llm_config_from_settings(&selected);
+        Ok(Self {
+            binding: key(&s.tts_hotkey_config)?.unwrap_or_else(Binding::default_read_selection),
+            translate: key(&s.tts_translate_hotkey_config)?
+                .unwrap_or_else(Binding::default_translate_selection),
+            summary: key(&s.tts_summary_hotkey_config)?,
             engine: match s.tts_provider_type.as_str() {
                 #[cfg(target_os = "macos")]
                 "system" => Some(Engine::System),
@@ -69,7 +108,40 @@ impl Preferences {
                 Some(s),
                 builtin_voice_request(s, String::new()),
             ),
+            preprocess: s.tts_preprocess_enabled,
+            target: s.tts_translate_target_language.clone(),
+            detail: s.tts_summary_detail,
+            save_translation: s.tts_translate_save_history,
+            copy_translation: s.tts_translate_copy_to_clipboard,
+            voice_override: translation_voice(s, &s.tts_provider_type).map(str::to_owned),
+            model: config
+                .is_valid()
+                .then(|| llm::model_label(&selected, &config)),
+        })
+    }
+
+    pub fn key(&self, kind: ReadKind) -> Option<&Binding> {
+        match kind {
+            ReadKind::Read => Some(&self.binding),
+            ReadKind::Translate => Some(&self.translate),
+            ReadKind::Summary => self.summary.as_ref(),
         }
+    }
+
+    pub fn keys(&self, enabled: &[ReadKind]) -> Vec<(ReadKind, Binding)> {
+        enabled
+            .iter()
+            .filter_map(|&k| Some((k, self.key(k)?.clone())))
+            .collect()
+    }
+
+    pub fn has_conflict(&self, dictation: &Binding) -> bool {
+        let mut used = vec![dictation];
+        KINDS.into_iter().filter_map(|k| self.key(k)).any(|key| {
+            let duplicate = used.contains(&key);
+            used.push(key);
+            duplicate
+        })
     }
 }
 
@@ -101,14 +173,148 @@ fn error_message(err: ReadError) -> String {
         ReadError::Stage(LlmStageError::TooLong { limit, .. }) => {
             return format!("文字超过朗读上限（{limit} 字）");
         }
-        ReadError::Stage(_) => "朗读文本处理失败",
+        ReadError::Stage(err) => match err.code() {
+            "llm_not_configured" | "summary_not_configured" => "请先在「润色与翻译」配置模型和密钥",
+            "llm_timeout" | "summary_timeout" => "朗读文本处理超时，请重试",
+            "summary_header" => "表格缺少表头，请连同表头一起选择",
+            "summary_context" | "summary_truncated" => "文本超出模型容量，请缩小选区",
+            "summary_template" => "概要提示词无效",
+            "summary_insufficient" => "没有足够的内容生成概要",
+            "llm_failed" => "翻译失败，请检查模型设置",
+            _ => "生成概要失败，请检查模型设置",
+        },
         ReadError::Engine(_) => ENGINE_ERROR,
         ReadError::Cancelled => "已取消朗读",
     }
     .to_owned()
 }
 
+#[derive(Clone)]
+struct Progress {
+    kind: ReadKind,
+    phase: Arc<Mutex<ReadingPhase>>,
+    source: Arc<OnceLock<ReadingSource>>,
+}
+
+impl Progress {
+    fn new(kind: ReadKind) -> Self {
+        Self {
+            kind,
+            phase: Arc::new(Mutex::new(ReadingPhase::Preparing)),
+            source: Default::default(),
+        }
+    }
+
+    fn update(&self, hud: &mut HudSharedState) {
+        hud.reading_kind = self.kind;
+        if let Some(source) = self.source.get() {
+            hud.reading_source = *source;
+        }
+        let phase = *self.phase.lock().unwrap();
+        hud.mode = match phase {
+            ReadingPhase::Preparing | ReadingPhase::Short => HudMode::ReadingPrepare,
+            ReadingPhase::Speaking => HudMode::ReadingSpeak,
+            _ => HudMode::ReadingTranslate,
+        };
+        if self.kind == ReadKind::Summary {
+            phase.as_str().clone_into(&mut hud.summary_phase);
+            hud.summary_progress = match phase {
+                ReadingPhase::Extracting(index, total) => format!(" {index}/{total}"),
+                _ => String::new(),
+            };
+        }
+    }
+}
+
+// The DB worker supplies a snapshot, never a live connection or a key to the UI.
+pub struct Request {
+    id: u64,
+    progress: Progress,
+    token: tts::CancelToken,
+    backend: Arc<dyn TtsBackend>,
+    jobs: crossbeam_channel::Sender<Job>,
+}
+
+fn plan_for(kind: ReadKind, settings: &mut AppSettings) -> ReadPlan {
+    if kind == ReadKind::Translate
+        && let Some(voice) =
+            translation_voice(settings, &settings.tts_provider_type).map(str::to_owned)
+    {
+        if settings.tts_provider_type == PROVIDER_EDGE {
+            settings.edge_tts_voice = voice;
+        } else {
+            settings.system_tts_voice_id = voice;
+        }
+    }
+    ReadPlan::new(
+        kind,
+        Some(settings),
+        builtin_voice_request(settings, String::new()),
+    )
+}
+
+fn save_translation(
+    s: &AppSettings,
+    original: String,
+    text: &str,
+    jobs: &crossbeam_channel::Sender<Job>,
+) {
+    let selected = llm::settings_for_llm_key(s, &s.tts_llm_provider_key);
+    let name = llm::model_label(&selected, &llm::build_llm_config_from_settings(&selected));
+    let row = HistoryRecord::translated_reading(original, text.into(), name);
+    let _ = jobs.send(Job::Save(Box::new(row)));
+}
+
+impl Request {
+    fn stage(
+        &self,
+        settings: &AppSettings,
+        source: ReadingSource,
+        text: String,
+    ) -> Result<tts::read_session::StagedText, LlmStageError> {
+        let _ = self.progress.source.set(source);
+        prepare_text(
+            self.progress.kind,
+            Some(settings),
+            text,
+            &self.token,
+            &self.progress.phase,
+            |s, source, translated| save_translation(s, source, translated, &self.jobs),
+        )
+    }
+
+    pub fn start(self, bus: crate::Bus, settings: Option<AppSettings>) {
+        let id = self.id;
+        let Some(mut settings) = settings else {
+            let _ = bus.try_send(Event::Failed(id, "无法读取朗读设置".into()));
+            return;
+        };
+        std::thread::spawn(move || {
+            let kind = self.progress.kind;
+            let result = validate_read_settings(kind, Some(&settings))
+                .map_err(ReadError::Stage)
+                .and_then(|()| {
+                    let plan = plan_for(kind, &mut settings);
+                    plan.run(
+                        AppHandle,
+                        SelectionTarget::Foreground,
+                        &self.token,
+                        self.backend.as_ref(),
+                        |source, text| self.stage(&settings, source, text),
+                    )
+                });
+            let event = match result {
+                Ok(started) => Event::ReadStarted(id, started),
+                Err(ReadError::Cancelled) => return,
+                Err(err) => Event::Failed(id, error_message(err)),
+            };
+            let _ = bus.try_send(event);
+        });
+    }
+}
+
 pub struct Reader {
+    progress: Progress,
     backend: Arc<dyn TtsBackend>,
     slot: SessionSlot,
     started: Option<Started>,
@@ -118,7 +324,7 @@ pub struct Reader {
 
 impl Reader {
     pub fn prepare(&self, hud: &mut HudSharedState) {
-        hud.mode = HudMode::ReadingPrepare;
+        self.progress.update(hud);
         hud.presentation = if self.captions {
             HudPresentation::Caption
         } else {
@@ -127,6 +333,7 @@ impl Reader {
     }
 
     fn update(&mut self, hud: &mut HudSharedState) {
+        self.progress.update(hud);
         let Some(started) = &self.started else { return };
         hud.reading_source = started.source;
         if self.backend.status() == TtsStatus::Speaking {
@@ -154,9 +361,9 @@ impl Reader {
 }
 
 impl Lab {
-    pub fn toggle_reading(&mut self, cx: &mut App) -> anyhow::Result<()> {
+    pub fn toggle_reading(&mut self, kind: ReadKind, cx: &mut App) -> anyhow::Result<()> {
         let pane = &self.shell.read(cx).inputs;
-        if !pane.read_enabled || pane.blocked() {
+        if !pane.read_enabled.contains(&kind) || pane.blocked() {
             return Ok(());
         }
         let stage = self.session.stage();
@@ -171,17 +378,20 @@ impl Lab {
         let Some(settings) = &pane.settings else {
             return Ok(());
         };
-        let prefs = settings.read.clone();
+        let prefs = &settings.read;
         let Some(engine) = prefs.engine else {
             self.status("请先选择朗读引擎", cx);
             return Ok(());
         };
-        let plan = prefs.plan;
-        let backend = engine.backend(plan.request.voice.is_none());
+        let default_voice = prefs.plan.request.voice.is_none()
+            && (kind != ReadKind::Translate || prefs.voice_override.is_none());
+        let backend = engine.backend(default_voice);
+        let progress = Progress::new(kind);
         let slot = SessionSlot::default();
         let token = slot.claim();
         self.reader = Some(Reader {
-            captions: plan.shows_captions(backend.as_ref()),
+            progress: progress.clone(),
+            captions: prefs.plan.shows_captions(backend.as_ref()),
             slot,
             backend: backend.clone(),
             started: None,
@@ -189,22 +399,15 @@ impl Lab {
         });
         self.start(Instant::now(), Source::Reading, cx)?;
         let id = self.session.epoch();
-        let bus = self.bus.clone();
-        std::thread::spawn(move || {
-            let result = plan.run(
-                AppHandle,
-                SelectionTarget::Foreground,
-                &token,
-                backend.as_ref(),
-                |_, text| Ok(StagedText::plain(text)),
-            );
-            let event = match result {
-                Ok(started) => Event::ReadStarted(id, started),
-                Err(ReadError::Cancelled) => return,
-                Err(err) => Event::Failed(id, error_message(err)),
-            };
-            let _ = bus.try_send(event);
-        });
+        let jobs = self.jobs.as_ref().expect("reading needs settings");
+        jobs.send(Job::Read(Request {
+            id,
+            progress,
+            token,
+            backend,
+            jobs: jobs.clone(),
+        }))?;
+        self.later(HUD_POLL.as_millis() as u64, Event::ReadTick(id), cx);
         Ok(())
     }
 
@@ -243,12 +446,17 @@ impl Lab {
             );
             if let Some(reader) = &mut self.reader {
                 reader.started = Some(started);
+                self.hud.update(cx, |view, _, cx| {
+                    reader.update(&mut view.state);
+                    cx.notify();
+                })?;
             }
+            return Ok(());
         }
         let Some(reader) = &mut self.reader else {
             return Ok(());
         };
-        if reader.slot.is_active() {
+        if reader.started.is_none() || reader.slot.is_active() {
             self.hud.update(cx, |view, _, cx| {
                 reader.update(&mut view.state);
                 cx.notify();
@@ -276,7 +484,41 @@ impl Lab {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tts::read_session::tests::Speech;
+    use crate::tts::read_session::{StagedText, tests::Speech};
+
+    #[test]
+    fn summary_progress_is_local_to_each_reading_and_can_include_the_clipboard() {
+        let progress = Progress::new(ReadKind::Summary);
+        let mut hud = HudSharedState::new();
+        hud.presentation = HudPresentation::Caption;
+        progress.source.set(ReadingSource::Clipboard).unwrap();
+        *progress.phase.lock().unwrap() = ReadingPhase::Extracting(2, 3);
+        progress.update(&mut hud);
+        assert_eq!(hud.raw_display_text(), "正在提取要点 2/3 · 剪贴板");
+        *progress.phase.lock().unwrap() = ReadingPhase::Merging;
+        progress.update(&mut hud);
+        assert_eq!(hud.raw_display_text(), "正在合并概要… · 剪贴板");
+        let mut next = HudSharedState::new();
+        next.presentation = HudPresentation::Caption;
+        Progress::new(ReadKind::Translate).update(&mut next);
+        assert_eq!(next.raw_display_text(), "翻译朗读");
+    }
+
+    #[test]
+    fn summary_has_no_implicit_binding_and_cannot_take_over_translation() {
+        let mut s = AppSettings::default();
+        let prefs = Preferences::from_settings(&s).unwrap();
+        assert!(prefs.key(ReadKind::Summary).is_none());
+        assert_eq!(
+            prefs.key(ReadKind::Translate),
+            Some(&Binding::default_translate_selection())
+        );
+        let edit = crate::inputs::Edit::Hotkey(
+            crate::inputs::Shortcut::Reading(ReadKind::Summary),
+            Some(Binding::default_translate_selection()),
+        );
+        assert!(edit.apply(&mut s).is_err());
+    }
 
     #[test]
     fn limit_precedes_synthesis_and_caption_tracks_playback_until_stop() {
@@ -288,7 +530,7 @@ mod tests {
             edge_tts_pitch_hz: 15,
             ..Default::default()
         };
-        let prefs = Preferences::new(&settings, Binding::default_read_selection());
+        let prefs = Preferences::from_settings(&settings).unwrap();
         let slot = SessionSlot::default();
         let token = slot.claim();
         let plain = |_, text| Ok(StagedText::plain(text));
@@ -319,6 +561,7 @@ mod tests {
             (Some(0.75), Some(15), Some(CAPTION_PIECE_LIMIT))
         );
         let mut reader = Reader {
+            progress: Progress::new(ReadKind::Read),
             backend: backend.clone(),
             started: Some(started),
             slot,
@@ -346,3 +589,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, feature = "reading-llm-integration"))]
+mod loopback;

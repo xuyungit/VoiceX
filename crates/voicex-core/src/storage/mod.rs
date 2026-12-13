@@ -569,6 +569,45 @@ pub struct HistoryRecord {
     pub active_edit_id: Option<String>,
 }
 
+impl HistoryRecord {
+    pub(crate) fn text_result(text: String, mode: &str) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            text,
+            original_text: None,
+            ai_correction_applied: false,
+            llm_invoked: false,
+            mode: mode.into(),
+            duration_ms: 0,
+            audio_path: None,
+            is_final: true,
+            error_code: 0,
+            error_message: None,
+            source_device_id: None,
+            source_device_name: None,
+            asr_model_name: None,
+            llm_model_name: None,
+            edited_text: None,
+            target_app_platform: None,
+            target_app_key: None,
+            target_app_name: None,
+            has_edit_conflict: false,
+            active_edit_id: None,
+        }
+    }
+
+    pub fn translated_reading(source: String, translated: String, model: String) -> Self {
+        Self {
+            original_text: Some(source),
+            ai_correction_applied: true,
+            llm_invoked: true,
+            llm_model_name: Some(model),
+            ..Self::text_result(translated, HISTORY_MODE_TRANSLATE_READ)
+        }
+    }
+}
+
 const HISTORY_RECORD_SELECT_COLUMNS: &str = "h.id, h.timestamp, h.text, h.original_text, h.ai_correction_applied, h.llm_invoked, h.mode, h.duration_ms, h.audio_path, h.is_final, h.error_code, h.error_message, h.source_device_id, d.device_name, h.asr_model_name, h.llm_model_name, h.edited_text, h.target_app_platform, h.target_app_key, h.target_app_name, COALESCE(h.has_edit_conflict, 0), h.active_edit_id";
 
 fn map_history_record_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryRecord> {

@@ -11,7 +11,7 @@ use crate::{
     reading::{Engine, Preferences},
     session::Timing,
     trace,
-    tts::TtsVoice,
+    tts::{Detail, TtsVoice, reading::ReadKind},
 };
 use gpui_kit::App;
 use std::time::Instant;
@@ -37,14 +37,8 @@ impl TryFrom<&AppSettings> for Settings {
                 .filter(supported)
                 .ok_or("无法读取听写热键，请恢复 F8")?,
         };
-        let read_key = match &value.tts_hotkey_config {
-            None => Binding::default_read_selection(),
-            Some(raw) => Binding::from_storage(raw)
-                .filter(supported)
-                .ok_or("无法读取朗读热键")?,
-        };
         Ok(Self {
-            read: Preferences::new(value, read_key),
+            read: Preferences::from_settings(value)?,
             asr: value.into(),
             timing: value.into(),
             polish: value.into(),
@@ -53,7 +47,7 @@ impl TryFrom<&AppSettings> for Settings {
         })
     }
 }
-fn supported(cfg: &Binding) -> bool {
+pub(crate) fn supported(cfg: &Binding) -> bool {
     // The original Key 0 lacks a distinct physical identity. Esc cancels.
     !matches!(cfg.key_code, 0 | 53)
 }
@@ -61,7 +55,7 @@ fn supported(cfg: &Binding) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Shortcut {
     Dictation,
-    Read,
+    Reading(ReadKind),
 }
 
 #[derive(Clone)]
@@ -70,6 +64,12 @@ pub enum Edit {
     Provider(Engine),
     Voice(Engine, String),
     Rate(Engine, f32),
+    Preprocess(bool),
+    Target(String),
+    Detail(Detail),
+    TranslateHistory(bool),
+    TranslateCopy(bool),
+    TranslateVoice(String),
     Captions(bool),
     CopySelection(bool),
     ReadClipboard(bool),
@@ -87,15 +87,34 @@ impl Edit {
                 let stored = value.map(|k| k.to_storage());
                 match which {
                     Shortcut::Dictation => settings.hotkey_config = stored,
-                    Shortcut::Read => settings.tts_hotkey_config = stored,
+                    Shortcut::Reading(ReadKind::Read) => settings.tts_hotkey_config = stored,
+                    Shortcut::Reading(ReadKind::Translate) => {
+                        settings.tts_translate_hotkey_config = stored
+                    }
+                    Shortcut::Reading(ReadKind::Summary) => {
+                        settings.tts_summary_hotkey_config = stored
+                    }
                 }
                 let updated = Settings::try_from(&*settings)?;
-                if updated.binding == updated.read.binding {
-                    return Err("听写与朗读不能使用同一热键".into());
+                if updated.read.has_conflict(&updated.binding) {
+                    return Err("听写和各朗读模式请使用不同热键".into());
                 }
             }
             Self::Asr(key) => crate::asr::select(settings, key)?,
             Self::Provider(engine) => settings.tts_provider_type = engine.id().into(),
+            Self::Preprocess(on) => settings.tts_preprocess_enabled = on,
+            Self::Target(code) => settings.tts_translate_target_language = code,
+            Self::Detail(level) => settings.tts_summary_detail = level,
+            Self::TranslateHistory(on) => settings.tts_translate_save_history = on,
+            Self::TranslateCopy(on) => settings.tts_translate_copy_to_clipboard = on,
+            Self::TranslateVoice(voice) => {
+                let key = settings.tts_provider_type.clone();
+                if voice.is_empty() {
+                    settings.tts_translate_voice_overrides.remove(&key);
+                } else {
+                    settings.tts_translate_voice_overrides.insert(key, voice);
+                }
+            }
             Self::Captions(on) => settings.tts_captions_enabled = on,
             Self::CopySelection(on) => settings.tts_clipboard_fallback = on,
             Self::ReadClipboard(on) => settings.tts_clipboard_when_no_selection = on,
@@ -130,9 +149,10 @@ pub struct Panel {
     pub devices: Option<Vec<AudioDevice>>,
     pub meter: Option<Levels>,
     pub capture: Option<(u64, Shortcut)>,
-    pub read_enabled: bool,
+    pub read_enabled: Vec<ReadKind>,
     pub voices: Option<Vec<TtsVoice>>,
     pub voices_open: bool,
+    pub translate_voices: bool,
     pub loading: Option<Engine>,
     next_capture: u64,
     device_request: u64,
@@ -160,8 +180,8 @@ pub enum Action {
     Refresh,
     Devices(u64, Vec<AudioDevice>),
     Capture(Shortcut),
-    ToggleReading,
-    ListVoices(Engine),
+    ToggleReading(ReadKind),
+    ListVoices(Engine, bool),
     Voices(Engine, Result<Vec<TtsVoice>, String>),
     Timeout(u64),
     Save(Edit),
@@ -185,9 +205,9 @@ impl Lab {
         self.hook_installed
     }
     pub fn disable_reading_key(&self, cx: &mut App) {
-        self.hotkey.reading(None);
+        self.hotkey.reading(Vec::new());
         self.shell.update(cx, |s, cx| {
-            s.inputs.read_enabled = false;
+            s.inputs.read_enabled.clear();
             cx.notify();
         });
     }
@@ -237,15 +257,14 @@ impl Lab {
             .timing
             .translation_hint(settings.timing.translation);
         self.hotkey.bind(settings.binding.clone());
-        if self.shell.read(cx).inputs.read_enabled {
-            self.hotkey.reading(Some(settings.read.binding.clone()));
-        }
+
         self.shell.update(cx, |s, cx| {
             if let Some(previous) = &s.inputs.settings {
                 if previous.read.engine != settings.read.engine {
                     s.inputs.voices = None;
                 }
                 if previous.read.engine != settings.read.engine
+                    || previous.read.voice_override != settings.read.voice_override
                     || previous.read.plan.request.voice != settings.read.plan.request.voice
                 {
                     s.inputs.voices_open = false;
@@ -255,6 +274,11 @@ impl Lab {
                 s.asr_key = None;
                 s.inputs.saving_asr = false;
             }
+            s.inputs
+                .read_enabled
+                .retain(|kind| settings.read.key(*kind).is_some());
+            self.hotkey
+                .reading(settings.read.keys(&s.inputs.read_enabled));
             s.inputs.settings = Some(settings);
             s.inputs.saving = false;
             if saving {
@@ -354,45 +378,59 @@ impl Lab {
                     });
                 }
             }
-            ToggleReading if idle && pane.open && pane.read_enabled => {
-                self.disable_reading_key(cx);
-                self.status("朗读热键已关闭", cx);
-            }
-            ToggleReading
+            ToggleReading(kind)
                 if idle
                     && pane.open
                     && let Some(s) = &pane.settings =>
             {
-                if s.binding == s.read.binding {
-                    self.status("听写与朗读不能使用同一热键，请先改键", cx);
-                } else if s.read.engine.is_none() {
-                    self.status("请先选择朗读引擎", cx);
+                let mut active = pane.read_enabled.clone();
+                let message = if active.contains(&kind) {
+                    active.retain(|k| *k != kind);
+                    format!("已关闭{}热键", kind.label())
                 } else {
-                    let key = s.read.binding.clone();
-                    if self.ensure_hook(cx) {
-                        let label = hotkey::label(&key);
-                        self.hotkey.reading(Some(key));
-                        self.shell.update(cx, |s, cx| {
-                            s.inputs.read_enabled = true;
-                            cx.notify();
-                        });
-                        self.status(
-                            format!("切到目标应用，选中文字后按 {label} 朗读 · 再按或 Esc 停止"),
-                            cx,
-                        );
+                    if s.read.has_conflict(&s.binding) {
+                        self.status("听写和各朗读模式请使用不同热键", cx);
+                        return Ok(());
                     }
+                    if s.read.engine.is_none() {
+                        self.status("请先选择朗读引擎", cx);
+                        return Ok(());
+                    }
+                    let Some(key) = s.read.key(kind) else {
+                        self.status("请先录制热键", cx);
+                        return Ok(());
+                    };
+                    active.push(kind);
+                    format!(
+                        "已启用{} · {} · 再按或 Esc 停止",
+                        kind.label(),
+                        hotkey::label(key)
+                    )
+                };
+                let keys = s.read.keys(&active);
+                if !keys.is_empty() && !self.ensure_hook(cx) {
+                    return Ok(());
                 }
+                self.hotkey.reading(keys);
+                self.shell.update(cx, |s, cx| {
+                    s.inputs.read_enabled = active;
+                    cx.notify();
+                });
+                self.status(message, cx);
             }
-            ListVoices(engine) if idle && pane.open && pane.loading.is_none() => {
+            ListVoices(engine, translate) if idle && pane.open && pane.loading.is_none() => {
                 if pane.voices.is_some() {
                     self.shell.update(cx, |s, cx| {
-                        s.inputs.voices_open = !s.inputs.voices_open;
+                        s.inputs.voices_open =
+                            !s.inputs.voices_open || s.inputs.translate_voices != translate;
+                        s.inputs.translate_voices = translate;
                         cx.notify();
                     });
                     return Ok(());
                 }
                 self.shell.update(cx, |s, cx| {
                     s.inputs.loading = Some(engine);
+                    s.inputs.translate_voices = translate;
                     cx.notify();
                 });
                 let bus = self.bus.clone();

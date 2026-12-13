@@ -810,16 +810,7 @@ fn normalize_llm_settings(settings: &mut AppSettings) {
 
 pub use crate::llm::dictation::active_custom_endpoint;
 
-/// Apply a provider dropdown selection key (`volcengine` | `openai` | `qwen` |
-/// `deepseek` | `gemini` | `anthropic` | `custom:<id>`) onto a settings struct. Used by re-transcribe provider overrides.
-pub fn apply_llm_provider_selection(settings: &mut AppSettings, key: &str) {
-    if let Some(id) = key.strip_prefix("custom:") {
-        settings.llm_provider_type = "custom".to_string();
-        settings.llm_active_custom_endpoint_id = id.to_string();
-    } else {
-        settings.llm_provider_type = key.to_string();
-    }
-}
+pub use crate::llm::dictation::apply_llm_provider_selection;
 
 /// The local system voice exists only on macOS (`say` / AVSpeechSynthesizer).
 const SYSTEM_VOICE_AVAILABLE: bool = cfg!(target_os = "macos");

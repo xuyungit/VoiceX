@@ -63,6 +63,26 @@ impl LLMClient {
         Self::with_http(config, Client::new())
     }
 
+    /// Local model requests stay on the loopback interface even when the
+    /// system has a proxy. Other hosts keep the platform proxy settings.
+    pub fn http_builder(config: &LLMConfig) -> reqwest::ClientBuilder {
+        let builder = Client::builder();
+        if reqwest::Url::parse(&config.base_url).is_ok_and(|url| {
+            matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+        }) {
+            builder.no_proxy()
+        } else {
+            builder
+        }
+    }
+
+    pub fn for_reading(config: LLMConfig) -> Result<Self, LLMError> {
+        let http = Self::http_builder(&config)
+            .build()
+            .map_err(LLMError::HttpError)?;
+        Ok(Self::with_http(config, http).without_content_logging())
+    }
+
     /// Send through `http`, reusing any connection its pool holds; see
     /// [`crate::llm::warm`].
     pub fn with_http(config: LLMConfig, http: Client) -> Self {
@@ -423,7 +443,7 @@ pub enum LLMError {
 
 impl LLMError {
     /// Classification only: callers choose whether and how often to retry.
-    pub(crate) fn is_retryable(&self) -> bool {
+    pub fn is_retryable(&self) -> bool {
         match self {
             Self::HttpError(error) => {
                 error.is_connect() || error.is_timeout() || error.is_request() || error.is_body()
@@ -436,7 +456,7 @@ impl LLMError {
         }
     }
 
-    pub(crate) fn retry_after(&self) -> Option<std::time::Duration> {
+    pub fn retry_after(&self) -> Option<std::time::Duration> {
         match self {
             Self::HttpStatus { retry_after, .. } => *retry_after,
             _ => None,
@@ -444,7 +464,7 @@ impl LLMError {
     }
 
     /// Progress must not echo response bodies, documents or credential URLs.
-    pub(crate) fn retry_reason(&self) -> String {
+    pub fn retry_reason(&self) -> String {
         match self {
             Self::HttpStatus { status, .. } => format!("HTTP {status}"),
             Self::HttpError(_) => "network request failed".to_string(),
