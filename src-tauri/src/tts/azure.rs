@@ -250,13 +250,15 @@ impl CloudProvider for AzureBackend {
             piece_limit_for(request.piece_limit, piece_chars_for(speed)),
         );
 
+        let client = cloud_http_client().map_err(|e| TtsError::Backend(e.into_detail()))?;
         let tx = cloud_playback::start_mp3(&read, &token, sample_rate, gain, prebuffer)?;
         tauri::async_runtime::spawn(async move {
             for piece in pieces.iter() {
                 let Some(piece_tx) = CloudRead::open_piece(&tx, &token) else {
                     break;
                 };
-                let outcome = stream_audio_with_retry(
+                let outcome = stream_audio(
+                    &client,
                     &config,
                     &Synthesis {
                         text: piece,
@@ -292,10 +294,12 @@ pub(crate) async fn render(
         &request.text,
         piece_limit_for(request.piece_limit, piece_chars_for(speed)),
     );
+    let client = cloud_http_client().map_err(CloudStreamError::into_detail)?;
     let total = pieces.len();
     for (index, piece) in pieces.iter().enumerate() {
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
-        let outcome = stream_audio_with_retry(
+        let outcome = stream_audio(
+            &client,
             &config,
             &Synthesis {
                 text: piece,
@@ -327,32 +331,33 @@ struct Synthesis<'a> {
 /// `Ok(true)` means the piece completed and the caller may stream the next
 /// one; `Ok(false)` means the read was cancelled or the decoder hung up, so
 /// further pieces would only bill text nobody hears.
-async fn stream_audio_with_retry(
+async fn stream_audio(
+    client: &reqwest::Client,
     config: &AzureConfig,
     synthesis: &Synthesis<'_>,
     tx: &Sender<Vec<u8>>,
     token: &CancelToken,
 ) -> Result<bool, String> {
     retry_cloud_stream("azure", token, || {
-        stream_audio(config, synthesis, tx, token)
+        let request = client
+            .post(synthesis_url(&config.region))
+            .header("Ocp-Apim-Subscription-Key", config.api_key.trim())
+            .header("Content-Type", "application/ssml+xml")
+            .header("X-Microsoft-OutputFormat", output_format(synthesis.sample_rate))
+            // Required by the v1 REST endpoint; requests without one are rejected.
+            .header("User-Agent", "VoiceX")
+            .body(build_ssml(synthesis.text, synthesis.voice, synthesis.rate));
+        stream_response(request, tx, token)
     })
     .await
 }
 
-async fn stream_audio(
-    config: &AzureConfig,
-    synthesis: &Synthesis<'_>,
+async fn stream_response(
+    request: reqwest::RequestBuilder,
     tx: &Sender<Vec<u8>>,
     token: &CancelToken,
 ) -> Result<bool, CloudStreamError> {
-    let response = cloud_http_client()?
-        .post(synthesis_url(&config.region))
-        .header("Ocp-Apim-Subscription-Key", config.api_key.trim())
-        .header("Content-Type", "application/ssml+xml")
-        .header("X-Microsoft-OutputFormat", output_format(synthesis.sample_rate))
-        // Required by the v1 REST endpoint; requests without one are rejected.
-        .header("User-Agent", "VoiceX")
-        .body(build_ssml(synthesis.text, synthesis.voice, synthesis.rate))
+    let response = request
         .send()
         .await
         .map_err(CloudStreamError::request)?;
@@ -578,6 +583,7 @@ mod tests {
 
         let started = Instant::now();
         let outcome = tauri::async_runtime::block_on(stream_audio(
+            &cloud_http_client().unwrap(),
             &config,
             &Synthesis {
                 text,
@@ -634,6 +640,7 @@ mod tests {
             let drain = thread::spawn(move || rx.iter().count());
 
             let outcome = tauri::async_runtime::block_on(stream_audio(
+                &cloud_http_client().unwrap(),
                 &config,
                 &Synthesis {
                     text: "测试。",
