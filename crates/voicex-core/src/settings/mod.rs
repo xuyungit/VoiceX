@@ -1,0 +1,1223 @@
+//! The shared, v0.23.0-compatible settings document. GPUI-only preferences
+//! are separate user_config entries and are never serialized here.
+pub(crate) mod asr;
+mod hotkey;
+mod llm;
+
+use llm::LLMApiMode;
+pub use llm::OpenAiServiceTier;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::LazyLock,
+};
+pub(crate) static DEFAULT_PROMPTS: LazyLock<BTreeMap<String, BTreeMap<String, String>>> =
+    LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../../src/shared/defaultPrompts.json"))
+            .expect("bundled prompts")
+    });
+
+const PROVIDER_VOLCENGINE: &str = "volcengine";
+const APP_USER_MODEL_ID_MATCH: &str = "app_user_model_id";
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TextInjectionAppOverride {
+    pub platform: String,
+    pub app_name: String,
+    pub match_kind: String,
+    pub match_value: String,
+    pub mode: String,
+    /// Keep the injected text on the clipboard after pasting instead of
+    /// restoring the previous content. Only meaningful in pasteboard mode,
+    /// and only intended for targets that bridge the clipboard over a
+    /// variable-latency channel (e.g. remote-desktop clients), where a timed
+    /// restore can race the bridge and is not safe to perform. Defaults to
+    /// false: ordinary apps get the backup → paste → restore behavior.
+    #[serde(default)]
+    pub skip_clipboard_restore: bool,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Detail {
+    Brief,
+    Standard,
+    Detailed,
+}
+pub const DEFAULT_RESOURCE_ID: &str = "seed-tts-2.0";
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SeedTtsModel {
+    #[serde(rename = "seed-tts-2.0")]
+    V2,
+    #[default]
+    #[serde(rename = "doubao-seed-tts-3.0")]
+    V3,
+}
+impl SeedTtsModel {
+    // Public voice tables: /docs/doubao-voice/tone-list-3 (2.0) and
+    // /docs/doubao-voice/voice-list-3-0-1 (3.0) on docs.volcengine.com.
+    fn speakers(self) -> &'static [[&'static str; 3]] {
+        static CATALOG: LazyLock<HashMap<SeedTtsModel, Vec<[&str; 3]>>> = LazyLock::new(|| {
+            serde_json::from_str(include_str!("../../../../src/shared/volcTtsVoices.json"))
+                .expect("bundled Seed-TTS voices must be valid")
+        });
+        &CATALOG[&self]
+    }
+
+    pub fn default_speaker(self) -> &'static str {
+        self.speakers()[0][0]
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReadingLimits {
+    default_read_max_chars: usize,
+    default_translate_max_chars: usize,
+    default_summary_max_chars: usize,
+}
+static LIMITS: LazyLock<ReadingLimits> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../../src/shared/readingLimits.json"))
+        .expect("reading limits")
+});
+
+fn first_local_model(catalog: &str) -> String {
+    let data: serde_json::Value = serde_json::from_str(catalog).expect("bundled local models");
+    data["models"][0]["id"]
+        .as_str()
+        .expect("local model ID")
+        .to_owned()
+}
+/// Application settings
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AppSettings {
+    pub ui_language: String, // "system" | "zh-CN" | "en-US"
+    pub ui_theme: String,    // "system" | "light" | "dark"
+    pub model_defaults_version: u32,
+    /// 1 once a missing `hotkey_config` means today's default
+    /// ([`migrate_hotkey_defaults`]). Absent in blobs from older versions.
+    pub hotkey_defaults_version: u32,
+
+    // ASR settings
+    pub asr_provider_type: String, // "volcengine" | "google" | "funasr" | "qwen" | "gemini" | "gemini-live" | "cohere" | "openai" | "elevenlabs" | "soniox" | "stepaudio" | "mimo" | "coli"
+    pub asr_app_key: String,
+    pub asr_access_key: String,
+    pub asr_resource_id: String,
+    pub asr_ws_url: String,
+    pub enable_nonstream: bool,
+    pub end_window_size: Option<u32>,
+    pub force_to_speech_time: Option<u32>,
+    pub enable_ddc: bool,
+    pub enable_asr_context: bool,
+    pub asr_dictionary_enabled: BTreeMap<String, bool>,
+
+    // ASR Provider: Google Cloud Speech-to-Text V2
+    pub google_stt_api_key: String,
+    pub google_stt_project_id: String,
+    pub google_stt_language_code: String,
+    pub google_stt_location: String,
+    pub google_stt_endpointing: String, // "supershort" | "short" | "standard"
+    pub google_stt_phrase_boost: f32,
+
+    // ASR Provider: DashScope Fun-ASR realtime
+    pub funasr_api_key: String,
+    pub funasr_model: String,
+    pub funasr_ws_url: String,
+    pub funasr_language: String,
+
+    // ASR Provider: Qwen Realtime ASR
+    pub qwen_asr_api_key: String,
+    pub qwen_asr_recognition_mode: String, // "realtime" | "batch"
+    pub qwen_asr_model: String,
+    pub qwen_asr_batch_model: String,
+    pub qwen_asr_ws_url: String,
+    pub qwen_asr_workspace_id: String,
+    pub qwen_asr_language: String,
+    pub qwen_asr_post_recording_refine: bool,
+    pub qwen_asr_vocabulary_id: String,
+    pub qwen_asr_hotword_weight: u32,
+    pub qwen_asr_semantic_punctuation_enabled: bool,
+    pub qwen_asr_native_polish: bool,
+    pub qwen_asr_max_sentence_silence_ms: u32,
+    pub qwen_asr_heartbeat: bool,
+
+    // ASR Provider: Gemini Audio Transcription
+    pub gemini_api_key: String,
+    pub gemini_model: String,
+    pub gemini_live_model: String,
+    pub gemini_language: String,
+    pub gemini_recognition_mode: String, // "batch" | "realtime"
+    pub gemini_post_recording_refine: String, // "off" | "batch_refine"
+
+    // ASR Provider: Cohere Audio Transcription
+    pub cohere_api_key: String,
+    pub cohere_model: String,
+    pub cohere_language: String,
+
+    // ASR Provider: OpenAI Audio Transcription
+    pub openai_asr_api_key: String,
+    pub openai_asr_model: String,
+    pub openai_asr_refine_model: String,
+    pub openai_asr_base_url: String,
+    pub openai_asr_language: String,
+    pub openai_asr_prompt: String,
+    pub openai_asr_mode: String, // "batch" | "realtime"
+    // "" | "minimal" | "low" | "medium" | "high" | "xhigh" (realtime only)
+    pub openai_asr_delay: String,
+    pub openai_asr_post_recording_refine: String, // "off" | "batch_refine"
+
+    // ASR Provider: ElevenLabs Speech-to-Text
+    pub elevenlabs_api_key: String,
+    pub elevenlabs_recognition_mode: String, // "realtime" | "batch"
+    pub elevenlabs_post_recording_refine: String, // "off" | "batch_refine"
+    pub elevenlabs_realtime_model: String,
+    pub elevenlabs_batch_model: String,
+    pub elevenlabs_language: String,
+    pub elevenlabs_enable_keyterms: bool, // Legacy fallback for asr_dictionary_enabled.
+
+    // ASR Provider: Soniox
+    pub soniox_api_key: String,
+    pub soniox_model: String,
+    pub soniox_language: String,
+    pub soniox_max_endpoint_delay_ms: Option<u32>,
+
+    // ASR Provider: StepAudio
+    pub stepaudio_api_key: String,
+    pub stepaudio_model: String,
+    pub stepaudio_base_url: String,
+    pub stepaudio_language: String,
+
+    pub baidu_api_key: String,
+
+    // ASR Provider: Tencent Cloud realtime ASR
+    pub tencent_asr_app_id: String,
+    pub tencent_asr_secret_id: String,
+    pub tencent_asr_secret_key: String,
+    pub tencent_asr_model: String,
+
+    // ASR Provider: Xiaomi MiMo
+    pub mimo_api_key: String,
+    pub mimo_model: String,
+    pub mimo_base_url: String,
+    pub mimo_language: String,
+
+    // Local ASR Provider: bundled Qwen3-ASR
+    pub qwen_local_model: String,
+    pub qwen_local_language: String,
+    pub qwen_local_use_dictionary: bool, // Legacy fallback for asr_dictionary_enabled.
+
+    // Local ASR Provider: cross-platform transcribe.cpp (GGUF)
+    pub transcribe_local_model: String,
+    pub transcribe_local_language: String,
+    // Local ASR Provider: `coli`
+    pub coli_command_path: String,
+    pub coli_sensevoice_model_path: String,
+    pub coli_language: String,
+    pub coli_use_vad: bool,
+    pub coli_asr_interval_ms: u32,
+    pub coli_final_refinement_mode: String, // "off" | "sensevoice" | "whisper"
+    pub coli_realtime: bool,                // true = streaming (default), false = batch mode
+
+    // LLM settings
+    pub enable_llm_correction: bool,
+    pub llm_provider_type: String, // "volcengine" | "openai" | "qwen" | "deepseek" | "gemini" | "anthropic" | "custom"
+    pub llm_prompt_template: String,
+    pub translation_prompt_template: String,
+    pub enable_llm_history_context: bool,
+    pub translation_enabled: bool,
+    pub translation_trigger_mode: String, // "double_tap" | "off"
+    pub translation_target_language: String, // "en"
+    pub double_tap_window_ms: u32,
+
+    // LLM Provider: Volcengine
+    pub llm_volcengine_base_url: String,
+    pub llm_volcengine_api_key: String,
+    pub llm_volcengine_model: String,
+    /// Reasoning for the Volcengine provider, in `ReasoningChoice::from_setting`'s
+    /// spelling: `None`/blank asks for the lowest the endpoint accepts.
+    pub llm_volcengine_reasoning_effort: Option<String>,
+
+    // LLM Provider: OpenAI
+    pub llm_openai_base_url: String,
+    pub llm_openai_api_key: String,
+    pub llm_openai_model: String,
+    pub llm_openai_service_tier: OpenAiServiceTier,
+    /// Reasoning for the OpenAI provider; `None`/blank asks for the lowest the
+    /// model accepts, which is no field at all for one that does not reason.
+    #[serde(default)]
+    pub llm_openai_reasoning_effort: Option<String>,
+
+    // LLM Provider: Qwen (DashScope)
+    pub llm_qwen_base_url: String,
+    pub llm_qwen_api_key: String,
+    pub llm_qwen_model: String,
+    #[serde(default)]
+    pub llm_qwen_reasoning_effort: Option<String>,
+
+    // LLM Provider: DeepSeek (official OpenAI-compatible API)
+    pub llm_deepseek_base_url: String,
+    pub llm_deepseek_api_key: String,
+    pub llm_deepseek_model: String,
+    #[serde(default)]
+    pub llm_deepseek_reasoning_effort: Option<String>,
+
+    // LLM Provider: Gemini (Google Generative AI)
+    pub llm_gemini_base_url: String,
+    pub llm_gemini_api_key: String,
+    pub llm_gemini_model: String,
+    #[serde(default)]
+    pub llm_gemini_reasoning_effort: Option<String>,
+
+    // LLM Provider: Anthropic (native Messages API)
+    pub llm_anthropic_base_url: String,
+    pub llm_anthropic_api_key: String,
+    pub llm_anthropic_model: String,
+    #[serde(default)]
+    pub llm_anthropic_reasoning_effort: Option<String>,
+
+    // LLM Provider: Custom (multiple named OpenAI-compatible endpoints)
+    pub llm_custom_endpoints: Vec<CustomLlmEndpoint>,
+    pub llm_active_custom_endpoint_id: String,
+
+    // Hotkey settings
+    pub hotkey_config: Option<String>,
+    pub hold_threshold_ms: u32,
+    pub max_recording_minutes: u32,
+
+    // Selected-text reading (TTS) — settings that belong to the feature rather
+    // than to any engine. Everything an engine can be told to do lives in that
+    // engine's own block below, including rate and volume: providers differ in
+    // baseline speed and loudness, so a shared value would force a compromise
+    // between them, and the split removes the "is this shared or specific?"
+    // question entirely for every provider added later.
+    pub tts_enabled: bool,
+    pub tts_provider_type: String, // "system" | "volcengine" | "aliyun" | "mimo" | "azure" | "edge"
+    /// `None` means the built-in default binding (Option+Command+R on macOS,
+    /// Ctrl+Alt+Win+R on Windows).
+    pub tts_hotkey_config: Option<String>,
+    /// Compatibility mode: fall back to a synthetic Cmd-C when the
+    /// Accessibility path comes up empty. Turning it off loses Safari and
+    /// VS Code (plan §5.1); every other P0 application reads via AX.
+    pub tts_clipboard_fallback: bool,
+    /// When a reading key finds no selection it can read, read the clipboard
+    /// instead: copy first, then press the key. Applies to both reading keys.
+    /// Not to be confused with `tts_clipboard_fallback` above, which is a way
+    /// of reading the *selection* through a synthesized copy.
+    pub tts_clipboard_when_no_selection: bool,
+    /// Maximum input characters for plain reading; zero means unlimited.
+    pub tts_read_max_chars: usize,
+    pub tts_summary_enabled: bool,
+    pub tts_summary_hotkey_config: Option<String>,
+    pub tts_summary_max_chars: usize,
+    pub tts_summary_detail: Detail,
+    /// None follows the built-in template for the current UI language.
+    pub tts_summary_prompt_template: Option<String>,
+
+    // Translate-and-read: one LLM call between the selection and the engine.
+    // Prefixed `tts_translate_*` to stay apart from dictation's
+    // `translation_*`, a different feature with its own prompt and pipeline.
+    pub tts_translate_enabled: bool,
+    /// `None` means the built-in default binding (Option+Command+T).
+    pub tts_translate_hotkey_config: Option<String>,
+    /// `auto`, or a code from `tts::llm_stage::LANGUAGES`.
+    pub tts_translate_source_language: String,
+    pub tts_translate_target_language: String,
+    pub tts_translate_max_chars: usize,
+    pub tts_translate_prompt_template: String,
+    /// Voice for the translated text, keyed by provider name or
+    /// `aliyun:<model>`. A missing or empty entry reuses the reading voice.
+    pub tts_translate_voice_overrides: BTreeMap<String, String>,
+    pub tts_translate_copy_to_clipboard: bool,
+    pub tts_translate_save_history: bool,
+    /// Which LLM the reading features call: `follow` (the LLM page's active
+    /// provider), a provider name, or `custom:<id>`. Shared by translation,
+    /// summary and the plain-reading preprocessor.
+    pub tts_llm_provider_key: String,
+    /// Plain reading sends the text through the LLM first (format cleanup,
+    /// no translation). Off by default: it adds a round trip before speech.
+    pub tts_preprocess_enabled: bool,
+    pub tts_preprocess_prompt_template: String,
+    /// Captions during a read. Persisted from M1 on; the HUD acts on it from
+    /// M3 (translate-read requirements, docs/).
+    pub tts_captions_enabled: bool,
+
+    // TTS Provider: macOS system voice
+    /// Voice identifier; empty means "whatever the engine picks".
+    pub system_tts_voice_id: String,
+    /// Normalized 0.0..=1.0 speaking rate. The UI shows a 0.5x–2x multiplier
+    /// around the engine default, which is 0.5 on this scale.
+    pub system_tts_rate: f32,
+    pub system_tts_volume: f32,
+    /// Pitch multiplier in the engine's own 0.5..=2.0 scale; 1.0 is neutral.
+    pub system_tts_pitch: f32,
+
+    // TTS Provider: Volcengine (Doubao Seed-TTS)
+    pub volc_tts_model: SeedTtsModel,
+    /// API key from the Doubao Voice console.
+    pub volc_tts_api_key: String,
+    /// The model string, not the console's instance id (plan §5.4).
+    pub volc_tts_resource_id: String,
+    pub volc_tts_speaker: String,
+    pub volc_tts_speaker_v3: String,
+    pub volc_tts_pitch_v3: i32,
+    pub volc_tts_instruction_v3: String,
+    /// Normalized like the system rate, mapped to the selected model’s scale.
+    pub volc_tts_rate: f32,
+    pub volc_tts_volume: f32,
+
+    // TTS Provider: Alibaba Cloud Model Studio (百炼)
+    /// A Model Studio key, the same kind the Qwen ASR provider takes. Stored
+    /// separately all the same: sharing one field would mean turning on reading
+    /// silently re-points at whatever key dictation happens to be using.
+    pub aliyun_tts_api_key: String,
+    /// Which model family speaks. They are separate services with separate
+    /// endpoints, parameter spellings, and voice tables, which the backend maps.
+    pub aliyun_tts_model: String,
+    /// One voice per family, because the ids are not interchangeable — each
+    /// family rejects the others' outright, so a shared key would make every
+    /// model switch fail until the voice was reset by hand.
+    pub aliyun_tts_voice_qwen3: String,
+    pub aliyun_tts_voice_qwen_audio: String,
+    /// `qwen-audio-3.1-tts-flash` rejects every 3.0 id, so it gets its own.
+    /// Serializes as `aliyunTtsVoiceQwenAudio31`.
+    pub aliyun_tts_voice_qwen_audio31: String,
+    /// Underscore before `voice` so serde camelCase matches the frontend key
+    /// `aliyunTtsVoiceCosyVoice`. `cosyvoice` as one word serializes as
+    /// `Cosyvoice` and the picker writes a field the backend never reads —
+    /// every request then falls back to the default speaker.
+    pub aliyun_tts_voice_cosy_voice: String,
+    /// Designed or cloned voice id for `cosyvoice-v3.5-flash`. Same serde
+    /// spelling trap as the v3 field: `cosy_voice_v35` keeps the `V` capital
+    /// so the frontend key is `aliyunTtsVoiceCosyVoiceV35`.
+    pub aliyun_tts_voice_cosy_voice_v35: String,
+    /// Natural-language style instruction, sent to the models that accept one
+    /// (Qwen-Audio 3.x, CosyVoice v3.5). Empty sends none.
+    pub aliyun_tts_instruction: String,
+    /// Normalized like the system voice's. Every family takes the same
+    /// 0.5..=2.0 multiplier, so one pair covers them.
+    pub aliyun_tts_rate: f32,
+    pub aliyun_tts_volume: f32,
+
+    // TTS Provider: DeepSeek (shares its API key with the LLM and ASR)
+    pub deepseek_tts_voice: String,
+    pub deepseek_tts_volume: f32,
+
+    // TTS Provider: Xiaomi MiMo
+    /// A MiMo platform key, the same kind the MiMo ASR provider takes. Stored
+    /// separately for the same reason as the Alibaba pair above.
+    pub mimo_tts_api_key: String,
+    pub mimo_tts_voice: String,
+    /// Optional natural-language style instruction, MiMo's only delivery
+    /// control — the API has no speed or pitch parameter.
+    pub mimo_tts_instruction: String,
+    /// Local playback gain; the API has no volume parameter either.
+    pub mimo_tts_volume: f32,
+
+    // TTS Provider: Azure Speech (Microsoft Cognitive Services)
+    /// A Speech resource key from the Azure portal. Keys are per resource and
+    /// only work in that resource's region.
+    pub azure_tts_api_key: String,
+    /// Azure region short name (`eastus`, `eastasia`, …). Part of the endpoint
+    /// hostname, so a mismatch with the key is a 401 rather than a slow success.
+    pub azure_tts_region: String,
+    pub azure_tts_voice: String,
+    /// Normalized like the system voice's; the backend maps it onto the SSML
+    /// prosody multiplier over the same 0.5..=2.0 span.
+    pub azure_tts_rate: f32,
+    /// Local playback gain, like the other cloud providers.
+    pub azure_tts_volume: f32,
+
+    // Microsoft Edge online Read Aloud: no user credentials or region.
+    pub edge_tts_voice: String,
+    pub edge_tts_rate: f32,
+    /// Pitch offset in Hz, matching Edge's prosody parameter.
+    pub edge_tts_pitch_hz: i32,
+    /// Local playback gain.
+    pub edge_tts_volume: f32,
+
+    // Input
+    pub input_device_uid: Option<String>,
+    /// Play a gentle audio cue once the microphone is open and ready for speech.
+    pub play_recording_ready_sound: bool,
+    /// Mute the default system output while the microphone records, and
+    /// restore it afterwards (see `audio::output_mute`).
+    pub mute_output_while_recording: bool,
+    pub text_injection_mode: String, // "pasteboard" or "typing"
+    pub text_injection_overrides: Vec<TextInjectionAppOverride>,
+    /// Overlay see-through. macOS uses `NSWindow::setAlphaValue`; Windows
+    /// uses CSS alpha on a composition-transparent WebView2 window.
+    pub hud_transparent: bool,
+
+    // Retention
+    pub audio_retention_days: u32,
+    pub text_retention_days: u32,
+
+    // Dictionary
+    pub dictionary_text: String,
+
+    // Post-processing settings
+    pub remove_trailing_punctuation: bool,
+    pub short_sentence_threshold: u32,
+    pub remove_blank_lines: bool,
+    pub replacement_rules: Vec<ReplacementRule>,
+
+    // Diagnostics
+    pub enable_diagnostics: bool,
+
+    /// Daily background update check. Only official release builds check at
+    /// all.
+    pub auto_check_updates: bool,
+}
+
+/// A single named custom LLM endpoint (OpenAI-compatible or Gemini native).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomLlmEndpoint {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+    pub api_mode: String, // "chat_completions" | "responses" | "gemini"
+    /// Blank asks for the lowest reasoning known for this host and model,
+    /// `server_default` sends nothing, anything else goes out as
+    /// `reasoning_effort`. Endpoints differ in what they accept.
+    #[serde(default)]
+    pub reasoning_effort: String,
+    /// JSON object merged into every request body, for knobs that have no
+    /// standard spelling (`enable_thinking`, `thinking`, `max_tokens`, ...).
+    #[serde(default)]
+    pub extra_body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplacementRule {
+    pub id: String,
+    pub keyword: String,
+    pub replacement: String,
+    pub match_mode: String, // "exact" | "contains" | "regex"
+    pub enabled: bool,
+}
+impl Default for AppSettings {
+    fn default() -> Self {
+        static QWEN: LazyLock<String> = LazyLock::new(|| {
+            first_local_model(include_str!("../../../../src/shared/localAsrModels.json"))
+        });
+        static TRANSCRIBE: LazyLock<String> = LazyLock::new(|| {
+            first_local_model(include_str!(
+                "../../../../src/shared/transcribeAsrModels.json"
+            ))
+        });
+        Self {
+            ui_language: crate::ui_locale::UI_LANGUAGE_SYSTEM.to_string(),
+            ui_theme: "system".to_string(),
+            model_defaults_version: 1,
+            hotkey_defaults_version: 1,
+            asr_provider_type: "volcengine".to_string(),
+            asr_app_key: String::new(),
+            asr_access_key: String::new(),
+            asr_resource_id: "volc.seedasr.sauc.duration".to_string(),
+            asr_ws_url: "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async".to_string(),
+            enable_nonstream: false,
+            end_window_size: Some(1400),
+            force_to_speech_time: Some(3500),
+            enable_ddc: true,
+            enable_asr_context: false,
+            asr_dictionary_enabled: BTreeMap::new(),
+
+            google_stt_api_key: String::new(),
+            google_stt_project_id: String::new(),
+            google_stt_language_code: "cmn-Hans-CN, en-US".to_string(),
+            google_stt_location: "us".to_string(),
+            google_stt_endpointing: "supershort".to_string(),
+            google_stt_phrase_boost: 8.0,
+            funasr_api_key: String::new(),
+            funasr_model: asr::default_model("funasr"),
+            funasr_ws_url: "wss://dashscope.aliyuncs.com/api-ws/v1/inference".to_string(),
+            funasr_language: String::new(),
+
+            qwen_asr_api_key: String::new(),
+            qwen_asr_recognition_mode: "realtime".to_string(),
+            qwen_asr_model: asr::default_model("qwen"),
+            qwen_asr_batch_model: asr::default_model("qwenBatch"),
+            qwen_asr_ws_url: "wss://dashscope.aliyuncs.com/api-ws/v1/realtime".to_string(),
+            qwen_asr_workspace_id: String::new(),
+            qwen_asr_language: String::new(),
+            qwen_asr_post_recording_refine: false,
+            qwen_asr_vocabulary_id: String::new(),
+            qwen_asr_hotword_weight: 4,
+            qwen_asr_semantic_punctuation_enabled: false,
+            qwen_asr_native_polish: false,
+            qwen_asr_max_sentence_silence_ms: 1300,
+            qwen_asr_heartbeat: false,
+            gemini_api_key: String::new(),
+            gemini_model: asr::default_model("gemini"),
+            gemini_live_model: asr::default_model("geminiLive"),
+            gemini_language: "auto".to_string(),
+            gemini_recognition_mode: "batch".to_string(),
+            gemini_post_recording_refine: "off".to_string(),
+            cohere_api_key: String::new(),
+            cohere_model: asr::default_model("cohere"),
+            cohere_language: "zh".to_string(),
+            openai_asr_api_key: String::new(),
+            openai_asr_model: asr::default_model("openai"),
+            openai_asr_refine_model: asr::default_model("openaiRefine"),
+            openai_asr_base_url: "https://api.openai.com/v1".to_string(),
+            openai_asr_language: String::new(),
+            openai_asr_prompt: String::new(),
+            openai_asr_mode: "batch".to_string(),
+            openai_asr_delay: String::new(),
+            openai_asr_post_recording_refine: "off".to_string(),
+            elevenlabs_api_key: String::new(),
+            elevenlabs_recognition_mode: "realtime".to_string(),
+            elevenlabs_post_recording_refine: "off".to_string(),
+            elevenlabs_realtime_model: asr::default_model("elevenlabsRealtime"),
+            elevenlabs_batch_model: asr::default_model("elevenlabsBatch"),
+            elevenlabs_language: String::new(),
+            elevenlabs_enable_keyterms: true,
+            soniox_api_key: String::new(),
+            soniox_model: asr::default_model("soniox"),
+            soniox_language: String::new(),
+            soniox_max_endpoint_delay_ms: None,
+            stepaudio_api_key: String::new(),
+            stepaudio_model: asr::default_model("stepaudio"),
+            stepaudio_base_url: "https://api.stepfun.com/v1".to_string(),
+            stepaudio_language: "auto".to_string(),
+            baidu_api_key: String::new(),
+            tencent_asr_app_id: String::new(),
+            tencent_asr_secret_id: String::new(),
+            tencent_asr_secret_key: String::new(),
+            tencent_asr_model: asr::default_model("tencent"),
+            mimo_api_key: String::new(),
+            mimo_model: asr::default_model("mimo"),
+            mimo_base_url: "https://api.xiaomimimo.com/v1".to_string(),
+            mimo_language: "auto".to_string(),
+            qwen_local_model: QWEN.clone(),
+            qwen_local_language: "Chinese".to_string(),
+            qwen_local_use_dictionary: true,
+            transcribe_local_model: TRANSCRIBE.clone(),
+            transcribe_local_language: "Chinese".to_string(),
+            coli_command_path: String::new(),
+            coli_sensevoice_model_path: String::new(),
+            coli_language: "auto".to_string(),
+            coli_use_vad: true,
+            coli_asr_interval_ms: 1000,
+            coli_final_refinement_mode: "off".to_string(),
+            coli_realtime: true,
+
+            enable_llm_correction: false,
+            llm_provider_type: "volcengine".to_string(),
+            llm_prompt_template: DEFAULT_PROMPTS["assistant"]["zh"].to_string(),
+            translation_prompt_template: DEFAULT_PROMPTS["translation"]["zh"].to_string(),
+            enable_llm_history_context: false,
+            translation_enabled: true,
+            translation_trigger_mode: "double_tap".to_string(),
+            translation_target_language: "en".to_string(),
+            double_tap_window_ms: 400,
+
+            llm_volcengine_base_url: "https://ark.cn-beijing.volces.com/api/v3".to_string(),
+            llm_volcengine_api_key: String::new(),
+            llm_volcengine_model: llm::default_volcengine_model().to_string(),
+            llm_volcengine_reasoning_effort: None,
+
+            llm_openai_base_url: llm::default_openai_base_url().to_string(),
+            llm_openai_api_key: String::new(),
+            llm_openai_model: llm::default_openai_model().to_string(),
+            llm_openai_service_tier: OpenAiServiceTier::default(),
+            llm_openai_reasoning_effort: None,
+
+            llm_qwen_base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1".to_string(),
+            llm_qwen_api_key: String::new(),
+            llm_qwen_model: llm::default_qwen_model().to_string(),
+            llm_qwen_reasoning_effort: None,
+
+            llm_deepseek_base_url: llm::default_deepseek_base_url().to_string(),
+            llm_deepseek_api_key: String::new(),
+            llm_deepseek_model: llm::default_deepseek_model().to_string(),
+            llm_deepseek_reasoning_effort: None,
+
+            llm_gemini_base_url: llm::default_gemini_base_url().to_string(),
+            llm_gemini_api_key: String::new(),
+            llm_gemini_model: llm::default_gemini_model().to_string(),
+            llm_gemini_reasoning_effort: None,
+
+            llm_anthropic_base_url: "https://api.anthropic.com".to_string(),
+            llm_anthropic_api_key: String::new(),
+            llm_anthropic_model: "claude-haiku-5-5".to_string(),
+            llm_anthropic_reasoning_effort: None,
+
+            llm_custom_endpoints: Vec::new(),
+            llm_active_custom_endpoint_id: String::new(),
+
+            hotkey_config: None,
+            hold_threshold_ms: 1000,
+            max_recording_minutes: 5,
+
+            tts_enabled: true,
+            tts_provider_type: default_tts_provider_type().to_string(),
+            tts_hotkey_config: None,
+            tts_clipboard_fallback: true,
+            tts_clipboard_when_no_selection: true,
+            tts_read_max_chars: LIMITS.default_read_max_chars,
+            tts_summary_enabled: false,
+            tts_summary_hotkey_config: None,
+            tts_summary_max_chars: LIMITS.default_summary_max_chars,
+            tts_summary_detail: Detail::Standard,
+            tts_summary_prompt_template: None,
+
+            tts_translate_enabled: true,
+            tts_translate_hotkey_config: None,
+            tts_translate_source_language: "auto".to_string(),
+            tts_translate_target_language: "en".to_string(),
+            tts_translate_max_chars: LIMITS.default_translate_max_chars,
+            tts_translate_prompt_template: DEFAULT_PROMPTS["ttsTranslate"]["zh"].to_string(),
+            tts_translate_voice_overrides: BTreeMap::new(),
+            tts_translate_copy_to_clipboard: false,
+            tts_translate_save_history: true,
+            tts_llm_provider_key: "follow".to_string(),
+            tts_preprocess_enabled: false,
+            tts_preprocess_prompt_template: DEFAULT_PROMPTS["ttsPreprocess"]["zh"].to_string(),
+            tts_captions_enabled: true,
+
+            system_tts_voice_id: String::new(),
+            // 0.5 is AVSpeechUtteranceDefaultSpeechRate, i.e. the 1x mark.
+            system_tts_rate: 0.5,
+            system_tts_volume: 1.0,
+            system_tts_pitch: 1.0,
+
+            volc_tts_model: SeedTtsModel::default(),
+            volc_tts_api_key: String::new(),
+            volc_tts_resource_id: DEFAULT_RESOURCE_ID.to_string(),
+            volc_tts_speaker: SeedTtsModel::V2.default_speaker().to_string(),
+            volc_tts_speaker_v3: SeedTtsModel::V3.default_speaker().to_string(),
+            volc_tts_pitch_v3: 0,
+            volc_tts_instruction_v3: String::new(),
+            volc_tts_rate: 0.5,
+            volc_tts_volume: 1.0,
+
+            aliyun_tts_api_key: String::new(),
+            aliyun_tts_model: "qwen-audio-3.1-tts-flash".to_string(),
+            aliyun_tts_voice_qwen3: "Cherry".to_string(),
+            aliyun_tts_voice_qwen_audio: "longanfengyue".to_string(),
+            aliyun_tts_voice_qwen_audio31: "anxiaolan_v3.1".to_string(),
+            aliyun_tts_voice_cosy_voice: "longanyang".to_string(),
+            aliyun_tts_voice_cosy_voice_v35: String::new(),
+            aliyun_tts_instruction: "语调平和，语速均匀，音量稳定，客观陈述，不夸张不起伏"
+                .to_string(),
+            aliyun_tts_rate: 0.5,
+            aliyun_tts_volume: 1.0,
+            deepseek_tts_voice: "stella".to_string(),
+            deepseek_tts_volume: 1.0,
+            mimo_tts_api_key: String::new(),
+            mimo_tts_voice: "mimo_default".to_string(),
+            mimo_tts_instruction: String::new(),
+            mimo_tts_volume: 1.0,
+            azure_tts_api_key: String::new(),
+            azure_tts_region: "eastus".to_string(),
+            azure_tts_voice: "zh-CN-XiaoyuMultilingualNeural".to_string(),
+            azure_tts_rate: 0.5,
+            azure_tts_volume: 1.0,
+            edge_tts_voice: "zh-CN-XiaoxiaoNeural".to_string(),
+            edge_tts_rate: 0.5,
+            edge_tts_pitch_hz: 0,
+            edge_tts_volume: 1.0,
+
+            input_device_uid: None,
+            play_recording_ready_sound: true,
+            mute_output_while_recording: false,
+            text_injection_mode: "pasteboard".to_string(),
+            text_injection_overrides: Vec::new(),
+            hud_transparent: false,
+
+            audio_retention_days: 7,
+            text_retention_days: 30,
+
+            dictionary_text: String::new(),
+
+            remove_trailing_punctuation: true,
+            short_sentence_threshold: 5,
+            remove_blank_lines: false,
+            replacement_rules: Vec::new(),
+
+            enable_diagnostics: false,
+
+            auto_check_updates: true,
+        }
+    }
+}
+/// The local system voice exists only on macOS (`say` / AVSpeechSynthesizer).
+const SYSTEM_VOICE_AVAILABLE: bool = cfg!(target_os = "macos");
+
+/// The reading engine a fresh install starts with: the system voice where
+/// there is one — offline, nothing to configure — and elsewhere Microsoft
+/// Edge's online voices, the one network engine that needs no account or key.
+pub fn default_tts_provider_type() -> &'static str {
+    if SYSTEM_VOICE_AVAILABLE {
+        "system"
+    } else {
+        "edge"
+    }
+}
+
+/// Before the model picker, all configured Volcengine voices used Seed 2.0.
+/// Even unused providers were serialized with their default speaker and resource.
+pub fn migrate_legacy_volc_tts_model(value: &mut serde_json::Value) -> bool {
+    if value.get("volcTtsModel").is_some() {
+        return false;
+    }
+    let configured = |field: &serde_json::Value, default: &str| {
+        field
+            .as_str()
+            .map(str::trim)
+            .is_some_and(|v| !v.is_empty() && v != default)
+    };
+    let used_v2 = value["ttsProviderType"] == PROVIDER_VOLCENGINE
+        || configured(&value["volcTtsApiKey"], "")
+        || configured(&value["volcTtsSpeaker"], SeedTtsModel::V2.default_speaker())
+        || configured(&value["volcTtsResourceId"], DEFAULT_RESOURCE_ID)
+        || configured(
+            &value["ttsTranslateVoiceOverrides"][PROVIDER_VOLCENGINE],
+            "",
+        );
+    if used_v2 {
+        value["volcTtsModel"] = serde_json::json!(SeedTtsModel::V2);
+    }
+    used_v2
+}
+
+/// Settings stored before reading worked on Windows carry the old shared
+/// default, `system`, which never spoke there. It was nobody's choice — the
+/// picker offered nothing that worked — so it becomes this platform's
+/// default instead of leaving every read to fail with "no engine".
+pub fn migrate_tts_provider_without_system_voice(value: &mut serde_json::Value) -> bool {
+    rewrite_unavailable_system_provider(value, SYSTEM_VOICE_AVAILABLE)
+}
+
+fn rewrite_unavailable_system_provider(
+    value: &mut serde_json::Value,
+    system_voice_available: bool,
+) -> bool {
+    if system_voice_available {
+        return false;
+    }
+    let Some(object) = value.as_object_mut() else {
+        return false;
+    };
+    let key = "ttsProviderType";
+    if object.get(key).and_then(serde_json::Value::as_str) != Some("system") {
+        return false;
+    }
+    object.insert(key.into(), serde_json::Value::from("edge"));
+    true
+}
+
+/// `minimal` was the Volcengine page's default and its way of saying "lowest".
+/// It quiets Doubao Seed 2.x, but deepseek-v4-1-flash and doubao-seed-1-6-flash
+/// think straight through it. The page no longer offers the value: blank asks
+/// for the lowest reasoning, which on Ark is `thinking: disabled` and holds for
+/// every model.
+pub fn migrate_volcengine_minimal_effort(value: &mut serde_json::Value) -> bool {
+    let Some(object) = value.as_object_mut() else {
+        return false;
+    };
+    let key = "llmVolcengineReasoningEffort";
+    if object
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        != Some("minimal")
+    {
+        return false;
+    }
+    object.insert(key.into(), serde_json::Value::Null);
+    true
+}
+
+/// Ark's 2026-09-22 notice names this replacement (including system replacement
+/// at EOS). Restrict migration to the built-in field's exact old default; do not
+/// rewrite custom endpoint entries, deployment IDs, URLs, or historical records.
+pub fn migrate_retired_volcengine_default(value: &mut serde_json::Value) -> bool {
+    let Some(object) = value.as_object_mut() else {
+        return false;
+    };
+    let key = "llmVolcengineModel";
+    let replacement = object
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .and_then(llm::replacement_for_retired_volcengine_default);
+    let Some(replacement) = replacement else {
+        return false;
+    };
+    object.insert(key.into(), replacement.into());
+    true
+}
+
+/// The dictation default changed (Right Command on macOS). An install that
+/// never chose a hotkey was using the old default, so it is written down
+/// rather than swapped under the user's fingers; only new installs get the
+/// new one. Runs once: a blob saved by this version carries the marker.
+pub fn migrate_hotkey_defaults(value: &mut serde_json::Value) -> bool {
+    let Some(object) = value.as_object_mut() else {
+        return false;
+    };
+    match object.get("hotkeyDefaultsVersion") {
+        None => {}
+        Some(serde_json::Value::Number(version)) if version.as_u64() == Some(0) => {}
+        _ => return false,
+    }
+    let legacy = hotkey::HotkeyConfiguration::legacy_default_primary();
+    let unset = object
+        .get("hotkeyConfig")
+        .is_none_or(serde_json::Value::is_null);
+    if unset && legacy != hotkey::HotkeyConfiguration::default_primary() {
+        object.insert("hotkeyConfig".into(), legacy.to_storage().into());
+    }
+    object.insert("hotkeyDefaultsVersion".into(), 1.into());
+    true
+}
+
+/// Future-shutdown defaults migrate once. Later deliberate selections of a
+/// still-served legacy model must survive ordinary settings reads.
+pub fn migrate_scheduled_model_defaults(value: &mut serde_json::Value) -> bool {
+    match value.get("modelDefaultsVersion") {
+        None => {}
+        Some(serde_json::Value::Number(version)) if version.as_u64() == Some(0) => {}
+        _ => return false,
+    }
+    if !value.is_object() {
+        return false;
+    }
+    migrate_openai_default_model(value);
+    asr::migrate_default_model_settings(value);
+    value["modelDefaultsVersion"] = 1.into();
+    true
+}
+
+/// Only upgrade the built-in OpenAI default on the official endpoint. Compatible
+/// servers may not offer the replacement, so keep their saved model untouched.
+pub fn migrate_openai_default_model(value: &mut serde_json::Value) -> bool {
+    let Some(object) = value.as_object_mut() else {
+        return false;
+    };
+    match object.get("llmOpenaiBaseUrl") {
+        None => {} // Missing fields use AppSettings' official endpoint default.
+        Some(serde_json::Value::String(url))
+            if url.trim_end_matches('/') == llm::default_openai_base_url() => {}
+        _ => return false,
+    }
+    let replacement = object
+        .get("llmOpenaiModel")
+        .and_then(serde_json::Value::as_str)
+        .and_then(llm::replacement_for_previous_openai_default);
+    let Some(replacement) = replacement else {
+        return false;
+    };
+    object.insert("llmOpenaiModel".into(), replacement.into());
+    true
+}
+
+/// Preserve the previous final-pass model when introducing its independent setting.
+pub fn migrate_openai_refine_model(value: &mut serde_json::Value) -> bool {
+    let Some(object) = value.as_object_mut() else {
+        return false;
+    };
+    if object.contains_key("openaiAsrRefineModel") {
+        return false;
+    }
+    let previous = object
+        .get("openaiAsrModel")
+        .and_then(serde_json::Value::as_str);
+    // Existing configurations used the same model for live and final passes.
+    // Preserve custom deployment IDs too; only known incompatible IDs change.
+    let model = previous
+        .filter(|id| asr::supports_batch("openai", id))
+        .map(str::to_string)
+        .unwrap_or_else(|| asr::default_model("openaiRefine"));
+    object.insert("openaiAsrRefineModel".into(), model.into());
+    true
+}
+
+/// One-time migration of the legacy single custom endpoint (`llmCustomBaseUrl`,
+/// `llmCustomApiKey`, `llmCustomModel`, `llmCustomApiMode`) into the
+/// `llmCustomEndpoints` array. Operates on the raw JSON before deserialization so
+/// existing users keep their configured endpoint.
+///
+/// Returns `true` when it actually migrated something, so callers can decide
+/// whether to persist the upgraded blob.
+pub fn migrate_llm_custom_endpoints(value: &mut serde_json::Value) -> bool {
+    let Some(obj) = value.as_object_mut() else {
+        return false;
+    };
+
+    let already_migrated = obj
+        .get("llmCustomEndpoints")
+        .and_then(|v| v.as_array())
+        .map(|arr| !arr.is_empty())
+        .unwrap_or(false);
+    if already_migrated {
+        return false;
+    }
+
+    let read = |key: &str| -> String {
+        obj.get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let base_url = read("llmCustomBaseUrl");
+    let api_key = read("llmCustomApiKey");
+    let model = read("llmCustomModel");
+
+    // Nothing meaningful to migrate.
+    if base_url.trim().is_empty() && api_key.trim().is_empty() && model.trim().is_empty() {
+        return false;
+    }
+
+    let api_mode = LLMApiMode::from_str(&read("llmCustomApiMode"));
+    let id = uuid::Uuid::new_v4().to_string();
+    let name = custom_endpoint_name_from_base_url(&base_url);
+
+    obj.insert(
+        "llmCustomEndpoints".to_string(),
+        serde_json::json!([{
+            "id": id,
+            "name": name,
+            "baseUrl": base_url,
+            "apiKey": api_key,
+            "model": model,
+            "apiMode": api_mode.as_str(),
+        }]),
+    );
+    obj.insert(
+        "llmActiveCustomEndpointId".to_string(),
+        serde_json::Value::String(id),
+    );
+    true
+}
+
+/// Migrate a legacy non-official `llmGeminiBaseUrl` (third-party Gemini proxy or
+/// relay) into a `CustomLlmEndpoint` with `apiMode: "gemini"`, keeping the
+/// built-in Gemini provider strictly for Google's official endpoint.
+pub fn migrate_non_official_gemini_endpoint(value: &mut serde_json::Value) -> bool {
+    let Some(obj) = value.as_object_mut() else {
+        return false;
+    };
+    let read = |key: &str| -> String {
+        obj.get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let base_url = read("llmGeminiBaseUrl");
+    if base_url.is_empty() || llm::is_official_gemini_base_url(&base_url) {
+        return false;
+    }
+
+    let api_key = read("llmGeminiApiKey");
+    let model = read("llmGeminiModel");
+    let provider_type = read("llmProviderType");
+    let meaningful = !api_key.is_empty()
+        || provider_type == "gemini"
+        || (!model.is_empty() && model != llm::default_gemini_model());
+
+    if meaningful {
+        let endpoint_model = if model.is_empty() {
+            llm::default_gemini_model().to_string()
+        } else {
+            model
+        };
+        let reasoning_effort = read("llmGeminiReasoningEffort");
+        let Some(endpoints) = obj
+            .entry("llmCustomEndpoints")
+            .or_insert_with(|| serde_json::Value::Array(Vec::new()))
+            .as_array_mut()
+        else {
+            return false;
+        };
+
+        // Multiple deployments can share credentials. Reuse only the same request
+        // configuration, and select it even when no new entry needs to be added.
+        let existing = endpoints.iter().find(|item| {
+            let field = |key: &str| item[key].as_str().unwrap_or_default().trim();
+            item["apiMode"] == "gemini"
+                && field("baseUrl") == base_url
+                && field("apiKey") == api_key
+                && field("model") == endpoint_model
+                && field("reasoningEffort") == reasoning_effort
+                && field("extraBody").is_empty()
+        });
+        let id = if let Some(endpoint) = existing {
+            endpoint["id"].clone()
+        } else {
+            let id = uuid::Uuid::new_v4().to_string();
+            endpoints.push(serde_json::json!({
+                "id": id,
+                "name": custom_endpoint_name_from_base_url(&base_url),
+                "baseUrl": base_url,
+                "apiKey": api_key,
+                "model": endpoint_model,
+                "apiMode": "gemini",
+                "reasoningEffort": reasoning_effort,
+                "extraBody": "",
+            }));
+            id.into()
+        };
+        if provider_type == "gemini" {
+            obj.insert("llmProviderType".into(), "custom".into());
+            obj.insert("llmActiveCustomEndpointId".into(), id);
+        }
+        obj.insert("llmGeminiApiKey".into(), String::new().into());
+    }
+
+    obj.insert(
+        "llmGeminiBaseUrl".to_string(),
+        serde_json::Value::String(llm::default_gemini_base_url().to_string()),
+    );
+    true
+}
+
+/// One-time migration for the `skipClipboardRestore` flag on
+/// text-injection overrides.
+///
+/// Overrides created before the field existed effectively skipped the
+/// clipboard restore for *every* override target. Keep that behavior only
+/// for the known remote-desktop client (Windows App, bundle id
+/// `com.microsoft.rdc.macos`), whose variable-latency clipboard bridge makes
+/// a timed restore unsafe; all other overrides gain the normal
+/// backup → paste → restore behavior. Entries that already carry the field
+/// (however set) are left untouched, so users can toggle it afterwards.
+///
+/// Returns `true` when it actually migrated something, so callers can decide
+/// whether to persist the upgraded blob.
+pub fn migrate_text_injection_override_restore_flag(value: &mut serde_json::Value) -> bool {
+    const RDP_BUNDLE_ID: &str = "com.microsoft.rdc.macos";
+
+    let Some(arr) = value
+        .get_mut("textInjectionOverrides")
+        .and_then(|v| v.as_array_mut())
+    else {
+        return false;
+    };
+
+    let mut migrated = false;
+    for entry in arr.iter_mut() {
+        let Some(obj) = entry.as_object_mut() else {
+            continue;
+        };
+        if obj.contains_key("skipClipboardRestore") {
+            continue;
+        }
+        let matches_rdp = obj.get("matchKind").and_then(|v| v.as_str()) == Some("bundle_id")
+            && obj
+                .get("matchValue")
+                .and_then(|v| v.as_str())
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case(RDP_BUNDLE_ID));
+        if matches_rdp {
+            obj.insert(
+                "skipClipboardRestore".to_string(),
+                serde_json::Value::Bool(true),
+            );
+            migrated = true;
+        }
+    }
+    migrated
+}
+
+/// One-time migration of hotkey bindings stored while digit keys shared their
+/// key codes with the special keys. Which stored values can be rewritten, and
+/// why the rest keep their meaning, is
+/// `HotkeyConfiguration::migrate_legacy_digit_storage`'s to say.
+///
+/// Returns `true` when it actually migrated something, so callers can decide
+/// whether to persist the upgraded blob.
+pub fn migrate_hotkey_digit_key_codes(value: &mut serde_json::Value) -> bool {
+    const HOTKEY_FIELDS: [&str; 3] = [
+        "hotkeyConfig",
+        "ttsHotkeyConfig",
+        "ttsTranslateHotkeyConfig",
+    ];
+
+    let Some(obj) = value.as_object_mut() else {
+        return false;
+    };
+
+    let mut migrated = false;
+    for field in HOTKEY_FIELDS {
+        let rewritten = obj
+            .get(field)
+            .and_then(|v| v.as_str())
+            .and_then(hotkey::HotkeyConfiguration::migrate_legacy_digit_storage);
+        if let Some(storage) = rewritten {
+            obj.insert(field.to_string(), serde_json::Value::String(storage));
+            migrated = true;
+        }
+    }
+    migrated
+}
+
+/// Derive a friendly default name from a base URL host, e.g.
+/// `https://api.deepseek.com/v1` -> `api.deepseek.com`.
+fn custom_endpoint_name_from_base_url(base_url: &str) -> String {
+    let trimmed = base_url.trim();
+    let without_scheme = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(trimmed);
+    let host = without_scheme.split(['/', ':']).next().unwrap_or("").trim();
+    if host.is_empty() {
+        "Custom".to_string()
+    } else {
+        host.to_string()
+    }
+}
+
+fn normalize_text_injection_override_mode(mode: &str) -> String {
+    match mode.trim() {
+        "typing" => "typing".to_string(),
+        _ => "pasteboard".to_string(),
+    }
+}
+
+fn normalize_text_injection_override_match_kind(match_kind: &str) -> String {
+    match match_kind.trim() {
+        "bundle_id" => "bundle_id".to_string(),
+        "executable_path" => "executable_path".to_string(),
+        APP_USER_MODEL_ID_MATCH => APP_USER_MODEL_ID_MATCH.to_string(),
+        _ => "process_name".to_string(),
+    }
+}
+
+pub fn normalize_text_injection_overrides(settings: &mut AppSettings) {
+    let mut normalized = Vec::with_capacity(settings.text_injection_overrides.len());
+    let mut seen = HashSet::new();
+
+    for mut override_item in settings.text_injection_overrides.iter().rev().cloned() {
+        override_item.platform = override_item.platform.trim().to_ascii_lowercase();
+        override_item.match_kind =
+            normalize_text_injection_override_match_kind(&override_item.match_kind);
+        override_item.match_value = override_item.match_value.trim().to_ascii_lowercase();
+        override_item.app_name = override_item.app_name.trim().to_string();
+        override_item.mode = normalize_text_injection_override_mode(&override_item.mode);
+
+        if override_item.platform.is_empty() || override_item.match_value.is_empty() {
+            continue;
+        }
+
+        if override_item.app_name.is_empty() {
+            override_item.app_name = override_item.match_value.clone();
+        }
+
+        let dedupe_key = format!(
+            "{}::{}::{}",
+            override_item.platform, override_item.match_kind, override_item.match_value
+        );
+        if seen.insert(dedupe_key) {
+            normalized.push(override_item);
+        }
+    }
+
+    normalized.reverse();
+    settings.text_injection_overrides = normalized;
+}

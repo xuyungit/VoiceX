@@ -1,0 +1,2280 @@
+//! Transactional SQLite storage layer for Sync v2.
+//!
+//! All local mutations (dictation save, edit/restore, delete, TTS increment)
+//! call the `*_tx` functions here inside the SAME SQLite transaction as the
+//! business write so outbox ops and stats revisions can never diverge from
+//! local data on crash or power loss.
+
+use chrono::{Datelike, Duration, NaiveDate, Utc};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use voicex_sync_protocol::{EditKind, LlmUsageState, SyncDomain};
+
+use crate::storage::{
+    ensure_column, get_or_create_device_id_conn, get_user_config_value_in, local_history_date,
+    read_device_usage_stats_in, set_user_config_value_in, AppUsageRange, AppUsageStat,
+    DailyActivityPoint, DailyActivityResponse, HistoryRecord, StorageError, UsageStats,
+    FEATURE_KIND_DICTATION, UNTRACKED_APP_KEY,
+};
+use crate::storage::{HISTORY_ERROR_NONE, HISTORY_MODE_TRANSLATE_READ};
+use crate::sync_v2::hlc::{Hlc, HlcClock};
+use crate::sync_v2::merge::{resolve_edits, should_accept_stats_revision, EditVersionNode};
+use crate::sync_v2::payloads::{
+    DailyAppStatPayload, DailyModelStatPayload, DictationTotalsPayload, EditMetadataPayload,
+    HistoryCreatePayload, HistoryDeletePayload, HistoryEditPayload, HistoryOpPayload,
+    StatsDailyMonthPayload, StatsTotalsPayload, TtsTotalsPayload, PAYLOAD_SCHEMA_V1,
+};
+use crate::sync_v2::scope::{
+    can_send_history_delete, can_share_history_create, can_share_history_edit, RecordEligibility,
+    SyncScopeConfig,
+};
+
+const DAILY_MODEL_BACKFILL_KEY: &str = "daily_model_usage_backfilled_v1";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverviewScope {
+    #[default]
+    All,
+    Local,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncSpaceRecord {
+    pub space_id: String,
+    pub backend_kind: String,
+    pub server_url: String,
+    pub server_id: String,
+    pub account_id: String,
+    pub device_id: String,
+    pub is_active: bool,
+    pub scope_history: bool,
+    pub scope_edits: bool,
+    pub key_check_tag: Option<String>,
+    pub last_hlc: String,
+    pub stats_cursor: i64,
+    pub history_cursor: i64,
+    pub edits_cursor: i64,
+    pub status: String,
+    pub last_error: Option<String>,
+    pub last_sync_at: Option<String>,
+    pub scope_version: i64,
+    pub acked_scope_version: i64,
+    pub retry_at_ms: Option<i64>,
+}
+
+impl SyncSpaceRecord {
+    pub fn scope_config(&self) -> SyncScopeConfig {
+        SyncScopeConfig {
+            enabled: self.is_active && self.status != "disabled" && self.status != "revoked",
+            sync_history: self.scope_history,
+            sync_edits: self.scope_edits,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverviewDeviceSyncInfo {
+    pub device_id: String,
+    pub device_name: String,
+    pub platform: String,
+    pub is_local: bool,
+    pub last_synced_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelUsageItem {
+    pub model_name: String,
+    pub usage_count: i64,
+    pub total_characters: i64,
+    pub total_duration_ms: i64,
+    pub ai_correction_count: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelUsageResponse {
+    pub asr_models: Vec<ModelUsageItem>,
+    pub llm_models: Vec<ModelUsageItem>,
+    pub total_dictations: i64,
+    pub unattributed_asr_count: i64,
+    pub unattributed_llm_count: i64,
+    pub no_llm_count: i64,
+    pub undated_count: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditConflictAlternative {
+    pub edit_id: String,
+    pub source_device_id: String,
+    pub edit_kind: EditKind,
+    pub hlc: String,
+    pub edited_at: String,
+    pub final_text: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteApplyOutcome {
+    Applied,
+    IgnoredTombstoned,
+    IgnoredRetention,
+    IgnoredDuplicate,
+    StagedWithoutBaseRecord,
+}
+
+/// Create Sync v2 tables/columns and run one-time idempotent local backfills.
+pub fn init_schema(conn: &Connection) -> Result<(), StorageError> {
+    super::knowledge::init(conn)?;
+    ensure_column(
+        conn,
+        "device_usage_stats",
+        "ai_correction_count",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(
+        conn,
+        "history_record",
+        "sync_eligible",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(conn, "history_record", "sync_space_id", "TEXT")?;
+    ensure_column(conn, "history_record", "active_edit_id", "TEXT")?;
+    ensure_column(
+        conn,
+        "history_record",
+        "has_edit_conflict",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS sync_spaces (
+            space_id TEXT PRIMARY KEY,
+            backend_kind TEXT NOT NULL,
+            server_url TEXT NOT NULL,
+            server_id TEXT NOT NULL,
+            account_id TEXT NOT NULL,
+            device_id TEXT NOT NULL,
+            is_active INTEGER NOT NULL DEFAULT 0,
+            scope_history INTEGER NOT NULL DEFAULT 0,
+            scope_edits INTEGER NOT NULL DEFAULT 0,
+            key_check_tag TEXT,
+            last_hlc TEXT NOT NULL DEFAULT '',
+            stats_cursor INTEGER NOT NULL DEFAULT 0,
+            history_cursor INTEGER NOT NULL DEFAULT 0,
+            edits_cursor INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'disabled',
+            last_error TEXT,
+            last_sync_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS sync_devices (
+            space_id TEXT NOT NULL,
+            device_id TEXT NOT NULL,
+            device_name TEXT NOT NULL,
+            platform TEXT NOT NULL DEFAULT '',
+            app_version TEXT NOT NULL DEFAULT '',
+            last_synced_at TEXT,
+            revoked_at TEXT,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (space_id, device_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS daily_model_usage_stats (
+            device_id TEXT NOT NULL,
+            local_date TEXT NOT NULL,
+            asr_model_name TEXT NOT NULL,
+            llm_state TEXT NOT NULL,
+            llm_model_name TEXT NOT NULL,
+            usage_count INTEGER NOT NULL DEFAULT 0,
+            total_characters INTEGER NOT NULL DEFAULT 0,
+            total_duration_ms INTEGER NOT NULL DEFAULT 0,
+            ai_correction_count INTEGER NOT NULL DEFAULT 0,
+            last_used_at TEXT NOT NULL,
+            PRIMARY KEY (device_id, local_date, asr_model_name, llm_state, llm_model_name)
+        );
+        CREATE INDEX IF NOT EXISTS daily_model_usage_date_idx
+            ON daily_model_usage_stats(device_id, local_date);
+
+        CREATE TABLE IF NOT EXISTS sync_stats_shards (
+            space_id TEXT NOT NULL,
+            device_id TEXT NOT NULL,
+            shard_key TEXT NOT NULL,
+            local_revision INTEGER NOT NULL DEFAULT 0,
+            acked_revision INTEGER NOT NULL DEFAULT 0,
+            remote_revision INTEGER NOT NULL DEFAULT 0,
+            last_synced_at TEXT,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (space_id, device_id, shard_key)
+        );
+
+        CREATE TABLE IF NOT EXISTS sync_legacy_baseline (
+            space_id TEXT PRIMARY KEY,
+            recording_count INTEGER NOT NULL DEFAULT 0,
+            total_characters INTEGER NOT NULL DEFAULT 0,
+            total_duration_ms INTEGER NOT NULL DEFAULT 0,
+            llm_invoked_count INTEGER NOT NULL DEFAULT 0,
+            ai_correction_count INTEGER NOT NULL DEFAULT 0,
+            tts_read_count INTEGER NOT NULL DEFAULT 0,
+            tts_translate_count INTEGER NOT NULL DEFAULT 0,
+            tts_characters INTEGER NOT NULL DEFAULT 0,
+            tts_duration_ms INTEGER NOT NULL DEFAULT 0,
+            tts_llm_count INTEGER NOT NULL DEFAULT 0,
+            note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS history_edit_versions (
+            edit_id TEXT PRIMARY KEY,
+            record_id TEXT NOT NULL,
+            space_id TEXT,
+            source_device_id TEXT NOT NULL,
+            edit_kind TEXT NOT NULL,
+            parent_edit_ids_json TEXT NOT NULL DEFAULT '[]',
+            hlc TEXT NOT NULL,
+            edited_at TEXT NOT NULL,
+            final_text TEXT,
+            metadata_json TEXT,
+            is_shared INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS history_edit_versions_record_idx
+            ON history_edit_versions(record_id, hlc DESC);
+
+        CREATE TABLE IF NOT EXISTS history_tombstones (
+            space_id TEXT NOT NULL,
+            record_id TEXT NOT NULL,
+            deleted_by_device_id TEXT NOT NULL,
+            hlc TEXT NOT NULL,
+            deleted_at TEXT NOT NULL,
+            PRIMARY KEY (space_id, record_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS sync_outbox_ops (
+            op_id TEXT PRIMARY KEY,
+            space_id TEXT NOT NULL,
+            domain TEXT NOT NULL,
+            op_type TEXT NOT NULL,
+            record_id TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            attempt_count INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT
+        );
+        CREATE INDEX IF NOT EXISTS sync_outbox_space_domain_idx
+            ON sync_outbox_ops(space_id, domain, created_at ASC);
+
+        CREATE TABLE IF NOT EXISTS sync_pending_audio_deletes (
+            path TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL
+        );
+        "#,
+    )?;
+
+    ensure_column(
+        conn,
+        "sync_spaces",
+        "scope_version",
+        "INTEGER NOT NULL DEFAULT 1",
+    )?;
+    ensure_column(
+        conn,
+        "sync_spaces",
+        "acked_scope_version",
+        "INTEGER NOT NULL DEFAULT 1",
+    )?;
+
+    ensure_column(conn, "sync_spaces", "retry_at_ms", "INTEGER")?;
+
+    backfill_daily_model_usage_and_corrections(conn)
+}
+
+fn month_shard_key_from_local_date(local_date: &str) -> Option<String> {
+    if local_date.len() >= 7 {
+        Some(format!("daily:{}", &local_date[..7]))
+    } else {
+        None
+    }
+}
+
+fn backfill_daily_model_usage_and_corrections(conn: &Connection) -> Result<(), StorageError> {
+    let done = get_user_config_value_in(conn, DAILY_MODEL_BACKFILL_KEY)?;
+    if done.as_deref() == Some("1") {
+        return Ok(());
+    }
+
+    let has_history: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM history_record LIMIT 1)",
+        [],
+        |r| Ok(r.get::<_, i32>(0)? != 0),
+    )?;
+    if !has_history {
+        return set_user_config_value_in(conn, DAILY_MODEL_BACKFILL_KEY, "1");
+    }
+
+    let transaction = conn
+        .is_autocommit()
+        .then(|| conn.unchecked_transaction())
+        .transpose()?;
+    let local_device_id = get_or_create_device_id_conn(conn)?;
+
+    let mut local_ai_corrections: i64 = 0;
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT timestamp, text, duration_ms, llm_invoked, ai_correction_applied,
+                        asr_model_name, llm_model_name
+                 FROM history_record
+                 WHERE error_code = ?1 AND mode != ?2
+                   AND (source_device_id = ?3 OR source_device_id IS NULL OR source_device_id = '')",
+            )?;
+        let rows = stmt.query_map(
+            params![
+                HISTORY_ERROR_NONE,
+                HISTORY_MODE_TRANSLATE_READ,
+                local_device_id
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i32>(3)? != 0,
+                    row.get::<_, i32>(4)? != 0,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                ))
+            },
+        )?;
+
+        for row in rows {
+            let (ts, text, duration_ms, llm_invoked, ai_corr, asr_model, llm_model) = row?;
+            if ai_corr {
+                local_ai_corrections += 1;
+            }
+            let Some(local_date) = local_history_date(&ts) else {
+                continue;
+            };
+            upsert_daily_model_usage_stats_tx(
+                conn,
+                &local_device_id,
+                &local_date,
+                asr_model.as_deref(),
+                llm_invoked,
+                llm_model.as_deref(),
+                text.chars().count() as i64,
+                duration_ms,
+                ai_corr,
+                &ts,
+            )?;
+        }
+    }
+
+    conn.execute(
+        "UPDATE device_usage_stats
+         SET ai_correction_count = MAX(ai_correction_count, ?1)
+         WHERE device_id = ?2",
+        params![local_ai_corrections, local_device_id],
+    )?;
+
+    set_user_config_value_in(conn, DAILY_MODEL_BACKFILL_KEY, "1")?;
+
+    if let Some(tx) = transaction {
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn upsert_daily_model_usage_stats_tx(
+    conn: &Connection,
+    device_id: &str,
+    local_date: &str,
+    asr_model_name: Option<&str>,
+    llm_invoked: bool,
+    llm_model_name: Option<&str>,
+    characters: i64,
+    duration_ms: i64,
+    ai_correction_applied: bool,
+    last_used_at: &str,
+) -> Result<(), StorageError> {
+    let asr = asr_model_name.map(str::trim).unwrap_or("");
+    let (llm_state, llm_model) = LlmUsageState::from_record_fields(llm_invoked, llm_model_name);
+    conn.execute(
+        "INSERT INTO daily_model_usage_stats (
+            device_id, local_date, asr_model_name, llm_state, llm_model_name,
+            usage_count, total_characters, total_duration_ms, ai_correction_count, last_used_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7, ?8, ?9)
+         ON CONFLICT(device_id, local_date, asr_model_name, llm_state, llm_model_name)
+         DO UPDATE SET
+            usage_count = daily_model_usage_stats.usage_count + 1,
+            total_characters = daily_model_usage_stats.total_characters + excluded.total_characters,
+            total_duration_ms = daily_model_usage_stats.total_duration_ms + excluded.total_duration_ms,
+            ai_correction_count = daily_model_usage_stats.ai_correction_count + excluded.ai_correction_count,
+            last_used_at = CASE
+                WHEN excluded.last_used_at > daily_model_usage_stats.last_used_at
+                THEN excluded.last_used_at
+                ELSE daily_model_usage_stats.last_used_at
+            END",
+        params![
+            device_id,
+            local_date,
+            asr,
+            llm_state.as_str(),
+            llm_model,
+            characters.max(0),
+            duration_ms.max(0),
+            i64::from(ai_correction_applied),
+            last_used_at,
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn active_space_in(conn: &Connection) -> Result<Option<SyncSpaceRecord>, StorageError> {
+    conn.query_row(
+        "SELECT space_id, backend_kind, server_url, server_id, account_id, device_id,
+                is_active, scope_history, scope_edits, key_check_tag, last_hlc,
+                stats_cursor, history_cursor, edits_cursor, status, last_error, last_sync_at,
+                scope_version, acked_scope_version, retry_at_ms
+         FROM sync_spaces
+         WHERE is_active = 1
+         LIMIT 1",
+        [],
+        |row| {
+            Ok(SyncSpaceRecord {
+                space_id: row.get(0)?,
+                backend_kind: row.get(1)?,
+                server_url: row.get(2)?,
+                server_id: row.get(3)?,
+                account_id: row.get(4)?,
+                device_id: row.get(5)?,
+                is_active: row.get::<_, i32>(6)? != 0,
+                scope_history: row.get::<_, i32>(7)? != 0,
+                scope_edits: row.get::<_, i32>(8)? != 0,
+                key_check_tag: row.get(9)?,
+                last_hlc: row.get(10)?,
+                stats_cursor: row.get(11)?,
+                history_cursor: row.get(12)?,
+                edits_cursor: row.get(13)?,
+                status: row.get(14)?,
+                last_error: row.get(15)?,
+                last_sync_at: row.get(16)?,
+                scope_version: row.get(17)?,
+                acked_scope_version: row.get(18)?,
+                retry_at_ms: row.get(19)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(StorageError::from)
+}
+
+/// Register or activate a sync space without deleting pending outbox entries of
+/// any previously used space (Section 3.1.3). Re-pairing a disabled/revoked space
+/// with `make_active = true` restores `status = 'idle'` and clears `last_error` (S2).
+#[allow(clippy::too_many_arguments)]
+pub fn upsert_sync_space_tx(
+    conn: &Connection,
+    space_id: &str,
+    backend_kind: &str,
+    server_url: &str,
+    server_id: &str,
+    account_id: &str,
+    device_id: &str,
+    scope_history: bool,
+    scope_edits: bool,
+    key_check_tag: Option<&str>,
+    make_active: bool,
+) -> Result<(), StorageError> {
+    let now = Utc::now().to_rfc3339();
+    if make_active {
+        conn.execute(
+            "UPDATE sync_spaces SET is_active = 0, updated_at = ?1 WHERE space_id != ?2 AND is_active = 1",
+            params![now, space_id],
+        )?;
+    }
+    conn.execute(
+        "INSERT INTO sync_spaces (
+            space_id, backend_kind, server_url, server_id, account_id, device_id,
+            is_active, scope_history, scope_edits, key_check_tag, status, last_error,
+            scope_version, acked_scope_version, created_at, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'idle', NULL, 1, 1, ?11, ?11)
+         ON CONFLICT(space_id) DO UPDATE SET
+            backend_kind = excluded.backend_kind,
+            server_url = excluded.server_url,
+            device_id = excluded.device_id,
+            is_active = excluded.is_active,
+            scope_history = excluded.scope_history,
+            scope_edits = excluded.scope_edits,
+            key_check_tag = COALESCE(excluded.key_check_tag, sync_spaces.key_check_tag),
+            status = CASE WHEN excluded.is_active = 1 THEN 'idle' ELSE sync_spaces.status END,
+            last_error = CASE WHEN excluded.is_active = 1 THEN NULL ELSE sync_spaces.last_error END,
+            retry_at_ms = NULL,
+            acked_scope_version = sync_spaces.scope_version,
+            updated_at = excluded.updated_at",
+        params![
+            space_id,
+            backend_kind,
+            server_url,
+            server_id,
+            account_id,
+            device_id,
+            i32::from(make_active),
+            i32::from(scope_history),
+            i32::from(scope_edits),
+            key_check_tag,
+            now,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Update a sync space's scope toggles and cancel unsent outbox ops for any
+/// narrowed domain (preserving cursors so re-widening resumes cleanly).
+pub fn update_sync_scope_tx(
+    conn: &Connection,
+    space_id: &str,
+    sync_history: bool,
+    sync_edits: bool,
+) -> Result<(), StorageError> {
+    let current = conn
+        .query_row(
+            "SELECT is_active, scope_history, scope_edits, status FROM sync_spaces WHERE space_id = ?1",
+            params![space_id],
+            |row| {
+                Ok(SyncScopeConfig {
+                    enabled: row.get::<_, i32>(0)? != 0
+                        && !matches!(row.get::<_, String>(3)?.as_str(), "disabled" | "revoked"),
+                    sync_history: row.get::<_, i32>(1)? != 0,
+                    sync_edits: row.get::<_, i32>(2)? != 0,
+                })
+            },
+        )
+        .optional()?
+        .ok_or_else(|| StorageError::NotFound(space_id.to_string()))?;
+
+    let effective_edits = sync_history && sync_edits;
+    let next = SyncScopeConfig {
+        enabled: current.enabled,
+        sync_history,
+        sync_edits: effective_edits,
+    };
+
+    for domain in next.domains_to_cancel_on_narrow(&current) {
+        match domain {
+            SyncDomain::History => {
+                // Cancel unsent creates, but keep explicit delete tombstones for already-shared IDs.
+                conn.execute(
+                    "DELETE FROM sync_outbox_ops
+                     WHERE space_id = ?1 AND domain = 'history' AND op_type != 'history.delete'",
+                    params![space_id],
+                )?;
+            }
+            SyncDomain::Edits => {
+                conn.execute(
+                    "DELETE FROM sync_outbox_ops WHERE space_id = ?1 AND domain = 'edits'",
+                    params![space_id],
+                )?;
+            }
+            SyncDomain::Stats
+            | SyncDomain::Dictionary
+            | SyncDomain::Rules
+            | SyncDomain::Prompts => {}
+        }
+    }
+
+    conn.execute(
+        "UPDATE sync_spaces
+         SET scope_history = ?2,
+             scope_edits = ?3,
+             scope_version = scope_version + 1,
+             updated_at = ?4
+         WHERE space_id = ?1",
+        params![
+            space_id,
+            i32::from(sync_history),
+            i32::from(effective_edits),
+            Utc::now().to_rfc3339()
+        ],
+    )?;
+    Ok(())
+}
+
+/// Mark `acked_scope_version` up to `acked_version` once the server confirms
+/// `PUT /v2/devices/{device_id}` (S6).
+pub fn ack_sync_scope_version_tx(
+    conn: &Connection,
+    space_id: &str,
+    acked_version: i64,
+) -> Result<(), StorageError> {
+    conn.execute(
+        "UPDATE sync_spaces
+         SET acked_scope_version = MAX(acked_scope_version, ?2), updated_at = ?3
+         WHERE space_id = ?1",
+        params![space_id, acked_version, Utc::now().to_rfc3339()],
+    )?;
+    Ok(())
+}
+
+pub fn tick_hlc_tx(
+    conn: &Connection,
+    space: Option<&SyncSpaceRecord>,
+    device_id: &str,
+) -> Result<String, StorageError> {
+    let persisted = space.and_then(|s| s.last_hlc.parse::<Hlc>().ok());
+    let mut clock = HlcClock::new(device_id, persisted.as_ref())
+        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+    let next = clock
+        .tick(Utc::now().timestamp_millis())
+        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+    let wire = next.to_wire_string();
+    if let Some(space) = space {
+        conn.execute(
+            "UPDATE sync_spaces SET last_hlc = ?2, updated_at = ?3 WHERE space_id = ?1",
+            params![space.space_id, wire, Utc::now().to_rfc3339()],
+        )?;
+    }
+    Ok(wire)
+}
+
+pub fn observe_hlc_tx(
+    conn: &Connection,
+    space_id: &str,
+    device_id: &str,
+    remote_hlc: &str,
+) -> Result<(), StorageError> {
+    let Ok(remote) = remote_hlc.parse::<Hlc>() else {
+        return Ok(());
+    };
+    let current_hlc: Option<String> = conn
+        .query_row(
+            "SELECT last_hlc FROM sync_spaces WHERE space_id = ?1",
+            params![space_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let persisted = current_hlc.as_deref().and_then(|s| s.parse::<Hlc>().ok());
+    let mut clock = HlcClock::new(device_id, persisted.as_ref())
+        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+    let outcome = clock
+        .observe(&remote, Utc::now().timestamp_millis())
+        .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
+    if outcome == crate::sync_v2::hlc::ObserveOutcome::DriftClamped {
+        log::warn!(
+            "Sync v2 clamped excessive remote HLC drift from device {}",
+            remote.device_id
+        );
+    }
+    conn.execute(
+        "UPDATE sync_spaces SET last_hlc = ?2, updated_at = ?3 WHERE space_id = ?1",
+        params![
+            space_id,
+            clock.last_hlc().to_wire_string(),
+            Utc::now().to_rfc3339()
+        ],
+    )?;
+    Ok(())
+}
+
+/// Atomically bump `local_revision` for `(space_id, device_id, shard_key)` inside
+/// the caller's SQLite transaction.
+pub fn bump_local_stats_shard_tx(
+    conn: &Connection,
+    space_id: &str,
+    device_id: &str,
+    shard_key: &str,
+) -> Result<i64, StorageError> {
+    let now = Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO sync_stats_shards (
+            space_id, device_id, shard_key, local_revision, acked_revision, remote_revision, updated_at
+         ) VALUES (?1, ?2, ?3, 1, 0, 0, ?4)
+         ON CONFLICT(space_id, device_id, shard_key) DO UPDATE SET
+            local_revision = sync_stats_shards.local_revision + 1,
+            updated_at = excluded.updated_at",
+        params![space_id, device_id, shard_key, now],
+    )?;
+    let rev: i64 = conn.query_row(
+        "SELECT local_revision FROM sync_stats_shards
+             WHERE space_id = ?1 AND device_id = ?2 AND shard_key = ?3",
+        params![space_id, device_id, shard_key],
+        |row| row.get(0),
+    )?;
+    Ok(rev)
+}
+
+/// Transactional hook executed inside `insert_local_history_record_with_stats_conn`.
+pub fn on_local_history_inserted_tx(
+    conn: &Connection,
+    record: &HistoryRecord,
+    local_date: &str,
+) -> Result<(), StorageError> {
+    if record.error_code != HISTORY_ERROR_NONE || record.mode == HISTORY_MODE_TRANSLATE_READ {
+        return Ok(());
+    }
+    let device_id = record
+        .source_device_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            StorageError::QueryFailed("Local history is missing its device ID".into())
+        })?;
+    let chars = record.text.chars().count() as i64;
+
+    if record.ai_correction_applied {
+        conn.execute(
+            "UPDATE device_usage_stats
+             SET ai_correction_count = ai_correction_count + 1
+             WHERE device_id = ?1",
+            params![device_id],
+        )?;
+    }
+
+    upsert_daily_model_usage_stats_tx(
+        conn,
+        device_id,
+        local_date,
+        record.asr_model_name.as_deref(),
+        record.llm_invoked,
+        record.llm_model_name.as_deref(),
+        chars,
+        record.duration_ms,
+        record.ai_correction_applied,
+        &record.timestamp,
+    )?;
+
+    let Some(space) = active_space_in(conn)? else {
+        return Ok(());
+    };
+    let scope = space.scope_config();
+    if !scope.enabled {
+        return Ok(());
+    }
+
+    // Stats shards always advance in the same transaction as local dictation.
+    bump_local_stats_shard_tx(conn, &space.space_id, device_id, "totals")?;
+    if let Some(month_key) = month_shard_key_from_local_date(local_date) {
+        bump_local_stats_shard_tx(conn, &space.space_id, device_id, &month_key)?;
+    }
+
+    let eligibility = RecordEligibility {
+        mode: &record.mode,
+        error_code: record.error_code,
+        is_final: record.is_final,
+    };
+    if can_share_history_create(&scope, eligibility) {
+        conn.execute(
+            "UPDATE history_record SET sync_eligible = 1, sync_space_id = ?2 WHERE id = ?1",
+            params![record.id, space.space_id],
+        )?;
+
+        let op = HistoryOpPayload::Create(HistoryCreatePayload {
+            schema: PAYLOAD_SCHEMA_V1,
+            record_id: record.id.clone(),
+            source_device_id: device_id.to_string(),
+            timestamp: record.timestamp.clone(),
+            text: record.text.clone(),
+            original_text: record.original_text.clone(),
+            ai_correction_applied: record.ai_correction_applied,
+            llm_invoked: record.llm_invoked,
+            mode: record.mode.clone(),
+            duration_ms: record.duration_ms,
+            asr_model_name: record.asr_model_name.clone(),
+            llm_model_name: record.llm_model_name.clone(),
+            target_app_platform: record.target_app_platform.clone(),
+            target_app_key: record.target_app_key.clone(),
+            target_app_name: record.target_app_name.clone(),
+        });
+        enqueue_outbox_op_tx(
+            conn,
+            &space.space_id,
+            &format!("create:{}", record.id),
+            SyncDomain::History,
+            "history.create",
+            &record.id,
+            &op,
+        )?;
+    }
+    Ok(())
+}
+
+/// Transactional hook executed inside `increment_device_tts_stats`.
+pub fn on_local_tts_incremented_tx(conn: &Connection, device_id: &str) -> Result<(), StorageError> {
+    let Some(space) = active_space_in(conn)? else {
+        return Ok(());
+    };
+    if !space.scope_config().enabled {
+        return Ok(());
+    }
+    bump_local_stats_shard_tx(conn, &space.space_id, device_id, "totals")?;
+    Ok(())
+}
+
+fn load_edit_nodes_in(
+    conn: &Connection,
+    record_id: &str,
+) -> Result<Vec<EditVersionNode>, StorageError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT edit_id, source_device_id, edit_kind, parent_edit_ids_json, hlc, edited_at, final_text
+             FROM history_edit_versions
+             WHERE record_id = ?1
+             ORDER BY hlc DESC, edit_id DESC",
+        )?;
+    let rows = stmt.query_map(params![record_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, String>(5)?,
+            row.get::<_, Option<String>>(6)?,
+        ))
+    })?;
+
+    let mut nodes = Vec::new();
+    for row in rows {
+        let (edit_id, source_device_id, kind_str, parents_json, hlc, edited_at, final_text) = row?;
+        let edit_kind: EditKind = kind_str
+            .parse()
+            .map_err(|e: String| StorageError::QueryFailed(e))?;
+        let parent_edit_ids: Vec<String> = serde_json::from_str(&parents_json)
+            .map_err(|e| StorageError::DeserializeFailed(e.to_string()))?;
+        nodes.push(EditVersionNode {
+            edit_id,
+            source_device_id,
+            edit_kind,
+            parent_edit_ids,
+            hlc,
+            edited_at,
+            final_text,
+        });
+    }
+    Ok(nodes)
+}
+
+fn epoch_ms_from_rfc3339_or_zero(ts: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(ts)
+        .map(|dt| dt.timestamp_millis().max(0))
+        .unwrap_or(0)
+}
+
+/// Seed a private (`is_shared = 0`) version row in `history_edit_versions` for a
+/// unversioned `history_record.edited_text` if the record has no version rows yet.
+/// Prevents `project_resolved_edits_to_history_tx` from wiping private edits on pull.
+pub fn ensure_legacy_edit_seeded_tx(
+    conn: &Connection,
+    record_id: &str,
+) -> Result<bool, StorageError> {
+    let has_versions: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM history_edit_versions WHERE record_id = ?1 LIMIT 1)",
+        params![record_id],
+        |r| Ok(r.get::<_, i32>(0)? != 0),
+    )?;
+    if has_versions {
+        return Ok(false);
+    }
+
+    type LegacyEdit = (String, Option<String>, Option<String>, Option<String>);
+    let row: Option<LegacyEdit> = conn
+        .query_row(
+            "SELECT timestamp, edited_text, edit_source, edited_at
+             FROM history_record
+             WHERE id = ?1",
+            params![record_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    let Some((timestamp, Some(edited_text), edit_source, edited_at_opt)) = row else {
+        return Ok(false);
+    };
+    if edited_text.is_empty() {
+        return Ok(false);
+    }
+
+    let device_id = get_or_create_device_id_conn(conn)?;
+    let edit_kind = match edit_source.as_deref() {
+        Some("manual") => EditKind::Manual,
+        _ => EditKind::Observed,
+    };
+    let edited_at = edited_at_opt
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(timestamp);
+
+    let post_edit_row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT id, payload FROM post_edit_record WHERE source_id = ?1 LIMIT 1",
+            params![record_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .ok()
+        .flatten();
+
+    let (edit_id, metadata_json) = if edit_kind == EditKind::Observed {
+        match post_edit_row {
+            Some((pe_id, payload)) => {
+                let meta_json = serde_json::from_str::<serde_json::Value>(&payload)
+                    .ok()
+                    .and_then(|v| {
+                        serde_json::to_string(&EditMetadataPayload {
+                            complete: v.get("complete").and_then(|x| x.as_bool()).unwrap_or(false),
+                            end_reason: v
+                                .get("endReason")
+                                .and_then(|x| x.as_str())
+                                .map(String::from),
+                            insertions: v
+                                .get("insertions")
+                                .and_then(|x| x.as_u64())
+                                .map(|n| n as usize),
+                            deletions: v
+                                .get("deletions")
+                                .and_then(|x| x.as_u64())
+                                .map(|n| n as usize),
+                            substitutions: v
+                                .get("substitutions")
+                                .and_then(|x| x.as_u64())
+                                .map(|n| n as usize),
+                        })
+                        .ok()
+                    });
+                (pe_id, meta_json)
+            }
+            None => (format!("legacy-edit:{device_id}:{record_id}"), None),
+        }
+    } else {
+        (format!("legacy-edit:{device_id}:{record_id}"), None)
+    };
+
+    let hlc = Hlc::new(epoch_ms_from_rfc3339_or_zero(&edited_at), 0, &device_id)
+        .map_err(|e| StorageError::QueryFailed(e.to_string()))?
+        .to_wire_string();
+    let now = Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT OR IGNORE INTO history_edit_versions (
+            edit_id, record_id, space_id, source_device_id, edit_kind,
+            parent_edit_ids_json, hlc, edited_at, final_text, metadata_json,
+            is_shared, created_at
+         ) VALUES (?1, ?2, NULL, ?3, ?4, '[]', ?5, ?6, ?7, ?8, 0, ?9)",
+        params![
+            edit_id,
+            record_id,
+            device_id,
+            edit_kind.as_str(),
+            hlc,
+            edited_at,
+            edited_text,
+            metadata_json,
+            now,
+        ],
+    )?;
+    conn.execute(
+        "UPDATE history_record SET active_edit_id = COALESCE(active_edit_id, ?2) WHERE id = ?1",
+        params![record_id, edit_id],
+    )?;
+    Ok(true)
+}
+
+fn project_resolved_edits_to_history_tx(
+    conn: &Connection,
+    record_id: &str,
+) -> Result<crate::sync_v2::merge::ResolvedEditState, StorageError> {
+    let nodes = load_edit_nodes_in(conn, record_id)?;
+    let resolved = resolve_edits(&nodes);
+    let edit_source = match (&resolved.displayed_edited_text, resolved.active_edit_kind) {
+        (Some(_), Some(EditKind::Observed)) => Some("observed"),
+        (Some(_), Some(EditKind::Manual)) => Some("manual"),
+        _ => None,
+    };
+    let edited_at = if resolved.displayed_edited_text.is_some() {
+        resolved.displayed_edited_at.as_deref()
+    } else {
+        None
+    };
+    conn.execute(
+        "UPDATE history_record
+         SET edited_text = ?2,
+             edit_source = ?3,
+             edited_at = ?4,
+             active_edit_id = ?5,
+             has_edit_conflict = ?6
+         WHERE id = ?1",
+        params![
+            record_id,
+            resolved.displayed_edited_text,
+            edit_source,
+            edited_at,
+            resolved.active_edit_id,
+            i32::from(resolved.has_conflict()),
+        ],
+    )?;
+    Ok(resolved)
+}
+
+/// Transactional hook executed inside local manual edit, restore, discard, or
+/// observed edit persistence.
+#[allow(clippy::too_many_arguments)]
+pub fn on_local_edit_applied_tx(
+    conn: &Connection,
+    record_id: &str,
+    edit_id: &str,
+    edit_kind: EditKind,
+    final_text: Option<&str>,
+    edited_at: &str,
+    metadata: Option<EditMetadataPayload>,
+) -> Result<(), StorageError> {
+    on_local_edit_applied_with_parents_tx(
+        conn, record_id, edit_id, edit_kind, final_text, edited_at, metadata, None,
+    )
+}
+
+/// Transactional hook accepting an optional explicit parent snapshot captured
+/// when the user opened the editor or conflict resolver (S3), plus enforcing
+/// record space ownership so edits to an old space never enter the active space (S1).
+#[allow(clippy::too_many_arguments)]
+pub fn on_local_edit_applied_with_parents_tx(
+    conn: &Connection,
+    record_id: &str,
+    edit_id: &str,
+    edit_kind: EditKind,
+    final_text: Option<&str>,
+    edited_at: &str,
+    metadata: Option<EditMetadataPayload>,
+    explicit_parent_edit_ids: Option<Vec<String>>,
+) -> Result<(), StorageError> {
+    let row: Option<(String, i32, bool, bool, Option<String>)> = conn
+        .query_row(
+            "SELECT mode, error_code, is_final, sync_eligible, sync_space_id
+             FROM history_record WHERE id = ?1",
+            params![record_id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get::<_, i32>(2)? != 0,
+                    r.get::<_, i32>(3)? != 0,
+                    r.get(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((mode, error_code, is_final, sync_eligible, record_space)) = row else {
+        return Ok(());
+    };
+
+    let device_id = get_or_create_device_id_conn(conn)?;
+    let space = active_space_in(conn)?;
+    let parent_edit_ids = if edit_kind.is_manual() {
+        match explicit_parent_edit_ids {
+            Some(parents) => parents,
+            None => {
+                let existing = load_edit_nodes_in(conn, record_id)?;
+                resolve_edits(&existing).next_parent_ids
+            }
+        }
+    } else {
+        Vec::new()
+    };
+
+    let hlc = tick_hlc_tx(conn, space.as_ref(), &device_id)?;
+    let now = Utc::now().to_rfc3339();
+    let parents_json = serde_json::to_string(&parent_edit_ids)
+        .map_err(|e| StorageError::SerializeFailed(e.to_string()))?;
+    let meta_json = metadata
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| StorageError::SerializeFailed(e.to_string()))?;
+
+    // S1: Only share into the active space if the record belongs to that exact space.
+    let should_share = space.as_ref().is_some_and(|s| {
+        record_space.as_deref() == Some(s.space_id.as_str())
+            && can_share_history_edit(
+                &s.scope_config(),
+                RecordEligibility {
+                    mode: &mode,
+                    error_code,
+                    is_final,
+                },
+                sync_eligible,
+            )
+    });
+    let space_id_opt = if should_share {
+        space.as_ref().map(|s| s.space_id.as_str())
+    } else {
+        None
+    };
+
+    let normalized_text = match edit_kind {
+        EditKind::ManualRestore => None,
+        EditKind::Manual | EditKind::Observed => final_text.map(str::to_string),
+    };
+
+    conn.execute(
+        "INSERT OR REPLACE INTO history_edit_versions (
+            edit_id, record_id, space_id, source_device_id, edit_kind,
+            parent_edit_ids_json, hlc, edited_at, final_text, metadata_json,
+            is_shared, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            edit_id,
+            record_id,
+            space_id_opt,
+            device_id,
+            edit_kind.as_str(),
+            parents_json,
+            hlc,
+            edited_at,
+            normalized_text,
+            meta_json,
+            i32::from(should_share),
+            now,
+        ],
+    )?;
+
+    project_resolved_edits_to_history_tx(conn, record_id)?;
+
+    if should_share {
+        if let Some(space) = space.as_ref() {
+            let op = HistoryOpPayload::Edit(HistoryEditPayload {
+                schema: PAYLOAD_SCHEMA_V1,
+                edit_id: edit_id.to_string(),
+                record_id: record_id.to_string(),
+                source_device_id: device_id,
+                edit_kind,
+                parent_edit_ids,
+                hlc,
+                edited_at: edited_at.to_string(),
+                final_text: normalized_text,
+                metadata,
+            });
+            enqueue_outbox_op_tx(
+                conn,
+                &space.space_id,
+                &format!("edit:{edit_id}"),
+                SyncDomain::Edits,
+                "history.edit",
+                record_id,
+                &op,
+            )?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Transactional hook executed BEFORE `DELETE FROM history_record` in the same
+/// SQLite transaction.
+pub fn on_local_history_deleted_tx(
+    conn: &Connection,
+    record_id: &str,
+    is_user_delete: bool,
+) -> Result<(), StorageError> {
+    conn.prepare_cached("DELETE FROM history_edit_versions WHERE record_id = ?1")?
+        .execute([record_id])?;
+
+    if !is_user_delete {
+        return Ok(());
+    }
+
+    let rec_meta: Option<(bool, Option<String>)> = conn
+        .query_row(
+            "SELECT sync_eligible, sync_space_id FROM history_record WHERE id = ?1",
+            params![record_id],
+            |r| Ok((r.get::<_, i32>(0)? != 0, r.get(1)?)),
+        )
+        .optional()?;
+    let (sync_eligible, record_space) = rec_meta.unwrap_or((false, None));
+
+    let Some(space) = active_space_in(conn)? else {
+        return Ok(());
+    };
+    // S1: Only propagate delete tombstones into the space that actually owns this record.
+    if record_space.as_deref() != Some(space.space_id.as_str()) {
+        return Ok(());
+    }
+    if !can_send_history_delete(&space.scope_config(), sync_eligible) {
+        return Ok(());
+    }
+
+    let device_id = get_or_create_device_id_conn(conn)?;
+    let hlc = tick_hlc_tx(conn, Some(&space), &device_id)?;
+    let now = Utc::now().to_rfc3339();
+
+    conn.execute(
+        "INSERT INTO history_tombstones (space_id, record_id, deleted_by_device_id, hlc, deleted_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(space_id, record_id) DO UPDATE SET
+            hlc = CASE WHEN excluded.hlc > history_tombstones.hlc THEN excluded.hlc ELSE history_tombstones.hlc END",
+        params![space.space_id, record_id, device_id, hlc, now],
+    )?;
+
+    // Cancel any unsent create/edit for this record before enqueueing the delete tombstone.
+    conn.execute(
+        "DELETE FROM sync_outbox_ops
+         WHERE space_id = ?1 AND record_id = ?2 AND op_type != 'history.delete'",
+        params![space.space_id, record_id],
+    )?;
+
+    let op = HistoryOpPayload::Delete(HistoryDeletePayload {
+        schema: PAYLOAD_SCHEMA_V1,
+        record_id: record_id.to_string(),
+        source_device_id: device_id,
+        hlc,
+        deleted_at: now,
+    });
+    enqueue_outbox_op_tx(
+        conn,
+        &space.space_id,
+        &format!("delete:{record_id}"),
+        SyncDomain::History,
+        "history.delete",
+        record_id,
+        &op,
+    )
+}
+
+fn enqueue_outbox_op_tx(
+    conn: &Connection,
+    space_id: &str,
+    op_id: &str,
+    domain: SyncDomain,
+    op_type: &str,
+    record_id: &str,
+    payload: &HistoryOpPayload,
+) -> Result<(), StorageError> {
+    let payload_json =
+        serde_json::to_string(payload).map_err(|e| StorageError::SerializeFailed(e.to_string()))?;
+    conn.execute(
+        "INSERT OR REPLACE INTO sync_outbox_ops (
+            op_id, space_id, domain, op_type, record_id, payload_json, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            op_id,
+            space_id,
+            domain.as_str(),
+            op_type,
+            record_id,
+            payload_json,
+            Utc::now().to_rfc3339(),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Build the local device's `totals` stats shard snapshot for publishing.
+pub fn build_local_totals_shard_in(
+    conn: &Connection,
+    device_id: &str,
+    revision: i64,
+) -> Result<StatsTotalsPayload, StorageError> {
+    let row = conn
+        .query_row(
+            "SELECT total_recording_count, total_characters, total_duration_ms,
+                    llm_correction_count, ai_correction_count,
+                    tts_read_count, tts_translate_count, tts_characters,
+                    tts_duration_ms, tts_llm_count
+             FROM device_usage_stats
+             WHERE device_id = ?1",
+            params![device_id],
+            |r| {
+                Ok((
+                    DictationTotalsPayload {
+                        recording_count: r.get(0)?,
+                        total_characters: r.get(1)?,
+                        total_duration_ms: r.get(2)?,
+                        llm_invoked_count: r.get(3)?,
+                        ai_correction_count: r.get(4)?,
+                    },
+                    TtsTotalsPayload {
+                        read_count: r.get(5)?,
+                        translate_count: r.get(6)?,
+                        summary_count: crate::storage::summary_count_in(conn, Some(device_id))?,
+                        characters: r.get(7)?,
+                        duration_ms: r.get(8)?,
+                        llm_count: r.get(9)?,
+                    },
+                ))
+            },
+        )
+        .optional()?;
+
+    let (dictation, tts) = row.unwrap_or_default();
+    Ok(StatsTotalsPayload {
+        schema: PAYLOAD_SCHEMA_V1,
+        device_id: device_id.to_string(),
+        revision,
+        updated_at: Utc::now().to_rfc3339(),
+        dictation,
+        tts,
+    })
+}
+
+/// Build the local device's `daily:YYYY-MM` stats shard snapshot for publishing.
+pub fn build_local_daily_month_shard_in(
+    conn: &Connection,
+    device_id: &str,
+    month: &str,
+    revision: i64,
+) -> Result<StatsDailyMonthPayload, StorageError> {
+    let like_prefix = format!("{month}-%");
+    let mut app_stmt = conn.prepare(
+        "SELECT local_date, feature_kind, platform, app_key, app_name,
+                    usage_count, total_characters, total_duration_ms, llm_count, last_used_at
+             FROM daily_usage_stats
+             WHERE device_id = ?1 AND local_date LIKE ?2
+             ORDER BY local_date ASC, feature_kind ASC, platform ASC, app_key ASC",
+    )?;
+    let app_rows = app_stmt
+        .query_map(params![device_id, like_prefix], |r| {
+            Ok(DailyAppStatPayload {
+                local_date: r.get(0)?,
+                feature_kind: r.get(1)?,
+                platform: r.get(2)?,
+                app_key: r.get(3)?,
+                app_name: r.get(4)?,
+                usage_count: r.get(5)?,
+                total_characters: r.get(6)?,
+                total_duration_ms: r.get(7)?,
+                llm_count: r.get(8)?,
+                last_used_at: r.get(9)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut model_stmt = conn.prepare(
+        "SELECT local_date, asr_model_name, llm_state, llm_model_name,
+                    usage_count, total_characters, total_duration_ms, ai_correction_count
+             FROM daily_model_usage_stats
+             WHERE device_id = ?1 AND local_date LIKE ?2
+             ORDER BY local_date ASC, asr_model_name ASC, llm_state ASC, llm_model_name ASC",
+    )?;
+    let model_rows = model_stmt
+        .query_map(params![device_id, like_prefix], |r| {
+            let state_str: String = r.get(2)?;
+            let llm_state = state_str.parse().unwrap_or(LlmUsageState::None);
+            Ok(DailyModelStatPayload {
+                local_date: r.get(0)?,
+                asr_model_name: r.get(1)?,
+                llm_state,
+                llm_model_name: r.get(3)?,
+                usage_count: r.get(4)?,
+                total_characters: r.get(5)?,
+                total_duration_ms: r.get(6)?,
+                ai_correction_count: r.get(7)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(StatsDailyMonthPayload {
+        schema: PAYLOAD_SCHEMA_V1,
+        device_id: device_id.to_string(),
+        month: month.to_string(),
+        revision,
+        updated_at: Utc::now().to_rfc3339(),
+        app_rows,
+        model_rows,
+    })
+}
+
+/// Apply a remote `totals` stats shard inside the receiver's transaction.
+/// Ignores stale/duplicate revisions (`incoming <= current`).
+pub fn apply_remote_stats_totals_tx(
+    conn: &Connection,
+    space_id: &str,
+    payload: &StatsTotalsPayload,
+) -> Result<bool, StorageError> {
+    let current_rev: i64 = conn
+        .query_row(
+            "SELECT remote_revision FROM sync_stats_shards
+             WHERE space_id = ?1 AND device_id = ?2 AND shard_key = 'totals'",
+            params![space_id, payload.device_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+
+    if !should_accept_stats_revision(current_rev, payload.revision) {
+        return Ok(false);
+    }
+
+    let now = Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO device_usage_stats (
+            device_id, total_recording_count, total_characters, total_duration_ms,
+            llm_correction_count, ai_correction_count,
+            tts_read_count, tts_translate_count, tts_characters, tts_duration_ms, tts_llm_count,
+            last_updated
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+         ON CONFLICT(device_id) DO UPDATE SET
+            total_recording_count = excluded.total_recording_count,
+            total_characters = excluded.total_characters,
+            total_duration_ms = excluded.total_duration_ms,
+            llm_correction_count = excluded.llm_correction_count,
+            ai_correction_count = excluded.ai_correction_count,
+            tts_read_count = excluded.tts_read_count,
+            tts_translate_count = excluded.tts_translate_count,
+            tts_characters = excluded.tts_characters,
+            tts_duration_ms = excluded.tts_duration_ms,
+            tts_llm_count = excluded.tts_llm_count,
+            last_updated = excluded.last_updated",
+        params![
+            payload.device_id,
+            payload.dictation.recording_count.max(0),
+            payload.dictation.total_characters.max(0),
+            payload.dictation.total_duration_ms.max(0),
+            payload.dictation.llm_invoked_count.max(0),
+            payload.dictation.ai_correction_count.max(0),
+            payload.tts.read_count.max(0),
+            payload.tts.translate_count.max(0),
+            payload.tts.characters.max(0),
+            payload.tts.duration_ms.max(0),
+            payload.tts.llm_count.max(0),
+            payload.updated_at,
+        ],
+    )?;
+    crate::storage::set_summary_count_in(conn, &payload.device_id, payload.tts.summary_count)?;
+
+    conn.execute(
+        "INSERT INTO sync_stats_shards (
+            space_id, device_id, shard_key, local_revision, acked_revision, remote_revision, last_synced_at, updated_at
+         ) VALUES (?1, ?2, 'totals', 0, 0, ?3, ?4, ?4)
+         ON CONFLICT(space_id, device_id, shard_key) DO UPDATE SET
+            remote_revision = excluded.remote_revision,
+            last_synced_at = excluded.last_synced_at,
+            updated_at = excluded.updated_at",
+        params![space_id, payload.device_id, payload.revision, now],
+    )?;
+
+    // N1: Use remote shard `updated_at` (never receiver's local clock) and advance monotonically.
+    conn.execute(
+        "UPDATE sync_devices
+         SET last_synced_at = CASE
+                WHEN last_synced_at IS NULL OR ?3 > last_synced_at THEN ?3
+                ELSE last_synced_at
+             END,
+             updated_at = ?4
+         WHERE space_id = ?1 AND device_id = ?2",
+        params![space_id, payload.device_id, payload.updated_at, now],
+    )?;
+    Ok(true)
+}
+
+/// Apply a remote `daily:YYYY-MM` stats shard atomically inside the receiver's transaction.
+pub fn apply_remote_stats_daily_month_tx(
+    conn: &Connection,
+    space_id: &str,
+    payload: &StatsDailyMonthPayload,
+) -> Result<bool, StorageError> {
+    let shard_key = format!("daily:{}", payload.month);
+    let current_rev: i64 = conn
+        .query_row(
+            "SELECT remote_revision FROM sync_stats_shards
+             WHERE space_id = ?1 AND device_id = ?2 AND shard_key = ?3",
+            params![space_id, payload.device_id, shard_key],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+
+    if !should_accept_stats_revision(current_rev, payload.revision) {
+        return Ok(false);
+    }
+
+    let like_prefix = format!("{}-%", payload.month);
+    conn.execute(
+        "DELETE FROM daily_usage_stats WHERE device_id = ?1 AND local_date LIKE ?2",
+        params![payload.device_id, like_prefix],
+    )?;
+    conn.execute(
+        "DELETE FROM daily_model_usage_stats WHERE device_id = ?1 AND local_date LIKE ?2",
+        params![payload.device_id, like_prefix],
+    )?;
+
+    for row in &payload.app_rows {
+        conn.execute(
+            "INSERT INTO daily_usage_stats (
+                device_id, local_date, feature_kind, platform, app_key, app_name,
+                usage_count, total_characters, total_duration_ms, llm_count, last_used_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                payload.device_id,
+                row.local_date,
+                row.feature_kind,
+                row.platform,
+                row.app_key,
+                row.app_name,
+                row.usage_count.max(0),
+                row.total_characters.max(0),
+                row.total_duration_ms.max(0),
+                row.llm_count.max(0),
+                row.last_used_at,
+            ],
+        )?;
+    }
+
+    for row in &payload.model_rows {
+        conn.execute(
+            "INSERT INTO daily_model_usage_stats (
+                device_id, local_date, asr_model_name, llm_state, llm_model_name,
+                usage_count, total_characters, total_duration_ms, ai_correction_count, last_used_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                payload.device_id,
+                row.local_date,
+                row.asr_model_name,
+                row.llm_state.as_str(),
+                row.llm_model_name,
+                row.usage_count.max(0),
+                row.total_characters.max(0),
+                row.total_duration_ms.max(0),
+                row.ai_correction_count.max(0),
+                payload.updated_at,
+            ],
+        )?;
+    }
+
+    let now = Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO sync_stats_shards (
+            space_id, device_id, shard_key, local_revision, acked_revision, remote_revision, last_synced_at, updated_at
+         ) VALUES (?1, ?2, ?3, 0, 0, ?4, ?5, ?5)
+         ON CONFLICT(space_id, device_id, shard_key) DO UPDATE SET
+            remote_revision = excluded.remote_revision,
+            last_synced_at = excluded.last_synced_at,
+            updated_at = excluded.updated_at",
+        params![space_id, payload.device_id, shard_key, payload.revision, now],
+    )?;
+
+    Ok(true)
+}
+
+/// Apply a decrypted remote history operation (`create`, `edit`, or `delete`)
+/// inside the receiver's page transaction. Never increments usage stats.
+pub fn apply_remote_history_op_tx(
+    conn: &Connection,
+    space_id: &str,
+    local_device_id: &str,
+    op: &HistoryOpPayload,
+    text_retention_days: u32,
+) -> Result<RemoteApplyOutcome, StorageError> {
+    match op {
+        HistoryOpPayload::Delete(del) => {
+            observe_hlc_tx(conn, space_id, local_device_id, &del.hlc)?;
+            // S8: Record local audio_path in the same transaction before deleting the row
+            // so post-commit cleanup removes the audio file on disk (and retries on failure).
+            if let Some(audio_path) = conn
+                .query_row(
+                    "SELECT audio_path FROM history_record WHERE id = ?1",
+                    params![del.record_id],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten()
+                .filter(|p| !p.trim().is_empty())
+            {
+                conn.execute(
+                    "INSERT OR IGNORE INTO sync_pending_audio_deletes (path, created_at)
+                     VALUES (?1, ?2)",
+                    params![audio_path, Utc::now().to_rfc3339()],
+                )?;
+            }
+            conn.execute(
+                "INSERT INTO history_tombstones (space_id, record_id, deleted_by_device_id, hlc, deleted_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(space_id, record_id) DO UPDATE SET
+                    hlc = CASE WHEN excluded.hlc > history_tombstones.hlc THEN excluded.hlc ELSE history_tombstones.hlc END",
+                params![space_id, del.record_id, del.source_device_id, del.hlc, del.deleted_at],
+            )?;
+            conn.execute(
+                "DELETE FROM history_edit_versions WHERE record_id = ?1",
+                params![del.record_id],
+            )?;
+            crate::storage::edits::delete_source(conn, &del.record_id)?;
+            conn.execute(
+                "DELETE FROM history_record WHERE id = ?1",
+                params![del.record_id],
+            )?;
+            conn.execute(
+                "DELETE FROM sync_outbox_ops WHERE space_id = ?1 AND record_id = ?2 AND op_type != 'history.delete'",
+                params![space_id, del.record_id],
+            )?;
+            Ok(RemoteApplyOutcome::Applied)
+        }
+        HistoryOpPayload::Create(create) => {
+            let tombstoned: bool = conn
+                .query_row(
+                    "SELECT 1 FROM history_tombstones WHERE space_id = ?1 AND record_id = ?2 LIMIT 1",
+                    params![space_id, create.record_id],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if tombstoned {
+                return Ok(RemoteApplyOutcome::IgnoredTombstoned);
+            }
+
+            if text_retention_days > 0 {
+                let cutoff = Utc::now() - Duration::days(i64::from(text_retention_days));
+                if let Ok(ts) = chrono::DateTime::parse_from_rfc3339(&create.timestamp) {
+                    if ts.with_timezone(&Utc) < cutoff {
+                        return Ok(RemoteApplyOutcome::IgnoredRetention);
+                    }
+                }
+            }
+
+            let inserted = conn
+                .execute(
+                    "INSERT OR IGNORE INTO history_record (
+                        id, timestamp, text, original_text, ai_correction_applied, llm_invoked,
+                        mode, duration_ms, audio_path, is_final, error_code, error_message,
+                        source_device_id, asr_model_name, llm_model_name,
+                        target_app_platform, target_app_key, target_app_name,
+                        sync_eligible, sync_space_id
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, 1, 0, NULL, ?9, ?10, ?11, ?12, ?13, ?14, 1, ?15)",
+                    params![
+                        create.record_id,
+                        create.timestamp,
+                        create.text,
+                        create.original_text,
+                        create.ai_correction_applied,
+                        create.llm_invoked,
+                        create.mode,
+                        create.duration_ms,
+                        create.source_device_id,
+                        create.asr_model_name,
+                        create.llm_model_name,
+                        create.target_app_platform,
+                        create.target_app_key,
+                        create.target_app_name,
+                        space_id,
+                    ],
+                )?;
+
+            if inserted == 0 {
+                // Preserve any unversioned edited_text before re-projecting versions.
+                ensure_legacy_edit_seeded_tx(conn, &create.record_id)?;
+                // Ensure existing local row is marked shared with this space and merge any staged edits.
+                conn.execute(
+                    "UPDATE history_record SET sync_eligible = 1, sync_space_id = ?2 WHERE id = ?1",
+                    params![create.record_id, space_id],
+                )?;
+                project_resolved_edits_to_history_tx(conn, &create.record_id)?;
+                return Ok(RemoteApplyOutcome::IgnoredDuplicate);
+            }
+
+            // Re-project in case edits arrived before the base record.
+            project_resolved_edits_to_history_tx(conn, &create.record_id)?;
+            Ok(RemoteApplyOutcome::Applied)
+        }
+        HistoryOpPayload::Edit(edit) => {
+            observe_hlc_tx(conn, space_id, local_device_id, &edit.hlc)?;
+            let tombstoned: bool = conn
+                .query_row(
+                    "SELECT 1 FROM history_tombstones WHERE space_id = ?1 AND record_id = ?2 LIMIT 1",
+                    params![space_id, edit.record_id],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if tombstoned {
+                return Ok(RemoteApplyOutcome::IgnoredTombstoned);
+            }
+
+            // Preserve an unversioned local edit unless replay is restoring the same
+            // edit from this device. In that case the server already has its edit ID.
+            let local_edited_text: Option<String> = conn
+                .query_row(
+                    "SELECT edited_text FROM history_record WHERE id = ?1",
+                    params![edit.record_id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten();
+            let same_local_edit = edit.source_device_id == local_device_id
+                && edit.final_text.is_some()
+                && edit.final_text == local_edited_text;
+            if !same_local_edit {
+                ensure_legacy_edit_seeded_tx(conn, &edit.record_id)?;
+            }
+
+            let parents_json = serde_json::to_string(&edit.parent_edit_ids)
+                .map_err(|e| StorageError::SerializeFailed(e.to_string()))?;
+            let meta_json = edit
+                .metadata
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|e| StorageError::SerializeFailed(e.to_string()))?;
+            let final_text = match edit.edit_kind {
+                EditKind::ManualRestore => None,
+                EditKind::Manual | EditKind::Observed => edit.final_text.as_deref(),
+            };
+
+            conn.execute(
+                "INSERT OR IGNORE INTO history_edit_versions (
+                    edit_id, record_id, space_id, source_device_id, edit_kind,
+                    parent_edit_ids_json, hlc, edited_at, final_text, metadata_json,
+                    is_shared, created_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11)",
+                params![
+                    edit.edit_id,
+                    edit.record_id,
+                    space_id,
+                    edit.source_device_id,
+                    edit.edit_kind.as_str(),
+                    parents_json,
+                    edit.hlc,
+                    edit.edited_at,
+                    final_text,
+                    meta_json,
+                    Utc::now().to_rfc3339(),
+                ],
+            )?;
+
+            let base_exists: bool = conn
+                .query_row(
+                    "SELECT 1 FROM history_record WHERE id = ?1 LIMIT 1",
+                    params![edit.record_id],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if !base_exists {
+                return Ok(RemoteApplyOutcome::StagedWithoutBaseRecord);
+            }
+
+            project_resolved_edits_to_history_tx(conn, &edit.record_id)?;
+            Ok(RemoteApplyOutcome::Applied)
+        }
+    }
+}
+
+/// Remove local audio files queued by remote delete tombstones (S8).
+/// Files that cannot be removed right now remain queued for retry on later cycles.
+pub(crate) fn flush_pending_audio_deletes_in(
+    conn: &Connection,
+    root: &std::path::Path,
+) -> Result<usize, StorageError> {
+    let paths: Vec<String> = {
+        let mut stmt =
+            conn.prepare("SELECT path FROM sync_pending_audio_deletes ORDER BY created_at ASC")?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    };
+
+    let mut deleted = 0usize;
+    for path in paths {
+        crate::storage::check_recording_path(root, &path)?;
+        match std::fs::remove_file(&path) {
+            Ok(()) => {
+                conn.execute(
+                    "DELETE FROM sync_pending_audio_deletes WHERE path = ?1",
+                    params![path],
+                )?;
+                deleted += 1;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                conn.execute(
+                    "DELETE FROM sync_pending_audio_deletes WHERE path = ?1",
+                    params![path],
+                )?;
+            }
+            Err(err) => {
+                log::warn!(
+                    "Deferred audio cleanup failed for {} (will retry): {}",
+                    path,
+                    err
+                );
+            }
+        }
+    }
+    Ok(deleted)
+}
+
+/// Return recoverable concurrent manual edit alternatives for a history record.
+pub fn list_edit_conflict_alternatives_in(
+    conn: &Connection,
+    record_id: &str,
+) -> Result<Vec<EditConflictAlternative>, StorageError> {
+    let nodes = load_edit_nodes_in(conn, record_id)?;
+    let resolved = resolve_edits(&nodes);
+    Ok(resolved
+        .conflict_alternatives
+        .into_iter()
+        .map(|n| EditConflictAlternative {
+            edit_id: n.edit_id,
+            source_device_id: n.source_device_id,
+            edit_kind: n.edit_kind,
+            hlc: n.hlc,
+            edited_at: n.edited_at,
+            final_text: n.final_text,
+        })
+        .collect())
+}
+
+/// Returns true when the DB has switched to per-device v2 aggregation (either
+/// active v2 space, legacy baseline row, or multiple devices in `device_usage_stats`).
+fn uses_v2_device_aggregation(conn: &Connection) -> Result<bool, StorageError> {
+    let has_v2: bool = conn.query_row(
+        "SELECT (
+                EXISTS(SELECT 1 FROM sync_spaces WHERE is_active = 1)
+                OR EXISTS(SELECT 1 FROM sync_legacy_baseline)
+                OR (SELECT COUNT(*) FROM device_usage_stats) > 1
+            )",
+        [],
+        |r| Ok(r.get::<_, i32>(0)? != 0),
+    )?;
+    Ok(has_v2)
+}
+
+/// Overview usage stats supporting `All` (local latest + other synced devices +
+/// legacy baseline) and `Local` (this device only).
+pub fn get_overview_usage_stats_in(
+    conn: &Connection,
+    local_device_id: &str,
+    scope: OverviewScope,
+) -> Result<UsageStats, StorageError> {
+    if scope == OverviewScope::Local {
+        return Ok(read_device_usage_stats_in(conn, local_device_id)?.unwrap_or_default());
+    }
+
+    let summaries = crate::storage::summary_count_in(conn, None)?;
+    if !uses_v2_device_aggregation(conn)? {
+        // An unpaired installation keeps its lifetime totals even after history expires.
+        return conn
+            .query_row(
+                "SELECT total_duration_ms, total_characters, llm_correction_count, total_recording_count,
+                        tts_read_count, tts_translate_count, tts_characters, tts_duration_ms, tts_llm_count
+                 FROM usage_stats WHERE id = 1",
+                [],
+                |row| UsageStats::from_totals_row(row, summaries),
+            )
+            .map_err(StorageError::from);
+    }
+
+    let mut stats = conn.query_row(
+        "SELECT COALESCE(SUM(total_duration_ms), 0),
+                    COALESCE(SUM(total_characters), 0),
+                    COALESCE(SUM(llm_correction_count), 0),
+                    COALESCE(SUM(total_recording_count), 0),
+                    COALESCE(SUM(tts_read_count), 0),
+                    COALESCE(SUM(tts_translate_count), 0),
+                    COALESCE(SUM(tts_characters), 0),
+                    COALESCE(SUM(tts_duration_ms), 0),
+                    COALESCE(SUM(tts_llm_count), 0)
+             FROM device_usage_stats",
+        [],
+        |row| UsageStats::from_totals_row(row, summaries),
+    )?;
+
+    // Ungrouped SUM always returns a row, including an empty baseline.
+    let baseline = conn.query_row(
+        "SELECT COALESCE(SUM(total_duration_ms), 0),
+                    COALESCE(SUM(total_characters), 0),
+                    COALESCE(SUM(llm_invoked_count), 0),
+                    COALESCE(SUM(recording_count), 0),
+                    COALESCE(SUM(tts_read_count), 0),
+                    COALESCE(SUM(tts_translate_count), 0),
+                    COALESCE(SUM(tts_characters), 0),
+                    COALESCE(SUM(tts_duration_ms), 0),
+                    COALESCE(SUM(tts_llm_count), 0)
+             FROM sync_legacy_baseline",
+        [],
+        |row| UsageStats::from_totals_row(row, 0),
+    )?;
+
+    stats.total_duration_ms += baseline.total_duration_ms;
+    stats.total_characters += baseline.total_characters;
+    stats.llm_correction_count += baseline.llm_correction_count;
+    stats.total_recording_count += baseline.total_recording_count;
+    stats.tts.read_count += baseline.tts.read_count;
+    stats.tts.translate_count += baseline.tts.translate_count;
+    stats.tts.characters += baseline.tts.characters;
+    stats.tts.duration_ms += baseline.tts.duration_ms;
+    stats.tts.llm_count += baseline.tts.llm_count;
+    Ok(stats)
+}
+
+fn range_start_date(range: AppUsageRange, today: NaiveDate) -> Option<String> {
+    let date = match range {
+        AppUsageRange::Today => today,
+        AppUsageRange::Week => {
+            today - Duration::days(i64::from(today.weekday().num_days_from_monday()))
+        }
+        AppUsageRange::Month => NaiveDate::from_ymd_opt(today.year(), today.month(), 1)?,
+        AppUsageRange::All => return None,
+    };
+    Some(date.format("%Y-%m-%d").to_string())
+}
+
+/// Per-app dictation stats across all devices or local device, grouped strictly
+/// by `(platform, app_key)` so macOS bundle IDs and Windows exes stay separate.
+pub fn get_app_usage_stats_scoped_in(
+    conn: &Connection,
+    local_device_id: &str,
+    scope: OverviewScope,
+    range: AppUsageRange,
+    today: NaiveDate,
+) -> Result<Vec<AppUsageStat>, StorageError> {
+    let since_date = range_start_date(range, today);
+    let mut sql = String::from(
+        "SELECT platform, app_key, app_name, usage_count, total_characters,
+                total_duration_ms, llm_count, last_used_at
+         FROM daily_usage_stats
+         WHERE feature_kind = ?1 AND app_key != ?2",
+    );
+    let mut bind_values: Vec<rusqlite::types::Value> = vec![
+        FEATURE_KIND_DICTATION.to_string().into(),
+        UNTRACKED_APP_KEY.to_string().into(),
+    ];
+    if scope == OverviewScope::Local {
+        sql.push_str(&format!(" AND device_id = ?{}", bind_values.len() + 1));
+        bind_values.push(local_device_id.to_string().into());
+    }
+    if let Some(since) = since_date {
+        sql.push_str(&format!(" AND local_date >= ?{}", bind_values.len() + 1));
+        bind_values.push(since.into());
+    }
+
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(bind_values), |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+            row.get::<_, i64>(4)?,
+            row.get::<_, i64>(5)?,
+            row.get::<_, i64>(6)?,
+            row.get::<_, String>(7)?,
+        ))
+    })?;
+
+    let mut grouped: HashMap<(String, String), AppUsageStat> = HashMap::new();
+    for row in rows {
+        let (platform, app_key, app_name, count, chars, duration_ms, llm_count, last_used_at) =
+            row?;
+        let entry = grouped
+            .entry((platform.clone(), app_key.clone()))
+            .or_insert_with(|| AppUsageStat {
+                platform,
+                app_key,
+                app_name: app_name.clone(),
+                usage_count: 0,
+                total_characters: 0,
+                total_duration_ms: 0,
+                llm_count: 0,
+                last_used_at: last_used_at.clone(),
+            });
+        entry.usage_count += count;
+        entry.total_characters += chars;
+        entry.total_duration_ms += duration_ms;
+        entry.llm_count += llm_count;
+        if last_used_at >= entry.last_used_at {
+            entry.last_used_at = last_used_at;
+            if !app_name.is_empty() {
+                entry.app_name = app_name;
+            }
+        }
+    }
+
+    let mut items: Vec<AppUsageStat> = grouped.into_values().collect();
+    items.sort_by(|a, b| {
+        b.usage_count
+            .cmp(&a.usage_count)
+            .then_with(|| b.total_characters.cmp(&a.total_characters))
+            .then_with(|| a.app_name.cmp(&b.app_name))
+    });
+    Ok(items)
+}
+
+/// 52-week daily activity heatmap across all devices or local device only.
+pub fn get_daily_activity_scoped_in(
+    conn: &Connection,
+    local_device_id: &str,
+    scope: OverviewScope,
+    today: NaiveDate,
+) -> Result<DailyActivityResponse, StorageError> {
+    let end_week_monday = today - Duration::days(i64::from(today.weekday().num_days_from_monday()));
+    let start_date = end_week_monday - Duration::weeks(51);
+    let start_str = start_date.format("%Y-%m-%d").to_string();
+    let end_str = today.format("%Y-%m-%d").to_string();
+
+    let (prior_count, prior_characters, prior_duration_ms): (i64, i64, i64) = match scope {
+        OverviewScope::Local => conn.query_row(
+            "SELECT COALESCE(SUM(usage_count), 0),
+                        COALESCE(SUM(total_characters), 0),
+                        COALESCE(SUM(total_duration_ms), 0)
+                 FROM daily_usage_stats
+                 WHERE device_id = ?1 AND feature_kind = ?2 AND local_date < ?3",
+            params![local_device_id, FEATURE_KIND_DICTATION, start_str],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?,
+        OverviewScope::All => conn.query_row(
+            "SELECT COALESCE(SUM(usage_count), 0),
+                        COALESCE(SUM(total_characters), 0),
+                        COALESCE(SUM(total_duration_ms), 0)
+                 FROM daily_usage_stats
+                 WHERE feature_kind = ?1 AND local_date < ?2",
+            params![FEATURE_KIND_DICTATION, start_str],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?,
+    };
+
+    let days = match scope {
+        OverviewScope::Local => {
+            let mut stmt = conn.prepare(
+                "SELECT local_date, SUM(usage_count), SUM(total_characters),
+                            SUM(total_duration_ms), SUM(llm_count)
+                     FROM daily_usage_stats
+                     WHERE device_id = ?1 AND feature_kind = ?2
+                       AND local_date >= ?3 AND local_date <= ?4
+                     GROUP BY local_date ORDER BY local_date ASC",
+            )?;
+            let rows = stmt
+                .query_map(
+                    params![local_device_id, FEATURE_KIND_DICTATION, start_str, end_str],
+                    map_daily_point,
+                )?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        }
+        OverviewScope::All => {
+            let mut stmt = conn.prepare(
+                "SELECT local_date, SUM(usage_count), SUM(total_characters),
+                            SUM(total_duration_ms), SUM(llm_count)
+                     FROM daily_usage_stats
+                     WHERE feature_kind = ?1
+                       AND local_date >= ?2 AND local_date <= ?3
+                     GROUP BY local_date ORDER BY local_date ASC",
+            )?;
+            let rows = stmt
+                .query_map(
+                    params![FEATURE_KIND_DICTATION, start_str, end_str],
+                    map_daily_point,
+                )?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        }
+    };
+
+    let window_count: i64 = days.iter().map(|d| d.usage_count).sum();
+    let window_characters: i64 = days.iter().map(|d| d.total_characters).sum();
+    let window_duration_ms: i64 = days.iter().map(|d| d.total_duration_ms).sum();
+
+    let totals = get_overview_usage_stats_in(conn, local_device_id, scope)?;
+    let undated_count = (totals.total_recording_count - prior_count - window_count).max(0);
+    let undated_characters =
+        (totals.total_characters - prior_characters - window_characters).max(0);
+    let undated_duration_ms =
+        (totals.total_duration_ms - prior_duration_ms - window_duration_ms).max(0);
+
+    Ok(DailyActivityResponse {
+        start_date: start_str,
+        end_date: end_str,
+        prior_count,
+        prior_characters,
+        prior_duration_ms,
+        undated_count,
+        undated_characters,
+        undated_duration_ms,
+        days,
+    })
+}
+
+fn map_daily_point(row: &rusqlite::Row<'_>) -> rusqlite::Result<DailyActivityPoint> {
+    Ok(DailyActivityPoint {
+        local_date: row.get(0)?,
+        usage_count: row.get(1)?,
+        total_characters: row.get(2)?,
+        total_duration_ms: row.get(3)?,
+        llm_count: row.get(4)?,
+    })
+}
+
+/// Overview model usage insights (ASR + LLM models, distinguishing no-LLM vs
+/// legacy unknown-model LLM calls and undated lifetime remainder).
+pub fn get_model_usage_stats_scoped_in(
+    conn: &Connection,
+    local_device_id: &str,
+    scope: OverviewScope,
+    range: AppUsageRange,
+    today: NaiveDate,
+) -> Result<ModelUsageResponse, StorageError> {
+    let since_date = range_start_date(range, today);
+    let mut sql = String::from(
+        "SELECT asr_model_name, llm_state, llm_model_name,
+                usage_count, total_characters, total_duration_ms, ai_correction_count
+         FROM daily_model_usage_stats
+         WHERE 1 = 1",
+    );
+    let mut bind_values: Vec<rusqlite::types::Value> = Vec::new();
+    if scope == OverviewScope::Local {
+        sql.push_str(&format!(" AND device_id = ?{}", bind_values.len() + 1));
+        bind_values.push(local_device_id.to_string().into());
+    }
+    if let Some(ref since) = since_date {
+        sql.push_str(&format!(" AND local_date >= ?{}", bind_values.len() + 1));
+        bind_values.push(since.clone().into());
+    }
+
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(bind_values), |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+            row.get::<_, i64>(4)?,
+            row.get::<_, i64>(5)?,
+            row.get::<_, i64>(6)?,
+        ))
+    })?;
+
+    let mut asr_map: HashMap<String, ModelUsageItem> = HashMap::new();
+    let mut llm_map: HashMap<String, ModelUsageItem> = HashMap::new();
+    let mut total_dictations = 0i64;
+    let mut unattributed_asr_count = 0i64;
+    let mut unattributed_llm_count = 0i64;
+    let mut no_llm_count = 0i64;
+
+    for row in rows {
+        let (asr, llm_state, llm_model, count, chars, duration_ms, ai_corr) = row?;
+        total_dictations += count;
+
+        if asr.trim().is_empty() {
+            unattributed_asr_count += count;
+        } else {
+            let entry = asr_map
+                .entry(asr.clone())
+                .or_insert_with(|| ModelUsageItem {
+                    model_name: asr,
+                    usage_count: 0,
+                    total_characters: 0,
+                    total_duration_ms: 0,
+                    ai_correction_count: 0,
+                });
+            entry.usage_count += count;
+            entry.total_characters += chars;
+            entry.total_duration_ms += duration_ms;
+            entry.ai_correction_count += ai_corr;
+        }
+
+        match llm_state.as_str() {
+            "known" if !llm_model.trim().is_empty() => {
+                let entry = llm_map
+                    .entry(llm_model.clone())
+                    .or_insert_with(|| ModelUsageItem {
+                        model_name: llm_model,
+                        usage_count: 0,
+                        total_characters: 0,
+                        total_duration_ms: 0,
+                        ai_correction_count: 0,
+                    });
+                entry.usage_count += count;
+                entry.total_characters += chars;
+                entry.total_duration_ms += duration_ms;
+                entry.ai_correction_count += ai_corr;
+            }
+            "unknown" => unattributed_llm_count += count,
+            _ => no_llm_count += count,
+        }
+    }
+
+    let mut asr_models: Vec<ModelUsageItem> = asr_map.into_values().collect();
+    let mut llm_models: Vec<ModelUsageItem> = llm_map.into_values().collect();
+    let sort_models = |items: &mut Vec<ModelUsageItem>| {
+        items.sort_by(|a, b| {
+            b.usage_count
+                .cmp(&a.usage_count)
+                .then_with(|| b.total_characters.cmp(&a.total_characters))
+                .then_with(|| a.model_name.cmp(&b.model_name))
+        });
+    };
+    sort_models(&mut asr_models);
+    sort_models(&mut llm_models);
+
+    let undated_count = if since_date.is_none() {
+        let totals = get_overview_usage_stats_in(conn, local_device_id, scope)?;
+        (totals.total_recording_count - total_dictations).max(0)
+    } else {
+        0
+    };
+
+    Ok(ModelUsageResponse {
+        asr_models,
+        llm_models,
+        total_dictations,
+        unattributed_asr_count,
+        unattributed_llm_count,
+        no_llm_count,
+        undated_count,
+    })
+}
+
+/// List known devices and their most recent sync time for Overview display.
+pub fn get_overview_devices_in(
+    conn: &Connection,
+    local_device_id: &str,
+) -> Result<Vec<OverviewDeviceSyncInfo>, StorageError> {
+    let active_space = active_space_in(conn)?;
+    if let Some(space) = active_space {
+        let mut stmt = conn.prepare(
+            "SELECT d.device_id, d.device_name, d.platform,
+                        COALESCE(d.last_synced_at, MAX(s.last_synced_at)) AS last_synced_at
+                 FROM sync_devices d
+                 LEFT JOIN sync_stats_shards s
+                   ON s.space_id = d.space_id AND s.device_id = d.device_id
+                 WHERE d.space_id = ?1 AND d.revoked_at IS NULL
+                 GROUP BY d.device_id
+                 ORDER BY CASE WHEN d.device_id = ?2 THEN 0 ELSE 1 END,
+                          last_synced_at DESC, d.device_name ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![space.space_id, local_device_id], |r| {
+                let device_id: String = r.get(0)?;
+                Ok(OverviewDeviceSyncInfo {
+                    is_local: device_id == local_device_id,
+                    device_id,
+                    device_name: r.get(1)?,
+                    platform: r.get(2)?,
+                    last_synced_at: r.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok(rows);
+    }
+
+    // Fallback before v2 pairing: read known devices from `device_registry`.
+    let mut stmt = conn.prepare(
+        "SELECT device_id, device_name, updated_at
+             FROM device_registry
+             ORDER BY CASE WHEN device_id = ?1 THEN 0 ELSE 1 END, updated_at DESC",
+    )?;
+    let rows = stmt
+        .query_map(params![local_device_id], |r| {
+            let device_id: String = r.get(0)?;
+            Ok(OverviewDeviceSyncInfo {
+                is_local: device_id == local_device_id,
+                device_id,
+                device_name: r.get(1)?,
+                platform: String::new(),
+                last_synced_at: r.get(2)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}

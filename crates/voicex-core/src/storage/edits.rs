@@ -1,0 +1,357 @@
+//! Local, explicitly consented edit entries. Never added to the sync outbox.
+//!
+//! An entry stores how a dictation's edit was obtained. Its text is the
+//! dictation's own: `history_record.text` (VoiceX output) and
+//! `history_record.edited_text` (final version), so the two history views
+//! cannot disagree and an entry lives exactly as long as its dictation.
+use crate::storage::{self, StorageError};
+use chrono::{SecondsFormat, Utc};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+const SETTINGS_KEY: &str = "post_edit_settings";
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    #[default]
+    // The retired diagnostics-only mode had no user-visible result. Reading it
+    // as Off keeps a hidden observer from running behind a switch shown off.
+    #[serde(alias = "metrics_only")]
+    Off,
+    Records,
+}
+
+/// Who produced the edited text. Manual text is the user's explicit final
+/// version, so a late observation never replaces it.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    #[default]
+    Observed,
+    Manual,
+}
+
+const DICTATION_MODE_PREFIX: &str = "assistant";
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    pub mode: Mode,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Record {
+    pub id: String,
+    pub record_id: String,
+    pub session_id: String,
+    pub timestamp: String,
+    pub last_observed_at: String,
+    pub app_name: Option<String>,
+    /// Filled from the dictation when listed; not part of the stored payload.
+    #[serde(default)]
+    pub original_text: String,
+    #[serde(default)]
+    pub edited_text: String,
+    pub complete: bool,
+    pub end_reason: String,
+    pub strategy: String,
+    pub range_evidence: String,
+    pub insertions: Option<usize>,
+    pub deletions: Option<usize>,
+    pub substitutions: Option<usize>,
+    pub had_intermediate_changes: bool,
+    #[serde(default)]
+    pub has_newer_unconfirmed_input: bool,
+    #[serde(default)]
+    pub stable: bool,
+    #[serde(default)]
+    pub composition: CompositionState,
+    #[serde(default)]
+    pub source: Source,
+}
+
+/// The dictation's final text after a manual edit; `None` when it is the
+/// unedited VoiceX output again.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinalText {
+    pub edited_text: Option<String>,
+}
+
+fn json(error: serde_json::Error) -> StorageError {
+    StorageError::QueryFailed(error.to_string())
+}
+fn timestamp(at: chrono::DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+pub fn create_schema(conn: &Connection) -> Result<(), StorageError> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS post_edit_record (
+            id TEXT PRIMARY KEY, source_id TEXT NOT NULL,
+            timestamp TEXT NOT NULL, payload TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS post_edit_time ON post_edit_record(timestamp DESC, id DESC);
+         CREATE UNIQUE INDEX IF NOT EXISTS post_edit_one_per_dictation ON post_edit_record(source_id);
+         CREATE TABLE IF NOT EXISTS post_edit_deleted (
+            kind TEXT NOT NULL, id TEXT NOT NULL, timestamp TEXT NOT NULL,
+            PRIMARY KEY(kind, id)
+         );
+         CREATE TABLE IF NOT EXISTS history_edit_versions (
+            edit_id TEXT PRIMARY KEY,
+            record_id TEXT NOT NULL,
+            space_id TEXT,
+            source_device_id TEXT NOT NULL,
+            edit_kind TEXT NOT NULL,
+            parent_edit_ids_json TEXT NOT NULL DEFAULT '[]',
+            hlc TEXT NOT NULL,
+            edited_at TEXT NOT NULL,
+            final_text TEXT,
+            metadata_json TEXT,
+            is_shared INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+         );",
+    )?;
+    // `manual` lets the upsert protect a hand-edited entry from observers.
+    storage::ensure_column(
+        conn,
+        "post_edit_record",
+        "manual",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    migrate_text_to_dictations(conn)
+}
+
+/// Entries written before the text moved to the dictation carried their own
+/// copy. Keep it as the dictation's final text when it edits that dictation's
+/// actual output; then drop entries without an edited dictation and strip the
+/// copies. Idempotent; a no-op once every entry has been migrated.
+fn migrate_text_to_dictations(conn: &Connection) -> Result<(), StorageError> {
+    conn.execute_batch(
+        "UPDATE history_record SET
+            edited_text = json_extract(p.payload, '$.editedText'),
+            edit_source = COALESCE(json_extract(p.payload, '$.source'), 'observed'),
+            edited_at = json_extract(p.payload, '$.lastObservedAt')
+         FROM post_edit_record p
+         WHERE p.source_id = history_record.id
+            AND history_record.edited_text IS NULL
+            AND json_extract(p.payload, '$.originalText') = history_record.text
+            AND json_extract(p.payload, '$.editedText') != history_record.text;
+         DELETE FROM post_edit_record WHERE NOT EXISTS (
+            SELECT 1 FROM history_record h
+            WHERE h.id = post_edit_record.source_id AND h.edited_text IS NOT NULL
+         );
+         UPDATE post_edit_record SET payload = json_remove(payload, '$.originalText', '$.editedText')
+         WHERE json_type(payload, '$.editedText') IS NOT NULL OR json_type(payload, '$.originalText') IS NOT NULL;",
+    )
+    .map_err(StorageError::from)
+}
+
+/// The stored payload: capture details only, never the text.
+fn metadata(record: &Record) -> Result<String, StorageError> {
+    let mut value = serde_json::to_value(record).map_err(json)?;
+    if let Some(fields) = value.as_object_mut() {
+        fields.remove("originalText");
+        fields.remove("editedText");
+    }
+    serde_json::to_string(&value).map_err(json)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompositionState {
+    #[default]
+    Unknown,
+    Inactive,
+    Active,
+}
+pub fn set_final_text_with_parents(
+    conn: &Connection,
+    source_id: &str,
+    text: &str,
+    expected_parent_edit_ids: Option<Vec<String>>,
+) -> Result<FinalText, StorageError> {
+    if text.trim().is_empty() {
+        return Err(StorageError::InvalidInput("text is empty".into()));
+    }
+
+    let policy: Settings = storage::get_user_config_value_in(conn, SETTINGS_KEY)?
+        .map(|s| serde_json::from_str(&s).map_err(json))
+        .transpose()?
+        .unwrap_or_default();
+    let records_enabled = policy.mode == Mode::Records;
+    let now = Utc::now();
+    let tx = conn.unchecked_transaction()?;
+    let result = apply_final_text(&tx, source_id, text, records_enabled, now)?;
+    let edit_id = uuid::Uuid::new_v4().to_string();
+    let edited_at = timestamp(now);
+    match result.edited_text.as_deref() {
+        Some(final_text) => {
+            crate::sync_v2::store::on_local_edit_applied_with_parents_tx(
+                &tx,
+                source_id,
+                &edit_id,
+                voicex_sync_protocol::EditKind::Manual,
+                Some(final_text),
+                &edited_at,
+                None,
+                expected_parent_edit_ids,
+            )?;
+        }
+        None => {
+            crate::sync_v2::store::on_local_edit_applied_with_parents_tx(
+                &tx,
+                source_id,
+                &edit_id,
+                voicex_sync_protocol::EditKind::ManualRestore,
+                None,
+                &edited_at,
+                None,
+                expected_parent_edit_ids,
+            )?;
+        }
+    }
+    tx.commit()?;
+    Ok(result)
+}
+
+fn apply_final_text(
+    conn: &Connection,
+    source_id: &str,
+    text: &str,
+    records_enabled: bool,
+    now: chrono::DateTime<Utc>,
+) -> Result<FinalText, StorageError> {
+    let (output, mode, at): (String, String, String) = conn
+        .query_row(
+            "SELECT text, mode, timestamp FROM history_record WHERE id=?1",
+            [source_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?
+        .ok_or_else(|| StorageError::NotFound(source_id.into()))?;
+    let entry: Option<Record> = conn
+        .query_row(
+            "SELECT payload FROM post_edit_record WHERE source_id=?1",
+            [source_id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .map(|payload| serde_json::from_str(&payload).map_err(json))
+        .transpose()?;
+    if text == output {
+        conn.execute(
+            "UPDATE history_record SET edited_text=NULL, edit_source=NULL, edited_at=NULL WHERE id=?1",
+            [source_id],
+        )?;
+        // Reverting is an explicit "no edit": the tombstone also stops an
+        // observer still running for this dictation from recreating one.
+        if let Some(entry) = &entry {
+            delete_comparison(conn, &entry.id, Some(source_id))?;
+        }
+        return Ok(FinalText { edited_text: None });
+    }
+    let now_text = timestamp(now);
+    conn.execute(
+        "UPDATE history_record SET edited_text=?2, edit_source='manual', edited_at=?3 WHERE id=?1",
+        params![source_id, text, now_text],
+    )?;
+    let edited = FinalText {
+        edited_text: Some(text.to_string()),
+    };
+    let mut record = match entry {
+        Some(record) => record,
+        None if !records_enabled || !mode.starts_with(DICTATION_MODE_PREFIX) => return Ok(edited),
+        None => {
+            conn.execute(
+                "DELETE FROM post_edit_deleted WHERE kind='source' AND id=?1",
+                [source_id],
+            )?;
+            let at = chrono::DateTime::parse_from_rfc3339(&at)
+                .map(|at| timestamp(at.with_timezone(&Utc)))
+                .unwrap_or_else(|_| now_text.clone());
+            Record {
+                id: uuid::Uuid::new_v4().to_string(),
+                record_id: source_id.into(),
+                session_id: String::new(),
+                timestamp: at,
+                last_observed_at: now_text.clone(),
+                app_name: None,
+                original_text: String::new(),
+                edited_text: String::new(),
+                complete: true,
+                end_reason: "none".into(),
+                strategy: "manual".into(),
+                range_evidence: "manual".into(),
+                insertions: None,
+                deletions: None,
+                substitutions: None,
+                had_intermediate_changes: false,
+                has_newer_unconfirmed_input: false,
+                stable: true,
+                composition: CompositionState::Inactive,
+                source: Source::Manual,
+            }
+        }
+    };
+    let counts = super::diff::analyze(&output, text).ok();
+    record.source = Source::Manual;
+    record.complete = true;
+    record.stable = true;
+    record.has_newer_unconfirmed_input = false;
+    record.last_observed_at = now_text;
+    record.insertions = counts.map(|c| c.insertions);
+    record.deletions = counts.map(|c| c.deletions);
+    record.substitutions = counts.map(|c| c.substitutions);
+    conn.execute(
+        "INSERT INTO post_edit_record(id,source_id,timestamp,payload,manual)
+         VALUES (?1,?2,?3,?4,1)
+         ON CONFLICT(source_id) DO UPDATE SET id=excluded.id, payload=excluded.payload, manual=1",
+        params![
+            record.id,
+            record.record_id,
+            record.timestamp,
+            metadata(&record)?
+        ],
+    )?;
+    Ok(edited)
+}
+
+fn delete(conn: &Connection, kind: &str, id: &str) -> Result<(), StorageError> {
+    conn.prepare_cached(
+        "INSERT INTO post_edit_deleted(kind,id,timestamp) VALUES (?1,?2,?3)
+         ON CONFLICT(kind,id) DO UPDATE SET timestamp=excluded.timestamp",
+    )?
+    .execute(params![kind, id, timestamp(Utc::now())])?;
+    let query = if kind == "source" {
+        "DELETE FROM post_edit_record WHERE source_id=?1"
+    } else {
+        "DELETE FROM post_edit_record WHERE id=?1"
+    };
+    conn.prepare_cached(query)?.execute([id])?;
+    Ok(())
+}
+/// Called inside the history-deletion transaction, including sync deletions.
+pub fn delete_source(conn: &Connection, id: &str) -> Result<(), StorageError> {
+    delete(conn, "source", id)
+}
+fn delete_comparison(
+    conn: &Connection,
+    id: &str,
+    source: Option<&str>,
+) -> Result<(), StorageError> {
+    let stored_source: Option<String> = conn
+        .query_row(
+            "SELECT source_id FROM post_edit_record WHERE id=?1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    delete(conn, "record", id)?;
+    // The UI also supplies the dictation ID: its displayed injection may have
+    // been replaced by a newer final before the delete command reaches SQLite.
+    if let Some(source) = source.or(stored_source.as_deref()) {
+        delete_source(conn, source)?;
+    }
+    Ok(())
+}
