@@ -10,6 +10,27 @@ use state::{HudMode, HudSharedState};
 use unicode_segmentation::UnicodeSegmentation;
 
 pub const EXIT_MS: u64 = 180;
+// Match updateBatchPreview in the original batch HUD.
+pub const BATCH_PREVIEW_MS: u64 = 150;
+
+fn preview_text(state: &mut HudSharedState, text: &str) {
+    state.partial_text = text.graphemes(true).take(160).collect();
+    state.committed_chars = state.partial_text.graphemes(true).count();
+}
+
+pub fn begin_correction(state: &mut HudSharedState, text: &str) {
+    state.mode = HudMode::Correcting;
+    state.batch_preview_visible = false;
+    preview_text(state, text);
+}
+
+pub fn end_correction(state: &mut HudSharedState, text: &str) {
+    // Only update an already-open capsule. Never expand on dispatch.
+    state.mode = HudMode::Idle;
+    if state.batch_preview_visible {
+        preview_text(state, text);
+    }
+}
 
 /// Return the main-window status and when to clear this session's surface.
 pub fn finish_dictation(
@@ -29,8 +50,7 @@ pub fn finish_dictation(
             // Button and file recognition have no external destination.
             state.mode = HudMode::Idle;
             state.batch_preview_visible = true;
-            state.partial_text = text.graphemes(true).take(160).collect();
-            state.committed_chars = state.partial_text.graphemes(true).count();
+            preview_text(state, text);
             return ("识别完成 · 可在历史中复制文字", 1800);
         }
         ClipboardSnapshotRefused => "无法备份剪贴板，听写已存入历史记录",
@@ -61,6 +81,24 @@ mod tests {
         assert_eq!(delay, EXIT_MS);
         assert!(hud.exiting && !hud.has_visible_text());
         assert_eq!(hud.mode, HudMode::Recognizing);
+    }
+
+    #[test]
+    fn fast_correction_stays_compact_and_slow_correction_reuses_its_preview() {
+        for visible in [false, true] {
+            let mut state = recognizing();
+            begin_correction(&mut state, "原始识别文字");
+            assert!(!state.has_visible_text());
+            state.batch_preview_visible = visible;
+            assert_eq!(state.has_visible_text(), visible);
+            end_correction(&mut state, "结果");
+            finish_dictation(&mut state, InjectionOutcome::Dispatched, "结果");
+            assert!(state.exiting);
+            assert_eq!(state.has_visible_text(), visible);
+            if visible {
+                assert_eq!(state.raw_display_text(), "结果");
+            }
+        }
     }
 
     #[test]

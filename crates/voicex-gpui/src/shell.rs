@@ -15,7 +15,9 @@ use voicex_core::{
     storage::HistoryRecord,
 };
 mod inputs;
+mod polish;
 pub struct Shell {
+    pub polish_form: Option<polish::Form>,
     pub inputs: crate::inputs::Panel,
     interactive: bool,
     pub stage: Stage,
@@ -35,6 +37,7 @@ impl Shell {
     pub fn new(bus: Bus, live: bool, interactive: bool) -> Self {
         Self {
             inputs: Default::default(),
+            polish_form: None,
             interactive,
             stage: Stage::Idle,
             hotkey: live,
@@ -75,6 +78,9 @@ impl Render for Shell {
                 self.style
             ),
         );
+        if let Some(form) = &self.polish_form {
+            return self.polish_settings(form, cx).into_any_element();
+        }
         if self.inputs.open {
             return self.input_settings().into_any_element();
         }
@@ -305,8 +311,17 @@ impl Shell {
                     .items_center()
                     .justify_between()
                     .child(div().text_xs().text_color(rgb(0xa4afc2)).child(format!(
-                        "{time}     ·     {:.1} 秒{}",
+                        "{time}     ·     {:.1} 秒{}{}",
                         row.duration_ms as f64 / 1000.,
+                        if row.llm_invoked {
+                            if row.original_text.is_some() {
+                                "     ·     已润色"
+                            } else {
+                                "     ·     已调用润色"
+                            }
+                        } else {
+                            ""
+                        },
                         if pending {
                             "     ·     尚未保存"
                         } else {
@@ -326,6 +341,11 @@ impl Shell {
 
     fn workspace(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let busy = self.stage != Stage::Idle;
+        let enabled = self
+            .inputs
+            .settings
+            .as_ref()
+            .is_some_and(|p| p.polish.enabled);
         let label = self.inputs.label();
         let loading = self.inputs.settings.is_none() || self.inputs.saving;
         let toggle = format!(
@@ -424,8 +444,10 @@ impl Shell {
                             .flex()
                             .items_center()
                             .gap_1()
+                            .child(self.polish_button(cx))
                             .child(
                                 div()
+                                    .ml_2()
                                     .text_xs()
                                     .text_color(rgb(0xa5aec0))
                                     .mr_1()
@@ -559,14 +581,14 @@ impl Shell {
                                         .child("听写结果会显示在这里"),
                                 )
                                 .child(div().text_sm().text_color(rgb(0x93a2bb)).child(
-                                    format!("按住 {label} 说话，或点按开始、再按结束。文字写入识别完成时聚焦的输入框。"),
+                                    format!("按住 {label} 说话，或点按开始、再按结束。文字写入发送时聚焦的输入框。"),
                                 )),
                         )
                     })
                     .children(list),
             )
             .child(div().text_xs().text_color(rgb(0x99a4b4)).child(
-                "仅在本机处理  ·  原音不落盘  ·  文字在 Lab 独立目录保留 30 天，显示最近 50 条",
+                if enabled {"本机识别 · 文字发送至所选润色服务 · 原音不落盘 · Lab 历史保留 30 天"} else {"仅在本机处理  ·  原音不落盘  ·  文字在 Lab 独立目录保留 30 天，显示最近 50 条"},
             ))
     }
 }

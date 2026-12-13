@@ -30,6 +30,7 @@ mod mac_ax {
     pub(crate) use crate::platform::macos::accessibility_allowed as is_process_trusted;
 }
 mod platform;
+mod polish;
 mod replay;
 mod session;
 mod shell;
@@ -74,7 +75,9 @@ enum Event {
     Import(PathBuf),
     EnableHotkey,
     Captured(u64, Audio),
-    Recognized(u64, Box<HistoryRecord>),
+    Correcting(u64, String),
+    CorrectionPreview(u64),
+    Recognized(u64, Box<HistoryRecord>, Option<voicex_core::llm::Failure>),
     Delivered(u64, Box<HistoryRecord>, injector::InjectionOutcome),
     History(History),
     Delete(String),
@@ -132,6 +135,7 @@ struct Lab {
     target: Option<(u32, usize)>,
     start_hotkey: bool,
     dictation_key: Option<session::DictationKey>,
+    correction_failure: Option<voicex_core::llm::Failure>,
 }
 impl Lab {
     fn status(&self, text: impl Into<String>, cx: &mut App) {
@@ -203,6 +207,7 @@ impl Lab {
             return Ok(());
         }
         self.cancel_replay();
+        self.correction_failure = None;
         let id = self.session.epoch();
         trace::at(
             at,
@@ -270,6 +275,11 @@ impl Lab {
             self.status("正在打开输入设备", cx);
             self.worker
                 .send(Command::Start(id, levels, limit, device))?;
+            if source.keeps_samples()
+                && let Some(jobs) = &self.jobs
+            {
+                jobs.send(Job::Warm(id))?;
+            }
         } else if source == Source::Hold {
             self.status("正在测试热键 · 合成音频", cx);
         } else if source == Source::File {
@@ -368,7 +378,14 @@ impl Lab {
         if let Some(jobs) = &self.jobs {
             jobs.send(Job::Save(row))?;
         }
-        self.status(status, cx);
+        if let Some(failure) = self.correction_failure.take() {
+            self.status(
+                format!("{}，已使用原文 · {status}", polish::notice(failure)),
+                cx,
+            );
+        } else {
+            self.status(status, cx);
+        }
         Ok(())
     }
     fn handle(&mut self, event: Event, cx: &mut App) -> anyhow::Result<bool> {
@@ -546,8 +563,42 @@ impl Lab {
                     self.recognize(seq, Input::Mic(audio))?;
                 }
             }
-            Event::Recognized(seq, mut row) if let Some(cancel) = self.session.recognition(seq) => {
-                trace::mark(seq, "asr_result");
+            Event::Correcting(seq, text) if self.session.begin_correction(seq) => {
+                trace::mark(seq, "correction_started");
+                self.hud.update(cx, |v, _, cx| {
+                    hud::begin_correction(&mut v.state, &text);
+                    cx.notify();
+                })?;
+                self.later(hud::BATCH_PREVIEW_MS, Event::CorrectionPreview(seq), cx);
+                self.status("正在润色 · Esc 取消", cx);
+            }
+            Event::CorrectionPreview(seq)
+                if self.session.accepts(seq) && self.session.stage() == Stage::Correcting =>
+            {
+                self.hud.update(cx, |v, _, cx| {
+                    v.state.batch_preview_visible = true;
+                    cx.notify();
+                })?;
+                trace::mark(seq, "correction_preview");
+            }
+            Event::Recognized(seq, mut row, failure)
+                if let Some(cancel) = self.session.begin_delivery(seq) =>
+            {
+                if row.llm_invoked {
+                    trace::mark(
+                        seq,
+                        if failure.is_some() {
+                            "correction_failed"
+                        } else {
+                            "correction_done"
+                        },
+                    );
+                    self.hud.update(cx, |v, _, cx| {
+                        hud::end_correction(&mut v.state, &row.text);
+                        cx.notify();
+                    })?;
+                }
+                self.correction_failure = failure;
                 if let Some(key) = &self.dictation_key
                     && let Some(jobs) = &self.jobs
                 {
@@ -558,7 +609,9 @@ impl Lab {
                     self.publish(seq, row, injector::InjectionOutcome::NotAttempted, cx)?;
                 }
             }
-            Event::Delivered(seq, row, result) if self.session.recognition(seq).is_some() => {
+            Event::Delivered(seq, row, result)
+                if self.session.accepts(seq) && self.session.stage() == Stage::Delivering =>
+            {
                 self.publish(seq, row, result, cx)?;
             }
             Event::History(history) => {
@@ -861,6 +914,11 @@ fn main() -> anyhow::Result<()> {
     anyhow::ensure!(!testing || interactive, "请单独运行 --dictation-test");
     let start_hotkey = input_test || (has("--dictate") && interactive && !testing);
     let test_dir = testing.then(tempfile::tempdir).transpose()?;
+    if let Some(dir) = &test_dir
+        && let Some(port) = std::env::var_os("LAB_TEST_POLISH_PORT")
+    {
+        dictation::prepare_polish_fixture(dir.path(), port.to_string_lossy().parse()?)?;
+    }
     let root = test_dir.as_ref().map_or(lab_dir, |dir| dir.path().into());
     let mut test_speech = if testing {
         Some(PathBuf::from(std::env::var("LAB_SPEECH")?))
@@ -1022,6 +1080,7 @@ fn main() -> anyhow::Result<()> {
                     target: None,
                     start_hotkey,
                     dictation_key: None,
+                    correction_failure: None,
                 };
                 if live {
                     lab.hotkey.enable(true);

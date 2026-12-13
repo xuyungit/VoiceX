@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 use voicex_core::{
+    llm::Polisher,
     local_asr::{Audio, Cancel, Recognizer},
     storage::{Database, HistoryRecord, HistoryRecordType, UsageStats},
 };
@@ -16,6 +17,7 @@ pub enum Input {
 }
 pub enum Job {
     Deliver(u64, Box<HistoryRecord>, Cancel),
+    Warm(u64),
     Recognize(u64, Input, Cancel),
     Save(Box<HistoryRecord>),
     Style(&'static str),
@@ -92,6 +94,20 @@ fn snapshot(db: &Database) -> anyhow::Result<History> {
     Ok(History { rows, totals })
 }
 
+// Only the synthetic audio modes pass a newly allocated, empty tempdir here.
+pub fn prepare_polish_fixture(root: &Path, port: u16) -> anyhow::Result<()> {
+    let db = open_lab(root)?;
+    let mut settings = db.get_settings()?;
+    settings.enable_llm_correction = true;
+    settings.llm_provider_type = "openai".into();
+    settings.llm_openai_base_url = format!("http://127.0.0.1:{port}/v1");
+    settings.llm_openai_api_key = "test-only".into();
+    settings.llm_openai_model = "fixture".into();
+    db.save_settings(&settings)?;
+    db.close()?;
+    Ok(())
+}
+
 pub fn verify_fixture(root: &Path, injected: bool) -> anyhow::Result<()> {
     let db = open_lab(root)?;
     let history = snapshot(&db)?;
@@ -105,6 +121,24 @@ pub fn verify_fixture(root: &Path, injected: bool) -> anyhow::Result<()> {
         "unexpected transcript or totals"
     );
     let row = &history.rows[0];
+    if std::env::var_os("LAB_TEST_POLISH_PORT").is_some() {
+        anyhow::ensure!(
+            row.llm_invoked
+                && history.totals.llm_correction_count == 1
+                && row.llm_model_name.as_deref() == Some("OpenAI / fixture"),
+            "missing LLM history metadata"
+        );
+        if let Ok(source) = std::env::var("LAB_EXPECT_ORIGINAL") {
+            anyhow::ensure!(
+                row.ai_correction_applied
+                    && row
+                        .original_text
+                        .as_ref()
+                        .is_some_and(|t| t.contains(&source)),
+                "original transcript lost"
+            );
+        }
+    }
     trace::mark(0, format!("history_mode {}", row.mode));
     anyhow::ensure!(
         row.target_app_key.is_some() == injected && row.target_app_platform.is_some() == injected,
@@ -138,13 +172,14 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
             let _ = bus.try_send(event);
         };
         let db = open_lab(&root);
-        let settings = db
+        let mut prefs = db
             .as_ref()
             .map_err(|e| e.to_string())
             .and_then(|db| db.get_settings().map_err(|e| e.to_string()))
-            .inspect(|settings| send(Event::InputSaved(inputs::Settings::try_from(settings))))
-            .map(output::Settings::from);
-        if let Err(error) = &settings {
+            .inspect(|settings| send(Event::InputSaved(inputs::Settings::try_from(settings))));
+        let output = prefs.as_ref().ok().cloned().map(output::Settings::from);
+        let mut polisher = prefs.as_ref().ok().map(Polisher::new);
+        if let Err(error) = &prefs {
             send(Event::StorageError(format!("无法加载 Lab 设置 · {error}")));
         }
         let refresh = || match db
@@ -180,24 +215,39 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                 Job::SetInput(change) => {
                     let result = db.as_ref().map_err(|e| e.to_string()).and_then(|db| {
                         let mut current = db.get_settings().map_err(|e| e.to_string())?;
-                        change.apply(&mut current);
+                        change.apply(&mut current)?;
                         let saved = db
                             .save_settings_from_base(&current, None)
                             .map_err(|e| e.to_string())?;
-                        inputs::Settings::try_from(&saved)
+                        let inputs = inputs::Settings::try_from(&saved)?;
+                        prefs = Ok(saved);
+                        Ok(inputs)
                     });
                     send(Event::InputSaved(result));
                 }
                 Job::Deliver(id, mut row, cancel) => {
-                    let result = match &settings {
-                        Ok(settings) => output::deliver(id, &mut row, cancel, settings),
-                        Err(_) => crate::injector::InjectionOutcome::Failed,
+                    let result = match &output {
+                        Some(settings) => output::deliver(id, &mut row, cancel, settings),
+                        None => crate::injector::InjectionOutcome::Failed,
                     };
                     send(Event::Delivered(id, row, result));
+                }
+                Job::Warm(id) => {
+                    if let (Some(engine), Ok(settings)) = (&mut polisher, &prefs) {
+                        engine.warm(id, settings, "recording_started");
+                    }
                 }
                 Job::Recognize(id, input, cancel) => {
                     if cancel.is_cancelled() {
                         continue;
+                    }
+                    let (Ok(db), Ok(settings), Some(polisher)) = (&db, &prefs, &mut polisher)
+                    else {
+                        send(Event::Failed(id, "无法读取听写设置".into()));
+                        continue;
+                    };
+                    if matches!(&input, Input::Mic(_)) {
+                        polisher.warm(id, settings, "recording_stopped");
                     }
                     trace::mark(id, "asr_begin");
                     let result = recognize(&mut engine, &resources, input, &cancel);
@@ -205,7 +255,18 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                         continue;
                     }
                     match result {
-                        Ok(row) => send(Event::Recognized(id, Box::new(row))),
+                        Ok(mut row) => {
+                            trace::mark(id, "asr_result");
+                            let result =
+                                polisher.process(id, db, settings, &mut row, &cancel, |text| {
+                                    send(Event::Correcting(id, text.to_owned()));
+                                });
+                            if let Ok(failure) = result
+                                && !cancel.is_cancelled()
+                            {
+                                send(Event::Recognized(id, Box::new(row), failure));
+                            }
+                        }
                         Err(e) => send(Event::Failed(id, e.to_string())),
                     }
                 }
@@ -315,7 +376,7 @@ mod tests {
         send(Job::Recognize(2, Input::Mic(silence), Cancel::default()));
         send(Job::Recognize(3, Input::File(speech), Cancel::default()));
         assert!(matches!(next(), Event::Failed(2, _)));
-        let Event::Recognized(3, row) = next() else {
+        let Event::Recognized(3, row, None) = next() else {
             panic!("expected a transcript after retry");
         };
         let id = row.id.clone();

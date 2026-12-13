@@ -20,6 +20,7 @@ use voicex_core::{
 
 pub struct Settings {
     pub timing: Timing,
+    pub polish: crate::polish::Preferences,
     pub binding: Binding,
     pub device: Option<String>,
 }
@@ -34,6 +35,7 @@ impl TryFrom<&AppSettings> for Settings {
         };
         Ok(Self {
             timing: value.into(),
+            polish: value.into(),
             binding,
             device: value.input_device_uid.clone(),
         })
@@ -49,14 +51,17 @@ pub enum Edit {
     Hotkey(Option<Binding>),
     Hold(u32),
     Device(String),
+    Polish(Box<crate::polish::Change>),
 }
 impl Edit {
-    pub fn apply(self, settings: &mut AppSettings) {
+    pub fn apply(self, settings: &mut AppSettings) -> Result<(), String> {
         match self {
             Self::Hotkey(value) => settings.hotkey_config = value.map(|k| k.to_storage()),
             Self::Hold(ms) => settings.hold_threshold_ms = ms,
             Self::Device(uid) => settings.input_device_uid = Some(uid),
+            Self::Polish(change) => change.apply(settings)?,
         }
+        Ok(())
     }
 }
 
@@ -133,11 +138,12 @@ impl Lab {
     }
     pub fn settings_saved(&mut self, result: Result<Settings, String>, cx: &mut App) {
         let saving = self.shell.read(cx).inputs.saving;
+        let editing_polish = self.shell.read(cx).polish_form.is_some();
         let settings = match result {
             Ok(settings) => settings,
             Err(error) => {
                 self.shell.update(cx, |s, _| s.inputs.saving = false);
-                self.status(format!("输入设置未生效 · {error}"), cx);
+                self.status(format!("设置未生效 · {error}"), cx);
                 return;
             }
         };
@@ -145,12 +151,17 @@ impl Lab {
         self.shell.update(cx, |s, cx| {
             s.inputs.settings = Some(settings);
             s.inputs.saving = false;
+            if saving {
+                s.polish_form = None;
+            }
             cx.notify();
         });
         if saving && self.session.stage() == Stage::Idle {
             let name = self.shell.read(cx).inputs.label();
             self.status(
-                if self.hotkey.enabled() {
+                if editing_polish {
+                    "已保存润色设置".into()
+                } else if self.hotkey.enabled() {
                     format!("已保存 · 正在使用 {name}")
                 } else {
                     format!("已保存 · 启用 {name} 后可在其他应用听写")
@@ -250,14 +261,14 @@ impl Lab {
                 self.cancel_capture(cx);
                 self.status("热键录制超时，保留原设置", cx);
             }
-            Save(edit) if idle && pane.open => {
+            Save(edit) if idle && (pane.open || self.shell.read(cx).polish_form.is_some()) => {
                 if let Some(jobs) = &self.jobs {
                     jobs.send(Job::SetInput(edit))?;
                     self.shell.update(cx, |s, cx| {
                         s.inputs.saving = true;
                         cx.notify();
                     });
-                    self.status("正在保存输入设置", cx);
+                    self.status("正在保存设置", cx);
                 }
             }
             Test if pane.open && stage == Stage::Active(Source::Meter) => self.stop(id, cx)?,
