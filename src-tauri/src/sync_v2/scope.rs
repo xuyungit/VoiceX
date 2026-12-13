@@ -4,7 +4,7 @@
 //! pre-send outbox filtering MUST all consult this module so private content
 //! can never leak across scope boundaries.
 
-use crate::services::history_service::{HISTORY_ERROR_NONE, HISTORY_MODE_TRANSLATE_READ};
+use crate::services::history_service::is_successful_dictation;
 use voicex_sync_protocol::SyncDomain;
 
 /// Per-device sync scope settings for the active sync space.
@@ -93,9 +93,7 @@ pub struct RecordEligibility<'a> {
 /// of user toggles). Failed records, non-final records, and translate-and-read
 /// records are strictly local-only.
 pub fn is_record_inherently_shareable(record: RecordEligibility<'_>) -> bool {
-    record.is_final
-        && record.error_code == HISTORY_ERROR_NONE
-        && record.mode != HISTORY_MODE_TRANSLATE_READ
+    record.is_final && is_successful_dictation(record.mode, record.error_code)
 }
 
 /// Whether a `history.create` operation may be enqueued or sent under `scope`.
@@ -143,6 +141,7 @@ pub fn can_send_outbox_op(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::history_service::{HISTORY_ERROR_NONE, HISTORY_MODE_TRANSLATE_READ};
 
     #[test]
     fn private_modes_and_failures_never_leave_machine() {

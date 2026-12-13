@@ -36,14 +36,9 @@ pub async fn get_history(
             .is_some_and(|key| !key.trim().is_empty());
     if offset == 0 && !searching {
         tauri::async_runtime::spawn_blocking(|| {
-            let settings = crate::storage::get_settings().map_err(|e| e.to_string())?;
-            let text_retention = if settings.sync_enabled {
-                0
-            } else {
-                settings.text_retention_days
-            };
+            let settings = crate::storage::get_settings_cached().map_err(|e| e.to_string())?;
             if let Err(err) = crate::storage::cleanup_history_retention(
-                text_retention,
+                crate::services::history_service::local_text_retention_days(&settings),
                 settings.audio_retention_days,
             ) {
                 log::warn!("History retention cleanup failed: {}", err);

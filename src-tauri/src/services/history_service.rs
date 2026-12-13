@@ -16,12 +16,28 @@ pub const HISTORY_ERROR_ASR_FAILED: i32 = 1;
 
 /// History `mode` of a translate-and-read record: the translation is the
 /// text, the selection is the original, and there is no audio. Rows with this
-/// mode never leave the machine, see [`HistoryService::translate_read_behavior`].
+/// mode never leave the machine or contribute to dictation counters.
 pub const HISTORY_MODE_TRANSLATE_READ: &str = "translate_read";
 
 /// History `mode` prefix of a translated dictation (`translate_en`,
 /// `translate_en_hands_free`, ...), from [`ProcessingIntent::TranslateEn`].
 pub const HISTORY_MODE_TRANSLATE_PREFIX: &str = "translate_en";
+
+/// Failed recordings and translate-and-read rows stay local and uncounted.
+/// Counting translations would inflate characters per minute with zero-duration text.
+pub(crate) fn is_successful_dictation(mode: &str, error_code: i32) -> bool {
+    error_code == HISTORY_ERROR_NONE && mode != HISTORY_MODE_TRANSLATE_READ
+}
+
+/// Retention acts on the whole history, regardless of which row triggered it.
+/// Legacy sync protects text even while the account is not ready to upload.
+pub(crate) fn local_text_retention_days(settings: &AppSettings) -> u32 {
+    if settings.sync_enabled {
+        0
+    } else {
+        settings.text_retention_days
+    }
+}
 
 /// Whether the sync server owns the account-wide usage counters.
 ///
@@ -124,8 +140,7 @@ impl HistoryService {
             active_edit_id: None,
         };
 
-        let behavior = Self::behavior_for_mode(&record.mode, &settings);
-        self.persist_record(record, behavior, app_handle)
+        self.persist_record(record, &settings, app_handle)
     }
 
     pub fn persist_failed_asr(
@@ -170,7 +185,7 @@ impl HistoryService {
             active_edit_id: None,
         };
 
-        self.persist_record(record, Self::local_failure_behavior(&settings), app_handle)
+        self.persist_record(record, &settings, app_handle)
     }
 
     pub fn get_recent_history(&self, limit: u32) -> Vec<String> {
@@ -220,11 +235,12 @@ impl HistoryService {
     fn persist_record(
         &self,
         record: HistoryRecord,
-        behavior: PersistBehavior,
+        settings: &AppSettings,
         app_handle: Option<AppHandle>,
     ) -> Result<tauri::async_runtime::JoinHandle<Result<bool, String>>, String> {
         // A session may reset the HUD before this database task runs. Keep
         // the updater out until its text and outbox entry are safely stored.
+        let behavior = Self::behavior_for_record(&record.mode, record.error_code, settings);
         let work = app_handle
             .as_ref()
             .map(|app| {
@@ -281,52 +297,13 @@ impl HistoryService {
         }))
     }
 
-    fn completed_behavior(settings: &AppSettings) -> PersistBehavior {
+    fn behavior_for_record(mode: &str, error_code: i32, settings: &AppSettings) -> PersistBehavior {
+        let dictation = is_successful_dictation(mode, error_code);
         let sync_ready = sync_owns_counters(settings);
-
         PersistBehavior {
-            update_stats: !sync_ready,
-            enqueue_sync: sync_ready,
-            text_retention_days: if settings.sync_enabled {
-                0
-            } else {
-                settings.text_retention_days
-            },
-            audio_retention_days: settings.audio_retention_days,
-        }
-    }
-
-    fn behavior_for_mode(mode: &str, settings: &AppSettings) -> PersistBehavior {
-        if mode == HISTORY_MODE_TRANSLATE_READ {
-            Self::translate_read_behavior(settings)
-        } else {
-            Self::completed_behavior(settings)
-        }
-    }
-
-    /// Translations stay on this machine and out of the counters.
-    ///
-    /// The usage counters (total input characters, AI corrections, and the
-    /// characters-per-minute rate derived from them) describe dictation. A
-    /// 5000-character translation with zero duration would distort all three,
-    /// on this device and on the sync server, which adds every uploaded row to
-    /// its account totals without looking at the mode and cannot be taught
-    /// otherwise without a redeploy. So these rows are neither uploaded nor
-    /// counted. Retention keeps the normal rule: this persist must never prune
-    /// synced rows that the dictation path would keep.
-    fn translate_read_behavior(settings: &AppSettings) -> PersistBehavior {
-        PersistBehavior {
-            update_stats: false,
-            enqueue_sync: false,
-            ..Self::completed_behavior(settings)
-        }
-    }
-
-    fn local_failure_behavior(settings: &AppSettings) -> PersistBehavior {
-        PersistBehavior {
-            update_stats: false,
-            enqueue_sync: false,
-            text_retention_days: settings.text_retention_days,
+            update_stats: dictation && !sync_ready,
+            enqueue_sync: dictation && sync_ready,
+            text_retention_days: local_text_retention_days(settings),
             audio_retention_days: settings.audio_retention_days,
         }
     }
@@ -589,7 +566,9 @@ impl HistoryService {
 
 #[cfg(test)]
 mod tests {
-    use super::{HistoryService, HISTORY_MODE_TRANSLATE_READ};
+    use super::{
+        HistoryService, HISTORY_ERROR_ASR_FAILED, HISTORY_ERROR_NONE, HISTORY_MODE_TRANSLATE_READ,
+    };
     use crate::commands::settings::AppSettings;
 
     fn sync_ready_settings() -> AppSettings {
@@ -604,31 +583,30 @@ mod tests {
     }
 
     #[test]
-    fn translate_read_rows_stay_local_and_uncounted_when_sync_is_ready() {
-        let settings = sync_ready_settings();
-        let translate = HistoryService::behavior_for_mode(HISTORY_MODE_TRANSLATE_READ, &settings);
-        let dictation = HistoryService::behavior_for_mode("assistant_corrected", &settings);
+    fn retention_does_not_depend_on_which_record_was_persisted() {
+        let mut settings = sync_ready_settings();
+        settings.audio_retention_days = 7;
+        for (enabled, ready, text_days) in [(true, true, 0), (true, false, 0), (false, false, 30)] {
+            settings.sync_enabled = enabled;
+            if !ready {
+                settings.sync_token.clear();
+            }
+            let behavior = |mode, error| HistoryService::behavior_for_record(mode, error, &settings);
+            let dictation = behavior("assistant_raw", HISTORY_ERROR_NONE);
+            assert_eq!(dictation.update_stats, !ready);
+            assert_eq!(dictation.enqueue_sync, ready);
+            assert_eq!(dictation.text_retention_days, text_days);
+            assert_eq!(dictation.audio_retention_days, 7);
 
-        assert!(dictation.enqueue_sync);
-        assert!(!translate.enqueue_sync);
-        assert!(!translate.update_stats);
-        // Same retention as the dictation path, so a translation persist never
-        // prunes synced rows that dictation would keep.
-        assert_eq!(translate.text_retention_days, dictation.text_retention_days);
-        assert_eq!(
-            translate.audio_retention_days,
-            dictation.audio_retention_days
-        );
-    }
-
-    #[test]
-    fn translate_read_rows_are_uncounted_without_sync_too() {
-        let settings = AppSettings::default();
-        let translate = HistoryService::behavior_for_mode(HISTORY_MODE_TRANSLATE_READ, &settings);
-        let dictation = HistoryService::behavior_for_mode("assistant_raw", &settings);
-
-        assert!(dictation.update_stats && !dictation.enqueue_sync);
-        assert!(!translate.update_stats && !translate.enqueue_sync);
+            for local in [
+                behavior(HISTORY_MODE_TRANSLATE_READ, HISTORY_ERROR_NONE),
+                behavior("assistant_raw", HISTORY_ERROR_ASR_FAILED),
+            ] {
+                assert!(!local.update_stats && !local.enqueue_sync);
+                assert_eq!(local.text_retention_days, text_days);
+                assert_eq!(local.audio_retention_days, 7);
+            }
+        }
     }
 
     #[test]

@@ -12,7 +12,8 @@ use crate::commands::settings::AppSettings;
 use crate::sync_v2::knowledge::KnowledgeFields;
 use crate::foreground_app::RecentTargetApp;
 use crate::services::history_service::{
-    HISTORY_ERROR_NONE, HISTORY_MODE_TRANSLATE_PREFIX, HISTORY_MODE_TRANSLATE_READ,
+    is_successful_dictation, HISTORY_ERROR_NONE, HISTORY_MODE_TRANSLATE_PREFIX,
+    HISTORY_MODE_TRANSLATE_READ,
 };
 use uuid::Uuid;
 
@@ -351,7 +352,7 @@ fn migrate_recording_counts(conn: &Connection) -> Result<(), StorageError> {
 }
 
 fn count_recording_conn(conn: &Connection, record: &HistoryRecord) -> Result<(), StorageError> {
-    if record.error_code != HISTORY_ERROR_NONE || record.mode == HISTORY_MODE_TRANSLATE_READ {
+    if !is_successful_dictation(&record.mode, record.error_code) {
         return Ok(());
     }
     let counted = conn
@@ -1695,7 +1696,7 @@ fn increment_local_usage_stats_for_record_conn(
     conn: &Connection,
     record: &HistoryRecord,
 ) -> Result<(), StorageError> {
-    if record.error_code != HISTORY_ERROR_NONE || record.mode == HISTORY_MODE_TRANSLATE_READ {
+    if !is_successful_dictation(&record.mode, record.error_code) {
         return Ok(());
     }
     let device_id = record

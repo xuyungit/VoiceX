@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::commands::settings::AppSettings;
-use crate::services::history_service::{HISTORY_ERROR_NONE, HISTORY_MODE_TRANSLATE_READ};
+use crate::services::history_service::is_successful_dictation;
 use crate::storage::{self, HistoryRecord, TtsCounters, UsageStats};
 
 #[derive(Clone, Default)]
@@ -833,23 +833,12 @@ fn emit_sync_state(app: &AppHandle, device_id_override: Option<&str>) {
     }
 }
 
-/// Whether a local history record may ever be uploaded.
-///
-/// Failed recordings stay local, and so do translate-and-read rows: the sync
-/// server adds every row it receives to the account's dictation counters
-/// without looking at the mode, and cannot be taught otherwise without a
-/// redeploy (see `HistoryService::translate_read_behavior`). Both upload
-/// paths, the live upsert and the startup seed, go through this check.
-fn record_leaves_this_machine(mode: &str, error_code: i32) -> bool {
-    error_code == HISTORY_ERROR_NONE && mode != HISTORY_MODE_TRANSLATE_READ
-}
-
 /// Persist the v1 wire payload inside the same transaction as the local record.
 pub(crate) fn queue_legacy_create_tx(
     conn: &rusqlite::Connection,
     record: &HistoryRecord,
 ) -> Result<(), storage::StorageError> {
-    if !record_leaves_this_machine(&record.mode, record.error_code) {
+    if !is_successful_dictation(&record.mode, record.error_code) {
         return Ok(());
     }
     let source_device_id = record.source_device_id.clone().ok_or_else(|| {
@@ -909,7 +898,7 @@ fn seed_outbox_from_history(
         }
 
         for record in records {
-            if !record_leaves_this_machine(&record.mode, record.error_code) {
+            if !is_successful_dictation(&record.mode, record.error_code) {
                 continue;
             }
             let source_device_id = record
@@ -1071,26 +1060,26 @@ fn hmac_sha256_hex(secret: &str, payload: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::record_leaves_this_machine;
+    use super::is_successful_dictation;
     use crate::services::history_service::{
         HISTORY_ERROR_ASR_FAILED, HISTORY_ERROR_NONE, HISTORY_MODE_TRANSLATE_READ,
     };
 
     #[test]
     fn only_successful_dictation_rows_leave_this_machine() {
-        assert!(record_leaves_this_machine(
+        assert!(is_successful_dictation(
             "assistant_corrected",
             HISTORY_ERROR_NONE
         ));
-        assert!(record_leaves_this_machine(
+        assert!(is_successful_dictation(
             "assistant_raw",
             HISTORY_ERROR_NONE
         ));
-        assert!(!record_leaves_this_machine(
+        assert!(!is_successful_dictation(
             "assistant_corrected",
             HISTORY_ERROR_ASR_FAILED
         ));
-        assert!(!record_leaves_this_machine(
+        assert!(!is_successful_dictation(
             HISTORY_MODE_TRANSLATE_READ,
             HISTORY_ERROR_NONE
         ));
