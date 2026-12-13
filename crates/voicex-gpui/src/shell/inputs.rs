@@ -90,7 +90,7 @@ impl Shell {
                     .child(controls),
             )
             .child(hint(
-                "按下即录音。点按后松手继续录音，再按一次结束。按住达到阈值后，松手结束。",
+                "点按开始，再按结束。长按后松手结束。与正式版同时使用时，请选不同的热键。",
             ))
             .when_some(prefs, |section, prefs| {
                 let ms = prefs.timing.hold_ms as u32;

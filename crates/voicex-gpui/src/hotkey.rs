@@ -377,6 +377,23 @@ mod tests {
     use super::{Action::*, *};
     use rdev::{EventType::*, Key::*};
     #[test]
+    fn pass_other_shortcuts_through_while_global_dictation_is_enabled() {
+        let mut keys = Keys::default();
+        let none = ModifierState::default();
+        let ctrl = ModifierState {
+            ctrl: true,
+            ..Default::default()
+        };
+        // A different shortcut can share the main key with Lab's F8.
+        assert_eq!(keys.route(KeyPress(F8), &ctrl, true, false), Pass);
+        assert_eq!(keys.route(KeyRelease(F8), &none, true, false), Pass);
+        assert_eq!(keys.route(KeyPress(F8), &none, true, false), Start);
+        assert_eq!(keys.route(KeyPress(F9), &none, true, true), Pass);
+        assert_eq!(keys.route(KeyRelease(F9), &none, true, true), Pass);
+        assert_eq!(keys.route(KeyRelease(F8), &none, true, true), Finish);
+    }
+
+    #[test]
     fn remap_chord_and_release_modifiers_first() {
         let mut keys = Keys::default();
         let ctrl = ModifierState {

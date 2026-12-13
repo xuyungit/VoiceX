@@ -194,10 +194,6 @@ impl Lab {
         ) {
             return Ok(());
         }
-        if live && platform::production_running() {
-            self.status("请从托盘退出正式版 VoiceX 后再录音，也可以直接导入 WAV", cx);
-            return Ok(());
-        }
         #[cfg(target_os = "macos")]
         if live && !platform::macos::microphone_ready() {
             self.status("请在系统设置中允许麦克风访问后重新按键", cx);
@@ -839,12 +835,6 @@ fn main() -> anyhow::Result<()> {
         anyhow::bail!("Repeated visible HUD changes require --allow-visible-cycles");
     }
     let live = has("--live") || has("--live-test");
-    if (live || has("--mic-test") || has("--editor-mic")) && platform::production_running() {
-        trace::mark(0, "refused production_running");
-        trace::finish();
-        log.join().unwrap();
-        anyhow::bail!("请先正常退出正式版，再进行热键或麦克风测试");
-    }
     let hidden = has("--hidden");
     let scroll = has("--scroll") || has("--list-test");
     let mode = args

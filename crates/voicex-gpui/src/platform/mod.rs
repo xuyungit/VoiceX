@@ -75,9 +75,9 @@ pub fn show_hud_non_activating(window: &Window) {
 }
 
 #[cfg(target_os = "macos")]
-pub use macos::{production_running, setup, target, visible};
+pub use macos::{setup, target, visible};
 #[cfg(windows)]
-pub use windows::{production_running, setup, target, visible};
+pub use windows::{setup, target, visible};
 
 pub fn locate(window: &Window, follow: bool) -> f32 {
     let width = position_hud_window(window, MAX_HUD_WINDOW_WIDTH, MAX_HUD_WINDOW_HEIGHT, follow);

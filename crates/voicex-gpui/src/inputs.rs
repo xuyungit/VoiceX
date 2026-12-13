@@ -8,7 +8,6 @@ use crate::{
     },
     dictation::Job,
     hotkey::{self, Binding},
-    platform,
     session::Timing,
     trace,
 };
@@ -97,17 +96,13 @@ pub enum Action {
 }
 
 impl Lab {
-    fn ensure_hook(&mut self, cx: &mut App) -> bool {
-        if platform::production_running() {
-            self.status("请先从托盘退出正式版 VoiceX，再使用全局热键", cx);
-            return false;
-        }
+    fn ensure_hook(&mut self, _cx: &mut App) -> bool {
         if !self.hook_installed {
             #[cfg(target_os = "macos")]
-            if !platform::macos::accessibility_allowed() {
-                self.status("请在「辅助功能」中允许 VoiceX Lab，重启后再使用热键", cx);
+            if !crate::platform::macos::accessibility_allowed() {
+                self.status("请在「辅助功能」中允许 VoiceX Lab，重启后再使用热键", _cx);
                 if !self.testing {
-                    cx.open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
+                    _cx.open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
                 }
                 return false;
             }
@@ -129,7 +124,7 @@ impl Lab {
         trace::mark(0, format!("exclusive_hotkey {enable}"));
         self.status(
             if enable {
-                format!("已独占 {name} · 按住说话，或点按开始、再按结束 · Esc 取消")
+                format!("已启用 {name} · 按住说话，或点按开始、再按结束 · Esc 取消")
             } else {
                 format!("{name} 已关闭")
             },

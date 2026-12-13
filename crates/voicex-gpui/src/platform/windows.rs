@@ -286,37 +286,6 @@ pub fn target() -> Option<(u32, usize)> {
         (pid != 0).then_some((pid, hwnd.0 as usize))
     }
 }
-pub fn production_running() -> bool {
-    use windows::Win32::{
-        Foundation::{CloseHandle, ERROR_NO_MORE_FILES},
-        System::Diagnostics::ToolHelp::*,
-    };
-    unsafe {
-        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).expect("process snapshot");
-        let mut entry = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        let mut result = Process32FirstW(snapshot, &mut entry);
-        let running = loop {
-            if let Err(error) = result {
-                if error.code() == ERROR_NO_MORE_FILES.to_hresult() {
-                    break false;
-                }
-                crate::trace::mark(0, format!("process_query_error {error}"));
-                break true;
-            }
-            let len = entry.szExeFile.iter().take_while(|&&c| c != 0).count();
-            if String::from_utf16_lossy(&entry.szExeFile[..len]).eq_ignore_ascii_case("voicex.exe")
-            {
-                break true;
-            }
-            result = Process32NextW(snapshot, &mut entry);
-        };
-        CloseHandle(snapshot).expect("close process snapshot");
-        running
-    }
-}
 pub fn visible(w: &Window) -> bool {
     unsafe {
         windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(extract_hwnd(w).expect("HWND"))

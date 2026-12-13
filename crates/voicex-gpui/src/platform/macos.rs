@@ -159,15 +159,6 @@ pub fn target() -> Option<(u32, usize)> {
     let app = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication()?;
     Some((app.processIdentifier() as u32, 0))
 }
-pub fn production_running() -> bool {
-    objc2_app_kit::NSWorkspace::sharedWorkspace()
-        .runningApplications()
-        .iter()
-        .any(|app| {
-            app.bundleIdentifier()
-                .is_some_and(|name| name.to_string() == "com.voicex.app")
-        })
-}
 pub fn visible(w: &Window) -> bool {
     extract_ns_window(w).expect("NSWindow").isVisible()
 }

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Use only on an idle test desktop. The test generates real keyboard events.
+# Use only on an idle test desktop with F8 free. This sends real F8 and Esc events.
 set -eu
 cd "$(dirname "$0")/.."
 app="${LAB_APP:-target/VoiceX Lab.app}/Contents/MacOS/voicex-gpui"
@@ -13,8 +13,8 @@ for flag in "$@"; do
     *) echo "Usage: $0 [--tap] [--new-copy]" >&2; exit 2 ;;
   esac
 done
-if pgrep -x voicex >/dev/null || pgrep -x voicex-gpui >/dev/null; then
-  echo 'Exit VoiceX and Lab before testing' >&2
+if pgrep -x voicex-gpui >/dev/null; then
+  echo 'Exit the other Lab instance before testing' >&2
   exit 1
 fi
 dir=$(mktemp -d)
