@@ -344,10 +344,7 @@ async fn stream_response(
     tx: &Sender<Vec<u8>>,
     token: &CancelToken,
 ) -> Result<bool, CloudStreamError> {
-    let response = request
-        .send()
-        .await
-        .map_err(CloudStreamError::request)?;
+    let response = request.send().await.map_err(CloudStreamError::request)?;
 
     let status = response.status();
     if !status.is_success() {

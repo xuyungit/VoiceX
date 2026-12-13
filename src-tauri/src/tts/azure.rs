@@ -343,7 +343,10 @@ async fn stream_audio(
             .post(synthesis_url(&config.region))
             .header("Ocp-Apim-Subscription-Key", config.api_key.trim())
             .header("Content-Type", "application/ssml+xml")
-            .header("X-Microsoft-OutputFormat", output_format(synthesis.sample_rate))
+            .header(
+                "X-Microsoft-OutputFormat",
+                output_format(synthesis.sample_rate),
+            )
             // Required by the v1 REST endpoint; requests without one are rejected.
             .header("User-Agent", "VoiceX")
             .body(build_ssml(synthesis.text, synthesis.voice, synthesis.rate));
@@ -357,10 +360,7 @@ async fn stream_response(
     tx: &Sender<Vec<u8>>,
     token: &CancelToken,
 ) -> Result<bool, CloudStreamError> {
-    let response = request
-        .send()
-        .await
-        .map_err(CloudStreamError::request)?;
+    let response = request.send().await.map_err(CloudStreamError::request)?;
 
     let status = response.status();
     if !status.is_success() {

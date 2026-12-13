@@ -723,7 +723,10 @@ mod tests {
             tokio::task::yield_now().await;
             slot.release();
         };
-        let (result, ()) = tokio::join!(tokio::time::timeout(Duration::from_secs(1), request), cancel);
+        let (result, ()) = tokio::join!(
+            tokio::time::timeout(Duration::from_secs(1), request),
+            cancel
+        );
         assert!(!result.unwrap().unwrap());
     }
 
