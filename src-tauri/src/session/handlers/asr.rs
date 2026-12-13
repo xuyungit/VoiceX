@@ -65,6 +65,9 @@ impl SessionController {
     pub fn handle_asr_event_state(&self, state: &mut AppState, evt: AsrEvent) {
         state.asr_received_event = true;
         if state.asr_startup_retry_count > 0 || state.asr_reconnect_in_progress {
+            // Clearing the retry message alone leaves the HUD idle. Restore the
+            // current phase first, since recording may have stopped during retry.
+            self.emit_state_from(state);
             self.clear_asr_error();
             state.terminal_asr_failure = None;
             state.asr_startup_retry_count = 0;
