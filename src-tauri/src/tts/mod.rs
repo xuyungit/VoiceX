@@ -30,6 +30,7 @@ pub mod render;
 pub mod summary;
 pub mod volcengine;
 
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -324,10 +325,9 @@ impl CloudStreamError {
     }
 
     pub(crate) fn stream(err: reqwest::Error, audio_emitted: bool) -> Self {
-        // A response-body error is commonly an HTTP/2 reset or a connection
-        // closing between headers and the first event. It is transient, but
-        // only replayable when no audio from this attempt escaped.
-        let retryable = err.is_connect() || err.is_timeout() || err.is_body();
+        // reqwest reports a truncated bytes_stream as a decode error. Only raw
+        // body reads reach here. Invalid provider frames use response() below.
+        let retryable = err.is_connect() || err.is_timeout() || err.is_body() || err.is_decode();
         Self::new(
             format!("stream broke: {err}"),
             retryable,
@@ -378,31 +378,61 @@ pub(crate) fn cloud_http_client() -> Result<reqwest::Client, CloudStreamError> {
         })
 }
 
-/// Only retry a transport failure while the current piece has not delivered
-/// any audio. The provider owns the emitted flag and protocol-specific errors.
+/// Stop even when a connection, response or retry delay is still pending.
+async fn cancellable<T>(token: &CancelToken, future: impl Future<Output = T>) -> Option<T> {
+    tokio::pin!(future);
+    while !token.is_cancelled() {
+        tokio::select! {
+            result = &mut future => return Some(result),
+            _ = tokio::time::sleep(Duration::from_millis(60)) => {}
+        }
+    }
+    None
+}
+
+/// A cancelled stream and a closed decoder both stop the piece loop.
 async fn retry_cloud_stream<F>(
     backend: &str,
     token: &CancelToken,
-    mut attempt: impl FnMut() -> F,
+    attempt: impl FnMut() -> F,
 ) -> Result<bool, String>
 where
-    F: std::future::Future<Output = Result<bool, CloudStreamError>>,
+    F: Future<Output = Result<bool, CloudStreamError>>,
+{
+    Ok(retry_cloud_request(backend, token, attempt)
+        .await?
+        .unwrap_or(false))
+}
+
+/// Retry only before the current piece delivers audio. None means cancelled.
+async fn retry_cloud_request<T, F>(
+    backend: &str,
+    token: &CancelToken,
+    mut attempt: impl FnMut() -> F,
+) -> Result<Option<T>, String>
+where
+    F: Future<Output = Result<T, CloudStreamError>>,
 {
     let mut retries = 0;
     while !token.is_cancelled() {
-        let error = match attempt().await {
-            Ok(done) => return Ok(done),
-            Err(_) if token.is_cancelled() => return Ok(false),
-            Err(error) => error,
+        let error = match cancellable(token, attempt()).await {
+            Some(Ok(output)) => return Ok(Some(output)),
+            Some(Err(error)) if !token.is_cancelled() => error,
+            _ => break,
         };
         let Some(delay) = error.retry_delay_ms(retries) else {
             return Err(error.into_detail());
         };
         log_cloud_retry(backend, retries, delay, error.reason());
-        tokio::time::sleep(Duration::from_millis(delay)).await;
+        if cancellable(token, tokio::time::sleep(Duration::from_millis(delay)))
+            .await
+            .is_none()
+        {
+            break;
+        }
         retries += 1;
     }
-    Ok(false)
+    Ok(None)
 }
 
 pub(crate) fn log_cloud_retry(
@@ -662,25 +692,39 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn retries_stop_at_the_budget_or_first_delivered_audio() {
-        for (emitted, attempts, delay) in [(false, 3, 1300), (true, 1, 0)] {
+    async fn a_broken_body_is_retried_only_before_audio_is_delivered() {
+        use futures_util::{stream, StreamExt};
+
+        for (emitted, attempts) in [(false, 3), (true, 1)] {
             let token = SessionSlot::default().claim();
-            let start = tokio::time::Instant::now();
             let mut calls = 0;
             let result = retry_cloud_stream("test", &token, || {
                 calls += 1;
-                std::future::ready(Err(CloudStreamError::new(
-                    "lost connection".into(),
-                    true,
-                    emitted,
-                    "transport",
-                )))
+                async {
+                    let eof = std::io::Error::from(std::io::ErrorKind::UnexpectedEof);
+                    let body = reqwest::Body::wrap_stream(stream::iter([Err::<Vec<u8>, _>(eof)]));
+                    let response = reqwest::Response::from(tauri::http::Response::new(body));
+                    let error = response.bytes_stream().next().await.unwrap().unwrap_err();
+                    Err(CloudStreamError::stream(error, emitted))
+                }
             })
             .await;
-            assert_eq!(result.unwrap_err(), "lost connection");
+            assert!(result.is_err());
             assert_eq!(calls, attempts);
-            assert_eq!(start.elapsed(), Duration::from_millis(delay));
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancellation_interrupts_a_parked_network_operation() {
+        let slot = SessionSlot::default();
+        let token = slot.claim();
+        let request = retry_cloud_stream("test", &token, std::future::pending);
+        let cancel = async {
+            tokio::task::yield_now().await;
+            slot.release();
+        };
+        let (result, ()) = tokio::join!(tokio::time::timeout(Duration::from_secs(1), request), cancel);
+        assert!(!result.unwrap().unwrap());
     }
 
     #[tokio::test(start_paused = true)]

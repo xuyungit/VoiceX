@@ -7,7 +7,6 @@
 //! HTTP 200 instead of upgrading the WebSocket. Use the same consumer host
 //! and v2 authentication as edge-tts 7.3.1 for synthesis and voice discovery.
 
-use std::future::Future;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
@@ -25,7 +24,7 @@ use super::cloud_playback;
 use super::playback::{negotiate_sample_rate_among, prebuffer_samples, PlaybackHandle};
 use super::render::{collect_piece, PieceSink};
 use super::{
-    cloud_http_client, log_cloud_retry, log_event, split_for_backend, CancelToken,
+    cancellable, cloud_http_client, log_cloud_retry, log_event, split_for_backend, CancelToken,
     CloudStreamError, TtsError, TtsRequest, TtsVoice,
 };
 #[cfg(test)]
@@ -392,16 +391,6 @@ async fn wait_for_request_window(
     }
 }
 
-/// Poll cancellation even while connection, send or receive futures are parked.
-async fn cancellable<T>(token: &CancelToken, future: impl Future<Output = T>) -> Option<T> {
-    tokio::pin!(future);
-    loop {
-        if token.is_cancelled() {
-            return None;
-        }
-        tokio::select! { result=&mut future=>return Some(result), _=tokio::time::sleep(Duration::from_millis(60))=>{} }
-    }
-}
 fn protocol_error(detail: impl Into<String>, emitted: bool) -> CloudStreamError {
     CloudStreamError::new(detail.into(), false, emitted, "protocol")
 }
@@ -891,19 +880,6 @@ mod tests {
             ]
         );
         assert!(metadata(br#"{"Metadata":[{"Type":"SentenceBoundary","Data":{}}]}"#).is_err());
-    }
-    #[tokio::test]
-    async fn cancellation_interrupts_a_parked_network_operation() {
-        let session = SessionSlot::default();
-        let token = session.claim();
-        let task =
-            tokio::spawn(async move { cancellable(&token, std::future::pending::<()>()).await });
-        session.release();
-        assert!(tokio::time::timeout(Duration::from_millis(200), task)
-            .await
-            .unwrap()
-            .unwrap()
-            .is_none());
     }
     #[test]
     fn connection_failure_cannot_retry_after_audio_emission() {

@@ -34,7 +34,7 @@ use super::cloud_playback;
 use super::playback::negotiate_sample_rate;
 use super::render::{require_api_key, PieceSink};
 use super::{
-    cloud_http_client, log_cloud_retry, piece_limit_for, retry_cloud_stream, split_for_backend,
+    cloud_http_client, piece_limit_for, retry_cloud_request, retry_cloud_stream, split_for_backend,
     CancelToken, CloudStreamError, TtsError, TtsRequest, TtsVoice,
 };
 #[cfg(test)]
@@ -215,7 +215,9 @@ pub(crate) async fn render(
     let total = pieces.len();
     for (index, piece) in pieces.iter().enumerate() {
         let body = build_render_body(piece, &voice, &config.instruction);
-        let bytes = fetch_mp3_with_retry(&config.api_key, &body, token).await?;
+        let bytes = retry_cloud_request("mimo", token, || fetch_mp3(&config.api_key, &body))
+            .await?
+            .ok_or_else(|| "cancelled".to_string())?;
         sink(index, total, piece, bytes)?;
     }
     Ok(())
@@ -257,34 +259,6 @@ fn build_body_with_format(
         },
         "stream": stream,
     })
-}
-
-async fn fetch_mp3_with_retry(
-    api_key: &str,
-    body: &Value,
-    token: &CancelToken,
-) -> Result<Vec<u8>, String> {
-    let mut retries_done = 0;
-    loop {
-        match fetch_mp3(api_key, body).await {
-            Ok(bytes) => return Ok(bytes),
-            Err(err) => {
-                if token.is_cancelled() {
-                    return Err("cancelled".to_string());
-                }
-                if let Some(delay_ms) = err.retry_delay_ms(retries_done) {
-                    log_cloud_retry("mimo", retries_done, delay_ms, err.reason());
-                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-                    if token.is_cancelled() {
-                        return Err("cancelled".to_string());
-                    }
-                    retries_done += 1;
-                    continue;
-                }
-                return Err(err.into_detail());
-            }
-        }
-    }
 }
 
 async fn fetch_mp3(api_key: &str, body: &Value) -> Result<Vec<u8>, CloudStreamError> {
