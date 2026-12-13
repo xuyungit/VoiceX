@@ -13,6 +13,9 @@ use std::{
 };
 use voicex_core::{local_asr::MAX_SECONDS, settings::AppSettings};
 
+// Shorten live countdown trials without changing saved settings or WAV import.
+const LAB_RECORDING_LIMIT_SECONDS: u32 = 60;
+
 pub struct Timing {
     pub hold_ms: u64,
     pub seconds: u32,
@@ -26,7 +29,7 @@ impl From<&AppSettings> for Timing {
         );
         Self {
             hold_ms: settings.hold_threshold_ms.into(),
-            seconds: minutes * 60,
+            seconds: (minutes * 60).min(LAB_RECORDING_LIMIT_SECONDS),
         }
     }
 }
@@ -251,11 +254,12 @@ mod tests {
     }
 
     #[test]
-    fn recording_uses_the_shorter_of_settings_and_local_asr_limit() {
+    fn lab_recording_stops_at_one_minute_even_with_an_unlimited_setting() {
         let mut settings = AppSettings::default();
-        for (minutes, seconds) in [(0, 300), (2, 120), (7, 300)] {
+        assert_eq!(Timing::from(&settings).seconds, 60);
+        for minutes in [0, 1, 2, 7] {
             settings.max_recording_minutes = minutes;
-            assert_eq!(Timing::from(&settings).seconds, seconds);
+            assert_eq!(Timing::from(&settings).seconds, 60);
         }
     }
     #[test]
