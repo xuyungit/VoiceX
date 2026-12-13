@@ -268,7 +268,7 @@ impl Lab {
             v.state.start_exit();
             cx.notify();
         })?;
-        self.later(180, Event::Dismiss(id), cx);
+        self.later(hud::EXIT_MS, Event::Dismiss(id), cx);
         self.status("已停止", cx);
         Ok(())
     }
@@ -305,40 +305,18 @@ impl Lab {
         delivery: injector::InjectionOutcome,
         cx: &mut App,
     ) -> anyhow::Result<()> {
-        use unicode_segmentation::UnicodeSegmentation;
         self.session.end(seq);
-        let status = match delivery {
-            injector::InjectionOutcome::Dispatched => {
-                trace::mark(seq, "input_sent");
-                "文字已发送 · 请在目标应用确认".to_string()
-            }
-            injector::InjectionOutcome::ClipboardSnapshotRefused => {
-                "无法备份剪贴板，听写已存入历史记录".to_string()
-            }
-            injector::InjectionOutcome::Failed => "文字未能完整输入，已保存到历史记录".to_string(),
-            injector::InjectionOutcome::NotAttempted => "识别完成 · 可在历史中复制文字".to_string(),
-        };
-        let notice = delivery.failure_notice();
-        if let Some(code) = notice {
+        if delivery == injector::InjectionOutcome::Dispatched {
+            trace::mark(seq, "input_sent");
+        } else if let Some(code) = delivery.failure_notice() {
             trace::mark(seq, code);
         }
-        self.hud.update(cx, |v, _, cx| {
-            if notice.is_some() {
-                v.state.mode = HudMode::Error;
-                v.state.error_message = status.clone();
-            } else {
-                v.state.mode = HudMode::Idle;
-                v.state.batch_preview_visible = true;
-                v.state.partial_text = row.text.graphemes(true).take(160).collect();
-                v.state.committed_chars = v.state.partial_text.graphemes(true).count();
-            }
+        let (status, delay) = self.hud.update(cx, |v, _, cx| {
+            let result = hud::finish_dictation(&mut v.state, delivery, &row.text);
             cx.notify();
+            result
         })?;
-        self.later(
-            if notice.is_some() { 2700 } else { 1800 },
-            Event::Dismiss(seq),
-            cx,
-        );
+        self.later(delay, Event::Dismiss(seq), cx);
         self.shell.update(cx, |s, cx| {
             s.pending = Some((*row).clone());
             s.confirm_delete = None;

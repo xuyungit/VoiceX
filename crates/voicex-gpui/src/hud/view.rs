@@ -191,7 +191,7 @@ impl Render for HudView {
             let (mut opacity, mut translate_y, mut scale) = (1.0f32, 0.0f32, 1.0f32);
             if st.exiting {
                 let elapsed = st.exit_at.map(|t| t.elapsed().as_secs_f32()).unwrap_or(1.0);
-                let p = (elapsed / 0.18).clamp(0.0, 1.0);
+                let p = (elapsed * 1000.0 / super::EXIT_MS as f32).clamp(0.0, 1.0);
                 let e = super::physics::cubic_bezier(p, 0., 0., 0.58, 1.);
                 opacity = 1.0 - e;
                 scale = 1.0 - 0.03 * e;

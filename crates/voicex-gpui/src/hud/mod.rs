@@ -4,3 +4,78 @@ pub mod physics;
 pub mod state;
 pub mod text_fit;
 pub mod view;
+
+use crate::injector::InjectionOutcome;
+use state::{HudMode, HudSharedState};
+use unicode_segmentation::UnicodeSegmentation;
+
+pub const EXIT_MS: u64 = 180;
+
+/// Return the main-window status and when to clear this session's surface.
+pub fn finish_dictation(
+    state: &mut HudSharedState,
+    outcome: InjectionOutcome,
+    text: &str,
+) -> (&'static str, u64) {
+    use InjectionOutcome::*;
+    let message = match outcome {
+        Dispatched => {
+            // As in the original HUD, fade the current frame. Dispatch never
+            // opens a transcript preview or restarts an existing one.
+            state.start_exit();
+            return ("文字已发送 · 请在目标应用确认", EXIT_MS);
+        }
+        NotAttempted => {
+            // Button and file recognition have no external destination.
+            state.mode = HudMode::Idle;
+            state.batch_preview_visible = true;
+            state.partial_text = text.graphemes(true).take(160).collect();
+            state.committed_chars = state.partial_text.graphemes(true).count();
+            return ("识别完成 · 可在历史中复制文字", 1800);
+        }
+        ClipboardSnapshotRefused => "无法备份剪贴板，听写已存入历史记录",
+        Failed => "文字未能完整输入，已保存到历史记录",
+    };
+    state.mode = HudMode::Error;
+    state.error_message = message.into();
+    (message, 2700)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use state::HudPresentation;
+
+    fn recognizing() -> HudSharedState {
+        let mut state = HudSharedState::new();
+        state.presentation = HudPresentation::Batch;
+        state.mode = HudMode::Recognizing;
+        state.start_enter();
+        state
+    }
+
+    #[test]
+    fn dispatch_fades_without_revealing_the_transcript() {
+        let mut hud = recognizing();
+        let (_, delay) = finish_dictation(&mut hud, InjectionOutcome::Dispatched, "听写结果");
+        assert_eq!(delay, EXIT_MS);
+        assert!(hud.exiting && !hud.has_visible_text());
+        assert_eq!(hud.mode, HudMode::Recognizing);
+    }
+
+    #[test]
+    fn local_preview_and_injection_failures_remain_readable() {
+        use InjectionOutcome::*;
+        for outcome in [NotAttempted, Failed, ClipboardSnapshotRefused] {
+            let mut hud = recognizing();
+            let (notice, delay) = finish_dictation(&mut hud, outcome, "听写结果");
+            assert!(!hud.exiting && hud.has_visible_text() && delay > EXIT_MS);
+            let expected = if outcome == NotAttempted {
+                "听写结果"
+            } else {
+                notice
+            };
+            assert_eq!(hud.raw_display_text(), expected);
+        }
+    }
+}

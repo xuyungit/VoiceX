@@ -52,5 +52,21 @@ grep -Fq $'\t2\t'"target Some(($source_pid, 0))" "$trace"
 grep -q $'\t1\tcancel' "$trace"
 grep -Fq $'\t2\t'"input_target Some($receiver)" "$trace"
 grep -Fq $'\t2\tinput_sent' "$trace"
+# After dispatch, the batch HUD must fade without opening the local preview.
+# Check event order, not a wall-clock deadline on a busy test machine.
+awk -F '\t' '
+  $2 != 2 { next }
+  $3 == "input_sent" { sent = $1 }
+  sent && $3 ~ /^render .* Idle$/ { preview = 1 }
+  sent && $3 == "hud_clear" { cleared = $1 }
+  cleared && $3 ~ /^hidden visible=false / { hidden = $1 }
+  END {
+    if (preview || !hidden) {
+      print "Expected HUD exit without a second transcript after input"
+      exit 1
+    }
+    printf "HUD cleared %.1f ms and hidden %.1f ms after dispatch\n", (cleared-sent)/1000, (hidden-sent)/1000
+  }
+' "$trace"
 grep -q '^PASS offline dictation' "$dir/lab.log"
 echo "PASS cancel, switch A to B, one paste ($mode), save and reopen"
