@@ -1,6 +1,9 @@
 //! Hotkey management module
 
 mod config;
+mod keys;
+#[cfg(target_os = "macos")]
+mod quartz;
 mod manager;
 // Only used on Windows; compiled everywhere so its test runs on every machine.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]

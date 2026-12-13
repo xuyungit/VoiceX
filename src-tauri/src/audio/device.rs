@@ -6,7 +6,26 @@ use cpal::traits::{DeviceTrait, HostTrait};
 use cpal::Device;
 use serde::{Deserialize, Serialize};
 
-use super::capture::AudioCaptureError;
+#[derive(Debug, thiserror::Error)]
+pub enum AudioCaptureError {
+    #[error("Audio capture is already running")]
+    AlreadyRunning,
+
+    #[error("Audio capture is not running")]
+    NotRunning,
+
+    #[error("No input device available")]
+    NoDevice,
+
+    #[error("Audio capture cancelled before start completed")]
+    Cancelled,
+
+    #[error("Failed to start capture: {0}")]
+    StartFailed(String),
+
+    #[error("Failed to stop capture: {0}")]
+    StopFailed(String),
+}
 
 /// Represents an audio input device
 #[derive(Debug, Clone, Serialize, Deserialize)]

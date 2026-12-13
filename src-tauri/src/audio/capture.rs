@@ -1247,26 +1247,7 @@ pub fn write_temp_wav(
     Ok(path)
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum AudioCaptureError {
-    #[error("Audio capture is already running")]
-    AlreadyRunning,
-
-    #[error("Audio capture is not running")]
-    NotRunning,
-
-    #[error("No input device available")]
-    NoDevice,
-
-    #[error("Audio capture cancelled before start completed")]
-    Cancelled,
-
-    #[error("Failed to start capture: {0}")]
-    StartFailed(String),
-
-    #[error("Failed to stop capture: {0}")]
-    StopFailed(String),
-}
+pub use super::device::AudioCaptureError;
 
 #[cfg(test)]
 #[test]
