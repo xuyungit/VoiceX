@@ -1311,18 +1311,12 @@ mod tests {
     }
 
     #[test]
-    fn elevenlabs_refine_failure_without_stream_result_is_terminal() {
-        let state = AppState::new();
-
-        assert!(should_surface_terminal_batch_post_refine_failure(&state));
-    }
-
-    #[test]
-    fn elevenlabs_refine_failure_with_stream_result_is_not_terminal() {
+    fn refinement_failure_is_terminal_only_without_a_stream_result() {
         let mut state = AppState::new();
-        state.has_final_result = true;
-        state.session_final_text = "fallback".to_string();
+        assert!(should_surface_terminal_batch_post_refine_failure(&state));
 
+        state.has_final_result = true;
+        state.session_final_text = "fallback".into();
         assert!(!should_surface_terminal_batch_post_refine_failure(&state));
     }
 
@@ -1336,13 +1330,6 @@ mod tests {
             PostRecordingRefineProvider::Qwen.failure_message(&state),
             "Qwen 精修失败，已保留实时结果"
         );
-    }
-
-    #[test]
-    fn qwen_refine_failure_without_stream_result_is_terminal() {
-        let state = AppState::new();
-
-        assert!(should_surface_terminal_batch_post_refine_failure(&state));
     }
 
     #[test]

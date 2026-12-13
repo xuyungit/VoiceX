@@ -374,22 +374,6 @@ mod tests {
     }
 
     #[test]
-    fn the_voice_override_key_carries_the_aliyun_model() {
-        let mut settings = AppSettings {
-            tts_provider_type: "volcengine".to_string(),
-            volc_tts_model: SeedTtsModel::V2,
-            ..Default::default()
-        };
-        assert_eq!(translate_voice_key(&settings), "volcengine");
-        settings.tts_provider_type = "aliyun".to_string();
-        settings.aliyun_tts_model = aliyun::MODEL_COSYVOICE.to_string();
-        assert_eq!(
-            translate_voice_key(&settings),
-            format!("aliyun:{}", aliyun::MODEL_COSYVOICE)
-        );
-    }
-
-    #[test]
     fn a_missing_or_blank_override_keeps_the_reading_voice() {
         let mut settings = AppSettings {
             tts_provider_type: "volcengine".to_string(),

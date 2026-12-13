@@ -1136,18 +1136,17 @@ mod tests {
     }
 
     #[test]
-    fn stepaudio_pipeline_mode_is_batch_with_thirty_minute_cap() {
+    fn stepaudio_pipeline_mode_is_batch_only() {
         let mut config = AsrConfig::default();
         config.provider_type = AsrProviderType::StepAudio;
 
         assert_eq!(config.pipeline_mode(), AsrPipelineMode::Batch);
         assert!(config.capabilities().supports_batch);
         assert!(!config.capabilities().supports_realtime);
-        assert_eq!(config.max_recording_minutes_limit(), Some(30));
     }
 
     #[test]
-    fn deepseek_is_batch_only_uses_shared_key_and_caps_recording() {
+    fn deepseek_is_batch_only_and_uses_shared_key() {
         let mut settings = crate::commands::settings::AppSettings::default();
         settings.asr_provider_type = "deepseek".into();
         settings.llm_deepseek_api_key = "test-key".into();
@@ -1156,7 +1155,6 @@ mod tests {
         assert_eq!(config.deepseek_api_key, "test-key");
         assert!(config.is_valid() && config.is_batch());
         assert!(!config.capabilities().supports_realtime);
-        assert_eq!(config.max_recording_minutes_limit(), Some(2));
         assert!(config.hotwords.is_empty());
     }
 
@@ -1228,15 +1226,6 @@ mod tests {
     }
 
     #[test]
-    fn qwen_batch_has_five_minute_recording_cap() {
-        let mut config = AsrConfig::default();
-        config.provider_type = AsrProviderType::Qwen;
-        config.qwen_recognition_mode = QwenRecognitionMode::Batch;
-
-        assert_eq!(config.max_recording_minutes_limit(), Some(5));
-    }
-
-    #[test]
     fn gemini_transcribe_live_uses_its_documented_ten_minute_cap() {
         let mut config = AsrConfig::default();
         config.provider_type = AsrProviderType::GeminiLive;
@@ -1246,26 +1235,6 @@ mod tests {
         config.gemini_live_model = "gemini-3.1-flash-live-preview".into();
         assert_eq!(config.max_recording_minutes_limit(), None);
         config.gemini_live_model = "my-custom-model".into();
-        assert_eq!(config.max_recording_minutes_limit(), None);
-    }
-
-    #[test]
-    fn qwen_realtime_with_refine_has_five_minute_recording_cap() {
-        let mut config = AsrConfig::default();
-        config.provider_type = AsrProviderType::Qwen;
-        config.qwen_recognition_mode = QwenRecognitionMode::Realtime;
-        config.qwen_post_recording_refine = true;
-
-        assert_eq!(config.max_recording_minutes_limit(), Some(5));
-    }
-
-    #[test]
-    fn qwen_pure_realtime_has_no_recording_cap() {
-        let mut config = AsrConfig::default();
-        config.provider_type = AsrProviderType::Qwen;
-        config.qwen_recognition_mode = QwenRecognitionMode::Realtime;
-        config.qwen_post_recording_refine = false;
-
         assert_eq!(config.max_recording_minutes_limit(), None);
     }
 

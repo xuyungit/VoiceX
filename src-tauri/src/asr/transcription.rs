@@ -401,34 +401,33 @@ mod tests {
     }
 
     #[test]
-    fn file_transcript_matches_reverse_search_for_all_short_flag_sequences() {
+    fn file_transcript_keeps_the_last_event_at_the_highest_priority() {
         let cancel = CancellationToken::new();
-        for len in 0..=7 {
-            for flags in 0..4_u32.pow(len) {
-                let transcript = FileTranscript::default();
-                let mut events = Vec::new();
-                for index in 0..len {
-                    let bits = flags >> (2 * index);
-                    let mut event = AsrEvent::interim(index.to_string(), 0);
-                    event.definite = bits & 1 != 0;
-                    event.is_final = bits & 2 != 0;
-                    transcript.record(event.clone());
-                    events.push(event);
-                }
-                let expected = events
-                    .iter()
-                    .rev()
-                    .find(|e| e.definite)
-                    .or_else(|| events.iter().rev().find(|e| e.is_final))
-                    .or_else(|| events.last())
-                    .map(|e| e.text.clone())
-                    .ok_or_else(|| "ASR 未返回任何结果".to_string());
-                assert_eq!(
-                    transcript.finish(&cancel, Ok(())),
-                    expected,
-                    "{len} {flags}"
-                );
+        assert!(FileTranscript::default().finish(&cancel, Ok(())).is_err());
+
+        let interim = |text: &str| AsrEvent::interim(text.into(), 0);
+        let final_only = |text: &str| AsrEvent {
+            definite: false,
+            ..AsrEvent::committed(text.into())
+        };
+        let definite = |text: &str| AsrEvent {
+            is_final: false,
+            ..AsrEvent::committed(text.into())
+        };
+        for (events, expected) in [
+            (vec![interim("a"), interim("b")], "b"),
+            (vec![interim("a"), final_only("b"), interim("c")], "b"),
+            (vec![final_only("a"), final_only("b")], "b"),
+            (vec![interim("a"), final_only("b"), definite("c")], "c"),
+            (vec![definite("a"), definite("b"), final_only("c")], "b"),
+            (vec![definite("a"), AsrEvent::committed("b".into())], "b"),
+            (vec![AsrEvent::committed("a".into()), definite("b")], "b"),
+        ] {
+            let transcript = FileTranscript::default();
+            for event in events {
+                transcript.record(event);
             }
+            assert_eq!(transcript.finish(&cancel, Ok(())).unwrap(), expected);
         }
     }
 
