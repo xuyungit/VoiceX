@@ -1,10 +1,14 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod asr;
 mod audio;
 mod dictation;
 mod hotkey;
 mod hud;
 mod inputs;
+#[path = "../../../src-tauri/src/logging/preview.rs"]
+mod logging;
 mod output;
+mod runtime;
 use output as input_host;
 #[path = "../../../src-tauri/src/foreground_app.rs"]
 #[allow(dead_code, unused_imports)]
@@ -83,6 +87,10 @@ enum Event {
     ReadStarted(u64, reading::Started),
     ReadTick(u64),
     Captured(u64, Audio),
+    Transcript(u64, asr::AsrEvent),
+    StreamClosed(u64, i64),
+    StreamDone(u64, String),
+    StreamDeadline(u64),
     Correcting(u64, String),
     CorrectionPreview(u64),
     Recognized(u64, Box<HistoryRecord>, Option<voicex_core::llm::Failure>),
@@ -141,6 +149,7 @@ struct Lab {
     allow_injection: bool,
     replay: Option<Arc<AtomicBool>>,
     reader: Option<reading::Reader>,
+    streaming: Option<asr::Live>,
     style: Style,
     target: Option<(u32, usize)>,
     start_hotkey: bool,
@@ -198,6 +207,7 @@ impl Lab {
             return Ok(());
         }
         let prefs = pane.settings.as_ref();
+        let online = live && source.keeps_samples() && prefs.is_some_and(|p| p.asr.online);
         let device = prefs.and_then(|p| p.device.clone());
         let limit = prefs
             .filter(|_| source.keeps_samples())
@@ -217,6 +227,13 @@ impl Lab {
         if !self.session.begin(source) {
             return Ok(());
         }
+        let stream = if online {
+            let (active, start) = asr::begin(self.jobs.clone().expect("dictation worker"));
+            self.streaming = Some(active);
+            Some(start)
+        } else {
+            None
+        };
         self.cancel_replay();
         self.correction_failure = None;
         let id = self.session.epoch();
@@ -258,7 +275,7 @@ impl Lab {
                 Source::Hold => HudMode::HandsFree,
                 _ => HudMode::PushToTalk,
             };
-            if source.keeps_samples() || source == Source::File {
+            if !online && (source.keeps_samples() || source == Source::File) {
                 st.presentation = hud::state::HudPresentation::Batch;
             }
             if source == Source::Reading {
@@ -291,7 +308,7 @@ impl Lab {
             }
             self.status("正在打开输入设备", cx);
             self.worker
-                .send(Command::Start(id, levels, limit, device))?;
+                .send(Command::Start(id, levels, limit, device, stream))?;
             if source.keeps_samples()
                 && let Some(jobs) = &self.jobs
             {
@@ -323,6 +340,7 @@ impl Lab {
             ),
         );
         self.cancel_replay();
+        self.streaming = None;
         self.finish_reading()?;
         if matches!(stage, Stage::Active(source) if source.uses_microphone())
             || stage == Stage::ClosingInput
@@ -353,6 +371,16 @@ impl Lab {
         }
         Ok(())
     }
+    fn input_closed(&mut self, id: u64, cx: &mut App) -> anyhow::Result<bool> {
+        // The time limit can end capture before the user releases the key.
+        if let Stage::Active(source) = self.session.stage()
+            && self.session.finish_input(source)
+        {
+            trace::mark(id, "recording_limit");
+            self.show_recognizing(cx)?;
+        }
+        Ok(self.session.input_closed(id))
+    }
     fn show_recognizing(&self, cx: &mut App) -> anyhow::Result<()> {
         self.hud.update(cx, |v, _, cx| {
             v.state.mode = HudMode::Recognizing;
@@ -361,7 +389,14 @@ impl Lab {
             v.levels = Default::default();
             cx.notify();
         })?;
-        self.status("正在本机识别 · Esc 取消", cx);
+        self.status(
+            if self.streaming.is_some() {
+                "正在等待千问最终结果 · Esc 取消"
+            } else {
+                "正在本机识别 · Esc 取消"
+            },
+            cx,
+        );
         Ok(())
     }
     fn intent(&self) -> ProcessingIntent {
@@ -427,6 +462,12 @@ impl Lab {
         if self.session.quitting() && !matches!(event, Event::Released | Event::DictationReleased) {
             return Ok(false);
         }
+        let event = match event {
+            Event::StreamDeadline(seq) if self.session.accepts(seq) && self.streaming.is_some() => {
+                Event::Failed(seq, "等待千问识别结果超时，请重试".into())
+            }
+            other => other,
+        };
         match event {
             Event::Quit => {
                 self.hotkey.enable(false);
@@ -598,25 +639,45 @@ impl Lab {
                     cx.notify();
                 })?;
             }
-            Event::Captured(seq, audio) if self.session.accepts(seq) => {
-                // At the time limit the worker has already released the device.
-                if let Stage::Active(source) = self.session.stage()
-                    && self.session.finish_input(source)
+            Event::Transcript(seq, event)
+                if self.session.accepts(seq) && self.streaming.is_some() =>
+            {
+                self.hud.update(cx, |view, _, cx| {
+                    hud::transcript(&mut view.state, event);
+                    cx.notify();
+                })?;
+            }
+            Event::StreamClosed(seq, ms) if self.session.accepts(seq) => {
+                if self.input_closed(seq, cx)?
+                    && let Some(live) = &mut self.streaming
                 {
-                    trace::mark(seq, "recording_limit");
-                    self.show_recognizing(cx)?;
+                    live.duration_ms = Some(ms);
+                    // Also bound time spent in a stalled write before session.finish.
+                    self.later(15_000, Event::StreamDeadline(seq), cx);
                 }
-                if self.session.input_closed(seq) {
+            }
+            Event::StreamDone(seq, text)
+                if self.session.accepts(seq) && self.session.stage() == Stage::Recognizing =>
+            {
+                if let Some(duration_ms) = self.streaming.take().and_then(|s| s.duration_ms) {
+                    self.recognize(seq, Input::Stream { text, duration_ms })?;
+                }
+            }
+            Event::Captured(seq, audio) if self.session.accepts(seq) => {
+                if self.input_closed(seq, cx)? {
                     self.recognize(seq, Input::Mic(audio))?;
                 }
             }
             Event::Correcting(seq, text) if self.session.begin_correction(seq) => {
                 trace::mark(seq, "correction_started");
-                self.hud.update(cx, |v, _, cx| {
+                let batch = self.hud.update(cx, |v, _, cx| {
                     hud::begin_correction(&mut v.state, &text);
                     cx.notify();
+                    v.state.presentation == hud::state::HudPresentation::Batch
                 })?;
-                self.later(hud::BATCH_PREVIEW_MS, Event::CorrectionPreview(seq), cx);
+                if batch {
+                    self.later(hud::BATCH_PREVIEW_MS, Event::CorrectionPreview(seq), cx);
+                }
                 self.status(
                     match self.intent() {
                         ProcessingIntent::TranslateEn => "正在翻译为英文 · Esc 取消",
@@ -738,6 +799,7 @@ impl Lab {
                 let status = match (&self.dictation_key, self.session.stage()) {
                     (Some(key), _) => key.status(self.shell.read(cx).inputs.model_configured()),
                     (_, Stage::Active(Source::Meter)) => "录音中　仅测电平，不保存音频",
+                    _ if self.streaming.is_some() => "千问实时听写 · 点击结束",
                     _ => "正在录音 · 点击结束开始识别",
                 };
                 self.status(status, cx);
@@ -784,6 +846,7 @@ impl Lab {
                 }
                 trace::mark(seq, "session_error");
                 self.session.end(seq);
+                self.streaming = None;
                 self.cancel_replay();
                 let delay = if self.reader.is_some() {
                     self.finish_reading()?;
@@ -1188,6 +1251,7 @@ fn main() -> anyhow::Result<()> {
                     session: Default::default(),
                     replay: None,
                     reader: None,
+                    streaming: None,
                     style: Style::Enhanced,
                     target: None,
                     start_hotkey,

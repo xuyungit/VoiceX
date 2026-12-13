@@ -124,7 +124,7 @@ impl DictationKey {
                 }
             }
             Phase::HandsFree => "免按录音中 · 再按一次热键 结束 · Esc 取消",
-            Phase::PushToTalk => "正在录音 · 松开热键 开始识别 · Esc 取消",
+            Phase::PushToTalk => "正在录音 · 松开热键结束 · Esc 取消",
             _ => "正在录音 · 点按免按，按住说话 · Esc 取消",
         }
     }

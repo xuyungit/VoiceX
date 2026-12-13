@@ -30,6 +30,8 @@ pub mod ogg_decoder;
 pub mod openai_client;
 pub mod openai_realtime_client;
 mod protocol;
+mod pcm;
+mod provider;
 pub mod qwen_client;
 pub mod qwen_local_client;
 pub mod qwen_transcription_client;

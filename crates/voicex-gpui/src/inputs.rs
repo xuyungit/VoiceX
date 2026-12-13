@@ -21,6 +21,7 @@ use voicex_core::{
 };
 
 pub struct Settings {
+    pub asr: crate::asr::Preferences,
     pub timing: Timing,
     pub polish: crate::polish::Preferences,
     pub binding: Binding,
@@ -44,6 +45,7 @@ impl TryFrom<&AppSettings> for Settings {
         };
         Ok(Self {
             read: Preferences::new(value, read_key),
+            asr: value.into(),
             timing: value.into(),
             polish: value.into(),
             binding,
@@ -75,6 +77,7 @@ pub enum Edit {
     DoubleTap(bool),
     Window(u32),
     Device(String),
+    Asr(Option<String>),
     Polish(Box<crate::polish::Change>),
 }
 impl Edit {
@@ -91,6 +94,7 @@ impl Edit {
                     return Err("听写与朗读不能使用同一热键".into());
                 }
             }
+            Self::Asr(key) => crate::asr::select(settings, key)?,
             Self::Provider(engine) => settings.tts_provider_type = engine.id().into(),
             Self::Captions(on) => settings.tts_captions_enabled = on,
             Self::CopySelection(on) => settings.tts_clipboard_fallback = on,
@@ -121,6 +125,7 @@ impl Edit {
 pub struct Panel {
     pub open: bool,
     pub saving: bool,
+    saving_asr: bool,
     pub settings: Option<Settings>,
     pub devices: Option<Vec<AudioDevice>>,
     pub meter: Option<Levels>,
@@ -246,6 +251,10 @@ impl Lab {
                     s.inputs.voices_open = false;
                 }
             }
+            if s.inputs.saving_asr {
+                s.asr_key = None;
+                s.inputs.saving_asr = false;
+            }
             s.inputs.settings = Some(settings);
             s.inputs.saving = false;
             if saving {
@@ -340,6 +349,7 @@ impl Lab {
                 if close {
                     self.shell.update(cx, |s, cx| {
                         s.inputs.open = false;
+                        s.asr_key = None;
                         cx.notify();
                     });
                 }
@@ -436,9 +446,11 @@ impl Lab {
             }
             Save(edit) if idle && (pane.open || self.shell.read(cx).polish_form.is_some()) => {
                 if let Some(jobs) = &self.jobs {
+                    let asr = matches!(edit, Edit::Asr(_));
                     jobs.send(Job::SetInput(edit))?;
                     self.shell.update(cx, |s, cx| {
                         s.inputs.saving = true;
+                        s.inputs.saving_asr = asr;
                         cx.notify();
                     });
                     self.status("正在保存设置", cx);

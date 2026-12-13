@@ -2,7 +2,6 @@
 
 use crate::logging::preview;
 use crate::network::connect_async;
-use std::sync::Arc;
 use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD;
@@ -12,18 +11,30 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc::Receiver;
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::HeaderValue, Message};
 
-use super::audio_utils::resample_to_16k;
-use super::config::AsrConfig;
+use super::pcm::resample_to_16k;
 use super::protocol::{AsrError, AsrEvent};
 use super::transcript_accumulator::TranscriptAccumulator;
 
+/// Only the settings used on this connection. Host validation and model
+/// selection happen before the session starts.
+pub struct QwenRealtimeConfig {
+    pub qwen_ws_url: String,
+    pub qwen_model: String,
+    pub qwen_api_key: String,
+    pub qwen_language: String,
+    pub hotwords: Vec<String>,
+    pub enable_diagnostics: bool,
+}
+
 pub struct QwenRealtimeClient {
-    config: AsrConfig,
+    config: QwenRealtimeConfig,
 }
 
 impl QwenRealtimeClient {
-    pub fn new(config: AsrConfig) -> Self {
-        Self { config }
+    pub fn new(config: impl Into<QwenRealtimeConfig>) -> Self {
+        Self {
+            config: config.into(),
+        }
     }
 
     pub async fn stream_session<F>(
@@ -33,17 +44,11 @@ impl QwenRealtimeClient {
         audio_rx: Receiver<Vec<u8>>,
         cancel: tokio_util::sync::CancellationToken,
         _history: Vec<String>,
-        on_event: F,
+        mut on_event: F,
     ) -> Result<(), AsrError>
     where
-        F: Fn(AsrEvent) + Send + Sync + 'static,
+        F: FnMut(AsrEvent) + Send,
     {
-        if !self.config.is_valid() {
-            return Err(AsrError::ConnectionFailed(
-                "Invalid Qwen ASR configuration".to_string(),
-            ));
-        }
-
         let stream_rate = if sample_rate == 16_000 {
             sample_rate
         } else {
@@ -89,11 +94,11 @@ impl QwenRealtimeClient {
         // generates from silence at session start (see corpus_echo filter below).
         let corpus_for_filter = build_corpus_text(&self.config.hotwords);
 
-        let on_event = Arc::new(on_event);
-        let on_event_reader = on_event.clone();
-        let cancel_reader = cancel.clone();
+        // Poll both halves in the session task. A server rejection must also
+        // interrupt a writer waiting for microphone input. Dropping this
+        // future on Esc or a write failure releases both halves together.
         let diagnostics_reader = diagnostics_enabled;
-        let mut reader_handle = tokio::spawn(async move {
+        let reader = async move {
             let mut transcript = TranscriptAccumulator::default();
             let mut saw_session_finished = false;
             // Qwen echoes corpus.text as a phantom first transcription item
@@ -101,10 +106,7 @@ impl QwenRealtimeClient {
             // have already stripped it so we only filter once.
             let mut corpus_echo_stripped = corpus_for_filter.is_empty();
 
-            while let Some(msg) = tokio::select! {
-                _ = cancel_reader.cancelled() => None,
-                v = ws_read.next() => v,
-            } {
+            while let Some(msg) = ws_read.next().await {
                 match msg {
                     Ok(Message::Text(text)) => {
                         if diagnostics_reader {
@@ -144,7 +146,7 @@ impl QwenRealtimeClient {
                                         {
                                             continue;
                                         }
-                                        on_event_reader(AsrEvent::interim(
+                                        on_event(AsrEvent::interim(
                                             combined,
                                             transcript.committed_len(),
                                         ));
@@ -183,7 +185,7 @@ impl QwenRealtimeClient {
 
                                 if let Some(text) = completed_text {
                                     if let Some(combined) = transcript.finish_with_text(&text) {
-                                        on_event_reader(AsrEvent::committed(combined));
+                                        on_event(AsrEvent::committed(combined));
                                     }
                                 }
                             }
@@ -203,10 +205,10 @@ impl QwenRealtimeClient {
                                         break;
                                     }
                                     if let Some(combined) = transcript.finish_with_text(&text) {
-                                        on_event_reader(AsrEvent::committed(combined));
+                                        on_event(AsrEvent::committed(combined));
                                     }
                                 } else if let Some(combined) = transcript.flush_pending() {
-                                    on_event_reader(AsrEvent::committed(combined));
+                                    on_event(AsrEvent::committed(combined));
                                 }
                                 break;
                             }
@@ -246,96 +248,98 @@ impl QwenRealtimeClient {
 
             if !saw_session_finished {
                 if let Some(combined) = transcript.flush_pending() {
-                    on_event_reader(AsrEvent::committed(combined));
+                    on_event(AsrEvent::committed(combined));
                 }
             }
 
             Ok::<(), AsrError>(())
-        });
+        };
 
-        let session_update = build_session_update(
-            stream_rate,
-            &self.config.qwen_language,
-            &self.config.hotwords,
-        );
-        if diagnostics_enabled {
-            log::info!("QWEN_DIAG outbound_session_update {}", session_update);
-        }
-        ws_write
-            .send(Message::Text(session_update.to_string().into()))
-            .await
-            .map_err(|e| {
-                AsrError::ConnectionFailed(format!("Failed to send Qwen session.update: {e}"))
-            })?;
-
-        let resample_needed = sample_rate != stream_rate;
-        if resample_needed {
-            log::debug!(
-                "Qwen ASR resampling input {} Hz -> {} Hz",
-                sample_rate,
-                stream_rate
+        let writer = async {
+            let session_update = build_session_update(
+                stream_rate,
+                &self.config.qwen_language,
+                &self.config.hotwords,
             );
-        }
-
-        let mut audio_rx = audio_rx;
-        let mut event_seq: u64 = 1;
-        while let Some(chunk) = tokio::select! {
-            _ = cancel.cancelled() => None,
-            v = audio_rx.recv() => v,
-        } {
-            let pcm = if resample_needed {
-                resample_to_16k(&chunk, sample_rate)
-            } else {
-                chunk
-            };
-            if pcm.is_empty() {
-                continue;
+            if diagnostics_enabled {
+                log::info!("QWEN_DIAG outbound_session_update {}", session_update);
             }
-
-            let append_event = json!({
-                "event_id": format!("audio_{}", event_seq),
-                "type": "input_audio_buffer.append",
-                "audio": STANDARD.encode(pcm),
-            });
             ws_write
-                .send(Message::Text(append_event.to_string().into()))
+                .send(Message::Text(session_update.to_string().into()))
                 .await
                 .map_err(|e| {
-                    AsrError::ConnectionFailed(format!("Failed to send Qwen audio chunk: {e}"))
+                    AsrError::ConnectionFailed(format!("Failed to send Qwen session.update: {e}"))
                 })?;
-            event_seq += 1;
-        }
 
-        if cancel.is_cancelled() {
-            let _ = ws_write.close().await;
-            let _ = tokio::time::timeout(Duration::from_millis(1000), reader_handle).await;
-            return Ok(());
-        }
+            let resample_needed = sample_rate != stream_rate;
+            if resample_needed {
+                log::debug!(
+                    "Qwen ASR resampling input {} Hz -> {} Hz",
+                    sample_rate,
+                    stream_rate
+                );
+            }
 
-        let finish_event = json!({
-            "event_id": format!("finish_{}", event_seq),
-            "type": "session.finish",
-        });
-        if diagnostics_enabled {
-            log::info!("QWEN_DIAG outbound_session_finish {}", finish_event);
-        }
-        ws_write
-            .send(Message::Text(finish_event.to_string().into()))
-            .await
-            .map_err(|e| {
-                AsrError::ConnectionFailed(format!("Failed to send Qwen session.finish: {e}"))
-            })?;
+            let mut audio_rx = audio_rx;
+            let mut event_seq: u64 = 1;
+            while let Some(chunk) = audio_rx.recv().await {
+                let pcm = if resample_needed {
+                    resample_to_16k(&chunk, sample_rate)
+                } else {
+                    chunk
+                };
+                if pcm.is_empty() {
+                    continue;
+                }
 
-        match tokio::time::timeout(Duration::from_millis(10_000), &mut reader_handle).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(e)) => Err(AsrError::ConnectionFailed(format!(
-                "Qwen ASR reader task failed: {e}"
-            ))),
-            Err(_) => {
-                reader_handle.abort();
-                Err(AsrError::FinalTranscriptTimeout(
+                let append_event = json!({
+                    "event_id": format!("audio_{}", event_seq),
+                    "type": "input_audio_buffer.append",
+                    "audio": STANDARD.encode(pcm),
+                });
+                ws_write
+                    .send(Message::Text(append_event.to_string().into()))
+                    .await
+                    .map_err(|e| {
+                        AsrError::ConnectionFailed(format!("Failed to send Qwen audio chunk: {e}"))
+                    })?;
+                event_seq += 1;
+            }
+
+            let finish_event = json!({
+                "event_id": format!("finish_{}", event_seq),
+                "type": "session.finish",
+            });
+            if diagnostics_enabled {
+                log::info!("QWEN_DIAG outbound_session_finish {}", finish_event);
+            }
+            ws_write
+                .send(Message::Text(finish_event.to_string().into()))
+                .await
+                .map_err(|e| {
+                    AsrError::ConnectionFailed(format!("Failed to send Qwen session.finish: {e}"))
+                })?;
+
+            Ok::<(), AsrError>(())
+        };
+        tokio::pin!(reader);
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Ok(()),
+            result = writer => result?,
+            result = &mut reader => {
+                result?;
+                return Err(AsrError::ConnectionFailed(
+                    "Qwen ASR stream ended before session.finish".into(),
+                ));
+            }
+        }
+        tokio::select! {
+            _ = cancel.cancelled() => Ok(()),
+            result = tokio::time::timeout(Duration::from_secs(10), reader) => {
+                result.map_err(|_| AsrError::FinalTranscriptTimeout(
                     "Qwen ASR timed out waiting for session.finished".into(),
-                ))
+                ))?
             }
         }
     }

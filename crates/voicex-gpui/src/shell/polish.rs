@@ -395,7 +395,7 @@ impl Shell {
             .text_color(rgb(0xe8edf5))
             .child(header)
             .child(div().text_sm().text_color(rgb(0xb5c9e9)).child(format!(
-                "{}润色处理超过 {} 个字符的听写和导入结果。音频留在本机。",
+                "{}润色处理超过 {} 个字符的听写和导入结果。仅向润色服务发送文字。",
                 prefs.timing.translation_hint(form.translation),
                 voicex_core::llm::MIN_CORRECTION_CHARS
             )))

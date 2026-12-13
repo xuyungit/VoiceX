@@ -19,6 +19,7 @@ mod polish;
 mod reading;
 pub struct Shell {
     pub polish_form: Option<polish::Form>,
+    pub asr_key: Option<gpui_kit::Entity<gpui_kit::component::input::InputState>>,
     pub inputs: crate::inputs::Panel,
     interactive: bool,
     pub stage: Stage,
@@ -39,6 +40,7 @@ impl Shell {
         Self {
             inputs: Default::default(),
             polish_form: None,
+            asr_key: None,
             interactive,
             stage: Stage::Idle,
             hotkey: live,
@@ -83,7 +85,7 @@ impl Render for Shell {
             return self.polish_settings(form, cx).into_any_element();
         }
         if self.inputs.open {
-            return self.input_settings().into_any_element();
+            return self.input_settings(window, cx).into_any_element();
         }
         if self.interactive {
             return self.workspace(cx).into_any_element();
@@ -347,6 +349,7 @@ impl Shell {
 
     fn workspace(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let busy = self.stage != Stage::Idle;
+        let online = self.inputs.settings.as_ref().is_some_and(|s| s.asr.online);
         let enabled = self.inputs.model_configured();
         let label = self.inputs.label();
         let loading = self.inputs.settings.is_none() || self.inputs.saving;
@@ -367,6 +370,7 @@ impl Shell {
             .disabled(busy || self.inputs.saving);
         let primary = match self.stage {
             Stage::Idle => "开始听写",
+            Stage::Active(Source::Button) if online => "结束听写",
             Stage::Active(Source::Button) => "结束并识别",
             Stage::Active(Source::Reading) => "停止朗读",
             Stage::Active(Source::Preview) => "停止回放",
@@ -503,13 +507,13 @@ impl Shell {
                                         div()
                                             .text_lg()
                                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                            .child("本地听写"),
+                                            .child(if online { "实时听写" } else { "本地听写" }),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
                                             .text_color(rgb(0x9cacc5))
-                                            .child(local_asr::model_label()),
+                                            .child(if online { crate::asr::MODEL } else { local_asr::model_label() }),
                                     ),
                             )
                             .child(
@@ -594,7 +598,12 @@ impl Shell {
                     .children(list),
             )
             .child(div().text_xs().text_color(rgb(0x99a4b4)).child(
-                if enabled {"本机识别 · 润色和翻译会发送文字至所选服务 · 原音不落盘 · Lab 历史保留 30 天"} else {"仅在本机处理  ·  原音不落盘  ·  文字在 Lab 独立目录保留 30 天，显示最近 50 条"},
+                match (online, enabled) {
+                    (true, true) => "千问实时 · 音频发送至百炼 · 润色和翻译会发送文字至所选服务 · 导入文件在本机识别",
+                    (true, false) => "千问实时 · 麦克风音频发送至百炼 · 导入文件在本机识别 · 文字保存在 Lab 历史",
+                    (false, true) => "本机识别 · 润色和翻译会发送文字至所选服务 · 原音不落盘 · Lab 历史保留 30 天",
+                    (false, false) => "仅在本机处理  ·  原音不落盘  ·  文字在 Lab 独立目录保留 30 天，显示最近 50 条",
+                },
             ))
     }
 }

@@ -6,7 +6,7 @@ use std::io::Read;
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 
-use super::config::AsrProviderType;
+use super::provider::AsrProviderType;
 
 /// ASR recognition event
 #[derive(Debug, Clone, Serialize, Deserialize)]

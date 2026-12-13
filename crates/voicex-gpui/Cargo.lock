@@ -7962,6 +7962,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "libc",
  "pin-project-lite",
  "tokio",
@@ -8415,7 +8416,7 @@ dependencies = [
 
 [[package]]
 name = "voicex-gpui"
-version = "0.8.2"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -8429,6 +8430,7 @@ dependencies = [
  "crossbeam-channel",
  "dispatch2",
  "enigo",
+ "flate2",
  "futures-util",
  "gpui-kit",
  "hex",
@@ -8443,6 +8445,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "raw-window-handle",
  "rdev",
+ "regex",
  "reqwest",
  "rustls",
  "serde",
@@ -8456,6 +8459,7 @@ dependencies = [
  "tokio-native-tls",
  "tokio-socks",
  "tokio-tungstenite",
+ "tokio-util",
  "tray-icon",
  "unicode-segmentation",
  "urlencoding",

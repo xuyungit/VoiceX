@@ -12,7 +12,7 @@ mod windows_input;
 // Reuse the exact production FFT, hop size, first-buffer and long-callback policy.
 #[path = "../../../../src-tauri/src/audio/recording_meter.rs"]
 mod spectrum;
-use crate::{Bus, Event, gesture::COUNTDOWN_THRESHOLD_SECS, trace};
+use crate::{Bus, Event, asr, gesture::COUNTDOWN_THRESHOLD_SECS, trace};
 use cpal::{
     SampleFormat, Stream,
     traits::{DeviceTrait, StreamTrait},
@@ -41,7 +41,7 @@ impl Levels {
     }
 }
 pub enum Command {
-    Start(u64, Levels, Option<u32>, Option<String>),
+    Start(u64, Levels, Option<u32>, Option<String>, Option<asr::Start>),
     Finish(u64),
     Stop(u64),
     Quit,
@@ -138,15 +138,23 @@ fn open(tx: Sender<Input>, id: u64, uid: Option<&str>) -> anyhow::Result<(Stream
     Ok((stream, rate))
 }
 
+enum Capture {
+    Local(Audio),
+    Online(asr::Feed),
+}
+
 // A callback (including one from stream teardown) can straddle the limit.
 // Retain the exact prefix; file import still rejects oversized files.
 fn append_capture(
-    audio: &mut Audio,
+    audio: &mut Capture,
     frames_left: &mut usize,
     samples: &[i16],
 ) -> anyhow::Result<()> {
     let n = samples.len().min(*frames_left);
-    audio.append(&samples[..n])?;
+    match audio {
+        Capture::Local(audio) => audio.append(&samples[..n])?,
+        Capture::Online(feed) => feed.append(&samples[..n])?,
+    }
     *frames_left -= n;
     Ok(())
 }
@@ -158,13 +166,18 @@ fn record<S>(
     id: u64,
     levels: Levels,
     limit_seconds: Option<u32>,
+    online: Option<asr::Start>,
     commands: &Receiver<Command>,
     bus: &Bus,
 ) -> anyhow::Result<Command> {
     let (tx, rx) = crossbeam_channel::bounded(32);
     let start = Instant::now();
     let (stream, rate) = open_input(tx, id)?;
-    let mut audio = limit_seconds.map(|_| Audio::new(rate)).transpose()?;
+    let mut audio = match (limit_seconds, online) {
+        (None, _) => None,
+        (Some(_), Some(request)) => Some(Capture::Online(request.open(id, rate)?)),
+        (Some(_), None) => Some(Capture::Local(Audio::new(rate)?)),
+    };
     let mut frames_left = limit_seconds.unwrap_or_default() as usize * rate as usize;
     let mut last_tick = None;
     trace::mark(id, "stream_started");
@@ -239,8 +252,12 @@ fn record<S>(
                 Input::Xrun => notices += 1,
             }
         }
-        bus.try_send(Event::Captured(id, audio))
-            .map_err(|_| anyhow::anyhow!("会话已退出"))?;
+        match audio {
+            Capture::Local(audio) => bus
+                .try_send(Event::Captured(id, audio))
+                .map_err(|_| anyhow::anyhow!("会话已退出"))?,
+            Capture::Online(feed) => feed.finish(id, bus)?,
+        }
     }
     trace::mark(
         id,
@@ -271,12 +288,13 @@ pub fn worker(bus: Bus) -> Sender<Command> {
         let mut next = None;
         while let Some(cmd) = next.take().or_else(|| rx.recv().ok()) {
             match cmd {
-                Command::Start(id, levels, limit_seconds, uid) => {
+                Command::Start(id, levels, limit_seconds, uid, online) => {
                     let result = record(
                         |tx, id| open(tx, id, uid.as_deref()),
                         id,
                         levels,
                         limit_seconds,
+                        online,
                         &rx,
                         &bus,
                     );
@@ -318,12 +336,52 @@ mod tests {
         Ok((LastPacket(tx), 16000))
     }
     #[test]
+    fn a_stream_releases_capture_before_the_network_finishes_and_cancel_never_flushes() {
+        for command in [Command::Finish(1), Command::Stop(1)] {
+            let finish = matches!(command, Command::Finish(_));
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let (bus, events) = async_channel::unbounded();
+            let (jobs, pending) = crossbeam_channel::unbounded();
+            let (_live, start) = asr::begin(jobs);
+            tx.send(command).unwrap();
+            record(
+                queued_input,
+                1,
+                Levels::default(),
+                Some(60),
+                Some(start),
+                &rx,
+                &bus,
+            )
+            .unwrap();
+            assert!(matches!(
+                pending.try_recv(),
+                Ok(crate::dictation::Job::Stream(_))
+            ));
+            if finish {
+                // 20 ms of input plus 10 ms queued by LastPacket::drop.
+                assert!(matches!(events.try_recv(), Ok(Event::StreamClosed(1, 30))));
+            }
+            assert!(events.is_empty());
+        }
+    }
+
+    #[test]
     fn key_up_drains_the_tail_and_ignores_old_stop() {
         let (tx, rx) = crossbeam_channel::unbounded();
         let (bus, events) = async_channel::unbounded();
         tx.send(Command::Stop(1)).unwrap();
         tx.send(Command::Finish(2)).unwrap();
-        record(queued_input, 2, Levels::default(), Some(300), &rx, &bus).unwrap();
+        record(
+            queued_input,
+            2,
+            Levels::default(),
+            Some(300),
+            None,
+            &rx,
+            &bus,
+        )
+        .unwrap();
         let Event::Captured(2, audio) = events.try_recv().unwrap() else {
             panic!()
         };
@@ -336,7 +394,16 @@ mod tests {
             let (tx, rx) = crossbeam_channel::unbounded();
             let (bus, events) = async_channel::unbounded();
             tx.send(cmd).unwrap();
-            record(queued_input, 1, Levels::default(), Some(300), &rx, &bus).unwrap();
+            record(
+                queued_input,
+                1,
+                Levels::default(),
+                Some(300),
+                None,
+                &rx,
+                &bus,
+            )
+            .unwrap();
             assert!(events.is_empty());
         }
     }
@@ -352,6 +419,7 @@ mod tests {
             3,
             Levels::default(),
             Some(1),
+            None,
             &rx,
             &bus,
         )
@@ -371,7 +439,7 @@ mod tests {
         let (_tx, rx) = crossbeam_channel::unbounded();
         let (bus, events) = async_channel::unbounded();
         let start = Instant::now();
-        let command = record(queued_input, 4, Levels::default(), Some(1), &rx, &bus).unwrap();
+        let command = record(queued_input, 4, Levels::default(), Some(1), None, &rx, &bus).unwrap();
         assert!(matches!(command, Command::Finish(4)));
         assert!(start.elapsed() >= Duration::from_secs(1));
         assert!(matches!(events.try_recv(), Ok(Event::Countdown(4, 1))));

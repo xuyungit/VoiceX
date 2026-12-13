@@ -13,6 +13,20 @@ pub const EXIT_MS: u64 = 180;
 // Match updateBatchPreview in the original batch HUD.
 pub const BATCH_PREVIEW_MS: u64 = 150;
 
+/// ASR uses UTF-8 byte offsets. The HUD trims leading whitespace and draws
+/// whole grapheme clusters. A cluster crossing the boundary remains pending.
+pub fn transcript(state: &mut HudSharedState, event: crate::asr::AsrEvent) {
+    let visible = event.text.trim_start();
+    let boundary = event
+        .committed_len
+        .saturating_sub(event.text.len() - visible.len());
+    state.committed_chars = visible
+        .grapheme_indices(true)
+        .take_while(|(offset, text)| offset + text.len() <= boundary)
+        .count();
+    state.partial_text = event.text;
+}
+
 fn preview_text(state: &mut HudSharedState, text: &str) {
     state.partial_text = text.graphemes(true).take(160).collect();
     state.committed_chars = state.partial_text.graphemes(true).count();
@@ -21,13 +35,17 @@ fn preview_text(state: &mut HudSharedState, text: &str) {
 pub fn begin_correction(state: &mut HudSharedState, text: &str) {
     state.mode = HudMode::Correcting;
     state.batch_preview_visible = false;
-    preview_text(state, text);
+    if state.presentation == state::HudPresentation::Batch {
+        preview_text(state, text);
+    }
 }
 
 pub fn end_correction(state: &mut HudSharedState, text: &str) {
     // Only update an already-open capsule. Never expand on dispatch.
     state.mode = HudMode::Idle;
-    if state.batch_preview_visible {
+    if state.presentation == state::HudPresentation::Stream {
+        transcript(state, crate::asr::AsrEvent::committed(text.to_owned()));
+    } else if state.batch_preview_visible {
         preview_text(state, text);
     }
 }
@@ -50,7 +68,11 @@ pub fn finish_dictation(
             // Button and file recognition have no external destination.
             state.mode = HudMode::Idle;
             state.batch_preview_visible = true;
-            preview_text(state, text);
+            if state.presentation == state::HudPresentation::Stream {
+                transcript(state, crate::asr::AsrEvent::committed(text.to_owned()));
+            } else {
+                preview_text(state, text);
+            }
             return ("识别完成 · 可在历史中复制文字", 1800);
         }
         ClipboardSnapshotRefused => "无法备份剪贴板，听写已存入历史记录",
@@ -65,6 +87,28 @@ pub fn finish_dictation(
 mod tests {
     use super::*;
     use state::HudPresentation;
+
+    #[test]
+    fn stream_uses_visible_graphemes_and_keeps_the_tail_during_correction() {
+        use crate::asr::AsrEvent;
+        let mut hud = HudSharedState::new();
+        let prefix = "  中文👩‍🔬e\u{301}";
+        transcript(
+            &mut hud,
+            AsrEvent::interim(format!("{prefix}待"), prefix.len()),
+        );
+        assert_eq!(hud.committed_chars, 4);
+        transcript(&mut hud, AsrEvent::interim("e\u{301}待".into(), 1));
+        assert_eq!(hud.committed_chars, 0);
+        let long = "语".repeat(180) + "末句";
+        transcript(&mut hud, AsrEvent::committed(long.clone()));
+        begin_correction(&mut hud, &long);
+        assert!(hud.raw_display_text().ends_with("末句"));
+        end_correction(&mut hud, "校正");
+        assert_eq!(hud.raw_display_text(), "校正");
+        finish_dictation(&mut hud, InjectionOutcome::NotAttempted, &long);
+        assert_eq!(hud.raw_display_text(), long);
+    }
 
     fn recognizing() -> HudSharedState {
         let mut state = HudSharedState::new();

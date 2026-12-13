@@ -4,6 +4,7 @@ use crate::{
     hotkey,
     inputs::{Action, Edit, Shortcut},
 };
+use gpui_kit::component::input::{Input, InputState};
 
 pub(super) fn section() -> gpui_kit::Div {
     div()
@@ -296,7 +297,85 @@ impl Shell {
             ))
     }
 
-    pub(super) fn input_settings(&self) -> impl IntoElement + use<> {
+    fn recognition_section(
+        &mut self,
+        locked: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
+        let Some(prefs) = self.inputs.settings.as_ref().map(|p| p.asr) else {
+            return section().child(hint("正在读取识别设置"));
+        };
+        let key = self
+            .asr_key
+            .get_or_insert_with(|| {
+                cx.new(|cx| {
+                    InputState::new(w, cx)
+                        .masked(true)
+                        .placeholder(if prefs.has_key {
+                            "已保存 · 留空沿用"
+                        } else {
+                            "百炼北京地域 API Key"
+                        })
+                })
+            })
+            .clone();
+        let save = Button::new("start-qwen-asr")
+            .label(if prefs.online {
+                "更新识别 Key"
+            } else {
+                "保存并启用千问实时"
+            })
+            .primary()
+            .disabled(locked)
+            .on_click(cx.listener(|s, _, _, cx| {
+                if let Some(input) = &s.asr_key {
+                    let key = input.read(cx).value().to_string();
+                    let _ = s
+                        .bus
+                        .try_send(Event::Inputs(Action::Save(Edit::Asr(Some(key)))));
+                }
+            }));
+        section()
+            .flex_shrink_0()
+            .child(
+                line()
+                    .child(div().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(
+                        if prefs.online {
+                            "听写识别  ·  千问实时"
+                        } else {
+                            "听写识别  ·  本地批处理"
+                        },
+                    ))
+                    .child(
+                        self.edit("asr-local", "切回本地批处理", Edit::Asr(None))
+                            .ghost()
+                            .disabled(locked || !prefs.online),
+                    ),
+            )
+            .child(hint(format!(
+                "{}  ·  启用后，麦克风音频会实时发送至阿里云百炼（北京）。导入 WAV 仍在本机识别。",
+                crate::asr::MODEL
+            )))
+            .child(
+                line()
+                    .gap_3()
+                    .child(div().text_sm().child("识别 Key"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&key).mask_toggle().disabled(locked)),
+                    )
+                    .child(save),
+            )
+    }
+
+    pub(super) fn input_settings(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let locked = self.stage != Stage::Idle || self.inputs.blocked();
         let header = line()
             .child(
@@ -345,6 +424,7 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_3()
+                    .child(self.recognition_section(locked, w, cx))
                     .child(self.hotkey_section(locked))
                     .when_some(self.inputs.settings.as_ref(), |v, prefs| {
                         v.child(self.read_section(locked, &prefs.read))

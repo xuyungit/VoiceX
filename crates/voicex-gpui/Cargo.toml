@@ -1,12 +1,13 @@
 [package]
 name = "voicex-gpui"
-version = "0.8.2"
+version = "0.9.0"
 edition = "2024"
 
 [features]
 local-asr-integration = []
 polish-integration = []
 reading-integration = []
+stream-integration = []
 
 [[test]]
 name = "mac_reading"
@@ -14,6 +15,9 @@ harness = false
 required-features = ["reading-integration"]
 
 [dependencies]
+flate2 = "1"
+regex = "1"
+tokio-util = { version = "0.7", features = ["rt"] }
 voicex-core = { path = "../voicex-core", features = ["polish"] }
 chrono = "0.4"
 tempfile = "3"

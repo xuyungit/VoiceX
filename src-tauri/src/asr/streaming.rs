@@ -103,6 +103,9 @@ impl StreamClient {
                     .await
             }
             Self::Qwen => {
+                if !config.is_valid() {
+                    return Err(AsrError::ConnectionFailed("Invalid Qwen ASR configuration".into()));
+                }
                 QwenRealtimeClient::new(config)
                     .stream_session(sample_rate, channels, rx, cancel, history, on_event)
                     .await

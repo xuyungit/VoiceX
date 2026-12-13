@@ -35,59 +35,7 @@ fn dictionary_enabled(settings: &crate::commands::settings::AppSettings) -> bool
     })
 }
 
-/// ASR provider type
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AsrProviderType {
-    Volcengine,
-    Google,
-    FunAsr,
-    Qwen,
-    Gemini,
-    GeminiLive,
-    Cohere,
-    OpenAI,
-    ElevenLabs,
-    Soniox,
-    StepAudio,
-    Mimo,
-    DeepSeek,
-    Baidu,
-    Tencent,
-    Coli,
-    QwenLocal,
-    TranscribeLocal,
-}
-
-impl Default for AsrProviderType {
-    fn default() -> Self {
-        Self::Volcengine
-    }
-}
-
-impl AsrProviderType {
-    pub fn display_name(&self) -> &'static str {
-        match self {
-            Self::Volcengine => "Volcengine",
-            Self::Google => "Google STT",
-            Self::FunAsr => "Fun-ASR",
-            Self::Qwen => "Qwen ASR",
-            Self::Gemini => "Gemini",
-            Self::GeminiLive => "Gemini Live",
-            Self::Cohere => "Cohere",
-            Self::OpenAI => "OpenAI",
-            Self::ElevenLabs => "ElevenLabs",
-            Self::Soniox => "Soniox",
-            Self::StepAudio => "StepAudio",
-            Self::Mimo => "MiMo",
-            Self::DeepSeek => "DeepSeek",
-            Self::Baidu => "百度 ASR",
-            Self::Tencent => "腾讯云语音识别",
-            Self::Coli => "coli",
-            Self::QwenLocal => "Qwen3-ASR (local)",
-            Self::TranscribeLocal => "Local ASR (transcribe.cpp)",
-        }
-    }
-}
+pub use super::provider::AsrProviderType;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ElevenLabsRecognitionMode {
@@ -436,6 +384,19 @@ impl Default for AsrConfig {
             hotwords: Vec::new(),
             enable_context: false,
             enable_diagnostics: false,
+        }
+    }
+}
+
+impl From<AsrConfig> for super::qwen_client::QwenRealtimeConfig {
+    fn from(config: AsrConfig) -> Self {
+        Self {
+            qwen_ws_url: config.qwen_ws_url,
+            qwen_model: config.qwen_model,
+            qwen_language: config.qwen_language,
+            qwen_api_key: config.qwen_api_key,
+            hotwords: config.hotwords,
+            enable_diagnostics: config.enable_diagnostics,
         }
     }
 }

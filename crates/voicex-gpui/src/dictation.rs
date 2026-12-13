@@ -13,10 +13,12 @@ use voicex_core::{
 };
 pub enum Input {
     Mic(Audio),
+    Stream { text: String, duration_ms: i64 },
     File(PathBuf),
 }
 pub enum Job {
     Deliver(u64, Box<HistoryRecord>, Cancel),
+    Stream(crate::asr::Connection),
     Warm(u64),
     Recognize(Turn, Input),
     Save(Box<HistoryRecord>),
@@ -160,6 +162,13 @@ fn recognize(
 ) -> anyhow::Result<HistoryRecord> {
     let audio = match input {
         Input::Mic(audio) => audio,
+        Input::Stream { text, duration_ms } => {
+            return Ok(voicex_core::local_asr::dictation_record(
+                text,
+                duration_ms,
+                crate::asr::MODEL.into(),
+            ));
+        }
         Input::File(path) => Audio::read_wav(&path)?,
     };
     if cancel.is_cancelled() {
@@ -237,6 +246,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                     };
                     send(Event::Delivered(id, row, result));
                 }
+                Job::Stream(connection) => connection.start(bus.clone(), prefs.as_ref().ok()),
                 Job::Warm(id) => {
                     if let (Some(engine), Ok(settings)) = (&mut polisher, &prefs) {
                         engine.warm(id, settings, "recording_started");
@@ -253,7 +263,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                         send(Event::Failed(id, "无法读取听写设置".into()));
                         continue;
                     };
-                    if matches!(&input, Input::Mic(_)) {
+                    if !matches!(&input, Input::File(_)) {
                         polisher.warm(id, settings, "recording_stopped");
                     }
                     trace::mark(id, "asr_begin");
@@ -331,6 +341,46 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "stream-integration")]
+    #[test]
+    fn streaming_result_uses_the_same_cancel_and_single_commit_path() {
+        let root = tempfile::tempdir().unwrap();
+        let (bus, events) = async_channel::unbounded();
+        let jobs = worker(bus, root.path().into(), PathBuf::new());
+        let next = || events.recv_blocking().unwrap();
+        assert!(matches!(next(), Event::InputSaved(Ok(_))));
+        assert!(matches!(next(), Event::History(h) if h.rows.is_empty()));
+        let recognize = |id, cancel| {
+            Job::Recognize(
+                Turn {
+                    id,
+                    cancel,
+                    intent: crate::ProcessingIntent::Assistant,
+                },
+                Input::Stream {
+                    text: "今天天气晴朗。".into(),
+                    duration_ms: 1234,
+                },
+            )
+        };
+        let cancel = Cancel::default();
+        cancel.cancel();
+        jobs.send(recognize(1, cancel)).unwrap();
+        jobs.send(recognize(2, Cancel::default())).unwrap();
+        let Event::Recognized(2, row, None) = next() else {
+            panic!("expected final candidate")
+        };
+        assert_eq!(row.asr_model_name.as_deref(), Some(crate::asr::MODEL));
+        assert_eq!(row.duration_ms, 1234);
+        assert!(row.audio_path.is_none());
+        jobs.send(Job::Save(row)).unwrap();
+        jobs.send(Job::Quit).unwrap();
+        assert!(
+            matches!(next(), Event::History(h) if h.rows.len() == 1 && h.totals.total_recording_count == 1)
+        );
+        assert!(matches!(next(), Event::DictationReleased));
+    }
+
     #[test]
     #[ignore = "opens a temporary Lab database and starts the settings worker"]
     fn input_edits_survive_reopen_without_resetting_other_fields() {
@@ -360,6 +410,9 @@ mod tests {
             Edit::ReadClipboard(false),
             Edit::Captions(false),
             Edit::Hotkey(Shortcut::Dictation, Some(chord.clone())),
+            Edit::Asr(Some("test-asr-only".into())),
+            Edit::Asr(None),
+            Edit::Asr(Some(String::new())),
             Edit::Device("Test mic".into()),
             Edit::Hold(700),
             Edit::Window(320),
@@ -387,6 +440,8 @@ mod tests {
         let db = open_lab(root.path()).unwrap();
         let saved = db.get_settings().unwrap();
         let input = inputs::Settings::try_from(&saved).unwrap();
+        assert!(input.asr.online && input.asr.has_key);
+        assert_eq!(saved.qwen_asr_api_key, "test-asr-only");
         assert_eq!(input.binding, chord);
         assert_eq!(input.read.binding, read);
         assert_eq!(
