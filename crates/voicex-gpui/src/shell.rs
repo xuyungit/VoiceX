@@ -311,23 +311,28 @@ impl Shell {
                     .items_center()
                     .justify_between()
                     .child(div().text_xs().text_color(rgb(0xa4afc2)).child(format!(
-                        "{time}     ·     {:.1} 秒{}{}",
-                        row.duration_ms as f64 / 1000.,
-                        if row.llm_invoked {
-                            if row.original_text.is_some() {
-                                "     ·     已润色"
+                            "{time}     ·     {:.1} 秒{}{}",
+                            row.duration_ms as f64 / 1000.,
+                            if row
+                                .mode
+                                .starts_with(voicex_core::storage::HISTORY_MODE_TRANSLATE_PREFIX)
+                            {
+                                "     ·     英文翻译"
+                            } else if row.llm_invoked {
+                                if row.original_text.is_some() {
+                                    "     ·     已润色"
+                                } else {
+                                    "     ·     已调用润色"
+                                }
                             } else {
-                                "     ·     已调用润色"
+                                ""
+                            },
+                            if pending {
+                                "     ·     尚未保存"
+                            } else {
+                                ""
                             }
-                        } else {
-                            ""
-                        },
-                        if pending {
-                            "     ·     尚未保存"
-                        } else {
-                            ""
-                        }
-                    )))
+                        )))
                     .child(controls),
             )
             .child(
@@ -341,11 +346,7 @@ impl Shell {
 
     fn workspace(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let busy = self.stage != Stage::Idle;
-        let enabled = self
-            .inputs
-            .settings
-            .as_ref()
-            .is_some_and(|p| p.polish.enabled);
+        let enabled = self.inputs.model_configured();
         let label = self.inputs.label();
         let loading = self.inputs.settings.is_none() || self.inputs.saving;
         let toggle = format!(
@@ -588,7 +589,7 @@ impl Shell {
                     .children(list),
             )
             .child(div().text_xs().text_color(rgb(0x99a4b4)).child(
-                if enabled {"本机识别 · 文字发送至所选润色服务 · 原音不落盘 · Lab 历史保留 30 天"} else {"仅在本机处理  ·  原音不落盘  ·  文字在 Lab 独立目录保留 30 天，显示最近 50 条"},
+                if enabled {"本机识别 · 润色和翻译会发送文字至所选服务 · 原音不落盘 · Lab 历史保留 30 天"} else {"仅在本机处理  ·  原音不落盘  ·  文字在 Lab 独立目录保留 30 天，显示最近 50 条"},
             ))
     }
 }

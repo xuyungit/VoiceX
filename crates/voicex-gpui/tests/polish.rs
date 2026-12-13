@@ -8,11 +8,20 @@ use std::{
     time::Duration,
 };
 use voicex_core::{
-    llm::{Failure, Polisher},
+    gesture::ProcessingIntent,
+    llm::{Failure, Polisher, Turn},
     local_asr::{Cancel, Error},
     settings::AppSettings,
-    storage::{Database, HistoryRecord},
+    storage::{Database, HistoryRecord, HistoryRecordType},
 };
+
+fn assistant(id: u64, cancel: Cancel) -> Turn {
+    Turn {
+        id,
+        intent: ProcessingIntent::Assistant,
+        cancel,
+    }
+}
 
 fn record(text: &str) -> HistoryRecord {
     serde_json::from_value(json!({
@@ -110,7 +119,13 @@ fn correction_sends_only_opted_in_context_and_saves_the_original_once() {
         prefs.enable_llm_history_context = id == 2;
         let mut row = record(" 今天下午三点开会 ");
         let result = engine
-            .process(id, &db, &prefs, &mut row, &Cancel::default(), |_| {})
+            .process(
+                &assistant(id, Cancel::default()),
+                &db,
+                &prefs,
+                &mut row,
+                |_| {},
+            )
             .unwrap();
         assert_eq!(result, None);
         assert_eq!(row.text, "今天下午三点开会。");
@@ -178,7 +193,7 @@ fn failure_and_timeout_preserve_text_cancel_aborts_and_a_new_request_succeeds() 
         } else {
             Cancel::default()
         };
-        let result = engine.process(id, &db, &prefs, &mut row, &cancel, |_| {});
+        let result = engine.process(&assistant(id, cancel), &db, &prefs, &mut row, |_| {});
         match id {
             1 => assert_eq!(result.unwrap(), Some(Failure::Http(401))),
             2 => assert_eq!(result.unwrap(), Some(Failure::InvalidReply)),
@@ -258,11 +273,87 @@ fn custom_responses_warms_without_credentials_and_posts_the_transcript() {
     let mut row = record("请检查自定义接口");
     assert_eq!(
         engine
-            .process(1, &db, &prefs, &mut row, &Cancel::default(), |_| {})
+            .process(
+                &assistant(1, Cancel::default()),
+                &db,
+                &prefs,
+                &mut row,
+                |_| {}
+            )
             .unwrap(),
         None
     );
     worker.join().unwrap();
     assert_eq!(row.text, "自定义接口可用。");
     assert_eq!(row.llm_model_name.as_deref(), Some("Lab / custom-model"));
+}
+
+#[test]
+fn translation_handles_short_speech_without_polishing_and_always_retains_the_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(dir.path()).unwrap();
+    let (server, mut prefs) = setup();
+    prefs.translation_enabled = true;
+    prefs.translation_prompt_template = "请翻译成英文".into();
+    prefs.enable_llm_correction = false;
+    prefs.enable_llm_history_context = true;
+    db.persist_record(record("历史不应被发送")).unwrap();
+    let worker = thread::spawn(move || {
+        for (source, output) in [("好。", Some("OK.")), ("OK.", Some("OK.")), ("错。", None)] {
+            let (mut stream, _) = server.accept().unwrap();
+            let (_, body) = request(&mut stream);
+            let messages = &body["messages"];
+            assert_eq!(messages[0]["content"], "请翻译成英文");
+            assert_eq!(messages[1]["content"], format!("原文：\n{source}"));
+            assert!(!body.to_string().contains("历史不应被发送"));
+            assert!(!body.to_string().contains("测试术语"));
+            match output {
+                Some(text) => reply(
+                    &mut stream,
+                    200,
+                    json!({"choices":[{"message":{"content":text}}]}),
+                ),
+                None => reply(&mut stream, 401, json!({"error":"denied"})),
+            }
+        }
+    });
+    let mut engine = Polisher::new(&prefs);
+    for (id, source, expected, failure) in [
+        (1, "好。", "OK.", None),
+        (2, "OK.", "OK.", None),
+        (3, "错。", "错。", Some(Failure::Http(401))),
+    ] {
+        let turn = Turn {
+            id,
+            intent: ProcessingIntent::TranslateEn,
+            cancel: Cancel::default(),
+        };
+        let mut row = record(source);
+        assert_eq!(
+            engine
+                .process(&turn, &db, &prefs, &mut row, |_| {})
+                .unwrap(),
+            failure
+        );
+        assert_eq!(row.text, expected);
+        assert_eq!(row.original_text.as_deref(), Some(source));
+        assert_eq!(row.ai_correction_applied, source != expected);
+        assert!(row.llm_invoked);
+        assert_eq!(row.mode, "translate_en");
+        db.persist_record(row).unwrap();
+    }
+    worker.join().unwrap();
+    db.close().unwrap();
+    let db = Database::open(dir.path()).unwrap();
+    let translations = db
+        .history_page(10, 0, "", HistoryRecordType::Translation, None)
+        .unwrap();
+    assert_eq!(translations.len(), 3);
+    for source in ["好。", "OK.", "错。"] {
+        assert!(
+            translations
+                .iter()
+                .any(|r| r.original_text.as_deref() == Some(source))
+        );
+    }
 }

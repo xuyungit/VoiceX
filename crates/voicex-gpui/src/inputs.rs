@@ -50,6 +50,8 @@ fn supported(cfg: &Binding) -> bool {
 pub enum Edit {
     Hotkey(Option<Binding>),
     Hold(u32),
+    DoubleTap(bool),
+    Window(u32),
     Device(String),
     Polish(Box<crate::polish::Change>),
 }
@@ -58,6 +60,10 @@ impl Edit {
         match self {
             Self::Hotkey(value) => settings.hotkey_config = value.map(|k| k.to_storage()),
             Self::Hold(ms) => settings.hold_threshold_ms = ms,
+            Self::DoubleTap(on) => {
+                settings.translation_trigger_mode = if on { "double_tap" } else { "off" }.into()
+            }
+            Self::Window(ms) => settings.double_tap_window_ms = ms.clamp(250, 700),
             Self::Device(uid) => settings.input_device_uid = Some(uid),
             Self::Polish(change) => change.apply(settings)?,
         }
@@ -81,6 +87,11 @@ impl Panel {
         self.settings
             .as_ref()
             .map_or_else(|| "热键".into(), |s| hotkey::label(&s.binding))
+    }
+    pub fn model_configured(&self) -> bool {
+        self.settings
+            .as_ref()
+            .is_some_and(|s| s.polish.configured())
     }
     pub fn blocked(&self) -> bool {
         self.saving || self.capture.is_some()
@@ -121,6 +132,11 @@ impl Lab {
             return;
         }
         let name = pane.label();
+        let translation = pane
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.timing.translation_window().is_some());
+        let configured = pane.model_configured();
         let enable = !self.hotkey.enabled();
         if enable && !self.ensure_hook(cx) {
             return;
@@ -128,7 +144,11 @@ impl Lab {
         self.hotkey.enable(enable);
         trace::mark(0, format!("exclusive_hotkey {enable}"));
         self.status(
-            if enable {
+            if enable && translation && !configured {
+                format!("已启用 {name} · 双击翻译需先在「润色与翻译」中填写模型和密钥")
+            } else if enable && translation {
+                format!("已启用 {name} · 长按听写，点按免按，双击翻译 · Esc 取消")
+            } else if enable {
                 format!("已启用 {name} · 按住说话，或点按开始、再按结束 · Esc 取消")
             } else {
                 format!("{name} 已关闭")
@@ -147,6 +167,9 @@ impl Lab {
                 return;
             }
         };
+        let hint = settings
+            .timing
+            .translation_hint(settings.timing.translation);
         self.hotkey.bind(settings.binding.clone());
         self.shell.update(cx, |s, cx| {
             s.inputs.settings = Some(settings);
@@ -160,7 +183,7 @@ impl Lab {
             let name = self.shell.read(cx).inputs.label();
             self.status(
                 if editing_polish {
-                    "已保存润色设置".into()
+                    format!("已保存 · {hint}")
                 } else if self.hotkey.enabled() {
                     format!("已保存 · 正在使用 {name}")
                 } else {

@@ -9,8 +9,7 @@ use output as input_host;
 #[path = "../../../src-tauri/src/foreground_app.rs"]
 #[allow(dead_code, unused_imports)]
 mod foreground_app;
-#[path = "../../../src-tauri/src/state/gesture.rs"]
-mod gesture;
+use voicex_core::gesture::{self, ProcessingIntent};
 #[path = "../../../src-tauri/src/injector/mod.rs"]
 #[allow(dead_code, unused_imports)]
 mod injector;
@@ -130,6 +129,7 @@ struct Lab {
     style_changed: bool,
     testing: bool,
     test_audio: Option<PathBuf>,
+    allow_injection: bool,
     replay: Option<Arc<AtomicBool>>,
     style: Style,
     target: Option<(u32, usize)>,
@@ -189,9 +189,7 @@ impl Lab {
         let limit = prefs
             .filter(|_| source.keeps_samples())
             .map(|p| p.timing.seconds);
-        let hold = prefs
-            .filter(|_| source == Source::Hold)
-            .map(|p| p.timing.hold_ms);
+        let hold = prefs.filter(|_| source == Source::Hold).map(|p| p.timing);
         if !matches!(
             self.session.stage(),
             Stage::Idle | Stage::Active(Source::Preview)
@@ -225,10 +223,12 @@ impl Lab {
         );
         self.target = platform::target();
         trace::mark(id, format!("target {:?}", self.target));
-        self.dictation_key = hold.map(|hold_ms| {
-            let delay = hold_ms.saturating_sub(at.elapsed().as_millis() as u64);
+        self.dictation_key = hold.map(|timing| {
+            let delay = timing
+                .hold_ms
+                .saturating_sub(at.elapsed().as_millis() as u64);
             self.later(delay, Event::HoldThreshold(id), cx);
-            session::DictationKey::new(at, hold_ms)
+            session::DictationKey::new(at, timing)
         });
         if source == Source::Meter && self.jobs.is_none() && self.target.is_none() {
             self.session.end(id);
@@ -344,9 +344,20 @@ impl Lab {
         self.status("正在本机识别 · Esc 取消", cx);
         Ok(())
     }
+    fn intent(&self) -> ProcessingIntent {
+        self.dictation_key
+            .as_ref()
+            .map(|key| key.intent())
+            .unwrap_or_default()
+    }
     fn recognize(&self, id: u64, input: Input) -> anyhow::Result<()> {
         if let (Some(jobs), Some(cancel)) = (&self.jobs, self.session.recognition(id)) {
-            jobs.send(Job::Recognize(id, input, cancel))?;
+            let turn = voicex_core::llm::Turn {
+                id,
+                intent: self.intent(),
+                cancel,
+            };
+            jobs.send(Job::Recognize(turn, input))?;
         }
         Ok(())
     }
@@ -380,7 +391,10 @@ impl Lab {
         }
         if let Some(failure) = self.correction_failure.take() {
             self.status(
-                format!("{}，已使用原文 · {status}", polish::notice(failure)),
+                format!(
+                    "{}，已使用原文 · {status}",
+                    polish::notice(failure, self.intent())
+                ),
                 cx,
             );
         } else {
@@ -486,7 +500,7 @@ impl Lab {
                     && key.hold_elapsed() =>
             {
                 trace::mark(seq, "push_to_talk");
-                let status = key.status();
+                let status = key.status(self.shell.read(cx).inputs.model_configured());
                 self.hud.update(cx, |v, _, cx| {
                     v.state.mode = HudMode::PushToTalk;
                     cx.notify();
@@ -503,12 +517,21 @@ impl Lab {
                     match key.release(at) {
                         gesture::Release::HandsFree => {
                             trace::mark(id, "hands_free");
-                            let status = key.status();
+                            let status = key.status(self.shell.read(cx).inputs.model_configured());
                             self.status(status, cx);
                         }
                         gesture::Release::Finish => self.finish_input(Source::Hold, cx)?,
                         gesture::Release::Ignore => (),
-                        gesture::Release::Translate => unreachable!("translation disabled"),
+                        gesture::Release::Translate => {
+                            trace::mark(id, "translate_en");
+                            let status = key.status(self.shell.read(cx).inputs.model_configured());
+                            let intent = key.intent();
+                            self.hud.update(cx, |v, _, cx| {
+                                v.state.intent = intent;
+                                cx.notify();
+                            })?;
+                            self.status(status, cx);
+                        }
                     }
                 }
             }
@@ -570,7 +593,13 @@ impl Lab {
                     cx.notify();
                 })?;
                 self.later(hud::BATCH_PREVIEW_MS, Event::CorrectionPreview(seq), cx);
-                self.status("正在润色 · Esc 取消", cx);
+                self.status(
+                    match self.intent() {
+                        ProcessingIntent::TranslateEn => "正在翻译为英文 · Esc 取消",
+                        ProcessingIntent::Assistant => "正在润色 · Esc 取消",
+                    },
+                    cx,
+                );
             }
             Event::CorrectionPreview(seq)
                 if self.session.accepts(seq) && self.session.stage() == Stage::Correcting =>
@@ -599,10 +628,13 @@ impl Lab {
                     })?;
                 }
                 self.correction_failure = failure;
-                if let Some(key) = &self.dictation_key
+                if let Some(key) = &self.dictation_key {
+                    row.mode = key.history_mode().into();
+                }
+                if self.allow_injection
+                    && self.dictation_key.is_some()
                     && let Some(jobs) = &self.jobs
                 {
-                    row.mode = key.style().assistant_mode().into();
                     self.status("正在输入文字 · Esc 取消", cx);
                     jobs.send(Job::Deliver(seq, row, cancel))?;
                 } else {
@@ -680,7 +712,7 @@ impl Lab {
             {
                 trace::mark(seq, "ready");
                 let status = match (&self.dictation_key, self.session.stage()) {
-                    (Some(key), _) => key.status(),
+                    (Some(key), _) => key.status(self.shell.read(cx).inputs.model_configured()),
                     (_, Stage::Active(Source::Meter)) => "录音中　仅测电平，不保存音频",
                     _ => "正在录音 · 点击结束开始识别",
                 };
@@ -771,6 +803,30 @@ impl Lab {
         self.hotkey.cancellable(self.session.stage() != Stage::Idle);
         Ok(false)
     }
+}
+
+fn exercise_double_tap(tx: Bus) {
+    std::thread::spawn(move || {
+        for (wait, down) in [
+            (200, true),
+            (80, false),
+            (120, true),
+            (80, false),
+            (800, true),
+            (70, false),
+        ] {
+            std::thread::sleep(Duration::from_millis(wait));
+            let at = Instant::now();
+            let edge = if down {
+                Event::Press(at)
+            } else {
+                Event::Up(at)
+            };
+            if tx.try_send(edge).is_err() {
+                break;
+            }
+        }
+    });
 }
 
 fn scroll_list(tx: Bus) {
@@ -912,12 +968,23 @@ fn main() -> anyhow::Result<()> {
     let testing = has("--dictation-test") || input_test;
     let interactive = manual && !live;
     anyhow::ensure!(!testing || interactive, "请单独运行 --dictation-test");
-    let start_hotkey = input_test || (has("--dictate") && interactive && !testing);
+    let mut double_tap_test = has("--double-tap-test");
+    anyhow::ensure!(
+        !double_tap_test
+            || (testing && hidden && std::env::var_os("LAB_TEST_POLISH_PORT").is_some()),
+        "双击试验需要隐藏的测试实例和本地模拟服务"
+    );
+    let start_hotkey =
+        (input_test && !double_tap_test) || (has("--dictate") && interactive && !testing);
     let test_dir = testing.then(tempfile::tempdir).transpose()?;
     if let Some(dir) = &test_dir
         && let Some(port) = std::env::var_os("LAB_TEST_POLISH_PORT")
     {
-        dictation::prepare_polish_fixture(dir.path(), port.to_string_lossy().parse()?)?;
+        dictation::prepare_polish_fixture(
+            dir.path(),
+            port.to_string_lossy().parse()?,
+            double_tap_test,
+        )?;
     }
     let root = test_dir.as_ref().map_or(lab_dir, |dir| dir.path().into());
     let mut test_speech = if testing {
@@ -925,6 +992,7 @@ fn main() -> anyhow::Result<()> {
     } else {
         None
     };
+    #[cfg(target_os = "macos")]
     let test_editor = if input_test {
         anyhow::ensure!(
             hidden && !has("--dictation-test"),
@@ -932,13 +1000,19 @@ fn main() -> anyhow::Result<()> {
         );
         let pid = std::env::var("LAB_EDITOR_PID")?.parse::<u32>()?;
         anyhow::ensure!(pid > 0 && pid <= i32::MAX as u32, "需要测试编辑器 PID");
-        anyhow::ensure!(cfg!(target_os = "macos"), "输入测试只支持 macOS 测试编辑器");
-        Some((pid, test_speech.take().unwrap()))
+        Some(pid)
     } else {
         None
     };
     #[cfg(target_os = "macos")]
-    output::install(test_editor.as_ref().map(|e| e.0));
+    output::install(test_editor);
+    #[cfg(not(target_os = "macos"))]
+    anyhow::ensure!(!input_test, "输入测试只支持 macOS 测试编辑器");
+    let test_audio = if input_test || double_tap_test {
+        test_speech.take()
+    } else {
+        None
+    };
     let resources = dictation::resources()?;
     trace::mark(
         0,
@@ -1065,7 +1139,8 @@ fn main() -> anyhow::Result<()> {
                     workers: 1 + usize::from(jobs.is_some()),
                     jobs,
                     testing,
-                    test_audio: test_editor.map(|(_, path)| path),
+                    test_audio,
+                    allow_injection: !testing || input_test,
                     hook_installed: live,
                     hotkey: hotkey::Hotkey::default(),
                     style_changed: false,
@@ -1089,7 +1164,7 @@ fn main() -> anyhow::Result<()> {
                 if let Some(path) = test_speech {
                     let _ = bus.try_send(Event::Import(path));
                     cx.update(|cx| lab.later(60000, Event::Quit, cx));
-                } else if input_test {
+                } else if input_test || double_tap_test {
                     cx.update(|cx| lab.later(18000, Event::Quit, cx));
                 }
                 // In the two-press load trial, leave the list stationary until the
@@ -1099,6 +1174,12 @@ fn main() -> anyhow::Result<()> {
                     exercise(bus.clone(), mode, scroll);
                 }
                 while let Ok(event) = rx.recv().await {
+                    if double_tap_test && matches!(event, Event::InputSaved(Ok(_))) {
+                        double_tap_test = false;
+                        // Only local events. Never subscribe to or synthesize global hotkeys.
+                        lab.hotkey.enable(true);
+                        exercise_double_tap(bus.clone());
+                    }
                     if scroll_on_release && matches!(event, Event::Up(_)) {
                         scroll_on_release = false;
                         scroll_list(bus.clone());

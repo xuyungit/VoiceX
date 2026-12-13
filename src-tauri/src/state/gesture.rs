@@ -1,10 +1,58 @@
 //! Hotkey edges shared by the Tauri session and the GPUI host.
 use serde::{Deserialize, Serialize};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-pub(crate) const COUNTDOWN_THRESHOLD_SECS: u32 = 30;
+/// Processing intent for the current session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProcessingIntent {
+    Assistant,
+    TranslateEn,
+}
 
-pub(crate) fn recording_minutes(user: u32, provider: Option<u32>) -> u32 {
+impl Default for ProcessingIntent {
+    fn default() -> Self {
+        Self::Assistant
+    }
+}
+
+impl ProcessingIntent {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Assistant => "assistant",
+            Self::TranslateEn => "translate_en",
+        }
+    }
+}
+
+/// Translation trigger mode
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TranslationTriggerMode {
+    Off,
+    DoubleTap,
+}
+
+impl Default for TranslationTriggerMode {
+    fn default() -> Self {
+        Self::DoubleTap
+    }
+}
+
+impl TranslationTriggerMode {
+    pub fn window(self, enabled: bool, ms: u64) -> Option<Duration> {
+        (enabled && self == Self::DoubleTap && ms > 0).then(|| Duration::from_millis(ms))
+    }
+
+    pub fn from_str(value: &str) -> Self {
+        match value {
+            "off" => Self::Off,
+            _ => Self::DoubleTap,
+        }
+    }
+}
+
+pub const COUNTDOWN_THRESHOLD_SECS: u32 = 30;
+
+pub fn recording_minutes(user: u32, provider: Option<u32>) -> u32 {
     match provider {
         Some(limit) if user == 0 => limit,
         Some(limit) => user.min(limit),
@@ -31,17 +79,19 @@ pub enum RecordingStyle {
 }
 
 impl RecordingStyle {
-    pub fn assistant_mode(self) -> &'static str {
-        match self {
-            Self::PushToTalk => "assistant_push_to_talk",
-            Self::HandsFree => "assistant_hands_free",
+    pub fn history_mode(self, intent: ProcessingIntent) -> &'static str {
+        match (intent, self) {
+            (ProcessingIntent::Assistant, Self::PushToTalk) => "assistant_push_to_talk",
+            (ProcessingIntent::Assistant, Self::HandsFree) => "assistant_hands_free",
+            (ProcessingIntent::TranslateEn, Self::PushToTalk) => "translate_en_push_to_talk",
+            (ProcessingIntent::TranslateEn, Self::HandsFree) => "translate_en_hands_free",
         }
     }
 }
 
 /// A second press in hands-free mode is resolved on its release, not on key-down.
 #[derive(Default, Clone, Copy, PartialEq, Debug)]
-pub(crate) enum PressState {
+pub enum PressState {
     #[default]
     Up,
     First,
@@ -50,7 +100,7 @@ pub(crate) enum PressState {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) enum Release {
+pub enum Release {
     HandsFree,
     Finish,
     Translate,
@@ -58,25 +108,26 @@ pub(crate) enum Release {
 }
 
 impl PressState {
-    pub(crate) fn down(phase: HotkeySessionState, now: Instant, upgrade: bool) -> Self {
+    pub fn down(
+        phase: HotkeySessionState,
+        now: Instant,
+        upgrade_deadline: Option<Instant>,
+    ) -> Self {
         match phase {
-            HotkeySessionState::HandsFree if upgrade => Self::Upgrade(now),
+            HotkeySessionState::HandsFree if upgrade_deadline.is_some_and(|end| now <= end) => {
+                Self::Upgrade(now)
+            }
             HotkeySessionState::HandsFree => Self::Stop,
             HotkeySessionState::Finalizing => Self::Up,
             _ => Self::First,
         }
     }
 
-    pub(crate) fn held_in(self, phase: HotkeySessionState) -> bool {
+    pub fn held_in(self, phase: HotkeySessionState) -> bool {
         phase == HotkeySessionState::Pending && self == Self::First
     }
 
-    pub(crate) fn release(
-        &mut self,
-        phase: HotkeySessionState,
-        now: Instant,
-        hold_ms: u64,
-    ) -> Release {
+    pub fn release(&mut self, phase: HotkeySessionState, now: Instant, hold_ms: u64) -> Release {
         use HotkeySessionState::*;
         match (phase, std::mem::take(self)) {
             (Pending, _) => Release::HandsFree,

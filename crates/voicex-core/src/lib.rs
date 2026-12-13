@@ -16,6 +16,9 @@ mod ui_locale;
 )]
 mod gemini;
 #[cfg(feature = "polish")]
+#[path = "../../../src-tauri/src/state/gesture.rs"]
+pub mod gesture;
+#[cfg(feature = "polish")]
 pub mod llm;
 #[cfg(feature = "polish")]
 #[path = "../../../src-tauri/src/logging/preview.rs"]

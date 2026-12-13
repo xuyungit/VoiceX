@@ -4,58 +4,13 @@ use crate::asr::{AsrConfig, AsrFailure, AsrProviderType};
 use crate::commands::settings::{AppSettings, ReplacementRule};
 use crate::foreground_app::ForegroundAppInfo;
 use crate::services::post_processing_service::CompiledReplacementRule;
-use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(crate) mod gesture;
 use gesture::{PressState, Release};
-pub use gesture::{HotkeySessionState, RecordingStyle};
-
-/// Processing intent for the current session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ProcessingIntent {
-    Assistant,
-    TranslateEn,
-}
-
-impl Default for ProcessingIntent {
-    fn default() -> Self {
-        Self::Assistant
-    }
-}
-
-impl ProcessingIntent {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Assistant => "assistant",
-            Self::TranslateEn => "translate_en",
-        }
-    }
-}
-
-/// Translation trigger mode
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TranslationTriggerMode {
-    Off,
-    DoubleTap,
-}
-
-impl Default for TranslationTriggerMode {
-    fn default() -> Self {
-        Self::DoubleTap
-    }
-}
-
-impl TranslationTriggerMode {
-    pub fn from_str(value: &str) -> Self {
-        match value {
-            "off" => Self::Off,
-            _ => Self::DoubleTap,
-        }
-    }
-}
+pub use gesture::{HotkeySessionState, ProcessingIntent, RecordingStyle, TranslationTriggerMode};
 
 /// Held only for the current dictation. Neither the settings nor their
 /// credentials belong in session messages, logs, or history.
@@ -227,7 +182,10 @@ impl AppState {
             return;
         }
 
-        self.press = PressState::down(self.session_state, now, self.should_upgrade_to_translate(now));
+        let deadline = self.double_tap_upgrade_deadline.filter(|_| {
+            self.intent == ProcessingIntent::Assistant && self.translation_window().is_some()
+        });
+        self.press = PressState::down(self.session_state, now, deadline);
 
         if self.session_state == HotkeySessionState::Idle {
             self.session_id = Some(uuid::Uuid::new_v4());
@@ -305,12 +263,7 @@ impl AppState {
         log::info!("Transitioning to HandsFree mode");
         self.session_state = HotkeySessionState::HandsFree;
         self.recording_style = Some(RecordingStyle::HandsFree);
-        if self.can_open_double_tap_window() {
-            self.double_tap_upgrade_deadline =
-                Some(now + Duration::from_millis(self.double_tap_window_ms));
-        } else {
-            self.double_tap_upgrade_deadline = None;
-        }
+        self.double_tap_upgrade_deadline = self.translation_window().map(|window| now + window);
         // TODO: Schedule max recording timeout
     }
 
@@ -324,24 +277,8 @@ impl AppState {
         // TODO: Stop recording
     }
 
-    fn should_upgrade_to_translate(&self, now: Instant) -> bool {
-        if !self.can_open_double_tap_window() {
-            return false;
-        }
-        if self.intent != ProcessingIntent::Assistant {
-            return false;
-        }
-
-        match self.double_tap_upgrade_deadline {
-            Some(deadline) => now <= deadline,
-            None => false,
-        }
-    }
-
-    fn can_open_double_tap_window(&self) -> bool {
-        self.translation_enabled
-            && self.translation_trigger_mode == TranslationTriggerMode::DoubleTap
-            && self.double_tap_window_ms > 0
+    fn translation_window(&self) -> Option<Duration> {
+        self.translation_trigger_mode.window(self.translation_enabled, self.double_tap_window_ms)
     }
 
     /// Reset to idle state

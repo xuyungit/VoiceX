@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 use voicex_core::{
-    llm::Polisher,
+    llm::{Polisher, Turn},
     local_asr::{Audio, Cancel, Recognizer},
     storage::{Database, HistoryRecord, HistoryRecordType, UsageStats},
 };
@@ -18,7 +18,7 @@ pub enum Input {
 pub enum Job {
     Deliver(u64, Box<HistoryRecord>, Cancel),
     Warm(u64),
-    Recognize(u64, Input, Cancel),
+    Recognize(Turn, Input),
     Save(Box<HistoryRecord>),
     Style(&'static str),
     SetInput(inputs::Edit),
@@ -95,10 +95,14 @@ fn snapshot(db: &Database) -> anyhow::Result<History> {
 }
 
 // Only the synthetic audio modes pass a newly allocated, empty tempdir here.
-pub fn prepare_polish_fixture(root: &Path, port: u16) -> anyhow::Result<()> {
+pub fn prepare_polish_fixture(root: &Path, port: u16, translate: bool) -> anyhow::Result<()> {
     let db = open_lab(root)?;
     let mut settings = db.get_settings()?;
-    settings.enable_llm_correction = true;
+    settings.enable_llm_correction = !translate;
+    if translate {
+        settings.translation_enabled = true;
+        settings.translation_prompt_template = "Translate fixture".into();
+    }
     settings.llm_provider_type = "openai".into();
     settings.llm_openai_base_url = format!("http://127.0.0.1:{port}/v1");
     settings.llm_openai_api_key = "test-only".into();
@@ -237,7 +241,9 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                         engine.warm(id, settings, "recording_started");
                     }
                 }
-                Job::Recognize(id, input, cancel) => {
+                Job::Recognize(turn, input) => {
+                    let id = turn.id;
+                    let cancel = &turn.cancel;
                     if cancel.is_cancelled() {
                         continue;
                     }
@@ -250,17 +256,16 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                         polisher.warm(id, settings, "recording_stopped");
                     }
                     trace::mark(id, "asr_begin");
-                    let result = recognize(&mut engine, &resources, input, &cancel);
+                    let result = recognize(&mut engine, &resources, input, cancel);
                     if cancel.is_cancelled() {
                         continue;
                     }
                     match result {
                         Ok(mut row) => {
                             trace::mark(id, "asr_result");
-                            let result =
-                                polisher.process(id, db, settings, &mut row, &cancel, |text| {
-                                    send(Event::Correcting(id, text.to_owned()));
-                                });
+                            let result = polisher.process(&turn, db, settings, &mut row, |text| {
+                                send(Event::Correcting(id, text.to_owned()));
+                            });
                             if let Ok(failure) = result
                                 && !cancel.is_cancelled()
                             {
@@ -336,6 +341,8 @@ mod tests {
             Edit::Hotkey(Some(chord.clone())),
             Edit::Device("Test mic".into()),
             Edit::Hold(700),
+            Edit::Window(320),
+            Edit::DoubleTap(false),
         ] {
             jobs.send(Job::SetInput(edit)).unwrap();
             assert!(matches!(next(), Event::InputSaved(Ok(_))));
@@ -349,6 +356,12 @@ mod tests {
         assert_eq!(input.device.as_deref(), Some("Test mic"));
         assert_eq!(input.timing.hold_ms, 700);
         assert_eq!(input.timing.seconds, 60);
+        assert_eq!(input.timing.window_ms, 320);
+        assert_eq!(
+            input.timing.trigger,
+            crate::gesture::TranslationTriggerMode::Off
+        );
+        assert_eq!(saved.translation_enabled, initial.translation_enabled);
         assert_eq!(saved.max_recording_minutes, 4);
         assert_eq!(saved.dictionary_text, initial.dictionary_text);
         assert!(snapshot(&db).unwrap().rows.is_empty());
@@ -370,11 +383,25 @@ mod tests {
         assert!(matches!(next(), Event::History(h) if h.rows.is_empty()));
         let cancelled = Cancel::default();
         cancelled.cancel();
-        send(Job::Recognize(1, Input::File(speech.clone()), cancelled));
+        let turn = |id, cancel| Turn {
+            id,
+            intent: crate::ProcessingIntent::Assistant,
+            cancel,
+        };
+        send(Job::Recognize(
+            turn(1, cancelled),
+            Input::File(speech.clone()),
+        ));
         let mut silence = Audio::new(16000).unwrap();
         silence.append(&[0; 32000]).unwrap();
-        send(Job::Recognize(2, Input::Mic(silence), Cancel::default()));
-        send(Job::Recognize(3, Input::File(speech), Cancel::default()));
+        send(Job::Recognize(
+            turn(2, Cancel::default()),
+            Input::Mic(silence),
+        ));
+        send(Job::Recognize(
+            turn(3, Cancel::default()),
+            Input::File(speech),
+        ));
         assert!(matches!(next(), Event::Failed(2, _)));
         let Event::Recognized(3, row, None) = next() else {
             panic!("expected a transcript after retry");

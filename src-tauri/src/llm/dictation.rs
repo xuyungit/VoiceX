@@ -1,12 +1,15 @@
 //! Provider selection and thresholds shared by both dictation hosts.
 use super::{
-    AppSettings, CustomLlmEndpoint, LLMApiMode, LLMConfig, LLMProviderType, ReasoningChoice,
+    client::{LLMClient, PromptBuildOptions},
+    timeout::correction_timeout_for_text,
+    AppSettings, CustomLlmEndpoint, LLMApiMode, LLMConfig, LLMProviderType, ProcessingIntent,
+    ReasoningChoice,
 };
 
 pub const LLM_HISTORY_LIMIT: u32 = 5;
 pub const MIN_CORRECTION_CHARS: usize = 5;
 
-pub fn long_enough_for_correction(text: &str) -> bool {
+fn long_enough_for_correction(text: &str) -> bool {
     text.trim().chars().nth(MIN_CORRECTION_CHARS).is_some()
 }
 
@@ -119,4 +122,130 @@ fn non_empty(value: Option<&str>) -> Option<String> {
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .map(str::to_string)
+}
+
+pub(crate) fn eligible(settings: &AppSettings, text: &str, intent: ProcessingIntent) -> bool {
+    let enabled = match intent {
+        ProcessingIntent::Assistant => settings.enable_llm_correction,
+        ProcessingIntent::TranslateEn => settings.translation_enabled,
+    };
+    let trimmed = text.trim();
+    if !enabled || trimmed.is_empty() {
+        return false;
+    }
+    if intent == ProcessingIntent::Assistant && !long_enough_for_correction(trimmed) {
+        log::info!(
+            "LLM correction skipped for short text (len <= {})",
+            MIN_CORRECTION_CHARS
+        );
+        return false;
+    }
+    true
+}
+
+/// The caller selects the endpoint and decides whether to run correction.
+/// Translation must never inherit the dictation dictionary or recent text.
+pub(crate) struct CorrectionRequest<'a> {
+    pub(crate) text: &'a str,
+    prompt: &'a str,
+    dictionary: &'a str,
+    history: Option<Vec<String>>,
+    options: PromptBuildOptions,
+    pub(crate) timeout: std::time::Duration,
+}
+
+impl<'a> CorrectionRequest<'a> {
+    pub(crate) fn with_history(
+        settings: &'a AppSettings,
+        text: &'a str,
+        intent: ProcessingIntent,
+        recent: impl FnOnce(u32) -> Vec<String>,
+    ) -> Self {
+        let text = text.trim();
+        let (prompt, dictionary, history, options) = match intent {
+            ProcessingIntent::Assistant => (
+                settings.llm_prompt_template.as_str(),
+                settings.dictionary_text.as_str(),
+                settings
+                    .enable_llm_history_context
+                    .then(|| recent(LLM_HISTORY_LIMIT)),
+                PromptBuildOptions::default(),
+            ),
+            ProcessingIntent::TranslateEn => (
+                settings.translation_prompt_template.as_str(),
+                "",
+                None,
+                PromptBuildOptions {
+                    append_dictionary_if_missing: false,
+                    append_history_if_missing: false,
+                },
+            ),
+        };
+        Self {
+            text,
+            prompt,
+            dictionary,
+            history,
+            options,
+            timeout: correction_timeout_for_text(text),
+        }
+    }
+
+    pub(crate) async fn send(
+        &self,
+        client: &LLMClient,
+    ) -> Result<Result<String, crate::llm::LLMError>, tokio::time::error::Elapsed> {
+        tokio::time::timeout(
+            self.timeout,
+            client.correct(
+                self.text,
+                self.prompt,
+                self.dictionary,
+                self.history.as_deref(),
+                self.options,
+            ),
+        )
+        .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn correction_and_translation_share_limits_but_keep_context_separate() {
+        let mut settings = AppSettings {
+            llm_prompt_template: "纠错".into(),
+            translation_prompt_template: "翻译".into(),
+            dictionary_text: "词条".into(),
+            enable_llm_history_context: false,
+            ..Default::default()
+        };
+        let text = format!(" {} ", "词".repeat(120));
+        let assistant =
+            CorrectionRequest::with_history(&settings, &text, ProcessingIntent::Assistant, |_| {
+                panic!("history disabled")
+            });
+        assert_eq!((assistant.prompt, assistant.dictionary), ("纠错", "词条"));
+        assert!(assistant.options.append_dictionary_if_missing);
+        assert!(assistant.options.append_history_if_missing);
+        assert!(assistant.history.is_none());
+        assert_eq!(assistant.text, text.trim());
+        assert_eq!(assistant.timeout.as_secs(), 10);
+
+        settings.enable_llm_history_context = true;
+        let translation = CorrectionRequest::with_history(
+            &settings,
+            &text,
+            ProcessingIntent::TranslateEn,
+            |_| panic!("history disabled"),
+        );
+        assert_eq!((translation.prompt, translation.dictionary), ("翻译", ""));
+        assert!(!translation.options.append_dictionary_if_missing);
+        assert!(!translation.options.append_history_if_missing);
+        assert!(translation.history.is_none());
+        assert_eq!(translation.text, text.trim());
+        assert_eq!(translation.timeout.as_secs(), 10);
+    }
 }

@@ -1,6 +1,7 @@
 //! LLM correction module
 
 use crate::commands::settings::{AppSettings, CustomLlmEndpoint};
+use crate::state::ProcessingIntent;
 mod client;
 mod config;
 pub mod dictation;

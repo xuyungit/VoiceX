@@ -10,12 +10,18 @@ import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const mac = process.platform === 'darwin'
+// On a locked desktop macOS may suspend all presentation callbacks.
+const eventsOnly = process.argv.includes('--events-only')
+if (eventsOnly) console.log('SKIP HUD render check, verifying events and storage only')
 const app = fileURLToPath(new URL(mac ? '../target/VoiceX Lab.app/Contents/MacOS/voicex-gpui'
   : '../target/release/voicex-gpui.exe', import.meta.url))
 const original = process.env.LAB_EXPECT
 assert(original && process.env.LAB_SPEECH, 'Set LAB_SPEECH to a synthetic WAV and LAB_EXPECT to a phrase in it')
-const polished = '已经整理好的合成测试结果。'
-for (const fail of [false, true]) {
+for (const translation of [false, true]) {
+  for (const fail of [false, true]) await check(translation, fail)
+}
+async function check(translation, fail) {
+  const polished = translation ? 'Meet me at the library.' : '已经整理好的合成测试结果。'
   const home = mkdtempSync(join(tmpdir(), 'vx-polish-'))
   const requests = []
   const server = createServer(async (req, res) => {
@@ -38,7 +44,9 @@ for (const fail of [false, true]) {
     }
     if (!fail) env.LAB_EXPECT_ORIGINAL = original
     else delete env.LAB_EXPECT_ORIGINAL
-    const child = spawn(app, ['--dictation-test', '--hidden'], { env, timeout: 70000 })
+    const args = ['--dictation-test', '--hidden']
+    if (translation) args.push('--double-tap-test')
+    const child = spawn(app, args, { env, timeout: 70000 })
     let out = ''
     child.stdout.on('data', b => { out += b })
     child.stderr.on('data', b => { out += b })
@@ -59,14 +67,21 @@ for (const fail of [false, true]) {
       assert(index !== -1, `Missing or out of order ${re}`)
       return Number(rows[index][0])
     }
+    if (translation) {
+      next(/^hands_free$/)
+      next(/^translate_en$/)
+      assert.equal(rows.filter(([, , e]) => e === 'ui_submit').length, 1)
+      assert(trace.includes('history_mode translate_en_hands_free'))
+      assert.equal(requests[0].body.messages[0].content, 'Translate fixture')
+    }
     next(/^asr_result$/)
     const start = next(/^correction_started$/)
     const delay = next(/^correction_preview$/) - start
     assert(delay >= 145000)
-    next(/^render .* Correcting$/)
+    if (!eventsOnly) next(/^render .* Correcting$/)
     next(fail ? /^correction_failed$/ : /^correction_done$/)
     next(/^dictation_saved$/)
-    console.log('PASS', fail ? 'HTTP 401 original retained' : 'corrected and original retained',
+    console.log('PASS', translation ? 'translate' : 'polish', fail ? 'HTTP 401 original retained' : 'corrected and original retained',
       Math.round(delay / 1000), 'ms to preview')
   } finally {
     server.close()

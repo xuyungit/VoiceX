@@ -122,11 +122,92 @@ impl Shell {
                         .ghost()
                         .disabled(locked),
                     );
-                section.child(
-                    line()
-                        .child(div().text_sm().child("长按阈值"))
-                        .child(controls),
-                )
+                let active =
+                    prefs.timing.trigger == crate::gesture::TranslationTriggerMode::DoubleTap;
+                let window = prefs.timing.window_ms;
+                let disabled = locked || !prefs.timing.translation;
+                let trigger = self
+                    .edit(
+                        "double-tap",
+                        if active { "双击热键" } else { "已关闭" },
+                        Edit::DoubleTap(!active),
+                    )
+                    .disabled(disabled)
+                    .map(|b| {
+                        if active && !disabled {
+                            b.primary()
+                        } else {
+                            b.secondary()
+                        }
+                    });
+                section
+                    .child(
+                        line()
+                            .child(div().text_sm().child("长按阈值"))
+                            .child(controls),
+                    )
+                    .child(
+                        line().child(div().text_sm().child("英文翻译")).child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .items_center()
+                                .when(!prefs.timing.translation, |d| {
+                                    d.child(hint("请先在「润色与翻译」中启用翻译"))
+                                })
+                                .when(
+                                    prefs.timing.translation && !prefs.polish.configured(),
+                                    |d| d.child(hint("请先配置模型和密钥")),
+                                )
+                                .child(trigger),
+                        ),
+                    )
+                    .when(active && prefs.timing.translation, |d| {
+                        d.child(
+                            line().child(div().text_sm().child("双击间隔")).child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(
+                                        self.edit(
+                                            "faster",
+                                            "−",
+                                            Edit::Window(window.saturating_sub(10)),
+                                        )
+                                        .disabled(locked || window <= 250),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(90.))
+                                            .text_center()
+                                            .text_sm()
+                                            .child(format!("{window} ms")),
+                                    )
+                                    .child(
+                                        self.edit(
+                                            "slower",
+                                            "+",
+                                            Edit::Window(window.saturating_add(10)),
+                                        )
+                                        .disabled(locked || window >= 700),
+                                    )
+                                    .child(
+                                        self.button("reset-window", "恢复默认", || {
+                                            Event::Inputs(Action::Save(Edit::Window(
+                                                voicex_core::settings::AppSettings::default()
+                                                    .double_tap_window_ms,
+                                            )))
+                                        })
+                                        .ghost()
+                                        .disabled(locked),
+                                    ),
+                            ),
+                        )
+                        .child(hint(
+                            "双击进入英文翻译，录音不中断。再按一次结束并输入译文。",
+                        ))
+                    })
             })
     }
 

@@ -12,6 +12,13 @@ app.setActivationPolicy(.accessory)
 let receiver = CommandLine.arguments[1] != "source"
 let newerCopy = CommandLine.arguments[1] == "copy"
 let directory = URL(fileURLWithPath: CommandLine.arguments[2])
+let syntheticTaps = CommandLine.arguments[3] == "synthetic_translation"
+if syntheticTaps,
+   let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+   session["CGSSessionScreenIsLocked"] as? Bool == true {
+    print("Unlock the test desktop before running the editor test.")
+    exit(2)
+}
 let handsFree = CommandLine.arguments[3] == "hands_free"
 let signal = directory.appendingPathComponent("switch")
 let pid = ProcessInfo.processInfo.processIdentifier
@@ -77,6 +84,7 @@ if receiver {
         guard FileManager.default.fileExists(atPath: signal.path) else { return }
         timer.invalidate()
         DispatchQueue.main.async { activate() }
+        if syntheticTaps { return }
         if handsFree {
             after(0.7) { post(kVK_F8, true) }
         }
@@ -84,15 +92,24 @@ if receiver {
     }
 } else {
     DispatchQueue.main.async { activate() }
-    after(0.4) { post(kVK_F8, true) }
-    // Check Esc both during a held key and after the first tap has ended.
-    after(handsFree ? 0.55 : 0.85) { post(kVK_F8, false) }
-    after(0.7) { post(kVK_Escape, true); post(kVK_Escape, false) }
-    after(1.3) { post(kVK_F8, true) }
-    if handsFree {
-        after(1.45) { post(kVK_F8, false) }
+    if syntheticTaps {
+        Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { timer in
+            guard win.isKeyWindow && app.isActive && win.firstResponder === text,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
+            timer.invalidate()
+            FileManager.default.createFile(atPath: directory.appendingPathComponent("source-ready").path, contents: nil)
+        }
+    } else {
+        after(0.4) { post(kVK_F8, true) }
+        // Check Esc both during a held key and after the first tap has ended.
+        after(handsFree ? 0.55 : 0.85) { post(kVK_F8, false) }
+        after(0.7) { post(kVK_Escape, true); post(kVK_Escape, false) }
+        after(1.3) { post(kVK_F8, true) }
+        if handsFree {
+            after(1.45) { post(kVK_F8, false) }
+        }
+        after(1.8) { FileManager.default.createFile(atPath: signal.path, contents: nil) }
     }
-    after(1.8) { FileManager.default.createFile(atPath: signal.path, contents: nil) }
 }
 let decided = directory.appendingPathComponent("decided")
 Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { timer in

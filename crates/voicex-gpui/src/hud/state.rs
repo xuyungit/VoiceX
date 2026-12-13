@@ -33,11 +33,7 @@ pub enum HudMode {
     Error,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HudIntent {
-    Assistant,
-    TranslateEn,
-}
+use voicex_core::gesture::ProcessingIntent as HudIntent;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadingKind {

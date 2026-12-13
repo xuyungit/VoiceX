@@ -31,10 +31,12 @@ pub use dictation::{active_custom_endpoint, build_llm_config_from_settings};
 pub use reasoning::{supported_efforts, ReasoningChoice};
 
 use crate::{
+    gesture::ProcessingIntent,
     local_asr::Cancel,
     storage::{Database, HistoryRecord},
 };
-use client::{LLMClient, LLMError, PromptBuildOptions};
+use client::{LLMClient, LLMError};
+use dictation::{eligible, CorrectionRequest};
 pub use dictation::{LLM_HISTORY_LIMIT, MIN_CORRECTION_CHARS};
 use post_processing::{CompiledReplacementRule, PostProcessingService};
 use reqwest::Client;
@@ -62,8 +64,11 @@ impl From<LLMError> for Failure {
     }
 }
 
-fn eligible(settings: &AppSettings, text: &str) -> bool {
-    settings.enable_llm_correction && dictation::long_enough_for_correction(text)
+/// The session owner binds these together before queueing recognition.
+pub struct Turn {
+    pub id: u64,
+    pub intent: ProcessingIntent,
+    pub cancel: Cancel,
 }
 
 fn model_label(settings: &AppSettings, config: &LLMConfig) -> String {
@@ -79,8 +84,8 @@ fn model_label(settings: &AppSettings, config: &LLMConfig) -> String {
     format!("{} / {}", provider, config.model_name.trim())
 }
 
-fn recent(db: &Database) -> Vec<String> {
-    match db.get_history(LLM_HISTORY_LIMIT, 0) {
+fn recent(db: &Database, limit: u32) -> Vec<String> {
+    match db.get_history(limit, 0) {
         Ok(rows) => rows
             .into_iter()
             .filter(|r| r.error_code == 0)
@@ -99,7 +104,18 @@ fn finish(
     settings: &AppSettings,
     rules: &[CompiledReplacementRule],
     reply: Option<String>,
+    intent: ProcessingIntent,
 ) {
+    if intent == ProcessingIntent::TranslateEn {
+        // Keep the source even when the translation is identical or the request failed.
+        row.original_text = Some(row.text.trim().to_owned());
+        row.mode = intent.as_str().to_owned();
+        if let Some(text) = reply {
+            row.ai_correction_applied = text.trim() != row.text.trim();
+            row.text = text;
+        }
+        return;
+    }
     let text = reply.as_deref().unwrap_or(&row.text);
     let processed = PostProcessingService::process_compiled(
         text,
@@ -166,7 +182,7 @@ impl Polisher {
     }
 
     pub fn warm(&mut self, id: u64, settings: &AppSettings, reason: &'static str) {
-        if !settings.enable_llm_correction {
+        if !settings.enable_llm_correction && !settings.translation_enabled {
             return;
         }
         let config = build_llm_config_from_settings(settings);
@@ -181,43 +197,40 @@ impl Polisher {
     /// must never be sent to the injector or persisted as a failed correction.
     pub fn process(
         &mut self,
-        id: u64,
+        turn: &Turn,
         db: &Database,
         settings: &AppSettings,
         row: &mut HistoryRecord,
-        cancel: &Cancel,
         started: impl FnOnce(&str),
     ) -> Result<Option<Failure>, crate::local_asr::Error> {
         use crate::local_asr::Error::Cancelled;
+        let cancel = &turn.cancel;
         if cancel.is_cancelled() {
             return Err(Cancelled);
         }
         let mut reply = None;
         let mut failure = None;
-        if eligible(settings, &row.text) {
+        if eligible(settings, &row.text, turn.intent) {
             let config = build_llm_config_from_settings(settings);
-            let history = settings.enable_llm_history_context.then(|| recent(db));
             row.llm_model_name = Some(model_label(settings, &config));
             row.llm_invoked = true;
             started(&row.text);
-            match self.connection(id, &config) {
+            match self.connection(turn.id, &config) {
                 Ok((runtime, http)) => {
                     let client = LLMClient::with_http(config, http).without_content_logging();
-                    let text = row.text.trim();
-                    let request = client.correct(
-                        text,
-                        &settings.llm_prompt_template,
-                        &settings.dictionary_text,
-                        history.as_deref(),
-                        PromptBuildOptions::default(),
-                    );
-                    let result = runtime.block_on(async {
-                        tokio::select! {
-                            biased;
-                            _ = cancel.cancelled() => None,
-                            response = tokio::time::timeout(timeout::correction_timeout_for_text(text), request) => Some(response),
-                        }
-                    }).ok_or(Cancelled)?;
+                    let request =
+                        CorrectionRequest::with_history(settings, &row.text, turn.intent, |n| {
+                            recent(db, n)
+                        });
+                    let result = runtime
+                        .block_on(async {
+                            tokio::select! {
+                                biased;
+                                _ = cancel.cancelled() => None,
+                                response = request.send(&client) => Some(response),
+                            }
+                        })
+                        .ok_or(Cancelled)?;
                     match result {
                         Ok(Ok(value)) if !value.trim().is_empty() => reply = Some(value),
                         Ok(Ok(_)) => failure = Some(Failure::InvalidReply),
@@ -232,7 +245,7 @@ impl Polisher {
         if cancel.is_cancelled() {
             return Err(Cancelled);
         }
-        finish(row, settings, &self.rules, reply);
+        finish(row, settings, &self.rules, reply, turn.intent);
         Ok(failure)
     }
 }
@@ -255,13 +268,18 @@ pub fn validate_endpoint(value: &str) -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ProcessingIntent::{Assistant, TranslateEn};
 
     #[test]
     fn short_or_disabled_text_never_enters_correction() {
         let mut prefs = AppSettings::default();
-        assert!(!eligible(&prefs, "一二三四五六"));
+        assert!(!eligible(&prefs, "一二三四五六", Assistant));
+        assert!(eligible(&prefs, "译", TranslateEn));
+        assert!(!eligible(&prefs, " ", TranslateEn));
+        prefs.translation_enabled = false;
+        assert!(!eligible(&prefs, "一二三四五六", TranslateEn));
         prefs.enable_llm_correction = true;
-        assert!(!eligible(&prefs, " 一二三四五\n"));
-        assert!(eligible(&prefs, " 一二三四五六\n"));
+        assert!(!eligible(&prefs, " 一二三四五\n", Assistant));
+        assert!(eligible(&prefs, " 一二三四五六\n", Assistant));
     }
 }

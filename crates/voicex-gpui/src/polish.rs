@@ -1,6 +1,7 @@
 //! The form receives only the presence of a stored key. A blank edit never
 //! moves a credential from one provider or custom destination to another.
 use voicex_core::{
+    gesture::ProcessingIntent,
     llm::{
         Failure, LLMApiMode, LLMProviderType, active_custom_endpoint,
         build_llm_config_from_settings,
@@ -28,8 +29,19 @@ pub struct Preferences {
     pub profiles: Vec<Profile>,
     pub selected: usize,
     pub enabled: bool,
+    pub translation: bool,
+    pub translation_prompt: String,
     pub context: bool,
     pub prompt: String,
+}
+impl Preferences {
+    pub fn configured(&self) -> bool {
+        let p = &self.profiles[self.selected];
+        (self.enabled || self.translation)
+            && p.has_key
+            && !p.model.trim().is_empty()
+            && !p.url.trim().is_empty()
+    }
 }
 impl From<&AppSettings> for Preferences {
     fn from(settings: &AppSettings) -> Self {
@@ -54,6 +66,8 @@ impl From<&AppSettings> for Preferences {
                 .position(|(id, _)| *id == settings.llm_provider_type)
                 .unwrap_or(0),
             enabled: settings.enable_llm_correction,
+            translation: settings.translation_enabled,
+            translation_prompt: settings.translation_prompt_template.clone(),
             context: settings.enable_llm_history_context,
             prompt: settings.llm_prompt_template.clone(),
         }
@@ -64,6 +78,8 @@ impl From<&AppSettings> for Preferences {
 pub struct Change {
     pub selected: usize,
     pub enabled: bool,
+    pub translation: bool,
+    pub translation_prompt: String,
     pub context: bool,
     pub prompt: String,
     pub url: String,
@@ -74,6 +90,7 @@ pub struct Change {
 }
 impl Change {
     pub fn apply(self, s: &mut AppSettings) -> Result<(), String> {
+        let needs_model = self.enabled || self.translation;
         let provider = PROVIDERS[self.selected].0;
         let key = self.key.trim();
         let model = self.model.trim();
@@ -90,7 +107,7 @@ impl Change {
                 (&mut s.llm_anthropic_model, &mut s.llm_anthropic_api_key)
             }
             LLMProviderType::Custom => {
-                if self.enabled || !url.is_empty() {
+                if needs_model || !url.is_empty() {
                     voicex_core::llm::validate_endpoint(url).map_err(str::to_owned)?;
                 }
                 let id = active_custom_endpoint(s)
@@ -127,13 +144,18 @@ impl Change {
         } else if !key.is_empty() {
             *secret = key.into();
         }
-        if self.enabled && (model.is_empty() || secret.trim().is_empty()) {
+        if needs_model && (model.is_empty() || secret.trim().is_empty()) {
             return Err("请填写模型 ID 和 API Key。修改自定义地址后需要重新填写密钥。".into());
         }
         if self.enabled && self.prompt.trim().is_empty() {
             return Err("请填写润色提示词，或恢复默认提示词。".into());
         }
+        if self.translation && self.translation_prompt.trim().is_empty() {
+            return Err("请填写翻译提示词，或恢复默认提示词。".into());
+        }
         *target = model.into();
+        s.translation_enabled = self.translation;
+        s.translation_prompt_template = self.translation_prompt;
         s.llm_provider_type = provider.into();
         s.enable_llm_correction = self.enabled;
         s.enable_llm_history_context = self.context;
@@ -142,13 +164,17 @@ impl Change {
     }
 }
 
-pub fn notice(reason: Failure) -> String {
+pub fn notice(reason: Failure, intent: ProcessingIntent) -> String {
+    let action = match intent {
+        ProcessingIntent::Assistant => "润色",
+        ProcessingIntent::TranslateEn => "翻译",
+    };
     match reason {
-        Failure::Timeout => "润色超时".into(),
-        Failure::Configuration => "润色配置不完整".into(),
-        Failure::InvalidReply => "润色回复无效".into(),
-        Failure::Connection => "无法连接润色服务".into(),
-        Failure::Http(code) => format!("润色服务返回 HTTP {code}"),
+        Failure::Timeout => format!("{action}超时"),
+        Failure::Configuration => format!("{action}配置不完整，请检查模型和密钥"),
+        Failure::InvalidReply => format!("{action}回复无效"),
+        Failure::Connection => format!("无法连接{action}服务"),
+        Failure::Http(code) => format!("{action}服务返回 HTTP {code}"),
     }
 }
 
@@ -162,6 +188,8 @@ mod tests {
                 .position(|(id, _)| *id == provider)
                 .unwrap(),
             enabled: true,
+            translation: false,
+            translation_prompt: "仅翻译".into(),
             context: false,
             prompt: "测试".into(),
             url: "http://127.0.0.1:8080/v1".into(),
@@ -170,6 +198,23 @@ mod tests {
             key: key.into(),
             forget_key: false,
         }
+    }
+    #[test]
+    fn translation_has_its_own_switch_and_prompt_but_shares_the_model() {
+        let mut settings = AppSettings::default();
+        let mut edit = change("openai", "test");
+        edit.enabled = false;
+        edit.translation = true;
+        edit.apply(&mut settings).unwrap();
+        let p = Preferences::from(&settings);
+        assert!(p.translation && !p.enabled);
+        assert_eq!(p.prompt, "测试");
+        assert_eq!(p.translation_prompt, "仅翻译");
+        assert!(p.profiles[p.selected].has_key);
+        let mut invalid = change("openai", "");
+        invalid.translation = true;
+        invalid.translation_prompt.clear();
+        assert!(invalid.apply(&mut settings).is_err());
     }
     #[test]
     fn providers_and_custom_addresses_do_not_inherit_keys() {

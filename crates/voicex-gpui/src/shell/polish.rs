@@ -44,6 +44,9 @@ impl Fields {
 pub(crate) struct Form {
     selected: usize,
     enabled: bool,
+    translation: bool,
+    editing_translation: bool,
+    translation_prompt: Entity<TextareaState>,
     context: bool,
     fields: Fields,
     prompt: Entity<TextareaState>,
@@ -53,6 +56,13 @@ impl Form {
         Self {
             selected: p.selected,
             enabled: p.enabled,
+            translation: p.translation,
+            editing_translation: !p.enabled && p.translation,
+            translation_prompt: cx.new(|cx| {
+                TextareaState::new(w, cx)
+                    .rows(5)
+                    .default_value(p.translation_prompt.clone())
+            }),
             context: p.context,
             fields: Fields::new(&p.profiles[p.selected], w, cx),
             prompt: cx.new(|cx| {
@@ -66,6 +76,8 @@ impl Form {
         Change {
             selected: self.selected,
             enabled: self.enabled,
+            translation: self.translation,
+            translation_prompt: self.translation_prompt.read(cx).value().to_string(),
             context: self.context,
             url: self.fields.url.read(cx).value().to_string(),
             model: self.fields.model.read(cx).value().to_string(),
@@ -94,30 +106,20 @@ fn choice(id: &'static str, title: &'static str, selected: bool) -> Button {
 }
 impl Shell {
     pub(super) fn polish_button(&self, cx: &mut Context<Self>) -> Button {
-        let enabled = self
-            .inputs
-            .settings
-            .as_ref()
-            .is_some_and(|p| p.polish.enabled);
-        choice(
-            "polish",
-            if enabled {
-                "润色已开"
-            } else {
-                "听写润色"
-            },
-            enabled,
-        )
-        .disabled(
-            self.stage != Stage::Idle || self.inputs.blocked() || self.inputs.settings.is_none(),
-        )
-        .on_click(cx.listener(|s, _, w, cx| {
-            if let Some(p) = &s.inputs.settings {
-                s.polish_form = Some(Form::new(&p.polish, w, cx));
-                s.status = "仅保存到 Lab 独立数据库，API Key 在本机以明文存储。".into();
-                cx.notify();
-            }
-        }))
+        let enabled = self.inputs.model_configured();
+        choice("polish", "润色与翻译", enabled)
+            .disabled(
+                self.stage != Stage::Idle
+                    || self.inputs.blocked()
+                    || self.inputs.settings.is_none(),
+            )
+            .on_click(cx.listener(|s, _, w, cx| {
+                if let Some(p) = &s.inputs.settings {
+                    s.polish_form = Some(Form::new(&p.polish, w, cx));
+                    s.status = "仅保存到 Lab 独立数据库，API Key 在本机以明文存储。".into();
+                    cx.notify();
+                }
+            }))
     }
     pub(super) fn polish_settings(
         &self,
@@ -126,7 +128,8 @@ impl Shell {
     ) -> impl IntoElement + use<> {
         let busy = self.inputs.saving || self.stage != Stage::Idle;
         let custom = PROVIDERS[form.selected].0 == "custom";
-        let profile = &self.inputs.settings.as_ref().unwrap().polish.profiles[form.selected];
+        let prefs = self.inputs.settings.as_ref().unwrap();
+        let profile = &prefs.polish.profiles[form.selected];
         let header = line()
             .justify_between()
             .child(
@@ -141,7 +144,7 @@ impl Shell {
                             .disabled(self.inputs.saving)
                             .on_click(cx.listener(|s, _, _, cx| {
                                 s.polish_form = None;
-                                s.status = "已返回听写，未修改润色设置".into();
+                                s.status = "已返回听写，未修改设置".into();
                                 cx.notify();
                             })),
                     )
@@ -149,26 +152,50 @@ impl Shell {
                         div()
                             .text_xl()
                             .font_weight(gpui_kit::FontWeight::BOLD)
-                            .child("听写润色"),
+                            .child("润色与翻译"),
                     ),
             )
             .child(
-                choice(
-                    "enable-polish",
-                    if form.enabled {
-                        "润色已启用"
-                    } else {
-                        "启用润色"
-                    },
-                    form.enabled,
-                )
-                .disabled(busy)
-                .on_click(cx.listener(|s, _, _, cx| {
-                    if let Some(f) = &mut s.polish_form {
-                        f.enabled = !f.enabled;
-                        cx.notify();
-                    }
-                })),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        choice(
+                            "enable-polish",
+                            if form.enabled {
+                                "润色已启用"
+                            } else {
+                                "启用润色"
+                            },
+                            form.enabled,
+                        )
+                        .disabled(busy)
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            if let Some(f) = &mut s.polish_form {
+                                f.enabled = !f.enabled;
+                                cx.notify();
+                            }
+                        })),
+                    )
+                    .child(
+                        choice(
+                            "enable-translation",
+                            if form.translation {
+                                "翻译已启用"
+                            } else {
+                                "启用翻译"
+                            },
+                            form.translation,
+                        )
+                        .disabled(busy)
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            if let Some(f) = &mut s.polish_form {
+                                f.translation = !f.translation;
+                                cx.notify();
+                            }
+                        })),
+                    ),
             );
         let providers = PROVIDERS.iter().enumerate().map(|(index, &(id, title))| {
             choice(id, title, form.selected == index)
@@ -263,6 +290,7 @@ impl Shell {
                                         f.fields.forget_key = !f.fields.forget_key;
                                         if f.fields.forget_key {
                                             f.enabled = false;
+                                            f.translation = false;
                                         }
                                         cx.notify();
                                     }
@@ -292,29 +320,58 @@ impl Shell {
                         })),
                     )
                     .child(div().text_xs().text_color(rgb(0xa5b4cd)).child(format!(
-                        "开启后，最多附带 {} 条 Lab 历史。",
+                        "仅润色使用，最多附带 {} 条 Lab 历史。",
                         voicex_core::llm::LLM_HISTORY_LIMIT
                     ))),
             )
             .child(
-                line().justify_between().child(label("润色提示词")).child(
-                    Button::new("reset-prompt")
-                        .label("恢复默认")
-                        .ghost()
-                        .disabled(busy)
-                        .on_click(cx.listener(|s, _, w, cx| {
-                            if let Some(f) = &s.polish_form {
-                                f.prompt.update(cx, |p, cx| {
-                                    p.set_value(AppSettings::default().llm_prompt_template, w, cx)
-                                });
-                            }
-                        })),
-                ),
+                line()
+                    .justify_between()
+                    .child(
+                        div().flex().items_center().gap_2().children(
+                            [
+                                ("assistant-prompt", "润色提示词", false),
+                                ("translate-prompt", "翻译提示词", true),
+                            ]
+                            .into_iter()
+                            .map(|(id, title, translation)| {
+                                choice(id, title, form.editing_translation == translation)
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        if let Some(f) = &mut s.polish_form {
+                                            f.editing_translation = translation;
+                                            cx.notify();
+                                        }
+                                    }))
+                            }),
+                        ),
+                    )
+                    .child(
+                        Button::new("reset-prompt")
+                            .label("恢复默认")
+                            .ghost()
+                            .disabled(busy)
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                if let Some(f) = &s.polish_form {
+                                    let default = AppSettings::default();
+                                    let (field, value) = if f.editing_translation {
+                                        (&f.translation_prompt, default.translation_prompt_template)
+                                    } else {
+                                        (&f.prompt, default.llm_prompt_template)
+                                    };
+                                    field.update(cx, |p, cx| p.set_value(value, w, cx));
+                                }
+                            })),
+                    ),
             )
             .child(
-                Textarea::new(&form.prompt)
-                    .h(px(if custom { 137. } else { 207. }))
-                    .disabled(busy),
+                Textarea::new(if form.editing_translation {
+                    &form.translation_prompt
+                } else {
+                    &form.prompt
+                })
+                .h(px(if custom { 137. } else { 207. }))
+                .disabled(busy),
             );
         let save = Button::new("save-polish")
             .label("保存设置")
@@ -338,7 +395,8 @@ impl Shell {
             .text_color(rgb(0xe8edf5))
             .child(header)
             .child(div().text_sm().text_color(rgb(0xb5c9e9)).child(format!(
-                "启用后，超过 {} 个字符的听写和导入结果会发给所选服务润色。音频留在本机。",
+                "{}润色处理超过 {} 个字符的听写和导入结果。音频留在本机。",
+                prefs.timing.translation_hint(form.translation),
                 voicex_core::llm::MIN_CORRECTION_CHARS
             )))
             .child(
