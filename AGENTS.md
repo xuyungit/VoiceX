@@ -1,6 +1,8 @@
 # Repository Guidelines
 
-只保留那些不容易从代码或 README 直接看出来、但又很容易做错的约定。
+遵循[开发共识](docs/development-principles.md)。让同一规则只需改一处，性能优化优先关注高频操作和用户体验。新增复杂度要有明确收益。默认单测只保留快速、稳定、有长期价值的行为验证。
+
+以下只保留不容易从代码或 README 看出、但容易做错的约定。
 
 - 不要用“防御性 fallback”或临时兜底去掩盖问题。先找根因；出错时通常应优先保留可见性，而不是把失败静默吞掉。
 - 新功能默认按跨平台处理，至少同时考虑 macOS 和 Windows，不要顺手做成只适配当前机器。
@@ -10,5 +12,5 @@
 - 提交代码时不要把本地工作笔记或调试目录混进去，例如 `.local-notes/`、`.claude/`、以及其他仅本机使用的未跟踪文件。
 - `dist/` 是生成产物，不要手改。
 - `docs/` 和 `swift_ui_references/` 只放参考资料，不要往里面塞生成文件。
-- 当前没有成型的自动化测试基线。提交前至少跑一次 `pnpm build`；如果改到 `src-tauri/`，还要至少补一轮相关的 `cargo check`，最好再跑和改动直接相关的 Rust 测试。前端测试贴近源码放 `*.spec.ts`，Rust 测试放在 `src-tauri/src` 内的 `#[cfg(test)]`。
+- 提交前至少跑一次 `pnpm build`。改到 `src-tauri/` 时还要跑相关的 `cargo check`，最好再跑直接相关的 Rust 测试。前端测试贴近源码放 `*.spec.ts`，Rust 单测放在 `src-tauri/src` 内的 `#[cfg(test)]`。
 - 提交信息沿用 conventional commits，如 `feat:`、`fix:`、`chore:`。

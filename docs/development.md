@@ -3,6 +3,8 @@
 Building and running VoiceX from source. For using the app, see the
 [README](../README.en.md) ([中文](../README.md)).
 
+See the [development principles (中文)](development-principles.md) for guidance on refactoring, performance, and tests.
+
 ## Tech stack
 
 | Layer | Technology |
