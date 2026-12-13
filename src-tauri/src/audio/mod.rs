@@ -11,6 +11,8 @@ pub mod output_mute;
 mod recording_meter;
 pub(crate) mod resample;
 pub(crate) mod wav;
+#[cfg(any(target_os = "windows", test))]
+mod windows_input;
 
 use std::{path::PathBuf, sync::Mutex};
 

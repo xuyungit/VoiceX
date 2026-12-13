@@ -1,0 +1,301 @@
+//! Pixel-exact CJK/Emoji safe 2-line text fitting & per-character shimmer coloring
+//! backed directly by GPUI's CoreText `TextSystem`.
+
+use gpui_kit::{Font, Hsla, Pixels, SharedString, TextRun, Window, WrappedLine, px};
+use unicode_segmentation::UnicodeSegmentation;
+
+use super::state::{HudMode, HudPresentation};
+
+const ELLIPSIS: &str = "\u{2026}";
+
+#[derive(Clone)]
+pub struct FittedText {
+    pub display: String,
+    pub width: f32,
+    pub height: f32,
+    pub pending_chars: usize,
+}
+
+/// Measure how many wrapped lines `text` occupies at `max_width` and its bounding width.
+fn measure_wrapped(
+    text: &str,
+    font: &Font,
+    font_size: Pixels,
+    max_width: Pixels,
+    window: &Window,
+) -> (usize, f32) {
+    if text.is_empty() {
+        return (0, 0.0);
+    }
+    let run = TextRun {
+        len: text.len(),
+        font: font.clone(),
+        color: gpui_kit::white(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let Ok(lines) = window.text_system().shape_text(
+        SharedString::from(text.to_string()),
+        font_size,
+        &[run],
+        Some(max_width),
+        None,
+    ) else {
+        return (1, 0.0);
+    };
+
+    let mut total_lines = 0usize;
+    let mut widest = 0.0f32;
+    for line in &lines {
+        total_lines += line.wrap_boundaries.len() + 1;
+        // If wrapped, the rendered width reaches max_width; otherwise the unwrapped width.
+        let line_w = if line.wrap_boundaries.is_empty() {
+            f32::from(line.unwrapped_layout.width)
+        } else {
+            f32::from(max_width)
+        };
+        widest = widest.max(line_w);
+    }
+    (total_lines, widest)
+}
+
+/// Exact GPUI equivalent of `fitText()` in VoiceX's `hud.ts`.
+pub fn fit_hud_text(
+    raw_text: &str,
+    presentation: HudPresentation,
+    mode: HudMode,
+    pending_chars_in: usize,
+    font: &Font,
+    font_size: Pixels,
+    line_height: f32,
+    max_width: f32,
+    window: &Window,
+) -> FittedText {
+    if raw_text.is_empty() {
+        return FittedText {
+            display: String::new(),
+            width: 0.0,
+            height: 0.0,
+            pending_chars: 0,
+        };
+    }
+
+    let max_width = max_width.max(40.0);
+    let max_w_px = px(max_width);
+    let is_batch = presentation == HudPresentation::Batch && mode != HudMode::Error;
+    let normalized: String = if is_batch {
+        raw_text.split_whitespace().collect::<Vec<_>>().join(" ")
+    } else {
+        raw_text.to_string()
+    };
+
+    let (lines, widest) = measure_wrapped(&normalized, font, font_size, max_w_px, window);
+    let max_lines = 2usize;
+    if lines <= max_lines {
+        let pending = if presentation == HudPresentation::Stream
+            && mode != HudMode::Error
+            && mode != HudMode::Refining
+        {
+            pending_chars_in.min(normalized.graphemes(true).count())
+        } else {
+            0
+        };
+        return FittedText {
+            display: normalized,
+            width: widest.ceil(),
+            height: (lines.max(1) as f32) * line_height,
+            pending_chars: pending,
+        };
+    }
+
+    let chars: Vec<&str> = normalized.graphemes(true).collect();
+    let fit_edge = |prefix: bool, target_lines: usize| -> String {
+        let build = |count: usize| -> String {
+            if prefix {
+                let s: String = chars[..count].concat();
+                format!("{}{ELLIPSIS}", s.trim_end())
+            } else {
+                let start = chars.len().saturating_sub(count);
+                let s: String = chars[start..].concat();
+                format!("{ELLIPSIS}{s}")
+            }
+        };
+        let mut lo = 0usize;
+        let mut hi = chars.len();
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            let candidate = build(mid);
+            let (cnt, _) = measure_wrapped(&candidate, font, font_size, max_w_px, window);
+            if cnt <= target_lines {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        build(lo)
+    };
+
+    let display = if is_batch {
+        format!("{}\n{}", fit_edge(true, 1), fit_edge(false, 1))
+    } else {
+        fit_edge(mode == HudMode::Error, max_lines)
+    };
+
+    let (final_lines, final_w) = measure_wrapped(&display, font, font_size, max_w_px, window);
+    let shown_chars = display.graphemes(true).count().saturating_sub(1); // exclude leading ellipsis
+    let pending = if presentation == HudPresentation::Stream
+        && mode != HudMode::Error
+        && mode != HudMode::Refining
+    {
+        pending_chars_in.min(shown_chars)
+    } else {
+        0
+    };
+
+    FittedText {
+        display,
+        width: final_w.ceil().min(max_width),
+        height: (final_lines.clamp(1, 2) as f32) * line_height,
+        pending_chars: pending,
+    }
+}
+
+/// Shape fitted text into `WrappedLine`s with either:
+/// - Solid color (normal / refining / error / placeholder)
+/// - Dual committed/pending colors (streaming dictation)
+/// - Per-character luminous shimmer wave (polishing / correcting!)
+pub fn shape_styled_hud_lines(
+    text: &str,
+    font: &Font,
+    font_size: Pixels,
+    max_width: Pixels,
+    base_color: Hsla,
+    pending_color: Hsla,
+    pending_chars: usize,
+    shimmer: Option<(f32, Hsla, Hsla)>, // (wave_pos -0.3..1.3, halo_tint, peak_white)
+    window: &Window,
+) -> Vec<WrappedLine> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+
+    let runs: Vec<TextRun> = if let Some((wave_pos, tint_color, peak_color)) = shimmer {
+        let total_chars = text.graphemes(true).count().max(1);
+        let mut out = Vec::with_capacity(total_chars);
+        for (idx, ch) in text.graphemes(true).enumerate() {
+            let len = ch.len();
+            if ch == "\n" {
+                out.push(TextRun {
+                    len,
+                    font: font.clone(),
+                    color: base_color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                });
+                continue;
+            }
+            let u = if total_chars <= 1 {
+                0.5
+            } else {
+                idx as f32 / (total_chars - 1) as f32
+            };
+            // Gaussian-like highlight band sweeping left-to-right across the text
+            let dist = (u - wave_pos).abs();
+            let color = if dist < 0.08 {
+                let k = 1.0 - dist / 0.08;
+                lerp_hsla(tint_color, peak_color, k * k)
+            } else if dist < 0.24 {
+                let k = 1.0 - (dist - 0.08) / 0.16;
+                lerp_hsla(base_color, tint_color, k * k)
+            } else {
+                base_color
+            };
+            out.push(TextRun {
+                len,
+                font: font.clone(),
+                color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            });
+        }
+        out
+    } else if pending_chars > 0 {
+        let total_chars = text.graphemes(true).count();
+        let committed_count = total_chars.saturating_sub(pending_chars);
+        let split_byte = text
+            .grapheme_indices(true)
+            .nth(committed_count)
+            .map(|(idx, _)| idx)
+            .unwrap_or(text.len());
+        let mut out = Vec::with_capacity(2);
+        if split_byte > 0 {
+            out.push(TextRun {
+                len: split_byte,
+                font: font.clone(),
+                color: base_color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            });
+        }
+        if split_byte < text.len() {
+            out.push(TextRun {
+                len: text.len() - split_byte,
+                font: font.clone(),
+                color: pending_color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            });
+        }
+        out
+    } else {
+        vec![TextRun {
+            len: text.len(),
+            font: font.clone(),
+            color: base_color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }]
+    };
+
+    window
+        .text_system()
+        .shape_text(
+            SharedString::from(text.to_string()),
+            font_size,
+            &runs,
+            Some(max_width),
+            Some(2),
+        )
+        .map(|small| small.into_vec())
+        .unwrap_or_default()
+}
+
+pub fn lerp_hsla(a: Hsla, b: Hsla, t: f32) -> Hsla {
+    let t = t.clamp(0.0, 1.0);
+    // Shortest-path hue interpolation when both colors are saturated
+    let h = if a.s < 0.01 {
+        b.h
+    } else if b.s < 0.01 {
+        a.h
+    } else {
+        let mut dh = b.h - a.h;
+        if dh > 0.5 {
+            dh -= 1.0;
+        } else if dh < -0.5 {
+            dh += 1.0;
+        }
+        (a.h + dh * t).rem_euclid(1.0)
+    };
+    Hsla {
+        h,
+        s: a.s + (b.s - a.s) * t,
+        l: a.l + (b.l - a.l) * t,
+        a: a.a + (b.a - a.a) * t,
+    }
+}
