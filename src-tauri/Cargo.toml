@@ -22,7 +22,7 @@ path = "src/bin/voicex_tts.rs"
 
 [[bin]]
 name = "voicex-sync-migrate"
-path = "src/bin/voicex_sync_migrate/main.rs"
+path = "src/cli/voicex_sync_migrate/main.rs"
 
 [features]
 download-integration-tests = []
