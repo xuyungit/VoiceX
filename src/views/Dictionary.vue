@@ -53,7 +53,7 @@ function handleKeydown(e: KeyboardEvent) {
       <p class="page-description">{{ t('dictionary.sectionHint') }}</p>
     </div>
 
-    <div class="hotword-editor">
+    <div>
       <div class="tags-container" @click.self="inputRef?.focus()">
         <span v-for="(entry, index) in entries" :key="entry" class="tag-chip">
           <span class="tag-label">{{ entry }}</span>

@@ -304,11 +304,7 @@ pub fn project(c: &Connection, space: &str, d: SyncDomain, s: &mut AppSettings) 
                 .map(str::to_owned)
                 .collect();
             ordered.extend(words);
-            let text = ordered.join("\n");
-            if s.dictionary_text != text {
-                s.dictionary_text = text;
-                s.local_hotword_updated_at = chrono::Utc::now().to_rfc3339();
-            }
+            s.dictionary_text = ordered.join("\n");
         }
         SyncDomain::Rules => {
             let mut rules = Vec::new();

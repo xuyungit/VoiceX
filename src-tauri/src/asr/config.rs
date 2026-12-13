@@ -329,8 +329,6 @@ pub struct AsrConfig {
 
     // Hotwords
     pub hotwords: Vec<String>,
-    // Online hotword table ID (from Volcengine self-learning platform)
-    pub online_hotword_id: Option<String>,
     // Context
     pub enable_context: bool,
     // Diagnostics
@@ -436,7 +434,6 @@ impl Default for AsrConfig {
             end_window_size: Some(1400),
             force_to_speech_time: Some(3500),
             hotwords: Vec::new(),
-            online_hotword_id: None,
             enable_context: false,
             enable_diagnostics: false,
         }
@@ -592,11 +589,6 @@ impl From<&crate::commands::settings::AppSettings> for AsrConfig {
                     .filter(|l| !l.is_empty())
                     .filter(|l| seen.insert(l.clone()))
                     .collect()
-            },
-            online_hotword_id: if !use_dictionary || settings.online_hotword_id.is_empty() {
-                None
-            } else {
-                Some(settings.online_hotword_id.clone())
             },
             enable_context: settings.enable_asr_context,
             enable_diagnostics: settings.enable_diagnostics,
@@ -1030,14 +1022,12 @@ mod tests {
         use crate::commands::settings::AppSettings;
         let mut settings = AppSettings::default();
         settings.dictionary_text = " VoiceX \nVoiceX\n\n反力".into();
-        settings.online_hotword_id = "online-table".into();
         settings.qwen_asr_vocabulary_id = "qwen-vocabulary".into();
         for provider in super::DICTIONARY_POLICIES.keys() {
             settings.asr_provider_type = provider.clone();
             settings.asr_dictionary_enabled.insert(provider.clone(), false);
             let disabled = super::AsrConfig::from(&settings);
             assert!(disabled.hotwords.is_empty(), "{provider}");
-            assert!(disabled.online_hotword_id.is_none(), "{provider}");
             assert!(disabled.qwen_vocabulary_id.is_empty(), "{provider}");
             settings.asr_dictionary_enabled.insert(provider.clone(), true);
             let enabled = super::AsrConfig::from(&settings);
@@ -1045,7 +1035,6 @@ mod tests {
                 assert!(enabled.hotwords.is_empty(), "{provider}");
             } else {
                 assert_eq!(enabled.hotwords, ["VoiceX", "反力"], "{provider}");
-                assert_eq!(enabled.online_hotword_id.as_deref(), Some("online-table"));
                 assert_eq!(enabled.qwen_vocabulary_id, "qwen-vocabulary");
             }
         }

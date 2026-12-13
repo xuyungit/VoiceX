@@ -1147,7 +1147,7 @@ const zhCN = {
     built: '构建时间',
     diagnostics: '诊断信息',
     showDiagnostics: '显示诊断信息',
-    diagnosticsHint: '显示热词同步和 ASR 供应商诊断信息，仅用于调试。',
+    diagnosticsHint: '显示 ASR 供应商诊断信息，仅用于调试。',
     logs: '日志',
     logsHint: '反馈问题时请附上 voicex.log。',
     openLogs: '打开日志文件夹',

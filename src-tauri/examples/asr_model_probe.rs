@@ -67,7 +67,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // Only the probe vocabulary is sent, never the user's dictionary/history.
     settings.dictionary_text = "VoiceX\nASR".into();
-    settings.online_hotword_id.clear();
     settings.qwen_asr_vocabulary_id.clear();
     if let Some(value) = args.iter().find_map(|arg| arg.strip_prefix("--dictionary=")) {
         let enabled = match value {

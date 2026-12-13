@@ -403,14 +403,6 @@ pub struct AppSettings {
     pub remove_blank_lines: bool,
     pub replacement_rules: Vec<ReplacementRule>,
 
-    // Online Hotword Management
-    pub volc_access_key: String,
-    pub volc_secret_key: String,
-    pub volc_app_id: String,
-    pub online_hotword_id: String,
-    pub remote_hotword_updated_at: String,
-    pub local_hotword_updated_at: String,
-
     // Diagnostics
     pub enable_diagnostics: bool,
 
@@ -739,13 +731,6 @@ impl Default for AppSettings {
             short_sentence_threshold: 5,
             remove_blank_lines: false,
             replacement_rules: Vec::new(),
-
-            volc_access_key: String::new(),
-            volc_secret_key: String::new(),
-            volc_app_id: String::new(),
-            online_hotword_id: String::new(),
-            remote_hotword_updated_at: String::new(),
-            local_hotword_updated_at: String::new(),
 
             enable_diagnostics: false,
 

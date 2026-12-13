@@ -1147,7 +1147,7 @@ const enUS = {
     built: 'Built',
     diagnostics: 'Diagnostics',
     showDiagnostics: 'Show diagnostics',
-    diagnosticsHint: 'Show hotword sync and ASR provider diagnostics for debugging.',
+    diagnosticsHint: 'Show ASR provider diagnostics for debugging.',
     logs: 'Logs',
     logsHint: 'Attach voicex.log when reporting a problem.',
     openLogs: 'Open logs folder',

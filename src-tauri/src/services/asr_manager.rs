@@ -27,19 +27,11 @@ impl AsrManager {
             return;
         }
 
-        // Hotword diagnostics
         log::info!(
-            "ASR corpus config: {} inline hotwords, online_hotwords={}, enable_context={}",
+            "ASR corpus config: {} inline hotwords, enable_context={}",
             config.hotwords.len(),
-            config.online_hotword_id.is_some(),
             config.enable_context,
         );
-        if config.online_hotword_id.is_some() && !config.hotwords.is_empty() {
-            log::info!(
-                "ASR: both online_hotword_id and inline hotwords are set; \
-                 inline hotwords have higher priority per API docs"
-            );
-        }
 
         let provider = config.provider_type;
         let result = if let Some(client) = StreamClient::select(&config) {

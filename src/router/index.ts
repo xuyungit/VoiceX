@@ -23,11 +23,6 @@ const router = createRouter({
       component: () => import('../views/Dictionary.vue')
     },
     {
-      path: '/hotwords',
-      name: 'hotwords',
-      component: () => import('../views/Hotwords.vue')
-    },
-    {
       path: '/general-settings',
       name: 'general-settings',
       component: () => import('../views/GeneralSettings.vue')

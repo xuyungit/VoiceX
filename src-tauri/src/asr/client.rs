@@ -376,28 +376,8 @@ fn build_full_request_payload(
     });
 
     let context = build_corpus_context(&config.hotwords, history);
-    // Build corpus object: prefer inline hotwords over online table to avoid
-    // potential conflicts from sending the same words through both channels.
-    let has_context = !context.is_empty();
-    let has_boosting_id = config.online_hotword_id.is_some();
-    if has_context || has_boosting_id {
-        let mut corpus = serde_json::Map::new();
-        if has_boosting_id && !has_context {
-            // Only use online table when no inline hotwords/history are present
-            if let Some(ref id) = config.online_hotword_id {
-                corpus.insert("boosting_table_id".to_string(), json!(id));
-            }
-        } else if has_boosting_id {
-            log::info!(
-                "ASR: skipping boosting_table_id because inline context is present (avoids duplicate hotwords)"
-            );
-        }
-        if has_context {
-            corpus.insert("context".to_string(), json!(context));
-        }
-        if let Some(obj) = request_obj.as_object_mut() {
-            obj.insert("corpus".to_string(), serde_json::Value::Object(corpus));
-        }
+    if !context.is_empty() {
+        request_obj["corpus"] = json!({ "context": context });
     }
 
     let req = json!({
@@ -584,45 +564,11 @@ mod tests {
     }
 
     #[test]
-    fn test_build_full_request_payload_with_boosting_table_id() {
-        let mut config = AsrConfig::default();
-        config.online_hotword_id = Some("test-table-id-12345".to_string());
-
-        let payload_bytes = build_full_request_payload(&config, 16000, 1, vec![]);
-        let payload: serde_json::Value = serde_json::from_slice(&payload_bytes).unwrap();
-
-        let boosting_id = payload["request"]["corpus"]["boosting_table_id"]
-            .as_str()
-            .unwrap();
-        assert_eq!(boosting_id, "test-table-id-12345");
-        // context should not exist when no hotwords/history
-        assert!(payload["request"]["corpus"]["context"].is_null());
-    }
-
-    #[test]
-    fn test_boosting_table_id_skipped_when_inline_hotwords_present() {
-        let mut config = AsrConfig::default();
-        config.online_hotword_id = Some("test-table-id-12345".to_string());
-        config.hotwords = vec!["VoiceX".to_string()];
-
-        let payload_bytes = build_full_request_payload(&config, 16000, 1, vec![]);
-        let payload: serde_json::Value = serde_json::from_slice(&payload_bytes).unwrap();
-
-        // boosting_table_id should be absent when inline hotwords are present
-        assert!(payload["request"]["corpus"]["boosting_table_id"].is_null());
-        // inline hotwords should still be present
-        let context_str = payload["request"]["corpus"]["context"].as_str().unwrap();
-        let context: serde_json::Value = serde_json::from_str(context_str).unwrap();
-        assert_eq!(context["hotwords"][0]["word"], "VoiceX");
-    }
-
-    #[test]
     fn test_build_full_request_payload_no_corpus_when_empty() {
         let config = AsrConfig::default();
         let payload_bytes = build_full_request_payload(&config, 16000, 1, vec![]);
         let payload: serde_json::Value = serde_json::from_slice(&payload_bytes).unwrap();
 
-        // corpus should not exist when no hotwords, no history, no boosting_table_id
         assert!(payload["request"]["corpus"].is_null());
     }
 }

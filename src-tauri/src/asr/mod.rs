@@ -42,7 +42,6 @@ pub mod transcribe_local_client;
 pub mod transcribe_models;
 mod transcript_accumulator;
 mod transcription;
-pub mod volc_auth;
 mod websocket_json;
 
 pub use client::AsrClient;

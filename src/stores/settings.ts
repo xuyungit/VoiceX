@@ -342,42 +342,11 @@ export interface AppSettings {
         enabled: boolean
     }>
 
-    // Online Hotwords
-    volcAccessKey: string
-    volcSecretKey: string
-    volcAppId: string
-    onlineHotwordId: string
-    remoteHotwordUpdatedAt: string
-    localHotwordUpdatedAt: string
-
     // Diagnostics
     enableDiagnostics: boolean
 
     // Daily update check (official release builds only)
     autoCheckUpdates: boolean
-}
-
-export interface HotwordSyncResult {
-    status: string
-    message: string
-    remote_updated_at: string
-    local_updated_at: string
-    diagnostics?: HotwordSyncDiagnostics
-}
-
-export interface HotwordSyncDiagnostics {
-    server_updated_at: string
-    remote_synced_at: string
-    local_updated_at: string
-    local_word_count: number
-    remote_word_count: number
-    server_newer: boolean
-    local_newer: boolean
-    count_mismatch: boolean
-    has_file_content: boolean
-    file_size: number
-    linked_table_id: string
-    table_name: string
 }
 
 const defaultSettings: AppSettings = {
@@ -622,13 +591,6 @@ const defaultSettings: AppSettings = {
     removeBlankLines: false,
     replacementRules: [],
 
-    volcAccessKey: '',
-    volcSecretKey: '',
-    volcAppId: '',
-    onlineHotwordId: '',
-    remoteHotwordUpdatedAt: '',
-    localHotwordUpdatedAt: '',
-
     enableDiagnostics: false,
 
     autoCheckUpdates: true
@@ -645,11 +607,6 @@ export const useSettingsStore = defineStore('settings', () => {
     const settings = ref<AppSettings>({ ...defaultSettings })
     const isLoading = ref(true)
     const saveTimeout = ref<number | null>(null)
-    const hotwordSyncInProgress = ref(false)
-    const hotwordSyncTimer = ref<number | null>(null)
-    const HOTWORD_SYNC_INTERVAL_MS = 5 * 60 * 1000
-    const lastHotwordSyncResult = ref<HotwordSyncResult | null>(null)
-
     let base = knowledgeFields(defaultSettings)
     let applyingRemote = false
     let saves = Promise.resolve()
@@ -740,95 +697,6 @@ export const useSettingsStore = defineStore('settings', () => {
         settings.value[key] = value
     }
 
-    function hasHotwordCredentials() {
-        return Boolean(settings.value.volcAccessKey && settings.value.volcSecretKey && settings.value.volcAppId)
-    }
-
-    // Order this short read with pending saves, but never queue a network request
-    // ahead of user edits. A draft can still be newer than the last saved base.
-    function refreshHotwords(sameTarget: () => boolean) {
-        const refresh = saves.then(async () => {
-            const remote = await invoke<AppSettings>('get_settings')
-            const local = settings.value
-            if (!sameTarget() || local.volcAppId !== remote.volcAppId ||
-                local.volcAccessKey !== remote.volcAccessKey || local.volcSecretKey !== remote.volcSecretKey) return
-            applyingRemote = true
-            try {
-                if (local.dictionaryText === base.dictionaryText) {
-                    local.dictionaryText = remote.dictionaryText
-                    base.dictionaryText = remote.dictionaryText
-                }
-                local.onlineHotwordId = remote.onlineHotwordId
-                local.localHotwordUpdatedAt = remote.localHotwordUpdatedAt
-                local.remoteHotwordUpdatedAt = remote.remoteHotwordUpdatedAt
-            } finally { applyingRemote = false }
-        })
-        saves = refresh.catch(error => { console.error('Failed to refresh hotwords:', error) })
-        return refresh
-    }
-
-    async function runHotwordSync(command: 'sync_hotwords' | 'force_download_hotwords',
-        options: { reason?: string; silent?: boolean }) {
-        if (hotwordSyncInProgress.value) return null
-        if (!hasHotwordCredentials()) {
-            if (options.silent) return null
-            throw new Error('Please configure Volcengine AK, SK, and App ID first.')
-        }
-
-        hotwordSyncInProgress.value = true
-        try {
-            const { volcAccessKey, volcSecretKey, volcAppId, onlineHotwordId } = settings.value
-            const sameTarget = () => settings.value.volcAccessKey === volcAccessKey &&
-                settings.value.volcSecretKey === volcSecretKey && settings.value.volcAppId === volcAppId &&
-                settings.value.onlineHotwordId === onlineHotwordId
-            if (saveTimeout.value !== null) await forceSaveSettings()
-            else await saves
-            if (!sameTarget()) return null
-            // Let the backend see an account switch before the usual 500 ms debounce.
-            const stop = watch(sameTarget, () => {
-                cancelPendingSave()
-                void saveSettings()
-            }, { flush: 'sync', once: true })
-            const result = await invoke<HotwordSyncResult>(command).finally(stop)
-            if (!sameTarget()) return null
-            lastHotwordSyncResult.value = result
-            if (['downloaded', 'created', 'uploaded'].includes(result.status)) {
-                await refreshHotwords(sameTarget)
-            }
-            return result
-        } catch (error) {
-            if (options.silent) {
-                console.error('Hotwords sync failed:', options.reason ?? command, error)
-                return null
-            }
-            throw error
-        } finally {
-            hotwordSyncInProgress.value = false
-        }
-    }
-
-    function syncHotwords(options: { reason?: string; silent?: boolean } = {}) {
-        return runHotwordSync('sync_hotwords', options)
-    }
-
-    function forceDownloadHotwords(options: { silent?: boolean } = {}) {
-        return runHotwordSync('force_download_hotwords', options)
-    }
-
-    function startHotwordSyncScheduler() {
-        if (hotwordSyncTimer.value !== null) return
-        hotwordSyncTimer.value = window.setInterval(() => {
-            syncHotwords({ reason: 'interval', silent: true })
-        }, HOTWORD_SYNC_INTERVAL_MS)
-        syncHotwords({ reason: 'startup', silent: true })
-    }
-
-    function stopHotwordSyncScheduler() {
-        if (hotwordSyncTimer.value === null) return
-        clearInterval(hotwordSyncTimer.value)
-        hotwordSyncTimer.value = null
-    }
-
     return {
         settings,
         isLoading,
@@ -836,12 +704,7 @@ export const useSettingsStore = defineStore('settings', () => {
         saveSettings,
         forceSaveSettings,
         applyKnowledge,
-        updateSetting,
-        syncHotwords,
-        forceDownloadHotwords,
-        lastHotwordSyncResult,
-        startHotwordSyncScheduler,
-        stopHotwordSyncScheduler
+        updateSetting
     }
 })
 

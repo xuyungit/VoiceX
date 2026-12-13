@@ -155,8 +155,6 @@ onMounted(async () => {
   requestAnimationFrame(() => {
     invoke('main_window_ready').catch(() => {})
   })
-  // Online hotword sync disabled — inline hotwords via dictionary are sufficient.
-  // settingsStore.startHotwordSyncScheduler()
 
   // Refresh history/stats when backend signals a new record was persisted.
   unlistenHistory = await listen('history:updated', onHistoryUpdated)
@@ -244,7 +242,6 @@ onBeforeUnmount(() => {
     clearTimeout(historyRefreshTimer)
     historyRefreshTimer = null
   }
-  // settingsStore.stopHotwordSyncScheduler()
 })
 </script>
 

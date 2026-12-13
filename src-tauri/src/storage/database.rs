@@ -1885,62 +1885,18 @@ fn save_settings_from_base_in(
     mut settings: AppSettings,
     base: Option<KnowledgeFields>,
 ) -> Result<AppSettings, StorageError> {
-    let ui_save = base.is_some();
-    update_settings_in(conn, cache, base, |latest, before| {
-        if ui_save {
-            // The UI posts a full snapshot. A queued, unrelated save must not undo
-            // a hotword download that committed after that snapshot was taken.
-            if settings.dictionary_text == before.dictionary_text {
-                settings.dictionary_text.clone_from(&latest.dictionary_text);
-                before.dictionary_text.clone_from(&latest.dictionary_text);
-            }
-            settings.local_hotword_updated_at =
-                if settings.dictionary_text == latest.dictionary_text {
-                    latest.local_hotword_updated_at.clone()
-                } else {
-                    Utc::now().to_rfc3339()
-                };
-            settings
-                .online_hotword_id
-                .clone_from(&latest.online_hotword_id);
-            settings
-                .remote_hotword_updated_at
-                .clone_from(&latest.remote_hotword_updated_at);
-        }
-        *latest = settings;
-        true
-    })
-    .map(|(saved, _)| saved)
-}
-
-/// Apply a completed operation to the latest settings under the database lock.
-/// Returning false skips the entire write, including V2 capture and cache publication.
-pub(crate) fn update_settings_if(
-    edit: impl FnOnce(&mut AppSettings) -> bool,
-) -> Result<(AppSettings, bool), StorageError> {
-    with_db(|conn| update_settings_in(conn, &SETTINGS_CACHE, None, |latest, _| edit(latest)))
-}
-
-fn update_settings_in(
-    conn: &Connection,
-    cache: &SettingsCache,
-    base: Option<KnowledgeFields>,
-    edit: impl FnOnce(&mut AppSettings, &mut KnowledgeFields) -> bool,
-) -> Result<(AppSettings, bool), StorageError> {
-    let tx = conn
-        .unchecked_transaction()?;
-    let mut latest = read_settings_for_update(&tx)?;
+    let tx = conn.unchecked_transaction()?;
+    let latest = read_settings_for_update(&tx)?;
     let mut before = base.unwrap_or_else(|| KnowledgeFields::from(&latest));
-    if !edit(&mut latest, &mut before) {
-        return Ok((latest, false));
+    // A queued full UI snapshot must not overwrite a newer synced dictionary.
+    if settings.dictionary_text == before.dictionary_text {
+        settings.dictionary_text = latest.dictionary_text;
+        before.dictionary_text.clone_from(&settings.dictionary_text);
     }
-    crate::sync_v2::knowledge::capture(&tx, &before, &mut latest)?;
-    write_settings_in(&tx, &latest)?;
-    cache.write_through(latest.clone(), || {
-        tx.commit()
-            .map_err(StorageError::from)
-    })?;
-    Ok((latest, true))
+    crate::sync_v2::knowledge::capture(&tx, &before, &mut settings)?;
+    write_settings_in(&tx, &settings)?;
+    cache.write_through(settings.clone(), || tx.commit().map_err(StorageError::from))?;
+    Ok(settings)
 }
 
 pub(crate) fn write_settings_in(
@@ -2705,119 +2661,42 @@ mod tests {
     }
 
     #[test]
-    fn delayed_hotwords_and_queued_settings_save_preserve_each_other() {
-        use crate::sync_v2::{knowledge, store};
-        use voicex_sync_protocol::SyncDomain;
-
-        for dictionary_sync in [None, Some(false), Some(true)] {
-            let conn = Connection::open_in_memory().unwrap();
-            migrate_schema(&conn).unwrap();
-            let cache = SettingsCache::new();
-            let mut settings = AppSettings {
-                max_recording_minutes: 5,
-                dictionary_text: "initial".into(),
-                ..Default::default()
-            };
-            write_settings_in(&conn, &settings).unwrap();
-            if let Some(enabled) = dictionary_sync {
-                store::upsert_sync_space_tx(
-                    &conn,
-                    "s",
-                    "test",
-                    "https://test.invalid",
-                    "srv",
-                    "acct",
-                    "device",
-                    false,
-                    false,
-                    None,
-                    true,
-                )
-                .unwrap();
-                knowledge::set_enabled(&conn, "s", SyncDomain::Dictionary, enabled).unwrap();
-            }
-            let count_ops = || {
-                conn.query_row("SELECT COUNT(*) FROM sync_outbox_ops", [], |r| {
-                    r.get::<_, u32>(0)
-                })
-                .unwrap()
-            };
-            let base = knowledge::KnowledgeFields::from(&settings);
-            let finish_download = || {
-                update_settings_in(&conn, &cache, None, |latest, _| {
-                    latest.online_hotword_id = "table".into();
-                    latest.remote_hotword_updated_at = "server-version".into();
-                    latest.dictionary_text = "remote".into();
-                    true
-                })
-            };
-            settings.max_recording_minutes = 10;
-            save_settings_from_base_in(&conn, &cache, settings.clone(), Some(base.clone()))
-                .unwrap();
-            let initial_ops = count_ops();
-            let (saved, applied) = finish_download().unwrap();
-            assert!(applied);
-            assert_eq!(saved.max_recording_minutes, 10);
-            assert_eq!(cache.get().unwrap().max_recording_minutes, 10);
-            let after_download = count_ops();
-            assert_eq!(after_download > initial_ops, dictionary_sync == Some(true));
-
-            // A second save was already queued with the pre-download dictionary.
-            settings.ui_theme = "dark".into();
-            save_settings_from_base_in(&conn, &cache, settings, Some(base)).unwrap();
-            let saved = read_settings_for_update(&conn).unwrap();
-            assert_eq!(saved.dictionary_text, "remote");
-            assert_eq!(saved.online_hotword_id, "table");
-            assert_eq!(saved.remote_hotword_updated_at, "server-version");
-            assert_eq!(saved.ui_theme, "dark");
-            assert_eq!(cache.get().unwrap().dictionary_text, "remote");
-            assert_eq!(
-                count_ops(),
-                after_download,
-                "must not replay remote changes"
-            );
-
-            let base = KnowledgeFields::from(&saved);
-            let mut draft = saved;
-            draft.dictionary_text = "draft".into();
-            let edited = save_settings_from_base_in(&conn, &cache, draft, Some(base)).unwrap();
-            assert_eq!(edited.dictionary_text, "draft");
-            assert!(!edited.local_hotword_updated_at.is_empty());
-            assert_eq!(count_ops() > after_download, dictionary_sync == Some(true));
-            let saved = save_settings_from_base_in(
-                &conn,
-                &cache,
-                edited.clone(),
-                Some(KnowledgeFields::from(&edited)),
-            )
-            .unwrap();
-            assert_eq!(
-                saved.local_hotword_updated_at,
-                edited.local_hotword_updated_at
-            );
-        }
-    }
-
-    #[test]
-    fn cancelled_or_failed_settings_edit_never_publishes_to_cache() {
+    fn queued_settings_save_preserves_a_newer_dictionary_and_accepts_local_edits() {
         let conn = Connection::open_in_memory().unwrap();
         migrate_schema(&conn).unwrap();
         let cache = SettingsCache::new();
-        let initial = AppSettings::default();
-        save_settings_from_base_in(&conn, &cache, initial, None).unwrap();
+        let mut draft = AppSettings::default();
+        let base = KnowledgeFields::from(&draft);
+        let mut remote = draft.clone();
+        remote.dictionary_text = "synced".into();
+        write_settings_in(&conn, &remote).unwrap();
+
+        draft.ui_theme = "dark".into();
+        let mut saved = save_settings_from_base_in(&conn, &cache, draft, Some(base)).unwrap();
+        assert_eq!(saved.dictionary_text, "synced");
+        assert_eq!(saved.ui_theme, "dark");
+
+        let base = KnowledgeFields::from(&saved);
+        saved.dictionary_text = "edited".into();
+        save_settings_from_base_in(&conn, &cache, saved, Some(base)).unwrap();
+        assert_eq!(read_settings_for_update(&conn).unwrap().dictionary_text, "edited");
+    }
+
+    #[test]
+    fn failed_settings_save_never_publishes_to_cache() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate_schema(&conn).unwrap();
+        let cache = SettingsCache::new();
+        save_settings_from_base_in(&conn, &cache, AppSettings::default(), None).unwrap();
         let snapshot = cache.get().unwrap();
-        let (_, applied) = update_settings_in(&conn, &cache, None, |_, _| false).unwrap();
-        assert!(!applied);
         conn.execute_batch(
             "CREATE TRIGGER refuse BEFORE UPDATE ON user_config
             BEGIN SELECT RAISE(ABORT, 'test write error'); END;",
         )
         .unwrap();
-        let attempt = update_settings_in(&conn, &cache, None, |latest, _| {
-            latest.dictionary_text = "failed".into();
-            true
-        });
-        assert!(attempt.is_err());
+        let mut draft = (*snapshot).clone();
+        draft.dictionary_text = "failed".into();
+        assert!(save_settings_from_base_in(&conn, &cache, draft, None).is_err());
         assert!(Arc::ptr_eq(&snapshot, &cache.get().unwrap()));
         assert_eq!(
             read_settings_for_update(&conn).unwrap().dictionary_text,
