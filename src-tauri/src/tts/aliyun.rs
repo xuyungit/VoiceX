@@ -503,13 +503,15 @@ impl CloudProvider for AliyunBackend {
             .map(|(index, piece)| SentPiece::new(index, piece, caption_limit.zip(timeline.clone())))
             .collect();
 
+        let client = cloud_http_client().map_err(TtsError::Backend)?;
         let tx = cloud_playback::start_mp3(&read, &token, sample_rate, gain, prebuffer)?;
         tauri::async_runtime::spawn(async move {
             for piece in pieces.iter() {
                 let Some(piece_tx) = CloudRead::open_piece(&tx, &token) else {
                     break;
                 };
-                let outcome = stream_audio_with_retry(
+                let outcome = stream_audio(
+                    &client,
                     &config.api_key,
                     spec,
                     &Synthesis {
@@ -552,11 +554,13 @@ pub(crate) async fn render(
     let instruction = instruction_for(spec, &config);
     let (split_limit, _) = piece_plan(spec, request.piece_limit);
     let written = split_for_backend(&request.text, split_limit);
+    let client = cloud_http_client()?;
     let total = written.len();
     for (index, raw) in written.iter().enumerate() {
         let piece = SentPiece::new(index, raw, None);
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
-        let outcome = stream_audio_with_retry(
+        let outcome = stream_audio(
+            &client,
             &config.api_key,
             spec,
             &Synthesis {
@@ -766,7 +770,8 @@ impl<'a> ChunkReader<'a> {
 /// `Ok(true)` means the piece completed and the caller may stream the next
 /// one; `Ok(false)` means the read was cancelled or the decoder hung up, so
 /// further pieces would only bill text nobody hears.
-async fn stream_audio_with_retry(
+async fn stream_audio(
+    client: &reqwest::Client,
     api_key: &str,
     spec: &ModelSpec,
     synthesis: &Synthesis<'_>,
@@ -775,26 +780,25 @@ async fn stream_audio_with_retry(
     token: &CancelToken,
 ) -> Result<bool, String> {
     retry_cloud_stream("aliyun", token, || {
-        stream_audio(api_key, spec, synthesis, tx, captions, token)
+        let request = client
+            .post(format!("{HOST}{}", spec.path))
+            .header("Authorization", format!("Bearer {api_key}"))
+            // Without this the service synthesizes the whole text before replying,
+            // which for a long selection takes minutes rather than seconds.
+            .header("X-DashScope-SSE", "enable")
+            .json(&(spec.build_body)(spec.id, synthesis));
+        stream_response(request, captions, tx, token)
     })
     .await
 }
 
-async fn stream_audio(
-    api_key: &str,
-    spec: &ModelSpec,
-    synthesis: &Synthesis<'_>,
-    tx: &Sender<Vec<u8>>,
+async fn stream_response(
+    request: reqwest::RequestBuilder,
     captions: Option<&CaptionFeed>,
+    tx: &Sender<Vec<u8>>,
     token: &CancelToken,
 ) -> Result<bool, CloudStreamError> {
-    let response = cloud_http_client()?
-        .post(format!("{HOST}{}", spec.path))
-        .header("Authorization", format!("Bearer {api_key}"))
-        // Without this the service synthesizes the whole text before replying,
-        // which for a long selection takes minutes rather than seconds.
-        .header("X-DashScope-SSE", "enable")
-        .json(&(spec.build_body)(spec.id, synthesis))
+    let response = request
         .send()
         .await
         .map_err(CloudStreamError::request)?;
@@ -1583,6 +1587,7 @@ mod tests {
 
             let started = Instant::now();
             let outcome = tauri::async_runtime::block_on(stream_audio(
+                &cloud_http_client().unwrap(),
                 &api_key,
                 spec,
                 &Synthesis {
@@ -1715,6 +1720,7 @@ mod tests {
                 let drain = thread::spawn(move || rx.iter().count());
 
                 let outcome = tauri::async_runtime::block_on(stream_audio(
+                    &cloud_http_client().unwrap(),
                     &api_key,
                     spec,
                     &Synthesis {

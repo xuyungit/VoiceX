@@ -169,6 +169,7 @@ impl CloudProvider for MimoBackend {
             piece_limit_for(request.piece_limit, MAX_CHARS),
         );
 
+        let client = cloud_http_client().map_err(TtsError::Backend)?;
         let tx = read.spawn(
             &token,
             "voicex-tts-cloud",
@@ -180,7 +181,8 @@ impl CloudProvider for MimoBackend {
                 let Some(piece_tx) = CloudRead::open_piece(&tx, &token) else {
                     break;
                 };
-                let outcome = stream_audio_with_retry(
+                let outcome = stream_audio(
+                    &client,
                     &config.api_key,
                     &build_body(piece, &voice, &config.instruction),
                     &piece_tx,
@@ -212,12 +214,20 @@ pub(crate) async fn render(
     require_api_key(&config.api_key)?;
     let voice = voice_for(request);
     let pieces = split_for_backend(&request.text, piece_limit_for(request.piece_limit, MAX_CHARS));
+    let client = cloud_http_client()?;
     let total = pieces.len();
     for (index, piece) in pieces.iter().enumerate() {
         let body = build_render_body(piece, &voice, &config.instruction);
-        let bytes = retry_cloud_request("mimo", token, || fetch_mp3(&config.api_key, &body))
-            .await?
-            .ok_or_else(|| "cancelled".to_string())?;
+        let bytes = retry_cloud_request("mimo", token, || async {
+            let response = synthesize(&client, &config.api_key, &body).await?;
+            let payload = response
+                .bytes()
+                .await
+                .map_err(|err| CloudStreamError::stream(err, false))?;
+            parse_render_response(&payload).map_err(|err| CloudStreamError::response(err, false))
+        })
+        .await?
+        .ok_or_else(|| "cancelled".to_string())?;
         sink(index, total, piece, bytes)?;
     }
     Ok(())
@@ -261,9 +271,14 @@ fn build_body_with_format(
     })
 }
 
-async fn fetch_mp3(api_key: &str, body: &Value) -> Result<Vec<u8>, CloudStreamError> {
-    let response = cloud_http_client()?
+async fn synthesize(
+    client: &reqwest::Client,
+    api_key: &str,
+    body: &Value,
+) -> Result<reqwest::Response, CloudStreamError> {
+    let response = client
         .post(ENDPOINT)
+        // Both streaming PCM and file rendering accept bearer authentication.
         .header("Authorization", format!("Bearer {api_key}"))
         .json(body)
         .send()
@@ -276,11 +291,7 @@ async fn fetch_mp3(api_key: &str, body: &Value) -> Result<Vec<u8>, CloudStreamEr
         return Err(CloudStreamError::http(status, describe_failure(&detail)));
     }
 
-    let payload = response
-        .bytes()
-        .await
-        .map_err(|err| CloudStreamError::stream(err, false))?;
-    parse_render_response(&payload).map_err(|err| CloudStreamError::response(err, false))
+    Ok(response)
 }
 
 fn parse_render_response(payload: &[u8]) -> Result<Vec<u8>, String> {
@@ -312,38 +323,25 @@ fn parse_render_response(payload: &[u8]) -> Result<Vec<u8>, String> {
 /// `Ok(true)` means the piece completed and the caller may stream the next
 /// one; `Ok(false)` means the read was cancelled or the decoder hung up, so
 /// further pieces would only bill text nobody hears.
-async fn stream_audio_with_retry(
+async fn stream_audio(
+    client: &reqwest::Client,
     api_key: &str,
     body: &Value,
     tx: &Sender<Vec<u8>>,
     token: &CancelToken,
 ) -> Result<bool, String> {
-    retry_cloud_stream("mimo", token, || stream_audio(api_key, body, tx, token)).await
+    retry_cloud_stream("mimo", token, || async {
+        let response = synthesize(client, api_key, body).await?;
+        stream_response(response, tx, token).await
+    })
+    .await
 }
 
-async fn stream_audio(
-    api_key: &str,
-    body: &Value,
+async fn stream_response(
+    response: reqwest::Response,
     tx: &Sender<Vec<u8>>,
     token: &CancelToken,
 ) -> Result<bool, CloudStreamError> {
-    let response = cloud_http_client()?
-        .post(ENDPOINT)
-        // The docs show an `api-key` header; the service accepts both it and
-        // the standard bearer form. Bearer matches the MiMo ASR client, so a
-        // key that works for one provably works for the other.
-        .header("Authorization", format!("Bearer {api_key}"))
-        .json(body)
-        .send()
-        .await
-        .map_err(CloudStreamError::request)?;
-
-    let status = response.status();
-    if !status.is_success() {
-        let detail = response.text().await.unwrap_or_default();
-        return Err(CloudStreamError::http(status, describe_failure(&detail)));
-    }
-
     let mut stream = response.bytes_stream();
     let mut pending = Vec::<u8>::new();
     let mut audio_emitted = false;
@@ -668,6 +666,7 @@ mod tests {
 
         let started = Instant::now();
         let outcome = tauri::async_runtime::block_on(stream_audio(
+            &cloud_http_client().unwrap(),
             &api_key,
             &build_body(text, default_voice(), ""),
             &tx,
@@ -717,6 +716,7 @@ mod tests {
             let drain = thread::spawn(move || rx.iter().count());
 
             let outcome = tauri::async_runtime::block_on(stream_audio(
+                &cloud_http_client().unwrap(),
                 &api_key,
                 &build_body("测试。", id, ""),
                 &tx,

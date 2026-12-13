@@ -250,7 +250,7 @@ impl CloudProvider for AzureBackend {
             piece_limit_for(request.piece_limit, piece_chars_for(speed)),
         );
 
-        let client = cloud_http_client().map_err(|e| TtsError::Backend(e.into_detail()))?;
+        let client = cloud_http_client().map_err(TtsError::Backend)?;
         let tx = cloud_playback::start_mp3(&read, &token, sample_rate, gain, prebuffer)?;
         tauri::async_runtime::spawn(async move {
             for piece in pieces.iter() {
@@ -294,7 +294,7 @@ pub(crate) async fn render(
         &request.text,
         piece_limit_for(request.piece_limit, piece_chars_for(speed)),
     );
-    let client = cloud_http_client().map_err(CloudStreamError::into_detail)?;
+    let client = cloud_http_client()?;
     let total = pieces.len();
     for (index, piece) in pieces.iter().enumerate() {
         let (tx, rx) = mpsc::channel::<Vec<u8>>();

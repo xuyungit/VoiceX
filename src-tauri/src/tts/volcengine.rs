@@ -225,13 +225,15 @@ impl CloudProvider for VolcengineBackend {
             piece_limit_for(request.piece_limit, config.model.max_chars()),
         );
 
+        let client = cloud_http_client().map_err(TtsError::Backend)?;
         let tx = cloud_playback::start_mp3(&read, &token, sample_rate, gain, prebuffer)?;
         tauri::async_runtime::spawn(async move {
             for piece in pieces.iter() {
                 let Some(piece_tx) = CloudRead::open_piece(&tx, &token) else {
                     break;
                 };
-                let outcome = stream_audio_with_retry(
+                let outcome = stream_audio(
+                    &client,
                     &config,
                     piece,
                     &speaker,
@@ -268,10 +270,12 @@ pub(crate) async fn render(
         &request.text,
         piece_limit_for(request.piece_limit, config.model.max_chars()),
     );
+    let client = cloud_http_client()?;
     let total = pieces.len();
     for (index, piece) in pieces.iter().enumerate() {
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
-        let outcome = stream_audio_with_retry(
+        let outcome = stream_audio(
+            &client,
             &config,
             piece,
             &speaker,
@@ -293,7 +297,8 @@ pub(crate) async fn render(
 /// one; `Ok(false)` means the read was cancelled or the decoder hung up, so
 /// further pieces would only bill text nobody hears.
 #[allow(clippy::too_many_arguments)]
-async fn stream_audio_with_retry(
+async fn stream_audio(
+    client: &reqwest::Client,
     config: &VolcengineConfig,
     text: &str,
     speaker: &str,
@@ -303,48 +308,43 @@ async fn stream_audio_with_retry(
     token: &CancelToken,
 ) -> Result<bool, String> {
     retry_cloud_stream("volcengine", token, || {
-        stream_audio(config, text, speaker, sample_rate, speech_rate, tx, token)
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let request = match config.model {
+            SeedTtsModel::V2 => client
+                .post(ENDPOINT)
+                .header("X-Api-Resource-Id", &config.resource_id)
+                .header("X-Api-Request-Id", &request_id)
+                .json(&RequestBody {
+                    user: User { uid: "voicex" },
+                    req_params: ReqParams {
+                        text,
+                        speaker,
+                        audio_params: AudioParams {
+                            format: "mp3",
+                            sample_rate,
+                            speech_rate,
+                            loudness_rate: 0,
+                        },
+                    },
+                }),
+            SeedTtsModel::V3 => {
+                seed3::request(client, config, text, speaker, sample_rate, speech_rate)
+                    .header("X-Request-Id", &request_id)
+            }
+        }
+        .header("X-Api-Key", &config.api_key);
+        stream_response(request, config.model, tx, token)
     })
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn stream_audio(
-    config: &VolcengineConfig,
-    text: &str,
-    speaker: &str,
-    sample_rate: u32,
-    speech_rate: i32,
+async fn stream_response(
+    request: reqwest::RequestBuilder,
+    model: SeedTtsModel,
     tx: &Sender<Vec<u8>>,
     token: &CancelToken,
 ) -> Result<bool, CloudStreamError> {
-    let client = cloud_http_client()?;
-    let request_id = uuid::Uuid::new_v4().to_string();
-    let request = match config.model {
-        SeedTtsModel::V2 => client
-            .post(ENDPOINT)
-            .header("X-Api-Resource-Id", &config.resource_id)
-            .header("X-Api-Request-Id", &request_id)
-            .json(&RequestBody {
-                user: User { uid: "voicex" },
-                req_params: ReqParams {
-                    text,
-                    speaker,
-                    audio_params: AudioParams {
-                        format: "mp3",
-                        sample_rate,
-                        speech_rate,
-                        loudness_rate: 0,
-                    },
-                },
-            }),
-        SeedTtsModel::V3 => {
-            seed3::request(&client, config, text, speaker, sample_rate, speech_rate)
-                .header("X-Request-Id", &request_id)
-        }
-    };
     let response = request
-        .header("X-Api-Key", &config.api_key)
         .send()
         .await
         .map_err(CloudStreamError::request)?;
@@ -352,13 +352,13 @@ async fn stream_audio(
     let status = response.status();
     if !status.is_success() {
         let body = response.text().await.unwrap_or_default();
-        let detail = match config.model {
+        let detail = match model {
             SeedTtsModel::V3 => seed3::error_detail(&body),
             SeedTtsModel::V2 => first_line(&body),
         };
         return Err(CloudStreamError::http(status, detail));
     }
-    read_events(response.bytes_stream(), config.model, tx, token).await
+    read_events(response.bytes_stream(), model, tx, token).await
 }
 
 enum Event {
@@ -647,6 +647,7 @@ mod tests {
 
         let started = Instant::now();
         let outcome = tauri::async_runtime::block_on(stream_audio(
+            &cloud_http_client().unwrap(),
             &config,
             text,
             config.model.default_speaker(),

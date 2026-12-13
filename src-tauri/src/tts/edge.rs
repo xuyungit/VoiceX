@@ -196,8 +196,7 @@ struct VoiceRecord {
 }
 async fn fetch_voices(clock: &EdgeClock) -> Result<Vec<TtsVoice>, String> {
     for attempt in 0..2 {
-        let response = cloud_http_client()
-            .map_err(|e| e.to_string())?
+        let response = cloud_http_client()?
             .get(format!(
                 "https://{BASE_URL}/{VOICE_LIST_PATH}?{}",
                 auth_query(clock)
