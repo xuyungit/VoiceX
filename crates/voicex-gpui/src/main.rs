@@ -2,6 +2,29 @@
 mod audio;
 mod dictation;
 mod hud;
+mod output;
+use output as input_host;
+#[path = "../../../src-tauri/src/foreground_app.rs"]
+#[allow(dead_code, unused_imports)]
+mod foreground_app;
+#[path = "../../../src-tauri/src/injector/mod.rs"]
+#[allow(dead_code, unused_imports)]
+mod injector;
+#[cfg(target_os = "macos")]
+#[path = "../../../src-tauri/src/mac_main_thread.rs"]
+mod mac_main_thread;
+#[cfg(target_os = "macos")]
+#[path = "../../../src-tauri/src/mac_modifier_sample.rs"]
+#[allow(dead_code)]
+mod mac_modifiers;
+#[cfg(target_os = "macos")]
+#[path = "../../../src-tauri/src/mac_pasteboard.rs"]
+#[allow(dead_code)]
+mod mac_pasteboard;
+#[cfg(target_os = "macos")]
+mod mac_ax {
+    pub(crate) use crate::platform::macos::accessibility_allowed as is_process_trusted;
+}
 mod platform;
 mod replay;
 mod session;
@@ -9,6 +32,10 @@ mod shell;
 mod theme;
 mod trace;
 mod tray;
+#[cfg(any(windows, test))]
+#[path = "../../../src-tauri/src/win_clipboard.rs"]
+#[allow(dead_code)]
+mod win_clipboard;
 
 use audio::Command;
 use dictation::{History, Input, Job};
@@ -44,6 +71,7 @@ enum Event {
     EnableHotkey,
     Captured(u64, Audio),
     Recognized(u64, Box<HistoryRecord>),
+    Delivered(u64, Box<HistoryRecord>, injector::InjectionOutcome),
     History(History),
     Delete(String),
     Copy(String),
@@ -89,9 +117,11 @@ struct Lab {
     hotkey: session::Hotkey,
     style_changed: bool,
     testing: bool,
+    test_audio: Option<PathBuf>,
     replay: Option<Arc<AtomicBool>>,
     style: Style,
     target: Option<(u32, usize)>,
+    auto_type: bool,
 }
 impl Lab {
     fn status(&self, text: impl Into<String>, cx: &mut App) {
@@ -125,9 +155,8 @@ impl Lab {
             cx.notify();
         })
     }
-
     fn start(&mut self, at: Instant, source: Source, cx: &mut App) -> anyhow::Result<()> {
-        let live = source.uses_microphone();
+        let live = source.uses_microphone() && self.test_audio.is_none();
         if !matches!(
             self.session.stage(),
             Stage::Idle | Stage::Active(Source::Preview)
@@ -164,7 +193,8 @@ impl Lab {
         );
         self.target = platform::target();
         trace::mark(id, format!("target {:?}", self.target));
-        if matches!(source, Source::Hold | Source::Meter) && self.target.is_none() {
+        self.auto_type = source == Source::Hold;
+        if source == Source::Meter && self.target.is_none() {
             self.session.end(id);
             self.clear_hud(id, cx)?;
             self.status("无法读取前台目标，录音未启动", cx);
@@ -204,6 +234,8 @@ impl Lab {
             self.status("正在打开默认输入设备", cx);
             self.worker
                 .send(Command::Start(id, levels, source.keeps_samples()))?;
+        } else if source == Source::Hold {
+            self.status("正在测试 F8 · 合成音频", cx);
         } else if source == Source::File {
             self.status("正在本机识别文件", cx);
         } else {
@@ -242,7 +274,14 @@ impl Lab {
     }
     fn finish_input(&mut self, source: Source, cx: &mut App) -> anyhow::Result<()> {
         if self.session.finish_input(source) {
-            self.worker.send(Command::Finish(self.session.epoch()))?;
+            let id = self.session.epoch();
+            if let Some(path) = &self.test_audio {
+                if self.session.input_closed(id) {
+                    self.recognize(id, Input::File(path.clone()))?;
+                }
+            } else {
+                self.worker.send(Command::Finish(id))?;
+            }
             self.hud.update(cx, |v, _, cx| {
                 v.state.mode = HudMode::Recognizing;
                 v.state.opening_silence_device = None;
@@ -257,6 +296,59 @@ impl Lab {
         if let (Some(jobs), Some(cancel)) = (&self.jobs, self.session.recognition(id)) {
             jobs.send(Job::Recognize(id, input, cancel))?;
         }
+        Ok(())
+    }
+    fn publish(
+        &mut self,
+        seq: u64,
+        row: Box<HistoryRecord>,
+        delivery: injector::InjectionOutcome,
+        cx: &mut App,
+    ) -> anyhow::Result<()> {
+        use unicode_segmentation::UnicodeSegmentation;
+        self.session.end(seq);
+        let status = match delivery {
+            injector::InjectionOutcome::Dispatched => {
+                trace::mark(seq, "input_sent");
+                "文字已发送 · 请在目标应用确认".to_string()
+            }
+            injector::InjectionOutcome::ClipboardSnapshotRefused => {
+                "无法备份剪贴板，听写已存入历史记录".to_string()
+            }
+            injector::InjectionOutcome::Failed => "文字未能完整输入，已保存到历史记录".to_string(),
+            injector::InjectionOutcome::NotAttempted => "识别完成 · 可在历史中复制文字".to_string(),
+        };
+        let notice = delivery.failure_notice();
+        if let Some(code) = notice {
+            trace::mark(seq, code);
+        }
+        self.hud.update(cx, |v, _, cx| {
+            if notice.is_some() {
+                v.state.mode = HudMode::Error;
+                v.state.error_message = status.clone();
+            } else {
+                v.state.mode = HudMode::Idle;
+                v.state.batch_preview_visible = true;
+                v.state.partial_text = row.text.graphemes(true).take(160).collect();
+                v.state.committed_chars = v.state.partial_text.graphemes(true).count();
+            }
+            cx.notify();
+        })?;
+        self.later(
+            if notice.is_some() { 2700 } else { 1800 },
+            Event::Dismiss(seq),
+            cx,
+        );
+        self.shell.update(cx, |s, cx| {
+            s.pending = Some((*row).clone());
+            s.confirm_delete = None;
+            s.scroll.set_offset(Default::default());
+            cx.notify();
+        });
+        if let Some(jobs) = &self.jobs {
+            jobs.send(Job::Save(row))?;
+        }
+        self.status(status, cx);
         Ok(())
     }
     fn handle(&mut self, event: Event, cx: &mut App) -> anyhow::Result<bool> {
@@ -337,7 +429,9 @@ impl Lab {
                         #[cfg(target_os = "macos")]
                         if !platform::macos::accessibility_allowed() {
                             self.status("请在「辅助功能」中允许 VoiceX Lab，重启后再启用 F8", cx);
-                            cx.open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
+                            if !self.testing {
+                                cx.open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
+                            }
                             return Ok(false);
                         }
                         self.hook_installed =
@@ -348,7 +442,7 @@ impl Lab {
                     trace::mark(0, format!("exclusive_f8 {}", self.hotkey.enabled()));
                     self.status(
                         if self.hotkey.enabled() {
-                            "已独占 F8 · 按住说话，松开识别，Esc 取消"
+                            "已独占 F8 · 松开后识别，写入届时聚焦的输入框 · Esc 取消"
                         } else {
                             "F8 已关闭"
                         },
@@ -406,28 +500,19 @@ impl Lab {
             Event::Captured(seq, audio) if self.session.input_closed(seq) => {
                 self.recognize(seq, Input::Mic(audio))?;
             }
-            Event::Recognized(seq, row) if self.session.recognition(seq).is_some() => {
+            Event::Recognized(seq, row) if let Some(cancel) = self.session.recognition(seq) => {
                 trace::mark(seq, "asr_result");
-                self.session.end(seq);
-                self.hud.update(cx, |v, _, cx| {
-                    use unicode_segmentation::UnicodeSegmentation;
-                    v.state.mode = HudMode::Idle;
-                    v.state.batch_preview_visible = true;
-                    v.state.partial_text = row.text.graphemes(true).take(160).collect();
-                    v.state.committed_chars = v.state.partial_text.graphemes(true).count();
-                    cx.notify();
-                })?;
-                self.later(1800, Event::Dismiss(seq), cx);
-                self.shell.update(cx, |s, cx| {
-                    s.pending = Some((*row).clone());
-                    s.confirm_delete = None;
-                    s.scroll.set_offset(Default::default());
-                    cx.notify();
-                });
-                if let Some(jobs) = &self.jobs {
-                    jobs.send(Job::Save(row))?;
+                if self.auto_type
+                    && let Some(jobs) = &self.jobs
+                {
+                    self.status("正在输入文字 · Esc 取消", cx);
+                    jobs.send(Job::Deliver(seq, row, cancel))?;
+                } else {
+                    self.publish(seq, row, injector::InjectionOutcome::NotAttempted, cx)?;
                 }
-                self.status("识别完成 · 可在历史中复制文字", cx);
+            }
+            Event::Delivered(seq, row, result) if self.session.recognition(seq).is_some() => {
+                self.publish(seq, row, result, cx)?;
             }
             Event::History(history) => {
                 let saved = !history.rows.is_empty();
@@ -725,17 +810,32 @@ fn main() -> anyhow::Result<()> {
         .cloned()
         .unwrap_or_default();
     let manual = mode.is_empty();
-    let testing = has("--dictation-test");
+    let input_test = has("--input-test");
+    let testing = has("--dictation-test") || input_test;
     let interactive = manual && !live;
     anyhow::ensure!(!testing || interactive, "请单独运行 --dictation-test");
-    let start_hotkey = has("--dictate") && interactive && !testing;
+    let start_hotkey = input_test || (has("--dictate") && interactive && !testing);
     let test_dir = testing.then(tempfile::tempdir).transpose()?;
     let root = test_dir.as_ref().map_or(lab_dir, |dir| dir.path().into());
-    let test_speech = if testing {
+    let mut test_speech = if testing {
         Some(PathBuf::from(std::env::var("LAB_SPEECH")?))
     } else {
         None
     };
+    let test_editor = if input_test {
+        anyhow::ensure!(
+            hidden && !has("--dictation-test"),
+            "单独运行 --hidden --input-test"
+        );
+        let pid = std::env::var("LAB_EDITOR_PID")?.parse::<u32>()?;
+        anyhow::ensure!(pid > 0 && pid <= i32::MAX as u32, "需要测试编辑器 PID");
+        anyhow::ensure!(cfg!(target_os = "macos"), "输入测试只支持 macOS 测试编辑器");
+        Some((pid, test_speech.take().unwrap()))
+    } else {
+        None
+    };
+    #[cfg(target_os = "macos")]
+    output::install(test_editor.as_ref().map(|e| e.0));
     let resources = dictation::resources()?;
     trace::mark(
         0,
@@ -852,6 +952,7 @@ fn main() -> anyhow::Result<()> {
                     workers: 1 + usize::from(jobs.is_some()),
                     jobs,
                     testing,
+                    test_audio: test_editor.map(|(_, path)| path),
                     hook_installed: live,
                     hotkey: session::Hotkey::default(),
                     style_changed: false,
@@ -864,6 +965,7 @@ fn main() -> anyhow::Result<()> {
                     replay: None,
                     style: Style::Enhanced,
                     target: None,
+                    auto_type: false,
                 };
                 if live {
                     lab.hotkey.enable(true);
@@ -875,6 +977,8 @@ fn main() -> anyhow::Result<()> {
                 if let Some(path) = test_speech {
                     let _ = bus.try_send(Event::Import(path));
                     cx.update(|cx| lab.later(60000, Event::Quit, cx));
+                } else if input_test {
+                    cx.update(|cx| lab.later(18000, Event::Quit, cx));
                 }
                 // In the two-press load trial, leave the list stationary until the
                 // first release. Log the requested workload separately from HUD events.
@@ -904,7 +1008,7 @@ fn main() -> anyhow::Result<()> {
                 let checked = cx
                     .background_executor()
                     .spawn(async move {
-                        let result = dictation::verify_fixture(dir.path());
+                        let result = dictation::verify_fixture(dir.path(), input_test);
                         dir.close()?;
                         result
                     })

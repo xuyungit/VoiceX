@@ -1,6 +1,6 @@
 //! No UI or audio callbacks on this thread. Recognition returns a candidate;
 //! only the UI session owner may accept it and enqueue the database commit.
-use crate::{Bus, Event, trace};
+use crate::{Bus, Event, output, trace};
 use crossbeam_channel::{RecvTimeoutError, Sender};
 use std::{
     path::{Path, PathBuf},
@@ -15,6 +15,7 @@ pub enum Input {
     File(PathBuf),
 }
 pub enum Job {
+    Deliver(u64, Box<HistoryRecord>, Cancel),
     Recognize(u64, Input, Cancel),
     Save(Box<HistoryRecord>),
     Style(&'static str),
@@ -90,7 +91,7 @@ fn snapshot(db: &Database) -> anyhow::Result<History> {
     Ok(History { rows, totals })
 }
 
-pub fn verify_fixture(root: &Path) -> anyhow::Result<()> {
+pub fn verify_fixture(root: &Path, injected: bool) -> anyhow::Result<()> {
     let db = open_lab(root)?;
     let history = snapshot(&db)?;
     let expected = std::env::var("LAB_EXPECT")?;
@@ -101,6 +102,11 @@ pub fn verify_fixture(root: &Path) -> anyhow::Result<()> {
             && history.rows[0].audio_path.is_none()
             && history.totals.total_recording_count == 1,
         "unexpected transcript or totals"
+    );
+    let row = &history.rows[0];
+    anyhow::ensure!(
+        row.target_app_key.is_some() == injected && row.target_app_platform.is_some() == injected,
+        "unexpected injection target in history"
     );
     db.close()?;
     Ok(())
@@ -130,6 +136,14 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
             let _ = bus.try_send(event);
         };
         let db = open_lab(&root);
+        let settings = db
+            .as_ref()
+            .map_err(|e| e.to_string())
+            .and_then(|db| db.get_settings().map_err(|e| e.to_string()))
+            .map(output::Settings::from);
+        if let Err(error) = &settings {
+            send(Event::StorageError(format!("无法加载 Lab 设置 · {error}")));
+        }
         let refresh = || match db
             .as_ref()
             .map_err(|e| e.to_string())
@@ -160,6 +174,13 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
             };
             match job {
                 Job::Quit => break,
+                Job::Deliver(id, mut row, cancel) => {
+                    let result = match &settings {
+                        Ok(settings) => output::deliver(id, &mut row, cancel, settings),
+                        Err(_) => crate::injector::InjectionOutcome::Failed,
+                    };
+                    send(Event::Delivered(id, row, result));
+                }
                 Job::Recognize(id, input, cancel) => {
                     if cancel.is_cancelled() {
                         continue;
@@ -247,7 +268,7 @@ mod tests {
         send(Job::Quit);
         assert!(matches!(next(), Event::History(h) if h.rows.len() == 1 && h.rows[0].id == id));
         assert!(matches!(next(), Event::DictationReleased));
-        verify_fixture(root.path()).unwrap();
+        verify_fixture(root.path(), false).unwrap();
     }
 
     #[test]

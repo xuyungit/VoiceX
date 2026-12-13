@@ -45,7 +45,7 @@ impl Shell {
                 "等待全局热键".into()
             } else {
                 if interactive {
-                    "点击开始听写，或导入 16 位 PCM WAV 文件".into()
+                    "按钮和文件只存历史 · 启用 F8 将独占该键，并自动输入到当前光标处".into()
                 } else {
                     "就绪".into()
                 }
@@ -386,7 +386,7 @@ impl Shell {
                                     .rounded_md()
                                     .bg(rgb(0x233450))
                                     .text_color(rgb(0x99c4ff))
-                                    .child("LAB"),
+                                    .child(concat!("LAB ", env!("CARGO_PKG_VERSION"))),
                             ),
                     )
                     .child(
@@ -528,12 +528,9 @@ impl Shell {
                                         .text_color(rgb(0xc6d1e1))
                                         .child("听写结果会显示在这里"),
                                 )
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(rgb(0x93a2bb))
-                                        .child("开启 F8 后，按住说话，松开识别。按 Esc 取消。"),
-                                ),
+                                .child(div().text_sm().text_color(rgb(0x93a2bb)).child(
+                                    "开启 F8 后按住说话，文字将写入识别完成时聚焦的输入框。",
+                                )),
                         )
                     })
                     .children(list),

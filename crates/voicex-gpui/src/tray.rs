@@ -126,3 +126,11 @@ pub fn install(bus: Bus, dictation: bool) -> anyhow::Result<TrayIcon> {
     };
     Ok(builder.build()?)
 }
+
+#[cfg(target_os = "macos")]
+pub(crate) fn restore_macos_activation_policy(app: &objc2_app_kit::NSApplication) {
+    let policy = objc2_app_kit::NSApplicationActivationPolicy::Accessory;
+    if app.activationPolicy() != policy && !app.setActivationPolicy(policy) {
+        crate::trace::mark(0, "failed to restore accessory policy");
+    }
+}

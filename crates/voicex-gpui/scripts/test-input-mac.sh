@@ -1,0 +1,56 @@
+#!/bin/bash
+# Use only on an idle test desktop. The test generates real keyboard events.
+set -eu
+cd "$(dirname "$0")/.."
+app="${LAB_APP:-target/VoiceX Lab.app}/Contents/MacOS/voicex-gpui"
+: "${LAB_SPEECH:?provide a synthetic PCM16 WAV}" "${LAB_EXPECT:?provide a unique substring}"
+case "${1:-}" in
+  "") mode=receiver ;;
+  --new-copy) mode=copy ;;
+  *) echo "Usage: $0 [--new-copy]" >&2; exit 2 ;;
+esac
+if pgrep -x voicex >/dev/null || pgrep -x voicex-gpui >/dev/null; then
+  echo 'Exit VoiceX and Lab before testing' >&2
+  exit 1
+fi
+dir=$(mktemp -d)
+echo "Test directory $dir"
+swiftc scripts/InputProbe.swift -o "$dir/editor"
+"$dir/editor" "$mode" "$dir" &
+receiver=$!
+for i in {1..60}; do
+  if [[ -e "$dir/ready" ]]; then break; fi
+  if ! kill -0 "$receiver" 2>/dev/null; then wait "$receiver"; exit 1; fi
+  sleep 0.1
+done
+test -e "$dir/ready"
+LAB_EDITOR_PID="$receiver" HOME="$dir" "$app" --hidden --input-test > "$dir/lab.log" 2>&1 &
+lab=$!
+for i in {1..60}; do
+  trace=("$dir/Library/Application Support/com.voicex.gpui-lab"/trace-*-"$lab".tsv)
+  if [[ -f "$trace" ]] && grep -q 'exclusive_f8 true' "$trace"; then break; fi
+  if ! kill -0 "$lab" 2>/dev/null; then wait "$lab"; exit 1; fi
+  sleep 0.1
+done
+grep -q 'exclusive_f8 true' "$trace"
+"$dir/editor" source "$dir" &
+source_pid=$!
+result=0
+while kill -0 "$receiver" 2>/dev/null && kill -0 "$lab" 2>/dev/null; do
+  if grep -Eq $'\t2\t(input_sent|injection_failed|injection_clipboard_refused)' "$trace"; then
+    touch "$dir/decided"
+    break
+  fi
+  sleep 0.05
+done
+wait "$source_pid" || result=1
+wait "$receiver" || result=1
+wait "$lab" || result=1
+grep -E $'\t(start |target |cancel|key_up|asr_result|input_|dictation_saved|exit)' "$trace"
+test "$result" = 0
+grep -Fq $'\t2\t'"target Some(($source_pid, 0))" "$trace"
+grep -q $'\t1\tcancel' "$trace"
+grep -Fq $'\t2\t'"input_target Some($receiver)" "$trace"
+grep -Fq $'\t2\tinput_sent' "$trace"
+grep -q '^PASS offline dictation' "$dir/lab.log"
+echo "PASS cancel, switch A to B, one paste ($mode), save and reopen"

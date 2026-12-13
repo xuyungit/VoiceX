@@ -1,6 +1,6 @@
 [package]
 name = "voicex-gpui"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 
 [features]
@@ -19,6 +19,10 @@ serde_json = "1"
 async-channel = "2"
 unicode-segmentation = "1"
 anyhow = "1"
+log = "0.4"
+uuid = { version = "1", features = ["v4"] }
+thiserror = "1"
+enigo = "0.6"
 
 cpal = "0.18"
 crossbeam-channel = "0.5"
@@ -27,8 +31,9 @@ raw-window-handle = "0.6"
 smallvec = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-core-foundation = "0.10"
-core-graphics = { version = "0.24", features = ["elcapitan"] }
+core-graphics = { version = "0.25", features = ["elcapitan"] }
+dispatch2 = "0.3"
+libc = "0.2"
 objc2 = "0.6"
 block2 = "0.6"
 objc2-app-kit = { version = "0.3", features = [
@@ -37,6 +42,7 @@ objc2-app-kit = { version = "0.3", features = [
     "NSWorkspace",
     "NSRunningApplication",
     "NSEvent",
+    "NSPasteboard", "NSPasteboardItem", "libc",
     "NSPanel",
     "NSResponder",
     "NSScreen",
@@ -44,14 +50,17 @@ objc2-app-kit = { version = "0.3", features = [
     "NSWindow",
 ] }
 objc2-foundation = { version = "0.3", features = [
-    "NSArray",
+    "NSArray", "NSURL", "NSData", "NSString", "NSProcessInfo",
     "NSGeometry",
     "NSObject",
 ] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-log = "0.4"
-windows-sys = { version = "0.59", features = ["Win32_System_RemoteDesktop", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+arboard = "3.7"
+windows-sys = { version = "0.59", features = ["Win32_System_RemoteDesktop", "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging", "Win32_UI_Accessibility", "Win32_Foundation",
+    "Win32_System_Threading", "Win32_System_DataExchange", "Win32_System_Memory",
+    "Win32_Graphics_Gdi", "Win32_Storage_Packaging_Appx"] }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
