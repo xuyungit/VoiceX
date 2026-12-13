@@ -58,11 +58,15 @@ impl Default for Hotkey {
 
 enum Control {
     Bind(Binding),
+    Reading(Option<Binding>),
     Capture(Option<u64>),
 }
 impl Hotkey {
     pub fn bind(&self, binding: Binding) {
         let _ = self.control.0.send(Control::Bind(binding));
+    }
+    pub fn reading(&self, key: Option<Binding>) {
+        let _ = self.control.0.send(Control::Reading(key));
     }
     pub fn capture(&self, request: Option<u64>) {
         let _ = self.control.0.send(Control::Capture(request));
@@ -119,6 +123,7 @@ enum Action {
     Pass,
     Swallow,
     Start,
+    Read,
     Finish,
     Cancel,
     Recorded(u64, Option<Binding>),
@@ -133,6 +138,7 @@ enum Owner {
 
 struct Keys {
     binding: Binding,
+    reading: Option<Binding>,
     // Retain ownership through repeat and release, even if modifiers,
     // the binding or the enabled switch have changed in the meantime.
     held: HashMap<Key, Owner>,
@@ -144,6 +150,7 @@ impl Default for Keys {
     fn default() -> Self {
         Self {
             binding: default_binding(),
+            reading: None,
             held: HashMap::new(),
             active: None,
             capture: None,
@@ -177,6 +184,7 @@ impl Keys {
     fn apply(&mut self, control: Control) {
         match control {
             Control::Bind(binding) => self.binding = binding,
+            Control::Reading(binding) => self.reading = binding,
             Control::Capture(id) => {
                 self.capture = id;
                 self.candidate = None;
@@ -223,11 +231,18 @@ impl Keys {
         // Ignore unrelated typing. Keep repeat state only for the configured
         // main key, Escape and keys consumed by an explicit capture request.
         let sample = snapshot(key, mods);
+        let matches = |binding: &Binding| {
+            sample.as_ref().is_some_and(|s| {
+                s.matches_active(binding.key_code, binding.modifiers, binding.uses_fn)
+            })
+        };
         if self.capture.is_none()
             && key != Key::Escape
-            && !sample
-                .as_ref()
-                .is_some_and(|s| s.to_config().key_code == self.binding.key_code)
+            && !sample.as_ref().is_some_and(|s| {
+                let code = s.to_config().key_code;
+                code == self.binding.key_code
+                    || self.reading.as_ref().is_some_and(|k| k.key_code == code)
+            })
         {
             return Pass;
         }
@@ -240,7 +255,7 @@ impl Keys {
                 self.candidate = sample.map(|s| s.to_config());
                 Swallow
             }
-        } else if !enabled {
+        } else if !enabled && self.reading.is_none() {
             Pass
         } else if key == Key::Escape {
             if cancellable || self.active.is_some() {
@@ -248,15 +263,9 @@ impl Keys {
             } else {
                 Pass
             }
-        } else if self.active.is_none()
-            && sample.is_some_and(|s| {
-                s.matches_active(
-                    self.binding.key_code,
-                    self.binding.modifiers,
-                    self.binding.uses_fn,
-                )
-            })
-        {
+        } else if self.reading.as_ref().is_some_and(matches) {
+            Read
+        } else if enabled && self.active.is_none() && matches(&self.binding) {
             self.active = Some(key);
             Start
         } else {
@@ -324,14 +333,25 @@ pub fn install(tx: Bus, gate: Hotkey, exclusive: bool) -> bool {
                 gate.enabled(),
                 gate.cancelling.load(Ordering::Acquire),
             ) {
-                Action::Start => {
+                action @ (Action::Start | Action::Read) => {
+                    let read = action == Action::Read;
+                    #[cfg(windows)]
+                    let binding = if read {
+                        keys.reading.as_ref().unwrap()
+                    } else {
+                        &keys.binding
+                    };
                     #[cfg(windows)]
                     if let Some(mask) = &mask
-                        && menu_mask::needs_mask(keys.binding.modifiers)
+                        && menu_mask::needs_mask(binding.modifiers)
                     {
                         mask.request();
                     }
-                    Event::Press(Instant::now())
+                    if read {
+                        Event::ReadSelection
+                    } else {
+                        Event::Press(Instant::now())
+                    }
                 }
                 Action::Recorded(id, cfg) => Event::HotkeyRecorded(id, cfg),
                 Action::Finish => Event::Up(Instant::now()),
@@ -376,6 +396,40 @@ pub fn install(tx: Bus, gate: Hotkey, exclusive: bool) -> bool {
 mod tests {
     use super::{Action::*, *};
     use rdev::{EventType::*, Key::*};
+    #[test]
+    fn reading_owns_one_press_independently_of_dictation() {
+        let mut keys = Keys::default();
+        let mods = ModifierState::default();
+        let read = snapshot(F9, &mods).unwrap().to_config();
+        keys.apply(Control::Reading(Some(read)));
+        assert_eq!(keys.route(KeyPress(F8), &mods, false, false), Pass);
+        assert_eq!(keys.route(KeyRelease(F8), &mods, false, false), Pass);
+        assert_eq!(keys.route(KeyPress(F9), &mods, false, false), Read);
+        assert_eq!(keys.route(KeyPress(F9), &mods, false, true), Swallow);
+        assert_eq!(keys.route(KeyPress(Escape), &mods, false, true), Cancel);
+        assert_eq!(keys.route(KeyRelease(Escape), &mods, false, false), Swallow);
+        keys.apply(Control::Reading(None));
+        assert_eq!(keys.route(KeyRelease(F9), &mods, true, false), Swallow);
+        assert_eq!(keys.route(KeyPress(F9), &mods, true, false), Pass);
+    }
+
+    #[test]
+    fn default_read_chord_releases_without_finishing_dictation() {
+        let mut keys = Keys::default();
+        let mods = ModifierState {
+            ctrl: cfg!(windows),
+            alt: true,
+            meta: true,
+            ..Default::default()
+        };
+        let none = ModifierState::default();
+        keys.apply(Control::Reading(Some(Binding::default_read_selection())));
+        assert_eq!(keys.route(KeyPress(KeyR), &mods, true, false), Read);
+        assert_eq!(keys.route(KeyRelease(KeyR), &none, true, true), Swallow);
+        assert_eq!(keys.route(KeyPress(F8), &none, true, true), Start);
+        assert_eq!(keys.route(KeyRelease(F8), &none, true, true), Finish);
+    }
+
     #[test]
     fn pass_other_shortcuts_through_while_global_dictation_is_enabled() {
         let mut keys = Keys::default();

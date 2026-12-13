@@ -14,7 +14,8 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{install, pasteboard, post_event};
 
-pub(crate) struct AppHandle;
+mod handle;
+pub(crate) use handle::AppHandle;
 
 // The Lab has no post-edit observer to invalidate.
 pub(crate) fn dispatch_boundary() {}

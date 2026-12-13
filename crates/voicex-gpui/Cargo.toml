@@ -1,11 +1,17 @@
 [package]
 name = "voicex-gpui"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 
 [features]
 local-asr-integration = []
 polish-integration = []
+reading-integration = []
+
+[[test]]
+name = "mac_reading"
+harness = false
+required-features = ["reading-integration"]
 
 [dependencies]
 voicex-core = { path = "../voicex-core", features = ["polish"] }
@@ -14,7 +20,18 @@ tempfile = "3"
 gpui-kit = "=0.13.0"
 tray-icon = "0.27"
 rdev = { version = "0.5", features = ["unstable_grab"] }
-symphonia = { version = "0.6", default-features = false }
+symphonia = { version = "0.6", default-features = false, features = ["mp3"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+tokio-socks = "0.5"
+tokio-native-tls = "0.3"
+native-tls = "0.2"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "system-proxy", "json"] }
+futures-util = "0.3"
+hex = "0.4"
+ipnet = "2"
+urlencoding = "2.1"
+base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 async-channel = "2"
@@ -32,6 +49,9 @@ raw-window-handle = "0.6"
 smallvec = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+system-configuration = "0.5"
+objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVSpeechSynthesis"] }
 core-graphics = { version = "0.25", features = ["elcapitan"] }
 dispatch2 = "0.3"
 libc = "0.2"
@@ -58,12 +78,13 @@ objc2-foundation = { version = "0.3", features = [
 
 [target.'cfg(target_os = "windows")'.dependencies]
 arboard = "3.7"
-windows-sys = { version = "0.59", features = ["Win32_System_RemoteDesktop", "Win32_UI_Input_KeyboardAndMouse",
+windows-sys = { version = "0.59", features = ["Win32_Networking_WinHttp", "Win32_Security", "Win32_System_RemoteDesktop", "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging", "Win32_UI_Accessibility", "Win32_Foundation",
     "Win32_System_Threading", "Win32_System_DataExchange", "Win32_System_Memory",
     "Win32_Graphics_Gdi", "Win32_Storage_Packaging_Appx"] }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_System_Com", "Win32_UI_Accessibility",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",

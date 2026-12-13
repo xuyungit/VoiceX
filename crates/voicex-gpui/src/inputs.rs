@@ -8,8 +8,10 @@ use crate::{
     },
     dictation::Job,
     hotkey::{self, Binding},
+    reading::{Engine, Preferences},
     session::Timing,
     trace,
+    tts::TtsVoice,
 };
 use gpui_kit::App;
 use std::time::Instant;
@@ -22,6 +24,7 @@ pub struct Settings {
     pub timing: Timing,
     pub polish: crate::polish::Preferences,
     pub binding: Binding,
+    pub read: Preferences,
     pub device: Option<String>,
 }
 impl TryFrom<&AppSettings> for Settings {
@@ -33,7 +36,14 @@ impl TryFrom<&AppSettings> for Settings {
                 .filter(supported)
                 .ok_or("无法读取听写热键，请恢复 F8")?,
         };
+        let read_key = match &value.tts_hotkey_config {
+            None => Binding::default_read_selection(),
+            Some(raw) => Binding::from_storage(raw)
+                .filter(supported)
+                .ok_or("无法读取朗读热键")?,
+        };
         Ok(Self {
+            read: Preferences::new(value, read_key),
             timing: value.into(),
             polish: value.into(),
             binding,
@@ -46,9 +56,21 @@ fn supported(cfg: &Binding) -> bool {
     !matches!(cfg.key_code, 0 | 53)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Shortcut {
+    Dictation,
+    Read,
+}
+
 #[derive(Clone)]
 pub enum Edit {
-    Hotkey(Option<Binding>),
+    Hotkey(Shortcut, Option<Binding>),
+    Provider(Engine),
+    Voice(Engine, String),
+    Rate(Engine, f32),
+    Captions(bool),
+    CopySelection(bool),
+    ReadClipboard(bool),
     Hold(u32),
     DoubleTap(bool),
     Window(u32),
@@ -58,7 +80,31 @@ pub enum Edit {
 impl Edit {
     pub fn apply(self, settings: &mut AppSettings) -> Result<(), String> {
         match self {
-            Self::Hotkey(value) => settings.hotkey_config = value.map(|k| k.to_storage()),
+            Self::Hotkey(which, value) => {
+                let stored = value.map(|k| k.to_storage());
+                match which {
+                    Shortcut::Dictation => settings.hotkey_config = stored,
+                    Shortcut::Read => settings.tts_hotkey_config = stored,
+                }
+                let updated = Settings::try_from(&*settings)?;
+                if updated.binding == updated.read.binding {
+                    return Err("听写与朗读不能使用同一热键".into());
+                }
+            }
+            Self::Provider(engine) => settings.tts_provider_type = engine.id().into(),
+            Self::Captions(on) => settings.tts_captions_enabled = on,
+            Self::CopySelection(on) => settings.tts_clipboard_fallback = on,
+            Self::ReadClipboard(on) => settings.tts_clipboard_when_no_selection = on,
+            Self::Voice(engine, id) => match engine {
+                #[cfg(target_os = "macos")]
+                Engine::System => settings.system_tts_voice_id = id,
+                Engine::Edge => settings.edge_tts_voice = id,
+            },
+            Self::Rate(engine, rate) => match engine {
+                #[cfg(target_os = "macos")]
+                Engine::System => settings.system_tts_rate = rate,
+                Engine::Edge => settings.edge_tts_rate = rate,
+            },
             Self::Hold(ms) => settings.hold_threshold_ms = ms,
             Self::DoubleTap(on) => {
                 settings.translation_trigger_mode = if on { "double_tap" } else { "off" }.into()
@@ -78,7 +124,11 @@ pub struct Panel {
     pub settings: Option<Settings>,
     pub devices: Option<Vec<AudioDevice>>,
     pub meter: Option<Levels>,
-    pub capture: Option<u64>,
+    pub capture: Option<(u64, Shortcut)>,
+    pub read_enabled: bool,
+    pub voices: Option<Vec<TtsVoice>>,
+    pub voices_open: bool,
+    pub loading: Option<Engine>,
     next_capture: u64,
     device_request: u64,
 }
@@ -104,7 +154,10 @@ pub enum Action {
     Blur,
     Refresh,
     Devices(u64, Vec<AudioDevice>),
-    Capture,
+    Capture(Shortcut),
+    ToggleReading,
+    ListVoices(Engine),
+    Voices(Engine, Result<Vec<TtsVoice>, String>),
     Timeout(u64),
     Save(Edit),
     Test,
@@ -126,6 +179,14 @@ impl Lab {
         }
         self.hook_installed
     }
+    pub fn disable_reading_key(&self, cx: &mut App) {
+        self.hotkey.reading(None);
+        self.shell.update(cx, |s, cx| {
+            s.inputs.read_enabled = false;
+            cx.notify();
+        });
+    }
+
     pub fn toggle_hotkey(&mut self, cx: &mut App) {
         let pane = &self.shell.read(cx).inputs;
         if self.session.stage() != Stage::Idle || pane.blocked() || pane.settings.is_none() {
@@ -171,7 +232,20 @@ impl Lab {
             .timing
             .translation_hint(settings.timing.translation);
         self.hotkey.bind(settings.binding.clone());
+        if self.shell.read(cx).inputs.read_enabled {
+            self.hotkey.reading(Some(settings.read.binding.clone()));
+        }
         self.shell.update(cx, |s, cx| {
+            if let Some(previous) = &s.inputs.settings {
+                if previous.read.engine != settings.read.engine {
+                    s.inputs.voices = None;
+                }
+                if previous.read.engine != settings.read.engine
+                    || previous.read.voice.voice != settings.read.voice.voice
+                {
+                    s.inputs.voices_open = false;
+                }
+            }
             s.inputs.settings = Some(settings);
             s.inputs.saving = false;
             if saving {
@@ -184,6 +258,8 @@ impl Lab {
             self.status(
                 if editing_polish {
                     format!("已保存 · {hint}")
+                } else if self.shell.read(cx).inputs.open {
+                    "设置已保存".into()
                 } else if self.hotkey.enabled() {
                     format!("已保存 · 正在使用 {name}")
                 } else {
@@ -212,13 +288,16 @@ impl Lab {
         config: Option<Binding>,
         cx: &mut App,
     ) -> anyhow::Result<()> {
-        if self.shell.read(cx).inputs.capture != Some(id) {
+        let Some((request, which)) = self.shell.read(cx).inputs.capture else {
+            return Ok(());
+        };
+        if request != id {
             return Ok(());
         }
         self.cancel_capture(cx);
         if let Some(cfg) = config {
             if supported(&cfg) {
-                self.input_action(Action::Save(Edit::Hotkey(Some(cfg))), cx)?;
+                self.input_action(Action::Save(Edit::Hotkey(which, Some(cfg))), cx)?;
             } else {
                 self.status("这个按键无法单独识别，请重新录制", cx);
             }
@@ -265,14 +344,85 @@ impl Lab {
                     });
                 }
             }
-            Capture if pane.capture.is_some() => self.cancel_capture(cx),
-            Capture if idle && pane.open => {
+            ToggleReading if idle && pane.open && pane.read_enabled => {
+                self.disable_reading_key(cx);
+                self.status("朗读热键已关闭", cx);
+            }
+            ToggleReading
+                if idle
+                    && pane.open
+                    && let Some(s) = &pane.settings =>
+            {
+                if s.binding == s.read.binding {
+                    self.status("听写与朗读不能使用同一热键，请先改键", cx);
+                } else if s.read.engine.is_none() {
+                    self.status("请先选择朗读引擎", cx);
+                } else {
+                    let key = s.read.binding.clone();
+                    if self.ensure_hook(cx) {
+                        let label = hotkey::label(&key);
+                        self.hotkey.reading(Some(key));
+                        self.shell.update(cx, |s, cx| {
+                            s.inputs.read_enabled = true;
+                            cx.notify();
+                        });
+                        self.status(
+                            format!("切到目标应用，选中文字后按 {label} 朗读 · 再按或 Esc 停止"),
+                            cx,
+                        );
+                    }
+                }
+            }
+            ListVoices(engine) if idle && pane.open && pane.loading.is_none() => {
+                if pane.voices.is_some() {
+                    self.shell.update(cx, |s, cx| {
+                        s.inputs.voices_open = !s.inputs.voices_open;
+                        cx.notify();
+                    });
+                    return Ok(());
+                }
+                self.shell.update(cx, |s, cx| {
+                    s.inputs.loading = Some(engine);
+                    cx.notify();
+                });
+                let bus = self.bus.clone();
+                std::thread::spawn(move || {
+                    let result = engine
+                        .backend(false)
+                        .list_voices()
+                        .map_err(|_| "无法加载音色列表".to_owned());
+                    let _ = bus.try_send(Event::Inputs(Voices(engine, result)));
+                });
+            }
+            Voices(engine, result) => {
+                self.shell.update(cx, |s, cx| {
+                    s.inputs.loading = None;
+                    if s.inputs.open
+                        && s.inputs
+                            .settings
+                            .as_ref()
+                            .is_some_and(|p| p.read.engine == Some(engine))
+                    {
+                        match result {
+                            Ok(mut items) => {
+                                items.sort_by_key(|v| !v.language.starts_with("zh"));
+                                s.inputs.voices = Some(items);
+                                s.inputs.voices_open = true;
+                            }
+                            Err(msg) => s.status = msg,
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+            Capture(_) if pane.capture.is_some() => self.cancel_capture(cx),
+            Capture(which) if idle && pane.open => {
                 if !self.ensure_hook(cx) {
                     return Ok(());
                 }
                 let request = self.shell.update(cx, |s, cx| {
                     s.inputs.next_capture += 1;
-                    s.inputs.capture = Some(s.inputs.next_capture);
+                    s.inputs.capture = Some((s.inputs.next_capture, which));
                     cx.notify();
                     s.inputs.next_capture
                 });
@@ -280,7 +430,7 @@ impl Lab {
                 self.later(15000, Event::Inputs(Timeout(request)), cx);
                 self.status("按下想使用的热键或组合键，松开保存 · Esc 取消", cx);
             }
-            Timeout(request) if pane.capture == Some(request) => {
+            Timeout(request) if pane.capture.is_some_and(|(id, _)| id == request) => {
                 self.cancel_capture(cx);
                 self.status("热键录制超时，保留原设置", cx);
             }

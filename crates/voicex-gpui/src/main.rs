@@ -14,6 +14,10 @@ use voicex_core::gesture::{self, ProcessingIntent};
 #[allow(dead_code, unused_imports)]
 mod injector;
 #[cfg(target_os = "macos")]
+#[path = "../../../src-tauri/src/mac_ax.rs"]
+#[allow(dead_code)]
+mod mac_ax;
+#[cfg(target_os = "macos")]
 #[path = "../../../src-tauri/src/mac_main_thread.rs"]
 mod mac_main_thread;
 #[cfg(target_os = "macos")]
@@ -24,18 +28,20 @@ mod mac_modifiers;
 #[path = "../../../src-tauri/src/mac_pasteboard.rs"]
 #[allow(dead_code)]
 mod mac_pasteboard;
-#[cfg(target_os = "macos")]
-mod mac_ax {
-    pub(crate) use crate::platform::macos::accessibility_allowed as is_process_trusted;
-}
+mod network;
 mod platform;
 mod polish;
+mod reading;
 mod replay;
+#[path = "../../../src-tauri/src/selection/mod.rs"]
+#[allow(dead_code)]
+mod selection;
 mod session;
 mod shell;
 mod theme;
 mod trace;
 mod tray;
+mod tts;
 #[cfg(any(windows, test))]
 #[path = "../../../src-tauri/src/win_clipboard.rs"]
 #[allow(dead_code)]
@@ -73,6 +79,9 @@ enum Event {
     PickFile,
     Import(PathBuf),
     EnableHotkey,
+    ReadSelection,
+    ReadStarted(u64, reading::Started),
+    ReadTick(u64),
     Captured(u64, Audio),
     Correcting(u64, String),
     CorrectionPreview(u64),
@@ -131,6 +140,7 @@ struct Lab {
     test_audio: Option<PathBuf>,
     allow_injection: bool,
     replay: Option<Arc<AtomicBool>>,
+    reader: Option<reading::Reader>,
     style: Style,
     target: Option<(u32, usize)>,
     start_hotkey: bool,
@@ -175,7 +185,10 @@ impl Lab {
     fn start(&mut self, at: Instant, source: Source, cx: &mut App) -> anyhow::Result<()> {
         let live = source.uses_microphone() && self.test_audio.is_none();
         if source == Source::Hold
-            && self.session.stage() == Stage::Active(Source::Meter)
+            && matches!(
+                self.session.stage(),
+                Stage::Active(Source::Meter | Source::Reading)
+            )
             && self.jobs.is_some()
         {
             self.stop(self.session.epoch(), cx)?;
@@ -214,6 +227,7 @@ impl Lab {
                 "start {} {:?}",
                 match source {
                     Source::Preview => "replay",
+                    Source::Reading => "read",
                     Source::Meter | Source::Hold => "hotkey",
                     Source::Button => "button",
                     Source::File => "file",
@@ -246,6 +260,9 @@ impl Lab {
             };
             if source.keeps_samples() || source == Source::File {
                 st.presentation = hud::state::HudPresentation::Batch;
+            }
+            if source == Source::Reading {
+                self.reader.as_ref().unwrap().prepare(st);
             }
             st.visual_style = self.style;
             platform::configure_hud_window(w);
@@ -282,6 +299,8 @@ impl Lab {
             }
         } else if source == Source::Hold {
             self.status("正在测试热键 · 合成音频", cx);
+        } else if source == Source::Reading {
+            self.status("正在准备朗读 · Esc 停止", cx);
         } else if source == Source::File {
             self.status("正在本机识别文件", cx);
         } else {
@@ -304,6 +323,7 @@ impl Lab {
             ),
         );
         self.cancel_replay();
+        self.finish_reading()?;
         if matches!(stage, Stage::Active(source) if source.uses_microphone())
             || stage == Stage::ClosingInput
         {
@@ -410,6 +430,7 @@ impl Lab {
         match event {
             Event::Quit => {
                 self.hotkey.enable(false);
+                self.disable_reading_key(cx);
                 self.stop(id, cx)?;
                 self.session.quit();
                 if let Some(jobs) = &self.jobs {
@@ -478,6 +499,11 @@ impl Lab {
             Event::Preview => self.start(Instant::now(), Source::Preview, cx)?,
             Event::Probe => self.start(Instant::now(), Source::Meter, cx)?,
             Event::EnableHotkey => self.toggle_hotkey(cx),
+            Event::ReadSelection => self.toggle_reading(cx)?,
+            Event::ReadStarted(seq, started) if self.session.accepts(seq) => {
+                self.read_tick(seq, Some(started), cx)?
+            }
+            Event::ReadTick(seq) if self.session.accepts(seq) => self.read_tick(seq, None, cx)?,
             Event::Press(at)
                 if self.session.stage() == Stage::Active(Source::Hold)
                     && let Some(key) = &mut self.dictation_key =>
@@ -696,7 +722,7 @@ impl Lab {
                     cx.notify();
                 });
             }
-            Event::GlobalEscape if !self.hotkey.enabled() => (),
+            Event::GlobalEscape if !self.hotkey.enabled() && self.reader.is_none() => (),
             Event::Cancel if self.shell.read(cx).inputs.capture.is_some() => {
                 self.cancel_capture(cx)
             }
@@ -723,8 +749,12 @@ impl Lab {
                 self.cancel_capture(cx);
                 if !recovered {
                     self.hotkey.enable(false);
+                    self.disable_reading_key(cx);
                 }
-                if matches!(self.session.stage(), Stage::Active(Source::Hold)) {
+                if matches!(
+                    self.session.stage(),
+                    Stage::Active(Source::Hold | Source::Reading)
+                ) {
                     self.stop(id, cx)?;
                 }
                 self.status(
@@ -740,10 +770,11 @@ impl Lab {
                 self.cancel_capture(cx);
                 trace::mark(id, "hook_failed");
                 self.hotkey.enable(false);
+                self.disable_reading_key(cx);
                 self.hook_installed = false;
                 if matches!(
                     self.session.stage(),
-                    Stage::Active(Source::Hold | Source::Meter)
+                    Stage::Active(Source::Hold | Source::Meter | Source::Reading)
                 ) {
                     self.stop(id, cx)?;
                 }
@@ -756,7 +787,13 @@ impl Lab {
                 trace::mark(seq, "session_error");
                 self.session.end(seq);
                 self.cancel_replay();
-                self.worker.send(Command::Stop(seq))?;
+                let delay = if self.reader.is_some() {
+                    self.finish_reading()?;
+                    tts::reading::HUD_ERROR_LINGER_MS
+                } else {
+                    self.worker.send(Command::Stop(seq))?;
+                    2300
+                };
                 self.hud.update(cx, |v, _, cx| {
                     v.levels = Default::default();
                     v.state.mode = HudMode::Error;
@@ -765,7 +802,7 @@ impl Lab {
                     cx.notify()
                 })?;
                 self.status(reason, cx);
-                self.later(2300, Event::Dismiss(seq), cx);
+                self.later(delay, Event::Dismiss(seq), cx);
             }
             Event::Dismiss(seq) if self.session.can_hide(seq) => self.clear_hud(seq, cx)?,
             // A new recording can start between the transparent draw and this callback.
@@ -793,14 +830,15 @@ impl Lab {
             }
             Event::Reading(seq, level) if self.session.accepts(seq) => {
                 self.hud.update(cx, |v, _, _| {
-                    v.state.reading_level = (level.sqrt() * 2.4 + 0.04).min(1.);
-                    v.state.has_reading_level = true;
+                    v.state.set_reading_level(level);
                 })?;
             }
             Event::Measure => trace::mark(id, platform::memory()),
             _ => (),
         }
-        self.hotkey.cancellable(self.session.stage() != Stage::Idle);
+        self.hotkey.cancellable(
+            self.reader.is_some() || (self.hotkey.enabled() && self.session.stage() != Stage::Idle),
+        );
         Ok(false)
     }
 }
@@ -1151,6 +1189,7 @@ fn main() -> anyhow::Result<()> {
                     worker: audio::worker(bus.clone()),
                     session: Default::default(),
                     replay: None,
+                    reader: None,
                     style: Style::Enhanced,
                     target: None,
                     start_hotkey,

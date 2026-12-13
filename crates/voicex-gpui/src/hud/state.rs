@@ -408,6 +408,11 @@ impl HudSharedState {
         )
     }
 
+    pub fn set_reading_level(&mut self, rms: f32) {
+        self.reading_level = (rms.sqrt() * 2.4 + 0.04).min(1.);
+        self.has_reading_level = true;
+    }
+
     pub fn step_reading_waveform(&mut self, dt: f32) {
         const ATTACK: f32 = 0.4;
         const RELEASE: f32 = 0.15;

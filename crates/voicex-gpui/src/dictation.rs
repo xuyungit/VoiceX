@@ -20,6 +20,7 @@ pub enum Job {
     Warm(u64),
     Recognize(Turn, Input),
     Save(Box<HistoryRecord>),
+    ReadUsage(voicex_core::storage::TtsCounters),
     Style(&'static str),
     SetInput(inputs::Edit),
     Delete(String),
@@ -275,6 +276,17 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                         Err(e) => send(Event::Failed(id, e.to_string())),
                     }
                 }
+                Job::ReadUsage(delta) => {
+                    if let Ok(db) = &db {
+                        match db
+                            .get_or_create_device_id()
+                            .and_then(|id| db.record_tts_usage(&id, &delta))
+                        {
+                            Ok(()) => refresh(),
+                            Err(e) => send(Event::StorageError(format!("朗读统计未保存 · {e}"))),
+                        }
+                    }
+                }
                 Job::Save(row) => {
                     match db
                         .as_ref()
@@ -327,6 +339,7 @@ mod tests {
         let db = open_lab(root.path()).unwrap();
         let mut initial = db.get_settings().unwrap();
         initial.max_recording_minutes = 4;
+        initial.llm_openai_api_key = "lab-synthetic-value".into();
         initial.dictionary_text = "synthetic entry".into();
         db.save_settings(&initial).unwrap();
         db.close().unwrap();
@@ -337,8 +350,16 @@ mod tests {
         assert!(matches!(next(), Event::InputSaved(Ok(_))));
         assert!(matches!(next(), Event::History(_)));
         let chord = crate::hotkey::Binding::from_storage("311|4608|0").unwrap();
+        use crate::{inputs::Shortcut, reading::Engine};
+        let read = crate::hotkey::Binding::new('K' as u32, 0x1000, false);
         for edit in [
-            Edit::Hotkey(Some(chord.clone())),
+            Edit::Hotkey(Shortcut::Read, Some(read.clone())),
+            Edit::Provider(Engine::Edge),
+            Edit::Voice(Engine::Edge, "synthetic-voice".into()),
+            Edit::Rate(Engine::Edge, 0.75),
+            Edit::ReadClipboard(false),
+            Edit::Captions(false),
+            Edit::Hotkey(Shortcut::Dictation, Some(chord.clone())),
             Edit::Device("Test mic".into()),
             Edit::Hold(700),
             Edit::Window(320),
@@ -347,12 +368,42 @@ mod tests {
             jobs.send(Job::SetInput(edit)).unwrap();
             assert!(matches!(next(), Event::InputSaved(Ok(_))));
         }
+        jobs.send(Job::SetInput(Edit::Hotkey(
+            Shortcut::Read,
+            Some(chord.clone()),
+        )))
+        .unwrap();
+        assert!(matches!(next(), Event::InputSaved(Err(_))));
+        jobs.send(Job::ReadUsage(voicex_core::storage::TtsCounters {
+            read_count: 1,
+            characters: 12,
+            duration_ms: 650,
+            ..Default::default()
+        }))
+        .unwrap();
+        assert!(matches!(next(), Event::History(_)));
         jobs.send(Job::Quit).unwrap();
         assert!(matches!(next(), Event::DictationReleased));
         let db = open_lab(root.path()).unwrap();
         let saved = db.get_settings().unwrap();
         let input = inputs::Settings::try_from(&saved).unwrap();
         assert_eq!(input.binding, chord);
+        assert_eq!(input.read.binding, read);
+        assert_eq!(input.read.voice.voice.as_deref(), Some("synthetic-voice"));
+        assert_eq!(input.read.voice.rate, Some(0.75));
+        assert!(!input.read.captions);
+        assert!(!input.read.clipboard);
+        assert_eq!(saved.llm_openai_api_key, initial.llm_openai_api_key);
+        let totals = snapshot(&db).unwrap().totals;
+        assert_eq!(totals.total_recording_count, 0);
+        assert_eq!(
+            (
+                totals.tts.read_count,
+                totals.tts.characters,
+                totals.tts.duration_ms
+            ),
+            (1, 12, 650)
+        );
         assert_eq!(input.device.as_deref(), Some("Test mic"));
         assert_eq!(input.timing.hold_ms, 700);
         assert_eq!(input.timing.seconds, 60);

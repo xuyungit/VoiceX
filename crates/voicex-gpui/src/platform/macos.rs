@@ -246,13 +246,7 @@ pub fn microphone_ready() -> bool {
     status == 3
 }
 
-pub fn accessibility_allowed() -> bool {
-    #[link(name = "ApplicationServices", kind = "framework")]
-    unsafe extern "C" {
-        fn AXIsProcessTrusted() -> bool;
-    }
-    unsafe { AXIsProcessTrusted() }
-}
+pub(crate) use crate::mac_ax::is_process_trusted as accessibility_allowed;
 
 pub fn can_listen(request: bool) -> bool {
     #[link(name = "ApplicationServices", kind = "framework")]

@@ -16,6 +16,7 @@ use voicex_core::{
 };
 mod inputs;
 mod polish;
+mod reading;
 pub struct Shell {
     pub polish_form: Option<polish::Form>,
     pub inputs: crate::inputs::Panel,
@@ -359,7 +360,7 @@ impl Shell {
             }
         );
         let settings = self
-            .button("input-settings", "输入设置", || {
+            .button("input-settings", "输入与朗读", || {
                 Event::Inputs(crate::inputs::Action::Open)
             })
             .ghost()
@@ -367,6 +368,7 @@ impl Shell {
         let primary = match self.stage {
             Stage::Idle => "开始听写",
             Stage::Active(Source::Button) => "结束并识别",
+            Stage::Active(Source::Reading) => "停止朗读",
             Stage::Active(Source::Preview) => "停止回放",
             _ => "取消",
         };
@@ -375,8 +377,11 @@ impl Shell {
             .as_ref()
             .map(|h| {
                 format!(
-                    "累计 {} 次   ·   {} 字",
-                    h.totals.total_recording_count, h.totals.total_characters
+                    "听写 {} 次 · {} 字    朗读 {} 次 · {} 字",
+                    h.totals.total_recording_count,
+                    h.totals.total_characters,
+                    h.totals.tts.read_count,
+                    h.totals.tts.characters
                 )
             })
             .unwrap_or_default();

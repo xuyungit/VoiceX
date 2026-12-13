@@ -5,6 +5,7 @@ use crate::local_asr::Cancel;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Preview,
+    Reading,
     Meter,
     Button,
     Hold,
@@ -111,7 +112,22 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::{Session, Source::*};
+    use super::{Session, Source::*, Stage};
+    #[test]
+    fn a_late_read_cannot_stop_or_hide_the_next_dictation() {
+        let mut session = Session::default();
+        assert!(session.begin(Reading));
+        let read = session.epoch();
+        assert!(!session.finish_input(Reading));
+        assert!(session.end(read));
+        assert!(session.begin(Hold));
+        assert!(!session.begin(Reading));
+        assert!(!session.accepts(read));
+        assert!(!session.end(read));
+        assert!(!session.can_hide(read));
+        assert_eq!(session.stage(), Stage::Active(Hold));
+    }
+
     #[test]
     fn cancelled_correction_cannot_deliver_into_a_new_session() {
         let mut s = Session::default();

@@ -15,16 +15,6 @@ pub(crate) fn install(editor: Option<u32>) {
     assert!(injector::MAIN_THREAD_APP.set(AppHandle).is_ok());
 }
 
-impl AppHandle {
-    pub(crate) fn run_on_main_thread(
-        &self,
-        task: impl FnOnce() + Send + 'static,
-    ) -> Result<(), String> {
-        dispatch2::DispatchQueue::main().exec_async(task);
-        Ok(())
-    }
-}
-
 impl WaitSamples {
     pub(crate) fn report(&self, stage: &str, _: Option<uuid::Uuid>) {
         trace::mark(0, format!("modifier_blocked {stage} polls={}", self.polls));

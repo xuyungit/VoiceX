@@ -2,6 +2,9 @@
 #[allow(dead_code)]
 pub mod device;
 pub mod meter;
+#[path = "../../../../src-tauri/src/audio/resample.rs"]
+#[allow(dead_code)]
+pub mod resample;
 use voicex_core::local_asr::Audio;
 #[cfg(windows)]
 #[path = "../../../../src-tauri/src/audio/windows_input.rs"]

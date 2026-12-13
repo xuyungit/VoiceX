@@ -2,10 +2,10 @@ use super::*;
 use crate::{
     audio::device::SYSTEM_DEFAULT_UID,
     hotkey,
-    inputs::{Action, Edit},
+    inputs::{Action, Edit, Shortcut},
 };
 
-fn section() -> gpui_kit::Div {
+pub(super) fn section() -> gpui_kit::Div {
     div()
         .flex()
         .flex_col()
@@ -17,16 +17,16 @@ fn section() -> gpui_kit::Div {
         .bg(rgb(0x202835))
 }
 
-fn line() -> gpui_kit::Div {
+pub(super) fn line() -> gpui_kit::Div {
     div().flex().items_center().justify_between().gap_2()
 }
 
-fn hint(text: impl Into<gpui_kit::SharedString>) -> gpui_kit::Div {
+pub(super) fn hint(text: impl Into<gpui_kit::SharedString>) -> gpui_kit::Div {
     div().text_xs().text_color(rgb(0xa5b4cd)).child(text.into())
 }
 
 impl Shell {
-    fn edit(
+    pub(super) fn edit(
         &self,
         id: impl Into<gpui_kit::ElementId>,
         label: impl Into<gpui_kit::SharedString>,
@@ -43,7 +43,7 @@ impl Shell {
     fn hotkey_section(&self, locked: bool) -> gpui_kit::Div {
         let pane = &self.inputs;
         let prefs = pane.settings.as_ref();
-        let capturing = pane.capture.is_some();
+        let capturing = matches!(pane.capture, Some((_, Shortcut::Dictation)));
         let label = if capturing {
             "请按下热键…".into()
         } else {
@@ -67,16 +67,18 @@ impl Shell {
                 self.button(
                     "capture",
                     if capturing { "取消" } else { "录制热键" },
-                    || Event::Inputs(Action::Capture),
+                    || Event::Inputs(Action::Capture(Shortcut::Dictation)),
                 )
                 .disabled(locked && !capturing),
             )
             .child(
-                self.edit("reset-key", "恢复 F8", Edit::Hotkey(None))
-                    .ghost()
-                    .disabled(
-                        locked || prefs.is_some_and(|s| s.binding == hotkey::default_binding()),
-                    ),
+                self.edit(
+                    "reset-key",
+                    "恢复 F8",
+                    Edit::Hotkey(Shortcut::Dictation, None),
+                )
+                .ghost()
+                .disabled(locked || prefs.is_some_and(|s| s.binding == hotkey::default_binding())),
             );
         section()
             .flex_shrink_0()
@@ -310,16 +312,16 @@ impl Shell {
                         div()
                             .text_xl()
                             .font_weight(gpui_kit::FontWeight::BOLD)
-                            .child("输入设置"),
+                            .child("输入与朗读"),
                     ),
             )
             .child(
                 self.button(
                     "toggle",
                     if self.hotkey {
-                        "关闭全局热键"
+                        "关闭听写热键"
                     } else {
-                        "启用全局热键"
+                        "启用听写热键"
                     },
                     || Event::EnableHotkey,
                 )
@@ -344,6 +346,9 @@ impl Shell {
                     .flex_col()
                     .gap_3()
                     .child(self.hotkey_section(locked))
+                    .when_some(self.inputs.settings.as_ref(), |v, prefs| {
+                        v.child(self.read_section(locked, &prefs.read))
+                    })
                     .child(self.microphone_section(locked)),
             )
             .child(
