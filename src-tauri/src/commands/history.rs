@@ -1,6 +1,5 @@
 //! History-related commands
 
-use crate::services::sync_service::SyncService;
 use crate::storage::{
     AppUsageRange, AppUsageStat, DailyActivityResponse, HistoryRecord, HistoryRecordType, UsageStats,
 };
@@ -38,7 +37,7 @@ pub async fn get_history(
         tauri::async_runtime::spawn_blocking(|| {
             let settings = crate::storage::get_settings_cached().map_err(|e| e.to_string())?;
             if let Err(err) = crate::storage::cleanup_history_retention(
-                crate::services::history_service::local_text_retention_days(&settings),
+                settings.text_retention_days,
                 settings.audio_retention_days,
             ) {
                 log::warn!("History retention cleanup failed: {}", err);
@@ -73,14 +72,11 @@ pub async fn count_history(
 #[tauri::command]
 pub async fn delete_history_record(
     id: String,
-    sync: State<'_, SyncService>,
     sync_v2: State<'_, crate::sync_v2::engine::SyncV2Service>,
 ) -> Result<(), String> {
-    let sync = sync.inner().clone();
     let sync_v2 = sync_v2.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         crate::storage::delete_history_record(&id).map_err(|e| e.to_string())?;
-        sync.request_sync_now();
         sync_v2.notify_local_change();
         Ok(())
     })

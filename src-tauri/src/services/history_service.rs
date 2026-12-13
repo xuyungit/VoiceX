@@ -6,7 +6,6 @@ use uuid::Uuid;
 use crate::asr::{AsrConfig, AsrPipelineMode, AsrProviderType, ColiRefinementMode};
 use crate::commands::settings::AppSettings;
 use crate::foreground_app::TargetAppIdentity;
-use crate::services::sync_service::SyncService;
 use crate::state::{ProcessingIntent, RecordingStyle};
 use crate::storage;
 use crate::storage::HistoryRecord;
@@ -29,40 +28,8 @@ pub(crate) fn is_successful_dictation(mode: &str, error_code: i32) -> bool {
     error_code == HISTORY_ERROR_NONE && mode != HISTORY_MODE_TRANSLATE_READ
 }
 
-/// Retention acts on the whole history, regardless of which row triggered it.
-/// Legacy sync protects text even while the account is not ready to upload.
-pub(crate) fn local_text_retention_days(settings: &AppSettings) -> u32 {
-    if settings.sync_enabled {
-        0
-    } else {
-        settings.text_retention_days
-    }
-}
-
-/// Whether the sync server owns the account-wide usage counters.
-///
-/// With a complete sync configuration the server derives those totals and
-/// pushes them back, so incrementing them locally would only be overwritten.
-/// Without one, nothing else maintains them and the local increment is the
-/// only writer. Reading stats follow the same rule as dictation, which is why
-/// this lives here rather than being spelled out at each call site.
-pub fn sync_owns_counters(settings: &AppSettings) -> bool {
-    settings.sync_enabled
-        && !settings.sync_server_url.trim().is_empty()
-        && !settings.sync_token.trim().is_empty()
-        && !settings.sync_shared_secret.trim().is_empty()
-        && !settings.sync_device_name.trim().is_empty()
-}
-
 #[derive(Clone, Default)]
 pub struct HistoryService;
-
-struct PersistBehavior {
-    update_stats: bool,
-    enqueue_sync: bool,
-    text_retention_days: u32,
-    audio_retention_days: u32,
-}
 
 impl HistoryService {
     pub fn new() -> Self {
@@ -240,7 +207,8 @@ impl HistoryService {
     ) -> Result<tauri::async_runtime::JoinHandle<Result<bool, String>>, String> {
         // A session may reset the HUD before this database task runs. Keep
         // the updater out until its text and outbox entry are safely stored.
-        let behavior = Self::behavior_for_record(&record.mode, record.error_code, settings);
+        let text_retention_days = settings.text_retention_days;
+        let audio_retention_days = settings.audio_retention_days;
         let work = app_handle
             .as_ref()
             .map(|app| {
@@ -263,7 +231,7 @@ impl HistoryService {
             }
 
             let persisted =
-                storage::insert_local_history_record_with_stats(&record, behavior.update_stats)
+                storage::insert_local_history_record(&record)
                     .map_err(|err| {
                         log::warn!("Failed to persist history: {}", err);
                         err.to_string()
@@ -272,20 +240,14 @@ impl HistoryService {
                 return Ok(false);
             }
 
-            if behavior.enqueue_sync {
-                if let Some(app) = handle_for_emit.as_ref() {
-                    let sync = app.state::<SyncService>();
-                    sync.request_sync_now();
-                }
-            }
             if let Some(app) = handle_for_emit.as_ref() {
                 app.state::<crate::sync_v2::engine::SyncV2Service>()
                     .notify_local_change();
             }
 
             if let Err(err) = storage::cleanup_history_retention(
-                behavior.text_retention_days,
-                behavior.audio_retention_days,
+                text_retention_days,
+                audio_retention_days,
             ) {
                 log::warn!("Failed to apply history retention: {}", err);
             }
@@ -295,17 +257,6 @@ impl HistoryService {
             }
             Ok(true)
         }))
-    }
-
-    fn behavior_for_record(mode: &str, error_code: i32, settings: &AppSettings) -> PersistBehavior {
-        let dictation = is_successful_dictation(mode, error_code);
-        let sync_ready = sync_owns_counters(settings);
-        PersistBehavior {
-            update_stats: dictation && !sync_ready,
-            enqueue_sync: dictation && sync_ready,
-            text_retention_days: local_text_retention_days(settings),
-            audio_retention_days: settings.audio_retention_days,
-        }
     }
 
     pub fn resolve_asr_model_name(settings: &AppSettings) -> Option<String> {
@@ -566,48 +517,8 @@ impl HistoryService {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        HistoryService, HISTORY_ERROR_ASR_FAILED, HISTORY_ERROR_NONE, HISTORY_MODE_TRANSLATE_READ,
-    };
+    use super::HistoryService;
     use crate::commands::settings::AppSettings;
-
-    fn sync_ready_settings() -> AppSettings {
-        let mut settings = AppSettings::default();
-        settings.sync_enabled = true;
-        settings.sync_server_url = "https://sync.example".to_string();
-        settings.sync_token = "token".to_string();
-        settings.sync_shared_secret = "secret".to_string();
-        settings.sync_device_name = "mac".to_string();
-        settings.text_retention_days = 30;
-        settings
-    }
-
-    #[test]
-    fn retention_does_not_depend_on_which_record_was_persisted() {
-        let mut settings = sync_ready_settings();
-        settings.audio_retention_days = 7;
-        for (enabled, ready, text_days) in [(true, true, 0), (true, false, 0), (false, false, 30)] {
-            settings.sync_enabled = enabled;
-            if !ready {
-                settings.sync_token.clear();
-            }
-            let behavior = |mode, error| HistoryService::behavior_for_record(mode, error, &settings);
-            let dictation = behavior("assistant_raw", HISTORY_ERROR_NONE);
-            assert_eq!(dictation.update_stats, !ready);
-            assert_eq!(dictation.enqueue_sync, ready);
-            assert_eq!(dictation.text_retention_days, text_days);
-            assert_eq!(dictation.audio_retention_days, 7);
-
-            for local in [
-                behavior(HISTORY_MODE_TRANSLATE_READ, HISTORY_ERROR_NONE),
-                behavior("assistant_raw", HISTORY_ERROR_ASR_FAILED),
-            ] {
-                assert!(!local.update_stats && !local.enqueue_sync);
-                assert_eq!(local.text_retention_days, text_days);
-                assert_eq!(local.audio_retention_days, 7);
-            }
-        }
-    }
 
     #[test]
     fn elevenlabs_snapshots_use_shared_defaults_when_models_are_empty() {

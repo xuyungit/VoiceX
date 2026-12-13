@@ -30,7 +30,6 @@
     "asrProviderType": "gemini",
     "llmProviderType": "custom",
     "enableLlmCorrection": 1,
-    "syncEnabled": 1,
     "hotkeyConfig": "60|0|0"
   }
 }

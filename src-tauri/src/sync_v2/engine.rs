@@ -38,8 +38,8 @@ use crate::sync_v2::store::{
     ack_sync_scope_version_tx, active_space_in, apply_remote_history_op_tx,
     apply_remote_stats_daily_month_tx, apply_remote_stats_totals_tx,
     build_local_daily_month_shard_in, build_local_totals_shard_in, bump_local_stats_shard_tx,
-    flush_pending_audio_deletes_in, get_overview_devices_in, handoff_v1_outbox_to_v2_tx,
-    import_existing_edits_tx, on_local_edit_applied_with_parents_tx,
+    device_name_in, flush_pending_audio_deletes_in, get_overview_devices_in, import_existing_edits_tx,
+    on_local_edit_applied_with_parents_tx,
     seed_all_legacy_local_edits_tx, upsert_sync_space_tx, OverviewDeviceSyncInfo, SyncSpaceRecord,
 };
 use crate::sync_v2::transport::{SelfHostTransport, SyncTransport, TransportError};
@@ -179,7 +179,7 @@ where
     let endpoint = server_url.trim().trim_end_matches('/');
     transport.check_server_url(endpoint)?;
     let proof = creds.pairing_proof(endpoint, device_id)?;
-    let legacy_space: Option<String> = with_db_value(&with_conn, |conn| {
+    let previous_space: Option<String> = with_db_value(&with_conn, |conn| {
         conn
             .query_row(
                 "SELECT space_id FROM sync_spaces WHERE server_url=?1 AND device_id=?2
@@ -190,7 +190,7 @@ where
             .optional()
             .map_err(StorageError::from)
     })?;
-    let previous_device_token = legacy_space
+    let previous_device_token = previous_space
         .map(|space| creds.get(&space))
         .transpose()?
         .flatten()
@@ -349,10 +349,8 @@ where
             }
         }
 
-        // Preserve any legacy v1 local edited_text as private versions before the first pull (M5),
-        // and atomically hand off any pending v1 sync_outbox creates/deletes (M3).
+        // Unshared edits stay private when pairing for the first time.
         seed_all_legacy_local_edits_tx(&tx)?;
-        handoff_v1_outbox_to_v2_tx(&tx, &space_id_owned, &dev_id_owned, scope_history)?;
 
         tx.commit().map_err(StorageError::from)
     })?;
@@ -709,18 +707,7 @@ where
             .iter()
             .any(|d| d.device_id == space.device_id && d.knowledge_scopes != knowledge_scopes)
     {
-        let device_name = with_db_value(with_conn, |conn| {
-            let name: Option<String> = conn
-                .query_row(
-                    "SELECT device_name FROM sync_devices WHERE space_id = ?1 AND device_id = ?2 LIMIT 1",
-                    params![space.space_id, space.device_id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            Ok(name
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| space.device_id.clone()))
-        })?;
+        let device_name = with_db_value(with_conn, |conn| device_name_in(conn, space))?;
         let effective_edits = space.scope_history && space.scope_edits;
         let accepted = transport
             .update_device(
@@ -1402,7 +1389,6 @@ pub fn get_status_snapshot_in(
     conn: &Connection,
     creds: &CredentialStore,
     device_id: &str,
-    default_device_name: &str,
 ) -> Result<SyncV2StatusSnapshot, StorageError> {
     let space = active_space_in(conn)?;
     let Some(space) = space else {
@@ -1412,7 +1398,7 @@ pub fn get_status_snapshot_in(
             server_url: None,
             account_id: None,
             device_id: device_id.to_string(),
-            device_name: default_device_name.to_string(),
+            device_name: String::new(),
             status: "disabled".to_string(),
             last_error: None,
             last_sync_at: None,
@@ -1452,7 +1438,7 @@ pub fn get_status_snapshot_in(
         .find(|d| d.is_local)
         .map(|d| d.device_name.clone())
         .filter(|n| !n.trim().is_empty())
-        .unwrap_or_else(|| default_device_name.to_string());
+        .unwrap_or_default();
 
     let has_credentials = creds
         .get(&space.space_id)
@@ -1484,7 +1470,7 @@ pub fn get_status_snapshot_in(
 #[derive(Clone)]
 pub struct SyncV2Service {
     inner: Arc<Mutex<SyncV2ServiceInner>>,
-    /// Serializes background sync cycles, manual `sync_now`, and scope updates (S5/N2).
+    /// Serializes background sync cycles, manual `sync_v2_sync_now`, and scope updates (S5/N2).
     sync_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -1726,12 +1712,7 @@ impl SyncV2Service {
 fn emit_v2_status(app: &AppHandle, data_dir: &PathBuf) {
     let creds = CredentialStore::in_data_dir(data_dir);
     let device_id = storage::get_or_create_device_id().unwrap_or_default();
-    let default_name = storage::get_settings_cached()
-        .map(|s| s.sync_device_name.clone())
-        .unwrap_or_default();
-    if let Ok(snapshot) = storage::with_db(|conn| {
-        get_status_snapshot_in(conn, &creds, &device_id, &default_name)
-    }) {
+    if let Ok(snapshot) = storage::with_db(|conn| get_status_snapshot_in(conn, &creds, &device_id)) {
         let _ = app.emit("sync_v2:state", snapshot);
     }
 }
@@ -2966,7 +2947,7 @@ mod tests {
         {
             let g = dev_a.conn.lock().unwrap();
             update_sync_scope_tx(&g, &pair_a.space_id, true, true).unwrap();
-            let snap = get_status_snapshot_in(&g, &dev_a.creds, "dev-a", "MacA").unwrap();
+            let snap = get_status_snapshot_in(&g, &dev_a.creds, "dev-a").unwrap();
             assert!(snap.scope_sync_pending);
         }
         // S9a: Seed 105 dirty monthly stats shards (> MAX_PUSH_BATCH_LEN=100) on dev A
@@ -2986,7 +2967,7 @@ mod tests {
         assert_eq!(sum.stats_pushed, 106); // 105 monthly + 1 totals
         {
             let g = dev_a.conn.lock().unwrap();
-            let snap = get_status_snapshot_in(&g, &dev_a.creds, "dev-a", "MacA").unwrap();
+            let snap = get_status_snapshot_in(&g, &dev_a.creds, "dev-a").unwrap();
             assert!(!snap.scope_sync_pending);
             assert_eq!(snap.pending_stats_count, 0);
         }

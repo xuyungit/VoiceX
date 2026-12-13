@@ -4,7 +4,6 @@ import { NInput, NSwitch, NButton, useDialog, useMessage } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
 import SegmentedControl from '../components/SegmentedControl.vue'
 import { createCopyText } from '../utils/clipboard'
-import { useSettingsStore } from '../stores/settings'
 import { useSyncStore, type DeviceInviteResult } from '../stores/sync'
 import KnowledgeSync from '../components/settings/KnowledgeSync.vue'
 import SettingsSection from '../components/settings/SettingsSection.vue'
@@ -12,7 +11,6 @@ import SettingRow from '../components/settings/SettingRow.vue'
 
 type SetupMode = 'join' | 'setup'
 
-const settingsStore = useSettingsStore()
 const syncStore = useSyncStore()
 const message = useMessage()
 const dialog = useDialog()
@@ -238,8 +236,8 @@ async function handleDisconnect() {
 
 onMounted(async () => {
   await syncStore.loadV2Status()
-  serverUrlInput.value = v2.value.serverUrl || settingsStore.settings.syncServerUrl || ''
-  deviceNameInput.value = v2.value.deviceName || settingsStore.settings.syncDeviceName || ''
+  serverUrlInput.value = v2.value.serverUrl || ''
+  deviceNameInput.value = v2.value.deviceName || ''
 })
 </script>
 
@@ -464,7 +462,7 @@ onMounted(async () => {
       </SettingRow>
 
       <SettingRow :label="t('sync.deviceId')">
-        <div class="field-value monospace">{{ v2.deviceId || syncStore.deviceId || '—' }}</div>
+        <div class="field-value monospace">{{ v2.deviceId || '—' }}</div>
       </SettingRow>
 
       <SettingRow v-if="v2.configured && v2.status !== 'revoked' && v2.devices.length > 0" :label="t('sync.pairedDevices')">

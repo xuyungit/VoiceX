@@ -4,7 +4,7 @@ The relay stores encrypted envelopes in SQLite and notifies paired devices over 
 
 ## First device
 
-From this directory, build and start the relay. Use a dedicated v2 database. Existing v1 installations need the offline migration before changing databases.
+From this directory, build and start the relay. Use a dedicated v2 database.
 
 ```bash
 cargo build --release --locked

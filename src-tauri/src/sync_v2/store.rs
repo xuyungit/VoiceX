@@ -474,6 +474,20 @@ pub fn active_space_in(conn: &Connection) -> Result<Option<SyncSpaceRecord>, Sto
     .map_err(StorageError::from)
 }
 
+pub(crate) fn device_name_in(
+    conn: &Connection,
+    space: &SyncSpaceRecord,
+) -> Result<String, StorageError> {
+    let name: Option<String> = conn
+        .query_row(
+            "SELECT device_name FROM sync_devices WHERE space_id = ?1 AND device_id = ?2",
+            params![space.space_id, space.device_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(name.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| space.device_id.clone()))
+}
+
 /// Register or activate a sync space without deleting pending outbox entries of
 /// any previously used space (Section 3.1.3). Re-pairing a disabled/revoked space
 /// with `make_active = true` restores `status = 'idle'` and clears `last_error` (S2).
@@ -864,8 +878,8 @@ fn epoch_ms_from_rfc3339_or_zero(ts: &str) -> i64 {
 }
 
 /// Seed a private (`is_shared = 0`) version row in `history_edit_versions` for a
-/// legacy v1 `history_record.edited_text` if the record has no version rows yet.
-/// Prevents `project_resolved_edits_to_history_tx` from wiping v1 edits on pull.
+/// unversioned `history_record.edited_text` if the record has no version rows yet.
+/// Prevents `project_resolved_edits_to_history_tx` from wiping private edits on pull.
 pub fn ensure_legacy_edit_seeded_tx(
     conn: &Connection,
     record_id: &str,
@@ -1006,281 +1020,6 @@ pub fn seed_all_legacy_local_edits_tx(conn: &Connection) -> Result<usize, Storag
         }
     }
     Ok(seeded)
-}
-
-/// Summary of an atomic, idempotent v1 `sync_outbox` -> v2 handoff.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct V1OutboxHandoffSummary {
-    pub already_completed: bool,
-    pub deletes_handed_off: usize,
-    pub creates_handed_off: usize,
-    pub creates_skipped_unauthorized: usize,
-}
-
-/// Atomically and idempotently convert pending v1 `sync_outbox` creates/deletes
-/// into v2 tombstones & `sync_outbox_ops` before the first v2 network cycle.
-/// Preserves the original v1 `sync_outbox` rows for reconciliation/audit.
-pub fn handoff_v1_outbox_to_v2_tx(
-    conn: &Connection,
-    space_id: &str,
-    device_id: &str,
-    scope_history: bool,
-) -> Result<V1OutboxHandoffSummary, StorageError> {
-    // Older clients wrote a per-space completion marker. Its presence also
-    // consumes the single legacy queue, regardless of the next pair target.
-    let done: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM user_config
-          WHERE key GLOB 'v1_outbox_handoff_done:*' AND value='1')",
-            [],
-            |r| r.get(0),
-        )?;
-    if done {
-        return Ok(V1OutboxHandoffSummary {
-            already_completed: true,
-            ..Default::default()
-        });
-    }
-
-    let has_v1_outbox: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_outbox')",
-            [],
-            |r| Ok(r.get::<_, i32>(0)? != 0),
-        )?;
-
-    let mut summary = V1OutboxHandoffSummary::default();
-    if has_v1_outbox {
-        let pending: bool = conn
-            .query_row("SELECT EXISTS(SELECT 1 FROM sync_outbox)", [], |r| r.get(0))?;
-        if !pending {
-            return Ok(summary);
-        }
-        conn.execute(
-            "INSERT OR IGNORE INTO user_config(key,value)
-             SELECT 'v1_outbox_source_space', 'selfhost:' || current_server_id || ':' || current_account_id
-             FROM sync_state WHERE id=1 AND length(current_server_id)>0 AND length(current_account_id)>0",
-            [],
-        )?;
-        let source: Option<String> = conn
-            .query_row(
-                "SELECT value FROM user_config WHERE key='v1_outbox_source_space'",
-                [],
-                |r| r.get(0),
-            )
-            .optional()?;
-        match source {
-            Some(source) if source == space_id => {}
-            Some(_) => return Ok(summary), // Preserve it for its authenticated source.
-            None => {
-                return Err(StorageError::InvalidInput(
-                    "cannot identify the source account for the pending v1 queue".into(),
-                ))
-            }
-        }
-        let outbox_rows: Vec<(String, Option<String>, String, String)> = {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT event_type, record_id, payload, created_at
-                     FROM sync_outbox
-                     ORDER BY created_at ASC, event_id ASC",
-                )?;
-            let rows = stmt
-                .query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, Option<String>>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                    ))
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            rows
-        };
-
-        let mut pending_deletes: std::collections::BTreeMap<String, String> =
-            std::collections::BTreeMap::new();
-        let mut pending_upserts: std::collections::BTreeMap<String, String> =
-            std::collections::BTreeMap::new();
-
-        for (ev_type, rid_opt, payload_str, created_at) in outbox_rows {
-            let rid = rid_opt
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| {
-                    serde_json::from_str::<serde_json::Value>(&payload_str)
-                        .ok()
-                        .and_then(|v| {
-                            v.get("recordId")
-                                .or_else(|| v.get("id"))
-                                .or_else(|| v.get("record").and_then(|r| r.get("id")))
-                                .and_then(|x| x.as_str())
-                                .map(String::from)
-                        })
-                });
-            let Some(record_id) = rid.filter(|s| !s.trim().is_empty()) else {
-                continue;
-            };
-            match ev_type.as_str() {
-                "history.delete" => {
-                    pending_upserts.remove(&record_id);
-                    pending_deletes.insert(record_id, created_at);
-                }
-                "history.upsert" => {
-                    if !pending_deletes.contains_key(&record_id) {
-                        pending_upserts.insert(record_id, payload_str);
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        // 1. Apply pending deletes first (tombstone + v2 delete op) so first pull cannot resurrect them.
-        let space_opt = active_space_in(conn)?;
-        for (record_id, deleted_at) in pending_deletes {
-            let hlc = tick_hlc_tx(conn, space_opt.as_ref(), device_id)?;
-            conn.execute(
-                "INSERT INTO history_tombstones (space_id, record_id, deleted_by_device_id, hlc, deleted_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(space_id, record_id) DO UPDATE SET
-                    hlc = CASE WHEN excluded.hlc > history_tombstones.hlc THEN excluded.hlc ELSE history_tombstones.hlc END",
-                params![space_id, record_id, device_id, hlc, deleted_at],
-            )?;
-            conn.execute(
-                "DELETE FROM history_edit_versions WHERE record_id = ?1",
-                params![record_id],
-            )?;
-            conn.execute(
-                "DELETE FROM history_record WHERE id = ?1",
-                params![record_id],
-            )?;
-            conn.execute(
-                "DELETE FROM sync_outbox_ops WHERE space_id = ?1 AND record_id = ?2 AND op_type != 'history.delete'",
-                params![space_id, record_id],
-            )?;
-            let op = HistoryOpPayload::Delete(HistoryDeletePayload {
-                schema: PAYLOAD_SCHEMA_V1,
-                record_id: record_id.clone(),
-                source_device_id: device_id.to_string(),
-                hlc,
-                deleted_at,
-            });
-            enqueue_outbox_op_tx(
-                conn,
-                space_id,
-                &format!("delete:{record_id}"),
-                SyncDomain::History,
-                "history.delete",
-                &record_id,
-                &op,
-            )?;
-            summary.deletes_handed_off += 1;
-        }
-
-        // 2. Convert authorized pending creates when history sync is enabled.
-        for (record_id, _payload_str) in pending_upserts {
-            if !scope_history {
-                summary.creates_skipped_unauthorized += 1;
-                continue;
-            }
-            let row = conn
-                .query_row(
-                    "SELECT timestamp, text, original_text, ai_correction_applied, llm_invoked,
-                            mode, duration_ms, is_final, error_code, source_device_id,
-                            asr_model_name, llm_model_name,
-                            target_app_platform, target_app_key, target_app_name
-                     FROM history_record
-                     WHERE id = ?1",
-                    params![record_id],
-                    |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, Option<String>>(2)?,
-                            r.get::<_, i32>(3)? != 0,
-                            r.get::<_, i32>(4)? != 0,
-                            r.get::<_, String>(5)?,
-                            r.get::<_, i64>(6)?,
-                            r.get::<_, i32>(7)? != 0,
-                            r.get::<_, i32>(8)?,
-                            r.get::<_, Option<String>>(9)?,
-                            r.get::<_, Option<String>>(10)?,
-                            r.get::<_, Option<String>>(11)?,
-                            r.get::<_, Option<String>>(12)?,
-                            r.get::<_, Option<String>>(13)?,
-                            r.get::<_, Option<String>>(14)?,
-                        ))
-                    },
-                )
-                .optional()?;
-            let Some((
-                timestamp,
-                text,
-                original_text,
-                ai_correction_applied,
-                llm_invoked,
-                mode,
-                duration_ms,
-                is_final,
-                error_code,
-                source_device_id,
-                asr_model_name,
-                llm_model_name,
-                target_app_platform,
-                target_app_key,
-                target_app_name,
-            )) = row
-            else {
-                continue;
-            };
-            if error_code != HISTORY_ERROR_NONE || !is_final || mode == HISTORY_MODE_TRANSLATE_READ
-            {
-                summary.creates_skipped_unauthorized += 1;
-                continue;
-            }
-            conn.execute(
-                "UPDATE history_record SET sync_eligible = 1, sync_space_id = ?2 WHERE id = ?1",
-                params![record_id, space_id],
-            )?;
-            let src_dev = source_device_id
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| device_id.to_string());
-            let op = HistoryOpPayload::Create(HistoryCreatePayload {
-                schema: PAYLOAD_SCHEMA_V1,
-                record_id: record_id.clone(),
-                source_device_id: src_dev,
-                timestamp,
-                text,
-                original_text,
-                ai_correction_applied,
-                llm_invoked,
-                mode,
-                duration_ms: duration_ms.max(0),
-                asr_model_name,
-                llm_model_name,
-                target_app_platform,
-                target_app_key,
-                target_app_name,
-            });
-            enqueue_outbox_op_tx(
-                conn,
-                space_id,
-                &format!("create:{record_id}"),
-                SyncDomain::History,
-                "history.create",
-                &record_id,
-                &op,
-            )?;
-            summary.creates_handed_off += 1;
-        }
-    }
-
-    let flag_key = format!("v1_outbox_handoff_done:{space_id}");
-    conn.execute(
-        "INSERT INTO user_config (key, value) VALUES (?1, '1')
-         ON CONFLICT(key) DO UPDATE SET value = '1'",
-        params![flag_key],
-    )?;
-    Ok(summary)
 }
 
 /// Explicitly promote existing unshared local edits on already-shared records
@@ -2085,7 +1824,7 @@ pub fn apply_remote_history_op_tx(
                 )?;
 
             if inserted == 0 {
-                // Preserve any legacy v1 edited_text before re-projecting versions.
+                // Preserve any unversioned edited_text before re-projecting versions.
                 ensure_legacy_edit_seeded_tx(conn, &create.record_id)?;
                 // Ensure existing local row is marked shared with this space and merge any staged edits.
                 conn.execute(
@@ -2114,10 +1853,8 @@ pub fn apply_remote_history_op_tx(
                 return Ok(RemoteApplyOutcome::IgnoredTombstoned);
             }
 
-            // If this record has an unseeded legacy v1 edit from a different edit/text,
-            // seed it as private before applying the remote edit so it isn't silently lost.
-            // If the incoming edit is this device's own identical migrated edit, let the
-            // authoritative server edit_id take over directly without creating a duplicate row.
+            // Preserve an unversioned local edit unless replay is restoring the same
+            // edit from this device. In that case the server already has its edit ID.
             let local_edited_text: Option<String> = conn
                 .query_row(
                     "SELECT edited_text FROM history_record WHERE id = ?1",
@@ -2126,10 +1863,10 @@ pub fn apply_remote_history_op_tx(
                 )
                 .optional()?
                 .flatten();
-            let is_same_device_identical_migrated = edit.source_device_id == local_device_id
+            let same_local_edit = edit.source_device_id == local_device_id
                 && edit.final_text.is_some()
                 && edit.final_text == local_edited_text;
-            if !is_same_device_identical_migrated {
+            if !same_local_edit {
                 ensure_legacy_edit_seeded_tx(conn, &edit.record_id)?;
             }
 
@@ -2275,7 +2012,7 @@ pub fn get_overview_usage_stats_in(
 
     let summaries = crate::storage::summary_count_in(conn, None)?;
     if !uses_v2_device_aggregation(conn)? {
-        // Pre-migration v1 DB: preserve existing account-wide row in `usage_stats`.
+        // An unpaired installation keeps its lifetime totals even after history expires.
         return conn
             .query_row(
                 "SELECT total_duration_ms, total_characters, llm_correction_count, total_recording_count,
@@ -3157,114 +2894,7 @@ mod tests {
     }
 
     #[test]
-    fn m3_v1_outbox_handoff_is_idempotent_and_prevents_delete_resurrection() {
-        let conn = open_test_db();
-        conn.execute_batch(
-            "CREATE TABLE sync_state(id INTEGER PRIMARY KEY, current_server_id TEXT, current_account_id TEXT);
-             INSERT INTO sync_state VALUES(1, 'srv', 'acc');
-             CREATE TABLE IF NOT EXISTS sync_outbox (
-                event_id TEXT PRIMARY KEY,
-                event_type TEXT NOT NULL,
-                record_id TEXT,
-                payload TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            );",
-        )
-        .unwrap();
-        upsert_sync_space_tx(
-            &conn,
-            "selfhost:srv:acc",
-            "selfhost",
-            "http://127.0.0.1:8787",
-            "srv",
-            "acc",
-            "win-dev",
-            true,
-            false,
-            None,
-            true,
-        )
-        .unwrap();
-
-        // Record r-keep: pending create; r-del: pending delete; r-both: upsert then delete (delete wins)
-        conn.execute(
-            "INSERT INTO history_record (id, timestamp, text, mode, duration_ms, source_device_id)
-             VALUES ('r-keep', '2026-11-24T12:00:00Z', 'offline text', 'assistant_hands_free', 1500, 'win-dev')",
-            [],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO sync_outbox (event_id, event_type, record_id, payload, created_at) VALUES
-             ('ev-1', 'history.upsert', 'r-keep', '{}', '2026-11-24T12:00:01Z'),
-             ('ev-2', 'history.delete', 'r-del', '{}', '2026-11-24T12:00:02Z'),
-             ('ev-3', 'history.upsert', 'r-both', '{}', '2026-11-24T12:00:03Z'),
-             ('ev-4', 'history.delete', 'r-both', '{}', '2026-11-24T12:00:04Z')",
-            [],
-        )
-        .unwrap();
-
-        assert_eq!(
-            handoff_v1_outbox_to_v2_tx(&conn, "other", "win-dev", true)
-                .unwrap()
-                .deletes_handed_off,
-            0
-        );
-        let first = handoff_v1_outbox_to_v2_tx(&conn, "selfhost:srv:acc", "win-dev", true).unwrap();
-        assert!(!first.already_completed);
-        assert_eq!(first.deletes_handed_off, 2);
-        assert_eq!(first.creates_handed_off, 1);
-
-        // Second execution is a no-op (idempotent)
-        let second =
-            handoff_v1_outbox_to_v2_tx(&conn, "selfhost:srv:acc", "win-dev", true).unwrap();
-        assert!(second.already_completed);
-        assert_eq!(second.deletes_handed_off, 0);
-        assert_eq!(second.creates_handed_off, 0);
-
-        assert!(
-            handoff_v1_outbox_to_v2_tx(&conn, "other", "win-dev", true)
-                .unwrap()
-                .already_completed
-        );
-        // Original v1 sync_outbox is preserved intact for reconciliation
-        let v1_cnt: i64 = conn
-            .query_row("SELECT COUNT(*) FROM sync_outbox", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(v1_cnt, 4);
-
-        // First v2 pull receiving r-del cannot resurrect it because tombstone is already persisted
-        let remote_create_deleted = HistoryOpPayload::Create(HistoryCreatePayload {
-            schema: PAYLOAD_SCHEMA_V1,
-            record_id: "r-del".into(),
-            source_device_id: "mac-dev".into(),
-            timestamp: "2026-11-24T11:00:00Z".into(),
-            text: "should not return".into(),
-            original_text: None,
-            ai_correction_applied: false,
-            llm_invoked: false,
-            mode: "assistant_hands_free".into(),
-            duration_ms: 1000,
-            asr_model_name: None,
-            llm_model_name: None,
-            target_app_platform: None,
-            target_app_key: None,
-            target_app_name: None,
-        });
-        assert_eq!(
-            apply_remote_history_op_tx(
-                &conn,
-                "selfhost:srv:acc",
-                "win-dev",
-                &remote_create_deleted,
-                0
-            )
-            .unwrap(),
-            RemoteApplyOutcome::IgnoredTombstoned
-        );
-    }
-
-    #[test]
-    fn m5_duplicate_create_and_explicit_import_preserve_v1_local_edits() {
+    fn duplicate_create_and_explicit_import_preserve_private_local_edits() {
         let conn = open_test_db();
         upsert_sync_space_tx(
             &conn,
@@ -3281,17 +2911,17 @@ mod tests {
         )
         .unwrap();
 
-        // Pre-existing v1 record with edited_text and ZERO history_edit_versions rows
+        // Private local edit without a history_edit_versions row
         conn.execute(
             "INSERT INTO history_record (id, timestamp, text, mode, duration_ms, source_device_id, edited_text, edit_source, edited_at)
-             VALUES ('r-v1-edit', '2026-11-24T10:00:00Z', 'raw text', 'assistant_hands_free', 1200, 'win-dev', 'manual v1 fix', 'manual', '2026-11-24T10:05:00Z')",
+             VALUES ('r-local-edit', '2026-11-24T10:00:00Z', 'raw text', 'assistant_hands_free', 1200, 'win-dev', 'manual local fix', 'manual', '2026-11-24T10:05:00Z')",
             [],
         )
         .unwrap();
 
         let dup_create = HistoryOpPayload::Create(HistoryCreatePayload {
             schema: PAYLOAD_SCHEMA_V1,
-            record_id: "r-v1-edit".into(),
+            record_id: "r-local-edit".into(),
             source_device_id: "win-dev".into(),
             timestamp: "2026-11-24T10:00:00Z".into(),
             text: "raw text".into(),
@@ -3316,17 +2946,17 @@ mod tests {
             );
             let edited: Option<String> = conn
                 .query_row(
-                    "SELECT edited_text FROM history_record WHERE id = 'r-v1-edit'",
+                    "SELECT edited_text FROM history_record WHERE id = 'r-local-edit'",
                     [],
                     |r| r.get(0),
                 )
                 .unwrap();
-            assert_eq!(edited.as_deref(), Some("manual v1 fix"));
+            assert_eq!(edited.as_deref(), Some("manual local fix"));
         }
 
         let (ver_cnt, shared_cnt): (i64, i64) = conn
             .query_row(
-                "SELECT COUNT(*), SUM(is_shared) FROM history_edit_versions WHERE record_id = 'r-v1-edit'",
+                "SELECT COUNT(*), SUM(is_shared) FROM history_edit_versions WHERE record_id = 'r-local-edit'",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -3341,7 +2971,7 @@ mod tests {
 
         let (ver_cnt_after, shared_cnt_after): (i64, i64) = conn
             .query_row(
-                "SELECT COUNT(*), SUM(is_shared) FROM history_edit_versions WHERE record_id = 'r-v1-edit'",
+                "SELECT COUNT(*), SUM(is_shared) FROM history_edit_versions WHERE record_id = 'r-local-edit'",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )

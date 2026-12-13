@@ -316,13 +316,6 @@ export interface AppSettings {
     }>
     hudTransparent: boolean
 
-    // Sync
-    syncEnabled: boolean
-    syncServerUrl: string
-    syncToken: string
-    syncSharedSecret: string
-    syncDeviceName: string
-
     // Retention
     audioRetentionDays: number
     textRetentionDays: number
@@ -574,12 +567,6 @@ const defaultSettings: AppSettings = {
     textInjectionMode: 'pasteboard',
     textInjectionOverrides: [],
     hudTransparent: false,
-
-    syncEnabled: false,
-    syncServerUrl: '',
-    syncToken: '',
-    syncSharedSecret: '',
-    syncDeviceName: '',
 
     audioRetentionDays: 7,
     textRetentionDays: 30,

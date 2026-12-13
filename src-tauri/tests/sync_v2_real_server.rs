@@ -466,7 +466,6 @@ async fn real_tcp_two_clients_sse_e2ee_conflict_delete_and_cli_revoke() {
             &conn,
             &mac.creds,
             &mac.device_id,
-            "Mac",
         )
         .unwrap()
     };

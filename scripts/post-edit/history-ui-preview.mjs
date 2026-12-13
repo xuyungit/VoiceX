@@ -86,7 +86,7 @@ const fixture = `
       if (command === 'get_resolved_ui_locale') return 'zh-CN';
       if (command === 'get_input_devices' || command === 'get_recent_target_apps') return [];
       if (command === 'get_usage_stats' || command === 'get_local_usage_stats') return {};
-      if (command === 'get_sync_state') return { state: { status: 'disabled' }, deviceId: 'fixture' };
+      if (command === 'sync_v2_get_status') return { configured: false, status: 'disabled', deviceId: 'fixture' };
       if (command === 'get_output_mute_status') return { revision: 0, recording: false, support: 'no_device', pendingRestores: [], recoveryError: null };
       if (command === 'get_post_edit_test_status') return { enabled: mode !== 'off', status: mode === 'off' ? 'disabled' : 'ready', reason: 'none', nativeCode: null, insertions: null, deletions: null, substitutions: null };
       if (command === 'plugin:event|listen') { const id = ++callbackId; listeners.set(id, args); return id; }

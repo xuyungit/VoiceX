@@ -211,37 +211,8 @@ fn migrate_to_v1(conn: &Connection) -> Result<(), StorageError> {
             updated_at TEXT NOT NULL
         );
 
-        CREATE TABLE IF NOT EXISTS sync_state (
-            id INTEGER PRIMARY KEY CHECK (id = 1),
-            last_seq INTEGER NOT NULL DEFAULT 0,
-            last_sync_at TEXT,
-            last_error TEXT,
-            status TEXT
-        );
-
-        CREATE TABLE IF NOT EXISTS sync_server_state (
-            server_id TEXT NOT NULL,
-            account_id TEXT NOT NULL,
-            last_seq INTEGER NOT NULL DEFAULT 0,
-            usage_seq INTEGER NOT NULL DEFAULT 0,
-            seeded_at TEXT,
-            last_sync_at TEXT,
-            PRIMARY KEY (server_id, account_id)
-        );
-
-        CREATE TABLE IF NOT EXISTS sync_outbox (
-            event_id TEXT PRIMARY KEY,
-            event_type TEXT NOT NULL,
-            record_id TEXT,
-            payload TEXT NOT NULL,
-            created_at TEXT NOT NULL
-        );
-
         INSERT OR IGNORE INTO usage_stats (id, total_duration_ms, total_characters, llm_correction_count)
         VALUES (1, 0, 0, 0);
-
-        INSERT OR IGNORE INTO sync_state (id, last_seq, status)
-        VALUES (1, 0, 'disabled');
     "#)?;
 
     ensure_column(
@@ -278,10 +249,6 @@ fn migrate_to_v1(conn: &Connection) -> Result<(), StorageError> {
     ensure_column(conn, "history_record", "target_app_platform", "TEXT")?;
     ensure_column(conn, "history_record", "target_app_key", "TEXT")?;
     ensure_column(conn, "history_record", "target_app_name", "TEXT")?;
-    ensure_column(conn, "sync_state", "current_server_id", "TEXT")?;
-    ensure_column(conn, "sync_state", "current_account_id", "TEXT")?;
-    ensure_column(conn, "sync_server_state", "usage_seq", "INTEGER DEFAULT 0")?;
-    ensure_column(conn, "sync_server_state", "seeded_at", "TEXT")?;
 
     // History pages and retention cleanup all order or filter by timestamp;
     // without this every page is a full scan plus a sort.
@@ -319,9 +286,7 @@ fn migrate_to_v1(conn: &Connection) -> Result<(), StorageError> {
     Ok(())
 }
 
-/// Recording counts are owned locally, independently of the server's usage
-/// snapshot/usage_seq (which cover duration, characters and LLM calls only).
-/// Keep counted IDs after text deletion so event replay cannot count them again.
+/// Keep counted IDs after text deletion so a repeated ID cannot increase lifetime counts.
 fn migrate_recording_counts(conn: &Connection) -> Result<(), StorageError> {
     let tx = conn
         .unchecked_transaction()?;
@@ -352,9 +317,6 @@ fn migrate_recording_counts(conn: &Connection) -> Result<(), StorageError> {
 }
 
 fn count_recording_conn(conn: &Connection, record: &HistoryRecord) -> Result<(), StorageError> {
-    if !is_successful_dictation(&record.mode, record.error_code) {
-        return Ok(());
-    }
     let counted = conn
         .execute(
             "INSERT OR IGNORE INTO counted_recordings (record_id) VALUES (?1)",
@@ -535,10 +497,7 @@ const TTS_COUNTER_COLUMNS: [&str; 5] = [
     "tts_llm_count",
 ];
 
-/// Reading (TTS) counters, held as running totals rather than per-read rows.
-///
-/// Field names match the sync server's `ttsUsage` payload, so this is also the
-/// wire type the sync service uploads and reads back.
+/// Running totals for reading and translation.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TtsCounters {
@@ -586,8 +545,6 @@ pub struct UsageStats {
     pub llm_correction_count: i64,
     #[serde(default)]
     pub total_recording_count: i64,
-    /// Absent from the server's `usage` object, which only covers dictation;
-    /// the account's reading totals arrive separately as `ttsUsage`.
     #[serde(default)]
     pub tts: TtsCounters,
 }
@@ -731,205 +688,48 @@ pub fn get_history(limit: u32, offset: u32) -> Result<Vec<HistoryRecord>, Storag
     search_history(limit, offset, "", HistoryRecordType::All)
 }
 
-pub fn get_history_since(
-    limit: u32,
-    offset: u32,
-    since: &str,
-) -> Result<Vec<HistoryRecord>, StorageError> {
-    let trimmed = since.trim();
-    if trimmed.is_empty() {
-        return get_history(limit, offset);
-    }
-    with_db(|conn| {
-        let sql = format!(
-            "SELECT {HISTORY_RECORD_SELECT_COLUMNS}
-             FROM history_record h
-             LEFT JOIN device_registry d ON d.device_id = h.source_device_id
-             WHERE h.timestamp > ?3
-             ORDER BY h.timestamp DESC
-             LIMIT ?1 OFFSET ?2"
-        );
-        let mut stmt = conn
-            .prepare(&sql)?;
-
-        let records = stmt
-            .query_map(params![limit, offset, trimmed], map_history_record_row)?
-            .filter_map(|r| r.ok())
-            .collect();
-
-        Ok(records)
-    })
+/// Save one local recording and its usage and sync changes atomically.
+pub fn insert_local_history_record(record: &HistoryRecord) -> Result<bool, StorageError> {
+    with_db(|conn| insert_local_history_record_in(conn, record))
 }
 
-pub fn get_history_for_device_since(
-    limit: u32,
-    offset: u32,
-    device_id: &str,
-    since: Option<&str>,
-) -> Result<Vec<HistoryRecord>, StorageError> {
-    let device_id = device_id.trim();
-    let since_value = since.and_then(|value| {
-        let trimmed = value.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        }
-    });
-    if device_id.is_empty() {
-        return match since_value.as_deref() {
-            Some(value) => get_history_since(limit, offset, value),
-            None => get_history(limit, offset),
-        };
-    }
-    with_db(|conn| {
-        let records = if let Some(value) = since_value.as_deref() {
-            let sql = format!(
-                "SELECT {HISTORY_RECORD_SELECT_COLUMNS}
-                 FROM history_record h
-                 LEFT JOIN device_registry d ON d.device_id = h.source_device_id
-                 WHERE h.timestamp > ?3 AND (h.source_device_id = ?4 OR h.source_device_id IS NULL OR h.source_device_id = '')
-                 ORDER BY h.timestamp DESC
-                 LIMIT ?1 OFFSET ?2"
-            );
-            let mut stmt = conn
-                .prepare(&sql)?;
-            let rows = stmt
-                .query_map(
-                    params![limit, offset, value, device_id],
-                    map_history_record_row,
-                )?;
-            let records: Vec<HistoryRecord> = rows.filter_map(|r| r.ok()).collect();
-            records
-        } else {
-            let sql = format!(
-                "SELECT {HISTORY_RECORD_SELECT_COLUMNS}
-                 FROM history_record h
-                 LEFT JOIN device_registry d ON d.device_id = h.source_device_id
-                 WHERE (h.source_device_id = ?3 OR h.source_device_id IS NULL OR h.source_device_id = '')
-                 ORDER BY h.timestamp DESC
-                 LIMIT ?1 OFFSET ?2"
-            );
-            let mut stmt = conn
-                .prepare(&sql)?;
-            let rows = stmt
-                .query_map(params![limit, offset, device_id], map_history_record_row)?;
-            let records: Vec<HistoryRecord> = rows.filter_map(|r| r.ok()).collect();
-            records
-        };
-
-        Ok(records)
-    })
-}
-
-/// Insert a history record and increment aggregate usage stats.
-pub fn insert_history_record(record: &HistoryRecord) -> Result<bool, StorageError> {
-    insert_history_record_with_stats(record, true)
-}
-
-/// Insert a history record with optional stats update.
-pub fn insert_history_record_with_stats(
-    record: &HistoryRecord,
-    update_stats: bool,
-) -> Result<bool, StorageError> {
-    with_db(|conn| insert_history_record_with_stats_conn(conn, record, update_stats, false))
-}
-
-/// Commit a local history record, device totals and daily app usage together.
-pub fn insert_local_history_record_with_stats(
-    record: &HistoryRecord,
-    update_stats: bool,
-) -> Result<bool, StorageError> {
-    with_db(|conn| insert_history_record_with_stats_conn(conn, record, update_stats, true))
-}
-
-fn legacy_outbox_enabled(conn: &Connection) -> Result<bool, StorageError> {
-    if crate::sync_v2::store::active_space_in(conn)?.is_some() {
-        return Ok(false);
-    }
-    Ok(crate::services::history_service::sync_owns_counters(
-        &read_settings_from_connection(conn)?,
-    ))
-}
-
-fn insert_history_record_with_stats_conn(
+fn insert_local_history_record_in(
     conn: &Connection,
     record: &HistoryRecord,
-    update_stats: bool,
-    update_local_stats: bool,
 ) -> Result<bool, StorageError> {
-    let tx = conn
-        .unchecked_transaction()?;
+    let tx = conn.unchecked_transaction()?;
     let inserted = tx.execute(
-            "INSERT OR IGNORE INTO history_record (
-                id, timestamp, text, original_text, ai_correction_applied, llm_invoked, mode, duration_ms, audio_path, is_final, error_code, error_message, source_device_id, asr_model_name, llm_model_name, target_app_platform, target_app_key, target_app_name
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
-            params![
-                record.id,
-                record.timestamp,
-                record.text,
-                record.original_text,
-                record.ai_correction_applied,
-                record.llm_invoked,
-                record.mode,
-                record.duration_ms,
-                record.audio_path,
-                record.is_final,
-                record.error_code,
-                record.error_message,
-                record.source_device_id,
-                record.asr_model_name,
-                record.llm_model_name,
-                record.target_app_platform,
-                record.target_app_key,
-                record.target_app_name,
-            ],
-        )?;
+        "INSERT OR IGNORE INTO history_record (
+            id, timestamp, text, original_text, ai_correction_applied, llm_invoked, mode, duration_ms, audio_path, is_final, error_code, error_message, source_device_id, asr_model_name, llm_model_name, target_app_platform, target_app_key, target_app_name
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+        params![
+            record.id,
+            record.timestamp,
+            record.text,
+            record.original_text,
+            record.ai_correction_applied,
+            record.llm_invoked,
+            record.mode,
+            record.duration_ms,
+            record.audio_path,
+            record.is_final,
+            record.error_code,
+            record.error_message,
+            record.source_device_id,
+            record.asr_model_name,
+            record.llm_model_name,
+            record.target_app_platform,
+            record.target_app_key,
+            record.target_app_name,
+        ],
+    )?;
 
-    if inserted == 1 {
+    if inserted == 1 && is_successful_dictation(&record.mode, record.error_code) {
         count_recording_conn(&tx, record)?;
-        if update_stats {
-            increment_usage_stats_conn(
-                &tx,
-                record.duration_ms,
-                record.text.chars().count() as i64,
-                record.llm_invoked,
-            )?;
-        }
-        if update_local_stats {
-            increment_local_usage_stats_for_record_conn(&tx, record)?;
-            if legacy_outbox_enabled(&tx)? {
-                crate::services::sync_service::queue_legacy_create_tx(&tx, record)?;
-            }
-        }
+        increment_local_usage_stats_for_record_conn(&tx, record)?;
     }
     tx.commit()?;
     Ok(inserted == 1)
-}
-
-/// The `mode` of one history record, or `None` when there is no such row.
-pub fn history_record_mode(id: &str) -> Result<Option<String>, StorageError> {
-    with_db(|conn| history_record_mode_in(conn, id))
-}
-
-fn history_record_mode_in(conn: &Connection, id: &str) -> Result<Option<String>, StorageError> {
-    conn.query_row(
-        "SELECT mode FROM history_record WHERE id = ?1",
-        params![id],
-        |row| row.get::<_, String>(0),
-    )
-    .optional()
-    .map_err(StorageError::from)
-}
-
-/// Delete a history record
-pub fn delete_history_record(id: &str) -> Result<(), StorageError> {
-    delete_history_record_internal(id, true)
-}
-
-/// Delete a history record, allowing missing records without warning.
-pub fn delete_history_record_allow_missing(id: &str) -> Result<(), StorageError> {
-    delete_history_record_internal(id, false)
 }
 
 /// The text of this device's most recent successful dictation, as last
@@ -966,27 +766,20 @@ pub fn history_audio_path(id: &str) -> Result<Option<String>, StorageError> {
     Ok(path.filter(|path| !path.trim().is_empty()))
 }
 
-fn delete_history_record_internal(id: &str, warn_on_missing: bool) -> Result<(), StorageError> {
+pub fn delete_history_record(id: &str) -> Result<(), StorageError> {
     let audio_path = history_audio_path(id)?;
 
     if let Some(path) = audio_path.as_deref() {
         remove_audio_file_if_needed(path)?;
     }
 
-    with_db(|conn| delete_history_record_conn(conn, id, warn_on_missing))?;
-
+    with_db(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        delete_history_record_in(&tx, id, true)?;
+        tx.commit()?;
+        Ok(())
+    })?;
     crate::post_edit::records::changed();
-    Ok(())
-}
-
-fn delete_history_record_conn(
-    conn: &Connection,
-    id: &str,
-    warn_on_missing: bool,
-) -> Result<(), StorageError> {
-    let tx = conn.unchecked_transaction()?;
-    delete_history_record_in(&tx, id, warn_on_missing)?;
-    tx.commit()?;
     Ok(())
 }
 
@@ -995,25 +788,6 @@ fn delete_history_record_in(
     id: &str,
     warn_on_missing: bool,
 ) -> Result<(), StorageError> {
-    if warn_on_missing
-        && legacy_outbox_enabled(tx)?
-        && history_record_mode_in(tx, id)?.as_deref() != Some(HISTORY_MODE_TRANSLATE_READ)
-    {
-        tx.execute(
-            "DELETE FROM sync_outbox WHERE event_type='history.upsert' AND record_id=?1",
-            [id],
-        )?;
-        tx.execute(
-            "INSERT INTO sync_outbox(event_id,event_type,record_id,payload,created_at)
-                    VALUES (?1,'history.delete',?2,?3,?4)",
-            params![
-                uuid::Uuid::new_v4().to_string(),
-                id,
-                serde_json::json!({"recordId":id}).to_string(),
-                Utc::now().to_rfc3339()
-            ],
-        )?;
-    }
     crate::post_edit::records::delete_source(tx, id)?;
     crate::sync_v2::store::on_local_history_deleted_tx(tx, id, warn_on_missing)?;
     let affected = tx
@@ -1130,36 +904,6 @@ fn get_local_usage_stats_conn(
         return Ok(stats);
     }
     Ok(seed_device_usage_stats_if_missing_conn(conn, device_id, None)?.unwrap_or_default())
-}
-
-pub fn set_usage_stats(stats: &UsageStats) -> Result<(), StorageError> {
-    with_db(|conn| {
-        // total_recording_count is intentionally excluded from the server-driven
-        // overwrite.  The sync server does not yet track this field (it arrives
-        // as 0 via #[serde(default)]), so writing it here would corrupt the
-        // locally-maintained count. Count unique recording IDs at insertion,
-        // independently of whether a server snapshot already covers the event.
-        // Once the server starts supplying a real count, add it back here.
-        //
-        // The reading counters are likewise absent from the server's `usage`
-        // object -- they arrive as `ttsUsage` and are written by
-        // set_account_tts_stats().
-        conn.execute(
-            "UPDATE usage_stats
-             SET total_duration_ms = ?1,
-                 total_characters = ?2,
-                 llm_correction_count = ?3,
-                 last_updated = ?4
-             WHERE id = 1",
-            params![
-                stats.total_duration_ms.max(0),
-                stats.total_characters.max(0),
-                stats.llm_correction_count.max(0),
-                Utc::now().to_rfc3339(),
-            ],
-        )?;
-        Ok(())
-    })
 }
 
 // An expired text removes its recording too. Audio-only expiry keeps the
@@ -1311,15 +1055,6 @@ fn increment_usage_stats_conn(
     Ok(())
 }
 
-/// Increment usage stats by provided deltas.
-pub fn increment_usage_stats(
-    duration_ms: i64,
-    characters: i64,
-    llm_invoked: bool,
-) -> Result<(), StorageError> {
-    with_db(|conn| increment_usage_stats_conn(conn, duration_ms, characters, llm_invoked))
-}
-
 fn increment_device_usage_stats_conn(
     conn: &Connection,
     device_id: &str,
@@ -1373,95 +1108,31 @@ pub(crate) fn set_summary_count_in(conn: &Connection, device: &str, count: i64) 
     Ok(())
 }
 
-/// Overwrite the account-wide reading counters with the server's totals.
-///
-/// The server sums every device's last report, so this is an absolute value,
-/// not a delta. Only meaningful while sync is on; with sync off the same row
-/// is maintained by increment_account_tts_stats().
-pub fn set_account_tts_stats(counters: &TtsCounters) -> Result<(), StorageError> {
-    let c = counters.clamped();
-    with_db(|conn| {
-        conn.execute(
-            "UPDATE usage_stats
-             SET tts_read_count = ?1,
-                 tts_translate_count = ?2,
-                 tts_characters = ?3,
-                 tts_duration_ms = ?4,
-                 tts_llm_count = ?5,
-                 last_updated = ?6
-             WHERE id = 1",
-            params![
-                c.read_count,
-                c.translate_count,
-                c.characters,
-                c.duration_ms,
-                c.llm_count,
-                Utc::now().to_rfc3339(),
-            ],
-        )?;
-        Ok(())
-    })
+/// Commit the unpaired overview, device totals and Sync v2 revision together.
+pub fn record_tts_usage(device_id: &str, delta: &TtsCounters) -> Result<(), StorageError> {
+    with_db(|conn| record_tts_usage_in(conn, device_id, &delta.clamped()))
 }
 
-/// Add one read to the account-wide counters.
-///
-/// Mirrors increment_usage_stats: call this only when sync is off, otherwise
-/// the server owns this row and a local bump would be overwritten anyway.
-pub fn increment_account_tts_stats(delta: &TtsCounters) -> Result<(), StorageError> {
-    let d = delta.clamped();
-    with_db(|conn| {
-        conn.execute(
-            "UPDATE usage_stats
-             SET tts_read_count = tts_read_count + ?1,
-                 tts_translate_count = tts_translate_count + ?2,
-                 tts_characters = tts_characters + ?3,
-                 tts_duration_ms = tts_duration_ms + ?4,
-                 tts_llm_count = tts_llm_count + ?5,
-                 last_updated = ?6
-             WHERE id = 1",
-            params![
-                d.read_count,
-                d.translate_count,
-                d.characters,
-                d.duration_ms,
-                d.llm_count,
-                Utc::now().to_rfc3339(),
-            ],
-        )?;
-        Ok(())
-    })
-}
-
-/// Add one read to this device's counters, and return the device's new totals.
-///
-/// The device row is created through get_local_usage_stats() rather than by
-/// this INSERT alone: that is the only path that backfills the dictation
-/// counters from history_record, and a row conjured here would make it skip
-/// the backfill and leave those counters stuck at zero.
-pub fn increment_device_tts_stats(
-    device_id: &str,
-    delta: &TtsCounters,
-) -> Result<TtsCounters, StorageError> {
-    let trimmed = device_id.trim();
-    if trimmed.is_empty() {
-        return Ok(TtsCounters::default());
-    }
-    get_local_usage_stats(trimmed)?;
-
-    let d = delta.clamped();
-    let now = Utc::now().to_rfc3339();
-
-    with_db(|conn| increment_device_tts_stats_in(conn, trimmed, &d, &now))
-}
-
-fn increment_device_tts_stats_in(
+fn record_tts_usage_in(
     conn: &Connection,
     device_id: &str,
     d: &TtsCounters,
-    now: &str,
-) -> Result<TtsCounters, StorageError> {
-    let tx = conn
-        .unchecked_transaction()?;
+) -> Result<(), StorageError> {
+    let tx = conn.unchecked_transaction()?;
+    // A first read must not bypass the one-time dictation backfill.
+    seed_device_usage_stats_if_missing_conn(&tx, device_id, None)?;
+    let now = Utc::now().to_rfc3339();
+    tx.execute(
+        "UPDATE usage_stats
+         SET tts_read_count = tts_read_count + ?1,
+             tts_translate_count = tts_translate_count + ?2,
+             tts_characters = tts_characters + ?3,
+             tts_duration_ms = tts_duration_ms + ?4,
+             tts_llm_count = tts_llm_count + ?5,
+             last_updated = ?6
+         WHERE id = 1",
+        params![d.read_count, d.translate_count, d.characters, d.duration_ms, d.llm_count, now],
+    )?;
     tx.execute(
         "UPDATE device_usage_stats
          SET tts_read_count = tts_read_count + ?1,
@@ -1488,38 +1159,8 @@ fn increment_device_tts_stats_in(
     }
     crate::sync_v2::store::on_local_tts_incremented_tx(&tx, device_id)?;
 
-    let counters = tx
-        .query_row(
-            "SELECT tts_read_count, tts_translate_count, tts_characters,
-                    tts_duration_ms, tts_llm_count
-             FROM device_usage_stats WHERE device_id = ?1",
-            params![device_id],
-            |row| TtsCounters::from_row(row, 0, summary_count_in(&tx, Some(device_id))?),
-        )?;
-
     tx.commit()?;
-
-    Ok(counters)
-}
-
-/// This device's reading totals, as the sync service uploads them.
-pub fn get_device_tts_stats(device_id: &str) -> Result<TtsCounters, StorageError> {
-    let trimmed = device_id.trim();
-    if trimmed.is_empty() {
-        return Ok(TtsCounters::default());
-    }
-    with_db(|conn| {
-        let counters = conn
-            .query_row(
-                "SELECT tts_read_count, tts_translate_count, tts_characters,
-                        tts_duration_ms, tts_llm_count
-                 FROM device_usage_stats WHERE device_id = ?1",
-                params![trimmed],
-                |row| TtsCounters::from_row(row, 0, summary_count_in(conn, Some(trimmed))?),
-            )
-            .optional()?;
-        Ok(counters.unwrap_or_default())
-    })
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -1744,9 +1385,6 @@ fn increment_local_usage_stats_for_record_conn(
     conn: &Connection,
     record: &HistoryRecord,
 ) -> Result<(), StorageError> {
-    if !is_successful_dictation(&record.mode, record.error_code) {
-        return Ok(());
-    }
     let device_id = record
         .source_device_id
         .as_deref()
@@ -1785,6 +1423,7 @@ fn increment_local_usage_stats_for_record_conn(
     };
     let chars = record.text.chars().count() as i64;
 
+    increment_usage_stats_conn(conn, record.duration_ms, chars, record.llm_invoked)?;
     increment_device_usage_stats_conn(
         conn,
         device_id,
@@ -1968,27 +1607,6 @@ fn remember_recent_target_app_in(
     set_user_config_value_in(conn, RECENT_TARGET_APPS_KEY, &payload)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncState {
-    pub last_seq: i64,
-    pub last_sync_at: Option<String>,
-    pub last_error: Option<String>,
-    pub status: Option<String>,
-    pub current_server_id: Option<String>,
-    pub current_account_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OutboxEvent {
-    pub event_id: String,
-    pub event_type: String,
-    pub record_id: Option<String>,
-    pub payload: serde_json::Value,
-    pub created_at: String,
-}
-
 pub fn get_or_create_device_id() -> Result<String, StorageError> {
     // Hold one connection lock across the read and possible first write.
     with_db(get_or_create_device_id_conn)
@@ -2011,252 +1629,8 @@ fn get_or_create_updater_client_id_in(conn: &Connection) -> Result<String, Stora
     Ok(new_id)
 }
 
-pub fn backfill_source_device_id(device_id: &str) -> Result<(), StorageError> {
-    if device_id.trim().is_empty() {
-        return Ok(());
-    }
-    with_db(|conn| {
-        conn.execute(
-            "UPDATE history_record SET source_device_id = ?1 WHERE source_device_id IS NULL OR source_device_id = ''",
-            params![device_id],
-        )?;
-        Ok(())
-    })
-}
-
-pub fn upsert_device_registry(device_id: &str, device_name: &str) -> Result<(), StorageError> {
-    if device_id.trim().is_empty() || device_name.trim().is_empty() {
-        return Ok(());
-    }
-    with_db(|conn| {
-        conn.execute(
-            "INSERT INTO device_registry (device_id, device_name, updated_at)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(device_id) DO UPDATE SET device_name = excluded.device_name, updated_at = excluded.updated_at",
-            params![device_id, device_name, Utc::now().to_rfc3339()],
-        )?;
-        Ok(())
-    })
-}
-
-pub fn get_sync_state() -> Result<SyncState, StorageError> {
-    with_db(|conn| {
-        let mut stmt = conn
-            .prepare("SELECT last_seq, last_sync_at, last_error, status, current_server_id, current_account_id FROM sync_state WHERE id = 1")?;
-
-        let state = stmt
-            .query_row([], |row| {
-                Ok(SyncState {
-                    last_seq: row.get(0)?,
-                    last_sync_at: row.get(1)?,
-                    last_error: row.get(2)?,
-                    status: row.get(3)?,
-                    current_server_id: row.get(4)?,
-                    current_account_id: row.get(5)?,
-                })
-            })?;
-
-        Ok(state)
-    })
-}
-
-pub fn set_sync_state(state: &SyncState) -> Result<(), StorageError> {
-    with_db(|conn| {
-        conn.execute(
-            "UPDATE sync_state SET last_seq = ?1, last_sync_at = ?2, last_error = ?3, status = ?4, current_server_id = ?5, current_account_id = ?6 WHERE id = 1",
-            params![
-                state.last_seq,
-                state.last_sync_at,
-                state.last_error,
-                state.status,
-                state.current_server_id,
-                state.current_account_id,
-            ],
-        )?;
-        Ok(())
-    })
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncServerState {
-    pub server_id: String,
-    pub account_id: String,
-    pub last_seq: i64,
-    pub usage_seq: i64,
-    pub seeded_at: Option<String>,
-    pub last_sync_at: Option<String>,
-}
-
-pub fn ensure_sync_server_state(
-    server_id: &str,
-    account_id: &str,
-) -> Result<(SyncServerState, bool), StorageError> {
-    if server_id.trim().is_empty() || account_id.trim().is_empty() {
-        return Err(StorageError::QueryFailed(
-            "server_id/account_id required".to_string(),
-        ));
-    }
-
-    let existing = with_db(|conn| {
-        conn.query_row(
-            "SELECT server_id, account_id, last_seq, usage_seq, seeded_at, last_sync_at FROM sync_server_state WHERE server_id = ?1 AND account_id = ?2",
-            params![server_id, account_id],
-            |row| {
-                Ok(SyncServerState {
-                    server_id: row.get(0)?,
-                    account_id: row.get(1)?,
-                    last_seq: row.get(2)?,
-                    usage_seq: row.get(3)?,
-                    seeded_at: row.get(4)?,
-                    last_sync_at: row.get(5)?,
-                })
-            },
-        )
-        .optional()
-        .map_err(StorageError::from)
-    })?;
-
-    if let Some(state) = existing {
-        return Ok((state, false));
-    }
-
-    with_db(|conn| {
-        conn.execute(
-            "INSERT INTO sync_server_state (server_id, account_id, last_seq, usage_seq, seeded_at, last_sync_at) VALUES (?1, ?2, 0, 0, NULL, NULL)",
-            params![server_id, account_id],
-        )?;
-        Ok(())
-    })?;
-
-    Ok((
-        SyncServerState {
-            server_id: server_id.to_string(),
-            account_id: account_id.to_string(),
-            last_seq: 0,
-            usage_seq: 0,
-            seeded_at: None,
-            last_sync_at: None,
-        },
-        true,
-    ))
-}
-
-pub fn set_sync_server_state(state: &SyncServerState) -> Result<(), StorageError> {
-    with_db(|conn| {
-        conn.execute(
-            "INSERT INTO sync_server_state (server_id, account_id, last_seq, usage_seq, seeded_at, last_sync_at)\n             VALUES (?1, ?2, ?3, ?4, ?5, ?6)\n             ON CONFLICT(server_id, account_id) DO UPDATE SET last_seq = excluded.last_seq, usage_seq = excluded.usage_seq, seeded_at = excluded.seeded_at, last_sync_at = excluded.last_sync_at",
-            params![
-                state.server_id,
-                state.account_id,
-                state.last_seq,
-                state.usage_seq,
-                state.seeded_at,
-                state.last_sync_at
-            ],
-        )?;
-        Ok(())
-    })
-}
-
-pub fn set_current_sync_target(
-    server_id: &str,
-    account_id: &str,
-    last_seq: i64,
-) -> Result<(), StorageError> {
-    let mut state = get_sync_state()?;
-    state.current_server_id = Some(server_id.to_string());
-    state.current_account_id = Some(account_id.to_string());
-    state.last_seq = last_seq;
-    set_sync_state(&state)
-}
-
-pub fn enqueue_outbox_event(
-    event_id: &str,
-    event_type: &str,
-    record_id: Option<&str>,
-    payload: &serde_json::Value,
-) -> Result<(), StorageError> {
-    let payload_str =
-        serde_json::to_string(payload).map_err(|e| StorageError::SerializeFailed(e.to_string()))?;
-    let created_at = Utc::now().to_rfc3339();
-
-    with_db(|conn| {
-        conn.execute(
-            "INSERT OR IGNORE INTO sync_outbox (event_id, event_type, record_id, payload, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![event_id, event_type, record_id, payload_str, created_at],
-        )?;
-        Ok(())
-    })
-}
-
-pub fn get_outbox_events(limit: u32) -> Result<Vec<OutboxEvent>, StorageError> {
-    with_db(|conn| {
-        let mut stmt = conn
-            .prepare(
-                "SELECT event_id, event_type, record_id, payload, created_at
-                 FROM sync_outbox
-                 ORDER BY created_at ASC
-                 LIMIT ?1",
-            )?;
-
-        let rows = stmt
-            .query_map(params![limit], |row| {
-                let payload_str: String = row.get(3)?;
-                let payload: serde_json::Value =
-                    serde_json::from_str(&payload_str).unwrap_or(serde_json::Value::Null);
-                Ok(OutboxEvent {
-                    event_id: row.get(0)?,
-                    event_type: row.get(1)?,
-                    record_id: row.get(2)?,
-                    payload,
-                    created_at: row.get(4)?,
-                })
-            })?;
-
-        Ok(rows.filter_map(|r| r.ok()).collect())
-    })
-}
-
-pub fn delete_outbox_events(event_ids: &[String]) -> Result<(), StorageError> {
-    if event_ids.is_empty() {
-        return Ok(());
-    }
-    with_db(|conn| {
-        let placeholders = std::iter::repeat("?")
-            .take(event_ids.len())
-            .collect::<Vec<_>>()
-            .join(",");
-        let sql = format!(
-            "DELETE FROM sync_outbox WHERE event_id IN ({})",
-            placeholders
-        );
-
-        let mut stmt = conn
-            .prepare(&sql)?;
-        let params: Vec<&str> = event_ids.iter().map(|s| s.as_str()).collect();
-        stmt.execute(rusqlite::params_from_iter(params))?;
-        Ok(())
-    })
-}
-
-pub fn delete_outbox_upsert_for_record(record_id: &str) -> Result<(), StorageError> {
-    let trimmed = record_id.trim();
-    if trimmed.is_empty() {
-        return Ok(());
-    }
-    with_db(|conn| {
-        conn.execute(
-            "DELETE FROM sync_outbox WHERE event_type = 'history.upsert' AND record_id = ?1",
-            params![trimmed],
-        )?;
-        Ok(())
-    })
-}
-
 /// Local device recovery obligations. These are intentionally outside
-/// app_settings, which is exported/synced to other machines.
+/// app_settings, which includes shared dictionary and correction rules.
 pub(crate) fn get_output_mute_recovery() -> Result<Option<String>, StorageError> {
     get_user_config_value("output_mute_recovery")
 }
@@ -2606,57 +1980,22 @@ mod tests {
     }
 
     #[test]
-    fn recording_count_is_independent_of_usage_cursor_and_survives_event_replay() {
-        let conn = recording_conn();
-        let record = recording("synced");
-        // A server snapshot already covers this row: no aggregate delta is needed.
-        assert!(insert_history_record_with_stats_conn(&conn, &record, false, false).unwrap());
-        assert_eq!(recording_totals(&conn), (1, 0, 0, 0));
-        assert!(!insert_history_record_with_stats_conn(&conn, &record, false, false).unwrap());
-        assert_eq!(recording_totals(&conn).0, 1);
-
-        // A live event beyond usage_seq updates aggregates but must not count twice.
-        increment_usage_stats_conn(&conn, 1200, 5, true).unwrap();
-        assert_eq!(recording_totals(&conn), (1, 1200, 5, 1));
-        conn.execute("DELETE FROM history_record WHERE id = 'synced'", [])
-            .unwrap();
-        assert!(insert_history_record_with_stats_conn(&conn, &record, false, false).unwrap());
-        migrate_recording_counts(&conn).unwrap();
-        assert_eq!(recording_totals(&conn), (1, 1200, 5, 1));
-    }
-
-    #[test]
-    fn recording_count_includes_local_dictation_and_excludes_reading_and_failures() {
-        let conn = recording_conn();
-        assert!(insert_history_record_with_stats_conn(&conn, &recording("local"), true, false).unwrap());
-        assert_eq!(recording_totals(&conn), (1, 1200, 5, 1));
-        let mut reading = recording("reading");
-        reading.mode = HISTORY_MODE_TRANSLATE_READ.into();
-        insert_history_record_with_stats_conn(&conn, &reading, false, false).unwrap();
-        let mut failure = recording("failure");
-        failure.error_code = crate::services::history_service::HISTORY_ERROR_ASR_FAILED;
-        insert_history_record_with_stats_conn(&conn, &failure, false, false).unwrap();
-        migrate_recording_counts(&conn).unwrap();
-        assert_eq!(recording_totals(&conn), (1, 1200, 5, 1));
-    }
-
-    #[test]
     fn recording_count_failure_rolls_back_history_and_can_be_retried() {
-        let conn = recording_conn();
+        let conn = daily_stats_conn();
         conn.execute_batch(
             "CREATE TRIGGER reject_count BEFORE UPDATE OF total_recording_count ON usage_stats
              BEGIN SELECT RAISE(ABORT, 'test count failure'); END;",
         )
         .unwrap();
         let record = recording("retry");
-        assert!(insert_history_record_with_stats_conn(&conn, &record, true, false).is_err());
+        assert!(insert_local_history_record_in(&conn, &record).is_err());
         let history_count: i64 = conn
             .query_row("SELECT COUNT(*) FROM history_record", [], |r| r.get(0))
             .unwrap();
         assert_eq!(history_count, 0);
         assert_eq!(recording_totals(&conn), (0, 0, 0, 0));
         conn.execute_batch("DROP TRIGGER reject_count;").unwrap();
-        assert!(insert_history_record_with_stats_conn(&conn, &record, true, false).unwrap());
+        assert!(insert_local_history_record_in(&conn, &record).unwrap());
         assert_eq!(recording_totals(&conn), (1, 1200, 5, 1));
     }
 
@@ -2747,31 +2086,6 @@ mod tests {
             )
             .unwrap();
         serde_json::from_str(&json).unwrap()
-    }
-
-    #[test]
-    fn history_record_mode_reads_one_row_and_reports_missing_ids() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute(
-            "CREATE TABLE history_record (id TEXT PRIMARY KEY, mode TEXT NOT NULL)",
-            [],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO history_record (id, mode) VALUES ('a', 'translate_read'), ('b', 'assistant_raw')",
-            [],
-        )
-        .unwrap();
-
-        assert_eq!(
-            history_record_mode_in(&conn, "a").unwrap().as_deref(),
-            Some("translate_read")
-        );
-        assert_eq!(
-            history_record_mode_in(&conn, "b").unwrap().as_deref(),
-            Some("assistant_raw")
-        );
-        assert_eq!(history_record_mode_in(&conn, "missing").unwrap(), None);
     }
 
     #[test]
@@ -3215,7 +2529,7 @@ mod tests {
         let file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
         let mut record = recording("old");
         record.audio_path = Some(file.to_str().unwrap().to_owned());
-        insert_history_record_with_stats_conn(&conn, &record, true, true).unwrap();
+        insert_local_history_record_in(&conn, &record).unwrap();
         let totals = recording_totals(&conn);
         let usage = || -> (i64, i64) {
             conn.query_row(
@@ -3241,7 +2555,7 @@ mod tests {
                 "SELECT (SELECT COUNT(*) FROM history_record WHERE audio_path IS NOT NULL),
                         (SELECT COUNT(*) FROM post_edit_record), (SELECT COUNT(*) FROM history_edit_versions),
                         (SELECT COUNT(*) FROM post_edit_deleted), (SELECT COUNT(*) FROM history_tombstones),
-                        (SELECT COUNT(*) FROM sync_outbox)",
+                        (SELECT COUNT(*) FROM sync_outbox_ops)",
                 [], |r| r.try_into(),
             ).unwrap()
         };
@@ -3256,139 +2570,64 @@ mod tests {
     }
 
     #[test]
-    fn pre_pair_local_writes_and_outbox_handoff_share_the_database_boundary() {
-        let conn = daily_stats_conn();
-        conn.execute(
-            "UPDATE sync_state SET current_server_id = 's', current_account_id = 'a' WHERE id = 1",
-            [],
-        )
-        .unwrap();
-        let settings = serde_json::json!({"syncEnabled":true,"syncToken":"fixture","syncSharedSecret":"fixture",
-            "syncServerUrl":"http://local","syncDeviceName":"device-a"});
-        conn.execute(
-            "INSERT INTO user_config VALUES('app_settings',?1)",
-            [settings.to_string()],
-        )
-        .unwrap();
-        let insert =
-            |id| insert_history_record_with_stats_conn(&conn, &recording(id), false, true).unwrap();
-        insert("during-handshake");
-        insert("deleted-during-handshake");
-        delete_history_record_conn(&conn, "deleted-during-handshake", true).unwrap();
-        let tx = conn.unchecked_transaction().unwrap();
-        crate::sync_v2::store::upsert_sync_space_tx(
-            &tx,
-            "selfhost:s:a",
-            "selfhost",
-            "http://local",
-            "s",
-            "a",
-            "device-a",
-            true,
-            false,
-            None,
-            true,
-        )
-        .unwrap();
-        let handoff = crate::sync_v2::store::handoff_v1_outbox_to_v2_tx(
-            &tx,
-            "selfhost:s:a",
-            "device-a",
-            true,
-        )
-        .unwrap();
-        assert_eq!(
-            (handoff.creates_handed_off, handoff.deletes_handed_off),
-            (1, 1)
-        );
-        tx.commit().unwrap();
-        insert("after-activation");
-        assert_eq!(
-            conn.query_row("SELECT COUNT(*) FROM sync_outbox", [], |r| r
-                .get::<_, i64>(0))
-                .unwrap(),
-            2
-        );
-        assert_eq!(
-            conn.query_row(
-                "SELECT COUNT(*) FROM sync_outbox_ops WHERE op_type='history.create'",
-                [],
-                |r| r.get::<_, i64>(0)
-            )
-            .unwrap(),
-            2
-        );
-    }
-
-    #[test]
     fn local_stats_failure_rolls_back_history_and_all_counters_and_allows_retry() {
         for table in ["device_usage_stats", "daily_usage_stats"] {
-            for update_account in [false, true] {
-                let conn = daily_stats_conn();
-                conn.execute_batch(&format!(
-                    "CREATE TRIGGER reject_stats BEFORE INSERT ON {table}
-                     BEGIN SELECT RAISE(ABORT, 'test stats failure'); END;"
-                ))
-                .unwrap();
-                let mut record = recording("retry-local");
-                record.target_app_platform = Some("macos".into());
-                record.target_app_key = Some("test.app".into());
-                record.target_app_name = Some("Test".into());
-                let persist =
-                    || insert_history_record_with_stats_conn(&conn, &record, update_account, true);
-                assert!(persist().is_err());
-                let row_counts: (i64, i64, i64, i64) = conn
-                    .query_row(
-                        "SELECT (SELECT COUNT(*) FROM history_record),
-                            (SELECT COUNT(*) FROM counted_recordings),
-                            (SELECT COUNT(*) FROM device_usage_stats),
-                            (SELECT COUNT(*) FROM daily_usage_stats)",
-                        [],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-                    )
-                    .unwrap();
-                assert_eq!(row_counts, (0, 0, 0, 0));
-                assert_eq!(recording_totals(&conn), (0, 0, 0, 0));
-
-                conn.execute_batch("DROP TRIGGER reject_stats;").unwrap();
-                assert!(persist().unwrap());
-                assert!(!persist().unwrap());
-                migrate_daily_usage_stats(&conn).unwrap();
-                let today = Local::now().date_naive();
-                let apps = get_app_usage_stats_scoped_in(
-                    &conn,
-                    "device-a",
-                    OverviewScope::Local,
-                    AppUsageRange::All,
-                    today,
-                )
-                .unwrap();
-                assert_eq!(apps.len(), 1);
-                assert_eq!(
-                    (
-                        apps[0].usage_count,
-                        apps[0].total_characters,
-                        apps[0].total_duration_ms,
-                        apps[0].llm_count
-                    ),
-                    (1, 5, 1200, 1)
-                );
-                let device_totals: (i64, i64, i64, i64) = conn.query_row(
-                    "SELECT total_recording_count, total_characters, total_duration_ms, llm_correction_count
-                     FROM device_usage_stats WHERE device_id = 'device-a'",
+            let conn = daily_stats_conn();
+            conn.execute_batch(&format!(
+                "CREATE TRIGGER reject_stats BEFORE INSERT ON {table}
+                 BEGIN SELECT RAISE(ABORT, 'test stats failure'); END;"
+            ))
+            .unwrap();
+            let mut record = recording("retry-local");
+            record.target_app_platform = Some("macos".into());
+            record.target_app_key = Some("test.app".into());
+            record.target_app_name = Some("Test".into());
+            let persist = || insert_local_history_record_in(&conn, &record);
+            assert!(persist().is_err());
+            let row_counts: (i64, i64, i64, i64) = conn
+                .query_row(
+                    "SELECT (SELECT COUNT(*) FROM history_record),
+                        (SELECT COUNT(*) FROM counted_recordings),
+                        (SELECT COUNT(*) FROM device_usage_stats),
+                        (SELECT COUNT(*) FROM daily_usage_stats)",
                     [],
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-                ).unwrap();
-                assert_eq!(device_totals, (1, 5, 1200, 1));
-                assert_eq!(
-                    recording_totals(&conn),
-                    if update_account {
-                        (1, 1200, 5, 1)
-                    } else {
-                        (1, 0, 0, 0)
-                    }
-                );
-            }
+                )
+                .unwrap();
+            assert_eq!(row_counts, (0, 0, 0, 0));
+            assert_eq!(recording_totals(&conn), (0, 0, 0, 0));
+
+            conn.execute_batch("DROP TRIGGER reject_stats;").unwrap();
+            assert!(persist().unwrap());
+            assert!(!persist().unwrap());
+            migrate_daily_usage_stats(&conn).unwrap();
+            let today = Local::now().date_naive();
+            let apps = get_app_usage_stats_scoped_in(
+                &conn,
+                "device-a",
+                OverviewScope::Local,
+                AppUsageRange::All,
+                today,
+            )
+            .unwrap();
+            assert_eq!(apps.len(), 1);
+            assert_eq!(
+                (
+                    apps[0].usage_count,
+                    apps[0].total_characters,
+                    apps[0].total_duration_ms,
+                    apps[0].llm_count
+                ),
+                (1, 5, 1200, 1)
+            );
+            let device_totals: (i64, i64, i64, i64) = conn.query_row(
+                "SELECT total_recording_count, total_characters, total_duration_ms, llm_correction_count
+                 FROM device_usage_stats WHERE device_id = 'device-a'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            ).unwrap();
+            assert_eq!(device_totals, (1, 5, 1200, 1));
+            assert_eq!(recording_totals(&conn), (1, 1200, 5, 1));
         }
     }
 
@@ -3396,16 +2635,20 @@ mod tests {
     fn local_stats_exclude_reads_failures_and_synced_history() {
         let conn = daily_stats_conn();
         let record = recording("local");
-        insert_history_record_with_stats_conn(&conn, &record, true, true).unwrap();
+        insert_local_history_record_in(&conn, &record).unwrap();
         let mut reading = recording("reading");
         reading.mode = HISTORY_MODE_TRANSLATE_READ.into();
-        insert_history_record_with_stats_conn(&conn, &reading, false, true).unwrap();
+        insert_local_history_record_in(&conn, &reading).unwrap();
         let mut failed = recording("failed");
         failed.error_code = crate::services::history_service::HISTORY_ERROR_ASR_FAILED;
-        insert_history_record_with_stats_conn(&conn, &failed, false, true).unwrap();
-        let mut synced = recording("synced");
-        synced.source_device_id = Some("other-device".into());
-        insert_history_record_with_stats_conn(&conn, &synced, false, false).unwrap();
+        insert_local_history_record_in(&conn, &failed).unwrap();
+        assert_eq!(recording_totals(&conn), (1, 1200, 5, 1));
+        conn.execute(
+            "INSERT INTO history_record(id, timestamp, text, mode, duration_ms, source_device_id)
+             VALUES ('synced', ?1, 'remote', 'assistant_raw', 1200, 'other-device')",
+            [Utc::now().to_rfc3339()],
+        )
+        .unwrap();
 
         let activity = get_daily_activity_scoped_in(
             &conn,
@@ -3864,7 +3107,7 @@ mod tests {
 
         let mut new_rec = recording("new-ok"); // text="hello" (5 chars), duration_ms=1200, llm_invoked=true
         new_rec.source_device_id = Some("device-a".into());
-        assert!(insert_history_record_with_stats_conn(&conn, &new_rec, true, true).unwrap());
+        assert!(insert_local_history_record_in(&conn, &new_rec).unwrap());
 
         let totals: (i64, i64, i64, i64) = conn
             .query_row(
@@ -3973,7 +3216,7 @@ mod tests {
     }
 
     #[test]
-    fn summary_preserves_overview_on_an_existing_v1_database() {
+    fn summary_preserves_overview_on_an_unpaired_database() {
         let conn = Connection::open_in_memory().unwrap();
         migrate_to_v1(&conn).unwrap();
         write_user_version(&conn, 1).unwrap();
@@ -3990,7 +3233,8 @@ mod tests {
 
         let delta = TtsCounters { summary_count: 1, characters: 55, llm_count: 3, ..Default::default() };
         for i in 1..=2 {
-            let totals = increment_device_tts_stats_in(&conn, "local", &delta, "2026-12-12").unwrap();
+            record_tts_usage_in(&conn, "local", &delta).unwrap();
+            let totals = overview(OverviewScope::Local).tts;
             assert_eq!((totals.summary_count, totals.characters, totals.llm_count), (i, 55*i, 3*i));
             assert_eq!(overview(OverviewScope::All).tts.summary_count, i);
         }

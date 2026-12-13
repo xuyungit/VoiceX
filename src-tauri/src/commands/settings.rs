@@ -18,7 +18,6 @@ use crate::tts::{llm_stage, volcengine::SeedTtsModel};
 use crate::services::{
     asr_debug_service::{AsrDebugService, SonioxDebugHarnessStatus, SonioxMockScenario},
     llm_service::build_llm_config_from_settings,
-    sync_service::SyncService,
 };
 use crate::session::SessionController;
 
@@ -383,13 +382,6 @@ pub struct AppSettings {
     /// uses CSS alpha on a composition-transparent WebView2 window.
     pub hud_transparent: bool,
 
-    // Sync
-    pub sync_enabled: bool,
-    pub sync_server_url: String,
-    pub sync_token: String,
-    pub sync_shared_secret: String,
-    pub sync_device_name: String,
-
     // Retention
     pub audio_retention_days: u32,
     pub text_retention_days: u32,
@@ -715,12 +707,6 @@ impl Default for AppSettings {
             text_injection_mode: "pasteboard".to_string(),
             text_injection_overrides: Vec::new(),
             hud_transparent: false,
-
-            sync_enabled: false,
-            sync_server_url: String::new(),
-            sync_token: String::new(),
-            sync_shared_secret: String::new(),
-            sync_device_name: String::new(),
 
             audio_retention_days: 7,
             text_retention_days: 30,
@@ -1584,7 +1570,6 @@ pub fn save_settings(
     sync_v2: State<'_, crate::sync_v2::engine::SyncV2Service>,
     app: AppHandle,
     session: State<'_, SessionController>,
-    sync: State<'_, SyncService>,
     debug: State<'_, AsrDebugService>,
 ) -> Result<crate::sync_v2::knowledge::KnowledgeFields, String> {
     let current_settings = crate::storage::get_settings().map_err(|e| e.to_string())?;
@@ -1645,8 +1630,6 @@ pub fn save_settings(
     }
 
     session.apply_settings(&settings);
-
-    sync.apply_settings(&settings);
 
     Ok(crate::sync_v2::knowledge::KnowledgeFields::from(&settings))
 }

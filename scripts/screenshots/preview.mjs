@@ -19,7 +19,6 @@ function installFixture(usage) {
   let settings = {
     ...usage.settings,
     enableLlmCorrection: Boolean(usage.settings.enableLlmCorrection),
-    syncEnabled: Boolean(usage.settings.syncEnabled),
     uiLanguage: locale,
     uiTheme: params.get('theme') === 'dark' ? 'dark' : 'light',
     ...(location.pathname === '/asr-settings' ? { asrProviderType: modelScenario ? 'qwen-local' : 'soniox' } : {}),
@@ -334,7 +333,6 @@ function installFixture(usage) {
         case 'get_build_info': return { version: '0.0.0', profile: 'release', commit: 'fixture', builtAt: '0' }
         case 'get_update_status': return { revision: 0, enabled: false, phase: 'idle', available: null, downloaded: 0, total: null, error: null, lastCheckedAt: null }
         case 'get_post_edit_settings': return { mode: 'off' }
-        case 'get_sync_state': return { state: { status: 'live' }, deviceId: 'demo' }
         case 'get_input_devices': return [{ name: 'MacBook Pro Microphone', uid: 'demo-mic', isDefault: true }]
         case 'get_recent_target_apps': return []
         case 'get_output_mute_status': return { revision: 0, recording: false, support: 'supported', pendingRestores: [], recoveryError: null }

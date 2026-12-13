@@ -34,10 +34,7 @@ pub async fn sync_v2_get_status(
     let creds = sync_v2.credential_store()?;
     tauri::async_runtime::spawn_blocking(move || {
         let device_id = storage::get_or_create_device_id().map_err(|e| e.to_string())?;
-        let default_name = storage::get_settings_cached()
-            .map(|s| s.sync_device_name.clone())
-            .unwrap_or_default();
-        storage::with_db(|conn| get_status_snapshot_in(conn, &creds, &device_id, &default_name))
+        storage::with_db(|conn| get_status_snapshot_in(conn, &creds, &device_id))
             .map_err(|e| e.to_string())
     })
     .await
@@ -45,7 +42,6 @@ pub async fn sync_v2_get_status(
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
 pub async fn sync_v2_pair(
     server_url: String,
     pairing_code: String,
@@ -53,7 +49,6 @@ pub async fn sync_v2_pair(
     recovery_key: Option<String>,
     scope_history: bool,
     scope_edits: bool,
-    sync_v1: State<'_, crate::services::sync_service::SyncService>,
     sync_v2: State<'_, SyncV2Service>,
 ) -> Result<PairSuccessResult, String> {
     let sync_lock = sync_v2.sync_lock();
@@ -66,7 +61,6 @@ pub async fn sync_v2_pair(
             .await
             .map_err(|e| e.to_string())??;
 
-    let _legacy_pause = sync_v1.pause_for_pairing().await;
     let result = pair_space(
         |f| storage::with_db(f),
         &creds,
@@ -82,11 +76,6 @@ pub async fn sync_v2_pair(
     .await
     .map_err(|e| e.to_string())?;
 
-    let mut settings = storage::get_settings().map_err(|e| e.to_string())?;
-    if settings.sync_enabled {
-        settings.sync_enabled = false;
-        storage::save_settings(&settings).map_err(|e| e.to_string())?;
-    }
     sync_v2.restart_worker();
     sync_v2.emit_status();
     Ok(result)
@@ -118,7 +107,6 @@ pub async fn sync_v2_join_with_invite(
     device_name: String,
     scope_history: bool,
     scope_edits: bool,
-    sync_v1: State<'_, crate::services::sync_service::SyncService>,
     sync_v2: State<'_, SyncV2Service>,
 ) -> Result<PairSuccessResult, String> {
     let parsed = decode_sync_invite(&invite_code).map_err(|e| e.to_string())?;
@@ -129,7 +117,6 @@ pub async fn sync_v2_join_with_invite(
         Some(parsed.recovery_key),
         scope_history,
         scope_edits,
-        sync_v1,
         sync_v2,
     )
     .await
@@ -200,16 +187,11 @@ pub async fn sync_v2_update_scope(
     // automatically on reconnect before any envelopes are sent.
     if let Ok(Some(space_creds)) = creds.get(&space.space_id) {
         if let Ok(transport) = SelfHostTransport::new(&space.server_url) {
-            let name = device_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(|| {
-                    storage::get_settings_cached()
-                        .map(|s| s.sync_device_name.clone())
-                        .unwrap_or_else(|_| space.device_id.clone())
-                });
+            let name = match device_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(name) => name.to_string(),
+                None => storage::with_db(|conn| crate::sync_v2::store::device_name_in(conn, &space))
+                    .map_err(|e| e.to_string())?,
+            };
             let platform = if cfg!(target_os = "macos") {
                 "macos"
             } else if cfg!(target_os = "windows") {

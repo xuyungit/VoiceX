@@ -42,7 +42,7 @@ mod win_clipboard;
 
 use crate::audio::AudioService;
 use crate::commands::settings::AppSettings;
-use crate::services::{asr_debug_service::AsrDebugService, sync_service::SyncService};
+use crate::services::asr_debug_service::AsrDebugService;
 use crate::tts::TtsController;
 use hotkey::{HotkeyConfiguration, HotkeyManager};
 use session::{SessionController, SessionCoordinator};
@@ -220,8 +220,6 @@ pub fn init_app(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    let sync_service: tauri::State<'_, SyncService> = app.state();
-    sync_service.init_with_handle(app.handle());
     let sync_v2_service: tauri::State<'_, sync_v2::engine::SyncV2Service> = app.state();
     sync_v2_service.init(app.handle(), app_data_dir.clone());
     sync_v2_service.start_if_active();
@@ -232,7 +230,6 @@ pub fn init_app(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     let session_coordinator = SessionCoordinator::new(session_controller.clone());
     session_controller.apply_settings(&persisted_settings);
-    sync_service.apply_settings(&persisted_settings);
 
     let tts_controller: tauri::State<'_, TtsController> = app.state();
     tts_controller.init_with_handle(app.handle());
@@ -362,7 +359,6 @@ pub fn run() {
         .manage(AsrDebugService::default())
         .manage(HotkeyManager::default())
         .manage(SessionController::with_work_gate(work_gate.clone()))
-        .manage(SyncService::default())
         .manage(sync_v2::engine::SyncV2Service::default())
         .manage(TtsController::with_work_gate(work_gate))
         .manage(updates)
@@ -535,8 +531,6 @@ pub fn run() {
             commands::history::get_model_usage_stats,
             commands::history::load_history_audio,
             commands::history::count_history,
-            commands::sync::get_sync_state,
-            commands::sync::sync_now,
             commands::sync_v2::sync_v2_knowledge_status,
             commands::sync_v2::sync_v2_set_knowledge_scope,
             commands::sync_v2::sync_v2_resolve_knowledge,

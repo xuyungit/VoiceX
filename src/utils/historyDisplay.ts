@@ -1,19 +1,17 @@
 import { useI18n } from 'vue-i18n'
 import { finalText, type HistoryRecord } from '../stores/history'
-import { useSettingsStore } from '../stores/settings'
 import { useSyncStore } from '../stores/sync'
 import { hasRecordText, isFailedRecord, isTranslateRead } from './historyRecord'
 
 export function useHistoryDisplay() {
   const { t } = useI18n()
-  const settingsStore = useSettingsStore()
   const syncStore = useSyncStore()
 
   function formatDevice(record: HistoryRecord): string {
     if (record.sourceDeviceName?.trim()) return record.sourceDeviceName
-    const synced = syncStore.v2Status.configured || settingsStore.settings.syncEnabled
+    const { configured, deviceId } = syncStore.v2Status
     const id = record.sourceDeviceId
-    return synced && id && id !== syncStore.deviceId
+    return configured && id && id !== deviceId
       ? t('history.devicePrefix', { id: id.slice(0, 6) })
       : t('common.thisDevice')
   }

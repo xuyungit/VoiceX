@@ -517,7 +517,7 @@ pub async fn redeem_pairing_code(
         let revoked: Option<String> = row.get(1);
         let bound: Option<String> = row.get(2);
         let last_code: Option<String> = row.get(3);
-        let active = revoked.is_none() && !hash.starts_with("migrated-unpaired:");
+        let active = revoked.is_none();
         let owns_binding = proof_hash.is_some() && bound == proof_hash;
         let owns_token = req
             .previous_device_token

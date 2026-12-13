@@ -12,7 +12,7 @@ import { applyUiTheme, isDark } from './theme'
 import { resolveLocale, setLocale } from './i18n'
 import { useSettingsStore } from './stores/settings'
 import { useHistoryStore } from './stores/history'
-import { useSyncStore, type SyncStateResponse, type SyncV2StatusSnapshot } from './stores/sync'
+import { useSyncStore, type SyncV2StatusSnapshot } from './stores/sync'
 import { usePermissionsStore } from './stores/permissions'
 import { useUpdatesStore } from './stores/updates'
 import { useAppIconStore } from './stores/appIcons'
@@ -66,7 +66,6 @@ const appIconStore = useAppIconStore()
 // Loaded up front so History shows its tab bar on first render when enabled.
 const postEditStore = usePostEditStore()
 let unlistenHistory: (() => void) | null = null
-let unlistenSync: (() => void) | null = null
 let unlistenKnowledge: (() => void) | null = null
 let unlistenSyncV2: (() => void) | null = null
 let unlistenLocale: (() => void) | null = null
@@ -76,9 +75,6 @@ let unlistenUpdateOpen: (() => void) | null = null
 const router = useRouter()
 const updatesStore = useUpdatesStore()
 let historyRefreshTimer: number | null = null
-let historyRefreshQueued = false
-
-const SYNC_GATED_STATUSES = new Set(['connecting', 'syncing', 'reconnecting'])
 
 async function refreshHistoryNow() {
   appIconStore.invalidateMissing()
@@ -88,32 +84,14 @@ async function refreshHistoryNow() {
   ])
 }
 
-function scheduleHistoryRefresh(delayMs = 300) {
+function onHistoryUpdated() {
   if (historyRefreshTimer !== null) {
     clearTimeout(historyRefreshTimer)
   }
-  historyRefreshTimer = window.setTimeout(async () => {
+  historyRefreshTimer = window.setTimeout(() => {
     historyRefreshTimer = null
-    historyRefreshQueued = false
-    await refreshHistoryNow()
-  }, delayMs)
-}
-
-function onHistoryUpdated() {
-  if (!syncStore.v2Status.configured) {
-    const status = syncStore.state.status || ''
-    if (SYNC_GATED_STATUSES.has(status)) {
-      historyRefreshQueued = true
-      return
-    }
-  }
-  scheduleHistoryRefresh()
-}
-
-function onSyncStatusChanged(nextStatus: string | null) {
-  if (nextStatus === 'live' && historyRefreshQueued) {
-    scheduleHistoryRefresh(0)
-  }
+    void refreshHistoryNow()
+  }, 300)
 }
 
 async function applyUiLanguage(preference: UiLanguage) {
@@ -144,7 +122,6 @@ onMounted(async () => {
   // Load initial data
   await Promise.all([
     settingsStore.loadSettings(),
-    syncStore.loadState(),
     syncStore.loadV2Status(),
     postEditStore.load()
   ])
@@ -159,17 +136,9 @@ onMounted(async () => {
   // Refresh history/stats when backend signals a new record was persisted.
   unlistenHistory = await listen('history:updated', onHistoryUpdated)
 
-  unlistenSync = await listen('sync:status', (event) => {
-    const payload = event.payload as SyncStateResponse
-    const nextStatus = payload?.state?.status ?? null
-    syncStore.updateFromEvent(payload)
-    onSyncStatusChanged(nextStatus)
-  })
-
   unlistenKnowledge = await listen<import('./stores/settings').KnowledgeFields>('sync_v2:knowledge', event => settingsStore.applyKnowledge(event.payload))
-  unlistenSyncV2 = await listen('sync_v2:state', (event) => {
-    const payload = event.payload as SyncV2StatusSnapshot
-    syncStore.updateV2FromEvent(payload)
+  unlistenSyncV2 = await listen<SyncV2StatusSnapshot>('sync_v2:state', event => {
+    syncStore.v2Status = event.payload
   })
 
   unlistenLocale = await listen<{ locale?: ResolvedLocale }>('ui:locale-changed', (event) => {
@@ -218,10 +187,6 @@ onBeforeUnmount(() => {
   if (unlistenHistory) {
     unlistenHistory()
     unlistenHistory = null
-  }
-  if (unlistenSync) {
-    unlistenSync()
-    unlistenSync = null
   }
   unlistenKnowledge?.()
   if (unlistenSyncV2) {

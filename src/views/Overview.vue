@@ -38,8 +38,7 @@ const llmDisplay = computed(() => settingsStore.settings.enableLlmCorrection
 
 const syncActive = computed(() => {
   const v2 = syncStore.v2Status
-  if (v2.configured && v2.status !== 'disabled') return true
-  return settingsStore.settings.syncEnabled
+  return v2.configured && v2.status !== 'disabled'
 })
 
 const syncDisplay = computed(() => {

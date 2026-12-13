@@ -67,7 +67,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut record = storage::get_history(1, 0)?.remove(0);
         record.id = uuid::Uuid::new_v4().to_string();
         record.timestamp = chrono::Utc::now().to_rfc3339();
-        storage::insert_history_record_with_stats(&record, true)
+        record.source_device_id = Some(storage::get_or_create_device_id()?);
+        storage::insert_local_history_record(&record)
     })
     .await??;
     let history_save_ms = started.elapsed().as_secs_f64() * 1000.0;

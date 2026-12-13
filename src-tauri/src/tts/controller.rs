@@ -27,14 +27,11 @@ use super::{
 };
 use crate::commands::settings::AppSettings;
 use crate::selection::{self, SelectionError, SelectionOutcome, SelectionRequest, SelectionTarget};
-use crate::services::history_service::{
-    sync_owns_counters, HistoryService, HISTORY_MODE_TRANSLATE_READ,
-};
+use crate::services::history_service::{HistoryService, HISTORY_MODE_TRANSLATE_READ};
 use crate::services::hud_service::{
     HudPresentation, HudService, ReadingKind, ReadingPhase, ReadingSource,
 };
 use crate::services::llm_service::{build_llm_config_for_key, settings_for_llm_key};
-use crate::services::sync_service::SyncService;
 use crate::storage::TtsCounters;
 
 mod voice;
@@ -914,10 +911,6 @@ impl TtsController {
                 log_event("translate_voice", &[("voice", voice)]);
             }
         }
-        let settings = settings;
-        // Read before `settings` is moved into the worker: it decides whether
-        // the account-wide reading counters are ours to bump or the server's.
-        let sync_owns_totals = settings.as_ref().is_some_and(sync_owns_counters);
         let provider = settings
             .as_ref()
             .map(|s| s.tts_provider_type.clone())
@@ -1106,7 +1099,6 @@ impl TtsController {
                                 kind,
                                 chars,
                                 staged.llm_calls,
-                                sync_owns_totals,
                                 &stats_token,
                                 &app_for_stats,
                             ),
@@ -1325,7 +1317,6 @@ fn record_read(
     kind: ReadKind,
     characters: i64,
     llm_calls: i64,
-    sync_owns_totals: bool,
     token: &super::CancelToken,
     app: &AppHandle,
 ) {
@@ -1348,15 +1339,6 @@ fn record_read(
         ],
     );
 
-    // With sync configured the server owns this row and pushes the account
-    // total back; bumping it here would only be overwritten on the next
-    // refresh. Same rule the dictation counters follow.
-    if !sync_owns_totals {
-        if let Err(err) = crate::storage::increment_account_tts_stats(&delta) {
-            log::warn!("Failed to update reading stats: {err}");
-        }
-    }
-
     let device_id = match crate::storage::get_or_create_device_id() {
         Ok(id) => id,
         Err(err) => {
@@ -1364,15 +1346,9 @@ fn record_read(
             return;
         }
     };
-    match crate::storage::increment_device_tts_stats(&device_id, &delta) {
-        // The upload carries this device's absolute totals, so a send that
-        // fails costs nothing: the next read sends the same numbers again.
-        Ok(totals) => {
-            app.state::<SyncService>().upload_tts_usage(totals);
-            app.state::<crate::sync_v2::engine::SyncV2Service>()
-                .notify_local_change();
-        }
-        Err(err) => log::warn!("Failed to update device reading stats: {err}"),
+    match crate::storage::record_tts_usage(&device_id, &delta) {
+        Ok(()) => app.state::<crate::sync_v2::engine::SyncV2Service>().notify_local_change(),
+        Err(err) => log::warn!("Failed to update reading stats: {err}"),
     }
 }
 

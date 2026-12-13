@@ -234,7 +234,7 @@ impl DeviceIdentityStore {
             });
         }
 
-        // First initialization on this installation: adopt existing v1 DB device_id if present,
+        // First initialization on this installation: adopt existing DB device_id if present,
         // otherwise mint a new UUID, and bind it to this machine's fingerprint.
         let device_id = db_id_clean
             .map(str::to_string)
@@ -437,19 +437,19 @@ mod tests {
     }
 
     #[test]
-    fn device_identity_store_adopts_v1_and_rotates_on_cloned_machine() {
+    fn device_identity_store_adopts_existing_id_and_rotates_on_cloned_machine() {
         let dir = tempfile::TempDir::new().unwrap();
         let store = DeviceIdentityStore::in_data_dir(dir.path());
 
-        // First run adopts v1 DB device_id on machine A
-        let r1 = store.resolve_for_machine(Some("v1-dev-a"), "fp-machine-a").unwrap();
-        assert_eq!(r1.device_id, "v1-dev-a");
+        // First run adopts the DB device_id on machine A
+        let r1 = store.resolve_for_machine(Some("existing-dev-a"), "fp-machine-a").unwrap();
+        assert_eq!(r1.device_id, "existing-dev-a");
         assert!(!r1.rotated_for_new_install);
         assert!(!r1.existed_on_disk);
 
         // Same machine, same DB -> stable and already bound on disk
-        let r2 = store.resolve_for_machine(Some("v1-dev-a"), "fp-machine-a").unwrap();
-        assert_eq!(r2.device_id, "v1-dev-a");
+        let r2 = store.resolve_for_machine(Some("existing-dev-a"), "fp-machine-a").unwrap();
+        assert_eq!(r2.device_id, "existing-dev-a");
         assert!(!r2.rotated_for_new_install);
         assert!(r2.existed_on_disk);
 
@@ -457,13 +457,13 @@ mod tests {
         let r3 = store
             .resolve_for_machine(Some("cloned-other-dev"), "fp-machine-a")
             .unwrap();
-        assert_eq!(r3.device_id, "v1-dev-a");
+        assert_eq!(r3.device_id, "existing-dev-a");
         assert!(r3.rotated_for_new_install);
         assert!(r3.existed_on_disk);
 
         // Whole data directory copied to machine B (different fingerprint) -> mints fresh ID!
-        let r4 = store.resolve_for_machine(Some("v1-dev-a"), "fp-machine-b").unwrap();
-        assert_ne!(r4.device_id, "v1-dev-a");
+        let r4 = store.resolve_for_machine(Some("existing-dev-a"), "fp-machine-b").unwrap();
+        assert_ne!(r4.device_id, "existing-dev-a");
         assert!(r4.rotated_for_new_install);
         assert!(!r4.existed_on_disk);
     }

@@ -6,5 +6,4 @@ pub mod history_service;
 pub mod hud_service;
 pub mod llm_service;
 pub mod post_processing_service;
-pub mod sync_service;
 pub mod text_injection_service;
