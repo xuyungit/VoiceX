@@ -121,74 +121,7 @@ pub fn fill_translate_prompt(template: &str, source_code: &str, target_code: &st
     )
 }
 
-/// Why the LLM stage produced no text. `code` is what the HUD shows; the
-/// detail goes to the log.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LlmStageError {
-    /// Stable HUD code only. Never include the document or a service response.
-    Summary(&'static str),
-    /// The chosen provider has no API key.
-    NotConfigured,
-    /// The selection exceeds the configured reading limit.
-    TooLong {
-        chars: usize,
-        limit: usize,
-    },
-    Timeout(Duration),
-    Failed(String),
-    /// Document rendering failed without publishing a partial prepared text.
-    ChunkFailed {
-        index: usize,
-        total: usize,
-        attempts: usize,
-        source: Box<LlmStageError>,
-    },
-    /// The session was stopped or superseded while the request was in flight.
-    /// Not a HUD error: the user asked for it.
-    Cancelled,
-}
-
-impl LlmStageError {
-    pub fn code(&self) -> &'static str {
-        match self {
-            LlmStageError::Summary(code) => code,
-            LlmStageError::NotConfigured => "llm_not_configured",
-            LlmStageError::TooLong { .. } => "text_too_long",
-            LlmStageError::Timeout(_) => "llm_timeout",
-            LlmStageError::Failed(_) => "llm_failed",
-            LlmStageError::ChunkFailed { source, .. } => source.code(),
-            LlmStageError::Cancelled => "cancelled",
-        }
-    }
-}
-
-impl std::fmt::Display for LlmStageError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            LlmStageError::Summary(code) => f.write_str(code),
-            LlmStageError::NotConfigured => write!(f, "the selected LLM provider has no API key"),
-            LlmStageError::TooLong { chars, limit } => write!(
-                f,
-                "selection is {chars} characters, over the {limit} limit"
-            ),
-            LlmStageError::Timeout(after) => {
-                write!(f, "no reply within {} ms", after.as_millis())
-            }
-            LlmStageError::Failed(detail) => write!(f, "{detail}"),
-            LlmStageError::ChunkFailed {
-                index,
-                total,
-                attempts,
-                source,
-            } => write!(
-                f,
-                "chunk {}/{total} failed after {attempts} attempt(s): {source}",
-                index + 1
-            ),
-            LlmStageError::Cancelled => write!(f, "cancelled"),
-        }
-    }
-}
+pub use super::reading::LlmStageError;
 
 /// How often the in-flight request checks whether the session was stopped.
 const CANCEL_POLL: Duration = Duration::from_millis(50);

@@ -1,6 +1,124 @@
 //! Presentation, selection policy and built-in voices shared by the desktop shells.
 use super::{AppSettings, SpeechProgress, TtsRequest};
 use crate::selection::SelectionError;
+use std::time::Duration;
+
+/// What a reading session does with its text before speaking it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadKind {
+    /// Speak the text (through the preprocessor when that is on).
+    Read,
+    /// Translate the text with the LLM, then speak the translation.
+    Translate,
+    Summary,
+}
+
+impl ReadKind {
+    /// The key's name in the log (`hotkey_action`, `speak_start`, …). Named
+    /// after the selection because that is what the key reads first; where
+    /// the text actually came from is logged as `source`.
+    pub(crate) fn action(self) -> &'static str {
+        match self {
+            ReadKind::Read => "read_selection",
+            ReadKind::Translate => "translate_selection",
+            ReadKind::Summary => "summary_selection",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReadKind::Read => "read",
+            ReadKind::Translate => "translate",
+            ReadKind::Summary => "summary",
+        }
+    }
+}
+
+/// Where the text being read came from. The chip says "剪贴板" for the
+/// clipboard, because a read of the clipboard looks exactly like a read of
+/// the selection otherwise, and the two can hold different text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadingSource {
+    Selection,
+    Clipboard,
+}
+
+impl ReadingSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReadingSource::Selection => "selection",
+            ReadingSource::Clipboard => "clipboard",
+        }
+    }
+}
+
+/// Why the LLM stage produced no text. `code` is what the HUD shows; the
+/// detail goes to the log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LlmStageError {
+    /// Stable HUD code only. Never include the document or a service response.
+    Summary(&'static str),
+    /// The chosen provider has no API key.
+    NotConfigured,
+    /// The selection exceeds the configured reading limit.
+    TooLong {
+        chars: usize,
+        limit: usize,
+    },
+    Timeout(Duration),
+    Failed(String),
+    /// Document rendering failed without publishing a partial prepared text.
+    ChunkFailed {
+        index: usize,
+        total: usize,
+        attempts: usize,
+        source: Box<LlmStageError>,
+    },
+    /// The session was stopped or superseded while the request was in flight.
+    /// Not a HUD error: the user asked for it.
+    Cancelled,
+}
+
+impl LlmStageError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            LlmStageError::Summary(code) => code,
+            LlmStageError::NotConfigured => "llm_not_configured",
+            LlmStageError::TooLong { .. } => "text_too_long",
+            LlmStageError::Timeout(_) => "llm_timeout",
+            LlmStageError::Failed(_) => "llm_failed",
+            LlmStageError::ChunkFailed { source, .. } => source.code(),
+            LlmStageError::Cancelled => "cancelled",
+        }
+    }
+}
+
+impl std::fmt::Display for LlmStageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LlmStageError::Summary(code) => f.write_str(code),
+            LlmStageError::NotConfigured => write!(f, "the selected LLM provider has no API key"),
+            LlmStageError::TooLong { chars, limit } => {
+                write!(f, "selection is {chars} characters, over the {limit} limit")
+            }
+            LlmStageError::Timeout(after) => {
+                write!(f, "no reply within {} ms", after.as_millis())
+            }
+            LlmStageError::Failed(detail) => write!(f, "{detail}"),
+            LlmStageError::ChunkFailed {
+                index,
+                total,
+                attempts,
+                source,
+            } => write!(
+                f,
+                "chunk {}/{total} failed after {attempts} attempt(s): {source}",
+                index + 1
+            ),
+            LlmStageError::Cancelled => write!(f, "cancelled"),
+        }
+    }
+}
 
 /// How often the HUD driver samples the session and backend state.
 ///

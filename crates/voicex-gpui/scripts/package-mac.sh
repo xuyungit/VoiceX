@@ -19,7 +19,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleName</key><string>VoiceX Lab</string>
 <key>CFBundleExecutable</key><string>voicex-gpui</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>12</string>
+<key>CFBundleVersion</key><string>13</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>LSUIElement</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>在本机将语音转换为文字。不保存原音，使用全局热键听写可将文字输入当前应用。</string>

@@ -117,42 +117,7 @@ impl ReadingPhase {
     }
 }
 
-/// Which reading feature owns the session; the HUD chip names it so a user
-/// can tell "翻译朗读" from "朗读" at a glance.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReadingKind {
-    Read,
-    Translate,
-    Summary,
-}
-
-impl ReadingKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ReadingKind::Read => "read",
-            ReadingKind::Translate => "translate",
-            ReadingKind::Summary => "summary",
-        }
-    }
-}
-
-/// Where the text being read came from. The chip says "剪贴板" for the
-/// clipboard, because a read of the clipboard looks exactly like a read of
-/// the selection otherwise, and the two can hold different text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReadingSource {
-    Selection,
-    Clipboard,
-}
-
-impl ReadingSource {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ReadingSource::Selection => "selection",
-            ReadingSource::Clipboard => "clipboard",
-        }
-    }
-}
+pub use crate::tts::reading::{ReadKind as ReadingKind, ReadingSource};
 
 #[derive(Default)]
 struct HudSnapshot {

@@ -389,10 +389,13 @@ mod tests {
         let input = inputs::Settings::try_from(&saved).unwrap();
         assert_eq!(input.binding, chord);
         assert_eq!(input.read.binding, read);
-        assert_eq!(input.read.voice.voice.as_deref(), Some("synthetic-voice"));
-        assert_eq!(input.read.voice.rate, Some(0.75));
-        assert!(!input.read.captions);
-        assert!(!input.read.clipboard);
+        assert_eq!(
+            input.read.plan.request.voice.as_deref(),
+            Some("synthetic-voice")
+        );
+        assert_eq!(input.read.plan.request.rate, Some(0.75));
+        assert!(!input.read.plan.captions);
+        assert!(!input.read.plan.clipboard);
         assert_eq!(saved.llm_openai_api_key, initial.llm_openai_api_key);
         let totals = snapshot(&db).unwrap().totals;
         assert_eq!(totals.total_recording_count, 0);

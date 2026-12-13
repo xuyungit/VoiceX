@@ -35,18 +35,7 @@ pub enum HudMode {
 
 use voicex_core::gesture::ProcessingIntent as HudIntent;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReadingKind {
-    Read,
-    Translate,
-    Summary,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReadingSource {
-    Selection,
-    Clipboard,
-}
+pub use crate::tts::reading::{ReadKind as ReadingKind, ReadingSource};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusIconKind {

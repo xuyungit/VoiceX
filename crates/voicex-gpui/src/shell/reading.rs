@@ -102,8 +102,9 @@ impl Shell {
                 "Edge 会将朗读文本发送给微软。开启无选区朗读时，文本也可能来自剪贴板。",
             ));
         }
-        let say = !cloud && read.voice.voice.is_none();
-        let current = read.voice.voice.as_deref().unwrap_or("系统默认");
+        let plan = &read.plan;
+        let say = !cloud && plan.request.voice.is_none();
+        let current = plan.request.voice.as_deref().unwrap_or("系统默认");
         let name = pane
             .voices
             .as_ref()
@@ -177,7 +178,7 @@ impl Shell {
                     .children(buttons),
             );
         }
-        let rate = read.voice.rate.unwrap_or(0.5);
+        let rate = plan.request.rate.unwrap_or(0.5);
         body = body.child(
             line().child(div().text_sm().child("语速")).child(
                 div()
@@ -233,21 +234,21 @@ impl Shell {
             d.child(option(
                 "captions",
                 "朗读字幕",
-                read.captions,
-                Edit::Captions(!read.captions),
+                plan.captions,
+                Edit::Captions(!plan.captions),
             ))
         })
         .child(option(
             "copy-selection",
             "无法直接取词时尝试模拟复制",
-            read.copy,
-            Edit::CopySelection(!read.copy),
+            plan.copy,
+            Edit::CopySelection(!plan.copy),
         ))
         .child(option(
             "read-clipboard",
             "没有可读选区时朗读剪贴板",
-            read.clipboard,
-            Edit::ReadClipboard(!read.clipboard),
+            plan.clipboard,
+            Edit::ReadClipboard(!plan.clipboard),
         ))
     }
 }

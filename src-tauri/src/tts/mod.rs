@@ -31,10 +31,12 @@ pub mod summary;
 pub mod volcengine;
 
 mod piece;
-mod reading;
+mod read_session;
+pub(crate) mod reading;
 use crate::commands::settings::AppSettings;
-use tauri::async_runtime as runtime;
+use crate::storage::TtsCounters;
 pub use controller::TtsController;
+use tauri::async_runtime as runtime;
 
 include!("backend.rs");
 

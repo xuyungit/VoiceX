@@ -241,7 +241,7 @@ impl Lab {
                     s.inputs.voices = None;
                 }
                 if previous.read.engine != settings.read.engine
-                    || previous.read.voice.voice != settings.read.voice.voice
+                    || previous.read.plan.request.voice != settings.read.plan.request.voice
                 {
                     s.inputs.voices_open = false;
                 }

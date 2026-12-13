@@ -500,9 +500,7 @@ impl Lab {
             Event::Probe => self.start(Instant::now(), Source::Meter, cx)?,
             Event::EnableHotkey => self.toggle_hotkey(cx),
             Event::ReadSelection => self.toggle_reading(cx)?,
-            Event::ReadStarted(seq, started) if self.session.accepts(seq) => {
-                self.read_tick(seq, Some(started), cx)?
-            }
+            Event::ReadStarted(seq, started) => self.read_tick(seq, Some(started), cx)?,
             Event::ReadTick(seq) if self.session.accepts(seq) => self.read_tick(seq, None, cx)?,
             Event::Press(at)
                 if self.session.stage() == Stage::Active(Source::Hold)

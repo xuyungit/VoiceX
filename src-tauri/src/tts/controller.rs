@@ -1,11 +1,5 @@
-//! Session control for selected-text reading.
-//!
-//! Phase 0 keeps this deliberately small, but the cancellation contract is
-//! already the real one: a single [`SessionSlot`] owns "a read-and-speak is in
-//! progress", and every stage carries the [`CancelToken`] it was started with.
-//! Phase 3 grows this into the full `TtsSession` state machine
-//! (`Idle -> ReadingSelection -> Synthesizing -> Playing -> Idle`) — the log
-//! events emitted here are already the assertion surface it will keep.
+//! Tauri ownership of selected-text reading, previews and HUD windows.
+//! Both desktop hosts run the same selection-to-speech worker in read_session.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,28 +9,26 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use super::aliyun::{AliyunBackend, AliyunConfig};
 use super::azure::{AzureBackend, AzureConfig};
-use super::clipboard_text;
+use super::deepseek::DeepSeekBackend;
 use super::edge::EdgeBackend;
-use super::reading::{
-    caption_piece_limit, falls_back_to_clipboard, lingers_after_read, next_caption, uses_say_voice,
-    HUD_ERROR_LINGER_MS, HUD_LINGER_MS, HUD_POLL,
-};
 use super::llm_stage::{self, LlmStageError};
 use super::mimo::{MimoBackend, MimoConfig};
-use super::deepseek::DeepSeekBackend;
+use super::read_session::{read_action, ReadAction, ReadError, ReadPlan, StagedText, Started};
+pub use super::reading::ReadKind;
+use super::reading::{
+    lingers_after_read, next_caption, uses_say_voice, ReadingSource, HUD_ERROR_LINGER_MS,
+    HUD_LINGER_MS, HUD_POLL,
+};
 use super::volcengine::{VolcengineBackend, VolcengineConfig};
 use super::{
     log_event, SessionSlot, SpeechProgress, StopReason, TtsBackend, TtsError, TtsRequest,
     TtsStatus, TtsVoiceList,
 };
 use crate::commands::settings::AppSettings;
-use crate::selection::{self, SelectionError, SelectionOutcome, SelectionRequest, SelectionTarget};
+use crate::selection::SelectionTarget;
 use crate::services::history_service::{HistoryService, HISTORY_MODE_TRANSLATE_READ};
-use crate::services::hud_service::{
-    HudPresentation, HudService, ReadingKind, ReadingPhase, ReadingSource,
-};
+use crate::services::hud_service::{HudPresentation, HudService, ReadingPhase};
 use crate::services::llm_service::{build_llm_config_for_key, settings_for_llm_key};
-use crate::storage::TtsCounters;
 
 mod voice;
 use voice::apply_translate_voice_override;
@@ -54,41 +46,6 @@ pub const PROVIDER_MIMO: &str = "mimo";
 pub const PROVIDER_DEEPSEEK: &str = "deepseek";
 pub const PROVIDER_AZURE: &str = "azure";
 pub use super::reading::PROVIDER_EDGE;
-
-/// What a reading session does with its text before speaking it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReadKind {
-    /// Speak the text (through the preprocessor when that is on).
-    Read,
-    /// Translate the text with the LLM, then speak the translation.
-    Translate,
-    Summary,
-}
-
-/// Where a read's text came from. Orthogonal to [`ReadKind`]: everything
-/// after the text is in hand — cleanup, translation, voice, captions,
-/// counting — is the same whichever source it came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReadSource {
-    /// The focused application's selection.
-    Selection,
-    /// The clipboard, read because no selection could be (see
-    /// [`falls_back_to_clipboard`]).
-    Clipboard,
-}
-
-impl ReadSource {
-    fn as_str(self) -> &'static str {
-        self.hud_source().as_str()
-    }
-
-    fn hud_source(self) -> ReadingSource {
-        match self {
-            ReadSource::Selection => ReadingSource::Selection,
-            ReadSource::Clipboard => ReadingSource::Clipboard,
-        }
-    }
-}
 
 /// What asked for a read: the global hotkey or the tray menu. Everything from
 /// the selection onward is the same; the two differ in where the selection
@@ -122,33 +79,6 @@ impl ReadTrigger {
             ReadTrigger::Menu => SelectionTarget::BeforeTrayMenu,
         }
     }
-}
-
-impl ReadKind {
-    /// The key's name in the log (`hotkey_action`, `speak_start`, …). Named
-    /// after the selection because that is what the key reads first; where
-    /// the text actually came from is logged as `source`.
-    fn action(self) -> &'static str {
-        match self {
-            ReadKind::Read => "read_selection",
-            ReadKind::Translate => "translate_selection",
-            ReadKind::Summary => "summary_selection",
-        }
-    }
-
-    fn hud_kind(self) -> ReadingKind {
-        match self {
-            ReadKind::Read => ReadingKind::Read,
-            ReadKind::Translate => ReadingKind::Translate,
-            ReadKind::Summary => ReadingKind::Summary,
-        }
-    }
-}
-
-/// What the LLM stage handed back for speaking.
-struct StagedText {
-    text: String,
-    llm_calls: i64,
 }
 
 /// Whether `provider` names one of the network backends. The controller asks
@@ -313,14 +243,12 @@ impl TtsController {
         captions: bool,
     ) {
         let Some(hud) = self.hud() else { return };
-        let hud_kind = kind.hud_kind();
         let source_of = |from_clipboard: &AtomicBool| {
             if from_clipboard.load(Ordering::SeqCst) {
-                ReadSource::Clipboard
+                ReadingSource::Clipboard
             } else {
-                ReadSource::Selection
+                ReadingSource::Selection
             }
-            .hud_source()
         };
         let session = self.inner.session.clone();
         let yielded = self.inner.hud_yielded.clone();
@@ -343,7 +271,7 @@ impl TtsController {
             hud.emit_error(None);
             hud.emit_caption(None);
             hud.emit_reading(
-                hud_kind,
+                kind,
                 ReadingSource::Selection,
                 Some(ReadingPhase::Preparing),
             );
@@ -372,7 +300,7 @@ impl TtsController {
                         if phase != shown || source != shown_source {
                             shown = phase;
                             shown_source = source;
-                            hud.emit_reading(hud_kind, source, Some(phase));
+                            hud.emit_reading(kind, source, Some(phase));
                         }
                         if let Some(level) = level {
                             hud.emit_audio_level(level);
@@ -398,7 +326,7 @@ impl TtsController {
                 let reported = failure.lock().ok().and_then(|slot| slot.clone())
                     .or_else(|| backend.failure());
                 if !hud.update_reading(generation, |hud| {
-                    hud.emit_reading(hud_kind, source_of(&from_clipboard), None);
+                    hud.emit_reading(kind, source_of(&from_clipboard), None);
                     if let Some(code) = reported.as_deref() {
                         hud.emit_caption(None);
                         hud.emit_error(Some(code));
@@ -435,7 +363,7 @@ impl TtsController {
         };
         hud.update_reading(generation, |hud| {
             hud.emit_caption(None);
-            hud.emit_reading(kind.hud_kind(), ReadingSource::Selection, None);
+            hud.emit_reading(kind, ReadingSource::Selection, None);
             hud.emit_error(Some(code));
         });
         hud.finish_reading(generation, HUD_ERROR_LINGER_MS);
@@ -721,32 +649,23 @@ impl TtsController {
     /// kind started it: the user wants silence, not a second read queued
     /// behind the first.
     fn handle_request(&self, kind: ReadKind, trigger: ReadTrigger) {
-        let active = self.is_active();
-        // The shared HUD stays with dictation while it finishes. An active
-        // read can still be stopped even during a handoff.
-        if self.dictation_active() && !active {
-            log_event(
-                trigger.log_event_name(),
-                &[
-                    ("action", kind.action().to_string()),
-                    ("state", "dictation".to_string()),
-                ],
-            );
-            return;
-        }
-
+        let action = read_action(self.is_active(), self.dictation_active());
+        let state = match action {
+            ReadAction::Ignore => "dictation",
+            ReadAction::Stop => "active",
+            ReadAction::Start => "idle",
+        };
         log_event(
             trigger.log_event_name(),
             &[
                 ("action", kind.action().to_string()),
-                ("state", if active { "active" } else { "idle" }.to_string()),
+                ("state", state.to_string()),
             ],
         );
-
-        if active {
-            self.stop(trigger.stop_reason());
-        } else {
-            self.start(kind, trigger.selection_target());
+        match action {
+            ReadAction::Stop => self.stop(trigger.stop_reason()),
+            ReadAction::Start => self.start(kind, trigger.selection_target()),
+            ReadAction::Ignore => (),
         }
     }
 
@@ -875,22 +794,17 @@ impl TtsController {
             return;
         };
 
-        // Captions follow the piece being spoken, so they need sentence-sized
-        // pieces and a backend that can say which piece it is on; `say` has
-        // no such signal and keeps the compact HUD. Decided here, before the
-        // HUD is shown, because the layout is fixed for the session.
-        let piece_limit = caption_piece_limit(captions_enabled);
-        let captions = piece_limit.is_some() && backend.reports_progress();
+        let voice = match &settings {
+            Some(s) => voice_request(s, String::new()),
+            None => TtsRequest::plain(String::new()),
+        };
+        let plan = ReadPlan::new(kind, settings.as_ref(), voice);
+        let captions = plan.shows_captions(backend.as_ref());
 
         let Ok(token) = self.claim_speech(SpeechOrigin::Read, backend.clone()) else {
             return;
         };
         self.announce_read();
-        // The read outlives `backend.start()`, which returns as soon as the
-        // engine accepts the request. This clone is how the worker learns the
-        // read is over: the token stops owning the session when the backend
-        // hands it back, or when a stop or a newer read takes it away.
-        let stats_token = token.clone();
         let failure: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let stage_phase = Arc::new(Mutex::new(ReadingPhase::Preparing));
         let from_clipboard = Arc::new(AtomicBool::new(false));
@@ -906,181 +820,48 @@ impl TtsController {
         if token.is_cancelled() {
             return;
         }
-        let app_for_history = app.clone();
-        let app_for_stats = app.clone();
 
         thread::Builder::new()
             .name("voicex-tts-read".to_string())
             .spawn(move || {
-                log_event(
-                    "selection_start",
-                    &[
-                        ("kind", kind.action().to_string()),
-                        ("target", target.as_str().to_string()),
-                    ],
-                );
-                let clipboard_when_no_selection = settings
-                    .as_ref()
-                    .is_some_and(|s| s.tts_clipboard_when_no_selection);
-                let result = selection::read_selection(SelectionRequest {
-                    app,
+                let result = plan.run(
+                    app.clone(),
                     target,
-                    // Compatibility mode, off by choice in the reading settings.
-                    // The fail-closed clipboard rules apply either way.
-                    allow_clipboard_fallback: settings
-                        .as_ref()
-                        .map(|s| s.tts_clipboard_fallback)
-                        .unwrap_or(true),
-                    // Lets the read's slow waits (modifier release, copy
-                    // landing) abort as soon as a stop or a superseding read
-                    // cancels this session, instead of holding it for seconds.
-                    cancelled: Some(std::sync::Arc::new({
-                        let token = token.clone();
-                        move || token.is_cancelled()
-                    })),
-                });
-
-                // The session stays claimed across the handoff to the backend,
-                // so there is no window where a hotkey press sees "idle" and
-                // starts a second read instead of stopping this one.
-                if token.is_cancelled() {
-                    log_event(
-                        "selection_discarded",
-                        &[("reason", "superseded".to_string())],
-                    );
-                    return;
-                }
-
-                let acquired = match result {
-                    Ok(outcome) => {
-                        log_selection_ok(&outcome);
-                        Ok((outcome.text, ReadSource::Selection))
-                    }
-                    Err(err) => {
-                        log_selection_error(&err);
-                        if clipboard_when_no_selection && falls_back_to_clipboard(&err) {
-                            read_clipboard_instead(&err)
-                                .map(|text| (text, ReadSource::Clipboard))
-                        } else {
-                            Err(err.code().to_string())
-                        }
-                    }
-                };
-
-                match acquired {
-                    Ok((original, source)) => {
-                        if source == ReadSource::Clipboard {
+                    &token,
+                    backend.as_ref(),
+                    |source, text| {
+                        if source == ReadingSource::Clipboard {
                             from_clipboard.store(true, Ordering::SeqCst);
                         }
-                        let staged = match stage_text(
-                            kind,
-                            settings.as_ref(),
-                            original.clone(),
-                            &token,
-                            &stage_phase,
-                        ) {
-                            Ok(staged) => staged,
-                            Err(LlmStageError::Cancelled) => {
-                                // Esc or a hotkey during the LLM wait. The
-                                // session is already released; the reply,
-                                // if it ever arrives, is nobody's.
-                                log_event(
-                                    "selection_discarded",
-                                    &[("reason", "cancelled_during_llm".to_string())],
-                                );
-                                return;
-                            }
-                            Err(err) => {
-                                // Nothing to speak. The HUD shows the code
-                                // for the same reason a selection failure
-                                // does: a hotkey that does nothing at all is
-                                // the worst outcome.
-                                if let Ok(mut slot) = failure.lock() {
-                                    *slot = Some(match (kind, err) {
-                                        (ReadKind::Summary, LlmStageError::TooLong { chars, limit }) => {
-                                            format!("summary_limit:{chars}:{limit}")
-                                        }
-                                        (_, err) => err.code().to_string(),
-                                    });
-                                }
-                                token.finish();
-                                return;
-                            }
-                        };
-                        if token.is_cancelled() {
-                            return;
-                        }
-                        if kind == ReadKind::Translate {
-                            if let Some(settings) = settings.as_ref() {
-                                retain_translation(
-                                    settings,
-                                    &original,
-                                    &staged.text,
-                                    &app_for_history,
-                                );
+                        let original = (kind == ReadKind::Translate).then(|| text.clone());
+                        let staged =
+                            stage_text(kind, settings.as_ref(), text, &token, &stage_phase)?;
+                        if !token.is_cancelled() {
+                            if let (Some(settings), Some(original)) = (&settings, original) {
+                                retain_translation(settings, &original, &staged.text, &app);
                             }
                         }
-                        let chars = staged.text.chars().count() as i64;
-                        log_event(
-                            "speak_start",
-                            &[
-                                ("kind", kind.action().to_string()),
-                                ("source", source.as_str().to_string()),
-                                ("backend", backend.name().to_string()),
-                                ("chars", chars.to_string()),
-                                ("llm", (staged.llm_calls > 0).to_string()),
-                                ("llm_calls", staged.llm_calls.to_string()),
-                            ],
-                        );
-                        // Input limits were checked before staging. The speech
-                        // backend may still split the finished script into pieces.
-                        let mut request = match settings {
-                            Some(settings) => voice_request(&settings, staged.text),
-                            None => TtsRequest::plain(staged.text),
-                        };
-                        request.piece_limit = piece_limit;
-                        match backend.start(request, token) {
-                            // Counted only once the engine has taken the
-                            // request: a start that was refused read nothing.
-                            Ok(()) => record_read(
-                                kind,
-                                chars,
-                                staged.llm_calls,
-                                &stats_token,
-                                &app_for_stats,
-                            ),
-                            Err(err) => {
-                                log_event(
-                                    "speak_err",
-                                    &[
-                                        ("error", err.code().to_string()),
-                                        ("detail", err.to_string()),
-                                    ],
-                                );
-                                // The backend has already handed the session
-                                // back (its `start` contract), so this lands a
-                                // hair after the driver could see idle; the
-                                // driver's own emits on the way out cover that
-                                // gap. Without it a refused start — no API key,
-                                // no voice id for a designed-voice model — is a
-                                // HUD that flashes "preparing" and vanishes.
-                                if let Ok(mut slot) = failure.lock() {
-                                    *slot = Some(err.code().to_string());
-                                }
-                            }
-                        }
+                        Ok(staged)
+                    },
+                );
+                let code = match result {
+                    Ok(started) => return record_read(started, &token, &app),
+                    Err(ReadError::Cancelled) => return,
+                    Err(ReadError::Selection(err)) => err.code().to_string(),
+                    Err(ReadError::Clipboard(err)) => err.code().to_string(),
+                    Err(ReadError::Engine(err)) => err.code().to_string(),
+                    Err(ReadError::Stage(LlmStageError::TooLong { chars, limit }))
+                        if kind == ReadKind::Summary =>
+                    {
+                        format!("summary_limit:{chars}:{limit}")
                     }
-                    Err(code) => {
-                        // Record before releasing the session: the HUD driver
-                        // reads this the moment it sees the session go idle.
-                        if let Ok(mut slot) = failure.lock() {
-                            *slot = Some(code);
-                        }
-                        // Nothing will speak, so hand the session back — but
-                        // only if a newer request has not already claimed it.
-                        token.finish();
-                    }
+                    Err(ReadError::Stage(err)) => err.code().to_string(),
+                };
+                // The HUD driver samples this when the session goes idle.
+                if let Ok(mut slot) = failure.lock() {
+                    *slot = Some(code);
                 }
+                token.finish();
             })
             .expect("failed to spawn the TTS read worker");
     }
@@ -1111,28 +892,6 @@ fn stage_text(
     token: &super::CancelToken,
     stage_phase: &Mutex<ReadingPhase>,
 ) -> Result<StagedText, LlmStageError> {
-    if let Some(settings) = settings {
-        let limit = match kind {
-            ReadKind::Read => settings.tts_read_max_chars,
-            ReadKind::Translate => settings.tts_translate_max_chars,
-            ReadKind::Summary => settings.tts_summary_max_chars,
-        };
-        if limit != 0 {
-            let chars = text.chars().count();
-            if chars > limit {
-                let err = LlmStageError::TooLong { chars, limit };
-                log_event(
-                    "speak_err",
-                    &[
-                        ("kind", kind.action().to_string()),
-                        ("error", err.code().to_string()),
-                        ("detail", err.to_string()),
-                    ],
-                );
-                return Err(err);
-            }
-        }
-    }
     match kind {
         ReadKind::Summary => {
             if token.is_cancelled() {
@@ -1141,7 +900,7 @@ fn stage_text(
             let settings = settings.ok_or(LlmStageError::Summary("summary_not_configured"))?;
             if super::summary::direct(&text) {
                 *stage_phase.lock().unwrap() = ReadingPhase::Short;
-                return Ok(StagedText { text, llm_calls: 0 });
+                return Ok(StagedText::plain(text));
             }
             let (text, llm_calls) = super::summary::generate(settings, &text, token, stage_phase)?;
             Ok(StagedText { text, llm_calls })
@@ -1169,10 +928,7 @@ fn stage_text(
         }
         ReadKind::Read => {
             let Some(settings) = settings.filter(|s| s.tts_preprocess_enabled) else {
-                return Ok(StagedText {
-                    text,
-                    llm_calls: 0,
-                });
+                return Ok(StagedText::plain(text));
             };
             let config = build_llm_config_for_key(settings, &settings.tts_llm_provider_key);
             match run_stage(
@@ -1188,10 +944,7 @@ fn stage_text(
                     llm_calls: 1,
                 }),
                 Err(LlmStageError::Cancelled) => Err(LlmStageError::Cancelled),
-                Err(_) => Ok(StagedText {
-                    text,
-                    llm_calls: 0,
-                }),
+                Err(_) => Ok(StagedText::plain(text)),
             }
         }
     }
@@ -1260,32 +1013,11 @@ fn retain_translation(settings: &AppSettings, source: &str, translated: &str, ap
 /// the session when the backend finishes, when the user stops the read, and
 /// when a newer read takes over — all three end a read that really happened,
 /// so all three are counted, for as long as they lasted.
-fn record_read(
-    kind: ReadKind,
-    characters: i64,
-    llm_calls: i64,
-    token: &super::CancelToken,
-    app: &AppHandle,
-) {
-    let spoken_for = wait_for_read_to_end(token);
-
-    let delta = TtsCounters {
-        read_count: i64::from(kind == ReadKind::Read),
-        translate_count: i64::from(kind == ReadKind::Translate),
-        summary_count: i64::from(kind == ReadKind::Summary),
-        characters,
-        duration_ms: spoken_for.as_millis() as i64,
-        llm_count: llm_calls,
-    };
-    log_event(
-        "speak_end",
-        &[
-            ("kind", kind.action().to_string()),
-            ("chars", characters.to_string()),
-            ("ms", delta.duration_ms.to_string()),
-        ],
-    );
-
+fn record_read(started: Started, token: &super::CancelToken, app: &AppHandle) {
+    while !token.is_cancelled() {
+        thread::sleep(HUD_POLL);
+    }
+    let delta = started.counters();
     let device_id = match crate::storage::get_or_create_device_id() {
         Ok(id) => id,
         Err(err) => {
@@ -1297,16 +1029,6 @@ fn record_read(
         Ok(()) => app.state::<crate::sync_v2::engine::SyncV2Service>().notify_local_change(),
         Err(err) => log::warn!("Failed to update reading stats: {err}"),
     }
-}
-
-/// Block until the session this token owns is handed back, and say how long
-/// that took.
-fn wait_for_read_to_end(token: &super::CancelToken) -> std::time::Duration {
-    let started = std::time::Instant::now();
-    while !token.is_cancelled() {
-        thread::sleep(HUD_POLL);
-    }
-    started.elapsed()
 }
 
 /// Persisted settings, or `None` when the store cannot be read.
@@ -1323,42 +1045,6 @@ fn load_settings() -> Option<AppSettings> {
             None
         }
     }
-}
-
-/// Read the clipboard in place of a selection that could not be read. The
-/// error codes are the clipboard's own; the HUD words them as "no readable
-/// selection, and the clipboard …", since this is the only way it is read.
-fn read_clipboard_instead(err: &SelectionError) -> Result<String, String> {
-    log_event("clipboard_fallback", &[("after", err.code().to_string())]);
-    clipboard_text::read().map_err(|err| err.code().to_string())
-}
-
-fn log_selection_ok(outcome: &SelectionOutcome) {
-    let mut fields = vec![
-        ("source", outcome.source.as_str().to_string()),
-        ("chars", outcome.text.chars().count().to_string()),
-        ("elapsed_ms", outcome.elapsed_ms.to_string()),
-        (
-            "app",
-            outcome
-                .app_bundle_id
-                .clone()
-                .or_else(|| outcome.app_name.clone())
-                .unwrap_or_default(),
-        ),
-    ];
-    if let Some(restored) = outcome.clipboard_restored {
-        fields.push(("clipboard_restored", restored.to_string()));
-    }
-    log_event("selection_ok", &fields);
-}
-
-fn log_selection_error(err: &SelectionError) {
-    let mut fields = vec![("error", err.code().to_string())];
-    if let SelectionError::ClipboardSnapshotRefused(reason) = err {
-        fields.push(("detail", reason.clone()));
-    }
-    log_event("selection_err", &fields);
 }
 
 #[cfg(test)]
@@ -1593,8 +1279,9 @@ mod tests {
     // --- translate-and-read ---
 
     use super::super::llm_stage::LlmStageError;
+    use super::super::reading::falls_back_to_clipboard;
     use super::super::SpeechProgress;
-    use super::{falls_back_to_clipboard, lingers_after_read, next_caption, stage_text, ReadKind};
+    use super::{lingers_after_read, next_caption, stage_text, ReadKind, ReadPlan};
     use crate::selection::SelectionError;
 
     #[test]
@@ -1702,8 +1389,16 @@ mod tests {
         let mut settings = AppSettings::default();
         settings.tts_preprocess_enabled = true;
         let text = "周五改为线上，时间不变。";
-        let read = |settings: &AppSettings, input: &str|
-            stage_text(ReadKind::Summary, Some(settings), input.into(), &token, &phase);
+        let read = |settings: &AppSettings, input: &str| {
+            ReadPlan::new(
+                ReadKind::Summary,
+                Some(settings),
+                super::voice_request(settings, String::new()),
+            )
+            .stage(input.into(), |text| {
+                stage_text(ReadKind::Summary, Some(settings), text, &token, &phase)
+            })
+        };
         settings.tts_summary_max_chars = text.chars().count();
         assert!(matches!(read(&settings, &format!("{text} ")), Err(LlmStageError::TooLong { .. })));
         let short = read(&settings, text).unwrap();
@@ -1737,7 +1432,12 @@ mod tests {
         let slot = SessionSlot::default();
         let token = slot.claim();
         let phase = std::sync::Mutex::new(super::ReadingPhase::Preparing);
-        let result = stage_text(ReadKind::Summary, Some(&settings), text, &token, &phase).unwrap();
+        let voice = super::voice_request(&settings, String::new());
+        let result = ReadPlan::new(ReadKind::Summary, Some(&settings), voice)
+            .stage(text, |text| {
+                stage_text(ReadKind::Summary, Some(&settings), text, &token, &phase)
+            })
+            .unwrap();
         eprintln!("calls={} chars={}", result.llm_calls, result.text.chars().count());
         if let Ok(output) = std::env::var("VOICEX_SUMMARY_OUTPUT") {
             std::fs::write(output, result.text).unwrap();
@@ -1752,7 +1452,11 @@ mod tests {
         let settings = AppSettings::default();
         let limit = settings.tts_translate_max_chars;
         let text = "字".repeat(limit + 1);
-        let result = stage_text(ReadKind::Translate, Some(&settings), text, &token, &busy);
+        let voice = super::voice_request(&settings, String::new());
+        let result = ReadPlan::new(ReadKind::Translate, Some(&settings), voice)
+            .stage(text, |text| {
+                stage_text(ReadKind::Translate, Some(&settings), text, &token, &busy)
+            });
         assert!(matches!(
             result,
             Err(LlmStageError::TooLong { chars, limit: actual })

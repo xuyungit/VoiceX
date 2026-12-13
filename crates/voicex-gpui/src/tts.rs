@@ -1,6 +1,6 @@
 //! Shared VoiceX speech backends. Only the asynchronous runtime is host-specific.
 #![allow(dead_code)]
-use voicex_core::settings::AppSettings;
+use voicex_core::{settings::AppSettings, storage::TtsCounters};
 include!("../../../src-tauri/src/tts/backend.rs");
 
 #[path = "../../../src-tauri/src/tts/caption_timeline.rs"]
@@ -25,6 +25,8 @@ pub mod mac_system;
 pub mod piece;
 #[path = "../../../src-tauri/src/tts/playback.rs"]
 pub mod playback;
+#[path = "../../../src-tauri/src/tts/read_session.rs"]
+pub mod read_session;
 #[path = "../../../src-tauri/src/tts/reading.rs"]
 pub mod reading;
 
