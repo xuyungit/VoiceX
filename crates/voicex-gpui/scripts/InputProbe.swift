@@ -12,6 +12,7 @@ app.setActivationPolicy(.accessory)
 let receiver = CommandLine.arguments[1] != "source"
 let newerCopy = CommandLine.arguments[1] == "copy"
 let directory = URL(fileURLWithPath: CommandLine.arguments[2])
+let handsFree = CommandLine.arguments[3] == "hands_free"
 let signal = directory.appendingPathComponent("switch")
 let pid = ProcessInfo.processInfo.processIdentifier
 let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 96),
@@ -76,14 +77,21 @@ if receiver {
         guard FileManager.default.fileExists(atPath: signal.path) else { return }
         timer.invalidate()
         DispatchQueue.main.async { activate() }
-        after(0.5) { post(kVK_F8, false) }
+        if handsFree {
+            after(0.7) { post(kVK_F8, true) }
+        }
+        after(0.85) { post(kVK_F8, false) }
     }
 } else {
     DispatchQueue.main.async { activate() }
     after(0.4) { post(kVK_F8, true) }
-    after(0.6) { post(kVK_Escape, true); post(kVK_Escape, false) }
-    after(0.8) { post(kVK_F8, false) }
+    // Check Esc both during a held key and after the first tap has ended.
+    after(handsFree ? 0.55 : 0.85) { post(kVK_F8, false) }
+    after(0.7) { post(kVK_Escape, true); post(kVK_Escape, false) }
     after(1.3) { post(kVK_F8, true) }
+    if handsFree {
+        after(1.45) { post(kVK_F8, false) }
+    }
     after(1.8) { FileManager.default.createFile(atPath: signal.path, contents: nil) }
 }
 let decided = directory.appendingPathComponent("decided")

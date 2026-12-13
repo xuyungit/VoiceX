@@ -6,7 +6,7 @@ mod windows_input;
 // Reuse the exact production FFT, hop size, first-buffer and long-callback policy.
 #[path = "../../../../src-tauri/src/audio/recording_meter.rs"]
 mod spectrum;
-use crate::{Bus, Event, trace};
+use crate::{Bus, Event, gesture::COUNTDOWN_THRESHOLD_SECS, trace};
 use cpal::{
     SampleFormat, Stream,
     traits::{DeviceTrait, HostTrait, StreamTrait},
@@ -35,7 +35,7 @@ impl Levels {
     }
 }
 pub enum Command {
-    Start(u64, Levels, bool),
+    Start(u64, Levels, Option<u32>),
     Finish(u64),
     Stop(u64),
     Quit,
@@ -131,20 +131,35 @@ fn open(tx: Sender<Input>, id: u64) -> anyhow::Result<(Stream, u32)> {
     Ok((stream, rate))
 }
 
+// A callback (including one from stream teardown) can straddle the limit.
+// Retain the exact prefix; file import still rejects oversized files.
+fn append_capture(
+    audio: &mut Audio,
+    frames_left: &mut usize,
+    samples: &[i16],
+) -> anyhow::Result<()> {
+    let n = samples.len().min(*frames_left);
+    audio.append(&samples[..n])?;
+    *frames_left -= n;
+    Ok(())
+}
+
 // A single owner serializes stream destruction and re-open. Each stream has
 // its own input queue and display slot, even across an immediate stop/restart.
 fn record<S>(
     open_input: impl FnOnce(Sender<Input>, u64) -> anyhow::Result<(S, u32)>,
     id: u64,
     levels: Levels,
-    keep_audio: bool,
+    limit_seconds: Option<u32>,
     commands: &Receiver<Command>,
     bus: &Bus,
 ) -> anyhow::Result<Command> {
     let (tx, rx) = crossbeam_channel::bounded(32);
     let start = Instant::now();
     let (stream, rate) = open_input(tx, id)?;
-    let mut audio = keep_audio.then(|| Audio::new(rate)).transpose()?;
+    let mut audio = limit_seconds.map(|_| Audio::new(rate)).transpose()?;
+    let mut frames_left = limit_seconds.unwrap_or_default() as usize * rate as usize;
+    let mut last_tick = None;
     trace::mark(id, "stream_started");
     let mut fft = spectrum::RecordingSpectrum::new(rate);
     let mut meter = RecordingLevelMeter::new();
@@ -153,16 +168,29 @@ fn record<S>(
     let mut strongest = 0f32;
     let mut last = Instant::now();
     let command = loop {
-        let remaining = Duration::from_secs(5)
+        let mut remaining = Duration::from_secs(5)
             .checked_sub(last.elapsed())
             .ok_or_else(|| anyhow::anyhow!("未收到音频数据"))?;
+        if let Some(seconds) = limit_seconds {
+            let elapsed = start.elapsed();
+            let left = seconds.saturating_sub(elapsed.as_secs() as u32);
+            if left == 0 || frames_left == 0 {
+                break Command::Finish(id);
+            }
+            if left <= COUNTDOWN_THRESHOLD_SECS && last_tick != Some(left) {
+                last_tick = Some(left);
+                bus.try_send(Event::Countdown(id, left))
+                    .map_err(|_| anyhow::anyhow!("会话已退出"))?;
+            }
+            remaining = remaining.min(Duration::from_secs(elapsed.as_secs() + 1) - elapsed);
+        }
         let input = select_biased! {
             recv(commands) -> msg => match msg? {
                 Command::Stop(session) | Command::Finish(session) if session != id => continue,
                 cmd => break cmd,
             },
             recv(rx) -> sample => sample?,
-            default(remaining) => anyhow::bail!("未收到音频数据"),
+            default(remaining) => continue,
         };
         match input {
             Input::Fault(message) => anyhow::bail!("{message}"),
@@ -173,7 +201,7 @@ fn record<S>(
             Input::Pcm(at, pcm, nonzero) => {
                 last = at;
                 if let Some(audio) = audio.as_mut() {
-                    audio.append(&pcm)?;
+                    append_capture(audio, &mut frames_left, &pcm)?;
                 }
                 if opening.frames == 0 {
                     trace::at(at, id, "first_pcm");
@@ -198,7 +226,7 @@ fn record<S>(
             match pending {
                 Input::Pcm(_, pcm, nonzero) => {
                     opening.observe(pcm.len(), nonzero, rate);
-                    audio.append(&pcm)?;
+                    append_capture(&mut audio, &mut frames_left, &pcm)?;
                 }
                 Input::Fault(message) => anyhow::bail!("{message}"),
                 Input::Xrun => notices += 1,
@@ -236,8 +264,8 @@ pub fn worker(bus: Bus) -> Sender<Command> {
         let mut next = None;
         while let Some(cmd) = next.take().or_else(|| rx.recv().ok()) {
             match cmd {
-                Command::Start(id, levels, keep_audio) => {
-                    let result = record(open, id, levels, keep_audio, &rx, &bus);
+                Command::Start(id, levels, limit_seconds) => {
+                    let result = record(open, id, levels, limit_seconds, &rx, &bus);
                     trace::mark(id, "stream_dropped");
                     match result {
                         Ok(cmd) => next = Some(cmd),
@@ -281,7 +309,7 @@ mod tests {
         let (bus, events) = async_channel::unbounded();
         tx.send(Command::Stop(1)).unwrap();
         tx.send(Command::Finish(2)).unwrap();
-        record(queued_input, 2, Levels::default(), true, &rx, &bus).unwrap();
+        record(queued_input, 2, Levels::default(), Some(300), &rx, &bus).unwrap();
         let Event::Captured(2, audio) = events.try_recv().unwrap() else {
             panic!()
         };
@@ -294,9 +322,50 @@ mod tests {
             let (tx, rx) = crossbeam_channel::unbounded();
             let (bus, events) = async_channel::unbounded();
             tx.send(cmd).unwrap();
-            record(queued_input, 1, Levels::default(), true, &rx, &bus).unwrap();
+            record(queued_input, 1, Levels::default(), Some(300), &rx, &bus).unwrap();
             assert!(events.is_empty());
         }
+    }
+    #[test]
+    fn countdown_finishes_once_when_a_packet_crosses_the_limit() {
+        let (_tx, rx) = crossbeam_channel::unbounded();
+        let (bus, events) = async_channel::unbounded();
+        let command = record(
+            |tx, _| {
+                tx.send(Input::Pcm(Instant::now(), vec![1; 16_080], true))?;
+                Ok((LastPacket(tx), 16000))
+            },
+            3,
+            Levels::default(),
+            Some(1),
+            &rx,
+            &bus,
+        )
+        .unwrap();
+        assert!(matches!(command, Command::Finish(3)));
+        assert!(matches!(events.try_recv(), Ok(Event::Countdown(3, 1))));
+        assert!(matches!(events.try_recv(), Ok(Event::Ready(3))));
+        let Event::Captured(3, audio) = events.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(audio.duration_ms(), 1000);
+        assert!(events.is_empty());
+    }
+    #[test]
+    #[ignore = "waits for the real recording deadline"]
+    fn deadline_finishes_even_without_another_audio_callback() {
+        let (_tx, rx) = crossbeam_channel::unbounded();
+        let (bus, events) = async_channel::unbounded();
+        let start = Instant::now();
+        let command = record(queued_input, 4, Levels::default(), Some(1), &rx, &bus).unwrap();
+        assert!(matches!(command, Command::Finish(4)));
+        assert!(start.elapsed() >= Duration::from_secs(1));
+        assert!(matches!(events.try_recv(), Ok(Event::Countdown(4, 1))));
+        assert!(matches!(events.try_recv(), Ok(Event::Ready(4))));
+        assert!(
+            matches!(events.try_recv(), Ok(Event::Captured(4, audio)) if audio.duration_ms() == 30)
+        );
+        assert!(events.is_empty());
     }
     #[test]
     fn exact_five_seconds_and_any_input_channel_clears() {

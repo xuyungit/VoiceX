@@ -104,6 +104,7 @@ pub fn verify_fixture(root: &Path, injected: bool) -> anyhow::Result<()> {
         "unexpected transcript or totals"
     );
     let row = &history.rows[0];
+    trace::mark(0, format!("history_mode {}", row.mode));
     anyhow::ensure!(
         row.target_app_key.is_some() == injected && row.target_app_platform.is_some() == injected,
         "unexpected injection target in history"
@@ -140,6 +141,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
             .as_ref()
             .map_err(|e| e.to_string())
             .and_then(|db| db.get_settings().map_err(|e| e.to_string()))
+            .inspect(|settings| send(Event::LoadedTiming(settings.into())))
             .map(output::Settings::from);
         if let Err(error) = &settings {
             send(Event::StorageError(format!("无法加载 Lab 设置 · {error}")));
@@ -251,6 +253,7 @@ mod tests {
         let jobs = worker(bus, root.path().into(), engine);
         let send = |job| jobs.send(job).unwrap();
         let next = || events.recv_blocking().unwrap();
+        assert!(matches!(next(), Event::LoadedTiming(_)));
         assert!(matches!(next(), Event::History(h) if h.rows.is_empty()));
         let cancelled = Cancel::default();
         cancelled.cancel();

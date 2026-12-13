@@ -7,6 +7,8 @@ use output as input_host;
 #[path = "../../../src-tauri/src/foreground_app.rs"]
 #[allow(dead_code, unused_imports)]
 mod foreground_app;
+#[path = "../../../src-tauri/src/state/gesture.rs"]
+mod gesture;
 #[path = "../../../src-tauri/src/injector/mod.rs"]
 #[allow(dead_code, unused_imports)]
 mod injector;
@@ -78,6 +80,7 @@ enum Event {
     CopyLatest,
     GlobalEscape,
     LoadedStyle(String),
+    LoadedTiming(session::Timing),
     StorageError(String),
     DictationReleased,
     Show,
@@ -89,6 +92,8 @@ enum Event {
     Style(Style),
     Press(Instant),
     Up(Instant),
+    HoldThreshold(u64),
+    Countdown(u64, u32),
     Ready(u64),
     Failed(u64, String),
     HookError(String),
@@ -121,7 +126,8 @@ struct Lab {
     replay: Option<Arc<AtomicBool>>,
     style: Style,
     target: Option<(u32, usize)>,
-    auto_type: bool,
+    timing: session::Timing,
+    dictation_key: Option<session::DictationKey>,
 }
 impl Lab {
     fn status(&self, text: impl Into<String>, cx: &mut App) {
@@ -193,7 +199,14 @@ impl Lab {
         );
         self.target = platform::target();
         trace::mark(id, format!("target {:?}", self.target));
-        self.auto_type = source == Source::Hold;
+        self.dictation_key = (source == Source::Hold).then(|| {
+            let delay = self
+                .timing
+                .hold_ms
+                .saturating_sub(at.elapsed().as_millis() as u64);
+            self.later(delay, Event::HoldThreshold(id), cx);
+            session::DictationKey::new(at, self.timing.hold_ms)
+        });
         if source == Source::Meter && self.target.is_none() {
             self.session.end(id);
             self.clear_hud(id, cx)?;
@@ -203,10 +216,10 @@ impl Lab {
         let (levels, start) = self.hud.update(cx, |view, w, cx| {
             *view = HudView::new(id);
             let st = &mut view.state;
-            st.mode = if source == Source::File {
-                HudMode::Recognizing
-            } else {
-                HudMode::PushToTalk
+            st.mode = match source {
+                Source::File => HudMode::Recognizing,
+                Source::Hold => HudMode::HandsFree,
+                _ => HudMode::PushToTalk,
             };
             if source.keeps_samples() || source == Source::File {
                 st.presentation = hud::state::HudPresentation::Batch;
@@ -232,8 +245,8 @@ impl Lab {
         })?;
         if live {
             self.status("正在打开默认输入设备", cx);
-            self.worker
-                .send(Command::Start(id, levels, source.keeps_samples()))?;
+            let limit = source.keeps_samples().then_some(self.timing.seconds);
+            self.worker.send(Command::Start(id, levels, limit))?;
         } else if source == Source::Hold {
             self.status("正在测试 F8 · 合成音频", cx);
         } else if source == Source::File {
@@ -265,6 +278,7 @@ impl Lab {
         }
         self.hud.update(cx, |v, _, cx| {
             v.levels = Default::default();
+            v.state.countdown_seconds = None;
             v.state.start_exit();
             cx.notify();
         })?;
@@ -282,14 +296,19 @@ impl Lab {
             } else {
                 self.worker.send(Command::Finish(id))?;
             }
-            self.hud.update(cx, |v, _, cx| {
-                v.state.mode = HudMode::Recognizing;
-                v.state.opening_silence_device = None;
-                v.levels = Default::default();
-                cx.notify();
-            })?;
-            self.status("正在本机识别 · Esc 取消", cx);
+            self.show_recognizing(cx)?;
         }
+        Ok(())
+    }
+    fn show_recognizing(&self, cx: &mut App) -> anyhow::Result<()> {
+        self.hud.update(cx, |v, _, cx| {
+            v.state.mode = HudMode::Recognizing;
+            v.state.countdown_seconds = None;
+            v.state.opening_silence_device = None;
+            v.levels = Default::default();
+            cx.notify();
+        })?;
+        self.status("正在本机识别 · Esc 取消", cx);
         Ok(())
     }
     fn recognize(&self, id: u64, input: Input) -> anyhow::Result<()> {
@@ -365,6 +384,7 @@ impl Lab {
                 });
                 w.refresh();
             })?,
+            Event::LoadedTiming(timing) => self.timing = timing,
             Event::LoadedStyle(value) if !self.style_changed => {
                 if value == "classic" || value == "enhanced" {
                     self.style = if value == "classic" {
@@ -420,13 +440,19 @@ impl Lab {
                     trace::mark(0, format!("exclusive_f8 {}", self.hotkey.enabled()));
                     self.status(
                         if self.hotkey.enabled() {
-                            "已独占 F8 · 松开后识别，写入届时聚焦的输入框 · Esc 取消"
+                            "已独占 F8 · 按住说话，或点按开始、再按结束 · Esc 取消"
                         } else {
                             "F8 已关闭"
                         },
                         cx,
                     );
                 }
+            }
+            Event::Press(at)
+                if self.session.stage() == Stage::Active(Source::Hold)
+                    && let Some(key) = &mut self.dictation_key =>
+            {
+                key.press_again(at);
             }
             Event::Press(at) if self.hotkey.enabled() => self.start(
                 at,
@@ -437,12 +463,37 @@ impl Lab {
                 },
                 cx,
             )?,
+            Event::HoldThreshold(seq)
+                if self.session.accepts(seq)
+                    && self.session.stage() == Stage::Active(Source::Hold)
+                    && let Some(key) = &mut self.dictation_key
+                    && key.hold_elapsed() =>
+            {
+                trace::mark(seq, "push_to_talk");
+                let status = key.status();
+                self.hud.update(cx, |v, _, cx| {
+                    v.state.mode = HudMode::PushToTalk;
+                    cx.notify();
+                })?;
+                self.status(status, cx);
+            }
             Event::Up(at) if self.hotkey.enabled() => {
                 trace::at(at, id, "key_up");
                 if self.session.stage() == Stage::Active(Source::Meter) {
                     self.stop(id, cx)?;
-                } else {
-                    self.finish_input(Source::Hold, cx)?;
+                } else if self.session.stage() == Stage::Active(Source::Hold)
+                    && let Some(key) = &mut self.dictation_key
+                {
+                    match key.release(at) {
+                        gesture::Release::HandsFree => {
+                            trace::mark(id, "hands_free");
+                            let status = key.status();
+                            self.status(status, cx);
+                        }
+                        gesture::Release::Finish => self.finish_input(Source::Hold, cx)?,
+                        gesture::Release::Ignore => (),
+                        gesture::Release::Translate => unreachable!("translation disabled"),
+                    }
                 }
             }
             Event::Toggle => match self.session.stage() {
@@ -475,14 +526,33 @@ impl Lab {
                 self.start(Instant::now(), Source::File, cx)?;
                 self.recognize(self.session.epoch(), Input::File(path))?;
             }
-            Event::Captured(seq, audio) if self.session.input_closed(seq) => {
-                self.recognize(seq, Input::Mic(audio))?;
+            Event::Countdown(seq, remaining)
+                if self.session.accepts(seq)
+                    && matches!(self.session.stage(), Stage::Active(_)) =>
+            {
+                self.hud.update(cx, |v, _, cx| {
+                    v.state.countdown_seconds = Some(remaining);
+                    cx.notify();
+                })?;
             }
-            Event::Recognized(seq, row) if let Some(cancel) = self.session.recognition(seq) => {
+            Event::Captured(seq, audio) if self.session.accepts(seq) => {
+                // At the time limit the worker has already released the device.
+                if let Stage::Active(source) = self.session.stage()
+                    && self.session.finish_input(source)
+                {
+                    trace::mark(seq, "recording_limit");
+                    self.show_recognizing(cx)?;
+                }
+                if self.session.input_closed(seq) {
+                    self.recognize(seq, Input::Mic(audio))?;
+                }
+            }
+            Event::Recognized(seq, mut row) if let Some(cancel) = self.session.recognition(seq) => {
                 trace::mark(seq, "asr_result");
-                if self.auto_type
+                if let Some(key) = &self.dictation_key
                     && let Some(jobs) = &self.jobs
                 {
+                    row.mode = key.style().assistant_mode().into();
                     self.status("正在输入文字 · Esc 取消", cx);
                     jobs.send(Job::Deliver(seq, row, cancel))?;
                 } else {
@@ -554,14 +624,12 @@ impl Lab {
                     && matches!(self.session.stage(), Stage::Active(_)) =>
             {
                 trace::mark(seq, "ready");
-                self.status(
-                    match self.session.stage() {
-                        Stage::Active(Source::Meter) => "录音中　仅测电平，不保存音频",
-                        Stage::Active(Source::Button) => "正在录音 · 点击结束开始识别",
-                        _ => "正在录音 · 松开 F8 开始识别",
-                    },
-                    cx,
-                );
+                let status = match (&self.dictation_key, self.session.stage()) {
+                    (Some(key), _) => key.status(),
+                    (_, Stage::Active(Source::Meter)) => "录音中　仅测电平，不保存音频",
+                    _ => "正在录音 · 点击结束开始识别",
+                };
+                self.status(status, cx);
             }
             #[cfg(target_os = "macos")]
             Event::HookInterrupted(recovered) => {
@@ -603,6 +671,7 @@ impl Lab {
                 self.hud.update(cx, |v, _, cx| {
                     v.levels = Default::default();
                     v.state.mode = HudMode::Error;
+                    v.state.countdown_seconds = None;
                     v.state.error_message = reason.clone();
                     cx.notify()
                 })?;
@@ -943,7 +1012,8 @@ fn main() -> anyhow::Result<()> {
                     replay: None,
                     style: Style::Enhanced,
                     target: None,
-                    auto_type: false,
+                    timing: session::Timing::from(&voicex_core::settings::AppSettings::default()),
+                    dictation_key: None,
                 };
                 if live {
                     lab.hotkey.enable(true);
