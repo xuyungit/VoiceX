@@ -64,6 +64,8 @@ enum Event {
     Ready(u64),
     Failed(u64, String),
     HookError(String),
+    #[cfg(target_os = "macos")]
+    HookInterrupted(bool),
     Cue(u64, Step),
     Reading(u64, f32),
     End(u64),
@@ -84,7 +86,7 @@ struct Lab {
     jobs: Option<crossbeam_channel::Sender<Job>>,
     workers: usize,
     hook_installed: bool,
-    hotkey: bool,
+    hotkey: session::Hotkey,
     style_changed: bool,
     testing: bool,
     replay: Option<Arc<AtomicBool>>,
@@ -97,7 +99,7 @@ impl Lab {
             s.status = text.into();
             s.style = self.style;
             s.stage = self.session.stage();
-            s.hotkey = self.hotkey;
+            s.hotkey = self.hotkey.enabled();
             cx.notify();
         });
     }
@@ -264,6 +266,7 @@ impl Lab {
         }
         match event {
             Event::Quit => {
+                self.hotkey.enable(false);
                 self.stop(id, cx)?;
                 self.session.quit();
                 if let Some(jobs) = &self.jobs {
@@ -327,16 +330,25 @@ impl Lab {
             Event::Preview => self.start(Instant::now(), Source::Preview, cx)?,
             Event::Probe => self.start(Instant::now(), Source::Meter, cx)?,
             Event::EnableHotkey => {
-                if !self.hotkey && platform::production_running() {
+                if !self.hotkey.enabled() && platform::production_running() {
                     self.status("请从托盘退出正式版 VoiceX 后再启用 F8", cx);
                 } else if self.session.stage() == Stage::Idle {
                     if !self.hook_installed {
-                        self.hook_installed = session::listen(self.bus.clone());
+                        #[cfg(target_os = "macos")]
+                        if !platform::macos::accessibility_allowed() {
+                            self.status("请在「辅助功能」中允许 VoiceX Lab，重启后再启用 F8", cx);
+                            cx.open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
+                            return Ok(false);
+                        }
+                        self.hook_installed =
+                            session::install(self.bus.clone(), self.hotkey.clone(), true);
                     }
-                    self.hotkey = self.hook_installed && !self.hotkey;
+                    self.hotkey
+                        .enable(self.hook_installed && !self.hotkey.enabled());
+                    trace::mark(0, format!("exclusive_f8 {}", self.hotkey.enabled()));
                     self.status(
-                        if self.hotkey {
-                            "按住 F8 说话，松开识别，Esc 取消"
+                        if self.hotkey.enabled() {
+                            "已独占 F8 · 按住说话，松开识别，Esc 取消"
                         } else {
                             "F8 已关闭"
                         },
@@ -344,7 +356,7 @@ impl Lab {
                     );
                 }
             }
-            Event::Press(at) if self.hotkey => self.start(
+            Event::Press(at) if self.hotkey.enabled() => self.start(
                 at,
                 if self.jobs.is_some() {
                     Source::Hold
@@ -353,7 +365,7 @@ impl Lab {
                 },
                 cx,
             )?,
-            Event::Up(at) if self.hotkey => {
+            Event::Up(at) if self.hotkey.enabled() => {
                 trace::at(at, id, "key_up");
                 if self.session.stage() == Stage::Active(Source::Meter) {
                     self.stop(id, cx)?;
@@ -467,7 +479,7 @@ impl Lab {
                     cx.notify();
                 });
             }
-            Event::GlobalEscape if !self.hotkey => (),
+            Event::GlobalEscape if !self.hotkey.enabled() => (),
             Event::Cancel | Event::GlobalEscape if self.session.stage() != Stage::Idle => {
                 trace::mark(id, "cancel");
                 self.stop(id, cx)?;
@@ -488,9 +500,26 @@ impl Lab {
                     cx,
                 );
             }
+            #[cfg(target_os = "macos")]
+            Event::HookInterrupted(recovered) => {
+                if !recovered {
+                    self.hotkey.enable(false);
+                }
+                if matches!(self.session.stage(), Stage::Active(Source::Hold)) {
+                    self.stop(id, cx)?;
+                }
+                self.status(
+                    if recovered {
+                        "监听已恢复，请重新按 F8"
+                    } else {
+                        "热键监听中断，请重启 Lab"
+                    },
+                    cx,
+                );
+            }
             Event::HookError(reason) => {
                 trace::mark(id, "hook_failed");
-                self.hotkey = false;
+                self.hotkey.enable(false);
                 self.hook_installed = false;
                 if matches!(
                     self.session.stage(),
@@ -550,6 +579,7 @@ impl Lab {
             Event::Measure => trace::mark(id, platform::memory()),
             _ => (),
         }
+        self.hotkey.cancellable(self.session.stage() != Stage::Idle);
         Ok(false)
     }
 }
@@ -657,6 +687,7 @@ fn main() -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     if has("--check-input") {
         platform::macos::can_listen(false);
+        println!("accessibility={}", platform::macos::accessibility_allowed());
         trace::finish();
         log.join().unwrap();
         return Ok(());
@@ -822,7 +853,7 @@ fn main() -> anyhow::Result<()> {
                     jobs,
                     testing,
                     hook_installed: live,
-                    hotkey: live,
+                    hotkey: session::Hotkey::default(),
                     style_changed: false,
                     main,
                     shell,
@@ -835,7 +866,8 @@ fn main() -> anyhow::Result<()> {
                     target: None,
                 };
                 if live {
-                    session::listen(bus.clone());
+                    lab.hotkey.enable(true);
+                    session::install(bus.clone(), lab.hotkey.clone(), false);
                 }
                 if start_hotkey {
                     let _ = bus.try_send(Event::EnableHotkey);

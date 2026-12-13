@@ -255,6 +255,14 @@ pub fn microphone_ready() -> bool {
     status == 3
 }
 
+pub fn accessibility_allowed() -> bool {
+    #[link(name = "ApplicationServices", kind = "framework")]
+    unsafe extern "C" {
+        fn AXIsProcessTrusted() -> bool;
+    }
+    unsafe { AXIsProcessTrusted() }
+}
+
 pub fn can_listen(request: bool) -> bool {
     #[link(name = "ApplicationServices", kind = "framework")]
     unsafe extern "C" {
