@@ -84,13 +84,15 @@ pub fn install(tx: Bus, gate: Hotkey, exclusive: bool) -> bool {
         return false;
     }
     std::thread::spawn(move || {
-        let mut keys = Keys::default();
+        // Windows requires Fn. Each hook owns its state on its event thread.
+        let keys = std::cell::RefCell::new(Keys::default());
         let input = tx.clone();
         let reset = Arc::new(AtomicBool::new(false));
         let interrupted = reset.clone();
-        let mut handle = move |key: rdev::Event| {
+        let handle = move |key: rdev::Event| {
+            let mut keys = keys.borrow_mut();
             if interrupted.swap(false, Ordering::AcqRel) {
-                keys = Keys::default();
+                *keys = Keys::default();
             }
             let event = match keys.route(
                 key.event_type,
