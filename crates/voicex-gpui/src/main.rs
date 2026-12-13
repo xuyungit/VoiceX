@@ -17,7 +17,7 @@ use gpui_kit::{
     WindowHandle, WindowKind, WindowOptions, component::ThemeMode, prelude::*, px, size,
 };
 use hud::{
-    state::{HudMode, HudSharedState, VisualStyleMode as Style},
+    state::{HudMode, VisualStyleMode as Style},
     view::HudView,
 };
 use replay::{Replay, Step};
@@ -68,6 +68,7 @@ enum Event {
     Reading(u64, f32),
     End(u64),
     Dismiss(u64),
+    HudCleared(u64),
     Scroll(u32),
     Probe,
     Measure,
@@ -115,6 +116,14 @@ impl Lab {
             cancel.store(true, Ordering::Relaxed)
         }
     }
+    fn clear_hud(&self, id: u64, cx: &mut App) -> anyhow::Result<()> {
+        self.hud.update(cx, |view, w, cx| {
+            view.clear_for_hide(id, self.bus.clone());
+            w.refresh();
+            cx.notify();
+        })
+    }
+
     fn start(&mut self, at: Instant, source: Source, cx: &mut App) -> anyhow::Result<()> {
         let live = source.uses_microphone();
         if !matches!(
@@ -155,21 +164,13 @@ impl Lab {
         trace::mark(id, format!("target {:?}", self.target));
         if matches!(source, Source::Hold | Source::Meter) && self.target.is_none() {
             self.session.end(id);
-            self.hud.update(cx, |v, w, cx| {
-                v.state.visible = false;
-                v.levels = Default::default();
-                platform::window::hide_window_to_tray(w);
-                cx.notify();
-            })?;
+            self.clear_hud(id, cx)?;
             self.status("无法读取前台目标，录音未启动", cx);
             return Ok(());
         }
         let (levels, start) = self.hud.update(cx, |view, w, cx| {
-            view.frame = 0;
-            view.epoch = id;
-            view.levels = Default::default();
+            *view = HudView::new(id);
             let st = &mut view.state;
-            *st = HudSharedState::new();
             st.mode = if source == Source::File {
                 HudMode::Recognizing
             } else {
@@ -505,6 +506,7 @@ impl Lab {
                 }
                 trace::mark(seq, "session_error");
                 self.session.end(seq);
+                self.cancel_replay();
                 self.worker.send(Command::Stop(seq))?;
                 self.hud.update(cx, |v, _, cx| {
                     v.levels = Default::default();
@@ -515,9 +517,10 @@ impl Lab {
                 self.status(reason, cx);
                 self.later(2300, Event::Dismiss(seq), cx);
             }
-            Event::Dismiss(seq) if self.session.can_hide(seq) => {
-                self.hud.update(cx, |v, w, cx| {
-                    v.state.visible = false;
+            Event::Dismiss(seq) if self.session.can_hide(seq) => self.clear_hud(seq, cx)?,
+            // A new recording can start between the transparent draw and this callback.
+            Event::HudCleared(seq) if self.session.can_hide(seq) => {
+                self.hud.update(cx, |v, w, _| {
                     platform::window::hide_window_to_tray(w);
                     trace::mark(
                         seq,
@@ -529,7 +532,6 @@ impl Lab {
                             platform::memory()
                         ),
                     );
-                    cx.notify()
                 })?;
             }
             Event::Cue(seq, step) if self.session.accepts(seq) => {
@@ -624,6 +626,22 @@ fn exercise(bus: Bus, mode: String, scroll: bool) {
                 send(Event::Cancel);
                 pause(700);
             }
+            "--hud-retry-test" => {
+                for (seq, style) in [(1, Classic), (3, Enhanced)] {
+                    send(Event::Style(style));
+                    send(Event::Preview);
+                    pause(400);
+                    send(Event::Failed(
+                        seq,
+                        voicex_core::local_asr::Error::NoSpeech.to_string(),
+                    ));
+                    pause(2800);
+                    send(Event::Preview);
+                    pause(500);
+                    send(Event::Cancel);
+                    pause(650);
+                }
+            }
             "--live-test" => pause(10000),
             _ => return,
         }
@@ -666,6 +684,7 @@ fn main() -> anyhow::Result<()> {
                 "--list-test"
                     | "--compare"
                     | "--smoke"
+                    | "--hud-retry-test"
                     | "--mic-test"
                     | "--cycles"
                     | "--live-test"
@@ -725,7 +744,7 @@ fn main() -> anyhow::Result<()> {
                 inactive_frame_interval: None,
                 ..Default::default()
             },
-            |_, cx| cx.new(|_| HudView::new()),
+            |_, cx| cx.new(|_| HudView::new(0)),
         );
         let tx = bus.clone();
         let main = gpui_kit::open_window(

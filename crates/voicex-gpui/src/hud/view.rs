@@ -22,12 +22,13 @@ use super::state::{
     HudMode, HudPresentation, HudSharedState, StatusIconKind, VisualStyleMode, WAVEFORM_BAR_COUNT,
 };
 use super::text_fit::{fit_hud_text, shape_styled_hud_lines};
-use crate::{audio::Levels, platform::HUD_SHADOW_PAD, trace};
+use crate::{Bus, Event, audio::Levels, platform::HUD_SHADOW_PAD, trace};
 
 pub struct HudView {
     pub state: HudSharedState,
     pub levels: Levels,
-    pub epoch: u64,
+    epoch: u64,
+    hide_after_clear: Option<Bus>,
     pub frame: u64,
     last_frame_at: Instant,
     cache: Option<(
@@ -48,11 +49,12 @@ pub struct HudView {
 }
 
 impl HudView {
-    pub fn new() -> Self {
+    pub fn new(epoch: u64) -> Self {
         Self {
             state: HudSharedState::new(),
             levels: Levels::default(),
-            epoch: 0,
+            epoch,
+            hide_after_clear: None,
             frame: 0,
             last_frame_at: Instant::now(),
             cache: None,
@@ -61,6 +63,14 @@ impl HudView {
             ease_w: TimedEase1D::new(40.0, 0.22),
             ease_h: TimedEase1D::new(40.0, 0.22),
         }
+    }
+
+    pub fn clear_for_hide(&mut self, epoch: u64, bus: Bus) {
+        self.epoch = epoch;
+        self.state = HudSharedState::new();
+        self.cache = None;
+        self.levels = Levels::default();
+        self.hide_after_clear = Some(bus);
     }
 
     fn hud_font(weight: FontWeight) -> Font {
@@ -142,6 +152,15 @@ impl Render for HudView {
         let epoch = self.epoch;
         let st = &mut self.state;
         if !st.visible {
+            // A hidden surface keeps its last submitted pixels. Queue the native
+            // hide from this empty frame, after GPUI has presented it. Registering
+            // the callback at dismissal would run it *before* the empty draw.
+            if let Some(bus) = self.hide_after_clear.take() {
+                trace::mark(epoch, "hud_clear");
+                window.on_next_frame(move |_, _| {
+                    let _ = bus.try_send(Event::HudCleared(epoch));
+                });
+            }
             return div().size_full().into_any_element();
         }
         let t_sec = st.enter_at.elapsed().as_secs_f32();
