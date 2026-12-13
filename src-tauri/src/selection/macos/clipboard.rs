@@ -24,7 +24,7 @@ const MACOS_C_KEYCODE: u16 = 8;
 
 #[allow(non_snake_case)]
 #[link(name = "CoreGraphics", kind = "framework")]
-extern "C" {
+unsafe extern "C" {
     fn CGEventSourceFlagsState(state_id: u32) -> u64;
 }
 

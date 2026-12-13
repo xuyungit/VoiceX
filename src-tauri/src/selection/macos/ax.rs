@@ -17,7 +17,7 @@ const K_AX_ERROR_NOT_IMPLEMENTED: AXError = -25208;
 const WRONG_TYPE_STATUS: AXError = 1;
 
 #[link(name = "ApplicationServices", kind = "framework")]
-extern "C" {
+unsafe extern "C" {
     fn AXUIElementSetAttributeValue(
         element: AXUIElementRef,
         attribute: CFStringRef,

@@ -17,6 +17,10 @@ use super::aliyun::{AliyunBackend, AliyunConfig};
 use super::azure::{AzureBackend, AzureConfig};
 use super::clipboard_text;
 use super::edge::EdgeBackend;
+use super::reading::{
+    caption_piece_limit, falls_back_to_clipboard, lingers_after_read, next_caption, uses_say_voice,
+    HUD_ERROR_LINGER_MS, HUD_LINGER_MS, HUD_POLL,
+};
 use super::llm_stage::{self, LlmStageError};
 use super::mimo::{MimoBackend, MimoConfig};
 use super::deepseek::DeepSeekBackend;
@@ -35,69 +39,12 @@ use crate::services::llm_service::{build_llm_config_for_key, settings_for_llm_ke
 use crate::storage::TtsCounters;
 
 mod voice;
-use voice::{apply_translate_voice_override, uses_say_voice};
+use voice::apply_translate_voice_override;
 pub use voice::{provider_voice_slot, translate_voice_key, voice_request};
 
 /// Longest preview we will speak. The settings page sends a short fixed
 /// sentence; the cap only stops a malformed call from starting a long read.
 const PREVIEW_MAX_CHARS: usize = 500;
-
-/// How often the HUD driver samples the session and backend state.
-///
-/// Polling, not events: the eventual signal is the phase-3
-/// `AVSpeechSynthesizerDelegate`, and building an observer channel before that
-/// exists would mean designing it twice. It also has to work for the cloud
-/// backend, which has no delegate at all.
-const HUD_POLL: std::time::Duration = std::time::Duration::from_millis(60);
-
-/// How long the HUD lingers after a read ends, so a short one does not blink.
-const HUD_LINGER_MS: u64 = 400;
-
-/// How long an error stays on screen. Longer, because it is the only place a
-/// failed read is visible at all.
-const HUD_ERROR_LINGER_MS: u64 = 2_600;
-
-/// Longest piece a read with captions is synthesized in, in characters.
-///
-/// A caption is the piece being spoken, so the piece has to be about a
-/// sentence: long enough that a normal sentence is not cut, short enough
-/// that the HUD's four lines hold it. CosyVoice already ran at this size;
-/// for most other providers it means more, smaller requests per read. A
-/// model whose service times its own speech (Qwen-Audio 3.1) keeps one
-/// request per read and places captions of this size by that timing.
-const CAPTION_PIECE_LIMIT: usize = 120;
-
-/// Sentence-sized pieces cost extra requests, so a read is only split that
-/// way when captions will show them: the setting is on, whichever hotkey
-/// started the read. With it off every read keeps its backend's own piece
-/// size.
-fn caption_piece_limit(captions_enabled: bool) -> Option<usize> {
-    captions_enabled.then_some(CAPTION_PIECE_LIMIT)
-}
-
-/// The caption to put on the HUD, or `None` while the one it shows stays.
-///
-/// Only a new sentence replaces a caption. A backend stops reporting progress
-/// the moment its audio ends, a beat before the session does, and in the
-/// text-only caption layout a cleared caption is an empty frame: the last
-/// sentence stays up through the linger instead, and goes with the window.
-fn next_caption(
-    shown: Option<&SpeechProgress>,
-    now: Option<SpeechProgress>,
-) -> Option<SpeechProgress> {
-    now.filter(|now| shown != Some(now))
-}
-
-/// Whether the HUD stays up for [`HUD_LINGER_MS`] after a read that ended
-/// without an error.
-///
-/// The linger keeps a short read from blinking, and takes something on screen
-/// to keep: the compact card always has it, the caption layout only once a
-/// sentence has been shown. A read stopped before its first sentence would
-/// linger as an empty frame, so its window goes at once.
-fn lingers_after_read(captions: bool, shown: Option<&SpeechProgress>) -> bool {
-    !captions || shown.is_some()
-}
 
 /// Settings values selecting a cloud backend. Public so the file renderer
 /// ([`super::render`]) dispatches on the same strings the settings store.
@@ -106,7 +53,7 @@ pub const PROVIDER_ALIYUN: &str = "aliyun";
 pub const PROVIDER_MIMO: &str = "mimo";
 pub const PROVIDER_DEEPSEEK: &str = "deepseek";
 pub const PROVIDER_AZURE: &str = "azure";
-pub const PROVIDER_EDGE: &str = "edge";
+pub use super::reading::PROVIDER_EDGE;
 
 /// What a reading session does with its text before speaking it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1376,23 +1323,6 @@ fn load_settings() -> Option<AppSettings> {
             None
         }
     }
-}
-
-/// Selection failures after which the clipboard is read instead, when the
-/// setting allows it. Each is "there is no selection we can read here":
-/// nothing selected, a control that does not expose its selection, a copy
-/// that changed nothing. The rest are left alone on purpose — a secure input
-/// field is where a password is about to be pasted, a missing permission, an
-/// elevated target or VoiceX's own focus is something the user has to fix,
-/// and a refused clipboard snapshot or a changed foreground app may still have
-/// a selection the user meant.
-fn falls_back_to_clipboard(err: &SelectionError) -> bool {
-    matches!(
-        err,
-        SelectionError::NoSelection
-            | SelectionError::UnsupportedControl
-            | SelectionError::CopyTimeout
-    )
 }
 
 /// Read the clipboard in place of a selection that could not be read. The

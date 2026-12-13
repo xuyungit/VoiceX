@@ -30,7 +30,7 @@ use objc2_avf_audio::{
     AVSpeechUtterance,
 };
 use objc2_foundation::NSString;
-use tauri::AppHandle;
+use crate::input_host::AppHandle;
 
 use super::{
     log_event, split_for_backend, CancelToken, SpeechProgress, TtsBackend, TtsError, TtsRequest,

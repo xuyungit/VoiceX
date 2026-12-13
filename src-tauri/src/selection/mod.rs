@@ -236,7 +236,7 @@ impl SelectionTarget {
 
 #[derive(Clone)]
 pub struct SelectionRequest {
-    pub app: tauri::AppHandle,
+    pub app: crate::input_host::AppHandle,
     /// Only Windows has to act on this; see [`SelectionTarget::BeforeTrayMenu`].
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub target: SelectionTarget,

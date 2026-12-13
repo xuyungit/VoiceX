@@ -67,22 +67,11 @@ pub(super) fn apply_translate_voice_override(settings: &mut AppSettings) -> Opti
     Some(voice)
 }
 
-/// The default system voice uses macOS Spoken Content via /usr/bin/say.
-/// The backend and request must agree on which controls that engine supports.
-pub(super) fn uses_say_voice(settings: &AppSettings) -> bool {
-    settings.system_tts_voice_id.trim().is_empty()
-}
-
 /// Each provider stores its own normalized rate and volume. Compact system
 /// voices use a pitch multiplier, while Edge uses a separate Hz offset.
 pub fn voice_request(settings: &AppSettings, text: String) -> TtsRequest {
     let voice = selected_voice!(settings, &);
     let (rate, volume, pitch) = match settings.tts_provider_type.as_str() {
-        PROVIDER_EDGE => (
-            Some(settings.edge_tts_rate),
-            Some(settings.edge_tts_volume),
-            None,
-        ),
         PROVIDER_VOLCENGINE => (
             Some(settings.volc_tts_rate),
             Some(settings.volc_tts_volume),
@@ -101,14 +90,7 @@ pub fn voice_request(settings: &AppSettings, text: String) -> TtsRequest {
         // MiMo and DeepSeek support local playback gain only.
         PROVIDER_DEEPSEEK => (None, Some(settings.deepseek_tts_volume), None),
         PROVIDER_MIMO => (None, Some(settings.mimo_tts_volume), None),
-        _ => {
-            let say = uses_say_voice(settings);
-            (
-                Some(settings.system_tts_rate),
-                (!say).then_some(settings.system_tts_volume),
-                (!say).then_some(settings.system_tts_pitch),
-            )
-        }
+        _ => return crate::tts::reading::builtin_voice_request(settings, text),
     };
 
     TtsRequest {
@@ -118,14 +100,14 @@ pub fn voice_request(settings: &AppSettings, text: String) -> TtsRequest {
         volume,
         pitch,
         piece_limit: None,
-        pitch_hz: (settings.tts_provider_type == PROVIDER_EDGE)
-            .then_some(settings.edge_tts_pitch_hz),
+        pitch_hz: None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::is_cloud_provider;
+    use crate::tts::reading::uses_say_voice;
     use super::*;
 
     #[test]

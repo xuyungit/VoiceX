@@ -18,7 +18,7 @@ pub(crate) type AXUIElementRef = *const __AXUIElement;
 
 #[allow(non_snake_case)]
 #[link(name = "ApplicationServices", kind = "framework")]
-extern "C" {
+unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
     fn AXUIElementCreateSystemWide() -> AXUIElementRef;
     fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
@@ -43,7 +43,7 @@ extern "C" {
 
 #[allow(non_snake_case)]
 #[link(name = "Carbon", kind = "framework")]
-extern "C" {
+unsafe extern "C" {
     /// True while any process has enabled secure keyboard entry (password
     /// fields, Terminal's "Secure Keyboard Entry", …).
     fn IsSecureEventInputEnabled() -> bool;

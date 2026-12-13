@@ -28,7 +28,7 @@ struct Context {
 }
 type Callback = unsafe extern "C" fn(*mut c_void, CFArrayRef, CFErrorRef);
 #[link(name = "CFNetwork", kind = "framework")]
-extern "C" {
+unsafe extern "C" {
     fn CFNetworkExecuteProxyAutoConfigurationURL(
         pac: CFURLRef,
         target: CFURLRef,
@@ -126,51 +126,52 @@ fn evaluate(start: impl FnOnce(*mut Context) -> CFRunLoopSourceRef) -> Result<Se
 }
 
 unsafe extern "C" fn completed(context: *mut c_void, proxies: CFArrayRef, error: CFErrorRef) {
-    let result = &mut *context.cast::<Option<Result<Settings, String>>>();
+    let result = unsafe { &mut *context.cast::<Option<Result<Settings, String>>>() };
     // No exception or provider URL is exposed in this diagnostic.
     *result = Some(if !error.is_null() {
         Err("macOS PAC download/evaluation failed / 自动代理脚本下载或执行失败".into())
     } else if proxies.is_null() {
         Err("macOS PAC returned no proxy list".into())
     } else {
-        parse_result(proxies)
+        unsafe { parse_result(proxies) }
     });
 }
 
 unsafe fn parse_result(raw: CFArrayRef) -> Result<Settings, String> {
-    let proxies = CFArray::<CFType>::wrap_under_get_rule(raw);
+    let proxies = unsafe { CFArray::<CFType>::wrap_under_get_rule(raw) };
     let first = proxies.get(0).ok_or("PAC returned an empty proxy list")?;
     let untyped = first
         .downcast::<CFDictionary>()
         .ok_or("Invalid PAC proxy entry")?;
-    let proxy =
-        CFDictionary::<CFString, CFType>::wrap_under_get_rule(untyped.as_concrete_TypeRef());
+    let proxy = unsafe {
+        CFDictionary::<CFString, CFType>::wrap_under_get_rule(untyped.as_concrete_TypeRef())
+    };
     let kind = proxy
-        .find(kCFProxyTypeKey)
+        .find(unsafe { kCFProxyTypeKey })
         .and_then(|v| v.downcast::<CFString>())
         .ok_or("PAC proxy type is missing")?;
-    if kind == CFString::wrap_under_get_rule(kCFProxyTypeNone) {
+    if kind == unsafe { CFString::wrap_under_get_rule(kCFProxyTypeNone) } {
         return Ok(Settings::default());
     }
-    let transport = if kind == CFString::wrap_under_get_rule(kCFProxyTypeHTTP) {
+    let transport = if kind == unsafe { CFString::wrap_under_get_rule(kCFProxyTypeHTTP) } {
         "http"
     }
     // CFNetwork labels a PROXY result HTTPS for an HTTPS target;
     // it still denotes an HTTP CONNECT proxy, not TLS to the proxy.
-    else if kind == CFString::wrap_under_get_rule(kCFProxyTypeHTTPS) {
+    else if kind == unsafe { CFString::wrap_under_get_rule(kCFProxyTypeHTTPS) } {
         "http"
-    } else if kind == CFString::wrap_under_get_rule(kCFProxyTypeSOCKS) {
+    } else if kind == unsafe { CFString::wrap_under_get_rule(kCFProxyTypeSOCKS) } {
         "socks5h"
     } else {
         return Err("Unsupported PAC proxy type".into());
     };
     let host = proxy
-        .find(kCFProxyHostNameKey)
+        .find(unsafe { kCFProxyHostNameKey })
         .and_then(|v| v.downcast::<CFString>())
         .ok_or("PAC proxy host is missing")?
         .to_string();
     let port = proxy
-        .find(kCFProxyPortNumberKey)
+        .find(unsafe { kCFProxyPortNumberKey })
         .and_then(|v| v.downcast::<CFNumber>())
         .and_then(|v| v.to_i64())
         .filter(|p| (1..=65535).contains(p))

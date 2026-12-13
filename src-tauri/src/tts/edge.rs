@@ -22,7 +22,8 @@ use super::caption_timeline::CaptionTimeline;
 use super::cloud_backend::{CloudProvider, CloudRead, ReadSlot};
 use super::cloud_playback;
 use super::playback::{negotiate_sample_rate_among, prebuffer_samples, PlaybackHandle};
-use super::render::{collect_piece, PieceSink};
+use super::piece::{collect_piece, PieceSink};
+use super::runtime;
 use super::{
     cancellable, cloud_http_client, log_cloud_retry, log_event, split_for_backend, CancelToken,
     CloudStreamError, TtsError, TtsRequest, TtsVoice,
@@ -30,7 +31,9 @@ use super::{
 #[cfg(test)]
 use super::{TtsBackend, TtsStatus};
 
+#[path = "edge/captions.rs"]
 mod captions;
+#[path = "edge/drm.rs"]
 mod drm;
 use captions::{Boundary, CaptionFeed};
 use drm::gec_at;
@@ -265,7 +268,7 @@ impl CloudProvider for EdgeBackend {
     }
 
     fn voices(&self) -> Result<Vec<TtsVoice>, TtsError> {
-        tauri::async_runtime::block_on(fetch_voices(&self.clock)).map_err(TtsError::Backend)
+        runtime::block_on(fetch_voices(&self.clock)).map_err(TtsError::Backend)
     }
 
     fn begin(
@@ -297,7 +300,7 @@ impl CloudProvider for EdgeBackend {
             },
         )?;
         let clock = self.clock.clone();
-        tauri::async_runtime::spawn(async move {
+        runtime::spawn(async move {
             for (index, piece) in pieces.iter().enumerate() {
                 if !wait_for_request_window(index, &read.playback, &token).await {
                     break;
@@ -784,7 +787,7 @@ mod tests {
                 timeline: &timeline,
                 caption_limit: DEFAULT_CAPTION_CHARS,
             };
-            assert!(tauri::async_runtime::block_on(stream_with_retry(
+            assert!(runtime::block_on(stream_with_retry(
                 &synthesis, &tx, &token, &clock
             ))
             .unwrap());
@@ -901,7 +904,7 @@ mod tests {
     #[ignore = "contacts the Microsoft online speech service"]
     fn live_synthesis_and_voice_list() {
         let clock = EdgeClock::default();
-        let voices = tauri::async_runtime::block_on(fetch_voices(&clock)).unwrap();
+        let voices = runtime::block_on(fetch_voices(&clock)).unwrap();
         assert!(voices.iter().any(|v| v.id == default_voice()));
         let timeline = Mutex::new(CaptionTimeline::new(STREAM_RATE));
         timeline.lock().unwrap().begin_request(0);
@@ -918,7 +921,7 @@ mod tests {
             caption_limit: DEFAULT_CAPTION_CHARS,
         };
         assert!(
-            tauri::async_runtime::block_on(stream_with_retry(&synthesis, &tx, &token, &clock))
+            runtime::block_on(stream_with_retry(&synthesis, &tx, &token, &clock))
                 .unwrap()
         );
         drop(tx);

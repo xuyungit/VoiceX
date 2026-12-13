@@ -176,8 +176,10 @@ pub fn read_selection(
 
     probe.used_clipboard_fallback = true;
     let target = copy_target.ok_or(SelectionError::ForegroundChanged)?;
-    let copied =
-        super::copy::finish_copy(clipboard::read_via_copy(request, target), uia_reported_empty)?;
+    let copied = super::copy::finish_copy(
+        clipboard::read_via_copy(request, target),
+        uia_reported_empty,
+    )?;
     finish(
         copied.text,
         SelectionSource::ClipboardCopy,
@@ -237,18 +239,22 @@ fn own_elevation() -> Option<bool> {
 
 unsafe fn token_elevation(process: HANDLE) -> Option<bool> {
     let mut token: HANDLE = null_mut();
-    if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
         return None;
     }
     let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
     let mut returned = 0u32;
-    let ok = GetTokenInformation(
-        token,
-        TokenElevation,
-        &mut elevation as *mut TOKEN_ELEVATION as *mut c_void,
-        size_of::<TOKEN_ELEVATION>() as u32,
-        &mut returned,
-    );
-    CloseHandle(token);
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            &mut elevation as *mut TOKEN_ELEVATION as *mut c_void,
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut returned,
+        )
+    };
+    unsafe {
+        CloseHandle(token);
+    }
     (ok != 0).then_some(elevation.TokenIsElevated != 0)
 }

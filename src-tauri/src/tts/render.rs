@@ -9,7 +9,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
+pub(crate) use super::piece::{collect_piece, PieceSink};
 use std::time::Duration;
 
 use crate::commands::settings::AppSettings;
@@ -43,10 +43,6 @@ const LLM_CHUNK_MAX_CHARS: usize = 5_000;
 /// it keeps file rendering independent of whether the machine has an audio
 /// output device attached.
 pub const RENDER_SAMPLE_RATE: u32 = 24_000;
-
-/// Callback receiving each synthesized MP3 piece in order:
-/// `(piece_index, total_pieces, piece_text, mp3_bytes)`.
-pub(crate) type PieceSink<'a> = dyn FnMut(usize, usize, &str, Vec<u8>) -> Result<(), String> + 'a;
 
 /// What to do with the input text before speech synthesis.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -569,29 +565,10 @@ pub(crate) fn require_api_key(api_key: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn collect_piece(
-    outcome: Result<bool, String>,
-    rx: Receiver<Vec<u8>>,
-) -> Result<Vec<u8>, String> {
-    match outcome {
-        Ok(true) => {
-            let mut bytes = Vec::new();
-            for chunk in rx {
-                bytes.extend_from_slice(&chunk);
-            }
-            if bytes.is_empty() {
-                return Err("the stream ended before any audio arrived".to_string());
-            }
-            Ok(bytes)
-        }
-        Ok(false) => Err("synthesis was cancelled".to_string()),
-        Err(err) => Err(err),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc::Receiver;
     use crate::commands::settings::CustomLlmEndpoint;
 
     /// Script a real HTTP endpoint so retry tests exercise response parsing

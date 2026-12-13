@@ -267,11 +267,14 @@ fn platform_settings(url: &Url) -> Result<Settings, String> {
                 return String::new();
             }
             let mut len = 0;
-            while *pointer.add(len) != 0 {
+            while unsafe { *pointer.add(len) } != 0 {
                 len += 1;
             }
-            let value = String::from_utf16_lossy(std::slice::from_raw_parts(pointer, len));
-            GlobalFree(pointer.cast());
+            let value =
+                String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(pointer, len) });
+            unsafe {
+                GlobalFree(pointer.cast());
+            }
             value
         }
         let pac = take_string(config.lpszAutoConfigUrl);
