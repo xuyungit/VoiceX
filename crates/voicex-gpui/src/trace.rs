@@ -9,7 +9,7 @@ use std::{
 static START: OnceLock<Instant> = OnceLock::new();
 static TX: OnceLock<mpsc::Sender<String>> = OnceLock::new();
 
-pub fn init() -> anyhow::Result<std::thread::JoinHandle<()>> {
+pub fn init() -> anyhow::Result<(std::thread::JoinHandle<()>, std::path::PathBuf)> {
     START.set(Instant::now()).unwrap();
     #[cfg(target_os = "macos")]
     let base = std::path::PathBuf::from(std::env::var("HOME")?).join("Library/Application Support");
@@ -53,9 +53,9 @@ pub fn init() -> anyhow::Result<std::thread::JoinHandle<()>> {
     });
     mark(
         0,
-        "root <appdata>/com.voicex.gpui-lab sync=off db=off mute=off",
+        "root <appdata>/com.voicex.gpui-lab sync=off db=lab-only mute=off",
     );
-    Ok(join)
+    Ok((join, dir))
 }
 pub fn mark(id: u64, what: impl std::fmt::Display) {
     at(Instant::now(), id, what)

@@ -9,6 +9,7 @@ publish = false
 chrono = { version = "0.4", features = ["serde"] }
 hex = "0.4"
 log = "0.4"
+libloading = "0.8"
 rand = "0.8"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

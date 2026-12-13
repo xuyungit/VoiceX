@@ -1,0 +1,288 @@
+//! No UI or audio callbacks on this thread. Recognition returns a candidate;
+//! only the UI session owner may accept it and enqueue the database commit.
+use crate::{Bus, Event, trace};
+use crossbeam_channel::{RecvTimeoutError, Sender};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use voicex_core::{
+    local_asr::{Audio, Cancel, Recognizer},
+    storage::{Database, HistoryRecord, HistoryRecordType, UsageStats},
+};
+pub enum Input {
+    Mic(Audio),
+    File(PathBuf),
+}
+pub enum Job {
+    Recognize(u64, Input, Cancel),
+    Save(Box<HistoryRecord>),
+    Style(&'static str),
+    Delete(String),
+    Quit,
+}
+pub struct History {
+    pub rows: Vec<HistoryRecord>,
+    pub totals: UsageStats,
+}
+
+pub fn resources() -> anyhow::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    let parent = exe
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("无法定位识别引擎"))?;
+    #[cfg(target_os = "macos")]
+    if parent.ends_with("Contents/MacOS") {
+        return Ok(parent.parent().unwrap().join("Resources/transcribe-cpp"));
+    }
+    Ok(parent.join("transcribe-cpp"))
+}
+
+// The caller passes the already verified Lab directory. No setting or CLI
+// argument can override this location. Never follow a linked DB or WAL.
+fn open_lab(root: &Path) -> anyhow::Result<Database> {
+    let dir = root.join("dictation");
+    std::fs::create_dir_all(&dir)?;
+    anyhow::ensure!(
+        dir.canonicalize()? == root.canonicalize()?.join("dictation"),
+        "无效的听写目录"
+    );
+    for entry in std::fs::read_dir(&dir)? {
+        let entry = entry?;
+        anyhow::ensure!(!entry.file_type()?.is_symlink(), "听写目录含有链接");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let meta = entry.metadata()?;
+            anyhow::ensure!(!meta.is_file() || meta.nlink() == 1, "听写目录含有硬链接");
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::{fs::MetadataExt, io::AsRawHandle};
+            use windows::Win32::{
+                Foundation::HANDLE,
+                Storage::FileSystem::{
+                    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
+                    GetFileInformationByHandle,
+                },
+            };
+            let meta = entry.metadata()?;
+            anyhow::ensure!(
+                meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0,
+                "听写目录含有链接"
+            );
+            if meta.is_file() {
+                let file = std::fs::File::open(entry.path())?;
+                let mut info = BY_HANDLE_FILE_INFORMATION::default();
+                unsafe {
+                    GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info)?;
+                }
+                anyhow::ensure!(info.nNumberOfLinks == 1, "听写目录含有硬链接");
+            }
+        }
+    }
+    Ok(Database::open(&dir)?)
+}
+fn snapshot(db: &Database) -> anyhow::Result<History> {
+    let rows = db.history_page(50, 0, "", HistoryRecordType::All, None)?;
+    let device = db.get_or_create_device_id()?;
+    let totals = db.get_local_usage_stats(&device)?;
+    Ok(History { rows, totals })
+}
+
+pub fn verify_fixture(root: &Path) -> anyhow::Result<()> {
+    let db = open_lab(root)?;
+    let history = snapshot(&db)?;
+    let expected = std::env::var("LAB_EXPECT")?;
+    anyhow::ensure!(
+        !expected.is_empty()
+            && history.rows.len() == 1
+            && history.rows[0].text.contains(&expected)
+            && history.rows[0].audio_path.is_none()
+            && history.totals.total_recording_count == 1,
+        "unexpected transcript or totals"
+    );
+    db.close()?;
+    Ok(())
+}
+fn recognize(
+    engine: &mut Option<Recognizer>,
+    resources: &Path,
+    input: Input,
+    cancel: &Cancel,
+) -> anyhow::Result<HistoryRecord> {
+    let audio = match input {
+        Input::Mic(audio) => audio,
+        Input::File(path) => Audio::read_wav(&path)?,
+    };
+    if cancel.is_cancelled() {
+        anyhow::bail!("听写已取消");
+    }
+    if engine.is_none() {
+        *engine = Some(Recognizer::load(resources)?);
+    }
+    Ok(engine.as_mut().unwrap().recognize(audio, cancel)?)
+}
+pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
+    let (tx, rx) = crossbeam_channel::unbounded();
+    std::thread::spawn(move || {
+        let send = |event| {
+            let _ = bus.try_send(event);
+        };
+        let db = open_lab(&root);
+        let refresh = || match db
+            .as_ref()
+            .map_err(|e| e.to_string())
+            .and_then(|db| snapshot(db).map_err(|e| e.to_string()))
+        {
+            Ok(history) => send(Event::History(history)),
+            Err(err) => send(Event::StorageError(err)),
+        };
+        if let Ok(db) = &db {
+            match db.hud_visual_style() {
+                Ok(Some(style)) => send(Event::LoadedStyle(style)),
+                Ok(None) => (),
+                Err(e) => send(Event::StorageError(e.to_string())),
+            }
+        }
+        refresh();
+        let mut engine: Option<Recognizer> = None;
+        loop {
+            let job = match rx.recv_timeout(Duration::from_secs(60)) {
+                Ok(job) => job,
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Some(engine) = &mut engine {
+                        engine.unload();
+                    }
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
+            match job {
+                Job::Quit => break,
+                Job::Recognize(id, input, cancel) => {
+                    if cancel.is_cancelled() {
+                        continue;
+                    }
+                    trace::mark(id, "asr_begin");
+                    let result = recognize(&mut engine, &resources, input, &cancel);
+                    if cancel.is_cancelled() {
+                        continue;
+                    }
+                    match result {
+                        Ok(row) => send(Event::Recognized(id, Box::new(row))),
+                        Err(e) => send(Event::Failed(id, e.to_string())),
+                    }
+                }
+                Job::Save(row) => {
+                    match db
+                        .as_ref()
+                        .map_err(|e| e.to_string())
+                        .and_then(|db| db.persist_record(*row).map_err(|e| e.to_string()))
+                    {
+                        Ok(_) => refresh(),
+                        Err(e) => send(Event::StorageError(format!(
+                            "听写未保存，请先复制结果 · {e}"
+                        ))),
+                    }
+                }
+                Job::Delete(id) => {
+                    if let Ok(db) = &db {
+                        match db.delete_history_record(&id) {
+                            Ok(()) => refresh(),
+                            Err(e) => send(Event::StorageError(e.to_string())),
+                        }
+                    }
+                }
+                Job::Style(style) => {
+                    if let Ok(db) = &db
+                        && let Err(e) = db.set_hud_visual_style(style)
+                    {
+                        send(Event::StorageError(e.to_string()));
+                    }
+                }
+            }
+        }
+        drop(engine);
+        if let Ok(db) = db
+            && db.close().is_err()
+        {
+            trace::mark(0, "lab_close_failed");
+        }
+        send(Event::DictationReleased);
+    });
+    tx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Drive the same worker and event queue as the window, including on
+    // non-interactive Windows runners. Only an accepted result may be saved.
+    #[cfg(feature = "local-asr-integration")]
+    #[test]
+    fn offline_worker_cancel_retry_commit_and_exit() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = PathBuf::from(std::env::var_os("LAB_ENGINE").expect("set LAB_ENGINE"));
+        let speech = PathBuf::from(std::env::var_os("LAB_SPEECH").expect("set LAB_SPEECH"));
+        let (bus, events) = async_channel::unbounded();
+        let jobs = worker(bus, root.path().into(), engine);
+        let send = |job| jobs.send(job).unwrap();
+        let next = || events.recv_blocking().unwrap();
+        assert!(matches!(next(), Event::History(h) if h.rows.is_empty()));
+        let cancelled = Cancel::default();
+        cancelled.cancel();
+        send(Job::Recognize(1, Input::File(speech.clone()), cancelled));
+        let mut silence = Audio::new(16000).unwrap();
+        silence.append(&[0; 32000]).unwrap();
+        send(Job::Recognize(2, Input::Mic(silence), Cancel::default()));
+        send(Job::Recognize(3, Input::File(speech), Cancel::default()));
+        assert!(matches!(next(), Event::Failed(2, _)));
+        let Event::Recognized(3, row) = next() else {
+            panic!("expected a transcript after retry");
+        };
+        let id = row.id.clone();
+        send(Job::Save(row));
+        send(Job::Quit);
+        assert!(matches!(next(), Event::History(h) if h.rows.len() == 1 && h.rows[0].id == id));
+        assert!(matches!(next(), Event::DictationReleased));
+        verify_fixture(root.path()).unwrap();
+    }
+
+    #[test]
+    #[ignore = "creates an isolated Lab store; run explicitly"]
+    fn isolated_history_and_styles_never_open_the_parent_store() {
+        let root = tempfile::tempdir().unwrap();
+        let sentinel = root.path().join("voicex.db");
+        std::fs::write(&sentinel, b"untouched").unwrap();
+        let db = open_lab(root.path()).unwrap();
+        assert!(snapshot(&db).unwrap().rows.is_empty());
+        db.set_hud_visual_style("classic").unwrap();
+        db.close().unwrap();
+        let db = open_lab(root.path()).unwrap();
+        assert_eq!(db.hud_visual_style().unwrap().as_deref(), Some("classic"));
+        db.close().unwrap();
+        assert_eq!(std::fs::read(sentinel).unwrap(), b"untouched");
+    }
+
+    #[test]
+    #[ignore = "uses temporary hardlinks and, on Unix, symlinks"]
+    fn linked_db_is_rejected_before_opening() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("dictation");
+        std::fs::create_dir(&path).unwrap();
+        let db = path.join("voicex.db");
+        let sentinel = root.path().join("outside");
+        std::fs::write(&sentinel, b"fixture").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&sentinel, &db).unwrap();
+            assert!(open_lab(root.path()).is_err());
+            std::fs::remove_file(&db).unwrap();
+        }
+        std::fs::hard_link(&sentinel, &db).unwrap();
+        assert!(open_lab(root.path()).is_err());
+        assert_eq!(std::fs::read(sentinel).unwrap(), b"fixture");
+    }
+}

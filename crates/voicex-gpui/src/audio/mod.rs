@@ -1,4 +1,5 @@
 pub mod meter;
+use voicex_core::local_asr::Audio;
 #[cfg(windows)]
 #[path = "../../../../src-tauri/src/audio/windows_input.rs"]
 mod windows_input;
@@ -34,7 +35,8 @@ impl Levels {
     }
 }
 pub enum Command {
-    Start(u64, Levels),
+    Start(u64, Levels, bool),
+    Finish(u64),
     Stop(u64),
     Quit,
 }
@@ -131,15 +133,18 @@ fn open(tx: Sender<Input>, id: u64) -> anyhow::Result<(Stream, u32)> {
 
 // A single owner serializes stream destruction and re-open. Each stream has
 // its own input queue and display slot, even across an immediate stop/restart.
-fn record(
+fn record<S>(
+    open_input: impl FnOnce(Sender<Input>, u64) -> anyhow::Result<(S, u32)>,
     id: u64,
     levels: Levels,
+    keep_audio: bool,
     commands: &Receiver<Command>,
     bus: &Bus,
 ) -> anyhow::Result<Command> {
     let (tx, rx) = crossbeam_channel::bounded(32);
     let start = Instant::now();
-    let (_stream, rate) = open(tx, id)?;
+    let (stream, rate) = open_input(tx, id)?;
+    let mut audio = keep_audio.then(|| Audio::new(rate)).transpose()?;
     trace::mark(id, "stream_started");
     let mut fft = spectrum::RecordingSpectrum::new(rate);
     let mut meter = RecordingLevelMeter::new();
@@ -147,17 +152,14 @@ fn record(
     let mut notices = 0u64;
     let mut strongest = 0f32;
     let mut last = Instant::now();
-    loop {
+    let command = loop {
         let remaining = Duration::from_secs(5)
             .checked_sub(last.elapsed())
             .ok_or_else(|| anyhow::anyhow!("未收到音频数据"))?;
         let input = select_biased! {
             recv(commands) -> msg => match msg? {
-                Command::Stop(session) if session!=id => continue,
-                cmd => {
-                    trace::mark(id,format!("stop frames={} nonzero={} xruns={notices} peak_rms={strongest:.6}",opening.frames,opening.nonzero));
-                    return Ok(cmd)
-                }
+                Command::Stop(session) | Command::Finish(session) if session != id => continue,
+                cmd => break cmd,
             },
             recv(rx) -> sample => sample?,
             default(remaining) => anyhow::bail!("未收到音频数据"),
@@ -170,9 +172,13 @@ fn record(
             }
             Input::Pcm(at, pcm, nonzero) => {
                 last = at;
+                if let Some(audio) = audio.as_mut() {
+                    audio.append(&pcm)?;
+                }
                 if opening.frames == 0 {
                     trace::at(at, id, "first_pcm");
-                    bus.try_send(Event::Ready(id))?;
+                    bus.try_send(Event::Ready(id))
+                        .map_err(|_| anyhow::anyhow!("会话已退出"))?;
                 }
                 let silent = opening.observe(pcm.len(), nonzero, rate);
                 if let Some(frame) = fft.push(&pcm) {
@@ -182,7 +188,33 @@ fn record(
                 }
             }
         }
+    };
+    // Release the microphone before handing PCM to the inference worker.
+    // Cancellation and quit discard the buffer, including any queued callbacks.
+    drop(stream);
+    if matches!(command, Command::Finish(_)) {
+        let mut audio = audio.ok_or_else(|| anyhow::anyhow!("当前模式不采集听写数据"))?;
+        for pending in rx.try_iter() {
+            match pending {
+                Input::Pcm(_, pcm, nonzero) => {
+                    opening.observe(pcm.len(), nonzero, rate);
+                    audio.append(&pcm)?;
+                }
+                Input::Fault(message) => anyhow::bail!("{message}"),
+                Input::Xrun => notices += 1,
+            }
+        }
+        bus.try_send(Event::Captured(id, audio))
+            .map_err(|_| anyhow::anyhow!("会话已退出"))?;
     }
+    trace::mark(
+        id,
+        format!(
+            "stop frames={} nonzero={} xruns={notices} peak_rms={strongest:.6}",
+            opening.frames, opening.nonzero
+        ),
+    );
+    Ok(command)
 }
 
 #[derive(Default)]
@@ -204,8 +236,8 @@ pub fn worker(bus: Bus) -> Sender<Command> {
         let mut next = None;
         while let Some(cmd) = next.take().or_else(|| rx.recv().ok()) {
             match cmd {
-                Command::Start(id, levels) => {
-                    let result = record(id, levels, &rx, &bus);
+                Command::Start(id, levels, keep_audio) => {
+                    let result = record(open, id, levels, keep_audio, &rx, &bus);
                     trace::mark(id, "stream_dropped");
                     match result {
                         Ok(cmd) => next = Some(cmd),
@@ -215,7 +247,7 @@ pub fn worker(bus: Bus) -> Sender<Command> {
                         }
                     }
                 }
-                Command::Stop(_) => (),
+                Command::Stop(_) | Command::Finish(_) => (),
                 Command::Quit => break,
             }
         }
@@ -226,7 +258,46 @@ pub fn worker(bus: Bus) -> Sender<Command> {
 
 #[cfg(test)]
 mod tests {
-    use super::Opening;
+    use super::*;
+
+    // A key-up can win the select while PCM is still queued. The last
+    // packet from the stream destructor must also be included, exactly once.
+    struct LastPacket(Sender<Input>);
+    impl Drop for LastPacket {
+        fn drop(&mut self) {
+            self.0
+                .send(Input::Pcm(Instant::now(), vec![1; 160], true))
+                .unwrap();
+        }
+    }
+    fn queued_input(tx: Sender<Input>, _: u64) -> anyhow::Result<(LastPacket, u32)> {
+        tx.send(Input::Pcm(Instant::now(), vec![2; 320], true))
+            .unwrap();
+        Ok((LastPacket(tx), 16000))
+    }
+    #[test]
+    fn key_up_drains_the_tail_and_ignores_old_stop() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let (bus, events) = async_channel::unbounded();
+        tx.send(Command::Stop(1)).unwrap();
+        tx.send(Command::Finish(2)).unwrap();
+        record(queued_input, 2, Levels::default(), true, &rx, &bus).unwrap();
+        let Event::Captured(2, audio) = events.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(audio.duration_ms(), 30);
+        assert!(events.is_empty());
+    }
+    #[test]
+    fn cancelling_or_quitting_does_not_dispatch_audio() {
+        for cmd in [Command::Stop(1), Command::Quit] {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let (bus, events) = async_channel::unbounded();
+            tx.send(cmd).unwrap();
+            record(queued_input, 1, Levels::default(), true, &rx, &bus).unwrap();
+            assert!(events.is_empty());
+        }
+    }
     #[test]
     fn exact_five_seconds_and_any_input_channel_clears() {
         let mut start = Opening::default();

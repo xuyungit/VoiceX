@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod audio;
+mod dictation;
 mod hud;
 mod platform;
 mod replay;
@@ -10,6 +11,7 @@ mod trace;
 mod tray;
 
 use audio::Command;
+use dictation::{History, Input, Job};
 use gpui_kit::{
     AnyWindowHandle, App, Bounds, Entity, QuitMode, WindowBackgroundAppearance, WindowBounds,
     WindowHandle, WindowKind, WindowOptions, component::ThemeMode, prelude::*, px, size,
@@ -19,8 +21,8 @@ use hud::{
     view::HudView,
 };
 use replay::{Replay, Step};
-use session::Session;
 use shell::Shell;
+use std::path::PathBuf;
 use std::{
     sync::{
         Arc,
@@ -28,10 +30,28 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use voicex_core::{
+    dictation::{Session, Source, Stage},
+    local_asr::Audio,
+    storage::HistoryRecord,
+};
 type Bus = async_channel::Sender<Event>;
 
-#[derive(Clone)]
 enum Event {
+    Toggle,
+    PickFile,
+    Import(PathBuf),
+    EnableHotkey,
+    Captured(u64, Audio),
+    Recognized(u64, Box<HistoryRecord>),
+    History(History),
+    Delete(String),
+    Copy(String),
+    CopyLatest,
+    GlobalEscape,
+    LoadedStyle(String),
+    StorageError(String),
+    DictationReleased,
     Show,
     Hide,
     Quit,
@@ -60,6 +80,12 @@ struct Lab {
     bus: Bus,
     worker: crossbeam_channel::Sender<Command>,
     session: Session,
+    jobs: Option<crossbeam_channel::Sender<Job>>,
+    workers: usize,
+    hook_installed: bool,
+    hotkey: bool,
+    style_changed: bool,
+    testing: bool,
     replay: Option<Arc<AtomicBool>>,
     style: Style,
     target: Option<(u32, usize)>,
@@ -69,6 +95,8 @@ impl Lab {
         self.shell.update(cx, |s, cx| {
             s.status = text.into();
             s.style = self.style;
+            s.stage = self.session.stage();
+            s.hotkey = self.hotkey;
             cx.notify();
         });
     }
@@ -87,22 +115,45 @@ impl Lab {
             cancel.store(true, Ordering::Relaxed)
         }
     }
-    fn start(&mut self, at: Instant, source: &str, cx: &mut App) -> anyhow::Result<()> {
-        let live = source != "replay";
+    fn start(&mut self, at: Instant, source: Source, cx: &mut App) -> anyhow::Result<()> {
+        let live = source.uses_microphone();
+        if !matches!(
+            self.session.stage(),
+            Stage::Idle | Stage::Active(Source::Preview)
+        ) {
+            return Ok(());
+        }
+        if live && platform::production_running() {
+            self.status("请从托盘退出正式版 VoiceX 后再录音，也可以直接导入 WAV", cx);
+            return Ok(());
+        }
         #[cfg(target_os = "macos")]
         if live && !platform::macos::microphone_ready() {
             self.status("请在系统设置中允许麦克风访问后重新按键", cx);
             return Ok(());
         }
-        if !self.session.begin(live) {
+        if !self.session.begin(source) {
             return Ok(());
         }
         self.cancel_replay();
-        let id = self.session.epoch;
-        trace::at(at, id, format!("start {source} {:?}", self.style));
+        let id = self.session.epoch();
+        trace::at(
+            at,
+            id,
+            format!(
+                "start {} {:?}",
+                match source {
+                    Source::Preview => "replay",
+                    Source::Meter | Source::Hold => "hotkey",
+                    Source::Button => "button",
+                    Source::File => "file",
+                },
+                self.style
+            ),
+        );
         self.target = platform::target();
         trace::mark(id, format!("target {:?}", self.target));
-        if live && self.target.is_none() {
+        if matches!(source, Source::Hold | Source::Meter) && self.target.is_none() {
             self.session.end(id);
             self.hud.update(cx, |v, w, cx| {
                 v.state.visible = false;
@@ -119,7 +170,14 @@ impl Lab {
             view.levels = Default::default();
             let st = &mut view.state;
             *st = HudSharedState::new();
-            st.mode = HudMode::PushToTalk;
+            st.mode = if source == Source::File {
+                HudMode::Recognizing
+            } else {
+                HudMode::PushToTalk
+            };
+            if source.keeps_samples() || source == Source::File {
+                st.presentation = hud::state::HudPresentation::Batch;
+            }
             st.visual_style = self.style;
             platform::configure_hud_window(w);
             st.screen_width = platform::locate(w, true);
@@ -141,7 +199,10 @@ impl Lab {
         })?;
         if live {
             self.status("正在打开默认输入设备", cx);
-            self.worker.send(Command::Start(id, levels))?;
+            self.worker
+                .send(Command::Start(id, levels, source.keeps_samples()))?;
+        } else if source == Source::File {
+            self.status("正在本机识别文件", cx);
         } else {
             self.status("回放中　合成电平、识别修订与朗读字幕", cx);
             self.replay = Some(Replay::load().play(id, levels, start, self.bus.clone()));
@@ -150,6 +211,7 @@ impl Lab {
     }
 
     fn stop(&mut self, id: u64, cx: &mut App) -> anyhow::Result<()> {
+        let stage = self.session.stage();
         if !self.session.end(id) {
             return Ok(());
         }
@@ -161,7 +223,9 @@ impl Lab {
             ),
         );
         self.cancel_replay();
-        if self.session.live {
+        if matches!(stage, Stage::Active(source) if source.uses_microphone())
+            || stage == Stage::ClosingInput
+        {
             self.worker.send(Command::Stop(id))?;
         }
         self.hud.update(cx, |v, _, cx| {
@@ -173,21 +237,46 @@ impl Lab {
         self.status("已停止", cx);
         Ok(())
     }
+    fn finish_input(&mut self, source: Source, cx: &mut App) -> anyhow::Result<()> {
+        if self.session.finish_input(source) {
+            self.worker.send(Command::Finish(self.session.epoch()))?;
+            self.hud.update(cx, |v, _, cx| {
+                v.state.mode = HudMode::Recognizing;
+                v.state.opening_silence_device = None;
+                v.levels = Default::default();
+                cx.notify();
+            })?;
+            self.status("正在本机识别 · Esc 取消", cx);
+        }
+        Ok(())
+    }
+    fn recognize(&self, id: u64, input: Input) -> anyhow::Result<()> {
+        if let (Some(jobs), Some(cancel)) = (&self.jobs, self.session.recognition(id)) {
+            jobs.send(Job::Recognize(id, input, cancel))?;
+        }
+        Ok(())
+    }
     fn handle(&mut self, event: Event, cx: &mut App) -> anyhow::Result<bool> {
-        let id = self.session.epoch;
-        if self.session.quitting && !matches!(event, Event::Released) {
+        let id = self.session.epoch();
+        if self.session.quitting() && !matches!(event, Event::Released | Event::DictationReleased) {
             return Ok(false);
         }
         match event {
             Event::Quit => {
                 self.stop(id, cx)?;
-                self.session.quitting = true;
+                self.session.quit();
+                if let Some(jobs) = &self.jobs {
+                    jobs.send(Job::Quit)?;
+                }
                 self.worker.send(Command::Quit)?;
                 trace::mark(id, "shutdown_requested");
             }
-            Event::Released => {
-                trace::mark(id, "worker_released");
-                return Ok(true);
+            Event::Released | Event::DictationReleased => {
+                self.workers -= 1;
+                if self.workers == 0 {
+                    trace::mark(id, "worker_released");
+                    return Ok(true);
+                }
             }
             Event::Show => self.main.update(cx, |_, w, cx| {
                 platform::window::show_window_from_tray(w, cx)
@@ -202,7 +291,28 @@ impl Lab {
                 });
                 w.refresh();
             })?,
+            Event::LoadedStyle(value) if !self.style_changed => {
+                if value == "classic" || value == "enhanced" {
+                    self.style = if value == "classic" {
+                        Style::Classic
+                    } else {
+                        Style::Enhanced
+                    };
+                    self.shell.update(cx, |s, cx| {
+                        s.style = self.style;
+                        cx.notify()
+                    });
+                }
+            }
             Event::Style(style) => {
+                self.style_changed = true;
+                if let Some(jobs) = &self.jobs {
+                    jobs.send(Job::Style(if style == Style::Enhanced {
+                        "enhanced"
+                    } else {
+                        "classic"
+                    }))?;
+                }
                 self.style = style;
                 self.shell.update(cx, |s, cx| {
                     s.style = style;
@@ -213,35 +323,197 @@ impl Lab {
                     cx.notify()
                 })?;
             }
-            Event::Preview => self.start(Instant::now(), "replay", cx)?,
-            Event::Probe => self.start(Instant::now(), "mic_probe", cx)?,
-            Event::Press(at) => self.start(at, "hotkey", cx)?,
-            Event::Up(at) if self.session.live => {
-                trace::at(at, id, "key_up");
-                self.stop(id, cx)?;
+            Event::Preview => self.start(Instant::now(), Source::Preview, cx)?,
+            Event::Probe => self.start(Instant::now(), Source::Meter, cx)?,
+            Event::EnableHotkey => {
+                if !self.hotkey && platform::production_running() {
+                    self.status("请从托盘退出正式版 VoiceX 后再启用 F8", cx);
+                } else if self.session.stage() == Stage::Idle {
+                    if !self.hook_installed {
+                        self.hook_installed = session::listen(self.bus.clone());
+                    }
+                    self.hotkey = self.hook_installed && !self.hotkey;
+                    self.status(
+                        if self.hotkey {
+                            "按住 F8 说话，松开识别，Esc 取消"
+                        } else {
+                            "F8 已关闭"
+                        },
+                        cx,
+                    );
+                }
             }
-            Event::Cancel => {
+            Event::Press(at) if self.hotkey => self.start(
+                at,
+                if self.jobs.is_some() {
+                    Source::Hold
+                } else {
+                    Source::Meter
+                },
+                cx,
+            )?,
+            Event::Up(at) if self.hotkey => {
+                trace::at(at, id, "key_up");
+                if self.session.stage() == Stage::Active(Source::Meter) {
+                    self.stop(id, cx)?;
+                } else {
+                    self.finish_input(Source::Hold, cx)?;
+                }
+            }
+            Event::Toggle => match self.session.stage() {
+                Stage::Idle => self.start(Instant::now(), Source::Button, cx)?,
+                Stage::Active(Source::Button) => self.finish_input(Source::Button, cx)?,
+                _ => self.stop(id, cx)?,
+            },
+            Event::PickFile if self.session.stage() == Stage::Idle => {
+                let prompt = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: false,
+                    prompt: Some("选择 16 位 PCM WAV".into()),
+                });
+                let tx = self.bus.clone();
+                cx.spawn(async move |_| match prompt.await {
+                    Ok(Ok(Some(mut paths))) => {
+                        if let Some(path) = paths.pop() {
+                            let _ = tx.try_send(Event::Import(path));
+                        }
+                    }
+                    Ok(Ok(None)) => (),
+                    _ => {
+                        let _ = tx.try_send(Event::StorageError("无法打开文件选择器".into()));
+                    }
+                })
+                .detach();
+            }
+            Event::Import(path) if self.session.stage() == Stage::Idle => {
+                self.start(Instant::now(), Source::File, cx)?;
+                self.recognize(self.session.epoch(), Input::File(path))?;
+            }
+            Event::Captured(seq, audio) if self.session.input_closed(seq) => {
+                self.recognize(seq, Input::Mic(audio))?;
+            }
+            Event::Recognized(seq, row) if self.session.recognition(seq).is_some() => {
+                trace::mark(seq, "asr_result");
+                self.session.end(seq);
+                self.hud.update(cx, |v, _, cx| {
+                    use unicode_segmentation::UnicodeSegmentation;
+                    v.state.mode = HudMode::Idle;
+                    v.state.batch_preview_visible = true;
+                    v.state.partial_text = row.text.graphemes(true).take(160).collect();
+                    v.state.committed_chars = v.state.partial_text.graphemes(true).count();
+                    cx.notify();
+                })?;
+                self.later(1800, Event::Dismiss(seq), cx);
+                self.shell.update(cx, |s, cx| {
+                    s.pending = Some((*row).clone());
+                    s.confirm_delete = None;
+                    s.scroll.set_offset(Default::default());
+                    cx.notify();
+                });
+                if let Some(jobs) = &self.jobs {
+                    jobs.send(Job::Save(row))?;
+                }
+                self.status("识别完成 · 可在历史中复制文字", cx);
+            }
+            Event::History(history) => {
+                let saved = !history.rows.is_empty();
+                self.shell.update(cx, |s, cx| {
+                    if s.pending
+                        .as_ref()
+                        .is_some_and(|r| history.rows.iter().any(|item| item.id == r.id))
+                    {
+                        s.pending = None;
+                    }
+                    s.history = Some(history);
+                    cx.notify()
+                });
+                if self.testing && saved {
+                    trace::mark(id, "dictation_saved");
+                    self.later(2300, Event::Quit, cx);
+                }
+            }
+            Event::Delete(key) => {
+                if let Some(jobs) = &self.jobs {
+                    jobs.send(Job::Delete(key))?;
+                }
+            }
+            Event::Copy(text) => {
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+                self.status("已复制到剪贴板", cx);
+            }
+            Event::CopyLatest => {
+                let s = self.shell.read(cx);
+                match s
+                    .pending
+                    .as_ref()
+                    .or_else(|| s.history.as_ref()?.rows.first())
+                {
+                    Some(row) => {
+                        let text = row.edited_text.as_ref().unwrap_or(&row.text).clone();
+                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+                        self.status("已复制上次听写", cx);
+                    }
+                    None => self.status("还没有可以复制的听写", cx),
+                }
+            }
+            Event::StorageError(reason) => {
+                if self.testing {
+                    self.later(200, Event::Quit, cx);
+                }
+                self.shell.update(cx, |s, cx| {
+                    s.storage_error = Some(reason);
+                    cx.notify();
+                });
+            }
+            Event::GlobalEscape if !self.hotkey => (),
+            Event::Cancel | Event::GlobalEscape if self.session.stage() != Stage::Idle => {
                 trace::mark(id, "cancel");
                 self.stop(id, cx)?;
+                self.status("已取消", cx);
             }
             Event::End(seq) => self.stop(seq, cx)?,
-            Event::Ready(seq) if self.session.accepts(seq) => {
+            Event::Ready(seq)
+                if self.session.accepts(seq)
+                    && matches!(self.session.stage(), Stage::Active(_)) =>
+            {
                 trace::mark(seq, "ready");
-                self.status("录音中　仅测电平，不保存音频", cx);
+                self.status(
+                    match self.session.stage() {
+                        Stage::Active(Source::Meter) => "录音中　仅测电平，不保存音频",
+                        Stage::Active(Source::Button) => "正在录音 · 点击结束开始识别",
+                        _ => "正在录音 · 松开 F8 开始识别",
+                    },
+                    cx,
+                );
             }
             Event::HookError(reason) => {
-                trace::mark(id, format!("hook_failed {reason}"));
-                self.stop(id, cx)?;
+                trace::mark(id, "hook_failed");
+                self.hotkey = false;
+                self.hook_installed = false;
+                if matches!(
+                    self.session.stage(),
+                    Stage::Active(Source::Hold | Source::Meter)
+                ) {
+                    self.stop(id, cx)?;
+                }
                 self.status(reason, cx);
             }
             Event::Failed(seq, reason) if self.session.accepts(seq) => {
+                if self.testing {
+                    self.later(200, Event::Quit, cx);
+                }
+                trace::mark(seq, "session_error");
+                self.session.end(seq);
+                self.worker.send(Command::Stop(seq))?;
                 self.hud.update(cx, |v, _, cx| {
+                    v.levels = Default::default();
                     v.state.mode = HudMode::Error;
                     v.state.error_message = reason.clone();
                     cx.notify()
                 })?;
                 self.status(reason, cx);
-                self.later(1600, Event::End(seq), cx);
+                self.later(2300, Event::Dismiss(seq), cx);
             }
             Event::Dismiss(seq) if self.session.can_hide(seq) => {
                 self.hud.update(cx, |v, w, cx| {
@@ -361,7 +633,7 @@ fn exercise(bus: Bus, mode: String, scroll: bool) {
 }
 
 fn main() -> anyhow::Result<()> {
-    let log = trace::init()?;
+    let (log, lab_dir) = trace::init()?;
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let has = |v: &str| args.iter().any(|a| a == v);
     #[cfg(target_os = "macos")]
@@ -403,6 +675,18 @@ fn main() -> anyhow::Result<()> {
         .cloned()
         .unwrap_or_default();
     let manual = mode.is_empty();
+    let testing = has("--dictation-test");
+    let interactive = manual && !live;
+    anyhow::ensure!(!testing || interactive, "请单独运行 --dictation-test");
+    let start_hotkey = has("--dictate") && interactive && !testing;
+    let test_dir = testing.then(tempfile::tempdir).transpose()?;
+    let root = test_dir.as_ref().map_or(lab_dir, |dir| dir.path().into());
+    let test_speech = if testing {
+        Some(PathBuf::from(std::env::var("LAB_SPEECH")?))
+    } else {
+        None
+    };
+    let resources = dictation::resources()?;
     trace::mark(
         0,
         format!("launch {mode} hidden={hidden} scroll={scroll} live={live}"),
@@ -466,7 +750,7 @@ fn main() -> anyhow::Result<()> {
                     platform::window::hide_window_to_tray(w);
                     false
                 });
-                cx.new(|_| Shell::new(tx, live))
+                cx.new(|_| Shell::new(tx, live, interactive))
             },
         );
         cx.spawn(async move |cx| {
@@ -479,7 +763,7 @@ fn main() -> anyhow::Result<()> {
                 if !manual && !hidden {
                     main.update(cx, |_, w, _| platform::macos::order_front_regardless(w))?;
                 }
-                let _tray = tray::install(bus.clone())?;
+                let _tray = tray::install(bus.clone(), interactive)?;
                 hud.update(cx, |v, w, _| {
                     platform::configure_hud_window(w);
                     v.state.screen_width = platform::locate(w, false);
@@ -505,7 +789,22 @@ fn main() -> anyhow::Result<()> {
                         }
                     })
                 });
+                let jobs = interactive.then(|| dictation::worker(bus.clone(), root, resources));
+                let keys = bus.clone();
+                let _esc = cx.update(|cx| {
+                    cx.observe_keystrokes(move |event, _, _| {
+                        if event.keystroke.key == "escape" {
+                            let _ = keys.try_send(Event::Cancel);
+                        }
+                    })
+                });
                 let mut lab = Lab {
+                    workers: 1 + usize::from(jobs.is_some()),
+                    jobs,
+                    testing,
+                    hook_installed: live,
+                    hotkey: live,
+                    style_changed: false,
                     main,
                     shell,
                     hud,
@@ -518,6 +817,13 @@ fn main() -> anyhow::Result<()> {
                 };
                 if live {
                     session::listen(bus.clone());
+                }
+                if start_hotkey {
+                    let _ = bus.try_send(Event::EnableHotkey);
+                }
+                if let Some(path) = test_speech {
+                    let _ = bus.try_send(Event::Import(path));
+                    cx.update(|cx| lab.later(60000, Event::Quit, cx));
                 }
                 // In the two-press load trial, leave the list stationary until the
                 // first release. Log the requested workload separately from HUD events.
@@ -540,6 +846,25 @@ fn main() -> anyhow::Result<()> {
             if let Err(err) = result {
                 trace::mark(0, format!("fatal {err:#}"));
                 eprintln!("{err:#}");
+            }
+            // NSApplication termination may exit the process without unwinding main.
+            // Check the committed record and release the fixture before cx.quit().
+            if let Some(dir) = test_dir {
+                let checked = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let result = dictation::verify_fixture(dir.path());
+                        dir.close()?;
+                        result
+                    })
+                    .await;
+                match checked {
+                    Ok(()) => println!("PASS offline dictation / history / reopen"),
+                    Err(e) => {
+                        eprintln!("Dictation test failed: {e}");
+                        std::process::exit(1);
+                    }
+                }
             }
             trace::mark(0, "exit");
             cx.update(|cx| cx.quit());

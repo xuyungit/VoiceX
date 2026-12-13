@@ -1,9 +1,15 @@
 [package]
 name = "voicex-gpui"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 
+[features]
+local-asr-integration = []
+
 [dependencies]
+voicex-core = { path = "../voicex-core" }
+chrono = "0.4"
+tempfile = "3"
 gpui-kit = "=0.13.0"
 tray-icon = "0.27"
 rdev = "0.5"
@@ -48,6 +54,7 @@ windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
     "Win32_System_LibraryLoader",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_ProcessStatus",

@@ -76,12 +76,18 @@ fn build_tray_icon() -> Icon {
     Icon::from_rgba(rgba, SIZE, SIZE).expect("valid 32x32 RGBA tray icon")
 }
 
-pub fn install(bus: Bus) -> anyhow::Result<TrayIcon> {
+pub fn install(bus: Bus, dictation: bool) -> anyhow::Result<TrayIcon> {
     let menu = Menu::new();
-    let open = MenuItem::new("打开验证窗口", true, None);
+    let open = MenuItem::new("打开 VoiceX Lab", true, None);
     let hide = MenuItem::new("隐藏主窗口", true, None);
+    let copy = MenuItem::new("复制上次听写", true, None);
     let quit = MenuItem::new("退出 VoiceX Lab", true, None);
-    menu.append_items(&[&open, &hide, &PredefinedMenuItem::separator(), &quit])?;
+    menu.append_items(&[&open, &hide])?;
+    if dictation {
+        menu.append(&copy)?;
+    }
+    menu.append_items(&[&PredefinedMenuItem::separator(), &quit])?;
+    let copy = copy.id().clone();
     let (open, hide, quit) = (open.id().clone(), hide.id().clone(), quit.id().clone());
     let tx = bus.clone();
     MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
@@ -89,6 +95,8 @@ pub fn install(bus: Bus) -> anyhow::Result<TrayIcon> {
             Event::Show
         } else if event.id == hide {
             Event::Hide
+        } else if event.id == copy {
+            Event::CopyLatest
         } else if event.id == quit {
             Event::Quit
         } else {

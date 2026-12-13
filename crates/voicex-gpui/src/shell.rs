@@ -1,12 +1,27 @@
+use crate::dictation::History;
 use crate::{
     Bus, Event,
     hud::state::VisualStyleMode as Style,
     replay::{Replay, Step},
 };
+use gpui_kit::base::Disableable;
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::{
     Context, ScrollHandle, Window, component::button::Button, div, point, prelude::*, px, rgb,
 };
+use voicex_core::{
+    dictation::{Source, Stage},
+    local_asr,
+    storage::HistoryRecord,
+};
 pub struct Shell {
+    interactive: bool,
+    pub stage: Stage,
+    pub hotkey: bool,
+    pub history: Option<History>,
+    pub pending: Option<HistoryRecord>,
+    pub confirm_delete: Option<String>,
+    pub storage_error: Option<String>,
     pub bus: Bus,
     pub status: String,
     pub style: Style,
@@ -15,14 +30,25 @@ pub struct Shell {
     pub rows: Vec<Step>,
 }
 impl Shell {
-    pub fn new(bus: Bus, live: bool) -> Self {
+    pub fn new(bus: Bus, live: bool, interactive: bool) -> Self {
         Self {
+            interactive,
+            stage: Stage::Idle,
+            hotkey: live,
+            history: None,
+            pending: None,
+            confirm_delete: None,
+            storage_error: None,
             bus,
             style: Style::Enhanced,
             status: if live {
                 "等待全局热键".into()
             } else {
-                "就绪".into()
+                if interactive {
+                    "点击开始听写，或导入 16 位 PCM WAV 文件".into()
+                } else {
+                    "就绪".into()
+                }
             },
             scroll: ScrollHandle::new(),
             live,
@@ -36,7 +62,7 @@ impl Shell {
     }
 }
 impl Render for Shell {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::trace::mark(
             0,
             format!(
@@ -46,7 +72,10 @@ impl Render for Shell {
                 self.style
             ),
         );
-        let action = |id: &'static str, label: &'static str, event: Event, active: bool| {
+        if self.interactive {
+            return self.workspace(cx).into_any_element();
+        }
+        let action = |id: &'static str, label: &'static str, event: fn() -> Event, active: bool| {
             let bus = self.bus.clone();
             if active {
                 div()
@@ -63,7 +92,7 @@ impl Render for Shell {
                 Button::new(id)
                     .label(label)
                     .on_click(move |_, _, _| {
-                        let _ = bus.try_send(event.clone());
+                        let _ = bus.try_send(event());
                     })
                     .into_any_element()
             }
@@ -106,19 +135,19 @@ impl Render for Shell {
                     .child(action(
                         "classic",
                         "Classic",
-                        Event::Style(Style::Classic),
+                        || Event::Style(Style::Classic),
                         self.style == Style::Classic,
                     ))
                     .child(action(
                         "enhanced",
                         "Enhanced",
-                        Event::Style(Style::Enhanced),
+                        || Event::Style(Style::Enhanced),
                         self.style == Style::Enhanced,
                     ))
-                    .child(action("play", "回放 32 秒", Event::Preview, false))
-                    .child(action("stop", "停止", Event::Cancel, false))
-                    .child(action("hide", "藏入托盘", Event::Hide, false))
-                    .child(action("quit", "退出", Event::Quit, false)),
+                    .child(action("play", "回放 32 秒", || Event::Preview, false))
+                    .child(action("stop", "停止", || Event::Cancel, false))
+                    .child(action("hide", "藏入托盘", || Event::Hide, false))
+                    .child(action("quit", "退出", || Event::Quit, false)),
             )
             .child(
                 div()
@@ -181,5 +210,336 @@ impl Render for Shell {
                             }),
                     ),
             )
+            .into_any_element()
+    }
+}
+
+impl Shell {
+    fn button(&self, id: &'static str, label: &'static str, action: fn() -> Event) -> Button {
+        let tx = self.bus.clone();
+        Button::new(id).label(label).on_click(move |_, _, _| {
+            let _ = tx.try_send(action());
+        })
+    }
+
+    fn entry(
+        &self,
+        row: &HistoryRecord,
+        pending: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let key = row.id.clone();
+        let deleting = self.confirm_delete.as_ref() == Some(&key);
+        let time = chrono::DateTime::parse_from_rfc3339(&row.timestamp)
+            .map(|t| {
+                t.with_timezone(&chrono::Local)
+                    .format("%m-%d  %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_default();
+        let text = row.edited_text.as_ref().unwrap_or(&row.text).clone();
+        let tx = self.bus.clone();
+        let body = text.clone();
+        let controls =
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    Button::new(format!("copy-{key}"))
+                        .label("复制")
+                        .ghost()
+                        .on_click(move |_, _, _| {
+                            let _ = tx.try_send(Event::Copy(text.clone()));
+                        }),
+                )
+                .when(deleting, |el| {
+                    el.child(Button::new("cancel-delete").label("取消").ghost().on_click(
+                        cx.listener(|s, _, _, cx| {
+                            s.confirm_delete = None;
+                            cx.notify();
+                        }),
+                    ))
+                })
+                .when(!pending, |el| {
+                    el.child(
+                        Button::new(format!("delete-{key}"))
+                            .label(if deleting { "确认删除" } else { "删除" })
+                            .map(|b| if deleting { b.danger() } else { b.ghost() })
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                if s.confirm_delete.as_ref() == Some(&key) {
+                                    let _ = s.bus.try_send(Event::Delete(key.clone()));
+                                    s.confirm_delete = None;
+                                } else {
+                                    s.confirm_delete = Some(key.clone());
+                                }
+                                cx.notify();
+                            })),
+                    )
+                });
+        div()
+            .flex()
+            .flex_col()
+            .px_4()
+            .pt_2()
+            .pb_3()
+            .gap_1()
+            .border_b_1()
+            .border_color(rgb(0x323742))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_xs().text_color(rgb(0xa4afc2)).child(format!(
+                        "{time}     ·     {:.1} 秒{}",
+                        row.duration_ms as f64 / 1000.,
+                        if pending {
+                            "     ·     尚未保存"
+                        } else {
+                            ""
+                        }
+                    )))
+                    .child(controls),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .text_base()
+                    .text_color(rgb(0xe3e9f3))
+                    .child(body),
+            )
+    }
+
+    fn workspace(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let busy = self.stage != Stage::Idle;
+        let primary = match self.stage {
+            Stage::Idle => "开始听写",
+            Stage::Active(Source::Button) => "结束并识别",
+            Stage::Active(Source::Preview) => "停止回放",
+            _ => "取消",
+        };
+        let totals = self
+            .history
+            .as_ref()
+            .map(|h| {
+                format!(
+                    "累计 {} 次   ·   {} 字",
+                    h.totals.total_recording_count, h.totals.total_characters
+                )
+            })
+            .unwrap_or_default();
+        let list = self
+            .pending
+            .iter()
+            .map(|r| (r, true))
+            .chain(
+                self.history
+                    .iter()
+                    .flat_map(|h| h.rows.iter().map(|r| (r, false))),
+            )
+            .map(|(r, pending)| self.entry(r, pending, cx))
+            .collect::<Vec<_>>();
+        let blank = list.is_empty();
+        let style = |id, label, event: fn() -> Event, active| {
+            self.button(id, label, event)
+                .map(|b| if active { b.secondary() } else { b.ghost() })
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_5()
+            .bg(rgb(0x17191e))
+            .text_color(rgb(0xe8edf5))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex().items_center().gap(px(3.)).mr_1().children(
+                                [9., 18., 25., 16., 8.].into_iter().map(|height| {
+                                    div()
+                                        .w(px(3.))
+                                        .h(px(height))
+                                        .rounded_full()
+                                        .bg(rgb(0x78b8ff))
+                                }),
+                            ))
+                            .child(
+                                div()
+                                    .text_xl()
+                                    .font_weight(gpui_kit::FontWeight::BOLD)
+                                    .child("VoiceX"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(rgb(0x233450))
+                                    .text_color(rgb(0x99c4ff))
+                                    .child("LAB"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(0xa5aec0))
+                                    .mr_1()
+                                    .child("HUD"),
+                            )
+                            .child(style(
+                                "classic",
+                                "Classic",
+                                || Event::Style(Style::Classic),
+                                self.style == Style::Classic,
+                            ))
+                            .child(style(
+                                "enhanced",
+                                "Enhanced",
+                                || Event::Style(Style::Enhanced),
+                                self.style == Style::Enhanced,
+                            ))
+                            .child(
+                                self.button("preview", "预览", || Event::Preview)
+                                    .ghost()
+                                    .disabled(busy),
+                            )
+                            .child(self.button("quit", "退出", || Event::Quit).ghost()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_4()
+                    .rounded_xl()
+                    .bg(rgb(0x202835))
+                    .border_1()
+                    .border_color(rgb(0x303e53))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .text_lg()
+                                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                            .child("本地听写"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(0x9cacc5))
+                                            .child(local_asr::model_label()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        self.button(
+                                            "f8",
+                                            if self.hotkey {
+                                                "关闭 F8"
+                                            } else {
+                                                "启用 F8"
+                                            },
+                                            || Event::EnableHotkey,
+                                        )
+                                        .ghost()
+                                        .disabled(busy),
+                                    )
+                                    .child(
+                                        self.button("file", "导入 WAV", || Event::PickFile)
+                                            .disabled(busy),
+                                    )
+                                    .child(
+                                        self.button("record", primary, || Event::Toggle)
+                                            .map(|b| if busy { b.danger() } else { b.primary() }),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(0xaccfff))
+                            .child(self.status.clone()),
+                    ),
+            )
+            .when_some(self.storage_error.clone(), |d, error| {
+                d.child(div().text_sm().text_color(rgb(0xffab92)).child(error))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .mt_1()
+                    .child(
+                        div()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child("最近听写"),
+                    )
+                    .child(div().text_xs().text_color(rgb(0x9ca9bd)).child(totals)),
+            )
+            .child(
+                div()
+                    .id("history")
+                    .track_scroll(&self.scroll)
+                    .overflow_y_scroll()
+                    .flex_1()
+                    .min_h_0()
+                    .rounded_lg()
+                    .bg(rgb(0x202329))
+                    .when(blank, |d| {
+                        d.child(
+                            div()
+                                .size_full()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_color(rgb(0xc6d1e1))
+                                        .child("听写结果会显示在这里"),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(rgb(0x93a2bb))
+                                        .child("开启 F8 后，按住说话，松开识别。按 Esc 取消。"),
+                                ),
+                        )
+                    })
+                    .children(list),
+            )
+            .child(div().text_xs().text_color(rgb(0x99a4b4)).child(
+                "仅在本机处理  ·  原音不落盘  ·  文字在 Lab 独立目录保留 30 天，显示最近 50 条",
+            ))
     }
 }
