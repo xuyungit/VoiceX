@@ -1956,7 +1956,7 @@ mod tests {
         let mut settings = AppSettings::default();
         settings.tts_preprocess_enabled = true;
         settings.llm_volcengine_api_key = "key".to_string();
-        settings.llm_volcengine_base_url = "http://127.0.0.1:9".to_string();
+        settings.llm_volcengine_base_url = "https://example.invalid".to_string();
         let result = stage_text(
             ReadKind::Read,
             Some(&settings),

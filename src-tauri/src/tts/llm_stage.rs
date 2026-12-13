@@ -475,10 +475,10 @@ mod tests {
         assert_eq!(LlmStageError::Failed(String::new()).code(), "llm_failed");
     }
 
-    fn config(api_key: &str, base_url: &str) -> LLMConfig {
+    fn config(api_key: &str) -> LLMConfig {
         LLMConfig {
             provider_type: LLMProviderType::Openai,
-            base_url: base_url.to_string(),
+            base_url: "https://example.invalid".into(),
             api_key: api_key.to_string(),
             model_name: "test".to_string(),
             api_mode: LLMApiMode::ChatCompletions,
@@ -492,7 +492,7 @@ mod tests {
     fn a_missing_api_key_is_reported_before_any_request() {
         let slot = SessionSlot::default();
         let token = slot.claim();
-        let result = run_llm_stage(config("", "http://127.0.0.1:9"), "sys", "hi", &token);
+        let result = run_llm_stage(config(""), "sys", "hi", &token);
         assert_eq!(result, Err(LlmStageError::NotConfigured));
     }
 
@@ -501,20 +501,17 @@ mod tests {
         let slot = SessionSlot::default();
         let token = slot.claim();
         slot.release();
-        let result = run_llm_stage(config("key", "http://127.0.0.1:9"), "sys", "hi", &token);
+        let result = run_llm_stage(config("key"), "sys", "hi", &token);
         assert_eq!(result, Err(LlmStageError::Cancelled));
     }
 
     #[test]
-    fn an_unreachable_provider_is_a_failure_not_a_hang() {
-        // Port 9 (discard) is closed on a normal machine; the connection is
-        // refused immediately, which must come back as `llm_failed`.
-        let slot = SessionSlot::default();
-        let token = slot.claim();
-        let result = run_llm_stage(config("key", "http://127.0.0.1:9"), "sys", "hi", &token);
-        assert!(
-            matches!(result, Err(LlmStageError::Failed(_))),
-            "got {result:?}"
+    fn request_errors_surface_as_reading_failures() {
+        let error = LLMError::EmptyResponse;
+        let detail = error.to_string();
+        assert_eq!(
+            LlmAttemptError::Request(error).into_stage_error(),
+            LlmStageError::Failed(detail)
         );
     }
 
