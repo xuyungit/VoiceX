@@ -389,6 +389,37 @@ async fn real_tcp_two_clients_sse_e2ee_conflict_delete_and_cli_revoke() {
         assert_eq!(txt.as_deref(), Some("Mac edit"));
     }
 
+    // Repair an offline snapshot without changing either paired database.
+    let input = srv_dir.path().join("damaged.db");
+    let output = srv_dir.path().join("repaired.db");
+    let key = srv_dir.path().join("recovery-key");
+    win.conn.lock().unwrap().execute("VACUUM INTO ?1", [input.to_str().unwrap()]).unwrap();
+    Connection::open(&input).unwrap().execute_batch(
+        "DELETE FROM history_record WHERE id = 'real-rec-2';
+         DELETE FROM history_edit_versions;
+         UPDATE history_record SET edited_text = NULL, active_edit_id = NULL;"
+    ).unwrap();
+    let repair = |source: &Path| Command::new(env!("CARGO_BIN_EXE_voicex-sync-migrate"))
+        .arg("--repair-device").arg("--server-v2").arg(&srv_db)
+        .arg("--in-device-db").arg(source).arg("--out-device-db").arg(&output)
+        .arg("--recovery-key-file").arg(&key).arg("--replay-history")
+        .output().unwrap();
+    std::fs::write(&key, bad_key).unwrap();
+    assert!(!repair(&input).status.success());
+    assert!(!output.exists());
+    std::fs::write(&key, &mac_pair.recovery_key).unwrap();
+    for (source, expected) in [(&input, 1), (&output, 0)] {
+        let run = repair(source);
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+        let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+        assert_eq!(report["historyRecordsBackfilled"], expected);
+        assert_eq!(report["after"]["historyRecordCount"], 2);
+        assert_eq!(report["before"]["localRecordingCount"], report["after"]["localRecordingCount"]);
+        let text: String = Connection::open(&output).unwrap()
+            .query_row("SELECT edited_text FROM history_record WHERE id = 'real-rec-1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(text, "Mac edit");
+    }
+
     // 6. Delete on Mac -> propagates to Win while totals remain 2
     {
         let mg = mac.conn.lock().unwrap();

@@ -36,3 +36,15 @@ journalctl -u voicex-sync -f
 Use `admin list-devices --account <account-id>` to inspect devices and `admin revoke-device --account <account-id> --device <device-id>` to revoke a device token.
 
 Disconnecting in Settings stops sync on that device. Its membership stays visible on other paired devices. To retire an offline device, use **Settings → Sync → Paired devices → Remove device** on another paired device after upgrading the relay and client. Removal invalidates the old token and preserves historical records and usage totals. The removed device needs a new pairing code to rejoin.
+
+## Offline device repair
+
+Use a consistent Sync v2 server snapshot, a copy of the paired device database and that space's recovery key. Keep the originals and choose a new output path. From the repository root, run
+
+```sh
+cargo run --manifest-path src-tauri/Cargo.toml --bin voicex-sync-migrate -- \
+  --repair-device --server-v2 server.db --in-device-db device.db \
+  --out-device-db repaired.db --recovery-key-file recovery-key.txt
+```
+
+The command verifies the space and key, replays shared edits when enabled and preserves local totals. Add `--replay-history` to recover history within the device's retention period if history sync is enabled. Check the report before using the repaired copy. The command can overwrite an existing output file or repair in place if both device paths are identical.

@@ -7,7 +7,6 @@ pub mod engine;
 pub mod hlc;
 pub mod knowledge;
 pub mod merge;
-pub mod migrate;
 pub mod payloads;
 pub mod scope;
 mod stats_baseline;
