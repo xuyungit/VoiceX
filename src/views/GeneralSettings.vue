@@ -1,51 +1,30 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { NButton, NSwitch, useMessage } from 'naive-ui'
 import { invoke } from '@tauri-apps/api/core'
 import SettingsSection from '../components/settings/SettingsSection.vue'
 import SettingRow from '../components/settings/SettingRow.vue'
+import { useAutostartStore } from '../stores/autostart'
 import { usePermissionsStore, PERMISSION_KINDS, type PermissionKind } from '../stores/permissions'
-import { autostartNotice, isAutostartEnabled, isAutostartSwitchDisabled, type AutostartState } from '../utils/autostart'
+import { autostartNotice, isAutostartEnabled, isAutostartSwitchDisabled } from '../utils/autostart'
 
 const { t } = useI18n()
 const message = useMessage()
+const autostartStore = useAutostartStore()
 const permissionsStore = usePermissionsStore()
 
-const autostart = ref<AutostartState | null>(null)
-const autostartLoading = ref(false)
-const autostartSaving = ref(false)
-const autostartError = ref('')
-
-const autostartOn = computed(() => isAutostartEnabled(autostart.value))
-const autostartSwitchDisabled = computed(() => isAutostartSwitchDisabled(autostart.value))
-const notice = computed(() => autostartNotice(autostart.value))
-
-async function loadAutostart() {
-  autostartLoading.value = true
-  try {
-    autostart.value = await invoke<AutostartState>('autostart_status')
-    autostartError.value = ''
-  } catch (err) {
-    autostart.value = null
-    autostartError.value = String(err)
-    console.error('[autostart] status failed:', err)
-  } finally {
-    autostartLoading.value = false
-  }
-}
+const autostartOn = computed(() => isAutostartEnabled(autostartStore.state))
+const autostartSwitchDisabled = computed(() => isAutostartSwitchDisabled(autostartStore.state))
+const notice = computed(() => autostartNotice(autostartStore.state))
 
 async function setAutostart(enabled: boolean) {
-  autostartSaving.value = true
   try {
-    autostart.value = await invoke<AutostartState>('autostart_set', { enabled })
-    autostartError.value = ''
+    await autostartStore.setEnabled(enabled)
   } catch (err) {
     message.error(t('general.actionFailed', { error: String(err) }))
     // The system refused; show what it actually says rather than the wish.
-    await loadAutostart()
-  } finally {
-    autostartSaving.value = false
+    await autostartStore.refresh()
   }
 }
 
@@ -90,8 +69,10 @@ async function fixPermission(kind: PermissionKind) {
 }
 
 onMounted(() => {
-  loadAutostart()
-  permissionsStore.check()
+  void autostartStore.refresh()
+  permissionsStore.check().catch((err) => {
+    console.error('[permissions] status check failed:', err)
+  })
 })
 </script>
 
@@ -104,7 +85,7 @@ onMounted(() => {
     <SettingsSection :title="t('general.startup')">
       <SettingRow :label="t('general.launchAtLogin')" :help="t('general.launchAtLoginNote')">
         <template #status>
-          <div v-if="autostartError" class="is-warning">{{ t('general.statusFailed', { error: autostartError }) }}</div>
+          <div v-if="autostartStore.error" class="is-warning">{{ t('general.statusFailed', { error: autostartStore.error }) }}</div>
           <div v-else-if="notice" class="is-warning">{{ t(notice.messageKey) }}</div>
         </template>
         <NButton v-if="notice?.settingsLabelKey" size="small" @click="openLoginItems">
@@ -112,7 +93,7 @@ onMounted(() => {
         </NButton>
         <NSwitch
           :value="autostartOn"
-          :loading="autostartLoading || autostartSaving"
+          :loading="autostartStore.initialLoading || autostartStore.saving"
           :disabled="autostartSwitchDisabled"
           @update:value="setAutostart"
         />

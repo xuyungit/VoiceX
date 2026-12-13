@@ -8,8 +8,13 @@ use crate::hotkey::HotkeyManager;
 use crate::permissions::{self, PermissionKind, PermissionsSnapshot};
 
 #[tauri::command]
-pub fn permissions_status(manager: State<'_, HotkeyManager>) -> PermissionsSnapshot {
-    permissions::snapshot(manager.is_listener_active())
+pub async fn permissions_status(
+    manager: State<'_, HotkeyManager>,
+) -> Result<PermissionsSnapshot, String> {
+    let hotkey_listener_active = manager.is_listener_active();
+    tokio::task::spawn_blocking(move || permissions::snapshot(hotkey_listener_active))
+        .await
+        .map_err(|e| format!("Failed to read permission status: {e}"))
 }
 
 /// Show the system microphone prompt (macOS, while not yet asked).

@@ -45,11 +45,19 @@ pub struct PermissionsSnapshot {
 }
 
 pub fn snapshot(hotkey_listener_active: bool) -> PermissionsSnapshot {
+    #[cfg(target_os = "macos")]
+    let (microphone, accessibility, input_monitoring) = macos::snapshot_states();
+    #[cfg(not(target_os = "macos"))]
+    let (microphone, accessibility, input_monitoring) = (
+        state(PermissionKind::Microphone),
+        state(PermissionKind::Accessibility),
+        state(PermissionKind::InputMonitoring),
+    );
     PermissionsSnapshot {
         platform: std::env::consts::OS,
-        microphone: state(PermissionKind::Microphone),
-        accessibility: state(PermissionKind::Accessibility),
-        input_monitoring: state(PermissionKind::InputMonitoring),
+        microphone,
+        accessibility,
+        input_monitoring,
         hotkey_listener_active,
     }
 }

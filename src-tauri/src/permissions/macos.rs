@@ -19,17 +19,27 @@ const AV_RESTRICTED: isize = 1;
 const AV_DENIED: isize = 2;
 const AV_AUTHORIZED: isize = 3;
 
+fn granted(ok: bool) -> PermissionState {
+    if ok {
+        PermissionState::Granted
+    } else {
+        PermissionState::Denied
+    }
+}
+
+pub fn snapshot_states() -> (PermissionState, PermissionState, PermissionState) {
+    let hotkey = HotkeyPermissionStatus::detect();
+    (
+        microphone_state(),
+        granted(hotkey.accessibility),
+        granted(hotkey.input_monitoring),
+    )
+}
+
 pub fn state(kind: PermissionKind) -> PermissionState {
-    let granted = |ok: bool| {
-        if ok {
-            PermissionState::Granted
-        } else {
-            PermissionState::Denied
-        }
-    };
     match kind {
         PermissionKind::Microphone => microphone_state(),
-        PermissionKind::Accessibility => granted(HotkeyPermissionStatus::detect().accessibility),
+        PermissionKind::Accessibility => granted(crate::mac_ax::is_process_trusted()),
         PermissionKind::InputMonitoring => {
             granted(HotkeyPermissionStatus::detect().input_monitoring)
         }

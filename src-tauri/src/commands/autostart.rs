@@ -6,13 +6,17 @@ use tauri_plugin_opener::OpenerExt;
 use crate::autostart::{self, AutostartState};
 
 #[tauri::command]
-pub fn autostart_status() -> Result<AutostartState, String> {
-    autostart::status()
+pub async fn autostart_status() -> Result<AutostartState, String> {
+    tokio::task::spawn_blocking(autostart::status)
+        .await
+        .map_err(|e| format!("Failed to read launch-at-login status: {e}"))?
 }
 
 #[tauri::command]
-pub fn autostart_set(enabled: bool) -> Result<AutostartState, String> {
-    autostart::set_enabled(enabled)
+pub async fn autostart_set(enabled: bool) -> Result<AutostartState, String> {
+    tokio::task::spawn_blocking(move || autostart::set_enabled(enabled))
+        .await
+        .map_err(|e| format!("Failed to update launch-at-login status: {e}"))?
 }
 
 /// Open System Settings → Login Items (macOS) or Settings → Startup apps (Windows).

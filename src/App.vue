@@ -14,6 +14,7 @@ import { useSettingsStore } from './stores/settings'
 import { useHistoryStore } from './stores/history'
 import { useSyncStore, type SyncV2StatusSnapshot } from './stores/sync'
 import { usePermissionsStore } from './stores/permissions'
+import { useAutostartStore } from './stores/autostart'
 import { useUpdatesStore } from './stores/updates'
 import { useAppIconStore } from './stores/appIcons'
 
@@ -62,6 +63,7 @@ const settingsStore = useSettingsStore()
 const historyStore = useHistoryStore()
 const syncStore = useSyncStore()
 const permissionsStore = usePermissionsStore()
+const autostartStore = useAutostartStore()
 const appIconStore = useAppIconStore()
 // Loaded up front so History shows its tab bar on first render when enabled.
 const postEditStore = usePostEditStore()
@@ -164,6 +166,9 @@ onMounted(async () => {
   updatesStore.init().catch((err) => {
     console.error('[updates] status load failed:', err)
   })
+  // Pre-warm launch-at-login off the main thread so General Settings opens
+  // with the current switch state already available.
+  void autostartStore.refresh()
   unlistenUpdateOpen = await listen('update:open', () => {
     router.push('/about')
   })
