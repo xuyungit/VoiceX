@@ -25,6 +25,8 @@ pub enum Stage {
     Active(Source),
     ClosingInput,
     Recognizing,
+    Correcting,
+    Delivering,
 }
 #[derive(Default)]
 pub struct Session {
@@ -76,6 +78,20 @@ impl Session {
     pub fn recognition(&self, epoch: u64) -> Option<Cancel> {
         (self.accepts(epoch) && self.stage == Stage::Recognizing).then(|| self.token.clone())
     }
+    pub fn begin_correction(&mut self, epoch: u64) -> bool {
+        if !self.accepts(epoch) || self.stage != Stage::Recognizing {
+            return false;
+        }
+        self.stage = Stage::Correcting;
+        true
+    }
+    pub fn begin_delivery(&mut self, epoch: u64) -> Option<Cancel> {
+        if !self.accepts(epoch) || !matches!(self.stage, Stage::Recognizing | Stage::Correcting) {
+            return None;
+        }
+        self.stage = Stage::Delivering;
+        Some(self.token.clone())
+    }
     pub fn end(&mut self, epoch: u64) -> bool {
         if !self.accepts(epoch) {
             return false;
@@ -96,6 +112,21 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::{Session, Source::*};
+    #[test]
+    fn cancelled_correction_cannot_deliver_into_a_new_session() {
+        let mut s = Session::default();
+        assert!(s.begin(File));
+        let first = s.recognition(1).unwrap();
+        assert!(s.begin_correction(1));
+        assert!(s.end(1));
+        assert!(first.is_cancelled());
+        assert!(s.begin(File));
+        assert!(!s.begin_correction(1));
+        assert!(s.begin_delivery(1).is_none());
+        assert!(s.begin_correction(2));
+        assert!(s.begin_delivery(2).is_some());
+        assert!(s.begin_delivery(2).is_none());
+    }
     #[test]
     fn late_pcm_preview_and_exit_are_inert() {
         let mut s = Session::default();

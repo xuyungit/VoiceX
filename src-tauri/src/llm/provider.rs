@@ -335,12 +335,13 @@ mod tests {
 
     #[test]
     fn openai_service_tier_only_reaches_official_chat_requests() {
-        use crate::commands::settings::AppSettings;
-        use crate::services::llm_service::build_llm_config_for_key;
+        use crate::llm::{dictation::build_llm_config_from_settings, AppSettings};
 
-        let settings: AppSettings =
-            serde_json::from_str(r#"{"llmOpenaiServiceTier":"fast"}"#).unwrap();
-        let mut config = build_llm_config_for_key(&settings, "openai");
+        let settings: AppSettings = serde_json::from_str(
+            r#"{"llmProviderType":"openai","llmOpenaiServiceTier":"fast"}"#,
+        )
+        .unwrap();
+        let mut config = build_llm_config_from_settings(&settings);
         for url in ["https://api.openai.com/v1", "https://eu.api.openai.com/v1/"] {
             config.base_url = url.into();
             let request = OpenAIProvider.build_chat_request(user_message(), &config);

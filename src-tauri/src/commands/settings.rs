@@ -808,14 +808,7 @@ fn normalize_llm_settings(settings: &mut AppSettings) {
     }
 }
 
-/// Resolve the active custom endpoint (selected one, else the first defined one).
-pub fn active_custom_endpoint(settings: &AppSettings) -> Option<&CustomLlmEndpoint> {
-    settings
-        .llm_custom_endpoints
-        .iter()
-        .find(|endpoint| endpoint.id == settings.llm_active_custom_endpoint_id)
-        .or_else(|| settings.llm_custom_endpoints.first())
-}
+pub use crate::llm::dictation::active_custom_endpoint;
 
 /// Apply a provider dropdown selection key (`volcengine` | `openai` | `qwen` |
 /// `deepseek` | `gemini` | `anthropic` | `custom:<id>`) onto a settings struct. Used by re-transcribe provider overrides.

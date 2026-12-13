@@ -2,7 +2,10 @@
 //! are separate user_config entries and are never serialized here.
 pub(crate) mod asr;
 mod hotkey;
+#[cfg(not(feature = "polish"))]
 mod llm;
+#[cfg(feature = "polish")]
+use crate::llm::config as llm;
 
 use llm::LLMApiMode;
 pub use llm::OpenAiServiceTier;

@@ -30,13 +30,27 @@ pub enum Error {
 }
 
 #[derive(Clone, Default)]
-pub struct Cancel(Arc<AtomicBool>);
+pub struct Cancel {
+    stopped: Arc<AtomicBool>,
+    #[cfg(feature = "polish")]
+    wake: Arc<tokio::sync::Notify>,
+}
 impl Cancel {
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Release);
+        self.stopped.store(true, Ordering::Release);
+        #[cfg(feature = "polish")]
+        self.wake.notify_waiters();
     }
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.stopped.load(Ordering::Acquire)
+    }
+    #[cfg(feature = "polish")]
+    pub(crate) async fn cancelled(&self) {
+        // Register before checking the flag so a simultaneous Esc is never lost.
+        let notified = self.wake.notified();
+        if !self.is_cancelled() {
+            notified.await;
+        }
     }
     fn check(&self) -> Result<(), Error> {
         if self.is_cancelled() {

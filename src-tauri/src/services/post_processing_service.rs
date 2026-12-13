@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use crate::commands::settings::ReplacementRule;
+use super::ReplacementRule;
 use regex::{Regex, RegexBuilder};
 
 #[derive(Debug, Clone)]
@@ -164,7 +164,7 @@ impl PostProcessingService {
 #[cfg(test)]
 mod tests {
     use super::PostProcessingService;
-    use crate::commands::settings::ReplacementRule;
+    use super::ReplacementRule;
 
     fn rule(keyword: &str, replacement: &str, match_mode: &str) -> ReplacementRule {
         ReplacementRule {
