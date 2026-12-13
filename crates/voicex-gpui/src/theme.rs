@@ -15,7 +15,12 @@ use gpui_kit::{
 pub fn apply_voicex_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
     Theme::change(mode, window, cx);
 
-    let theme = Theme::global_mut(cx);
+    // Button backgrounds come from resolved tokens, while labels use colors.
+    // Commit both together so selected devices and primary actions stay legible.
+    Theme::update(cx, |theme| configure(theme, mode));
+}
+
+fn configure(theme: &mut Theme, mode: ThemeMode) {
     theme.font_size = px(13.0);
     theme.mono_font_size = px(12.0);
     theme.radius = px(6.0);

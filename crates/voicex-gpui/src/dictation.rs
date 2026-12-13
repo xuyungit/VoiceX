@@ -1,6 +1,6 @@
 //! No UI or audio callbacks on this thread. Recognition returns a candidate;
 //! only the UI session owner may accept it and enqueue the database commit.
-use crate::{Bus, Event, output, trace};
+use crate::{Bus, Event, inputs, output, trace};
 use crossbeam_channel::{RecvTimeoutError, Sender};
 use std::{
     path::{Path, PathBuf},
@@ -19,6 +19,7 @@ pub enum Job {
     Recognize(u64, Input, Cancel),
     Save(Box<HistoryRecord>),
     Style(&'static str),
+    SetInput(inputs::Edit),
     Delete(String),
     Quit,
 }
@@ -141,7 +142,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
             .as_ref()
             .map_err(|e| e.to_string())
             .and_then(|db| db.get_settings().map_err(|e| e.to_string()))
-            .inspect(|settings| send(Event::LoadedTiming(settings.into())))
+            .inspect(|settings| send(Event::InputSaved(inputs::Settings::try_from(settings))))
             .map(output::Settings::from);
         if let Err(error) = &settings {
             send(Event::StorageError(format!("无法加载 Lab 设置 · {error}")));
@@ -176,6 +177,17 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
             };
             match job {
                 Job::Quit => break,
+                Job::SetInput(change) => {
+                    let result = db.as_ref().map_err(|e| e.to_string()).and_then(|db| {
+                        let mut current = db.get_settings().map_err(|e| e.to_string())?;
+                        change.apply(&mut current);
+                        let saved = db
+                            .save_settings_from_base(&current, None)
+                            .map_err(|e| e.to_string())?;
+                        inputs::Settings::try_from(&saved)
+                    });
+                    send(Event::InputSaved(result));
+                }
                 Job::Deliver(id, mut row, cancel) => {
                     let result = match &settings {
                         Ok(settings) => output::deliver(id, &mut row, cancel, settings),
@@ -241,6 +253,46 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "opens a temporary Lab database and starts the settings worker"]
+    fn input_edits_survive_reopen_without_resetting_other_fields() {
+        use crate::inputs::Edit;
+        let root = tempfile::tempdir().unwrap();
+        let db = open_lab(root.path()).unwrap();
+        let mut initial = db.get_settings().unwrap();
+        initial.max_recording_minutes = 4;
+        initial.dictionary_text = "synthetic entry".into();
+        db.save_settings(&initial).unwrap();
+        db.close().unwrap();
+
+        let (bus, events) = async_channel::unbounded();
+        let jobs = worker(bus, root.path().into(), PathBuf::new());
+        let next = || events.recv_blocking().unwrap();
+        assert!(matches!(next(), Event::InputSaved(Ok(_))));
+        assert!(matches!(next(), Event::History(_)));
+        let chord = crate::hotkey::Binding::from_storage("311|4608|0").unwrap();
+        for edit in [
+            Edit::Hotkey(Some(chord.clone())),
+            Edit::Device("Test mic".into()),
+            Edit::Hold(700),
+        ] {
+            jobs.send(Job::SetInput(edit)).unwrap();
+            assert!(matches!(next(), Event::InputSaved(Ok(_))));
+        }
+        jobs.send(Job::Quit).unwrap();
+        assert!(matches!(next(), Event::DictationReleased));
+        let db = open_lab(root.path()).unwrap();
+        let saved = db.get_settings().unwrap();
+        let input = inputs::Settings::try_from(&saved).unwrap();
+        assert_eq!(input.binding, chord);
+        assert_eq!(input.device.as_deref(), Some("Test mic"));
+        assert_eq!(input.timing.hold_ms, 700);
+        assert_eq!(input.timing.seconds, 60);
+        assert_eq!(saved.max_recording_minutes, 4);
+        assert_eq!(saved.dictionary_text, initial.dictionary_text);
+        assert!(snapshot(&db).unwrap().rows.is_empty());
+    }
+
     // Drive the same worker and event queue as the window, including on
     // non-interactive Windows runners. Only an accepted result may be saved.
     #[cfg(feature = "local-asr-integration")]
@@ -253,7 +305,7 @@ mod tests {
         let jobs = worker(bus, root.path().into(), engine);
         let send = |job| jobs.send(job).unwrap();
         let next = || events.recv_blocking().unwrap();
-        assert!(matches!(next(), Event::LoadedTiming(_)));
+        assert!(matches!(next(), Event::InputSaved(Ok(_))));
         assert!(matches!(next(), Event::History(h) if h.rows.is_empty()));
         let cancelled = Cancel::default();
         cancelled.cancel();

@@ -14,7 +14,9 @@ use voicex_core::{
     local_asr,
     storage::HistoryRecord,
 };
+mod inputs;
 pub struct Shell {
+    pub inputs: crate::inputs::Panel,
     interactive: bool,
     pub stage: Stage,
     pub hotkey: bool,
@@ -32,6 +34,7 @@ pub struct Shell {
 impl Shell {
     pub fn new(bus: Bus, live: bool, interactive: bool) -> Self {
         Self {
+            inputs: Default::default(),
             interactive,
             stage: Stage::Idle,
             hotkey: live,
@@ -45,7 +48,7 @@ impl Shell {
                 "等待全局热键".into()
             } else {
                 if interactive {
-                    "按钮和文件只存历史 · 启用 F8 将独占该键，并自动输入到当前光标处".into()
+                    "按钮和文件只存历史 · 开启全局热键后会自动输入到当前光标处".into()
                 } else {
                     "就绪".into()
                 }
@@ -72,6 +75,9 @@ impl Render for Shell {
                 self.style
             ),
         );
+        if self.inputs.open {
+            return self.input_settings().into_any_element();
+        }
         if self.interactive {
             return self.workspace(cx).into_any_element();
         }
@@ -215,11 +221,18 @@ impl Render for Shell {
 }
 
 impl Shell {
-    fn button(&self, id: &'static str, label: &'static str, action: fn() -> Event) -> Button {
+    fn button(
+        &self,
+        id: &'static str,
+        label: impl Into<gpui_kit::SharedString>,
+        action: fn() -> Event,
+    ) -> Button {
         let tx = self.bus.clone();
-        Button::new(id).label(label).on_click(move |_, _, _| {
-            let _ = tx.try_send(action());
-        })
+        Button::new(id)
+            .label(label.into())
+            .on_click(move |_, _, _| {
+                let _ = tx.try_send(action());
+            })
     }
 
     fn entry(
@@ -313,6 +326,23 @@ impl Shell {
 
     fn workspace(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let busy = self.stage != Stage::Idle;
+        let label = self.inputs.label();
+        let loading = self.inputs.settings.is_none() || self.inputs.saving;
+        let toggle = format!(
+            "{} {}",
+            if self.hotkey { "关闭" } else { "启用" },
+            if label.chars().count() > 10 {
+                "热键"
+            } else {
+                &label
+            }
+        );
+        let settings = self
+            .button("input-settings", "输入设置", || {
+                Event::Inputs(crate::inputs::Action::Open)
+            })
+            .ghost()
+            .disabled(busy || self.inputs.saving);
         let primary = match self.stage {
             Stage::Idle => "开始听写",
             Stage::Active(Source::Button) => "结束并识别",
@@ -460,17 +490,16 @@ impl Shell {
                                     .items_center()
                                     .gap_2()
                                     .child(
+                                        settings,
+                                    )
+                                    .child(
                                         self.button(
-                                            "f8",
-                                            if self.hotkey {
-                                                "关闭 F8"
-                                            } else {
-                                                "启用 F8"
-                                            },
+                                            "hotkey",
+                                            toggle,
                                             || Event::EnableHotkey,
                                         )
                                         .ghost()
-                                        .disabled(busy),
+                                        .disabled(busy || loading),
                                     )
                                     .child(
                                         self.button("file", "导入 WAV", || Event::PickFile)
@@ -478,6 +507,7 @@ impl Shell {
                                     )
                                     .child(
                                         self.button("record", primary, || Event::Toggle)
+                                            .disabled(!busy && loading)
                                             .map(|b| if busy { b.danger() } else { b.primary() }),
                                     ),
                             ),
@@ -529,7 +559,7 @@ impl Shell {
                                         .child("听写结果会显示在这里"),
                                 )
                                 .child(div().text_sm().text_color(rgb(0x93a2bb)).child(
-                                    "按住 F8 说话，或点按开始、再按结束。文字写入识别完成时聚焦的输入框。",
+                                    format!("按住 {label} 说话，或点按开始、再按结束。文字写入识别完成时聚焦的输入框。"),
                                 )),
                         )
                     })

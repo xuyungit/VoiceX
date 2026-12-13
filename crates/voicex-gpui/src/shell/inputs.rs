@@ -1,0 +1,275 @@
+use super::*;
+use crate::{
+    audio::device::SYSTEM_DEFAULT_UID,
+    hotkey,
+    inputs::{Action, Edit},
+};
+
+fn section() -> gpui_kit::Div {
+    div()
+        .flex()
+        .flex_col()
+        .p_4()
+        .gap_3()
+        .rounded_xl()
+        .border_1()
+        .border_color(rgb(0x303e53))
+        .bg(rgb(0x202835))
+}
+
+fn line() -> gpui_kit::Div {
+    div().flex().items_center().justify_between().gap_2()
+}
+
+fn hint(text: impl Into<gpui_kit::SharedString>) -> gpui_kit::Div {
+    div().text_xs().text_color(rgb(0xa5b4cd)).child(text.into())
+}
+
+impl Shell {
+    fn edit(
+        &self,
+        id: impl Into<gpui_kit::ElementId>,
+        label: impl Into<gpui_kit::SharedString>,
+        edit: Edit,
+    ) -> Button {
+        let tx = self.bus.clone();
+        Button::new(id)
+            .label(label.into())
+            .on_click(move |_, _, _| {
+                let _ = tx.try_send(Event::Inputs(Action::Save(edit.clone())));
+            })
+    }
+
+    fn hotkey_section(&self, locked: bool) -> gpui_kit::Div {
+        let pane = &self.inputs;
+        let prefs = pane.settings.as_ref();
+        let capturing = pane.capture.is_some();
+        let label = if capturing {
+            "请按下热键…".into()
+        } else {
+            pane.label()
+        };
+        let controls = div()
+            .flex()
+            .gap_2()
+            .items_center()
+            .child(
+                div()
+                    .text_sm()
+                    .bg(rgb(0x151e2c))
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .text_color(rgb(0x9bcaff))
+                    .child(label),
+            )
+            .child(
+                self.button(
+                    "capture",
+                    if capturing { "取消" } else { "录制热键" },
+                    || Event::Inputs(Action::Capture),
+                )
+                .disabled(locked && !capturing),
+            )
+            .child(
+                self.edit("reset-key", "恢复 F8", Edit::Hotkey(None))
+                    .ghost()
+                    .disabled(
+                        locked || prefs.is_some_and(|s| s.binding == hotkey::default_binding()),
+                    ),
+            );
+        section()
+            .flex_shrink_0()
+            .child(
+                line()
+                    .child(
+                        div()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child("听写热键"),
+                    )
+                    .child(controls),
+            )
+            .child(hint(
+                "按下即录音。点按后松手继续录音，再按一次结束。按住达到阈值后，松手结束。",
+            ))
+            .when_some(prefs, |section, prefs| {
+                let ms = prefs.timing.hold_ms as u32;
+                let controls = div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        self.edit("shorter", "−", Edit::Hold(ms.saturating_sub(100).max(100)))
+                            .disabled(locked || ms <= 100),
+                    )
+                    .child(
+                        div()
+                            .w(px(90.))
+                            .text_center()
+                            .text_sm()
+                            .child(format!("{ms} ms")),
+                    )
+                    .child(
+                        self.edit("longer", "+", Edit::Hold(ms.saturating_add(100)))
+                            .disabled(locked),
+                    )
+                    .child(
+                        self.button("reset-hold", "恢复默认", || {
+                            let ms =
+                                voicex_core::settings::AppSettings::default().hold_threshold_ms;
+                            Event::Inputs(Action::Save(Edit::Hold(ms)))
+                        })
+                        .ghost()
+                        .disabled(locked),
+                    );
+                section.child(
+                    line()
+                        .child(div().text_sm().child("长按阈值"))
+                        .child(controls),
+                )
+            })
+    }
+
+    fn microphone_section(&self, locked: bool) -> gpui_kit::Div {
+        let p = &self.inputs;
+        let selected = p
+            .settings
+            .as_ref()
+            .and_then(|s| s.device.as_deref())
+            .unwrap_or(SYSTEM_DEFAULT_UID);
+        let meter = p.meter.as_ref().map(|level| level.read().0.activity);
+        let testing = meter.is_some();
+        let devices = p.devices.as_deref().unwrap_or_default();
+        let missing = selected != SYSTEM_DEFAULT_UID && !devices.iter().any(|d| d.uid == selected);
+        let buttons = devices.iter().enumerate().map(|(i, device)| {
+            let name = if device.is_default {
+                "跟随系统".into()
+            } else {
+                device.name.replace(" (Current Default)", " · 当前默认")
+            };
+            self.edit(
+                format!("device-{i}"),
+                name,
+                Edit::Device(device.uid.clone()),
+            )
+            .map(|b| {
+                if selected == device.uid {
+                    b.primary()
+                } else {
+                    b.secondary()
+                }
+            })
+            .disabled(locked || p.settings.is_none())
+        });
+        let levels = div()
+            .flex()
+            .flex_1()
+            .gap(px(3.))
+            .items_center()
+            .children((0..36).map(|i| {
+                let active = meter.unwrap_or(0.) * 36. > i as f32;
+                div().flex_1().h(px(12.)).rounded_sm().bg(rgb(if active {
+                    0x59d5aa
+                } else {
+                    0x38465b
+                }))
+            }));
+        let test = self
+            .button(
+                "test-input",
+                if testing {
+                    "停止测试"
+                } else {
+                    "测试电平"
+                },
+                || Event::Inputs(Action::Test),
+            )
+            .disabled(!testing && (locked || p.settings.is_none() || devices.len() <= 1));
+        let header = line()
+            .child(
+                div()
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .child("麦克风"),
+            )
+            .child(
+                self.button("refresh", "刷新设备", || Event::Inputs(Action::Refresh))
+                    .ghost()
+                    .disabled(locked || p.devices.is_none()),
+            );
+        section()
+            .flex_shrink_0()
+            .child(header)
+            .when(p.devices.is_none(), |d| d.child(hint("正在获取输入设备…")))
+            .when(p.devices.is_some() && devices.len() <= 1, |d| {
+                d.child(hint("未检测到麦克风，请连接设备后刷新。"))
+            })
+            .when(devices.len() > 1 && missing, |d| {
+                d.child(hint("指定设备当前不可用，将按原版规则使用系统默认设备。"))
+            })
+            .child(div().flex().flex_wrap().gap_2().children(buttons))
+            .child(line().child(test).child(levels))
+            .child(hint(
+                "只检测电平，不识别、不写入历史。离开此页或切换应用会停止测试。",
+            ))
+    }
+
+    pub(super) fn input_settings(&self) -> impl IntoElement + use<> {
+        let locked = self.stage != Stage::Idle || self.inputs.blocked();
+        let header = line()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        self.button("back", "‹ 返回听写", || Event::Inputs(Action::Back))
+                            .ghost(),
+                    )
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(gpui_kit::FontWeight::BOLD)
+                            .child("输入设置"),
+                    ),
+            )
+            .child(
+                self.button(
+                    "toggle",
+                    if self.hotkey {
+                        "关闭全局热键"
+                    } else {
+                        "启用全局热键"
+                    },
+                    || Event::EnableHotkey,
+                )
+                .disabled(locked || self.inputs.settings.is_none()),
+            );
+        div()
+            .size_full()
+            .p_5()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .bg(rgb(0x17191e))
+            .text_color(rgb(0xe8edf5))
+            .child(header)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .id("inputs-scroll")
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(self.hotkey_section(locked))
+                    .child(self.microphone_section(locked)),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(0xaccfff))
+                    .child(self.status.clone()),
+            )
+    }
+}

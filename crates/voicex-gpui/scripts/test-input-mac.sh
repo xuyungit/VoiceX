@@ -32,11 +32,11 @@ LAB_EDITOR_PID="$receiver" HOME="$dir" "$app" --hidden --input-test > "$dir/lab.
 lab=$!
 for i in {1..60}; do
   trace=("$dir/Library/Application Support/com.voicex.gpui-lab"/trace-*-"$lab".tsv)
-  if [[ -f "$trace" ]] && grep -q 'exclusive_f8 true' "$trace"; then break; fi
+  if [[ -f "$trace" ]] && grep -q 'exclusive_hotkey true' "$trace"; then break; fi
   if ! kill -0 "$lab" 2>/dev/null; then wait "$lab"; exit 1; fi
   sleep 0.1
 done
-grep -q 'exclusive_f8 true' "$trace"
+grep -q 'exclusive_hotkey true' "$trace"
 "$dir/editor" source "$dir" "$gesture" &
 source_pid=$!
 result=0

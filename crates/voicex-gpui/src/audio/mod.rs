@@ -1,3 +1,6 @@
+#[path = "../../../../src-tauri/src/audio/device.rs"]
+#[allow(dead_code)]
+pub mod device;
 pub mod meter;
 use voicex_core::local_asr::Audio;
 #[cfg(windows)]
@@ -9,7 +12,7 @@ mod spectrum;
 use crate::{Bus, Event, gesture::COUNTDOWN_THRESHOLD_SECS, trace};
 use cpal::{
     SampleFormat, Stream,
-    traits::{DeviceTrait, HostTrait, StreamTrait},
+    traits::{DeviceTrait, StreamTrait},
 };
 use crossbeam_channel::{Receiver, Sender, select_biased};
 use meter::{MeterSnapshot, RecordingLevelMeter, Signal};
@@ -35,7 +38,7 @@ impl Levels {
     }
 }
 pub enum Command {
-    Start(u64, Levels, Option<u32>),
+    Start(u64, Levels, Option<u32>, Option<String>),
     Finish(u64),
     Stop(u64),
     Quit,
@@ -46,17 +49,18 @@ enum Input {
     Fault(String),
 }
 
-fn open(tx: Sender<Input>, id: u64) -> anyhow::Result<(Stream, u32)> {
-    let dev = cpal::default_host()
-        .default_input_device()
-        .ok_or_else(|| anyhow::anyhow!("未检测到输入设备"))?;
+fn open(tx: Sender<Input>, id: u64, uid: Option<&str>) -> anyhow::Result<(Stream, u32)> {
+    let dev = device::AudioInputDeviceManager::resolve_device(uid).map_err(|err| match err {
+        device::AudioCaptureError::NoDevice => anyhow::anyhow!("未检测到输入设备"),
+        _ => anyhow::anyhow!("{err}"),
+    })?;
     let supported = dev.default_input_config()?;
     let rate = supported.sample_rate();
     let channels = supported.channels() as usize;
     let format = supported.sample_format();
     trace::mark(
         id,
-        format!("device default rate={rate} channels={channels} {format:?}"),
+        format!("device rate={rate} channels={channels} {format:?}"),
     );
     let config: cpal::StreamConfig = supported.into();
     #[cfg(windows)]
@@ -264,8 +268,15 @@ pub fn worker(bus: Bus) -> Sender<Command> {
         let mut next = None;
         while let Some(cmd) = next.take().or_else(|| rx.recv().ok()) {
             match cmd {
-                Command::Start(id, levels, limit_seconds) => {
-                    let result = record(open, id, levels, limit_seconds, &rx, &bus);
+                Command::Start(id, levels, limit_seconds, uid) => {
+                    let result = record(
+                        |tx, id| open(tx, id, uid.as_deref()),
+                        id,
+                        levels,
+                        limit_seconds,
+                        &rx,
+                        &bus,
+                    );
                     trace::mark(id, "stream_dropped");
                     match result {
                         Ok(cmd) => next = Some(cmd),

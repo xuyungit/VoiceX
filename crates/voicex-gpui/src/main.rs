@@ -1,7 +1,9 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod audio;
 mod dictation;
+mod hotkey;
 mod hud;
+mod inputs;
 mod output;
 use output as input_host;
 #[path = "../../../src-tauri/src/foreground_app.rs"]
@@ -80,7 +82,9 @@ enum Event {
     CopyLatest,
     GlobalEscape,
     LoadedStyle(String),
-    LoadedTiming(session::Timing),
+    Inputs(inputs::Action),
+    InputSaved(Result<inputs::Settings, String>),
+    HotkeyRecorded(u64, Option<hotkey::Binding>),
     StorageError(String),
     DictationReleased,
     Show,
@@ -119,14 +123,14 @@ struct Lab {
     jobs: Option<crossbeam_channel::Sender<Job>>,
     workers: usize,
     hook_installed: bool,
-    hotkey: session::Hotkey,
+    hotkey: hotkey::Hotkey,
     style_changed: bool,
     testing: bool,
     test_audio: Option<PathBuf>,
     replay: Option<Arc<AtomicBool>>,
     style: Style,
     target: Option<(u32, usize)>,
-    timing: session::Timing,
+    start_hotkey: bool,
     dictation_key: Option<session::DictationKey>,
 }
 impl Lab {
@@ -135,6 +139,9 @@ impl Lab {
             s.status = text.into();
             s.style = self.style;
             s.stage = self.session.stage();
+            if s.stage != Stage::Active(Source::Meter) {
+                s.inputs.meter = None;
+            }
             s.hotkey = self.hotkey.enabled();
             cx.notify();
         });
@@ -163,6 +170,24 @@ impl Lab {
     }
     fn start(&mut self, at: Instant, source: Source, cx: &mut App) -> anyhow::Result<()> {
         let live = source.uses_microphone() && self.test_audio.is_none();
+        if source == Source::Hold
+            && self.session.stage() == Stage::Active(Source::Meter)
+            && self.jobs.is_some()
+        {
+            self.stop(self.session.epoch(), cx)?;
+        }
+        let pane = &self.shell.read(cx).inputs;
+        if pane.blocked() || (source.keeps_samples() && pane.settings.is_none()) {
+            return Ok(());
+        }
+        let prefs = pane.settings.as_ref();
+        let device = prefs.and_then(|p| p.device.clone());
+        let limit = prefs
+            .filter(|_| source.keeps_samples())
+            .map(|p| p.timing.seconds);
+        let hold = prefs
+            .filter(|_| source == Source::Hold)
+            .map(|p| p.timing.hold_ms);
         if !matches!(
             self.session.stage(),
             Stage::Idle | Stage::Active(Source::Preview)
@@ -199,15 +224,12 @@ impl Lab {
         );
         self.target = platform::target();
         trace::mark(id, format!("target {:?}", self.target));
-        self.dictation_key = (source == Source::Hold).then(|| {
-            let delay = self
-                .timing
-                .hold_ms
-                .saturating_sub(at.elapsed().as_millis() as u64);
+        self.dictation_key = hold.map(|hold_ms| {
+            let delay = hold_ms.saturating_sub(at.elapsed().as_millis() as u64);
             self.later(delay, Event::HoldThreshold(id), cx);
-            session::DictationKey::new(at, self.timing.hold_ms)
+            session::DictationKey::new(at, hold_ms)
         });
-        if source == Source::Meter && self.target.is_none() {
+        if source == Source::Meter && self.jobs.is_none() && self.target.is_none() {
             self.session.end(id);
             self.clear_hud(id, cx)?;
             self.status("无法读取前台目标，录音未启动", cx);
@@ -244,11 +266,16 @@ impl Lab {
             (view.levels.clone(), st.enter_at)
         })?;
         if live {
-            self.status("正在打开默认输入设备", cx);
-            let limit = source.keeps_samples().then_some(self.timing.seconds);
-            self.worker.send(Command::Start(id, levels, limit))?;
+            if source == Source::Meter && self.jobs.is_some() {
+                self.shell
+                    .update(cx, |s, _| s.inputs.meter = Some(levels.clone()));
+                self.later(50, Event::Inputs(inputs::Action::Tick(id)), cx);
+            }
+            self.status("正在打开输入设备", cx);
+            self.worker
+                .send(Command::Start(id, levels, limit, device))?;
         } else if source == Source::Hold {
-            self.status("正在测试 F8 · 合成音频", cx);
+            self.status("正在测试热键 · 合成音频", cx);
         } else if source == Source::File {
             self.status("正在本机识别文件", cx);
         } else {
@@ -374,9 +401,11 @@ impl Lab {
             Event::Show => self.main.update(cx, |_, w, cx| {
                 platform::window::show_window_from_tray(w, cx)
             })?,
-            Event::Hide => self
-                .main
-                .update(cx, |_, w, _| platform::window::hide_window_to_tray(w))?,
+            Event::Hide => {
+                self.input_action(inputs::Action::Blur, cx)?;
+                self.main
+                    .update(cx, |_, w, _| platform::window::hide_window_to_tray(w))?;
+            }
             Event::Scroll(tick) => self.main.update(cx, |_, w, cx| {
                 self.shell.update(cx, |s, cx| {
                     s.advance(tick);
@@ -384,7 +413,9 @@ impl Lab {
                 });
                 w.refresh();
             })?,
-            Event::LoadedTiming(timing) => self.timing = timing,
+            Event::Inputs(action) => self.input_action(action, cx)?,
+            Event::InputSaved(result) => self.settings_saved(result, cx),
+            Event::HotkeyRecorded(id, cfg) => self.captured(id, cfg, cx)?,
             Event::LoadedStyle(value) if !self.style_changed => {
                 if value == "classic" || value == "enhanced" {
                     self.style = if value == "classic" {
@@ -419,35 +450,7 @@ impl Lab {
             }
             Event::Preview => self.start(Instant::now(), Source::Preview, cx)?,
             Event::Probe => self.start(Instant::now(), Source::Meter, cx)?,
-            Event::EnableHotkey => {
-                if !self.hotkey.enabled() && platform::production_running() {
-                    self.status("请从托盘退出正式版 VoiceX 后再启用 F8", cx);
-                } else if self.session.stage() == Stage::Idle {
-                    if !self.hook_installed {
-                        #[cfg(target_os = "macos")]
-                        if !platform::macos::accessibility_allowed() {
-                            self.status("请在「辅助功能」中允许 VoiceX Lab，重启后再启用 F8", cx);
-                            if !self.testing {
-                                cx.open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
-                            }
-                            return Ok(false);
-                        }
-                        self.hook_installed =
-                            session::install(self.bus.clone(), self.hotkey.clone(), true);
-                    }
-                    self.hotkey
-                        .enable(self.hook_installed && !self.hotkey.enabled());
-                    trace::mark(0, format!("exclusive_f8 {}", self.hotkey.enabled()));
-                    self.status(
-                        if self.hotkey.enabled() {
-                            "已独占 F8 · 按住说话，或点按开始、再按结束 · Esc 取消"
-                        } else {
-                            "F8 已关闭"
-                        },
-                        cx,
-                    );
-                }
-            }
+            Event::EnableHotkey => self.toggle_hotkey(cx),
             Event::Press(at)
                 if self.session.stage() == Stage::Active(Source::Hold)
                     && let Some(key) = &mut self.dictation_key =>
@@ -613,6 +616,9 @@ impl Lab {
                 });
             }
             Event::GlobalEscape if !self.hotkey.enabled() => (),
+            Event::Cancel if self.shell.read(cx).inputs.capture.is_some() => {
+                self.cancel_capture(cx)
+            }
             Event::Cancel | Event::GlobalEscape if self.session.stage() != Stage::Idle => {
                 trace::mark(id, "cancel");
                 self.stop(id, cx)?;
@@ -633,6 +639,7 @@ impl Lab {
             }
             #[cfg(target_os = "macos")]
             Event::HookInterrupted(recovered) => {
+                self.cancel_capture(cx);
                 if !recovered {
                     self.hotkey.enable(false);
                 }
@@ -641,7 +648,7 @@ impl Lab {
                 }
                 self.status(
                     if recovered {
-                        "监听已恢复，请重新按 F8"
+                        "监听已恢复，请重新按热键"
                     } else {
                         "热键监听中断，请重启 Lab"
                     },
@@ -649,6 +656,7 @@ impl Lab {
                 );
             }
             Event::HookError(reason) => {
+                self.cancel_capture(cx);
                 trace::mark(id, "hook_failed");
                 self.hotkey.enable(false);
                 self.hook_installed = false;
@@ -943,11 +951,21 @@ fn main() -> anyhow::Result<()> {
             },
             cx,
             move |w, cx| {
-                w.on_window_should_close(cx, |w, _| {
+                let closing = tx.clone();
+                w.on_window_should_close(cx, move |w, _| {
+                    let _ = closing.try_send(Event::Inputs(inputs::Action::Blur));
                     platform::window::hide_window_to_tray(w);
                     false
                 });
-                cx.new(|_| Shell::new(tx, live, interactive))
+                cx.new(|cx| {
+                    cx.observe_window_activation(w, |s: &mut Shell, w, _| {
+                        if s.inputs.open && !w.is_window_active() {
+                            let _ = s.bus.try_send(Event::Inputs(inputs::Action::Blur));
+                        }
+                    })
+                    .detach();
+                    Shell::new(tx, live, interactive)
+                })
             },
         );
         cx.spawn(async move |cx| {
@@ -1001,7 +1019,7 @@ fn main() -> anyhow::Result<()> {
                     testing,
                     test_audio: test_editor.map(|(_, path)| path),
                     hook_installed: live,
-                    hotkey: session::Hotkey::default(),
+                    hotkey: hotkey::Hotkey::default(),
                     style_changed: false,
                     main,
                     shell,
@@ -1012,15 +1030,12 @@ fn main() -> anyhow::Result<()> {
                     replay: None,
                     style: Style::Enhanced,
                     target: None,
-                    timing: session::Timing::from(&voicex_core::settings::AppSettings::default()),
+                    start_hotkey,
                     dictation_key: None,
                 };
                 if live {
                     lab.hotkey.enable(true);
-                    session::install(bus.clone(), lab.hotkey.clone(), false);
-                }
-                if start_hotkey {
-                    let _ = bus.try_send(Event::EnableHotkey);
+                    hotkey::install(bus.clone(), lab.hotkey.clone(), false);
                 }
                 if let Some(path) = test_speech {
                     let _ = bus.try_send(Event::Import(path));

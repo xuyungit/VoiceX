@@ -1,0 +1,278 @@
+//! Lab input settings. The worker commits one field at a time against the
+//! current database row. Activate a new binding only after a successful save.
+use crate::{
+    Event, Lab,
+    audio::{
+        Levels,
+        device::{AudioDevice, AudioInputDeviceManager},
+    },
+    dictation::Job,
+    hotkey::{self, Binding},
+    platform,
+    session::Timing,
+    trace,
+};
+use gpui_kit::App;
+use std::time::Instant;
+use voicex_core::{
+    dictation::{Source, Stage},
+    settings::AppSettings,
+};
+
+pub struct Settings {
+    pub timing: Timing,
+    pub binding: Binding,
+    pub device: Option<String>,
+}
+impl TryFrom<&AppSettings> for Settings {
+    type Error = String;
+    fn try_from(value: &AppSettings) -> Result<Self, String> {
+        let binding = match &value.hotkey_config {
+            None => hotkey::default_binding(),
+            Some(raw) => Binding::from_storage(raw)
+                .filter(supported)
+                .ok_or("无法读取听写热键，请恢复 F8")?,
+        };
+        Ok(Self {
+            timing: value.into(),
+            binding,
+            device: value.input_device_uid.clone(),
+        })
+    }
+}
+fn supported(cfg: &Binding) -> bool {
+    // The original Key 0 lacks a distinct physical identity. Esc cancels.
+    !matches!(cfg.key_code, 0 | 53)
+}
+
+#[derive(Clone)]
+pub enum Edit {
+    Hotkey(Option<Binding>),
+    Hold(u32),
+    Device(String),
+}
+impl Edit {
+    pub fn apply(self, settings: &mut AppSettings) {
+        match self {
+            Self::Hotkey(value) => settings.hotkey_config = value.map(|k| k.to_storage()),
+            Self::Hold(ms) => settings.hold_threshold_ms = ms,
+            Self::Device(uid) => settings.input_device_uid = Some(uid),
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Panel {
+    pub open: bool,
+    pub saving: bool,
+    pub settings: Option<Settings>,
+    pub devices: Option<Vec<AudioDevice>>,
+    pub meter: Option<Levels>,
+    pub capture: Option<u64>,
+    next_capture: u64,
+    device_request: u64,
+}
+impl Panel {
+    pub fn label(&self) -> String {
+        self.settings
+            .as_ref()
+            .map_or_else(|| "热键".into(), |s| hotkey::label(&s.binding))
+    }
+    pub fn blocked(&self) -> bool {
+        self.saving || self.capture.is_some()
+    }
+}
+
+pub enum Action {
+    Open,
+    Back,
+    Blur,
+    Refresh,
+    Devices(u64, Vec<AudioDevice>),
+    Capture,
+    Timeout(u64),
+    Save(Edit),
+    Test,
+    Tick(u64),
+}
+
+impl Lab {
+    fn ensure_hook(&mut self, cx: &mut App) -> bool {
+        if platform::production_running() {
+            self.status("请先从托盘退出正式版 VoiceX，再使用全局热键", cx);
+            return false;
+        }
+        if !self.hook_installed {
+            #[cfg(target_os = "macos")]
+            if !platform::macos::accessibility_allowed() {
+                self.status("请在「辅助功能」中允许 VoiceX Lab，重启后再使用热键", cx);
+                if !self.testing {
+                    cx.open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
+                }
+                return false;
+            }
+            self.hook_installed = hotkey::install(self.bus.clone(), self.hotkey.clone(), true);
+        }
+        self.hook_installed
+    }
+    pub fn toggle_hotkey(&mut self, cx: &mut App) {
+        let pane = &self.shell.read(cx).inputs;
+        if self.session.stage() != Stage::Idle || pane.blocked() || pane.settings.is_none() {
+            return;
+        }
+        let name = pane.label();
+        let enable = !self.hotkey.enabled();
+        if enable && !self.ensure_hook(cx) {
+            return;
+        }
+        self.hotkey.enable(enable);
+        trace::mark(0, format!("exclusive_hotkey {enable}"));
+        self.status(
+            if enable {
+                format!("已独占 {name} · 按住说话，或点按开始、再按结束 · Esc 取消")
+            } else {
+                format!("{name} 已关闭")
+            },
+            cx,
+        );
+    }
+    pub fn settings_saved(&mut self, result: Result<Settings, String>, cx: &mut App) {
+        let saving = self.shell.read(cx).inputs.saving;
+        let settings = match result {
+            Ok(settings) => settings,
+            Err(error) => {
+                self.shell.update(cx, |s, _| s.inputs.saving = false);
+                self.status(format!("输入设置未生效 · {error}"), cx);
+                return;
+            }
+        };
+        self.hotkey.bind(settings.binding.clone());
+        self.shell.update(cx, |s, cx| {
+            s.inputs.settings = Some(settings);
+            s.inputs.saving = false;
+            cx.notify();
+        });
+        if saving && self.session.stage() == Stage::Idle {
+            let name = self.shell.read(cx).inputs.label();
+            self.status(
+                if self.hotkey.enabled() {
+                    format!("已保存 · 正在使用 {name}")
+                } else {
+                    format!("已保存 · 启用 {name} 后可在其他应用听写")
+                },
+                cx,
+            );
+        }
+        if std::mem::take(&mut self.start_hotkey) {
+            self.toggle_hotkey(cx);
+        }
+    }
+    pub fn cancel_capture(&self, cx: &mut App) {
+        if self.shell.read(cx).inputs.capture.is_some() {
+            self.hotkey.capture(None);
+            self.shell.update(cx, |s, cx| {
+                s.inputs.capture = None;
+                cx.notify();
+            });
+            self.status("已取消热键录制", cx);
+        }
+    }
+    pub fn captured(
+        &mut self,
+        id: u64,
+        config: Option<Binding>,
+        cx: &mut App,
+    ) -> anyhow::Result<()> {
+        if self.shell.read(cx).inputs.capture != Some(id) {
+            return Ok(());
+        }
+        self.cancel_capture(cx);
+        if let Some(cfg) = config {
+            if supported(&cfg) {
+                self.input_action(Action::Save(Edit::Hotkey(Some(cfg))), cx)?;
+            } else {
+                self.status("这个按键无法单独识别，请重新录制", cx);
+            }
+        }
+        Ok(())
+    }
+    pub fn input_action(&mut self, action: Action, cx: &mut App) -> anyhow::Result<()> {
+        use Action::*;
+        let stage = self.session.stage();
+        let id = self.session.epoch();
+        let pane = &self.shell.read(cx).inputs;
+        let idle = stage == Stage::Idle && !pane.blocked();
+        match action {
+            Open | Refresh if idle => {
+                let request = self.shell.update(cx, |s, cx| {
+                    s.inputs.open = true;
+                    s.inputs.devices = None;
+                    s.inputs.device_request += 1;
+                    cx.notify();
+                    s.inputs.device_request
+                });
+                let bus = self.bus.clone();
+                std::thread::spawn(move || {
+                    let devices = AudioInputDeviceManager::get_devices();
+                    let _ = bus.try_send(Event::Inputs(Devices(request, devices)));
+                });
+            }
+            Devices(request, list) if pane.open && pane.device_request == request => {
+                self.shell.update(cx, |s, cx| {
+                    s.inputs.devices = Some(list);
+                    cx.notify();
+                })
+            }
+            Back | Blur => {
+                let close = matches!(action, Back);
+                self.cancel_capture(cx);
+                if stage == Stage::Active(Source::Meter) && self.jobs.is_some() {
+                    self.stop(id, cx)?;
+                }
+                if close {
+                    self.shell.update(cx, |s, cx| {
+                        s.inputs.open = false;
+                        cx.notify();
+                    });
+                }
+            }
+            Capture if pane.capture.is_some() => self.cancel_capture(cx),
+            Capture if idle && pane.open => {
+                if !self.ensure_hook(cx) {
+                    return Ok(());
+                }
+                let request = self.shell.update(cx, |s, cx| {
+                    s.inputs.next_capture += 1;
+                    s.inputs.capture = Some(s.inputs.next_capture);
+                    cx.notify();
+                    s.inputs.next_capture
+                });
+                self.hotkey.capture(Some(request));
+                self.later(15000, Event::Inputs(Timeout(request)), cx);
+                self.status("按下想使用的热键或组合键，松开保存 · Esc 取消", cx);
+            }
+            Timeout(request) if pane.capture == Some(request) => {
+                self.cancel_capture(cx);
+                self.status("热键录制超时，保留原设置", cx);
+            }
+            Save(edit) if idle && pane.open => {
+                if let Some(jobs) = &self.jobs {
+                    jobs.send(Job::SetInput(edit))?;
+                    self.shell.update(cx, |s, cx| {
+                        s.inputs.saving = true;
+                        cx.notify();
+                    });
+                    self.status("正在保存输入设置", cx);
+                }
+            }
+            Test if pane.open && stage == Stage::Active(Source::Meter) => self.stop(id, cx)?,
+            Test if pane.open && idle => self.start(Instant::now(), Source::Meter, cx)?,
+            Tick(seq) if seq == id && pane.open && stage == Stage::Active(Source::Meter) => {
+                self.shell.update(cx, |_, cx| cx.notify());
+                self.later(50, Event::Inputs(Tick(id)), cx);
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+}
