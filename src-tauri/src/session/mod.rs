@@ -23,12 +23,11 @@ use crate::{
     services::{
         audio_manager::AudioManager, countdown_service::CountdownService, hud_service::HudService,
     },
-    state::{AppState, HotkeySessionState},
+    state::{gesture, AppState, HotkeySessionState},
 };
 
 const FINALIZE_HIDE_DELAY_MS: u64 = 1200;
 const ERROR_HIDE_DELAY_MS: u64 = 2500;
-const COUNTDOWN_THRESHOLD_SECS: u64 = 30;
 const ASR_FINAL_WAIT_MS: u64 = 15_000;
 const AUDIO_INPUT_START_TIMEOUT: Duration = Duration::from_secs(5);
 const ASR_STARTUP_RETRY_MAX_ATTEMPTS: u32 = 3;
@@ -752,7 +751,7 @@ impl SessionController {
             countdown.start(
                 total_secs,
                 move |remaining| {
-                    if remaining as u64 <= COUNTDOWN_THRESHOLD_SECS {
+                    if remaining <= gesture::COUNTDOWN_THRESHOLD_SECS {
                         controller_tick.send_message(SessionMessage::RecordingCountdownTick {
                             audio_epoch,
                             remaining,
@@ -1007,11 +1006,7 @@ impl SessionController {
             .session_asr()
             .and_then(crate::asr::AsrConfig::max_recording_minutes_limit);
 
-        match provider_limit {
-            Some(limit) if user_limit == 0 => limit,
-            Some(limit) => user_limit.min(limit),
-            None => user_limit,
-        }
+        gesture::recording_minutes(user_limit, provider_limit)
     }
 
     fn schedule_asr_startup_retry(&self, retry_count: u32) {

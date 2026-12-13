@@ -9,28 +9,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Recording session state
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub enum HotkeySessionState {
-    Idle,
-    Pending,
-    PushToTalk,
-    HandsFree,
-    Finalizing,
-}
-
-impl Default for HotkeySessionState {
-    fn default() -> Self {
-        Self::Idle
-    }
-}
-
-/// Recording style
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub enum RecordingStyle {
-    PushToTalk,
-    HandsFree,
-}
+pub(crate) mod gesture;
+use gesture::{PressState, Release};
+pub use gesture::{HotkeySessionState, RecordingStyle};
 
 /// Processing intent for the current session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,8 +95,7 @@ pub struct AppState {
     pub(crate) terminal_asr_failure: Option<AsrFailure>,
 
     // Control flags
-    is_hotkey_down: bool,
-    hands_free_stop_armed: bool,
+    press: PressState,
 
     // Configuration
     pub(crate) hold_threshold_ms: u64,
@@ -145,9 +125,7 @@ pub struct AppState {
     pub(crate) double_tap_window_ms: u64,
 
     // Gesture runtime
-    pub(crate) gesture_press_started_at: Option<Instant>,
     pub(crate) double_tap_upgrade_deadline: Option<Instant>,
-    pub(crate) pending_translation_upgrade: bool,
 }
 
 impl AppState {
@@ -177,8 +155,7 @@ impl AppState {
             session_target_app: None,
             terminal_error_message: None,
             terminal_asr_failure: None,
-            is_hotkey_down: false,
-            hands_free_stop_armed: false,
+            press: PressState::Up,
             hold_threshold_ms: 1000,
             max_recording_minutes: 5,
             max_recording_countdown: None,
@@ -200,9 +177,7 @@ impl AppState {
             translation_enabled: true,
             translation_trigger_mode: TranslationTriggerMode::DoubleTap,
             double_tap_window_ms: 400,
-            gesture_press_started_at: None,
             double_tap_upgrade_deadline: None,
-            pending_translation_upgrade: false,
         }
     }
 
@@ -252,56 +227,40 @@ impl AppState {
             return;
         }
 
-        self.is_hotkey_down = true;
-        self.gesture_press_started_at = Some(now);
+        self.press = PressState::down(self.session_state, now, self.should_upgrade_to_translate(now));
 
-        match self.session_state {
-            HotkeySessionState::Idle => {
-                self.session_id = Some(uuid::Uuid::new_v4());
-                self.session_record_id = Some(uuid::Uuid::new_v4());
-                self.session_state = HotkeySessionState::Pending;
-                self.hands_free_stop_armed = false;
-                self.recording_style = None;
-                self.intent = ProcessingIntent::Assistant;
-                self.is_recording = true;
-                self.session_start = Some(now);
-                self.audio_capture_started = false;
-                self.session_audio_path = None;
-                self.session_refinement_audio_path = None;
-                self.session_duration_ms = None;
-                self.session_sample_rate = None;
-                self.session_channels = None;
-                self.session_final_text.clear();
-                self.transcript_text.clear();
-                self.terminal_error_message = None;
-                self.terminal_asr_failure = None;
-                self.session_target_app = None;
-                self.max_recording_countdown = None;
-                self.final_injected = false;
-                self.has_final_result = false;
-                self.double_tap_upgrade_deadline = None;
-                self.pending_translation_upgrade = false;
-                self.asr_received_event = false;
-                self.asr_startup_retry_count = 0;
-                self.asr_reconnect_retry_count = 0;
-                self.asr_reconnect_in_progress = false;
-                self.asr_reconnect_prefix_text.clear();
-                self.asr_refinement_in_progress = false;
-                self.asr_refinement_done = false;
-                self.refinement_fallback_notice = None;
-                self.active_asr_refinement_provider = None;
-                // TODO: Start recording and schedule hold threshold check
-            }
-            HotkeySessionState::HandsFree => {
-                if self.should_upgrade_to_translate(now) {
-                    self.pending_translation_upgrade = true;
-                    self.hands_free_stop_armed = false;
-                } else {
-                    self.pending_translation_upgrade = false;
-                    self.hands_free_stop_armed = true;
-                }
-            }
-            _ => {}
+        if self.session_state == HotkeySessionState::Idle {
+            self.session_id = Some(uuid::Uuid::new_v4());
+            self.session_record_id = Some(uuid::Uuid::new_v4());
+            self.session_state = HotkeySessionState::Pending;
+            self.recording_style = None;
+            self.intent = ProcessingIntent::Assistant;
+            self.is_recording = true;
+            self.session_start = Some(now);
+            self.audio_capture_started = false;
+            self.session_audio_path = None;
+            self.session_refinement_audio_path = None;
+            self.session_duration_ms = None;
+            self.session_sample_rate = None;
+            self.session_channels = None;
+            self.session_final_text.clear();
+            self.transcript_text.clear();
+            self.terminal_error_message = None;
+            self.terminal_asr_failure = None;
+            self.session_target_app = None;
+            self.max_recording_countdown = None;
+            self.final_injected = false;
+            self.has_final_result = false;
+            self.double_tap_upgrade_deadline = None;
+            self.asr_received_event = false;
+            self.asr_startup_retry_count = 0;
+            self.asr_reconnect_retry_count = 0;
+            self.asr_reconnect_in_progress = false;
+            self.asr_reconnect_prefix_text.clear();
+            self.asr_refinement_in_progress = false;
+            self.asr_refinement_done = false;
+            self.refinement_fallback_notice = None;
+            self.active_asr_refinement_provider = None;
         }
     }
 
@@ -313,50 +272,23 @@ impl AppState {
     pub fn handle_hotkey_released_at(&mut self, now: Instant) {
         log::debug!("handle_hotkey_released: state={:?}", self.session_state);
 
-        self.is_hotkey_down = false;
-        let press_duration_ms = self
-            .gesture_press_started_at
-            .take()
-            .map(|start| now.saturating_duration_since(start).as_millis() as u64)
-            .unwrap_or(0);
-
-        match self.session_state {
-            HotkeySessionState::Pending => {
-                // Short press -> Hands-free mode
-                self.transition_to_hands_free(now);
+        match self
+            .press
+            .release(self.session_state, now, self.hold_threshold_ms)
+        {
+            Release::HandsFree => self.transition_to_hands_free(now),
+            Release::Finish => self.transition_to_finalizing(),
+            Release::Translate => {
+                self.intent = ProcessingIntent::TranslateEn;
+                self.double_tap_upgrade_deadline = None;
             }
-            HotkeySessionState::PushToTalk => {
-                self.transition_to_finalizing();
-            }
-            HotkeySessionState::HandsFree => {
-                if self.pending_translation_upgrade {
-                    let is_short_press = press_duration_ms < self.hold_threshold_ms;
-                    if is_short_press {
-                        self.intent = ProcessingIntent::TranslateEn;
-                        self.pending_translation_upgrade = false;
-                        self.hands_free_stop_armed = false;
-                        self.double_tap_upgrade_deadline = None;
-                        return;
-                    }
-                    self.pending_translation_upgrade = false;
-                    // Fallback: a long second press inside the double-tap window
-                    // should behave like a normal stop, not a no-op.
-                    self.hands_free_stop_armed = true;
-                }
-
-                if self.hands_free_stop_armed {
-                    self.transition_to_finalizing();
-                } else {
-                    self.hands_free_stop_armed = false;
-                }
-            }
-            _ => {}
+            Release::Ignore => {}
         }
     }
 
     /// Called when hold threshold is reached (long press)
     pub fn on_hold_threshold_reached(&mut self) {
-        if self.session_state == HotkeySessionState::Pending && self.is_hotkey_down {
+        if self.press.held_in(self.session_state) {
             self.transition_to_push_to_talk();
         }
     }
@@ -365,8 +297,6 @@ impl AppState {
         log::info!("Transitioning to PushToTalk mode");
         self.session_state = HotkeySessionState::PushToTalk;
         self.recording_style = Some(RecordingStyle::PushToTalk);
-        self.hands_free_stop_armed = false;
-        self.pending_translation_upgrade = false;
         self.double_tap_upgrade_deadline = None;
         self.is_recording = true;
     }
@@ -375,8 +305,6 @@ impl AppState {
         log::info!("Transitioning to HandsFree mode");
         self.session_state = HotkeySessionState::HandsFree;
         self.recording_style = Some(RecordingStyle::HandsFree);
-        self.hands_free_stop_armed = false;
-        self.pending_translation_upgrade = false;
         if self.can_open_double_tap_window() {
             self.double_tap_upgrade_deadline =
                 Some(now + Duration::from_millis(self.double_tap_window_ms));
@@ -389,9 +317,7 @@ impl AppState {
     pub fn transition_to_finalizing(&mut self) {
         log::info!("Transitioning to Finalizing");
         self.session_state = HotkeySessionState::Finalizing;
-        self.is_hotkey_down = false;
-        self.hands_free_stop_armed = false;
-        self.pending_translation_upgrade = false;
+        self.press = PressState::Up;
         self.double_tap_upgrade_deadline = None;
         self.is_recording = false;
         self.max_recording_countdown = None;
@@ -444,8 +370,7 @@ impl AppState {
         self.session_target_app = None;
         self.terminal_error_message = None;
         self.terminal_asr_failure = None;
-        self.is_hotkey_down = false;
-        self.hands_free_stop_armed = false;
+        self.press = PressState::Up;
         self.max_recording_countdown = None;
         self.final_injected = false;
         self.has_final_result = false;
@@ -460,9 +385,7 @@ impl AppState {
         self.asr_refinement_done = false;
         self.refinement_fallback_notice = None;
         self.active_asr_refinement_provider = None;
-        self.gesture_press_started_at = None;
         self.double_tap_upgrade_deadline = None;
-        self.pending_translation_upgrade = false;
     }
 }
 

@@ -176,12 +176,7 @@ impl HistoryService {
         corrected: bool,
     ) -> String {
         match (intent, recording_style) {
-            (ProcessingIntent::Assistant, Some(RecordingStyle::PushToTalk)) => {
-                "assistant_push_to_talk".to_string()
-            }
-            (ProcessingIntent::Assistant, Some(RecordingStyle::HandsFree)) => {
-                "assistant_hands_free".to_string()
-            }
+            (ProcessingIntent::Assistant, Some(style)) => style.assistant_mode().to_string(),
             (ProcessingIntent::TranslateEn, Some(RecordingStyle::HandsFree)) => {
                 "translate_en_hands_free".to_string()
             }
