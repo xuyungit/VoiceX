@@ -11,7 +11,9 @@ use std::ptr::{null, null_mut};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows_sys::Win32::Foundation::{
+    GetLastError, GlobalFree, SetLastError, HANDLE, HGLOBAL, HWND,
+};
 use windows_sys::Win32::Graphics::Gdi::{
     DeleteEnhMetaFile, GetEnhMetaFileBits, SetEnhMetaFileBits,
 };
@@ -375,11 +377,14 @@ impl ClipboardSnapshot {
             limit,
             || started.elapsed(),
             |format, remaining| {
-                let handle = clipboard
-                    .data_handle(format)
-                    .ok_or_else(|| format!("unreadable format {}", format_name(format)))?;
+                // A NULL result can leave the previous thread error intact.
+                unsafe { SetLastError(0) };
+                let Some(handle) = clipboard.data_handle(format) else {
+                    let error = unsafe { GetLastError() };
+                    return super::missing_format(&format_name(format), error);
+                };
                 if format != cf::ENHMETAFILE {
-                    return unsafe { copy_global(handle, remaining) };
+                    return unsafe { copy_global(handle, remaining) }.map(Some);
                 }
                 let size = unsafe { GetEnhMetaFileBits(handle, 0, null_mut()) };
                 if size == 0 {
@@ -392,7 +397,7 @@ impl ClipboardSnapshot {
                 if unsafe { GetEnhMetaFileBits(handle, size, bits.as_mut_ptr()) } != size {
                     return Err("incomplete enhanced metafile".into());
                 }
-                Ok(bits)
+                Ok(Some(bits))
             },
         )
     }

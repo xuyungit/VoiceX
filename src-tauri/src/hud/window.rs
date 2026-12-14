@@ -146,7 +146,7 @@ struct PendingHudRequest {
 
 static MAIN_THREAD_ID: OnceLock<ThreadId> = OnceLock::new();
 static HUD_BUILDING: AtomicBool = AtomicBool::new(false);
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 static HUD_WANTED_VISIBLE: AtomicBool = AtomicBool::new(false);
 #[cfg(target_os = "macos")]
 static DISPLAY_CHANGE_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -429,6 +429,7 @@ fn build_hud_window_on_main(app: &AppHandle) -> Result<(), HudError> {
 
     #[cfg(target_os = "windows")]
     let builder = builder
+        .focusable(false)
         .transparent(true)
         .shadow(false)
         .background_color(tauri::window::Color(0, 0, 0, 0));
@@ -1094,6 +1095,51 @@ fn verify_macos_hud_space(panel: &VoiceXHudPanel, can_replace: bool) {
     unsafe { objc2_foundation::NSOperationQueue::mainQueue().addOperationWithBlock(&check) };
 }
 
+// tao 0.38 clears the focused(false) marker after creating the hidden
+// window. A subsequent window.show() calls SW_SHOW and can take focus from
+// the editor. Keep both visibility transitions native, on the owning thread.
+#[cfg(target_os = "windows")]
+fn set_windows_hud_visible(app: &AppHandle, visible: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_TOPMOST, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, SWP_SHOWWINDOW,
+    };
+
+    HUD_WANTED_VISIBLE.store(visible, Ordering::Release);
+    let handle = app.clone();
+    if let Err(err) = app.run_on_main_thread(move || {
+        if HUD_WANTED_VISIBLE.load(Ordering::Acquire) != visible {
+            return;
+        }
+        let Some(window) = handle.get_webview_window("hud") else {
+            return;
+        };
+        let hwnd = match window.hwnd() {
+            Ok(hwnd) => hwnd.0,
+            Err(err) => {
+                log::warn!("Cannot get Windows HUD handle: {err}");
+                return;
+            }
+        };
+        let flags = SWP_NOACTIVATE
+            | SWP_NOMOVE
+            | SWP_NOSIZE
+            | if visible {
+                SWP_SHOWWINDOW
+            } else {
+                SWP_HIDEWINDOW | SWP_NOZORDER
+            };
+        if unsafe { SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags) } == 0 {
+            log::warn!(
+                "Cannot set Windows HUD visible={visible}: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+    }) {
+        log::warn!("Cannot schedule Windows HUD visible={visible}: {err}");
+    }
+}
+
 /// Show the HUD window
 pub fn show_hud(app: &AppHandle) {
     #[cfg(target_os = "macos")]
@@ -1113,7 +1159,9 @@ pub fn show_hud(app: &AppHandle) {
             log::warn!("Failed to order macOS HUD panel front: {err}");
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    set_windows_hud_visible(app, true);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     if let Some(window) = app.get_webview_window("hud") {
         let _ = window.show();
     }
@@ -1139,7 +1187,9 @@ pub fn hide_hud(app: &AppHandle) {
             log::warn!("Failed to hide macOS HUD panel: {err}");
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    set_windows_hud_visible(app, false);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     if let Some(window) = app.get_webview_window("hud") {
         let _ = window.hide();
     }
