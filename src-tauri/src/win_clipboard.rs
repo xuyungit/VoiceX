@@ -26,8 +26,18 @@ pub(crate) fn same_revision(written: u32, current: u32) -> bool {
     written != 0 && written == current
 }
 
-/// Empty means a successful enumeration returned no formats. Never turn
-/// an unreadable format into an empty or partial snapshot.
+/// Windows can advertise EnterpriseDataProtectionId alongside ordinary text
+/// but return NULL without an error. Only that absent marker has no payload
+/// to restore. A real identifier, an access error or missing user data must
+/// never be silently dropped.
+fn missing_format(name: &str, error: u32) -> Result<Option<Vec<u8>>, String> {
+    if error == 0 && name == "EnterpriseDataProtectionId" {
+        return Ok(None);
+    }
+    Err(format!("unreadable format {name} (error {error})"))
+}
+
+/// Empty means a successful enumeration returned no formats.
 pub(crate) struct ClipboardSnapshot {
     formats: Vec<(u32, Vec<u8>)>,
 }
@@ -100,7 +110,7 @@ impl ClipboardSnapshot {
         listed: &[u32],
         mut remaining: usize,
         elapsed: impl Fn() -> Duration,
-        mut read: impl FnMut(u32, usize) -> Result<Vec<u8>, String>,
+        mut read: impl FnMut(u32, usize) -> Result<Option<Vec<u8>>, String>,
     ) -> Result<Self, String> {
         let mut formats = Vec::with_capacity(listed.len());
         let check_time = || {
@@ -123,10 +133,16 @@ impl ClipboardSnapshot {
             let bytes = read(format, remaining)?;
             // GetClipboardData may synchronously render even the last format.
             check_time()?;
+            let Some(bytes) = bytes else {
+                continue;
+            };
             remaining = remaining
                 .checked_sub(bytes.len())
                 .ok_or_else(|| "clipboard exceeds snapshot size limit".to_string())?;
             formats.push((format, bytes));
+        }
+        if formats.is_empty() && !listed.is_empty() {
+            return Err("clipboard contains no restorable data".into());
         }
         Ok(Self { formats })
     }
@@ -153,7 +169,7 @@ mod tests {
                 || Duration::ZERO,
                 |format, _| {
                     if format == TEXT {
-                        Ok(vec![0, 0])
+                        Ok(Some(vec![0, 0]))
                     } else {
                         Err("unreadable".into())
                     }
@@ -165,6 +181,31 @@ mod tests {
         assert!(capture(&[FILES]).is_err());
         assert!(capture(&[TEXT, HTML]).is_err());
         assert!(capture(&[TEXT, cf::OWNERDISPLAY]).is_err());
+    }
+
+    #[test]
+    fn absent_enterprise_marker_does_not_block_text_or_mask_read_errors() {
+        const MARKER: u32 = 0xc003;
+        let capture = |listed: &[u32], name, error| {
+            ClipboardSnapshot::capture_with(
+                listed,
+                TEST_BUDGET,
+                || Duration::ZERO,
+                |format, _| match format {
+                    MARKER => missing_format(name, error),
+                    _ => Ok(Some(format.to_le_bytes().to_vec())),
+                },
+            )
+        };
+        let name = "EnterpriseDataProtectionId";
+        let listed = [HTML, MARKER, TEXT];
+        assert_eq!(
+            capture(&listed, name, 0).unwrap().formats,
+            [HTML, TEXT].map(|f| (f, f.to_le_bytes().to_vec()))
+        );
+        assert!(capture(&[MARKER], name, 0).is_err());
+        assert!(capture(&listed, name, 5).is_err());
+        assert!(capture(&listed, "Rich Text Format", 0).is_err());
     }
 
     #[test]
@@ -188,7 +229,7 @@ mod tests {
             |format, remaining| {
                 assert_eq!(remaining, TEST_BUDGET - calls * 4);
                 calls += 1;
-                Ok(format.to_le_bytes().to_vec())
+                Ok(Some(format.to_le_bytes().to_vec()))
             },
         )
         .unwrap();
@@ -205,7 +246,7 @@ mod tests {
                 &[TEXT, HTML],
                 limit,
                 || Duration::ZERO,
-                |_, _| Ok(vec![0; 2]),
+                |_, _| Ok(Some(vec![0; 2])),
             )
         };
         assert!(capture(4).is_ok());
@@ -221,7 +262,7 @@ mod tests {
             || clock.get(),
             |_, _| {
                 clock.set(SNAPSHOT_TIME_BUDGET + Duration::from_millis(1));
-                Ok(vec![0, 0])
+                Ok(Some(vec![0, 0]))
             },
         );
         assert!(result.is_err());
