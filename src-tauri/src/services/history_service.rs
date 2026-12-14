@@ -411,17 +411,16 @@ impl HistoryService {
         realtime_model: &str,
         batch_model: &str,
     ) -> Option<String> {
-        Some(format!(
-            "Qwen / {} + batch refine({})",
-            Self::normalize_model_or_default(realtime_model, "qwen3-asr-flash-realtime"),
-            Self::normalize_model_or_default(batch_model, "qwen3-asr-flash")
+        Some(crate::asr::models::qwen_batch_history_model(
+            Some(&Self::normalize_model_or_default(realtime_model, "qwen3-asr-flash-realtime")),
+            &Self::normalize_model_or_default(batch_model, "qwen3-asr-flash"),
         ))
     }
 
     pub fn qwen_batch_model_name(model: &str) -> Option<String> {
-        Some(format!(
-            "Qwen / {}",
-            Self::normalize_model_or_default(model, "qwen3-asr-flash")
+        Some(crate::asr::models::qwen_batch_history_model(
+            None,
+            &Self::normalize_model_or_default(model, "qwen3-asr-flash"),
         ))
     }
 

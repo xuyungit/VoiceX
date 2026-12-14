@@ -353,7 +353,7 @@ mod tests {
             let (tx, rx) = crossbeam_channel::unbounded();
             let (bus, events) = async_channel::unbounded();
             let (jobs, pending) = crossbeam_channel::unbounded();
-            let (_live, start) = asr::begin(jobs);
+            let (_live, start) = asr::begin(jobs, false);
             tx.send(command).unwrap();
             record(
                 queued_input,
@@ -374,7 +374,10 @@ mod tests {
             ));
             if finish {
                 // 20 ms of input plus 10 ms queued by LastPacket::drop.
-                assert!(matches!(events.try_recv(), Ok(Event::StreamClosed(1, 30))));
+                assert!(matches!(
+                    events.try_recv(),
+                    Ok(Event::StreamClosed(1, 30, None))
+                ));
             }
             assert!(events.is_empty());
         }

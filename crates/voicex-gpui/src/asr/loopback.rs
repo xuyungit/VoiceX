@@ -23,10 +23,10 @@ async fn read(ws: &mut Peer) -> Value {
     serde_json::from_str(frame.to_text().unwrap()).unwrap()
 }
 
-async fn open(bus: &Bus, id: u64) -> (Live, Feed, Peer) {
+async fn open(bus: &Bus, id: u64, refine: bool) -> (Live, Feed, Peer) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (tx, jobs) = crossbeam_channel::unbounded();
-    let (live, request) = begin(tx);
+    let (live, request) = begin(tx, refine);
     let mut audio = request.open(id, 48_000).unwrap();
     let Job::Stream(connection) = jobs.try_recv().unwrap() else {
         panic!()
@@ -80,7 +80,7 @@ async fn display(events: &Events, hud: &mut HudSharedState, expected: &str, coun
 async fn interim_revisions_continue_after_one_sentence_and_release_flushes_the_tail() {
     timeout(Duration::from_secs(5), async {
         let (bus, events) = async_channel::unbounded();
-        let (_live, mut audio, mut ws) = open(&bus, 1).await;
+        let (_live, mut audio, mut ws) = open(&bus, 1, false).await;
         let mut state = HudSharedState::new();
         state.mode = HudMode::PushToTalk;
         let partial = "conversation.item.input_audio_transcription.text";
@@ -99,7 +99,7 @@ async fn interim_revisions_continue_after_one_sentence_and_release_flushes_the_t
         audio.finish(1, &bus).unwrap();
         assert!(matches!(
             events.recv().await,
-            Ok(Event::StreamClosed(1, 110))
+            Ok(Event::StreamClosed(1, 110, None))
         ));
         let chunk = read(&mut ws).await;
         assert_eq!(
@@ -125,7 +125,7 @@ async fn interim_revisions_continue_after_one_sentence_and_release_flushes_the_t
 async fn disconnect_after_partial_and_empty_session_never_deliver_text() {
     timeout(Duration::from_secs(5), async {
         let (bus, events) = async_channel::unbounded();
-        let (session, audio, mut ws) = open(&bus, 1).await;
+        let (session, audio, mut ws) = open(&bus, 1,false).await;
         send(&mut ws, json!({
             "type":"conversation.item.input_audio_transcription.text",
             "text":"还没说完"
@@ -135,9 +135,9 @@ async fn disconnect_after_partial_and_empty_session_never_deliver_text() {
         assert!(matches!(events.recv().await, Ok(Event::Failed(1, _))));
         drop((session, audio));
 
-        let (_live, audio, mut ws) = open(&bus, 2).await;
+        let (_live, audio, mut ws) = open(&bus, 2,false).await;
         audio.finish(2, &bus).unwrap();
-        assert!(matches!(events.recv().await, Ok(Event::StreamClosed(2, _))));
+        assert!(matches!(events.recv().await, Ok(Event::StreamClosed(2, _,None))));
         assert_eq!(read(&mut ws).await["type"], "session.finish");
         send(&mut ws, json!({"type":"session.finished"})).await;
         assert!(matches!(events.recv().await, Ok(Event::Failed(2, msg)) if msg.contains("没有检测到语音")));
@@ -151,7 +151,7 @@ async fn disconnect_after_partial_and_empty_session_never_deliver_text() {
 async fn rejection_during_capture_cancel_during_finalization_and_retry() {
     timeout(Duration::from_secs(5), async {
         let (bus, events) = async_channel::unbounded();
-        let (session, audio, mut ws) = open(&bus, 1).await;
+        let (session, audio, mut ws) = open(&bus, 1, false).await;
         send(
             &mut ws,
             json!({"type":"error","error":{"message":"401 Unauthorized synthetic-asr"}}),
@@ -164,16 +164,22 @@ async fn rejection_during_capture_cancel_during_finalization_and_retry() {
         assert!(!reason.contains("synthetic-asr"));
         drop((session, audio));
 
-        let (session, audio, mut ws) = open(&bus, 2).await;
+        let (session, audio, mut ws) = open(&bus, 2, false).await;
         audio.finish(2, &bus).unwrap();
-        assert!(matches!(events.recv().await, Ok(Event::StreamClosed(2, _))));
+        assert!(matches!(
+            events.recv().await,
+            Ok(Event::StreamClosed(2, _, None))
+        ));
         assert_eq!(read(&mut ws).await["type"], "session.finish");
         drop(session);
         assert!(!matches!(ws.next().await, Some(Ok(Message::Text(_)))));
 
-        let (_live, audio, mut ws) = open(&bus, 3).await;
+        let (_live, audio, mut ws) = open(&bus, 3, false).await;
         audio.finish(3, &bus).unwrap();
-        assert!(matches!(events.recv().await, Ok(Event::StreamClosed(3, _))));
+        assert!(matches!(
+            events.recv().await,
+            Ok(Event::StreamClosed(3, _, None))
+        ));
         assert_eq!(read(&mut ws).await["type"], "session.finish");
         send(
             &mut ws,
@@ -216,4 +222,179 @@ async fn settings_sample_sends_only_the_fixed_ogg_and_returns_the_transcript() {
         send(&mut ws,json!({"type":"session.finished","transcript":"Sample"})).await;
         assert_eq!(test.await.unwrap().unwrap(),"Sample");
     }).await.unwrap();
+}
+
+#[allow(dead_code)]
+#[path = "../../tests/support/llm.rs"]
+mod http;
+
+async fn batch_server() -> (TcpListener, qwen_batch::QwenBatchConfig) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = qwen_batch::QwenBatchConfig {
+        qwen_ws_url: format!("ws://{}/api-ws/v1/realtime", listener.local_addr().unwrap()),
+        qwen_api_key: "fixture-key".into(),
+        qwen_batch_model: models::default_model("qwenBatch"),
+        qwen_language: "zh".into(),
+        ..Default::default()
+    };
+    (listener, config)
+}
+
+async fn batch_request(
+    audio: Audio,
+    realtime: Option<&str>,
+    status: u16,
+    response: &str,
+) -> (Event, Vec<u8>) {
+    let (listener, config) = batch_server().await;
+    let req = batch::Request {
+        id: 7,
+        audio,
+        realtime: realtime.map(str::to_owned),
+        cancel: Default::default(),
+    };
+    let request = tokio::spawn(req.run(config));
+    let peer = listener.accept().await.unwrap().0;
+    let mut peer = peer.into_std().unwrap();
+    peer.set_nonblocking(false).unwrap();
+    let response = json!({"choices":[{"message":{"content":response}}]});
+    let bytes = tokio::task::spawn_blocking(move || {
+        let (path, body) = http::request(&mut peer);
+        assert!(path.starts_with("POST /compatible-mode/v1/chat/completions "));
+        assert_eq!(body["model"], "qwen3-asr-flash");
+        assert_eq!(body["asr_options"]["language"], "zh");
+        let uri = body["messages"][0]["content"][0]["input_audio"]["data"]
+            .as_str()
+            .unwrap();
+        let bytes = STANDARD
+            .decode(uri.strip_prefix("data:audio/wav;base64,").unwrap())
+            .unwrap();
+        http::reply(&mut peer, status, response);
+        bytes
+    })
+    .await
+    .unwrap();
+    (request.await.unwrap().unwrap(), bytes)
+}
+
+#[tokio::test]
+async fn refine_after_stream_finish_posts_one_full_wav_including_tail() {
+    timeout(Duration::from_secs(5), async {
+        let (bus, events) = async_channel::unbounded();
+        let (_live, mut feed, mut ws) = open(&bus, 1, true).await;
+        feed.append(&[9; 480]).unwrap();
+        feed.finish(1, &bus).unwrap();
+        let Event::StreamClosed(1, 110, Some(audio)) = events.recv().await.unwrap() else {
+            panic!()
+        };
+        assert_eq!(read(&mut ws).await["type"], "input_audio_buffer.append");
+        assert_eq!(read(&mut ws).await["type"], "session.finish");
+        send(
+            &mut ws,
+            json!({"type":"session.finished","transcript":"实时稿"}),
+        )
+        .await;
+        assert!(matches!(events.recv().await, Ok(Event::Transcript(1, _))));
+        let Event::StreamDone(1, text) = events.recv().await.unwrap() else {
+            panic!()
+        };
+        let (event, wav) = batch_request(audio, Some(&text), 200, " 精修稿 ").await;
+        assert_eq!(&wav[..4], b"RIFF");
+        assert_eq!(&wav[24..28], &48000u32.to_le_bytes());
+        assert_eq!(
+            wav[44..],
+            [[7, 0].repeat(4800), [9, 0].repeat(480)].concat()
+        );
+        let Event::BatchDone(7, result) = event else {
+            panic!()
+        };
+        assert_eq!(result.text, "精修稿");
+        assert_eq!(result.duration_ms, 110);
+        assert_eq!(
+            result.model,
+            "Qwen / qwen3-asr-flash-realtime + batch refine(qwen3-asr-flash)"
+        );
+        assert_eq!(result.notice, None);
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn batch_and_refine_distinguish_empty_results_and_service_failures() {
+    timeout(Duration::from_secs(6),async{
+        let audio=||{let mut a=Audio::new(16_000).unwrap();a.append(&[3;1600]).unwrap();a};
+        for (code,body) in [(503,"fixture-key"),(200,"  ")]{
+            let (event,_)=batch_request(audio(),Some("实时稿"),code,body).await;
+            let Event::BatchDone(7,result)=event else {panic!()};
+            assert_eq!(result.text,"实时稿");
+            assert_eq!(result.model,MODEL);
+            assert!(result.notice.unwrap().contains("保留实时结果"));
+            for previous in [None,Some("")] {
+                let (event,_)=batch_request(audio(),previous,code,body).await;
+                assert!(matches!(event,Event::Failed(7,reason) if !reason.contains("fixture-key")));
+            }
+        }
+        for previous in [None,Some("")] {
+            let (event,_)=batch_request(audio(),previous,200,"新稿").await;
+            assert!(matches!(event,Event::BatchDone(7,result) if result.text=="新稿" && result.notice.is_none()));
+        }
+    }).await.unwrap()
+}
+
+#[tokio::test]
+async fn escape_during_refine_aborts_http_without_delivering_realtime_text() {
+    timeout(Duration::from_secs(4), async {
+        let (listener, config) = batch_server().await;
+        let mut audio = Audio::new(16000).unwrap();
+        audio.append(&[1; 3200]).unwrap();
+        let cancel = voicex_core::local_asr::Cancel::default();
+        let task = tokio::spawn(
+            batch::Request {
+                id: 1,
+                audio,
+                realtime: Some("实时稿".into()),
+                cancel: cancel.clone(),
+            }
+            .run(config),
+        );
+        let (peer, _) = listener.accept().await.unwrap();
+        peer.readable().await.unwrap();
+        cancel.cancel();
+        assert!(task.await.unwrap().is_none());
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn batch_settings_test_uses_the_builtin_ogg() {
+    timeout(Duration::from_secs(5), async {
+        let (listener, config) = batch_server().await;
+        let request = tokio::spawn(sample::batch(config));
+        let mut peer = listener.accept().await.unwrap().0.into_std().unwrap();
+        peer.set_nonblocking(false).unwrap();
+        tokio::task::spawn_blocking(move || {
+            let (_, body) = http::request(&mut peer);
+            let uri = body["messages"][0]["content"][0]["input_audio"]["data"]
+                .as_str()
+                .unwrap();
+            assert_eq!(
+                STANDARD
+                    .decode(uri.strip_prefix("data:audio/ogg;base64,").unwrap())
+                    .unwrap(),
+                file_stream::PROBE_AUDIO
+            );
+            http::reply(
+                &mut peer,
+                200,
+                json!({"choices":[{"message":{"content":"示例"}}]}),
+            );
+        })
+        .await
+        .unwrap();
+        assert_eq!(request.await.unwrap().unwrap(), "示例");
+    })
+    .await
+    .unwrap()
 }

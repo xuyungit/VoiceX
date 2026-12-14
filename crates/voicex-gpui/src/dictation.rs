@@ -13,12 +13,17 @@ use voicex_core::{
 };
 pub enum Input {
     Mic(Audio),
-    Stream { text: String, duration_ms: i64 },
+    Cloud {
+        text: String,
+        duration_ms: i64,
+        model: String,
+    },
     File(PathBuf),
 }
 pub enum Job {
     Deliver(u64, Box<HistoryRecord>, Cancel),
     Stream(crate::asr::Connection),
+    Batch(crate::asr::batch::Request),
     Warm(u64),
     Recognize(Turn, Input),
     Save(Box<HistoryRecord>),
@@ -182,11 +187,15 @@ fn recognize(
 ) -> anyhow::Result<HistoryRecord> {
     let audio = match input {
         Input::Mic(audio) => audio,
-        Input::Stream { text, duration_ms } => {
+        Input::Cloud {
+            text,
+            duration_ms,
+            model,
+        } => {
             return Ok(voicex_core::local_asr::dictation_record(
                 text,
                 duration_ms,
-                crate::asr::MODEL.into(),
+                model,
             ));
         }
         Input::File(path) => Audio::read_wav(&path)?,
@@ -284,6 +293,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                     };
                     send(Event::Delivered(id, row, result));
                 }
+                Job::Batch(request) => request.start(bus.clone(), prefs.as_ref().ok()),
                 Job::Stream(connection) => connection.start(bus.clone(), prefs.as_ref().ok()),
                 Job::Warm(id) => {
                     if let (Some(engine), Ok(settings)) = (&mut polisher, &prefs) {
@@ -413,7 +423,8 @@ mod tests {
                     cancel,
                     intent: crate::ProcessingIntent::Assistant,
                 },
-                Input::Stream {
+                Input::Cloud {
+                    model: crate::asr::MODEL.into(),
                     text: "今天天气晴朗。".into(),
                     duration_ms: 1234,
                 },
@@ -501,12 +512,18 @@ mod tests {
                 region: crate::asr::Region::Singapore,
                 language: "zh".into(),
                 key: "test-asr-only".into(),
+                mode: crate::asr::Mode::Batch,
+                batch_model: "qwen3-asr-flash".into(),
+                ..Default::default()
             })),
             Edit::Asr(None),
             Edit::Asr(Some(crate::asr::Qwen {
                 region: crate::asr::Region::Singapore,
                 language: "zh".into(),
                 key: String::new(),
+                mode: crate::asr::Mode::Refine,
+                batch_model: "qwen-audio-3.1-asr-flash".into(),
+                workspace: "lab-space".into(),
             })),
             Edit::Device("Test mic".into()),
             Edit::ReadySound(false),
@@ -540,6 +557,9 @@ mod tests {
         let input = inputs::Settings::try_from(&saved).unwrap();
         assert!(input.asr.online && input.asr.has_key);
         assert_eq!(input.asr.region, crate::asr::Region::Singapore);
+        assert_eq!(input.asr.mode, crate::asr::Mode::Refine);
+        assert_eq!(input.asr.batch_model, "qwen-audio-3.1-asr-flash");
+        assert_eq!(input.asr.workspace, "lab-space");
         assert_eq!(input.asr.language, "zh");
         assert_eq!(saved.qwen_asr_api_key, "test-asr-only");
         let config = voicex_core::llm::build_llm_config_from_settings(&saved);

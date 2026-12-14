@@ -53,18 +53,36 @@ impl Sample {
             let _ = reply.send(Err(reason));
             return;
         }
-        let config = realtime_config(&draft);
+        let mode = super::Preferences::from(&draft).mode;
+        let probe = async move {
+            if mode != super::Mode::Batch {
+                let result = stream(realtime_config(&draft)).await?;
+                if mode == super::Mode::Realtime {
+                    return Ok(result);
+                }
+            }
+            let text = batch(super::batch::config(&draft)).await?;
+            if text.is_empty() {
+                Err("未识别到示例音频中的语音".into())
+            } else {
+                Ok(text)
+            }
+        };
         crate::runtime::spawn(async move {
             let limit = Duration::from_secs(file_stream::PROBE_TIMEOUT_SECS);
             tokio::select! {
                 biased;
                 _=reply.closed()=>{},
-                result=tokio::time::timeout(limit,stream(config))=>{
+                result=tokio::time::timeout(limit,probe)=>{
                     let _=reply.send(result.unwrap_or_else(|_|Err("识别测试超时".into())));
                 }
             }
         });
     }
+}
+
+pub(super) async fn batch(config: super::qwen_batch::QwenBatchConfig) -> Result<String, String> {
+    super::batch::transcribe(&config, "probe.ogg", "audio/ogg", file_stream::PROBE_AUDIO).await
 }
 
 pub(super) async fn stream(config: QwenRealtimeConfig) -> Result<String, String> {

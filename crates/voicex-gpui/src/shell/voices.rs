@@ -1,0 +1,368 @@
+//! Searchable voice choices. Only voice IDs are persisted. The ordinary
+//! language filter is local to the page and never changes the translation.
+use super::*;
+use crate::{
+    inputs::{Action, Edit},
+    reading::{Engine, Preferences},
+    tts::TtsVoice,
+};
+use gpui_kit::{
+    Entity, SharedString,
+    component::{
+        IndexPath,
+        select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
+    },
+};
+use std::{collections::HashMap, sync::LazyLock};
+
+type Names = (&'static str, &'static str, usize);
+struct Labels {
+    languages: HashMap<&'static str, Names>,
+    regions: HashMap<&'static str, Names>,
+}
+static LABELS: LazyLock<Labels> = LazyLock::new(|| {
+    type Rows = Vec<(&'static str, &'static str, &'static str)>;
+    #[derive(serde::Deserialize)]
+    struct Data<T> {
+        languages: T,
+        regions: T,
+    }
+    let data: Data<Rows> =
+        serde_json::from_str(include_str!("voice_locales.json")).expect("bundled voice locales");
+    let index = |rows: Rows| {
+        rows.into_iter()
+            .enumerate()
+            .map(|(i, (code, zh, en))| (code, (zh, en, i)))
+            .collect()
+    };
+    Labels {
+        languages: index(data.languages),
+        regions: index(data.regions),
+    }
+});
+
+fn primary(tag: &str) -> String {
+    tag.split(['-', '_'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+pub(super) fn language(code: &str) -> (&str, &str, usize) {
+    LABELS
+        .languages
+        .get(code)
+        .copied()
+        .unwrap_or((code, "", usize::MAX))
+}
+
+#[derive(Clone)]
+struct Choice {
+    id: String,
+    label: SharedString,
+    search: SharedString,
+    order: (usize, usize),
+}
+impl Choice {
+    fn new(id: &str, label: &str, extra: &str) -> Self {
+        Self {
+            order: (0, 0),
+            id: id.to_owned(),
+            label: label.to_owned().into(),
+            search: format!("{id} {label} {extra}").to_lowercase().into(),
+        }
+    }
+    fn voice(v: &TtsVoice, edge: bool) -> Self {
+        let code = primary(&v.language);
+        let (zh, en, language_order) = language(&code);
+        let tag = v.language.replace('_', "-");
+        let region = tag
+            .rsplit_once('-')
+            .map(|(_, s)| s.to_ascii_uppercase())
+            .unwrap_or_default();
+        let (area, english, region_order) = LABELS
+            .regions
+            .get(region.as_str())
+            .copied()
+            .unwrap_or((&region, "", usize::MAX));
+        let label = if edge {
+            let name = v.name.strip_prefix("Microsoft ").unwrap_or(&v.name);
+            let name = name.split(" Online (Natural)").next().unwrap_or(name);
+            let locale = if area.is_empty() {
+                zh.to_owned()
+            } else {
+                format!("{zh}（{area}）")
+            };
+            format!("{locale} · {name}")
+        } else {
+            format!("{} · {}", v.name, v.language)
+        };
+        let mut item = Self::new(
+            &v.id,
+            &label,
+            &format!("{} {} {tag} {zh} {en} {area} {english}", v.name, v.language),
+        );
+        item.order = (language_order, region_order);
+        item
+    }
+}
+impl SelectItem for Choice {
+    type Value = String;
+    fn value(&self) -> &String {
+        &self.id
+    }
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+    fn matches(&self, query: &str) -> bool {
+        query
+            .to_lowercase()
+            .split_whitespace()
+            .all(|word| self.search.contains(word))
+    }
+}
+
+struct Options {
+    languages: Vec<Choice>,
+    normal: Vec<Choice>,
+    translated: Vec<Choice>,
+    warning: Option<String>,
+}
+fn options(
+    voices: &[TtsVoice],
+    edge: bool,
+    filter: &str,
+    target: &str,
+    ordinary: &str,
+    override_id: &str,
+) -> Options {
+    let target = primary(target);
+    let effective = if override_id.is_empty() {
+        ordinary
+    } else {
+        override_id
+    };
+    let mut warning = None;
+    let mut codes = Vec::new();
+    let mut normal = vec![];
+    let mut translated = vec![];
+    let mut has_current = false;
+    let mut explicit = None;
+    for v in voices {
+        let code = primary(&v.language);
+        let choice = Choice::voice(v, edge);
+        has_current |= v.id == ordinary;
+        if v.id == override_id {
+            explicit = Some(choice.clone());
+        }
+        if code == target {
+            translated.push(choice.clone());
+        } else if v.id == effective {
+            warning = Some(format!(
+                "当前音色「{}」的语言为 {}，与目标语言不一致，读外语可能效果不佳。",
+                v.name, v.language
+            ));
+        }
+        if filter.is_empty() || code == filter {
+            normal.push(choice);
+        }
+        codes.push(code);
+    }
+    codes.sort_unstable();
+    codes.dedup();
+    codes.sort_by_key(|c| language(c).2);
+    let mut languages = vec![Choice::new("", "全部语言", "")];
+    languages.extend(codes.iter().map(|c| {
+        let (zh, en, _) = language(c);
+        Choice::new(c, zh, en)
+    }));
+    if edge {
+        let key = |v: &Choice| (v.order, v.label.clone());
+        normal.sort_by_key(key);
+        translated.sort_by_key(key);
+    } else {
+        normal.insert(0, Choice::new("", "系统默认（Siri）", ""));
+        if effective.is_empty() {
+            warning=Some("系统默认音色跟随 macOS「朗读内容」的语言设置，建议为翻译朗读单独选择目标语言音色。".into());
+        }
+    }
+    if !ordinary.is_empty() && !has_current && filter.is_empty() {
+        normal.insert(0, Choice::new(ordinary, ordinary, ""));
+    }
+    if !override_id.is_empty() && !translated.iter().any(|v| v.id == override_id) {
+        translated.insert(
+            0,
+            explicit.unwrap_or_else(|| Choice::new(override_id, override_id, "")),
+        );
+    }
+    translated.insert(0, Choice::new("", "沿用朗读音色", ""));
+    Options {
+        languages,
+        normal,
+        translated,
+        warning,
+    }
+}
+
+type State = SelectState<SearchableVec<Choice>>;
+pub struct Pickers {
+    languages: Entity<State>,
+    normal: Entity<State>,
+    translated: Entity<State>,
+    current: String,
+    pub warning: Option<String>,
+}
+#[derive(Clone, Copy)]
+enum Field {
+    Language,
+    Voice(Engine),
+    Translation,
+}
+fn picker(
+    items: Vec<Choice>,
+    selected: &str,
+    field: Field,
+    w: &mut Window,
+    cx: &mut Context<Shell>,
+) -> Entity<State> {
+    let index = items
+        .iter()
+        .position(|item| item.id == selected)
+        .map(IndexPath::new);
+    let state =
+        cx.new(|cx| SelectState::new(SearchableVec::from(items), index, w, cx).searchable(true));
+    cx.subscribe_in(
+        &state,
+        w,
+        move |s, _, event: &SelectEvent<SearchableVec<Choice>>, _, cx| {
+            let SelectEvent::Confirm(Some(id)) = event else {
+                return;
+            };
+            let edit = match field {
+                Field::Language => {
+                    s.inputs.voice_language = id.clone();
+                    s.voice_pickers = None;
+                    cx.notify();
+                    return;
+                }
+                Field::Voice(engine) => Edit::Voice(engine, id.clone()),
+                Field::Translation => Edit::TranslateVoice(id.clone()),
+            };
+            let _ = s.bus.try_send(Event::Inputs(Action::Save(edit)));
+        },
+    )
+    .detach();
+    state
+}
+impl Pickers {
+    pub fn new(
+        engine: Engine,
+        read: &Preferences,
+        voices: &[TtsVoice],
+        filter: &str,
+        w: &mut Window,
+        cx: &mut Context<Shell>,
+    ) -> Self {
+        let id = read.plan.request.voice.as_deref().unwrap_or_default();
+        let translated = read.voice_override.as_deref().unwrap_or_default();
+        let opts = options(
+            voices,
+            engine == Engine::Edge,
+            filter,
+            &read.target,
+            id,
+            translated,
+        );
+        // A language filter hides non-matching rows without changing the saved voice.
+        let current = voices
+            .iter()
+            .find(|v| v.id == id)
+            .map(|v| Choice::voice(v, engine == Engine::Edge).label.to_string())
+            .unwrap_or_else(|| id.to_string());
+        Self {
+            languages: picker(opts.languages, filter, Field::Language, w, cx),
+            normal: picker(opts.normal, id, Field::Voice(engine), w, cx),
+            translated: picker(opts.translated, translated, Field::Translation, w, cx),
+            current,
+            warning: opts.warning,
+        }
+    }
+    pub fn language(&self, locked: bool) -> impl IntoElement + use<> {
+        div().w(px(260.)).h(px(28.)).child(
+            Select::new(&self.languages)
+                .id("voice-language")
+                .disabled(locked)
+                .search_placeholder("搜索语言")
+                .accessibility_label("音色语言"),
+        )
+    }
+    pub fn voice(&self, translate: bool, locked: bool) -> impl IntoElement + use<> {
+        let (state, id, label) = if translate {
+            (&self.translated, "translated-voice", "翻译朗读音色")
+        } else {
+            (&self.normal, "reading-voice", "音色")
+        };
+        div()
+            .w(px(if translate { 260. } else { 228. }))
+            .h(px(28.))
+            .child(
+                Select::new(state)
+                    .id(id)
+                    .disabled(locked)
+                    .search_placeholder("搜索语言、音色名称或 ID")
+                    .placeholder(self.current.clone())
+                    .accessibility_label(label)
+                    .menu_width(px(314.)),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn voices() -> Vec<TtsVoice> {
+        [
+            ("zh-CN", "Xiaoxiao"),
+            ("zh_HK", "HiuMaan"),
+            ("en-US", "Jenny"),
+            ("en-GB", "Ryan"),
+        ]
+        .into_iter()
+        .map(|(tag, name)| TtsVoice {
+            id: format!("{tag}-{name}Neural"),
+            name: format!("Microsoft {name} Online (Natural) - {tag}"),
+            language: tag.into(),
+        })
+        .collect()
+    }
+    #[test]
+    fn edge_search_matches_all_words_in_localized_names_and_ids() {
+        let voices = voices();
+        let o = options(&voices, true, "zh", "en", "zh-CN-XiaoxiaoNeural", "");
+        assert_eq!(o.languages.len(), 3);
+        assert_eq!(o.normal.len(), 2);
+        assert!(o.normal.iter().any(|v| v.matches("香港  hIu Chinese")));
+        let x = o
+            .normal
+            .iter()
+            .find(|v| v.matches("中文 XIAOXIAOneural"))
+            .unwrap();
+        assert!(!x.title().contains("Microsoft") && !x.matches("中文 en-US"));
+        assert_eq!(o.translated.len(), 3);
+        assert!(o.warning.is_some());
+    }
+    #[test]
+    fn translation_retains_explicit_voice_when_target_or_catalog_changes() {
+        let voices = voices();
+        for id in ["en-US-JennyNeural", "missing"] {
+            let o = options(&voices, true, "en", "zh-TW", "en-GB-RyanNeural", id);
+            assert_eq!(o.translated.len(), 4);
+            assert!(o.translated[0].id.is_empty());
+            assert_eq!(o.translated[1].id, id);
+            assert_eq!(o.warning.is_some(), id != "missing");
+        }
+        let o = options(&voices, false, "", "en", "", "en-US-JennyNeural");
+        assert!(o.normal[0].id.is_empty());
+        assert!(o.warning.is_none());
+        assert_eq!(o.translated.len(), 3);
+    }
+}

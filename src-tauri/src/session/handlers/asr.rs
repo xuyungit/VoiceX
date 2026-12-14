@@ -1,4 +1,7 @@
-use std::{future::Future, path::PathBuf, time::Duration};
+use std::path::PathBuf;
+#[cfg(test)]
+use std::time::Duration;
+use crate::asr::file_request::{file_asr_timeout, wait_for_file_asr};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -14,39 +17,6 @@ use crate::{
 use super::super::SessionController;
 use crate::logging::preview;
 use crate::session::{InjectionOutcome, SessionMessage};
-
-// Allow a fixed setup and inference budget plus the length of the recording.
-// Local inference does not wait on a network service and can be slower than realtime.
-fn file_asr_timeout(provider: AsrProviderType, duration_ms: Option<u64>) -> Option<Duration> {
-    let base_secs = match provider {
-        AsrProviderType::Coli | AsrProviderType::QwenLocal | AsrProviderType::TranscribeLocal => {
-            return None
-        }
-        // Gemini can poll file readiness for 24s before the 120s transcription request.
-        AsrProviderType::Gemini | AsrProviderType::GeminiLive => 150,
-        AsrProviderType::Mimo => 120,
-        _ => 90,
-    };
-    Some(Duration::from_secs(base_secs) + Duration::from_millis(duration_ms.unwrap_or(0)))
-}
-
-async fn wait_for_file_asr<T>(
-    cancel: &CancellationToken,
-    timeout: Option<Duration>,
-    task: impl Future<Output = Result<T, String>>,
-) -> Option<Result<T, String>> {
-    tokio::select! {
-        biased;
-        _ = cancel.cancelled() => None,
-        result = async {
-            match timeout {
-                Some(limit) => tokio::time::timeout(limit, task).await
-                    .unwrap_or_else(|_| Err(format!("ASR request timed out after {}s", limit.as_secs()))),
-                None => task.await,
-            }
-        } => Some(result),
-    }
-}
 
 impl SessionController {
     fn begin_file_asr(&self) -> CancellationToken {
@@ -716,7 +686,7 @@ impl SessionController {
         let timeout = file_asr_timeout(config.provider_type, state.session_duration_ms);
         tauri::async_runtime::spawn(async move {
             let task = provider.refine_file(config, &audio_path);
-            let Some(result) = wait_for_file_asr(&cancel, timeout, task).await else {
+            let Some(result) = wait_for_file_asr(cancel.cancelled(), timeout, task).await else {
                 return;
             };
             match result {
@@ -863,7 +833,7 @@ impl SessionController {
         let timeout = file_asr_timeout(config.provider_type, state.session_duration_ms);
         tauri::async_runtime::spawn(async move {
             let task = transcribe_audio_path_detailed(&audio_path, &mut config, cancel.clone());
-            let Some(result) = wait_for_file_asr(&cancel, timeout, task).await else {
+            let Some(result) = wait_for_file_asr(cancel.cancelled(), timeout, task).await else {
                 return;
             };
             match result {
@@ -1157,12 +1127,12 @@ mod tests {
         let cancel = CancellationToken::new();
         let timeout = file_asr_timeout(AsrProviderType::OpenAI, Some(125_000));
         let start = tokio::time::Instant::now();
-        let result = wait_for_file_asr::<()>(&cancel, timeout, std::future::pending()).await;
+        let result = wait_for_file_asr::<()>(cancel.cancelled(), timeout, std::future::pending()).await;
         assert!(result.unwrap().unwrap_err().contains("timed out"));
         assert_eq!(start.elapsed(), Duration::from_secs(215));
         assert!(file_asr_timeout(AsrProviderType::TranscribeLocal, None).is_none());
         cancel.cancel();
-        let result = wait_for_file_asr::<()>(&cancel, timeout, async {
+        let result = wait_for_file_asr::<()>(cancel.cancelled(), timeout, async {
             panic!("cancelled job was polled");
         })
         .await;

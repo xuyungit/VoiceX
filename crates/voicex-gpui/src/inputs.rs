@@ -190,8 +190,8 @@ pub struct Panel {
     pub meter: Option<Levels>,
     pub capture: Option<(u64, Shortcut)>,
     pub voices: Option<Vec<TtsVoice>>,
-    pub voices_open: bool,
-    pub translate_voices: bool,
+    pub voice_language: String,
+    pub voice_error: Option<String>,
     pub loading: Option<Engine>,
     next_capture: u64,
     request: u64,
@@ -210,7 +210,9 @@ impl Panel {
         self.page = page;
         self.request += 1;
         self.devices = None;
-        self.voices_open = false;
+        self.voices = None;
+        self.voice_language.clear();
+        self.voice_error = None;
         self.loading = None;
     }
     fn accepts(&self, page: Page, request: u64) -> bool {
@@ -238,7 +240,7 @@ pub enum Action {
     Refresh,
     Devices(u64, Vec<AudioDevice>),
     Capture(Shortcut),
-    ListVoices(Engine, bool),
+    RefreshVoices,
     Voices(u64, Engine, Result<Vec<TtsVoice>, String>),
     Timeout(u64),
     Save(Edit),
@@ -272,6 +274,7 @@ impl Lab {
             Err(error) => {
                 self.shell.update(cx, |s, _| {
                     s.inputs.saving = None;
+                    s.voice_pickers = None;
                     s.double_tap = None;
                 });
                 self.status(format!("设置未生效 · {error}"), cx);
@@ -294,18 +297,23 @@ impl Lab {
             settings.bind_hotkeys(&self.hotkey, !self.testing);
         }
 
+        let engine_changed = self
+            .shell
+            .read(cx)
+            .inputs
+            .settings
+            .as_ref()
+            .and_then(|p| p.read.engine)
+            != settings.read.engine;
         self.shell.update(cx, |s, cx| {
-            if let Some(previous) = &s.inputs.settings {
-                if previous.read.engine != settings.read.engine {
-                    s.inputs.voices = None;
-                }
-                if previous.read.engine != settings.read.engine
-                    || previous.read.voice_override != settings.read.voice_override
-                    || previous.read.plan.request.voice != settings.read.plan.request.voice
-                {
-                    s.inputs.voices_open = false;
-                }
+            if engine_changed {
+                s.inputs.voices = None;
+                s.inputs.voice_language.clear();
+                s.inputs.voice_error = None;
+                s.inputs.loading = None;
+                s.inputs.request += 1;
             }
+            s.voice_pickers = None;
             if saving == Some(Page::Recognition) {
                 s.asr_form = None;
             }
@@ -316,6 +324,9 @@ impl Lab {
             }
             cx.notify();
         });
+        if engine_changed {
+            self.load_voices(cx);
+        }
         if self.auto_hotkeys && !self.ensure_hook(cx) {
             return;
         }
@@ -388,6 +399,31 @@ impl Lab {
         });
     }
 
+    fn load_voices(&self, cx: &mut App) {
+        let pane = &self.shell.read(cx).inputs;
+        if pane.page != Page::Reading || pane.loading.is_some() {
+            return;
+        }
+        let Some(engine) = pane.settings.as_ref().and_then(|p| p.read.engine) else {
+            return;
+        };
+        let request = self.shell.update(cx, |s, cx| {
+            s.inputs.request += 1;
+            s.inputs.loading = Some(engine);
+            s.inputs.voice_error = None;
+            cx.notify();
+            s.inputs.request
+        });
+        let bus = self.bus.clone();
+        std::thread::spawn(move || {
+            let result = engine
+                .backend(false)
+                .list_voices()
+                .map_err(|_| "无法加载音色列表，请刷新重试".to_owned());
+            let _ = bus.try_send(Event::Inputs(Action::Voices(request, engine, result)));
+        });
+    }
+
     pub fn input_action(&mut self, action: Action, cx: &mut App) -> anyhow::Result<()> {
         use Action::*;
         let stage = self.session.stage();
@@ -399,6 +435,7 @@ impl Lab {
                 self.leave_controls(cx)?;
                 self.shell.update(cx, |s, cx| {
                     s.inputs.navigate(page);
+                    s.voice_pickers = None;
                     s.library_navigation();
                     if stage == Stage::Idle && s.inputs.settings.is_some() {
                         s.status.clear();
@@ -411,6 +448,8 @@ impl Lab {
                 });
                 if page == Page::Input {
                     self.refresh_devices(cx);
+                } else if page == Page::Reading {
+                    self.load_voices(cx);
                 } else if page == Page::General {
                     self.general_action(crate::general::Action::Refresh, cx);
                 }
@@ -423,49 +462,16 @@ impl Lab {
                 })
             }
             Blur => self.leave_controls(cx)?,
-            ListVoices(engine, translate)
-                if idle && pane.page == Page::Reading && pane.loading.is_none() =>
+            RefreshVoices if idle => self.load_voices(cx),
+            Voices(request, engine, result)
+                if pane.accepts(Page::Reading, request) && pane.loading == Some(engine) =>
             {
-                let request = pane.request;
-                if pane.voices.is_some() {
-                    self.shell.update(cx, |s, cx| {
-                        s.inputs.voices_open =
-                            !s.inputs.voices_open || s.inputs.translate_voices != translate;
-                        s.inputs.translate_voices = translate;
-                        cx.notify();
-                    });
-                    return Ok(());
-                }
-                self.shell.update(cx, |s, cx| {
-                    s.inputs.loading = Some(engine);
-                    s.inputs.translate_voices = translate;
-                    cx.notify();
-                });
-                let bus = self.bus.clone();
-                std::thread::spawn(move || {
-                    let result = engine
-                        .backend(false)
-                        .list_voices()
-                        .map_err(|_| "无法加载音色列表".to_owned());
-                    let _ = bus.try_send(Event::Inputs(Voices(request, engine, result)));
-                });
-            }
-            Voices(request, engine, result) if pane.accepts(Page::Reading, request) => {
                 self.shell.update(cx, |s, cx| {
                     s.inputs.loading = None;
-                    if s.inputs
-                        .settings
-                        .as_ref()
-                        .is_some_and(|p| p.read.engine == Some(engine))
-                    {
-                        match result {
-                            Ok(mut items) => {
-                                items.sort_by_key(|v| !v.language.starts_with("zh"));
-                                s.inputs.voices = Some(items);
-                                s.inputs.voices_open = true;
-                            }
-                            Err(msg) => s.status = msg,
-                        }
+                    s.voice_pickers = None;
+                    match result {
+                        Ok(items) => s.inputs.voices = Some(items),
+                        Err(msg) => s.inputs.voice_error = Some(msg),
                     }
                     cx.notify();
                 });

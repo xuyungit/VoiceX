@@ -45,7 +45,7 @@ impl Cancel {
         self.stopped.load(Ordering::Acquire)
     }
     #[cfg(feature = "polish")]
-    pub(crate) async fn cancelled(&self) {
+    pub async fn cancelled(&self) {
         // Register before checking the flag so a simultaneous Esc is never lost.
         let notified = self.wake.notified();
         if !self.is_cancelled() {
@@ -105,6 +105,10 @@ impl Audio {
             rate,
             samples: Vec::new(),
         })
+    }
+    /// Mono capture at the device sample rate, before local model resampling.
+    pub fn pcm16(&self) -> (u32, &[i16]) {
+        (self.rate, &self.samples)
     }
     pub fn duration_ms(&self) -> i64 {
         self.samples.len() as i64 * 1000 / i64::from(self.rate)

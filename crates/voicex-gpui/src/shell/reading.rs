@@ -1,4 +1,4 @@
-use super::inputs::{group, hint, line, panel, row, section};
+use super::inputs::{group, hint, line, panel, row, section, selection};
 use super::*;
 use crate::{
     hotkey,
@@ -68,7 +68,12 @@ impl Shell {
         )
     }
 
-    pub(super) fn read_section(&self, locked: bool, read: &Preferences, cx: &App) -> gpui_kit::Div {
+    pub(super) fn read_section(
+        &self,
+        locked: bool,
+        read: &Preferences,
+        cx: &Context<Self>,
+    ) -> gpui_kit::Div {
         let pane = &self.inputs;
         let shortcuts = panel(cx)
             .children(
@@ -91,139 +96,72 @@ impl Shell {
             .flex_col()
             .gap(px(24.))
             .child(group("选中朗读", shortcuts));
-        let mut body = section(cx);
-        let select = |engine: Engine, name: &'static str| {
-            let b = self
-                .edit(engine.id(), name, Edit::Provider(engine))
-                .disabled(locked);
-            if Some(engine) == read.engine {
-                b.primary()
-            } else {
-                b.secondary()
-            }
-        };
-        let choices = div().flex().gap_2();
-        #[cfg(target_os = "macos")]
-        let choices = choices.child(select(Engine::System, "系统语音"));
-        body = body.child(
-            line()
-                .child(div().child("引擎"))
-                .child(choices.child(select(Engine::Edge, "Edge 在线"))),
+        let choices = [
+            #[cfg(target_os = "macos")]
+            ("系统语音".into(), Some(Engine::System)),
+            ("Edge 在线".into(), Some(Engine::Edge)),
+        ];
+        let engines = selection(
+            "read-engine",
+            locked,
+            choices,
+            read.engine,
+            |s, engine, _, _| {
+                if let Some(engine) = engine {
+                    let _ = s
+                        .bus
+                        .try_send(Event::Inputs(Action::Save(Edit::Provider(engine))));
+                }
+            },
+            cx,
         );
+        let mut body = panel(cx).child(row(cx, "朗读引擎", false).child(engines));
         let Some(engine) = read.engine else {
             return page.child(group("朗读引擎", body.child(hint(cx, "请选择朗读引擎"))));
         };
         let cloud = engine == Engine::Edge;
-        if cloud {
-            body = body.child(hint(
-                cx,
-                "Edge 会将朗读文本发送给微软。开启无选区朗读时，文本也可能来自剪贴板。",
-            ));
-        }
         let plan = &read.plan;
         let say = !cloud && plan.request.voice.is_none();
-        let current = plan.request.voice.as_deref().unwrap_or("系统默认");
-        let voice_line = |translate: bool, title: &'static str, value: &str| {
-            let name = pane
-                .voices
-                .as_ref()
-                .and_then(|list| list.iter().find(|v| v.id == value))
-                .map(|v| v.name.as_str())
-                .unwrap_or(value);
-            let list = self
-                .button(
-                    if translate {
-                        "translation-voices"
-                    } else {
-                        "list-voices"
-                    },
-                    if pane.loading.is_some() {
-                        "加载中…"
-                    } else if pane.voices_open && pane.translate_voices == translate {
-                        "收起"
-                    } else if cloud && pane.voices.is_none() {
-                        "获取在线音色"
-                    } else {
-                        "选择音色"
-                    },
-                    move || Event::Inputs(Action::ListVoices(engine, translate)),
-                )
-                .disabled(locked || pane.loading.is_some());
-            line()
-                .child(div().text_sm().child(title))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_sm()
-                        .text_color(cx.theme().primary)
-                        .child(name.to_owned()),
-                )
-                .child(list)
-        };
-        body = body
-            .child(voice_line(false, "朗读音色", current))
-            .child(voice_line(
-                true,
-                "翻译音色",
-                read.voice_override.as_deref().unwrap_or("跟随朗读音色"),
-            ));
-        if pane.voices_open
-            && let Some(voices) = &pane.voices
-        {
-            let translate = pane.translate_voices;
-            let selected = if translate {
-                read.voice_override.as_deref()
-            } else {
-                Some(current)
-            };
-            let set = |voice| {
-                if translate {
-                    Edit::TranslateVoice(voice)
-                } else {
-                    Edit::Voice(engine, voice)
-                }
-            };
-            let buttons = voices.iter().enumerate().map(|(i, voice)| {
-                let b = self
-                    .edit(
-                        format!("voice-{i}"),
-                        format!("{} · {}", voice.name, voice.language),
-                        set(voice.id.clone()),
-                    )
-                    .disabled(locked);
-                if selected == Some(voice.id.as_str()) {
-                    b.primary()
-                } else {
-                    b.secondary()
-                }
-            });
-            body = body.child(
-                div()
-                    .id("voices")
-                    .max_h(px(196.))
-                    .overflow_y_scrollbar()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .when(!cloud || translate, |v| {
-                        v.child(
-                            self.edit(
-                                "default-voice",
-                                if translate {
-                                    "跟随朗读音色"
-                                } else {
-                                    "系统默认"
-                                },
-                                set(String::new()),
-                            )
-                            .disabled(locked),
-                        )
-                    })
-                    .children(buttons),
-            );
+        let pickers = self.voice_pickers.as_ref().unwrap();
+        let busy = locked || pane.loading.is_some();
+        if cloud {
+            body = body.child(row(cx, "音色语言", true).child(pickers.language(busy)));
         }
+        let refresh = Button::new("refresh-voices")
+            .icon(gpui_kit::component::IconName::RefreshCw)
+            .small()
+            .ghost()
+            .disabled(busy)
+            .tooltip("刷新音色列表")
+            .on_click(cx.listener(|s, _, _, _| {
+                let _ = s.bus.try_send(Event::Inputs(Action::RefreshVoices));
+            }));
+        body = body
+            .child(
+                row(cx, "音色", true).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(pickers.voice(false, busy))
+                        .when(cloud || pane.voice_error.is_some(), |d| d.child(refresh)),
+                ),
+            )
+            .when(pane.loading.is_some(), |d| {
+                d.child(hint(cx, "正在加载音色列表…"))
+            })
+            .when_some(pane.voice_error.as_ref(), |d, msg| {
+                d.child(hint(cx, msg.clone()).text_color(cx.theme().danger))
+            })
+            .when(cloud, |d| {
+                d.child(
+                    hint(
+                        cx,
+                        "Edge 会将朗读文本发送给微软。开启无选区朗读时，文本也可能来自剪贴板。",
+                    )
+                    .pb_2(),
+                )
+            });
         let rate = plan.request.rate.unwrap_or(0.5);
         body = body.child(
             line().child(div().text_sm().child("语速")).child(
@@ -317,36 +255,18 @@ impl Shell {
             Edit::Preprocess(!read.preprocess),
         ))
         .child(hint(cx, "保留原意并整理格式，整理失败时直接读原文。"))
-        .child(div().text_sm().child("翻译目标语言"))
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .children(LANGUAGES.iter().map(|&(code, _)| {
-                    let name = match code {
-                        "zh-CN" => "简体中文",
-                        "zh-TW" => "繁体中文",
-                        "en" => "英语",
-                        "ja" => "日语",
-                        "ko" => "韩语",
-                        "fr" => "法语",
-                        "de" => "德语",
-                        "es" => "西班牙语",
-                        "ru" => "俄语",
-                        "pt" => "葡萄牙语",
-                        _ => code,
+        .child(row(cx,"翻译目标语言",true).child(selection("translate-target",locked,LANGUAGES.iter().map(|&(code,_)|{
+                    let name=match code{
+                        "zh-CN"=>"简体中文",
+                        "zh-TW"=>"繁体中文",
+                        _=>super::voices::language(code).0,
                     };
-                    let b = self
-                        .edit(format!("target-{code}"), name, Edit::Target(code.into()))
-                        .disabled(locked);
-                    if read.target == code {
-                        b.primary()
-                    } else {
-                        b.secondary()
-                    }
-                })),
-        )
+                    (name.to_owned(),code.to_owned())
+                }),read.target.clone(),|s,target,_,_|{
+                    let _=s.bus.try_send(Event::Inputs(Action::Save(Edit::Target(target))));
+                },cx)))
+        .child(row(cx,"翻译朗读音色",true).child(pickers.voice(true,busy)))
+        .when_some(pickers.warning.as_ref(),|d,msg|d.child(hint(cx,msg.clone())))
         .child(option(
             "translate-history",
             "原文和译文保存到 Lab 历史",

@@ -343,7 +343,11 @@ impl Shell {
         let page = self.inputs.page;
         let busy = self.stage != Stage::Idle;
         let loading = self.inputs.settings.is_none() || self.inputs.blocked();
-        let online = self.inputs.settings.as_ref().is_some_and(|s| s.asr.online);
+        let online = self
+            .inputs
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.asr.streaming());
         let primary = match self.stage {
             Stage::Idle => "开始听写",
             Stage::Active(Source::Button) if online => "结束听写",
@@ -388,15 +392,24 @@ impl Shell {
 
     fn lab(&self, cx: &mut Context<Self>) -> Div {
         let online = self.inputs.settings.as_ref().is_some_and(|s| s.asr.online);
-        let model = if online {
-            crate::asr::MODEL
-        } else {
-            local_asr::model_label()
-        };
-        let name = if online {
-            "千问实时"
-        } else {
-            "本地批处理"
+        let (name, model) = match self
+            .inputs
+            .settings
+            .as_ref()
+            .map(|s| &s.asr)
+            .filter(|p| p.online)
+        {
+            Some(p) => (
+                p.mode.title(),
+                match p.mode {
+                    crate::asr::Mode::Batch => p.batch_model.clone(),
+                    crate::asr::Mode::Refine => {
+                        format!("{} → {}", crate::asr::MODEL, p.batch_model)
+                    }
+                    crate::asr::Mode::Realtime => crate::asr::MODEL.to_owned(),
+                },
+            ),
+            None => ("本地批处理", local_asr::model_label().to_owned()),
         };
         let status = if self.hotkey {
             "已启用"
@@ -477,7 +490,20 @@ impl Shell {
                 .child(self.microphone_section(locked, cx))
                 .child(self.injection_section(locked, cx)),
             Page::Reading => {
-                self.read_section(locked, &self.inputs.settings.as_ref().unwrap().read, cx)
+                let read = &self.inputs.settings.as_ref().unwrap().read;
+                if let Some(engine) = read.engine {
+                    self.voice_pickers.get_or_insert_with(|| {
+                        super::voices::Pickers::new(
+                            engine,
+                            read,
+                            self.inputs.voices.as_deref().unwrap_or_default(),
+                            &self.inputs.voice_language,
+                            w,
+                            cx,
+                        )
+                    });
+                }
+                self.read_section(locked, read, cx)
             }
             Page::Polish => {
                 let prefs = &self.inputs.settings.as_ref().unwrap().polish;

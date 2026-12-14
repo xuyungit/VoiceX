@@ -139,7 +139,7 @@ impl Shell {
                         cx,
                         "ASR 服务",
                         if settings.asr.online {
-                            "千问实时"
+                            settings.asr.mode.title()
                         } else {
                             "Qwen3-ASR 本地"
                         },

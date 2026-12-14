@@ -102,7 +102,8 @@ enum Event {
     ReadTick(u64),
     Captured(u64, Audio),
     Transcript(u64, asr::AsrEvent),
-    StreamClosed(u64, i64),
+    StreamClosed(u64, i64, Option<Audio>),
+    BatchDone(u64, asr::batch::Transcript),
     StreamDone(u64, String),
     StreamDeadline(u64),
     Correcting(u64, String),
@@ -175,6 +176,8 @@ struct Lab {
     auto_hotkeys: bool,
     dictation_key: Option<session::DictationKey>,
     correction_failure: Option<voicex_core::llm::Failure>,
+    refine_notice: Option<&'static str>,
+    cloud_batch: bool,
 }
 impl Lab {
     fn status(&self, text: impl Into<String>, cx: &mut App) {
@@ -227,7 +230,10 @@ impl Lab {
             return Ok(());
         }
         let prefs = pane.settings.as_ref();
-        let online = live && source.keeps_samples() && prefs.is_some_and(|p| p.asr.online);
+        let cloud = prefs
+            .filter(|p| live && source.keeps_samples() && p.asr.online)
+            .map(|p| p.asr.mode);
+        let streaming = matches!(cloud, Some(asr::Mode::Realtime | asr::Mode::Refine));
         let device = prefs.and_then(|p| p.device.clone());
         let recording = prefs
             .filter(|_| source.keeps_samples())
@@ -250,8 +256,13 @@ impl Lab {
         if !self.session.begin(source) {
             return Ok(());
         }
-        let stream = if online {
-            let (active, start) = asr::begin(self.jobs.clone().expect("dictation worker"));
+        self.refine_notice = None;
+        self.cloud_batch = cloud == Some(asr::Mode::Batch);
+        let stream = if streaming {
+            let (active, start) = asr::begin(
+                self.jobs.clone().expect("dictation worker"),
+                cloud == Some(asr::Mode::Refine),
+            );
             self.streaming = Some(active);
             Some(start)
         } else {
@@ -298,7 +309,7 @@ impl Lab {
                 Source::Hold => HudMode::HandsFree,
                 _ => HudMode::PushToTalk,
             };
-            if !online && (source.keeps_samples() || source == Source::File) {
+            if !streaming && (source.keeps_samples() || source == Source::File) {
                 st.presentation = hud::state::HudPresentation::Batch;
             }
             if source == Source::Reading {
@@ -415,6 +426,8 @@ impl Lab {
         self.status(
             if self.streaming.is_some() {
                 "正在等待千问最终结果 · Esc 取消"
+            } else if self.cloud_batch {
+                "正在进行千问批处理 · Esc 取消"
             } else {
                 "正在本机识别 · Esc 取消"
             },
@@ -427,6 +440,25 @@ impl Lab {
             .as_ref()
             .map(|key| key.intent())
             .unwrap_or_default()
+    }
+    fn batch(&self, id: u64, audio: Audio, realtime: Option<String>) -> anyhow::Result<()> {
+        if let (Some(jobs), Some(cancel)) = (&self.jobs, self.session.recognition(id)) {
+            trace::mark(
+                id,
+                if realtime.is_some() {
+                    "refine_begin"
+                } else {
+                    "batch_begin"
+                },
+            );
+            jobs.send(Job::Batch(asr::batch::Request {
+                id,
+                audio,
+                realtime,
+                cancel,
+            }))?;
+        }
+        Ok(())
     }
     fn recognize(&self, id: u64, input: Input) -> anyhow::Result<()> {
         if let (Some(jobs), Some(cancel)) = (&self.jobs, self.session.recognition(id)) {
@@ -452,7 +484,16 @@ impl Lab {
         } else if let Some(code) = delivery.failure_notice() {
             trace::mark(seq, code);
         }
+        let notice = self.refine_notice.take();
         let (status, delay) = self.hud.update(cx, |v, _, cx| {
+            if let Some(message) = notice
+                && delivery == injector::InjectionOutcome::Dispatched
+            {
+                v.state.mode = HudMode::Error;
+                v.state.error_message = message.into();
+                cx.notify();
+                return (message, 2300);
+            }
             let result = hud::finish_dictation(&mut v.state, delivery, &row.text);
             cx.notify();
             result
@@ -467,6 +508,10 @@ impl Lab {
         if let Some(jobs) = &self.jobs {
             jobs.send(Job::Save(row))?;
         }
+        let status = match notice {
+            Some(message) if message != status => format!("{message} · {status}"),
+            _ => status.to_owned(),
+        };
         if let Some(failure) = self.correction_failure.take() {
             self.status(
                 format!(
@@ -649,11 +694,11 @@ impl Lab {
                     cx.notify();
                 })?;
             }
-            Event::StreamClosed(seq, ms) if self.session.accepts(seq) => {
+            Event::StreamClosed(seq, ms, audio) if self.session.accepts(seq) => {
                 if self.input_closed(seq, cx)?
                     && let Some(live) = &mut self.streaming
                 {
-                    live.duration_ms = Some(ms);
+                    live.closed = Some((ms, audio));
                     // Also bound time spent in a stalled write before session.finish.
                     self.later(15_000, Event::StreamDeadline(seq), cx);
                 }
@@ -662,14 +707,57 @@ impl Lab {
                 if self.session.accepts(seq) && self.session.stage() == Stage::Recognizing =>
             {
                 trace::mark(seq, "stream_final");
-                if let Some(duration_ms) = self.streaming.take().and_then(|s| s.duration_ms) {
-                    self.recognize(seq, Input::Stream { text, duration_ms })?;
+                if let Some((duration_ms, audio)) = self.streaming.take().and_then(|s| s.closed) {
+                    if let Some(audio) = audio {
+                        self.hud.update(cx, |v, _, cx| {
+                            if !text.trim().is_empty() {
+                                v.state.mode = HudMode::Refining;
+                            }
+                            cx.notify();
+                        })?;
+                        self.status("正在进行录音后精修 · Esc 取消", cx);
+                        self.batch(seq, audio, Some(text))?;
+                    } else {
+                        self.recognize(
+                            seq,
+                            Input::Cloud {
+                                text,
+                                duration_ms,
+                                model: asr::MODEL.into(),
+                            },
+                        )?;
+                    }
                 }
             }
             Event::Captured(seq, audio) if self.session.accepts(seq) => {
                 if self.input_closed(seq, cx)? {
-                    self.recognize(seq, Input::Mic(audio))?;
+                    if self.cloud_batch {
+                        self.batch(seq, audio, None)?;
+                    } else {
+                        self.recognize(seq, Input::Mic(audio))?;
+                    }
                 }
+            }
+            Event::BatchDone(seq, result) if self.session.recognition(seq).is_some() => {
+                trace::mark(seq, "batch_result");
+                self.refine_notice = result.notice;
+                if !self.cloud_batch {
+                    self.hud.update(cx, |v, _, cx| {
+                        hud::transcript(
+                            &mut v.state,
+                            asr::AsrEvent::committed(result.text.clone()),
+                        );
+                        cx.notify();
+                    })?;
+                }
+                self.recognize(
+                    seq,
+                    Input::Cloud {
+                        text: result.text,
+                        duration_ms: result.duration_ms,
+                        model: result.model,
+                    },
+                )?;
             }
             Event::Correcting(seq, text) if self.session.begin_correction(seq) => {
                 trace::mark(seq, "correction_started");
@@ -1309,6 +1397,8 @@ fn main() -> anyhow::Result<()> {
                     auto_hotkeys,
                     dictation_key: None,
                     correction_failure: None,
+                    refine_notice: None,
+                    cloud_batch: false,
                 };
                 if live {
                     lab.hotkey.enable(true);

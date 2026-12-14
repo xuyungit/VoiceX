@@ -3,7 +3,7 @@ use super::{
     *,
 };
 use crate::{
-    asr::{self, Preferences, Region},
+    asr::{self, Mode, Preferences, Region},
     inputs::{Action, Edit},
 };
 use gpui_kit::{
@@ -16,6 +16,9 @@ pub(crate) struct Form {
     pending: Option<Task<()>>,
     result: Option<Result<String, String>>,
     region: Region,
+    mode: Mode,
+    batch_model: String,
+    workspace: Entity<InputState>,
     key: Entity<InputState>,
     language: Entity<InputState>,
 }
@@ -27,6 +30,13 @@ impl Form {
             result: None,
             online: p.online,
             region: p.region,
+            mode: p.mode,
+            batch_model: p.batch_model.clone(),
+            workspace: cx.new(|cx| {
+                InputState::new(w, cx)
+                    .placeholder("百炼业务空间 ID")
+                    .default_value(p.workspace.clone())
+            }),
             key: secret(p.has_key, w, cx),
             language: cx.new(|cx| {
                 InputState::new(w, cx)
@@ -36,6 +46,7 @@ impl Form {
         };
         Self::watch(&form.language, w, cx);
         Self::watch(&form.key, w, cx);
+        Self::watch(&form.workspace, w, cx);
         form
     }
 
@@ -43,6 +54,9 @@ impl Form {
         self.online.then(|| asr::Qwen {
             key: self.key.read(cx).value().to_string(),
             region: self.region,
+            mode: self.mode,
+            batch_model: self.batch_model.clone(),
+            workspace: self.workspace.read(cx).value().to_string(),
             language: self.language.read(cx).value().to_string(),
         })
     }
@@ -196,14 +210,66 @@ impl Shell {
                 },
                 cx,
             );
-            let note = format!(
-                "保存后，麦克风音频将实时发送至阿里云百炼{}。切换地域需要填写对应的密钥。",
-                form.region.title()
+            let mode = selection(
+                "asr-mode",
+                locked,
+                [
+                    ("实时识别".into(), false),
+                    ("录音结束后批量识别".into(), true),
+                ],
+                form.mode == Mode::Batch,
+                |s, batch, _, _| {
+                    if let Some(f) = &mut s.asr_form
+                        && batch != (f.mode == Mode::Batch)
+                    {
+                        f.invalidate();
+                        f.mode = if batch { Mode::Batch } else { Mode::Realtime };
+                    }
+                },
+                cx,
             );
+            let refine = selection(
+                "asr-refine",
+                locked,
+                [("关闭".into(), false), ("批量精修".into(), true)],
+                form.mode == Mode::Refine,
+                |s, enabled, _, _| {
+                    if let Some(f) = &mut s.asr_form {
+                        f.invalidate();
+                        f.mode = if enabled {
+                            Mode::Refine
+                        } else {
+                            Mode::Realtime
+                        };
+                    }
+                },
+                cx,
+            );
+            let model = selection(
+                "asr-batch-model",
+                locked,
+                asr::batch_models().map(|m| (m.to_owned(), m.to_owned())),
+                form.batch_model.clone(),
+                |s, m, _, _| {
+                    if let Some(f) = &mut s.asr_form {
+                        f.invalidate();
+                        f.batch_model = m;
+                    }
+                },
+                cx,
+            );
+            let region_name = form.region.title();
+            let note = match form.mode {
+                Mode::Realtime => format!("麦克风音频将实时发送至百炼{region_name}。"),
+                Mode::Batch => format!("录音结束后，将整段音频发送至百炼{region_name}。"),
+                Mode::Refine => format!(
+                    "音频实时发送至百炼{region_name}，结束后再提交整段录音精修。精修成功后使用精修稿，失败时保留已有实时稿。"
+                ),
+            };
             group(
                 "千问语音识别配置",
                 panel(cx)
-                    .child(row(cx, "识别模式", false).child("实时识别"))
+                    .child(row(cx, "识别模式", false).child(mode))
                     .child(row(cx, "服务地域", true).child(region))
                     .child(
                         row(cx, "API Key", true).child(
@@ -212,7 +278,36 @@ impl Shell {
                                 .child(Input::new(&form.key).mask_toggle().disabled(locked)),
                         ),
                     )
-                    .child(row(cx, "模型", true).child(asr::MODEL))
+                    .when(form.mode != Mode::Batch, |d| {
+                        d.child(row(cx, "实时模型", true).child(asr::MODEL))
+                            .child(row(cx, "录音后精修", true).child(refine))
+                    })
+                    .when(form.mode != Mode::Realtime, |d| {
+                        d.child(
+                            row(
+                                cx,
+                                if form.mode == Mode::Batch {
+                                    "批处理模型"
+                                } else {
+                                    "精修模型"
+                                },
+                                true,
+                            )
+                            .child(model),
+                        )
+                        .when(
+                            asr::needs_workspace(&form.batch_model),
+                            |d| {
+                                d.child(
+                                    row(cx, "Workspace ID", true).child(
+                                        div()
+                                            .w(px(325.))
+                                            .child(Input::new(&form.workspace).disabled(locked)),
+                                    ),
+                                )
+                            },
+                        )
+                    })
                     .child(
                         row(cx, "语言提示", true).child(
                             div()
