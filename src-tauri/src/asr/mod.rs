@@ -29,6 +29,7 @@ pub mod mimo_client;
 pub mod ogg_decoder;
 pub mod openai_client;
 pub mod openai_realtime_client;
+pub(crate) mod file_stream;
 mod protocol;
 mod pcm;
 mod provider;

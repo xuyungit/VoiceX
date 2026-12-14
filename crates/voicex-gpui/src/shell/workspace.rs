@@ -361,6 +361,10 @@ impl Shell {
                     .font_weight(FontWeight::BOLD)
                     .child(page.title()),
             )
+            .when(
+                page == Page::Recognition && self.inputs.settings.is_some(),
+                |d| d.child(self.save_asr(cx)),
+            )
             .when(page == Page::Polish && self.polish_form.is_some(), |d| {
                 d.child(self.save_polish(cx))
             })

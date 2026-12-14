@@ -29,34 +29,67 @@ use qwen_client::{QwenRealtimeClient, QwenRealtimeConfig};
 // This Lab entry is explicitly for the realtime protocol. Qwen Audio models
 // need the other client and a workspace-scoped URL.
 pub const MODEL: &str = "qwen3-asr-flash-realtime";
-const ENDPOINT: &str = "wss://dashscope.aliyuncs.com/api-ws/v1/realtime";
-
-#[derive(Clone, Copy)]
-pub struct Preferences {
-    pub online: bool,
-    pub has_key: bool,
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Region {
+    #[default]
+    Beijing,
+    Singapore,
 }
-impl From<&AppSettings> for Preferences {
-    fn from(s: &AppSettings) -> Self {
-        Self {
-            online: s.asr_provider_type == "qwen"
-                && s.qwen_asr_recognition_mode == "realtime"
-                && s.qwen_asr_model == MODEL
-                && s.qwen_asr_ws_url == ENDPOINT,
-            has_key: s.qwen_asr_ws_url == ENDPOINT && !s.qwen_asr_api_key.trim().is_empty(),
+impl Region {
+    pub const ALL: [Self; 2] = [Self::Beijing, Self::Singapore];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Beijing => "中国内地（北京）",
+            Self::Singapore => "国际（新加坡）",
+        }
+    }
+    fn url(self) -> &'static str {
+        match self {
+            Self::Beijing => "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
+            Self::Singapore => "wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime",
         }
     }
 }
 
-pub fn select(s: &mut AppSettings, key: Option<String>) -> Result<(), String> {
-    let Some(key) = key else {
+pub struct Preferences {
+    pub online: bool,
+    pub has_key: bool,
+    pub region: Region,
+    pub language: String,
+}
+impl From<&AppSettings> for Preferences {
+    fn from(s: &AppSettings) -> Self {
+        let region = Region::ALL
+            .into_iter()
+            .find(|r| r.url() == s.qwen_asr_ws_url);
+        Self {
+            online: s.asr_provider_type == "qwen"
+                && s.qwen_asr_recognition_mode == "realtime"
+                && s.qwen_asr_model == MODEL
+                && region.is_some(),
+            has_key: region.is_some() && !s.qwen_asr_api_key.trim().is_empty(),
+            region: region.unwrap_or_default(),
+            language: s.qwen_asr_language.clone(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Qwen {
+    pub region: Region,
+    pub language: String,
+    pub key: String,
+}
+pub fn select(s: &mut AppSettings, change: Option<Qwen>) -> Result<(), String> {
+    let Some(change) = change else {
         s.asr_provider_type = "transcribe-local".into();
         return Ok(());
     };
-    let key = key.trim();
+    let key = change.key.trim();
     if key.is_empty() {
-        if !Preferences::from(&*s).has_key {
-            return Err("请填写百炼北京地域的 ASR API Key".into());
+        if s.qwen_asr_ws_url != change.region.url() || s.qwen_asr_api_key.trim().is_empty() {
+            return Err(format!("请填写百炼{}的 ASR API Key", change.region.title()));
         }
     } else {
         if !key.bytes().all(|b| b.is_ascii_graphic()) {
@@ -66,7 +99,8 @@ pub fn select(s: &mut AppSettings, key: Option<String>) -> Result<(), String> {
     }
     s.asr_provider_type = "qwen".into();
     s.qwen_asr_recognition_mode = "realtime".into();
-    s.qwen_asr_ws_url = ENDPOINT.into();
+    s.qwen_asr_ws_url = change.region.url().into();
+    s.qwen_asr_language = change.language.trim().into();
     s.qwen_asr_model = MODEL.into();
     Ok(())
 }
@@ -158,6 +192,22 @@ pub struct Connection {
     cancel: CancellationToken,
 }
 
+#[path = "../../../src-tauri/src/asr/file_stream.rs"]
+mod file_stream;
+mod sample;
+pub use sample::Sample;
+
+fn realtime_config(s: &AppSettings) -> QwenRealtimeConfig {
+    QwenRealtimeConfig {
+        qwen_ws_url: s.qwen_asr_ws_url.clone(),
+        qwen_model: MODEL.into(),
+        qwen_api_key: s.qwen_asr_api_key.clone(),
+        qwen_language: s.qwen_asr_language.clone(),
+        hotwords: Vec::new(),
+        enable_diagnostics: false,
+    }
+}
+
 impl Connection {
     pub fn start(self, bus: Bus, settings: Option<&AppSettings>) {
         let Some(s) = settings.filter(|s| {
@@ -167,14 +217,7 @@ impl Connection {
             let _ = bus.try_send(Event::Failed(self.id, "请先保存千问实时识别设置".into()));
             return;
         };
-        let config = QwenRealtimeConfig {
-            qwen_ws_url: ENDPOINT.into(),
-            qwen_model: MODEL.into(),
-            qwen_api_key: s.qwen_asr_api_key.clone(),
-            qwen_language: s.qwen_asr_language.clone(),
-            hotwords: Vec::new(),
-            enable_diagnostics: false,
-        };
+        let config = realtime_config(s);
         runtime::spawn(self.run(bus, config));
     }
 
@@ -226,22 +269,46 @@ mod tests {
 
     #[test]
     fn sending_audio_requires_explicit_selection_and_a_dedicated_key() {
+        let beijing = |key: &str| {
+            Some(Qwen {
+                region: Region::Beijing,
+                language: String::new(),
+                key: key.into(),
+            })
+        };
         let mut s = AppSettings {
             llm_qwen_api_key: "llm-only".into(),
             ..Default::default()
         };
         assert!(!Preferences::from(&s).online);
-        assert!(select(&mut s, Some(String::new())).is_err());
-        select(&mut s, Some("asr-only".into())).unwrap();
+        assert!(select(&mut s, beijing("")).is_err());
+        select(&mut s, beijing("asr-only")).unwrap();
         assert!(Preferences::from(&s).online);
         select(&mut s, None).unwrap();
         assert!(!Preferences::from(&s).online);
-        select(&mut s, Some(String::new())).unwrap();
+        select(&mut s, beijing("")).unwrap();
         assert_eq!(s.qwen_asr_api_key, "asr-only");
         assert_eq!(s.llm_qwen_api_key, "llm-only");
+        let singapore = |key: &str| {
+            Some(Qwen {
+                region: Region::Singapore,
+                language: " en ".into(),
+                key: key.into(),
+            })
+        };
+        assert!(select(&mut s, singapore("")).is_err());
+        assert_eq!(s.qwen_asr_ws_url, Region::Beijing.url());
+        select(&mut s, singapore("sg")).unwrap();
+        select(&mut s, None).unwrap();
+        select(&mut s, singapore("")).unwrap();
+        let saved = Preferences::from(&s);
+        assert_eq!(saved.region, Region::Singapore);
+        assert_eq!(saved.language, "en");
+        assert_eq!(s.qwen_asr_api_key, "sg");
+        assert!(saved.online && saved.has_key);
         s.qwen_asr_ws_url = "wss://other.invalid".into();
         assert!(!Preferences::from(&s).online);
-        assert!(select(&mut s, Some(String::new())).is_err());
+        assert!(select(&mut s, beijing("")).is_err());
     }
 }
 

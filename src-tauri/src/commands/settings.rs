@@ -9,10 +9,7 @@ use tauri::{AppHandle, Emitter, State};
 use tokio::time::timeout;
 
 use crate::foreground_app::{RecentTargetApp, TextInjectionAppOverride};
-use crate::llm::{
-    is_official_openai_base_url, LLMApiMode, LLMClient, LLMProviderType, OpenAiServiceTier,
-    PromptBuildOptions,
-};
+use crate::llm::{LLMApiMode, LLMProviderType, OpenAiServiceTier};
 use crate::services::llm_service::LLM_PROVIDER_FOLLOW;
 use crate::tts::{llm_stage, volcengine::SeedTtsModel};
 use crate::services::{
@@ -444,23 +441,7 @@ pub struct AsrProviderProbeResult {
     pub error_message: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LlmProviderProbeResult {
-    pub provider: String,
-    pub ok: bool,
-    pub response_time_ms: Option<u64>,
-    pub request_text: String,
-    pub response_text: String,
-    pub expected_match: bool,
-    pub error_message: Option<String>,
-    pub input_tokens: Option<u32>,
-    pub output_tokens: Option<u32>,
-    pub reasoning_tokens: Option<u32>,
-    pub generated_tokens: Option<u32>,
-    pub tokens_per_second: Option<f64>,
-    pub reasoning_applied: String,
-}
+pub use crate::llm::provider_test::LlmProviderProbeResult;
 
 /// The reasoning fields the LLM page's current selection puts on the wire.
 #[derive(Debug, Clone, Serialize)]
@@ -725,11 +706,9 @@ impl Default for AppSettings {
     }
 }
 
-const PROVIDER_PROBE_AUDIO_BYTES: &[u8] = include_bytes!("../../provider-probe.ogg");
-const PROVIDER_PROBE_TIMEOUT_SECS: u64 = 90;
-const LLM_PROVIDER_PROBE_TIMEOUT_SECS: u64 = 10;
-const LLM_PROVIDER_PROBE_INPUT: &str = "今天开会的记要我已经发到群里了，麻烦帮我看一下有没有问题。";
-const LLM_PROVIDER_PROBE_PROMPT: &str = "你是 VoiceX 的文本纠错器。只修正明显错别字、标点和口语重复，保持原意。只输出纠正后的文本，不要输出解释。";
+use crate::asr::file_stream::{
+    PROBE_AUDIO as PROVIDER_PROBE_AUDIO_BYTES, PROBE_TIMEOUT_SECS as PROVIDER_PROBE_TIMEOUT_SECS,
+};
 
 fn probe_provider_name(provider: &crate::asr::AsrProviderType) -> &'static str {
     match provider {
@@ -754,18 +733,9 @@ fn probe_provider_name(provider: &crate::asr::AsrProviderType) -> &'static str {
     }
 }
 
-fn duration_ms(duration: Duration) -> u64 {
-    duration.as_millis().min(u64::MAX as u128) as u64
-}
-
-fn generation_rate(tokens: Option<u32>, elapsed: Duration) -> Option<f64> {
-    let tokens = tokens.filter(|&n| n > 0)?;
-    if elapsed.is_zero() {
-        return None;
-    }
-    let per_second = f64::from(tokens) / elapsed.as_secs_f64();
-    Some((per_second * 10.0).round() / 10.0)
-}
+use crate::llm::provider_test::duration_ms;
+#[cfg(test)]
+use crate::llm::provider_test::generation_rate;
 
 fn normalize_elevenlabs_settings(settings: &mut AppSettings) {
     let recognition_mode = match settings.elevenlabs_recognition_mode.as_str() {
@@ -1382,137 +1352,6 @@ async fn probe_current_provider_impl(
     Ok(result)
 }
 
-async fn probe_current_llm_provider_impl(
-    config: crate::llm::LLMConfig,
-) -> Result<LlmProviderProbeResult, String> {
-    let provider_name = config.provider_type.display_name().to_string();
-    let request_text = LLM_PROVIDER_PROBE_INPUT.to_string();
-    let missing_fields = config.missing_request_fields();
-    let plan = crate::llm::reasoning::plan(&config);
-    let reasoning_applied = if plan.fields.is_empty() {
-        String::new()
-    } else {
-        serde_json::Value::Object(plan.fields).to_string()
-    };
-
-    if !missing_fields.is_empty() {
-        return Ok(LlmProviderProbeResult {
-            provider: provider_name,
-            ok: false,
-            response_time_ms: None,
-            request_text,
-            response_text: String::new(),
-            expected_match: false,
-            error_message: Some(format!(
-                "Current LLM configuration is incomplete or invalid: missing {}.",
-                missing_fields.join(", ")
-            )),
-            input_tokens: None,
-            output_tokens: None,
-            reasoning_tokens: None,
-            generated_tokens: None,
-            tokens_per_second: None,
-            reasoning_applied,
-        });
-    }
-
-    let client = LLMClient::new(config);
-    let started_at = Instant::now();
-    let probe = timeout(
-        Duration::from_secs(LLM_PROVIDER_PROBE_TIMEOUT_SECS),
-        client.correct_with_usage(
-            LLM_PROVIDER_PROBE_INPUT,
-            LLM_PROVIDER_PROBE_PROMPT,
-            "",
-            None,
-            PromptBuildOptions {
-                append_dictionary_if_missing: false,
-                append_history_if_missing: false,
-            },
-        ),
-    )
-    .await;
-
-    let elapsed = started_at.elapsed();
-    let response_time_ms = Some(duration_ms(elapsed));
-    let result = match probe {
-        Ok(Ok(completion)) => {
-            let trimmed = completion.text.trim().to_string();
-            let usage = completion.usage;
-            let tokens_per_second = generation_rate(usage.generated_tokens, elapsed);
-            if trimmed.is_empty() {
-                LlmProviderProbeResult {
-                    provider: provider_name,
-                    ok: false,
-                    response_time_ms,
-                    request_text,
-                    response_text: String::new(),
-                    expected_match: false,
-                    error_message: Some("The provider returned an empty response.".to_string()),
-                    input_tokens: usage.input_tokens,
-                    output_tokens: usage.output_tokens,
-                    reasoning_tokens: usage.reasoning_tokens,
-                    generated_tokens: usage.generated_tokens,
-                    tokens_per_second,
-                    reasoning_applied,
-                }
-            } else {
-                let expected_match = trimmed.contains("纪要");
-                LlmProviderProbeResult {
-                    provider: provider_name,
-                    ok: true,
-                    response_time_ms,
-                    request_text,
-                    response_text: trimmed,
-                    expected_match,
-                    error_message: None,
-                    input_tokens: usage.input_tokens,
-                    output_tokens: usage.output_tokens,
-                    reasoning_tokens: usage.reasoning_tokens,
-                    generated_tokens: usage.generated_tokens,
-                    tokens_per_second,
-                    reasoning_applied,
-                }
-            }
-        }
-        Ok(Err(err)) => LlmProviderProbeResult {
-            provider: provider_name,
-            ok: false,
-            response_time_ms,
-            request_text,
-            response_text: String::new(),
-            expected_match: false,
-            error_message: Some(err.to_string()),
-            input_tokens: None,
-            output_tokens: None,
-            reasoning_tokens: None,
-            generated_tokens: None,
-            tokens_per_second: None,
-            reasoning_applied,
-        },
-        Err(_) => LlmProviderProbeResult {
-            provider: provider_name,
-            ok: false,
-            response_time_ms,
-            request_text,
-            response_text: String::new(),
-            expected_match: false,
-            error_message: Some(format!(
-                "LLM test timed out after {} seconds.",
-                LLM_PROVIDER_PROBE_TIMEOUT_SECS
-            )),
-            input_tokens: None,
-            output_tokens: None,
-            reasoning_tokens: None,
-            generated_tokens: None,
-            tokens_per_second: None,
-            reasoning_applied,
-        },
-    };
-
-    Ok(result)
-}
-
 /// Get current settings
 #[tauri::command]
 pub fn get_settings() -> Result<AppSettings, String> {
@@ -1631,126 +1470,10 @@ pub(crate) fn knowledge_changed(app: &AppHandle) {
     }
 }
 
-/// The Models API lists IDs without endpoint capability metadata. Prefer
-/// stable aliases for general-purpose text models as picker suggestions.
-fn is_openai_text_model_alias(id: &str) -> bool {
-    static TEXT_ALIAS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(concat!(
-            r"^gpt-[56](?:\.[0-9]+)?(?:-(?:astra|sol|terra|luna|mini|nano))?$",
-            r"|^gpt-(?:4o(?:-mini)?|4\.1(?:-(?:mini|nano))?)$",
-            r"|^o(?:3(?:-mini)?|4-mini)$"
-        ))
-        .expect("OpenAI model alias pattern must be valid")
-    });
-    TEXT_ALIAS.is_match(id)
-}
-
-fn model_list_provider_error(provider: &str, error: &serde_json::Value) -> String {
-    // A gateway can echo credentials in its error body.
-    let code = error
-        .get("code")
-        .and_then(serde_json::Value::as_u64)
-        .filter(|code| (400..=599).contains(code));
-    match code {
-        Some(code) => format!("{provider} models request rejected (provider status {code})"),
-        None => format!("{provider} models request rejected by provider"),
-    }
-}
-
-const MAX_MODEL_LIST_PAGES: usize = 20;
-
-async fn fetch_model_list<T: serde::de::DeserializeOwned>(
-    request: reqwest::RequestBuilder,
-    provider: &str,
-) -> Result<T, String> {
-    let response = request
-        .send()
-        .await
-        .map_err(|e| e.without_url().to_string())?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(format!("{provider} models HTTP {}", status.as_u16()));
-    }
-    response
-        .json()
-        .await
-        .map_err(|e| e.without_url().to_string())
-}
-
-/// Bailian publishes a separate, paginated catalog on the same regional host.
-/// Custom gateways and plan-specific paths use their own `/models` route.
-fn qwen_catalog_url(base: &reqwest::Url) -> Option<reqwest::Url> {
-    let host = base.host_str()?;
-    let dashscope = matches!(
-        host,
-        "dashscope.aliyuncs.com"
-            | "dashscope-intl.aliyuncs.com"
-            | "dashscope-us.aliyuncs.com"
-            | "cn-hongkong.dashscope.aliyuncs.com"
-    ) || host.ends_with(".maas.aliyuncs.com");
-    if base.scheme() != "https"
-        || !dashscope
-        || base.path().trim_end_matches('/') != "/compatible-mode/v1"
-    {
-        return None;
-    }
-    let mut endpoint = base.clone();
-    endpoint.set_path("/api/v1/models");
-    Some(endpoint)
-}
-
-async fn list_qwen_models(
-    client: &reqwest::Client,
-    endpoint: reqwest::Url,
-    api_key: &str,
-) -> Result<Vec<String>, String> {
-    #[derive(Deserialize)]
-    struct Catalog {
-        success: bool,
-        output: Option<Page>,
-    }
-    #[derive(Deserialize)]
-    struct Page {
-        total: usize,
-        page_no: usize,
-        page_size: usize,
-        models: Vec<Model>,
-    }
-    #[derive(Deserialize)]
-    struct Model {
-        model: String,
-    }
-
-    let mut ids = Vec::new();
-    for page_no in 1..=MAX_MODEL_LIST_PAGES {
-        let page_number = page_no.to_string();
-        let request = client.get(endpoint.clone()).bearer_auth(api_key).query(&[
-            ("page_no", page_number.as_str()),
-            ("page_size", "100"),
-            ("capabilities", "TG"),
-            ("capabilities", "Reasoning"),
-        ]);
-        let catalog: Catalog = fetch_model_list(request, "Qwen").await?;
-        if !catalog.success {
-            return Err("Qwen models request rejected by provider".into());
-        }
-        let page = catalog
-            .output
-            .ok_or("Qwen models response missing `output` field")?;
-        let last_page = page_no.saturating_mul(page.page_size) >= page.total;
-        if page.page_no != page_no || page.page_size == 0 || (!last_page && page.models.is_empty())
-        {
-            return Err("Invalid Qwen models pagination".into());
-        }
-        ids.extend(page.models.into_iter().map(|model| model.model));
-        if last_page {
-            ids.sort_unstable();
-            ids.dedup();
-            return Ok(ids);
-        }
-    }
-    Err("Qwen models exceeded the page limit".into())
-}
+#[cfg(test)]
+use crate::llm::catalog::{
+    is_openai_text_model_alias, list_gemini_models, list_qwen_models, qwen_catalog_url,
+};
 
 #[tauri::command]
 pub async fn list_llm_models(
@@ -1759,200 +1482,7 @@ pub async fn list_llm_models(
     base_url: String,
     api_key: String,
 ) -> Result<Vec<String>, String> {
-    if provider == LLMProviderType::Gemini
-        || (provider == LLMProviderType::Custom && api_mode == LLMApiMode::Gemini)
-    {
-        let base_url = (provider == LLMProviderType::Custom).then_some(base_url);
-        return list_gemini_models(base_url, api_key).await;
-    }
-
-    let base_url = base_url.trim();
-    let api_key = api_key.trim();
-    let mut endpoint = reqwest::Url::parse(base_url).map_err(|_| "Invalid model list base URL")?;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|e| e.without_url().to_string())?;
-    if provider == LLMProviderType::Qwen {
-        if let Some(catalog) = qwen_catalog_url(&endpoint) {
-            return list_qwen_models(&client, catalog, api_key).await;
-        }
-    }
-    let anthropic = provider == LLMProviderType::Anthropic;
-    if anthropic {
-        endpoint = reqwest::Url::parse(&crate::llm::anthropic_api_url(base_url, "models"))
-            .map_err(|_| "Invalid Anthropic model list base URL")?;
-    } else {
-        endpoint.set_path(&format!("{}/models", endpoint.path().trim_end_matches('/')));
-    }
-
-    #[derive(Deserialize)]
-    struct ModelList {
-        data: Option<Vec<Model>>,
-        error: Option<serde_json::Value>,
-        #[serde(default)]
-        has_more: bool,
-        last_id: Option<String>,
-    }
-    #[derive(Deserialize)]
-    struct Model {
-        id: String,
-        shutdown_date: Option<chrono::NaiveDate>,
-        #[serde(default)]
-        status: serde_json::Value,
-        #[serde(default)]
-        api_supported: serde_json::Value,
-    }
-
-    let name = provider.display_name();
-    let official_openai = is_official_openai_base_url(base_url);
-    let ark = provider == LLMProviderType::Volcengine;
-    let today = chrono::Utc::now().date_naive();
-    let mut ids = Vec::new();
-    let mut after_id = None;
-    for _ in 0..MAX_MODEL_LIST_PAGES {
-        let mut request = client.get(endpoint.clone());
-        if anthropic {
-            request = request
-                .header("x-api-key", api_key)
-                .header("anthropic-version", crate::llm::ANTHROPIC_VERSION)
-                .query(&[("limit", "100")]);
-            if let Some(cursor) = after_id.as_deref() {
-                request = request.query(&[("after_id", cursor)]);
-            }
-        } else if !api_key.is_empty() {
-            request = request.bearer_auth(api_key);
-        }
-        let page: ModelList = fetch_model_list(request, name).await?;
-        if let Some(err) = page.error {
-            return Err(model_list_provider_error(name, &err));
-        }
-        let data = page
-            .data
-            .ok_or_else(|| format!("{name} models response missing `data` field"))?;
-        ids.extend(data.into_iter().filter_map(|model| {
-            if official_openai
-                && (!is_openai_text_model_alias(&model.id)
-                    || model.shutdown_date.is_some_and(|date| today >= date))
-            {
-                return None;
-            }
-            if ark
-                && (model.status.as_str() == Some("Shutdown")
-                    || model
-                        .api_supported
-                        .as_object()
-                        .is_some_and(|api| {
-                            api.get("chat/completions").and_then(serde_json::Value::as_bool) != Some(true)
-                        }))
-            {
-                return None;
-            }
-            Some(model.id)
-        }));
-        if !anthropic || !page.has_more {
-            ids.sort_unstable();
-            ids.dedup();
-            return Ok(ids);
-        }
-        match page
-            .last_id
-            .filter(|id| !id.is_empty() && Some(id) != after_id.as_ref())
-        {
-            Some(cursor) => after_id = Some(cursor),
-            None => return Err("Invalid Anthropic models pagination".into()),
-        }
-    }
-    Err("Anthropic models exceeded the page limit".into())
-}
-
-/// Fetch available Gemini models from the Gemini `models.list` endpoint.
-///
-/// When `base_url` is omitted or matches Google's official endpoint, results are
-/// filtered to `gemini-*` text models suitable for dictation polishing and
-/// correction; custom relay URLs skip the strict official filter so custom
-/// aliases remain visible.
-async fn list_gemini_models(
-    base_url: Option<String>,
-    api_key: String,
-) -> Result<Vec<String>, String> {
-    let resolved_base = base_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| crate::llm::default_gemini_base_url());
-    let official = crate::llm::is_official_gemini_base_url(resolved_base);
-    let endpoint = crate::llm::gemini_models_url(resolved_base);
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(20))
-        .build()
-        .map_err(|e| e.without_url().to_string())?;
-
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct GeminiModelList {
-        models: Option<Vec<GeminiModelEntry>>,
-        error: Option<serde_json::Value>,
-        next_page_token: Option<String>,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct GeminiModelEntry {
-        name: String,
-        #[serde(default)]
-        supported_generation_methods: Vec<String>,
-    }
-
-    let mut ids: Vec<String> = Vec::new();
-    let mut page_token: Option<String> = None;
-
-    for _ in 0..MAX_MODEL_LIST_PAGES {
-        let mut req = client.get(&endpoint).query(&[("pageSize", "100")]);
-        if !api_key.trim().is_empty() {
-            req = req.header("x-goog-api-key", api_key.trim());
-        }
-        if let Some(token) = page_token.as_deref().filter(|t| !t.is_empty()) {
-            req = req.query(&[("pageToken", token)]);
-        }
-        let parsed: GeminiModelList = fetch_model_list(req, "Gemini").await?;
-        if let Some(err) = parsed.error {
-            return Err(model_list_provider_error("Gemini", &err));
-        }
-        let entries = parsed
-            .models
-            .ok_or_else(|| "Gemini models response missing `models` field".to_string())?;
-        for entry in entries {
-            let short_id = entry
-                .name
-                .trim()
-                .strip_prefix("models/")
-                .unwrap_or(entry.name.trim());
-            if short_id.is_empty() {
-                continue;
-            }
-            let supports_generate = entry
-                .supported_generation_methods
-                .iter()
-                .any(|m| m == "generateContent");
-            if official {
-                if supports_generate && crate::gemini::is_suitable_polishing_model(short_id) {
-                    ids.push(short_id.to_string());
-                }
-            } else if entry.supported_generation_methods.is_empty() || supports_generate {
-                ids.push(short_id.to_string());
-            }
-        }
-        match parsed.next_page_token.filter(|t| !t.is_empty()) {
-            Some(next) if page_token.as_deref() != Some(next.as_str()) => {
-                page_token = Some(next);
-            }
-            _ => break,
-        }
-    }
-
-    ids.sort_unstable();
-    ids.dedup();
-    Ok(ids)
+    crate::llm::catalog::list_llm_models(provider, api_mode, base_url, api_key).await
 }
 
 #[tauri::command]
@@ -1987,7 +1517,7 @@ pub async fn probe_current_asr_provider() -> Result<AsrProviderProbeResult, Stri
 pub async fn probe_current_llm_provider() -> Result<LlmProviderProbeResult, String> {
     let settings = crate::storage::get_settings().map_err(|err| err.to_string())?;
     let config = build_llm_config_from_settings(&settings);
-    probe_current_llm_provider_impl(config).await
+    crate::llm::provider_test::probe_provider(config).await
 }
 
 /// Takes the page's settings rather than the saved ones, so the preview follows

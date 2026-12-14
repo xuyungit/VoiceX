@@ -26,6 +26,8 @@ pub enum Job {
     ReadUsage(voicex_core::storage::TtsCounters),
     Style(&'static str),
     SetInput(inputs::Edit),
+    Provider(Box<crate::polish::Request>),
+    AsrSample(crate::asr::Sample),
     Delete(String),
     Library(crate::library::Request),
     Quit,
@@ -247,6 +249,17 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
             };
             match job {
                 Job::Quit => break,
+                Job::AsrSample(request) => request.start(prefs.as_ref().ok(), |audio| {
+                    recognize(
+                        &mut engine,
+                        &resources,
+                        Input::Mic(audio),
+                        &Cancel::default(),
+                    )
+                    .map(|r| r.text)
+                    .map_err(|e| e.to_string())
+                }),
+                Job::Provider(request) => request.start(prefs.as_ref().ok()),
                 Job::SetInput(change) => {
                     let result = db.as_ref().map_err(|e| e.to_string()).and_then(|db| {
                         let mut current = db.get_settings().map_err(|e| e.to_string())?;
@@ -450,7 +463,26 @@ mod tests {
         };
         let read = crate::hotkey::Binding::new('K' as u32, 0x1000, false);
         let summary = crate::hotkey::Binding::new('S' as u32, 0x1000, false);
+        let mut endpoint = crate::polish::Preferences::from(&initial)
+            .profiles
+            .into_iter()
+            .find(|p| p.endpoint.provider == "custom")
+            .unwrap()
+            .endpoint;
+        endpoint.name = "隔离测试".into();
+        endpoint.config.base_url = "https://example.invalid/v1".into();
+        endpoint.config.api_key = "test-llm-only".into();
+        endpoint.config.model_name = "manual-long-model-name".repeat(6);
+        endpoint.config.api_mode = voicex_core::llm::LLMApiMode::Responses;
         for edit in [
+            Edit::Polish(Box::new(crate::polish::Change {
+                endpoint,
+                enabled: initial.enable_llm_correction,
+                translation: initial.translation_enabled,
+                context: initial.enable_llm_history_context,
+                prompt: initial.llm_prompt_template.clone(),
+                translation_prompt: initial.translation_prompt_template.clone(),
+            })),
             Edit::Hotkey(Shortcut::Reading(ReadKind::Summary), Some(summary.clone())),
             Edit::Hotkey(Shortcut::Reading(ReadKind::Read), Some(read.clone())),
             Edit::Provider(Engine::Edge),
@@ -465,9 +497,17 @@ mod tests {
             Edit::ReadClipboard(false),
             Edit::Captions(false),
             Edit::Hotkey(Shortcut::Dictation, Some(chord.clone())),
-            Edit::Asr(Some("test-asr-only".into())),
+            Edit::Asr(Some(crate::asr::Qwen {
+                region: crate::asr::Region::Singapore,
+                language: "zh".into(),
+                key: "test-asr-only".into(),
+            })),
             Edit::Asr(None),
-            Edit::Asr(Some(String::new())),
+            Edit::Asr(Some(crate::asr::Qwen {
+                region: crate::asr::Region::Singapore,
+                language: "zh".into(),
+                key: String::new(),
+            })),
             Edit::Device("Test mic".into()),
             Edit::ReadySound(false),
             Edit::Injection(crate::injector::TextInjectionMode::Typing),
@@ -499,7 +539,17 @@ mod tests {
         let saved = db.get_settings().unwrap();
         let input = inputs::Settings::try_from(&saved).unwrap();
         assert!(input.asr.online && input.asr.has_key);
+        assert_eq!(input.asr.region, crate::asr::Region::Singapore);
+        assert_eq!(input.asr.language, "zh");
         assert_eq!(saved.qwen_asr_api_key, "test-asr-only");
+        let config = voicex_core::llm::build_llm_config_from_settings(&saved);
+        assert_eq!(config.api_key, "test-llm-only");
+        assert_eq!(config.model_name, "manual-long-model-name".repeat(6));
+        assert_eq!(config.api_mode, voicex_core::llm::LLMApiMode::Responses);
+        assert_eq!(
+            input.polish.profiles[input.polish.selected].endpoint.name,
+            "隔离测试"
+        );
         assert_eq!(input.binding, chord);
         assert_eq!(input.read.binding, read);
         assert_eq!(input.read.key(ReadKind::Summary), Some(&summary));
@@ -562,6 +612,13 @@ mod tests {
         let next = || events.recv_blocking().unwrap();
         assert!(matches!(next(), Event::InputSaved(Ok(_))));
         assert!(matches!(next(), Event::History(h) if h.rows.is_empty()));
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        send(Job::AsrSample(crate::asr::Sample {
+            online: None,
+            reply,
+        }));
+        assert!(!rx.blocking_recv().unwrap().unwrap().is_empty());
+        assert!(events.is_empty());
         let cancelled = Cancel::default();
         cancelled.cancel();
         let turn = |id, cancel| Turn {

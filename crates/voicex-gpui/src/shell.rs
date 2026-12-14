@@ -27,12 +27,13 @@ mod inputs;
 mod overview;
 mod polish;
 mod reading;
+mod recognition;
 mod workspace;
 pub use workspace::Page;
 pub struct Shell {
     pub polish_form: Option<polish::Form>,
     pub double_tap: Option<gpui_kit::Entity<gpui_kit::component::input::InputState>>,
-    pub asr_key: Option<gpui_kit::Entity<gpui_kit::component::input::InputState>>,
+    pub asr_form: Option<recognition::Form>,
     pub general: crate::general::Panel,
     pub inputs: crate::inputs::Panel,
     interactive: bool,
@@ -57,7 +58,7 @@ impl Shell {
             general: Default::default(),
             inputs: Default::default(),
             polish_form: None,
-            asr_key: None,
+            asr_form: None,
             double_tap: None,
             interactive,
             stage: Stage::Idle,

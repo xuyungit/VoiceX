@@ -532,98 +532,67 @@ impl Shell {
             );
         group("录音", body)
     }
+}
 
-    pub(super) fn recognition_section(
-        &mut self,
-        locked: bool,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> gpui_kit::Div {
-        let Some(prefs) = self.inputs.settings.as_ref().map(|p| p.asr) else {
-            return section(cx).child(hint(cx, "正在读取识别设置"));
-        };
-        let key = self
-            .asr_key
-            .get_or_insert_with(|| {
-                cx.new(|cx| {
-                    InputState::new(w, cx)
-                        .masked(true)
-                        .placeholder(if prefs.has_key {
-                            "已保存 · 留空沿用"
-                        } else {
-                            "百炼北京地域 API Key"
-                        })
-                })
-            })
-            .clone();
-        let save = Button::new("start-qwen-asr")
-            .label(if prefs.online {
-                "更新识别 Key"
-            } else {
-                "保存并启用千问实时"
-            })
-            .primary()
-            .disabled(locked)
-            .on_click(cx.listener(|s, _, _, cx| {
-                if let Some(input) = &s.asr_key {
-                    let key = input.read(cx).value().to_string();
-                    let _ = s
-                        .bus
-                        .try_send(Event::Inputs(Action::Save(Edit::Asr(Some(key)))));
-                }
-            }));
-        let active = if prefs.online {
-            "千问实时"
-        } else {
-            "本地批处理"
-        };
-        let current =
-            panel(cx)
-                .child(row(cx, "识别服务", false).child(
-                    div().flex().items_center().gap(px(12.)).child(active).when(
-                        prefs.online,
-                        |d| {
-                            d.child(
-                                self.edit("asr-local", "切回本地批处理", Edit::Asr(None))
-                                    .disabled(locked),
-                            )
-                        },
-                    ),
-                ))
-                .child(row(cx, "模型", true).child(hint(
-                    cx,
-                    if prefs.online {
-                        crate::asr::MODEL
-                    } else {
-                        local_asr::model_label()
-                    },
-                )));
-        let online = panel(cx)
-            .child(
-                row(cx, "API Key", false)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&key).mask_toggle().disabled(locked)),
-                    )
-                    .child(save),
-            )
-            .child(
-                hint(
-                    cx,
-                    format!(
-                        "{} · 启用后，麦克风音频会实时发送至阿里云百炼（北京）。",
-                        crate::asr::MODEL
-                    ),
-                )
-                .pb(px(12.)),
-            );
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(24.))
-            .child(group("服务提供方", current))
-            .child(group("千问语音识别配置", online))
-    }
+pub(super) fn secret(
+    saved: bool,
+    w: &mut Window,
+    cx: &mut Context<Shell>,
+) -> gpui_kit::Entity<InputState> {
+    let placeholder = if saved {
+        "已保存 · 留空不更改"
+    } else {
+        "输入 API Key"
+    };
+    cx.new(|cx| InputState::new(w, cx).masked(true).placeholder(placeholder))
+}
+
+// Form dropdowns edit a draft. The active configuration changes only on save.
+pub(super) fn selection<T: Clone + PartialEq + 'static, I: IntoIterator<Item = (String, T)>>(
+    id: &'static str,
+    disabled: bool,
+    choices: I,
+    value: T,
+    change: fn(&mut Shell, T, &mut Window, &mut Context<Shell>),
+    cx: &Context<Shell>,
+) -> impl IntoElement + use<T, I> {
+    let options: Vec<_> = choices.into_iter().collect();
+    let title = options
+        .iter()
+        .find(|(_, v)| *v == value)
+        .map(|(label, _)| label.clone())
+        .unwrap_or_default();
+    let shell = cx.entity().downgrade();
+    Button::new(id)
+        .ghost()
+        .compact()
+        .p_0()
+        .disabled(disabled)
+        .child(
+            field(cx, 260.)
+                .hover(|s| s.border_color(cx.theme().primary))
+                .child(div().flex_1().truncate().child(title))
+                .child(
+                    Icon::new(gpui_kit::component::IconName::ChevronDown)
+                        .small()
+                        .text_color(cx.theme().muted_foreground),
+                ),
+        )
+        .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |mut menu, _, _| {
+            for (label, v) in &options {
+                let handle = shell.clone();
+                let picked = v.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(label.clone())
+                        .checked(*v == value)
+                        .on_click(move |_, w, cx| {
+                            let _ = handle.update(cx, |s, cx| {
+                                change(s, picked.clone(), w, cx);
+                                cx.notify();
+                            });
+                        }),
+                );
+            }
+            menu.scrollable(true).max_h(px(280.)).min_w(px(260.))
+        })
 }

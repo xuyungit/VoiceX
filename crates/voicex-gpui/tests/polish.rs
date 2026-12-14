@@ -309,3 +309,58 @@ fn translation_handles_short_speech_without_polishing_and_always_retains_the_sou
         );
     }
 }
+
+#[tokio::test]
+async fn discovery_and_sample_probe_use_the_draft_without_the_dictionary_or_history() {
+    use voicex_core::llm::{build_llm_config_from_settings, list_llm_models, probe_provider};
+    let (listener, settings) = setup();
+    let mut draft = build_llm_config_from_settings(&settings);
+    draft.model_name = "manual-id".into();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = BufReader::new(&stream);
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            assert_ne!(reader.read_line(&mut headers).unwrap(), 0);
+        }
+        assert!(headers.starts_with("GET /v1/models "));
+        assert!(
+            headers
+                .to_lowercase()
+                .contains("authorization: bearer fixture-key")
+        );
+        reply(
+            &mut stream,
+            200,
+            json!({"data":[{"id":"z"},{"id":"a"},{"id":"z"}]}),
+        );
+        let (mut stream, _) = listener.accept().unwrap();
+        let (path, body) = request(&mut stream);
+        assert!(path.starts_with("POST /v1/chat/completions "));
+        assert_eq!(body["model"], "manual-id");
+        let text = body.to_string();
+        assert!(text.contains("开会的记要"));
+        assert!(!text.contains("测试术语") && !text.contains("INPUT_HISTORY"));
+        reply(
+            &mut stream,
+            200,
+            json!({"choices":[{"message":{"content":"会议纪要"}}]}),
+        );
+    });
+    let ids = list_llm_models(
+        draft.provider_type.clone(),
+        draft.api_mode.clone(),
+        draft.base_url.clone(),
+        draft.api_key.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ids, ["a", "z"]);
+    let result = probe_provider(draft).await.unwrap();
+    assert!(result.ok && result.expected_match);
+    assert_eq!(settings.llm_openai_model, "fixture");
+    server.join().unwrap();
+}

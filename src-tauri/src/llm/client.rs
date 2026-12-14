@@ -662,7 +662,7 @@ pub fn gemini_models_url(base_url: &str) -> String {
     }
 }
 
-fn merge_extra_body(payload: &mut Value, extra_body: Option<&str>) -> Result<(), LLMError> {
+pub(crate) fn merge_extra_body(payload: &mut Value, extra_body: Option<&str>) -> Result<(), LLMError> {
     let Some(raw) = extra_body.map(str::trim).filter(|raw| !raw.is_empty()) else {
         return Ok(());
     };

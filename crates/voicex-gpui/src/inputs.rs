@@ -109,7 +109,7 @@ pub enum Edit {
     DoubleTap(bool),
     Window(u32),
     Device(String),
-    Asr(Option<String>),
+    Asr(Option<crate::asr::Qwen>),
     Polish(Box<crate::polish::Change>),
 }
 impl Edit {
@@ -307,7 +307,7 @@ impl Lab {
                 }
             }
             if saving == Some(Page::Recognition) {
-                s.asr_key = None;
+                s.asr_form = None;
             }
             s.inputs.settings = Some(settings);
             s.inputs.saving = None;
@@ -405,7 +405,7 @@ impl Lab {
                     }
                     s.confirm_delete = None;
                     s.polish_form = None;
-                    s.asr_key = None;
+                    s.asr_form = None;
                     s.double_tap = None;
                     cx.notify();
                 });

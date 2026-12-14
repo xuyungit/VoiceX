@@ -122,9 +122,12 @@ impl Shell {
         if let Some(settings) = &self.inputs.settings {
             let correction = settings.polish.enabled;
             let llm = if correction {
-                crate::polish::PROVIDERS[settings.polish.selected].1
+                settings.polish.profiles[settings.polish.selected]
+                    .endpoint
+                    .name
+                    .clone()
             } else {
-                "关"
+                "关".to_owned()
             };
             page = page.child(
                 div()

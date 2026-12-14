@@ -2,11 +2,13 @@
 
 use crate::commands::settings::{AppSettings, CustomLlmEndpoint};
 use crate::state::ProcessingIntent;
+pub(crate) mod catalog;
 mod client;
 mod config;
 pub mod dictation;
 mod probe;
 mod provider;
+pub(crate) mod provider_test;
 pub mod reasoning;
 mod timeout;
 pub mod warm;

@@ -112,6 +112,8 @@ enum Event {
     History(History),
     Library(library::Reply),
     Query(library::Request),
+    Provider(Box<polish::Request>),
+    AsrSample(asr::Sample),
     View(shell::View),
     Delete(String),
     Copy(String),
@@ -735,6 +737,16 @@ impl Lab {
                 if self.session.accepts(seq) && self.session.stage() == Stage::Delivering =>
             {
                 self.publish(seq, row, result, cx)?;
+            }
+            Event::AsrSample(request) => {
+                if let Some(jobs) = &self.jobs {
+                    jobs.send(Job::AsrSample(request))?;
+                }
+            }
+            Event::Provider(request) => {
+                if let Some(jobs) = &self.jobs {
+                    jobs.send(Job::Provider(request))?;
+                }
             }
             Event::Query(request) => {
                 if let Some(jobs) = &self.jobs {

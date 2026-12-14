@@ -1,0 +1,83 @@
+//! Test the current draft on the original fixed recording without starting a
+//! dictation session, capture device, history write, or text injection.
+use super::{Qwen, QwenRealtimeClient, QwenRealtimeConfig, file_stream, realtime_config, select};
+use std::{io::Cursor, time::Duration};
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
+use voicex_core::{local_asr::Audio, settings::AppSettings};
+
+pub struct Sample {
+    pub online: Option<Qwen>,
+    pub reply: oneshot::Sender<Result<String, String>>,
+}
+
+fn pcm() -> Result<Vec<u8>, String> {
+    crate::ogg_decoder::decode_ogg_opus(
+        Cursor::new(file_stream::PROBE_AUDIO),
+        opusic_c::SampleRate::Hz16000,
+        || false,
+    )
+}
+
+impl Sample {
+    pub fn start(
+        self,
+        settings: Option<&AppSettings>,
+        local: impl FnOnce(Audio) -> Result<String, String>,
+    ) {
+        let Self { online, mut reply } = self;
+        if reply.is_closed() {
+            return;
+        }
+        let Some(change) = online else {
+            let result = pcm().and_then(|bytes| {
+                let samples: Vec<_> = bytes
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(i16::from_le_bytes)
+                    .collect();
+                let mut audio = Audio::new(16000).map_err(|e| e.to_string())?;
+                audio.append(&samples).map_err(|e| e.to_string())?;
+                local(audio)
+            });
+            let _ = reply.send(result);
+            return;
+        };
+        let Some(mut draft) = settings.cloned() else {
+            let _ = reply.send(Err("无法读取识别配置".into()));
+            return;
+        };
+        if let Err(reason) = select(&mut draft, Some(change)) {
+            let _ = reply.send(Err(reason));
+            return;
+        }
+        let config = realtime_config(&draft);
+        crate::runtime::spawn(async move {
+            let limit = Duration::from_secs(file_stream::PROBE_TIMEOUT_SECS);
+            tokio::select! {
+                biased;
+                _=reply.closed()=>{},
+                result=tokio::time::timeout(limit,stream(config))=>{
+                    let _=reply.send(result.unwrap_or_else(|_|Err("识别测试超时".into())));
+                }
+            }
+        });
+    }
+}
+
+pub(super) async fn stream(config: QwenRealtimeConfig) -> Result<String, String> {
+    let cancel = CancellationToken::new();
+    let _guard = cancel.clone().drop_guard();
+    let rx = file_stream::feed(pcm()?, file_stream::QWEN_PACING_MS, cancel.clone());
+    let transcript = file_stream::FileTranscript::default();
+    let result = QwenRealtimeClient::new(config)
+        .stream_session(16000, 1, rx, cancel.clone(), Vec::new(), |event| {
+            transcript.record(event)
+        })
+        .await;
+    transcript
+        .finish(&cancel, result)
+        .map_err(|_| "测试失败，请检查网络、服务地域和密钥".into())
+}

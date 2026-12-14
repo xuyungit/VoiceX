@@ -1,28 +1,34 @@
-//! The form receives only the presence of a stored key. A blank edit never
-//! moves a credential from one provider or custom destination to another.
+//! Saved credentials never cross the worker boundary. A draft carries only
+//! what the user typed in the currently mounted password field.
+use tokio::sync::oneshot;
 use voicex_core::{
     gesture::ProcessingIntent,
     llm::{
-        Failure, LLMApiMode, LLMProviderType, active_custom_endpoint,
+        self, Failure, LLMConfig, LLMProviderType, ReasoningChoice, active_custom_endpoint,
         build_llm_config_from_settings,
     },
     settings::{AppSettings, CustomLlmEndpoint},
 };
 
-pub const PROVIDERS: [(&str, &str); 7] = [
+const BUILTINS: [(&str, &str); 6] = [
     ("volcengine", "火山引擎"),
     ("openai", "OpenAI"),
     ("qwen", "千问"),
     ("deepseek", "DeepSeek"),
     ("gemini", "Gemini"),
     ("anthropic", "Anthropic"),
-    ("custom", "自定义"),
 ];
 
+#[derive(Clone)]
+pub struct Endpoint {
+    pub provider: &'static str,
+    pub id: Option<String>,
+    pub name: String,
+    pub config: LLMConfig,
+    pub forget_key: bool,
+}
 pub struct Profile {
-    pub url: String,
-    pub model: String,
-    pub mode: LLMApiMode,
+    pub endpoint: Endpoint,
     pub has_key: bool,
 }
 pub struct Preferences {
@@ -39,32 +45,51 @@ impl Preferences {
         let p = &self.profiles[self.selected];
         (self.enabled || self.translation)
             && p.has_key
-            && !p.model.trim().is_empty()
-            && !p.url.trim().is_empty()
+            && !p.endpoint.config.model_name.trim().is_empty()
+            && !p.endpoint.config.base_url.trim().is_empty()
     }
 }
 impl From<&AppSettings> for Preferences {
     fn from(settings: &AppSettings) -> Self {
         let mut copy = settings.clone();
-        let profiles = PROVIDERS
-            .iter()
-            .map(|(id, _)| {
-                copy.llm_provider_type = id.to_string();
-                let config = build_llm_config_from_settings(&copy);
-                Profile {
-                    has_key: config.is_valid(),
-                    url: config.base_url,
-                    model: config.model_name,
-                    mode: config.api_mode,
-                }
-            })
-            .collect();
+        let active_id = active_custom_endpoint(settings).map(|e| &e.id);
+        let mut selected = 0;
+        let mut profiles = Vec::new();
+        let mut add = |provider: &'static str, name: &str, id: Option<&String>| {
+            if provider == settings.llm_provider_type && (provider != "custom" || id == active_id) {
+                selected = profiles.len();
+            }
+            copy.llm_provider_type = provider.into();
+            if let Some(id) = id {
+                copy.llm_active_custom_endpoint_id = id.clone();
+            }
+            if provider == "custom" && id.is_none() {
+                copy.llm_custom_endpoints.clear();
+            }
+            let mut config = build_llm_config_from_settings(&copy);
+            let has_key = config.is_valid();
+            config.api_key = String::new();
+            profiles.push(Profile {
+                endpoint: Endpoint {
+                    provider,
+                    id: id.cloned(),
+                    name: name.into(),
+                    config,
+                    forget_key: false,
+                },
+                has_key,
+            });
+        };
+        for (id, title) in BUILTINS {
+            add(id, title, None);
+        }
+        for endpoint in &settings.llm_custom_endpoints {
+            add("custom", &endpoint.name, Some(&endpoint.id));
+        }
+        add("custom", "新增自定义服务", None);
         Self {
             profiles,
-            selected: PROVIDERS
-                .iter()
-                .position(|(id, _)| *id == settings.llm_provider_type)
-                .unwrap_or(0),
+            selected,
             enabled: settings.enable_llm_correction,
             translation: settings.translation_enabled,
             translation_prompt: settings.translation_prompt_template.clone(),
@@ -76,91 +101,235 @@ impl From<&AppSettings> for Preferences {
 
 #[derive(Clone)]
 pub struct Change {
-    pub selected: usize,
+    pub endpoint: Endpoint,
     pub enabled: bool,
     pub translation: bool,
     pub translation_prompt: String,
     pub context: bool,
     pub prompt: String,
-    pub url: String,
-    pub mode: LLMApiMode,
-    pub model: String,
-    pub key: String,
-    pub forget_key: bool,
 }
+
+fn address(value: &str) -> &str {
+    value.trim().trim_end_matches('/')
+}
+
+impl Endpoint {
+    fn stored_config(&self, s: &AppSettings) -> Result<LLMConfig, String> {
+        if self.provider == "custom" {
+            let Some(id) = &self.id else {
+                return Ok(self.config.clone());
+            };
+            if !s.llm_custom_endpoints.iter().any(|e| &e.id == id) {
+                return Err("此服务已被删除，请重新打开设置".into());
+            }
+            Ok(llm::build_llm_config_for_key(s, &format!("custom:{id}")))
+        } else {
+            Ok(llm::build_llm_config_for_key(s, self.provider))
+        }
+    }
+
+    /// Save, refresh and probe share the exact same destination and credential rules.
+    fn resolve(&self, s: &AppSettings) -> Result<LLMConfig, String> {
+        let mut c = self.config.clone();
+        c.base_url = address(&c.base_url).into();
+        llm::validate_endpoint(&c.base_url)?;
+        c.model_name = c.model_name.trim().into();
+        c.api_key = c.api_key.trim().into();
+        if self.forget_key {
+            c.api_key.clear();
+        } else if c.api_key.is_empty() {
+            let saved = self.stored_config(s)?;
+            if address(&saved.base_url) == c.base_url {
+                c.api_key = saved.api_key;
+            }
+        }
+        Ok(c)
+    }
+
+    fn apply(self, s: &mut AppSettings, required: bool) -> Result<(), String> {
+        let c = self.resolve(s)?;
+        if required && (c.model_name.is_empty() || !c.is_valid()) {
+            return Err("请填写模型 ID 和 API Key。修改服务地址后需要重新填写密钥。".into());
+        }
+        let effort = match c.reasoning {
+            ReasoningChoice::Lowest => None,
+            ReasoningChoice::ServerDefault => Some("server_default".into()),
+            ReasoningChoice::Effort(value) => Some(value),
+        };
+        use LLMProviderType::*;
+        let builtin = match c.provider_type {
+            Volcengine => Some((
+                &mut s.llm_volcengine_base_url,
+                &mut s.llm_volcengine_api_key,
+                &mut s.llm_volcengine_model,
+                &mut s.llm_volcengine_reasoning_effort,
+            )),
+            Openai => {
+                if let Some(tier) = c.openai_service_tier {
+                    s.llm_openai_service_tier = tier;
+                }
+                Some((
+                    &mut s.llm_openai_base_url,
+                    &mut s.llm_openai_api_key,
+                    &mut s.llm_openai_model,
+                    &mut s.llm_openai_reasoning_effort,
+                ))
+            }
+            Qwen => Some((
+                &mut s.llm_qwen_base_url,
+                &mut s.llm_qwen_api_key,
+                &mut s.llm_qwen_model,
+                &mut s.llm_qwen_reasoning_effort,
+            )),
+            Deepseek => Some((
+                &mut s.llm_deepseek_base_url,
+                &mut s.llm_deepseek_api_key,
+                &mut s.llm_deepseek_model,
+                &mut s.llm_deepseek_reasoning_effort,
+            )),
+            Gemini => Some((
+                &mut s.llm_gemini_base_url,
+                &mut s.llm_gemini_api_key,
+                &mut s.llm_gemini_model,
+                &mut s.llm_gemini_reasoning_effort,
+            )),
+            Anthropic => Some((
+                &mut s.llm_anthropic_base_url,
+                &mut s.llm_anthropic_api_key,
+                &mut s.llm_anthropic_model,
+                &mut s.llm_anthropic_reasoning_effort,
+            )),
+            Custom => None,
+        };
+        if let Some((url, key, model, reasoning)) = builtin {
+            if c.provider_type != Gemini {
+                *url = c.base_url;
+            }
+            *key = c.api_key;
+            *model = c.model_name;
+            *reasoning = effort;
+        } else {
+            let name = self.name.trim();
+            if name.is_empty() {
+                return Err("请填写自定义服务名称".into());
+            }
+            llm::validate_extra_body(c.extra_body.as_deref())?;
+            let id = self.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let endpoint = CustomLlmEndpoint {
+                id: id.clone(),
+                name: name.into(),
+                base_url: c.base_url,
+                api_key: c.api_key,
+                model: c.model_name,
+                api_mode: c.api_mode.as_str().into(),
+                reasoning_effort: effort.unwrap_or_default(),
+                extra_body: c.extra_body.unwrap_or_default(),
+            };
+            if let Some(target) = s.llm_custom_endpoints.iter_mut().find(|e| e.id == id) {
+                *target = endpoint;
+            } else {
+                s.llm_custom_endpoints.push(endpoint);
+            }
+            s.llm_active_custom_endpoint_id = id;
+        }
+        s.llm_provider_type = self.provider.into();
+        Ok(())
+    }
+}
+
 impl Change {
     pub fn apply(self, s: &mut AppSettings) -> Result<(), String> {
-        let needs_model = self.enabled || self.translation;
-        let provider = PROVIDERS[self.selected].0;
-        let key = self.key.trim();
-        let model = self.model.trim();
-        let url = self.url.trim().trim_end_matches('/');
-        let (target, secret) = match LLMProviderType::from_str(provider) {
-            LLMProviderType::Volcengine => {
-                (&mut s.llm_volcengine_model, &mut s.llm_volcengine_api_key)
-            }
-            LLMProviderType::Openai => (&mut s.llm_openai_model, &mut s.llm_openai_api_key),
-            LLMProviderType::Qwen => (&mut s.llm_qwen_model, &mut s.llm_qwen_api_key),
-            LLMProviderType::Deepseek => (&mut s.llm_deepseek_model, &mut s.llm_deepseek_api_key),
-            LLMProviderType::Gemini => (&mut s.llm_gemini_model, &mut s.llm_gemini_api_key),
-            LLMProviderType::Anthropic => {
-                (&mut s.llm_anthropic_model, &mut s.llm_anthropic_api_key)
-            }
-            LLMProviderType::Custom => {
-                if needs_model || !url.is_empty() {
-                    voicex_core::llm::validate_endpoint(url).map_err(str::to_owned)?;
-                }
-                let id = active_custom_endpoint(s)
-                    .map(|e| e.id.clone())
-                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-                s.llm_active_custom_endpoint_id = id.clone();
-                if s.llm_custom_endpoints.is_empty() {
-                    s.llm_custom_endpoints.push(CustomLlmEndpoint {
-                        id: id.clone(),
-                        name: "Custom".into(),
-                        base_url: String::new(),
-                        api_key: String::new(),
-                        model: String::new(),
-                        api_mode: String::new(),
-                        reasoning_effort: String::new(),
-                        extra_body: String::new(),
-                    });
-                }
-                let endpoint = s
-                    .llm_custom_endpoints
-                    .iter_mut()
-                    .find(|e| e.id == id)
-                    .unwrap();
-                if url != endpoint.base_url.trim().trim_end_matches('/') {
-                    endpoint.api_key.clear();
-                }
-                endpoint.base_url = url.into();
-                endpoint.api_mode = self.mode.as_str().into();
-                (&mut endpoint.model, &mut endpoint.api_key)
-            }
-        };
-        if self.forget_key {
-            secret.clear();
-        } else if !key.is_empty() {
-            *secret = key.into();
-        }
-        if needs_model && (model.is_empty() || secret.trim().is_empty()) {
-            return Err("请填写模型 ID 和 API Key。修改自定义地址后需要重新填写密钥。".into());
-        }
         if self.enabled && self.prompt.trim().is_empty() {
             return Err("请填写润色提示词，或恢复默认提示词。".into());
         }
         if self.translation && self.translation_prompt.trim().is_empty() {
             return Err("请填写翻译提示词，或恢复默认提示词。".into());
         }
-        *target = model.into();
+        self.endpoint.apply(s, self.enabled || self.translation)?;
         s.translation_enabled = self.translation;
         s.translation_prompt_template = self.translation_prompt;
-        s.llm_provider_type = provider.into();
         s.enable_llm_correction = self.enabled;
         s.enable_llm_history_context = self.context;
         s.llm_prompt_template = self.prompt;
         Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Operation {
+    Models,
+    Probe,
+}
+
+pub enum Answer {
+    Models(Vec<String>),
+    Probe(String),
+}
+
+pub struct Request {
+    pub operation: Operation,
+    pub endpoint: Endpoint,
+    pub reply: oneshot::Sender<Result<Answer, String>>,
+}
+
+impl Request {
+    pub fn start(self, settings: Option<&AppSettings>) {
+        let Self {
+            operation,
+            endpoint,
+            mut reply,
+        } = self;
+        if reply.is_closed() {
+            return;
+        }
+        let config = settings
+            .ok_or_else(|| "无法读取模型配置".to_string())
+            .and_then(|s| endpoint.resolve(s));
+        crate::runtime::spawn(async move {
+            tokio::select! {
+                biased;
+                _=reply.closed()=>{},
+                result=async { run(operation,config?).await } => {let _=reply.send(result);}
+            }
+        });
+    }
+}
+
+async fn run(operation: Operation, config: LLMConfig) -> Result<Answer, String> {
+    match operation {
+        Operation::Models => {
+            if !config.is_valid() && config.provider_type != LLMProviderType::Custom {
+                return Err("请填写当前服务的 API Key".into());
+            }
+            let list = llm::list_llm_models(
+                config.provider_type,
+                config.api_mode,
+                config.base_url,
+                config.api_key,
+            )
+            .await
+            .map_err(|reason| format!("模型列表加载失败，可手动输入模型 ID · {reason}"))?;
+            Ok(Answer::Models(list))
+        }
+        Operation::Probe => {
+            if !config.missing_request_fields().is_empty() {
+                return Err("请填写服务地址、API Key 和模型 ID".into());
+            }
+            llm::validate_extra_body(config.extra_body.as_deref())?;
+            let result = llm::probe_provider(config).await?;
+            if !result.ok {
+                return Err("测试失败，请检查服务地址、密钥和模型权限".into());
+            }
+            let verdict = if result.expected_match {
+                "纠错测试通过"
+            } else {
+                "连接成功，未命中预期纠错"
+            };
+            Ok(Answer::Probe(format!(
+                "{verdict} · {} ms",
+                result.response_time_ms.unwrap_or_default()
+            )))
+        }
     }
 }
 
@@ -181,22 +350,28 @@ pub fn notice(reason: Failure, intent: ProcessingIntent) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use voicex_core::llm::LLMApiMode;
     fn change(provider: &str, key: &str) -> Change {
+        let mut endpoint = Preferences::from(&AppSettings::default())
+            .profiles
+            .into_iter()
+            .find(|p| p.endpoint.provider == provider)
+            .unwrap()
+            .endpoint;
+        endpoint.config.api_key = key.into();
+        endpoint.config.model_name = "test-model".into();
+        if provider == "custom" {
+            endpoint.name = "Custom".into();
+            endpoint.config.base_url = "http://127.0.0.1:8080/v1".into();
+            endpoint.config.api_mode = LLMApiMode::Responses;
+        }
         Change {
-            selected: PROVIDERS
-                .iter()
-                .position(|(id, _)| *id == provider)
-                .unwrap(),
+            endpoint,
             enabled: true,
             translation: false,
             translation_prompt: "仅翻译".into(),
             context: false,
             prompt: "测试".into(),
-            url: "http://127.0.0.1:8080/v1".into(),
-            mode: LLMApiMode::Responses,
-            model: "test-model".into(),
-            key: key.into(),
-            forget_key: false,
         }
     }
     #[test]
@@ -217,21 +392,77 @@ mod tests {
         assert!(invalid.apply(&mut settings).is_err());
     }
     #[test]
+    fn named_services_keep_separate_keys_models_and_request_fields() {
+        let mut s = AppSettings::default();
+        let mut first = change("custom", "first-key");
+        first.endpoint.name = "First".into();
+        first.endpoint.config.extra_body = Some(r#"{"temperature":0.3}"#.into());
+        first.endpoint.config.reasoning = ReasoningChoice::Effort("medium".into());
+        first.apply(&mut s).unwrap();
+        let mut second = change("custom", "second-key");
+        second.endpoint.name = "Second".into();
+        second.endpoint.config.model_name = "new-model".into();
+        second.apply(&mut s).unwrap();
+        let prefs = Preferences::from(&s);
+        assert_eq!(prefs.profiles[prefs.selected].endpoint.name, "Second");
+        assert!(
+            prefs
+                .profiles
+                .iter()
+                .all(|p| p.endpoint.config.api_key.is_empty())
+        );
+        let mut draft = prefs
+            .profiles
+            .into_iter()
+            .find(|p| p.endpoint.name == "First")
+            .unwrap()
+            .endpoint;
+        draft.config.api_mode = LLMApiMode::ChatCompletions;
+        draft.config.model_name = "unknown-model-id".repeat(8);
+        let saved = draft.resolve(&s).unwrap();
+        assert_eq!(saved.api_key, "first-key");
+        assert_eq!(saved.extra_body.as_deref(), Some(r#"{"temperature":0.3}"#));
+        draft.apply(&mut s, true).unwrap();
+        assert_eq!(s.llm_custom_endpoints.len(), 2);
+        let active = build_llm_config_from_settings(&s);
+        assert_eq!(active.api_mode, LLMApiMode::ChatCompletions);
+        assert_eq!(active.model_name, saved.model_name);
+        assert_eq!(active.reasoning, saved.reasoning);
+        assert_eq!(s.llm_custom_endpoints[1].api_key, "second-key");
+    }
+    #[test]
+    fn a_changed_address_never_sends_the_stored_key_or_saves_a_failed_draft() {
+        let mut s = AppSettings::default();
+        change("openai", "saved-key").apply(&mut s).unwrap();
+        let mut draft = change("openai", "");
+        draft.endpoint.config.base_url = "https://example.invalid/v1".into();
+        assert!(draft.endpoint.resolve(&s).unwrap().api_key.is_empty());
+        assert!(draft.apply(&mut s).is_err());
+        assert_eq!(s.llm_openai_api_key, "saved-key");
+        let mut invalid = change("custom", "test");
+        invalid.endpoint.config.extra_body = Some("[]".into());
+        assert!(invalid.apply(&mut s).is_err());
+        assert!(s.llm_custom_endpoints.is_empty());
+        assert_eq!(s.llm_provider_type, "openai");
+    }
+    #[test]
     fn providers_and_custom_addresses_do_not_inherit_keys() {
         let mut s = AppSettings::default();
-        for (id, _) in PROVIDERS {
+        for (id, _) in BUILTINS.into_iter().chain([("custom", "Custom")]) {
             assert!(change(id, "").apply(&mut s.clone()).is_err());
             change(id, id).apply(&mut s).unwrap();
             let saved = build_llm_config_from_settings(&s);
             assert_eq!(saved.api_key, id);
             assert_eq!(saved.model_name, "test-model");
         }
-        change("custom", "").apply(&mut s).unwrap();
+        let mut saved_change = change("custom", "");
+        saved_change.endpoint.id = Some(s.llm_active_custom_endpoint_id.clone());
+        saved_change.clone().apply(&mut s).unwrap();
         let saved = build_llm_config_from_settings(&s);
         assert_eq!(saved.api_key, "custom");
         assert_eq!(saved.api_mode, LLMApiMode::Responses);
-        let mut moved = change("custom", "");
-        moved.url = "https://example.invalid/v1".into();
+        let mut moved = saved_change;
+        moved.endpoint.config.base_url = "https://example.invalid/v1".into();
         assert!(moved.clone().apply(&mut s.clone()).is_err());
         moved.enabled = false;
         moved.apply(&mut s).unwrap();

@@ -1,23 +1,22 @@
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
+use super::file_stream::{self, FileTranscript};
+#[cfg(test)]
+use super::AsrEvent;
 use crate::asr::{
     refinement::PostRecordingRefineProvider, streaming::StreamClient, tencent_client,
 };
 use crate::asr::{
-    AsrConfig, AsrEvent, AsrProviderType, CohereTranscriptionClient, ColiAsrClient,
+    AsrConfig, AsrProviderType, CohereTranscriptionClient, ColiAsrClient,
     ColiRefinementMode, DeepSeekTranscriptionClient, ElevenLabsTranscriptionClient,
     GeminiTranscriptionClient, GoogleSttClient, MimoTranscriptionClient, OpenAITranscriptionClient,
     QwenLocalAsrClient, QwenTranscriptionClient, StepAudioTranscriptionClient,
     TranscribeLocalAsrClient,
 };
 use crate::services::history_service::HistoryService;
-
-/// 100ms of 16kHz mono i16 = 16000 * 2 * 0.1 = 3200 bytes
-const CHUNK_BYTES: usize = 3200;
 
 #[derive(Debug)]
 pub struct AsrTranscriptionOutcome {
@@ -215,33 +214,17 @@ async fn run_streaming_asr(
         }
     }
 
-    let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(32);
-
-    let feeder_cancel = cancel.clone();
     let pacing_ms = match client {
         // Tencent paces the stream after repacketizing, including file input.
         StreamClient::Google | StreamClient::Tencent => 0,
-        StreamClient::Volcengine
-        | StreamClient::FunAsr
-        | StreamClient::Qwen
-        | StreamClient::QwenInference => 30,
+        StreamClient::Volcengine | StreamClient::FunAsr => 30,
+        StreamClient::Qwen
+        | StreamClient::QwenInference => file_stream::QWEN_PACING_MS,
         StreamClient::Soniox | StreamClient::OpenAI => 50,
         StreamClient::GeminiLive | StreamClient::Baidu | StreamClient::ElevenLabs => 100,
         StreamClient::Coli => unreachable!("Coli files use refine_file"),
     };
-    tokio::spawn(async move {
-        for chunk in pcm_data.chunks(CHUNK_BYTES) {
-            if feeder_cancel.is_cancelled() {
-                break;
-            }
-            if tx.send(chunk.to_vec()).await.is_err() {
-                break;
-            }
-            if pacing_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(pacing_ms)).await;
-            }
-        }
-    });
+    let rx = file_stream::feed(pcm_data, pacing_ms, cancel.clone());
 
     let transcript = Arc::new(FileTranscript::default());
     let on_event = {
@@ -309,50 +292,6 @@ fn finish_file_refinement(
             );
             Ok(streaming)
         }
-    }
-}
-
-/// File streams report cumulative text. Keep only the last event at the
-/// strongest level seen so far, including when that event has empty text.
-#[derive(Default)]
-struct FileTranscript {
-    best: Mutex<Option<AsrEvent>>,
-}
-
-impl FileTranscript {
-    fn record(&self, event: AsrEvent) {
-        fn priority(event: &AsrEvent) -> u8 {
-            if event.definite {
-                2
-            } else {
-                u8::from(event.is_final)
-            }
-        }
-
-        let mut best = self.best.lock().unwrap();
-        if best
-            .as_ref()
-            .is_none_or(|prev| priority(&event) >= priority(prev))
-        {
-            *best = Some(event);
-        }
-    }
-
-    fn finish(
-        &self,
-        cancel: &CancellationToken,
-        result: Result<(), super::AsrError>,
-    ) -> Result<String, String> {
-        if cancel.is_cancelled() {
-            return Err("转录已取消".into());
-        }
-        result.map_err(|e| format!("ASR 流式识别失败: {}", e))?;
-        self.best
-            .lock()
-            .unwrap()
-            .take()
-            .map(|event| event.text)
-            .ok_or_else(|| "ASR 未返回任何结果".into())
     }
 }
 

@@ -187,3 +187,33 @@ async fn rejection_during_capture_cancel_during_finalization_and_retry() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn settings_sample_sends_only_the_fixed_ogg_and_returns_the_transcript() {
+    timeout(Duration::from_secs(6),async{
+        let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config=QwenRealtimeConfig{
+            qwen_ws_url:format!("ws://{}/api-ws/v1/realtime",listener.local_addr().unwrap()),
+            qwen_api_key:"synthetic-asr".into(),
+            qwen_language:"en".into(),
+            qwen_model:MODEL.into(),
+            hotwords:vec![],
+            enable_diagnostics:false,
+        };
+        let test=tokio::spawn(sample::stream(config));
+        let mut ws=accept_async(listener.accept().await.unwrap().0).await.unwrap();
+        let session=read(&mut ws).await;
+        assert_eq!(session["session"]["input_audio_transcription"]["language"],"en");
+        let mut bytes=0;
+        loop{
+            let chunk=read(&mut ws).await;
+            if chunk["type"]=="session.finish"{break;}
+            assert_eq!(chunk["type"],"input_audio_buffer.append");
+            bytes+=STANDARD.decode(chunk["audio"].as_str().unwrap()).unwrap().len();
+        }
+        assert_eq!(bytes,(184906usize-312).div_ceil(3)*2);
+        send(&mut ws,json!({"type":"conversation.item.input_audio_transcription.completed","transcript":"Sample"})).await;
+        send(&mut ws,json!({"type":"session.finished","transcript":"Sample"})).await;
+        assert_eq!(test.await.unwrap().unwrap(),"Sample");
+    }).await.unwrap();
+}

@@ -1,6 +1,8 @@
 //! Optional correction pipeline. Both hosts compile the original protocol code.
 use crate::settings::{AppSettings, CustomLlmEndpoint, ReplacementRule};
 
+#[path = "../../../../src-tauri/src/llm/catalog.rs"]
+mod catalog;
 #[path = "../../../../src-tauri/src/llm/client.rs"]
 #[allow(
     dead_code,
@@ -26,12 +28,19 @@ mod reasoning;
 #[path = "../../../../src-tauri/src/llm/timeout.rs"]
 mod timeout;
 
+#[path = "../../../../src-tauri/src/llm/provider_test.rs"]
+mod provider_test;
+pub use catalog::list_llm_models;
+use client::{anthropic_api_url, gemini_models_url, PromptBuildOptions, ANTHROPIC_VERSION};
+use config::is_official_gemini_base_url;
+pub use config::is_official_openai_base_url;
 pub use config::{default_gemini_base_url, LLMApiMode, LLMConfig, LLMProviderType};
 pub use dictation::{
     active_custom_endpoint, build_llm_config_for_key, build_llm_config_from_settings,
     settings_for_llm_key,
 };
-pub use reasoning::{supported_efforts, ReasoningChoice};
+pub use provider_test::{probe_provider, LlmProviderProbeResult};
+pub use reasoning::{plan as reasoning_plan, supported_efforts, ReasoningChoice, ReasoningSource};
 pub use timeout::correction_timeout_for_text;
 
 use crate::{
@@ -248,6 +257,11 @@ impl Polisher {
         finish(row, settings, &self.rules, reply, turn.intent);
         Ok(failure)
     }
+}
+
+pub fn validate_extra_body(raw: Option<&str>) -> Result<(), &'static str> {
+    client::merge_extra_body(&mut serde_json::json!({}), raw)
+        .map_err(|_| "额外请求参数必须是 JSON 对象")
 }
 
 /// Custom endpoints are base URLs. Credentials belong in the key field.

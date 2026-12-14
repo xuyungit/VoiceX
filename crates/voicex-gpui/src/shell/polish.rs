@@ -1,43 +1,143 @@
-use super::*;
+use super::{
+    inputs::{hint, panel, row, secret, selection},
+    *,
+};
 use crate::{
     inputs::{Action, Edit},
-    polish::{Change, PROVIDERS, Preferences, Profile},
+    polish::{Answer, Change, Endpoint, Operation, Preferences, Profile, Request},
 };
 use gpui_kit::{
-    Entity,
-    component::input::{Input, InputState, Textarea, TextareaState},
+    Entity, Task,
+    component::input::{Input, InputEvent, InputState, Textarea, TextareaState},
 };
-use voicex_core::{llm::LLMApiMode, settings::AppSettings};
+use voicex_core::{
+    llm::{self, LLMApiMode, LLMConfig, ReasoningChoice},
+    settings::{AppSettings, OpenAiServiceTier},
+};
 
 struct Fields {
+    endpoint: Endpoint,
     model: Entity<InputState>,
     url: Entity<InputState>,
     key: Entity<InputState>,
-    mode: LLMApiMode,
-    forget_key: bool,
+    name: Entity<InputState>,
+    extra: Entity<InputState>,
+    search: Entity<InputState>,
+    models: Vec<String>,
+    expanded: bool,
+    pending: Option<(Operation, Task<()>)>,
+    feedback: Option<Result<String, String>>,
 }
 impl Fields {
     fn new(profile: &Profile, w: &mut Window, cx: &mut Context<Shell>) -> Self {
-        let placeholder = if profile.has_key {
-            "已保存 · 留空不更改"
-        } else {
-            "输入 API Key"
+        let endpoint = &profile.endpoint;
+        let config = &endpoint.config;
+        let adding = endpoint.provider == "custom" && endpoint.id.is_none();
+        let key = secret(profile.has_key, w, cx);
+        let mut input = |placeholder: &'static str, value: &str| {
+            cx.new(|cx| {
+                InputState::new(w, cx)
+                    .placeholder(placeholder)
+                    .default_value(value.to_string())
+            })
         };
-        Self {
-            model: cx.new(|cx| {
-                InputState::new(w, cx)
-                    .placeholder("模型 ID")
-                    .default_value(profile.model.clone())
-            }),
-            url: cx.new(|cx| {
-                InputState::new(w, cx)
-                    .placeholder("https://example.com/v1")
-                    .default_value(profile.url.clone())
-            }),
-            key: cx.new(|cx| InputState::new(w, cx).placeholder(placeholder).masked(true)),
-            mode: profile.mode.clone(),
-            forget_key: false,
+        let name = input("自定义服务名称", if adding { "" } else { &endpoint.name });
+        let url = input("https://example.com/v1", &config.base_url);
+        let model = input("输入模型 ID 或刷新列表选择", &config.model_name);
+        let extra = input(
+            "可选，JSON 对象",
+            config.extra_body.as_deref().unwrap_or_default(),
+        );
+        let search = input("筛选可用模型", "");
+        for field in [&key, &url, &model, &extra, &name, &search] {
+            cx.subscribe_in(field, w, |s, i, e: &InputEvent, _, cx| {
+                if !matches!(e, InputEvent::Change) {
+                    return;
+                }
+                if let Some(form) = &mut s.polish_form {
+                    let f = &mut form.fields;
+                    if *i == f.url || *i == f.key {
+                        f.invalidate(true);
+                    } else if *i == f.model || *i == f.extra || *i == f.name {
+                        f.invalidate(false);
+                    }
+                    cx.notify();
+                }
+            })
+            .detach();
         }
+        Self {
+            model,
+            url,
+            key,
+            name,
+            extra,
+            search,
+            endpoint: endpoint.clone(),
+            models: vec![],
+            expanded: false,
+            pending: None,
+            feedback: None,
+        }
+    }
+    fn invalidate(&mut self, catalog: bool) {
+        // Dropping the GPUI task closes the reply channel. The worker
+        // selects on that close, so even an already queued reply cannot
+        // populate a replacement form.
+        self.pending = None;
+        self.feedback = None;
+        if catalog {
+            self.models.clear();
+            self.expanded = false;
+        }
+    }
+    fn config(&self, cx: &App) -> LLMConfig {
+        let mut c = self.endpoint.config.clone();
+        c.model_name = self.model.read(cx).value().trim().to_string();
+        c.base_url = self.url.read(cx).value().trim().to_string();
+        let extra = self.extra.read(cx).value();
+        c.extra_body = (!extra.trim().is_empty()).then(|| extra.trim().to_string());
+        c
+    }
+    fn draft(&self, cx: &App) -> Endpoint {
+        let mut e = self.endpoint.clone();
+        e.config = self.config(cx);
+        e.config.api_key = self.key.read(cx).value().to_string();
+        e.name = self.name.read(cx).value().to_string();
+        e
+    }
+    fn load(&mut self, operation: Operation, bus: &Bus, cx: &mut Context<Shell>) {
+        self.invalidate(operation == Operation::Models);
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        let request = Request {
+            operation,
+            endpoint: self.draft(cx),
+            reply,
+        };
+        let _ = bus.try_send(Event::Provider(Box::new(request)));
+        let task = cx.spawn(async move |shell, cx| {
+            let result = rx.await.unwrap_or_else(|_| Err("模型服务暂不可用".into()));
+            let _ = shell.update(cx, |s, cx| {
+                if let Some(form) = &mut s.polish_form {
+                    let f = &mut form.fields;
+                    f.pending = None;
+                    match result {
+                        Ok(Answer::Models(models)) => {
+                            f.expanded = !models.is_empty();
+                            if !f.expanded {
+                                f.feedback = Some(Ok("没有可选模型，请手动填写模型 ID".into()));
+                            }
+                            f.models = models;
+                        }
+                        Ok(Answer::Probe(text)) => f.feedback = Some(Ok(text)),
+                        Err(reason) => f.feedback = Some(Err(reason)),
+                    }
+                    cx.notify();
+                }
+            });
+        });
+        self.pending = Some((operation, task));
+        cx.notify();
     }
 }
 
@@ -74,16 +174,11 @@ impl Form {
     }
     fn change(&self, cx: &Context<Shell>) -> Change {
         Change {
-            selected: self.selected,
-            enabled: self.enabled,
-            translation: self.translation,
+            endpoint: self.fields.draft(cx),
+            enabled: self.enabled && !self.fields.endpoint.forget_key,
+            translation: self.translation && !self.fields.endpoint.forget_key,
             translation_prompt: self.translation_prompt.read(cx).value().to_string(),
             context: self.context,
-            url: self.fields.url.read(cx).value().to_string(),
-            model: self.fields.model.read(cx).value().to_string(),
-            mode: self.fields.mode.clone(),
-            key: self.fields.key.read(cx).value().to_string(),
-            forget_key: self.fields.forget_key,
             prompt: self.prompt.read(cx).value().to_string(),
         }
     }
@@ -91,29 +186,331 @@ impl Form {
 fn line() -> gpui_kit::Div {
     div().w_full().flex().items_center().gap_2()
 }
-fn label(cx: &App, name: &'static str) -> gpui_kit::Div {
-    div()
-        .w(px(84.))
-        .flex_shrink_0()
-        .text_sm()
-        .text_color(cx.theme().muted_foreground)
-        .child(name)
-}
 fn choice(id: &'static str, title: &'static str, selected: bool) -> Button {
     Button::new(id)
         .label(title)
         .map(|b| if selected { b.primary() } else { b.secondary() })
 }
 impl Shell {
+    fn model_options(&self, f: &Fields, busy: bool, cx: &mut Context<Self>) -> Div {
+        let query = f.search.read(cx).value().trim().to_lowercase();
+        let mut items = div()
+            .flex()
+            .flex_col()
+            .max_h(px(175.))
+            .overflow_y_scrollbar();
+        let mut count = 0;
+        for (i, name) in f
+            .models
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| query.is_empty() || name.to_lowercase().contains(&query))
+        {
+            let id = name.clone();
+            count += 1;
+            items = items.child(
+                div()
+                    .id(("model-id", i))
+                    .px_2()
+                    .py_1()
+                    .text_sm()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(cx.theme().primary.opacity(0.1)))
+                    .child(name.clone())
+                    .when(!busy, |d| {
+                        d.on_click(cx.listener(move |s, _, w, cx| {
+                            if let Some(form) = &mut s.polish_form {
+                                let f = &mut form.fields;
+                                f.model.update(cx, |m, cx| m.set_value(id.clone(), w, cx));
+                                f.expanded = false;
+                                f.invalidate(false);
+                                cx.notify();
+                            }
+                        }))
+                    }),
+            );
+        }
+        if count == 0 {
+            items = items.child(hint(cx, "无匹配项，也可以直接填写模型 ID"));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .pb_2()
+            .child(Input::new(&f.search).disabled(busy))
+            .child(items)
+    }
+    fn provider_section(
+        &self,
+        form: &Form,
+        p: &Preferences,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let f = &form.fields;
+        let c = f.config(cx);
+        let selected = &p.profiles[form.selected];
+        let custom = f.endpoint.provider == "custom";
+        let pending = f.pending.as_ref().map(|(op, _)| *op);
+        let action = |id: &'static str, title: &'static str, op: Operation| {
+            Button::new(id)
+                .small()
+                .ghost()
+                .label(if pending == Some(op) {
+                    "请求中…"
+                } else {
+                    title
+                })
+                .disabled(busy || pending.is_some() || f.endpoint.forget_key)
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    if let Some(form) = &mut s.polish_form {
+                        form.fields.load(op, &s.bus, cx);
+                    }
+                }))
+        };
+        let header = super::inputs::line()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("服务提供方"))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(action("refresh-models", "刷新模型列表", Operation::Models))
+                    .child(
+                        action("probe-model", "测试模型", Operation::Probe)
+                            .tooltip("使用当前表单发送内置纠错样句，不发送听写记录"),
+                    ),
+            );
+        let provider = selection(
+            "llm-provider",
+            busy,
+            p.profiles
+                .iter()
+                .enumerate()
+                .map(|(i, profile)| (profile.endpoint.name.clone(), i))
+                .collect::<Vec<_>>(),
+            form.selected,
+            |s, index, w, cx| {
+                if let Some(form) = &mut s.polish_form
+                    && index != form.selected
+                {
+                    form.fields = Fields::new(
+                        &s.inputs.settings.as_ref().unwrap().polish.profiles[index],
+                        w,
+                        cx,
+                    );
+                    form.selected = index;
+                }
+            },
+            cx,
+        );
+        let field = |input: &Entity<InputState>| {
+            div()
+                .w(px(345.))
+                .min_w_0()
+                .child(Input::new(input).disabled(busy))
+        };
+        let mut group = panel(cx).child(row(cx, "服务提供方", false).child(provider));
+        if custom {
+            let modes = [
+                ("Chat Completions".into(), LLMApiMode::ChatCompletions),
+                ("Responses".into(), LLMApiMode::Responses),
+                ("Gemini".into(), LLMApiMode::Gemini),
+            ];
+            group = group
+                .child(row(cx, "服务名称", true).child(field(&f.name)))
+                .child(row(cx, "接口协议", true).child(selection(
+                    "llm-mode",
+                    busy,
+                    modes,
+                    c.api_mode.clone(),
+                    |s, mode, _, _| {
+                        if let Some(form) = &mut s.polish_form {
+                            form.fields.endpoint.config.api_mode = mode;
+                            form.fields.invalidate(true);
+                        }
+                    },
+                    cx,
+                )));
+        }
+        if f.endpoint.provider != "gemini" {
+            group = group.child(row(cx, "服务地址", true).child(field(&f.url)));
+        }
+        let forget = f.endpoint.forget_key;
+        group = group.child(
+            row(cx, "API Key", true).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .w(px(345.))
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&f.key).mask_toggle().disabled(busy || forget)),
+                    )
+                    .when(selected.has_key, |d| {
+                        d.child(
+                            Button::new("forget")
+                                .small()
+                                .ghost()
+                                .label(if forget {
+                                    "撤销清除"
+                                } else {
+                                    "清除密钥"
+                                })
+                                .disabled(busy)
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    if let Some(form) = &mut s.polish_form {
+                                        let f = &mut form.fields;
+                                        f.endpoint.forget_key = !f.endpoint.forget_key;
+                                        f.invalidate(true);
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                    }),
+            ),
+        );
+        if forget {
+            group = group.child(hint(cx, "保存时将清除此密钥并关闭 AI 纠错和翻译模式。").pb_2());
+        } else if selected.has_key
+            && c.base_url.trim_end_matches('/') != f.endpoint.config.base_url.trim_end_matches('/')
+        {
+            group = group.child(hint(cx, "地址已更改，原密钥不会沿用。请重新填写。").pb_2());
+        }
+        group = group.child(
+            row(cx, "模型名称", true).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .w(px(345.))
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&f.model).disabled(busy)),
+                    )
+                    .when(!f.models.is_empty(), |d| {
+                        d.child(
+                            Button::new("show-models")
+                                .label(if f.expanded {
+                                    "收起".to_owned()
+                                } else {
+                                    format!("{} 个", f.models.len())
+                                })
+                                .small()
+                                .ghost()
+                                .disabled(busy)
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    if let Some(form) = &mut s.polish_form {
+                                        form.fields.expanded = !form.fields.expanded;
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                    }),
+            ),
+        );
+        if c.model_name.chars().count() > 35 {
+            group = group.child(hint(cx, c.model_name.clone()).pb_2());
+        }
+        if let Some(result) = &f.feedback {
+            group = group.child(
+                match result {
+                    Ok(msg) => hint(cx, msg.clone()),
+                    Err(err) => hint(cx, err.clone()).text_color(cx.theme().danger),
+                }
+                .pb_2(),
+            );
+        }
+        if f.expanded {
+            group = group.child(self.model_options(f, busy, cx));
+        }
+        if let Some(tier) = c.openai_service_tier
+            && llm::is_official_openai_base_url(&c.base_url)
+        {
+            group = group.child(row(cx, "服务等级", true).child(selection(
+                "llm-tier",
+                busy,
+                [
+                    ("标准".into(), OpenAiServiceTier::Default),
+                    ("快速".into(), OpenAiServiceTier::Fast),
+                ],
+                tier,
+                |s, tier, _, _| {
+                    if let Some(form) = &mut s.polish_form {
+                        form.fields.endpoint.config.openai_service_tier = Some(tier);
+                        form.fields.invalidate(false);
+                    }
+                },
+                cx,
+            )));
+        }
+        let mut choices = vec![
+            ("自动（最低）".into(), ReasoningChoice::Lowest),
+            ("服务端默认".into(), ReasoningChoice::ServerDefault),
+        ];
+        for effort in llm::supported_efforts(&c) {
+            choices.push((effort.to_string(), ReasoningChoice::Effort(effort.into())));
+        }
+        if let ReasoningChoice::Effort(saved) = &c.reasoning
+            && !choices.iter().any(|(_, v)| *v == c.reasoning)
+        {
+            choices.push((saved.clone(), c.reasoning.clone()));
+        }
+        group = group.child(row(cx, "推理强度", true).child(selection(
+            "llm-effort",
+            busy,
+            choices,
+            c.reasoning.clone(),
+            |s, v, _, _| {
+                if let Some(form) = &mut s.polish_form {
+                    form.fields.endpoint.config.reasoning = v;
+                    form.fields.invalidate(false);
+                }
+            },
+            cx,
+        )));
+        let plan = llm::reasoning_plan(&c);
+        let preview = if !plan.fields.is_empty() {
+            format!("推理参数  {}", serde_json::Value::Object(plan.fields))
+        } else if plan.source == llm::ReasoningSource::Unknown {
+            "未识别此模型的推理参数，使用服务端默认值".into()
+        } else {
+            "不添加推理参数".into()
+        };
+        group = group.child(hint(cx, preview).pb_2());
+        if custom {
+            group = group.child(row(cx, "额外请求参数", true).child(field(&f.extra)));
+        }
+        group = group.child(
+            hint(
+                cx,
+                "密钥明文保存在 Lab 本机库中。更改后请先保存再切换服务或页面。",
+            )
+            .py_2(),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .flex_shrink_0()
+            .child(header)
+            .child(group)
+    }
+
     pub(super) fn polish_settings(
         &self,
         form: &Form,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let busy = self.inputs.saving() || self.stage != Stage::Idle;
-        let custom = PROVIDERS[form.selected].0 == "custom";
+        let custom = form.fields.endpoint.provider == "custom";
         let prefs = self.inputs.settings.as_ref().unwrap();
-        let profile = &prefs.polish.profiles[form.selected];
+
         let toggle =
             |id: &'static str, label: &'static str, enabled: bool, change: fn(&mut Form, bool)| {
                 super::inputs::row(cx, label, id != "enable-polish").child(
@@ -161,102 +558,7 @@ impl Shell {
                 )
                 .pb(px(10.)),
             );
-        let providers = PROVIDERS.iter().enumerate().map(|(index, &(id, title))| {
-            choice(id, title, form.selected == index)
-                .disabled(busy)
-                .on_click(cx.listener(move |s, _, w, cx| {
-                    if let Some(f) = &mut s.polish_form
-                        && f.selected != index
-                    {
-                        let prefs = &s.inputs.settings.as_ref().unwrap().polish;
-                        f.fields = Fields::new(&prefs.profiles[index], w, cx);
-                        f.selected = index;
-                        cx.notify();
-                    }
-                }))
-        });
-        let fields = &form.fields;
-        let content = super::inputs::section(cx)
-            .child(
-                line()
-                    .flex_wrap()
-                    .child(label(cx, "服务商"))
-                    .children(providers),
-            )
-            .when(custom, |d| {
-                let modes = [
-                    ("Chat", LLMApiMode::ChatCompletions),
-                    ("Responses", LLMApiMode::Responses),
-                    ("Gemini", LLMApiMode::Gemini),
-                ];
-                d.child(
-                    line()
-                        .child(label(cx, "接口协议"))
-                        .children(modes.into_iter().map(|(name, mode)| {
-                            choice(name, name, mode == fields.mode)
-                                .disabled(busy)
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    if let Some(f) = &mut s.polish_form {
-                                        f.fields.mode = mode.clone();
-                                        cx.notify();
-                                    }
-                                }))
-                        })),
-                )
-                .child(
-                    line().child(label(cx, "服务地址")).child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&fields.url).disabled(busy)),
-                    ),
-                )
-            })
-            .child(
-                line().child(label(cx, "模型 ID")).child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(Input::new(&fields.model).disabled(busy)),
-                ),
-            )
-            .child(
-                line()
-                    .child(label(cx, "API Key"))
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&fields.key)
-                                .mask_toggle()
-                                .disabled(fields.forget_key || busy),
-                        ),
-                    )
-                    .when(profile.has_key, |d| {
-                        d.child(
-                            Button::new("forget")
-                                .label(if fields.forget_key {
-                                    "撤销清除"
-                                } else {
-                                    "清除密钥"
-                                })
-                                .ghost()
-                                .disabled(busy)
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    if let Some(f) = &mut s.polish_form {
-                                        f.fields.forget_key = !f.fields.forget_key;
-                                        if f.fields.forget_key {
-                                            f.enabled = false;
-                                            f.translation = false;
-                                        }
-                                        cx.notify();
-                                    }
-                                })),
-                        )
-                    }),
-            )
-            .child(super::inputs::hint(
-                cx,
-                "密钥明文保存在 Lab 本机库中。更改后请先保存再切页。",
-            ));
+        let content = self.provider_section(form, &prefs.polish, busy, cx);
         let prompts = super::inputs::section(cx)
             .child(
                 line()
@@ -312,7 +614,7 @@ impl Shell {
             .flex_col()
             .gap(px(24.))
             .child(super::inputs::group("AI 纠错", controls))
-            .child(super::inputs::group("服务提供方", content))
+            .child(content)
             .child(super::inputs::group("提示词", prompts))
     }
 
