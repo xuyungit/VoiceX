@@ -1,6 +1,6 @@
 //! Test the current draft on the original fixed recording without starting a
 //! dictation session, capture device, history write, or text injection.
-use super::{Qwen, QwenRealtimeClient, QwenRealtimeConfig, file_stream, realtime_config, select};
+use super::{Qwen, Realtime, file_stream, select};
 use std::{io::Cursor, time::Duration};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -54,9 +54,12 @@ impl Sample {
             return;
         }
         let mode = super::Preferences::from(&draft).mode;
+        // The test never sends the user's words or history.
+        draft.dictionary_text.clear();
+        draft.qwen_asr_vocabulary_id.clear();
         let probe = async move {
             if mode != super::Mode::Batch {
-                let result = stream(realtime_config(&draft)).await?;
+                let result = stream(Realtime::new(&draft, None)).await?;
                 if mode == super::Mode::Realtime {
                     return Ok(result);
                 }
@@ -85,17 +88,16 @@ pub(super) async fn batch(config: super::qwen_batch::QwenBatchConfig) -> Result<
     super::batch::transcribe(&config, "probe.ogg", "audio/ogg", file_stream::PROBE_AUDIO).await
 }
 
-pub(super) async fn stream(config: QwenRealtimeConfig) -> Result<String, String> {
+pub(super) async fn stream(config: Realtime) -> Result<String, String> {
     let cancel = CancellationToken::new();
     let _guard = cancel.clone().drop_guard();
     let rx = file_stream::feed(pcm()?, file_stream::QWEN_PACING_MS, cancel.clone());
     let transcript = file_stream::FileTranscript::default();
-    let result = QwenRealtimeClient::new(config)
-        .stream_session(16000, 1, rx, cancel.clone(), Vec::new(), |event| {
-            transcript.record(event)
-        })
-        .await;
-    transcript
-        .finish(&cancel, result)
-        .map_err(|_| "测试失败，请检查网络、服务地域和密钥".into())
+    config
+        .stream(16000, rx, cancel.clone(), |event| transcript.record(event))
+        .await
+        .map_err(|err| {
+            super::AsrFailure::from_error(super::AsrProviderType::Qwen, &err).display_message
+        })?;
+    transcript.finish(&cancel, Ok(()))
 }

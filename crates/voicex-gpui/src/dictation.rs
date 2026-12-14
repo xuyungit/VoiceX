@@ -294,7 +294,9 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                     send(Event::Delivered(id, row, result));
                 }
                 Job::Batch(request) => request.start(bus.clone(), prefs.as_ref().ok()),
-                Job::Stream(connection) => connection.start(bus.clone(), prefs.as_ref().ok()),
+                Job::Stream(connection) => {
+                    connection.start(bus.clone(), prefs.as_ref().ok(), db.as_ref().ok())
+                }
                 Job::Warm(id) => {
                     if let (Some(engine), Ok(settings)) = (&mut polisher, &prefs) {
                         engine.warm(id, settings, "recording_started");
@@ -524,6 +526,11 @@ mod tests {
                 mode: crate::asr::Mode::Refine,
                 batch_model: "qwen-audio-3.1-asr-flash".into(),
                 workspace: "lab-space".into(),
+                options: crate::asr::Options {
+                    model: "qwen-audio-3.1-asr-flash-message".into(),
+                    native_polish: true,
+                    ..Default::default()
+                },
             })),
             Edit::Device("Test mic".into()),
             Edit::ReadySound(false),
@@ -560,6 +567,7 @@ mod tests {
         assert_eq!(input.asr.mode, crate::asr::Mode::Refine);
         assert_eq!(input.asr.batch_model, "qwen-audio-3.1-asr-flash");
         assert_eq!(input.asr.workspace, "lab-space");
+        assert!(input.asr.options.native_polish && crate::asr::message(&input.asr.options.model));
         assert_eq!(input.asr.language, "zh");
         assert_eq!(saved.qwen_asr_api_key, "test-asr-only");
         let config = voicex_core::llm::build_llm_config_from_settings(&saved);

@@ -53,3 +53,22 @@ fn resample_pcm(chunk: &[u8], src_rate: u32, dst_rate: u32) -> Vec<u8> {
     }
     bytes
 }
+
+pub fn downmix_to_mono(pcm: &[u8], channels: u16) -> Vec<u8> {
+    let ch = channels as usize;
+    if ch <= 1 {
+        return pcm.to_vec();
+    }
+
+    let mut out = Vec::with_capacity(pcm.len() / ch);
+    for frame in pcm.chunks_exact(ch * 2) {
+        let sum: i32 = frame
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| i32::from(i16::from_le_bytes(pair)))
+            .sum();
+        out.extend_from_slice(&((sum / ch as i32) as i16).to_le_bytes());
+    }
+    out
+}

@@ -104,7 +104,7 @@ enum Event {
     Transcript(u64, asr::AsrEvent),
     StreamClosed(u64, i64, Option<Audio>),
     BatchDone(u64, asr::batch::Transcript),
-    StreamDone(u64, String),
+    StreamDone(u64, String, String),
     StreamDeadline(u64),
     Correcting(u64, String),
     CorrectionPreview(u64),
@@ -185,6 +185,11 @@ impl Lab {
             s.status = text.into();
             s.style = self.style;
             s.stage = self.session.stage();
+            if s.stage != Stage::Idle
+                && let Some(form) = &s.asr_form
+            {
+                form.stop_preview();
+            }
             if s.stage != Stage::Active(Source::Meter) {
                 s.inputs.meter = None;
             }
@@ -703,7 +708,7 @@ impl Lab {
                     self.later(15_000, Event::StreamDeadline(seq), cx);
                 }
             }
-            Event::StreamDone(seq, text)
+            Event::StreamDone(seq, text, model)
                 if self.session.accepts(seq) && self.session.stage() == Stage::Recognizing =>
             {
                 trace::mark(seq, "stream_final");
@@ -723,7 +728,7 @@ impl Lab {
                             Input::Cloud {
                                 text,
                                 duration_ms,
-                                model: asr::MODEL.into(),
+                                model,
                             },
                         )?;
                     }

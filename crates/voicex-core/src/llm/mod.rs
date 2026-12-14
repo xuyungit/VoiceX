@@ -39,7 +39,7 @@ pub use dictation::{
     active_custom_endpoint, build_llm_config_for_key, build_llm_config_from_settings,
     settings_for_llm_key,
 };
-pub use provider_test::{probe_provider, LlmProviderProbeResult};
+pub use provider_test::{probe_provider, probe_provider_with_error, LlmProviderProbeResult, ProbeError};
 pub use reasoning::{plan as reasoning_plan, supported_efforts, ReasoningChoice, ReasoningSource};
 pub use timeout::correction_timeout_for_text;
 
@@ -97,7 +97,7 @@ pub fn model_label(settings: &AppSettings, config: &LLMConfig) -> String {
     format!("{} / {}", provider, config.model_name.trim())
 }
 
-fn recent(db: &Database, limit: u32) -> Vec<String> {
+pub fn recent(db: &Database, limit: u32) -> Vec<String> {
     match db.get_history(limit, 0) {
         Ok(rows) => rows
             .into_iter()
@@ -106,7 +106,7 @@ fn recent(db: &Database, limit: u32) -> Vec<String> {
             .filter(|text| !text.trim().is_empty())
             .collect(),
         Err(_) => {
-            log::warn!("Failed to read Lab history for correction");
+            log::warn!("Failed to read Lab history for context");
             Vec::new()
         }
     }

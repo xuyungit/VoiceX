@@ -215,7 +215,7 @@ fn audio_message(data_uri: String) -> Value {
     })
 }
 
-fn qwen_batch_endpoint(raw_url: &str, workspace: Option<&str>) -> Result<String, AsrError> {
+pub(super) fn qwen_batch_endpoint(raw_url: &str, workspace: Option<&str>) -> Result<String, AsrError> {
     let url = qwen_endpoint(raw_url)?;
     let host = qwen_host(&url, workspace)?;
     let scheme = match url.scheme() {

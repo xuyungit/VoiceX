@@ -312,8 +312,19 @@ impl Shell {
         div().flex().flex_col().gap(px(24.)).child(inputs::group(
             "悬浮窗",
             inputs::panel(cx)
-                .child(inputs::row(cx, "视觉样式", false).child(styles))
-                .child(inputs::row(cx, "听写和朗读预览", true).child(preview_button)),
+                .child(
+                    inputs::setting(cx, "视觉样式", "选择听写和朗读时 HUD 的显示样式。", false)
+                        .child(styles),
+                )
+                .child(
+                    inputs::setting(
+                        cx,
+                        "听写和朗读预览",
+                        "先查看 HUD 的显示效果，不会录音或向应用输入文字。",
+                        true,
+                    )
+                    .child(preview_button),
+                ),
         ))
     }
 
@@ -404,9 +415,9 @@ impl Shell {
                 match p.mode {
                     crate::asr::Mode::Batch => p.batch_model.clone(),
                     crate::asr::Mode::Refine => {
-                        format!("{} → {}", crate::asr::MODEL, p.batch_model)
+                        format!("{} → {}", p.options.model, p.batch_model)
                     }
-                    crate::asr::Mode::Realtime => crate::asr::MODEL.to_owned(),
+                    crate::asr::Mode::Realtime => p.options.model.clone(),
                 },
             ),
             None => ("本地批处理", local_asr::model_label().to_owned()),

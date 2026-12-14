@@ -1,8 +1,7 @@
 //! The device is already closed here. Only the originating dictation session
 //! can accept the result and proceed to correction or delivery.
 use super::{
-    AsrFailure, AsrProviderType, MODEL, Mode, Preferences, file_request,
-    qwen_batch::QwenBatchConfig,
+    AsrFailure, AsrProviderType, Mode, Preferences, file_request, qwen_batch::QwenBatchConfig,
 };
 use crate::{Bus, Event, runtime, trace};
 use voicex_core::{
@@ -21,9 +20,9 @@ pub(super) fn config(s: &AppSettings) -> QwenBatchConfig {
         qwen_workspace_id: s.qwen_asr_workspace_id.clone(),
         qwen_api_key: s.qwen_asr_api_key.clone(),
         qwen_language: s.qwen_asr_language.clone(),
-        qwen_vocabulary_id: s.qwen_asr_vocabulary_id.clone(),
+        qwen_vocabulary_id: super::vocabulary(s),
         qwen_hotword_weight: s.qwen_asr_hotword_weight,
-        hotwords: Vec::new(),
+        hotwords: super::words(s),
     }
 }
 
@@ -76,14 +75,19 @@ impl Request {
             return;
         };
         let config = config(s);
+        let model = s.qwen_asr_model.clone();
         runtime::spawn(async move {
-            if let Some(event) = self.run(config).await {
+            if let Some(event) = self.run(config, model).await {
                 let _ = bus.try_send(event);
             }
         });
     }
 
-    pub(super) async fn run(self, config: QwenBatchConfig) -> Option<Event> {
+    pub(super) async fn run(
+        self,
+        config: QwenBatchConfig,
+        realtime_model: String,
+    ) -> Option<Event> {
         let Self {
             id,
             audio,
@@ -102,7 +106,7 @@ impl Request {
             Ok(text) if !text.is_empty() => (
                 text,
                 super::models::qwen_batch_history_model(
-                    realtime.is_some().then_some(MODEL),
+                    realtime.is_some().then_some(&realtime_model),
                     &config.qwen_batch_model,
                 ),
                 None,
@@ -128,7 +132,7 @@ impl Request {
                     "Qwen 精修失败，已保留实时结果"
                 };
                 trace::mark(id, "refine_kept_realtime");
-                (text, MODEL.into(), Some(notice))
+                (text, realtime_model, Some(notice))
             }
         };
         Some(Event::BatchDone(

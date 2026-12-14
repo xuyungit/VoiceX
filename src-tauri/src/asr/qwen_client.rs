@@ -345,7 +345,7 @@ impl QwenRealtimeClient {
     }
 }
 
-fn build_ws_url(base_url: &str, model: &str) -> String {
+pub(super) fn build_ws_url(base_url: &str, model: &str) -> String {
     let normalized = base_url.replace("/api-ws/v1/inference", "/api-ws/v1/realtime");
     let separator = if normalized.contains('?') { '&' } else { '?' };
     format!(

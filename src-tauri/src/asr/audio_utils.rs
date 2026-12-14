@@ -25,24 +25,7 @@ pub(crate) async fn load_pcm16_mono_16k(path: &Path) -> Result<Vec<u8>, AsrError
 pub use super::pcm::{resample_to_16k, resample_to_24k, resample_to_8k};
 pub(super) use super::pcm::resampled_pcm16;
 
-pub fn downmix_to_mono(pcm: &[u8], channels: u16) -> Vec<u8> {
-    let ch = channels as usize;
-    if ch <= 1 {
-        return pcm.to_vec();
-    }
-
-    let mut out = Vec::with_capacity(pcm.len() / ch);
-    for frame in pcm.chunks_exact(ch * 2) {
-        let sum: i32 = frame
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&pair| i32::from(i16::from_le_bytes(pair)))
-            .sum();
-        out.extend_from_slice(&((sum / ch as i32) as i16).to_le_bytes());
-    }
-    out
-}
+pub use super::pcm::downmix_to_mono;
 
 /// Keep mono input borrowed so local inference can resample directly into f32.
 pub(super) fn wav_mono_pcm16(bytes: &[u8]) -> Result<(u32, Cow<'_, [u8]>), String> {

@@ -30,8 +30,8 @@ pub(super) fn panel(cx: &App) -> Div {
         .bg(cx.theme().group_box)
 }
 
-pub(super) fn row(cx: &App, label: &'static str, divider: bool) -> Div {
-    row_base(cx, divider).child(div().flex_shrink_0().child(label))
+pub(super) fn setting(cx: &App, name: &'static str, help: &'static str, divider: bool) -> Div {
+    row_base(cx, divider).child(label(cx, name, help))
 }
 
 pub(super) fn row_base(cx: &App, divider: bool) -> Div {
@@ -109,6 +109,11 @@ pub(super) fn label(cx: &App, name: &'static str, text: &'static str) -> Div {
         .child(help(cx, name, text))
 }
 
+pub(super) const FIELD_WIDTH: f32 = 300.;
+pub(super) const FONT: f32 = 13.;
+pub(super) fn input(state: &gpui_kit::Entity<InputState>) -> Input {
+    Input::new(state).text_size(px(FONT)).h(px(28.))
+}
 fn field(cx: &App, width: f32) -> Div {
     div()
         .w(px(width))
@@ -117,7 +122,7 @@ fn field(cx: &App, width: f32) -> Div {
         .items_center()
         .gap(px(8.))
         .px(px(10.))
-        .text_size(px(13.))
+        .text_size(px(FONT))
         .font_weight(FontWeight::NORMAL)
         .border_1()
         .border_color(cx.theme().input)
@@ -162,33 +167,23 @@ impl Shell {
             .map(|(name, _, _)| name.clone())
             .unwrap_or_else(|| "选择输入设备".into());
         let bus = self.bus.clone();
-        Button::new(id)
-            .ghost()
-            .compact()
-            .p_0()
-            .disabled(disabled)
-            .child(
-                field(cx, width)
-                    .hover(|s| s.border_color(cx.theme().primary))
-                    .child(div().flex_1().truncate().child(name))
-                    .child(
-                        Icon::new(gpui_kit::component::IconName::ChevronDown)
-                            .small()
-                            .text_color(cx.theme().foreground.opacity(0.32)),
-                    ),
-            )
-            .dropdown_menu_with_anchor(anchor, move |mut menu, _, _| {
-                for (name, active, edit) in &options {
-                    let tx = bus.clone();
-                    let edit = edit.clone();
-                    menu = menu.item(PopupMenuItem::new(name.clone()).checked(*active).on_click(
-                        move |_, _, _| {
-                            let _ = tx.try_send(event(edit.clone()));
-                        },
-                    ));
-                }
-                menu.scrollable(true).max_h(px(280.)).min_w(px(width))
-            })
+        dropdown_frame(cx, width, disabled).child(
+            dropdown(cx, id, width, name, disabled).dropdown_menu_with_anchor(
+                anchor,
+                move |mut menu, _, _| {
+                    for (name, active, edit) in &options {
+                        let tx = bus.clone();
+                        let edit = edit.clone();
+                        menu = menu.item(menu_label(name).checked(*active).on_click(
+                            move |_, _, _| {
+                                let _ = tx.try_send(event(edit.clone()));
+                            },
+                        ));
+                    }
+                    menu.scrollable(true).max_h(px(280.)).min_w(px(width))
+                },
+            ),
+        )
     }
 
     pub(super) fn hold_settings(&self, cx: &App) -> Div {
@@ -219,7 +214,9 @@ impl Shell {
                 .ghost()
                 .disabled(locked),
             );
-        panel(cx).child(row(cx, "长按阈值", false).child(adjust))
+        panel(cx).child(
+            setting(cx, "长按阈值", "按住超过该时长后，松键即结束听写。", false).child(adjust),
+        )
     }
 
     fn interval_field(&mut self, disabled: bool, w: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -255,7 +252,7 @@ impl Shell {
         });
         div()
             .w(px(140.))
-            .child(Input::new(input).suffix("ms").disabled(disabled))
+            .child(self::input(input).suffix("ms").disabled(disabled))
     }
 
     pub(super) fn hotkey_section(
@@ -486,7 +483,13 @@ impl Shell {
             .disabled(locked || p.devices.is_none());
         let body = panel(cx)
             .child(
-                row(cx, "输入设备", false).child(
+                setting(
+                    cx,
+                    "输入设备",
+                    "选择听写使用的麦克风，系统默认会跟随系统输入。",
+                    false,
+                )
+                .child(
                     div()
                         .flex()
                         .items_center()
@@ -507,7 +510,16 @@ impl Shell {
                     "指定设备当前不可用，将按原版规则使用系统默认设备。",
                 ))
             })
-            .child(row(cx, "音量电平", true).child(levels).child(test))
+            .child(
+                setting(
+                    cx,
+                    "音量电平",
+                    "测试当前输入设备的信号，不保存录音或发送给识别服务。",
+                    true,
+                )
+                .child(levels)
+                .child(test),
+            )
             .child(
                 row_base(cx, true)
                     .child(label(
@@ -547,6 +559,54 @@ pub(super) fn secret(
     cx.new(|cx| InputState::new(w, cx).masked(true).placeholder(placeholder))
 }
 
+fn menu_label(name: &str) -> PopupMenuItem {
+    let title = name.to_string();
+    PopupMenuItem::element(move |_, _| div().text_size(px(FONT)).child(title.clone()))
+        .accessibility_label(name.to_string())
+}
+
+// The button clips tall children and replaces its own hover style.
+// Paint the border outside it so the whole ring remains visible.
+fn dropdown_frame(cx: &App, width: f32, disabled: bool) -> Div {
+    div()
+        .flex()
+        .w(px(width))
+        .h(px(28.))
+        .rounded(px(5.))
+        .border_1()
+        .border_color(cx.theme().input)
+        .bg(cx.theme().background)
+        .when(!disabled, |d| {
+            d.hover(|s| s.border_color(cx.theme().primary))
+        })
+}
+fn dropdown(cx: &App, id: &'static str, width: f32, title: String, disabled: bool) -> Button {
+    Button::new(id)
+        .ghost()
+        .compact()
+        .accessibility_label(title.clone())
+        .disabled(disabled)
+        .w(px(width - 2.))
+        .h(px(26.))
+        .px(px(10.))
+        .py_0()
+        .rounded(px(4.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(FONT))
+                .font_weight(FontWeight::NORMAL)
+                .child(title),
+        )
+        .child(
+            Icon::new(gpui_kit::component::IconName::ChevronDown)
+                .small()
+                .text_color(cx.theme().muted_foreground),
+        )
+}
+
 // Form dropdowns edit a draft. The active configuration changes only on save.
 pub(super) fn selection<T: Clone + PartialEq + 'static, I: IntoIterator<Item = (String, T)>>(
     id: &'static str,
@@ -563,36 +623,24 @@ pub(super) fn selection<T: Clone + PartialEq + 'static, I: IntoIterator<Item = (
         .map(|(label, _)| label.clone())
         .unwrap_or_default();
     let shell = cx.entity().downgrade();
-    Button::new(id)
-        .ghost()
-        .compact()
-        .p_0()
-        .disabled(disabled)
-        .child(
-            field(cx, 260.)
-                .hover(|s| s.border_color(cx.theme().primary))
-                .child(div().flex_1().truncate().child(title))
-                .child(
-                    Icon::new(gpui_kit::component::IconName::ChevronDown)
-                        .small()
-                        .text_color(cx.theme().muted_foreground),
-                ),
-        )
-        .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |mut menu, _, _| {
-            for (label, v) in &options {
-                let handle = shell.clone();
-                let picked = v.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(label.clone())
-                        .checked(*v == value)
-                        .on_click(move |_, w, cx| {
+    dropdown_frame(cx, FIELD_WIDTH, disabled).child(
+        dropdown(cx, id, FIELD_WIDTH, title, disabled).dropdown_menu_with_anchor(
+            gpui_kit::Anchor::TopRight,
+            move |mut menu, _, _| {
+                for (label, v) in &options {
+                    let handle = shell.clone();
+                    let picked = v.clone();
+                    menu = menu.item(menu_label(label).checked(*v == value).on_click(
+                        move |_, w, cx| {
                             let _ = handle.update(cx, |s, cx| {
                                 change(s, picked.clone(), w, cx);
                                 cx.notify();
                             });
-                        }),
-                );
-            }
-            menu.scrollable(true).max_h(px(280.)).min_w(px(260.))
-        })
+                        },
+                    ));
+                }
+                menu.scrollable(true).max_h(px(280.)).min_w(px(FIELD_WIDTH))
+            },
+        ),
+    )
 }

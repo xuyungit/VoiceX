@@ -2,18 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DictionaryPolicy {
-    default_enabled: bool,
-    channel: String,
-}
-
-static DICTIONARY_POLICIES: std::sync::LazyLock<std::collections::BTreeMap<String, DictionaryPolicy>> =
-    std::sync::LazyLock::new(|| {
-        serde_json::from_str(include_str!("../../../src/shared/asrDictionary.json"))
-            .expect("valid shared ASR dictionary policies")
-    });
+include!("dictionary_policy.rs");
 
 fn dictionary_enabled(settings: &crate::commands::settings::AppSettings) -> bool {
     let provider = match settings.asr_provider_type.as_str() {
@@ -30,7 +19,7 @@ fn dictionary_enabled(settings: &crate::commands::settings::AppSettings) -> bool
         match provider {
             "qwen-local" => settings.qwen_local_use_dictionary,
             "elevenlabs" => settings.elevenlabs_enable_keyterms,
-            _ => policy.default_enabled,
+            _ => default_dictionary_enabled(provider),
         }
     })
 }
@@ -388,6 +377,47 @@ impl Default for AsrConfig {
     }
 }
 
+impl super::funasr_client::FunAsrRealtimeClient {
+    pub fn new(config: AsrConfig) -> Self {
+        Self {
+            valid: config.is_valid(),
+            qwen: false,
+            endpoint: super::funasr_client::inference_ws_url(&config.funasr_ws_url),
+            config: super::funasr_client::InferenceConfig {
+                model: config.funasr_model,
+                api_key: config.funasr_api_key,
+                language: config.funasr_language,
+                hotwords: config.hotwords,
+                enable_context: config.enable_context,
+                ..Default::default()
+            },
+        }
+    }
+    pub fn new_qwen(config: AsrConfig) -> Self {
+        Self {
+            valid: config.is_valid(),
+            qwen: true,
+            endpoint: super::funasr_client::qwen_inference_ws_url(
+                &config.qwen_ws_url,
+                &config.qwen_workspace_id,
+            ),
+            config: super::funasr_client::InferenceConfig {
+                model: config.qwen_model,
+                api_key: config.qwen_api_key,
+                language: config.qwen_language,
+                hotwords: config.hotwords,
+                enable_context: config.enable_context,
+                qwen_native_polish: config.qwen_native_polish,
+                qwen_semantic_punctuation_enabled: config.qwen_semantic_punctuation_enabled,
+                qwen_max_sentence_silence_ms: config.qwen_max_sentence_silence_ms,
+                qwen_heartbeat: config.qwen_heartbeat,
+                qwen_vocabulary_id: config.qwen_vocabulary_id,
+                qwen_hotword_weight: config.qwen_hotword_weight,
+            },
+        }
+    }
+}
+
 impl From<AsrConfig> for super::qwen_client::QwenRealtimeConfig {
     fn from(config: AsrConfig) -> Self {
         Self {
@@ -540,17 +570,7 @@ impl From<&crate::commands::settings::AppSettings> for AsrConfig {
             end_window_size: settings.end_window_size,
             force_to_speech_time: settings.force_to_speech_time,
             enable_ddc: settings.enable_ddc,
-            hotwords: {
-                let mut seen = std::collections::HashSet::new();
-                settings
-                    .dictionary_text
-                    .lines()
-                    .filter(|_| use_dictionary)
-                    .map(|l| l.trim().to_string())
-                    .filter(|l| !l.is_empty())
-                    .filter(|l| seen.insert(l.clone()))
-                    .collect()
-            },
+            hotwords: dictionary_words(&settings.dictionary_text, use_dictionary),
             enable_context: settings.enable_asr_context,
             enable_diagnostics: settings.enable_diagnostics,
         };

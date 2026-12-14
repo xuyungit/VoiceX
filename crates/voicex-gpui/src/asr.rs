@@ -31,45 +31,70 @@ mod file_request;
 mod models {
     include!("../../../src-tauri/src/asr/model_catalog.rs");
 
-    pub fn batch_models() -> impl Iterator<Item = &'static str> {
+    pub fn choices(mode: &'static str) -> impl Iterator<Item = &'static str> {
         catalog()
             .models
             .iter()
-            .filter(|m| m.provider == "qwen" && m.modes.iter().any(|mode| mode == "batch"))
+            .filter(move |m| m.provider == "qwen" && m.modes.iter().any(|v| v == mode))
             .map(|m| m.id.as_str())
     }
 }
-pub use models::batch_models;
+pub fn batch_models() -> impl Iterator<Item = &'static str> {
+    models::choices("batch")
+}
+pub fn realtime_models() -> impl Iterator<Item = &'static str> {
+    models::choices("realtime")
+}
+#[path = "../../../src-tauri/src/asr/dictionary_policy.rs"]
+mod dictionary_policy;
+#[path = "../../../src-tauri/src/asr/funasr_client.rs"]
+mod funasr_client;
 #[path = "../../../src-tauri/src/asr/qwen_batch.rs"]
 mod qwen_batch;
 #[path = "../../../src-tauri/src/asr/qwen_options.rs"]
 mod qwen_options;
+pub use funasr_client::qwen_uses_inference_protocol as inference;
+pub fn message(model: &str) -> bool {
+    models::qwen_audio_protocol(model) == Some(models::QwenAudioProtocol::Message)
+}
+mod realtime;
+use realtime::Realtime;
 
 use provider::AsrProviderType;
 use qwen_client::{QwenRealtimeClient, QwenRealtimeConfig};
 
-// This Lab entry is explicitly for the realtime protocol. Qwen Audio models
-// need the other client and a workspace-scoped URL.
+// The original realtime client handles this model. The Qwen Audio family
+// uses DashScope's run-task protocol.
 pub const MODEL: &str = "qwen3-asr-flash-realtime";
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Region {
     #[default]
     Beijing,
     Singapore,
+    Custom,
 }
 impl Region {
-    pub const ALL: [Self; 2] = [Self::Beijing, Self::Singapore];
+    pub const ALL: [Self; 3] = [Self::Beijing, Self::Singapore, Self::Custom];
+    fn from_url(url: &str) -> Self {
+        let normalized = url.replace("/api-ws/v1/inference", "/api-ws/v1/realtime");
+        [Self::Beijing, Self::Singapore]
+            .into_iter()
+            .find(|r| r.url() == normalized)
+            .unwrap_or(Self::Custom)
+    }
 
     pub fn title(self) -> &'static str {
         match self {
             Self::Beijing => "中国内地（北京）",
             Self::Singapore => "国际（新加坡）",
+            Self::Custom => "自定义地址",
         }
     }
     fn url(self) -> &'static str {
         match self {
             Self::Beijing => "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
             Self::Singapore => "wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime",
+            Self::Custom => "",
         }
     }
 }
@@ -90,7 +115,62 @@ impl Mode {
         }
     }
 }
+#[derive(Clone)]
+pub struct Options {
+    pub model: String,
+    pub endpoint: String,
+    pub native_polish: bool,
+    pub context: bool,
+    pub dictionary: bool,
+    pub weight: u32,
+    pub vocabulary: String,
+    pub punctuation: bool,
+    pub silence: u32,
+    pub heartbeat: bool,
+}
+fn dictionary(s: &AppSettings) -> bool {
+    s.asr_dictionary_enabled
+        .get("qwen")
+        .copied()
+        .unwrap_or_else(|| dictionary_policy::default_dictionary_enabled("qwen"))
+}
+fn words(s: &AppSettings) -> Vec<String> {
+    dictionary_policy::dictionary_words(&s.dictionary_text, dictionary(s))
+}
+fn vocabulary(s: &AppSettings) -> String {
+    if dictionary(s) {
+        s.qwen_asr_vocabulary_id.clone()
+    } else {
+        String::new()
+    }
+}
+impl From<&AppSettings> for Options {
+    fn from(s: &AppSettings) -> Self {
+        Self {
+            model: s.qwen_asr_model.clone(),
+            endpoint: s.qwen_asr_ws_url.clone(),
+            native_polish: s.qwen_asr_native_polish,
+            context: s.enable_asr_context,
+            dictionary: dictionary(s),
+            weight: s.qwen_asr_hotword_weight,
+            vocabulary: s.qwen_asr_vocabulary_id.clone(),
+            punctuation: s.qwen_asr_semantic_punctuation_enabled,
+            silence: s.qwen_asr_max_sentence_silence_ms,
+            heartbeat: s.qwen_asr_heartbeat,
+        }
+    }
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            model: MODEL.into(),
+            ..Self::from(&AppSettings::default())
+        }
+    }
+}
 pub struct Preferences {
+    pub options: Options,
+    pub has_words: bool,
     pub mode: Mode,
     pub batch_model: String,
     pub workspace: String,
@@ -101,11 +181,12 @@ pub struct Preferences {
 }
 impl From<&AppSettings> for Preferences {
     fn from(s: &AppSettings) -> Self {
-        let region = Region::ALL
-            .into_iter()
-            .find(|r| r.url() == s.qwen_asr_ws_url);
+        let region = Region::from_url(&s.qwen_asr_ws_url);
+        let supported = region != Region::Custom || custom_endpoint(&s.qwen_asr_ws_url);
         let batch = s.qwen_asr_recognition_mode == "batch";
         Self {
+            options: s.into(),
+            has_words: !s.dictionary_text.trim().is_empty(),
             mode: if batch {
                 Mode::Batch
             } else if s.qwen_asr_post_recording_refine {
@@ -117,10 +198,11 @@ impl From<&AppSettings> for Preferences {
             workspace: s.qwen_asr_workspace_id.clone(),
             online: s.asr_provider_type == "qwen"
                 && (batch
-                    || (s.qwen_asr_recognition_mode == "realtime" && s.qwen_asr_model == MODEL))
-                && region.is_some(),
-            has_key: region.is_some() && !s.qwen_asr_api_key.trim().is_empty(),
-            region: region.unwrap_or_default(),
+                    || (s.qwen_asr_recognition_mode == "realtime"
+                        && realtime_models().any(|m| m == s.qwen_asr_model)))
+                && supported,
+            has_key: supported && !s.qwen_asr_api_key.trim().is_empty(),
+            region,
             language: s.qwen_asr_language.clone(),
         }
     }
@@ -133,6 +215,7 @@ impl Preferences {
 }
 #[derive(Clone, Default)]
 pub struct Qwen {
+    pub options: Options,
     pub mode: Mode,
     pub batch_model: String,
     pub workspace: String,
@@ -140,25 +223,99 @@ pub struct Qwen {
     pub language: String,
     pub key: String,
 }
+fn custom_endpoint(raw: &str) -> bool {
+    reqwest::Url::parse(raw).is_ok_and(|u| {
+        u.scheme() == "wss"
+            && u.host().is_some()
+            && u.path() != "/"
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.query().is_none()
+            && u.fragment().is_none()
+    })
+}
+impl Qwen {
+    pub fn audio_realtime(&self) -> bool {
+        self.mode != Mode::Batch && inference(&self.options.model)
+    }
+    pub fn audio_batch(&self) -> bool {
+        self.mode != Mode::Realtime && needs_workspace(&self.batch_model)
+    }
+    pub fn needs_space(&self) -> bool {
+        self.audio_realtime() || self.audio_batch()
+    }
+    fn endpoint(&self) -> String {
+        if self.region == Region::Custom {
+            return self.options.endpoint.trim().to_owned();
+        }
+        if inference(&self.options.model) {
+            self.region.url().replace("/realtime", "/inference")
+        } else {
+            self.region.url().into()
+        }
+    }
+    pub fn embedded(&self) -> bool {
+        self.region == Region::Custom
+            && reqwest::Url::parse(&self.endpoint()).ok().is_some_and(|u| {
+                u.host_str()
+                    .is_some_and(|h| h.ends_with(".maas.aliyuncs.com"))
+            })
+    }
+    pub fn endpoints(&self) -> Result<Vec<(&'static str, String)>, String> {
+        let base = self.endpoint();
+        if self.region == Region::Custom && !custom_endpoint(&base) {
+            return Err("请填写完整的 wss:// 服务地址和路径，凭证请单独填写。".into());
+        }
+        let mut list = Vec::new();
+        let workspace = self.workspace.trim();
+        let invalid =
+            |_: AsrError| "请填写百炼业务空间 ID，只能包含英文、数字和连字符。".to_owned();
+        if self.mode != Mode::Batch {
+            if !realtime_models().any(|m| m == self.options.model) {
+                return Err("请选择千问实时识别模型".into());
+            }
+            let url = if self.audio_realtime() {
+                funasr_client::qwen_inference_ws_url(&base, workspace).map_err(invalid)?
+            } else {
+                qwen_client::build_ws_url(&base, &self.options.model)
+            };
+            list.push(("实时识别", url));
+        }
+        if self.mode != Mode::Realtime {
+            if !batch_models().any(|m| m == self.batch_model) {
+                return Err("请选择千问批处理模型".into());
+            }
+            list.push((
+                if self.mode == Mode::Batch {
+                    "批量识别"
+                } else {
+                    "录后精修"
+                },
+                qwen_batch::qwen_batch_endpoint(&base, self.audio_batch().then_some(workspace))
+                    .map_err(invalid)?,
+            ));
+        }
+        Ok(list)
+    }
+}
 pub fn select(s: &mut AppSettings, change: Option<Qwen>) -> Result<(), String> {
     let Some(change) = change else {
         s.asr_provider_type = "transcribe-local".into();
         return Ok(());
     };
-    let workspace = change.workspace.trim();
-    if change.mode != Mode::Realtime {
-        if !batch_models().any(|model| model == change.batch_model) {
-            return Err("请选择千问批处理模型".into());
-        }
-        if needs_workspace(&change.batch_model) {
-            let url = qwen_options::qwen_endpoint(change.region.url()).expect("built-in region");
-            qwen_options::qwen_host(&url, Some(workspace))
-                .map_err(|_| "请填写百炼 Workspace ID，只能包含英文、数字和连字符")?;
-        }
+    change.endpoints()?;
+    let endpoint = change.endpoint();
+    if change.audio_realtime() && !(200..=6000).contains(&change.options.silence) {
+        return Err("断句静音时长需在 200 到 6000 毫秒之间".into());
     }
+    let same_origin = if change.region == Region::Custom {
+        s.qwen_asr_ws_url == endpoint
+    } else {
+        Region::from_url(&s.qwen_asr_ws_url) == change.region
+    };
     let key = change.key.trim();
     if key.is_empty() {
-        if s.qwen_asr_ws_url != change.region.url() || s.qwen_asr_api_key.trim().is_empty() {
+        if !same_origin || s.qwen_asr_api_key.trim().is_empty() {
             return Err(format!("请填写百炼{}的 ASR API Key", change.region.title()));
         }
     } else {
@@ -177,11 +334,20 @@ pub fn select(s: &mut AppSettings, change: Option<Qwen>) -> Result<(), String> {
     s.qwen_asr_post_recording_refine = change.mode == Mode::Refine;
     if !change.batch_model.is_empty() {
         s.qwen_asr_batch_model = change.batch_model;
-        s.qwen_asr_workspace_id = workspace.into();
     }
-    s.qwen_asr_ws_url = change.region.url().into();
+    s.qwen_asr_workspace_id = change.workspace.trim().into();
+    s.qwen_asr_ws_url = endpoint;
     s.qwen_asr_language = change.language.trim().into();
-    s.qwen_asr_model = MODEL.into();
+    let o = change.options;
+    s.qwen_asr_model = o.model;
+    s.qwen_asr_native_polish = o.native_polish;
+    s.enable_asr_context = o.context;
+    s.asr_dictionary_enabled.insert("qwen".into(), o.dictionary);
+    s.qwen_asr_vocabulary_id = o.vocabulary.trim().into();
+    s.qwen_asr_hotword_weight = o.weight;
+    s.qwen_asr_semantic_punctuation_enabled = o.punctuation;
+    s.qwen_asr_heartbeat = o.heartbeat;
+    s.qwen_asr_max_sentence_silence_ms = o.silence;
     Ok(())
 }
 
@@ -287,22 +453,17 @@ pub struct Connection {
 
 #[path = "../../../src-tauri/src/asr/file_stream.rs"]
 mod file_stream;
+pub(crate) use file_stream::PROBE_AUDIO;
 mod sample;
 pub use sample::Sample;
 
-fn realtime_config(s: &AppSettings) -> QwenRealtimeConfig {
-    QwenRealtimeConfig {
-        qwen_ws_url: s.qwen_asr_ws_url.clone(),
-        qwen_model: MODEL.into(),
-        qwen_api_key: s.qwen_asr_api_key.clone(),
-        qwen_language: s.qwen_asr_language.clone(),
-        hotwords: Vec::new(),
-        enable_diagnostics: false,
-    }
-}
-
 impl Connection {
-    pub fn start(self, bus: Bus, settings: Option<&AppSettings>) {
+    pub fn start(
+        self,
+        bus: Bus,
+        settings: Option<&AppSettings>,
+        db: Option<&voicex_core::storage::Database>,
+    ) {
         let Some(s) = settings.filter(|s| {
             let prefs = Preferences::from(*s);
             prefs.streaming() && prefs.has_key && self.refine == (prefs.mode == Mode::Refine)
@@ -310,11 +471,11 @@ impl Connection {
             let _ = bus.try_send(Event::Failed(self.id, "请先保存千问实时识别设置".into()));
             return;
         };
-        let config = realtime_config(s);
+        let config = Realtime::new(s, db);
         runtime::spawn(self.run(bus, config));
     }
 
-    async fn run(self, bus: Bus, config: QwenRealtimeConfig) {
+    async fn run(self, bus: Bus, config: Realtime) {
         let Self {
             id,
             rate,
@@ -327,9 +488,9 @@ impl Connection {
         }
         let mut first = true;
         let mut final_text = None;
-        let client = QwenRealtimeClient::new(config);
-        let result = client
-            .stream_session(rate, 1, rx, cancel.clone(), Vec::new(), |event| {
+        let model = config.model().to_owned();
+        let result = config
+            .stream(rate, rx, cancel.clone(), |event| {
                 if first {
                     trace::mark(id, "first_transcript");
                     first = false;
@@ -342,8 +503,8 @@ impl Connection {
             return;
         }
         let event = match (result, final_text) {
-            (Ok(()), Some(text)) if !text.trim().is_empty() => Event::StreamDone(id, text),
-            (Ok(()), _) if refine => Event::StreamDone(id, String::new()),
+            (Ok(()), Some(text)) if !text.trim().is_empty() => Event::StreamDone(id, text, model),
+            (Ok(()), _) if refine => Event::StreamDone(id, String::new(), model),
             (Ok(()), _) => Event::Failed(id, "没有检测到语音，请重试".into()),
             (Err(err), _) => {
                 let failure = AsrFailure::from_error(AsrProviderType::Qwen, &err);
@@ -396,6 +557,81 @@ mod tests {
                 .starts_with("https://test-space.cn-beijing.maas.aliyuncs.com/")
         );
         assert_eq!(s.qwen_asr_api_key, "fixture");
+    }
+    #[test]
+    fn switching_realtime_protocol_preserves_the_regional_key_and_applies_options() {
+        let mut s = AppSettings {
+            dictionary_text: "甲\n甲\n乙".into(),
+            ..Default::default()
+        };
+        let mut q = Qwen {
+            key: "fixture".into(),
+            ..Default::default()
+        };
+        select(&mut s, Some(q.clone())).unwrap();
+        q.key.clear();
+        q.options.model = "qwen-audio-3.1-asr-flash-message".into();
+        assert!(select(&mut s, Some(q.clone())).is_err());
+        q.workspace = "fixture-space".into();
+        q.options.silence = 199;
+        assert!(select(&mut s, Some(q.clone())).is_err());
+        q.options.silence = 900;
+        q.options.native_polish = true;
+        q.options.vocabulary = "vocab-test".into();
+        q.options.dictionary = false;
+        for model in realtime_models() {
+            q.options.model = model.into();
+            select(&mut s, Some(q.clone())).unwrap();
+            let prefs = Preferences::from(&s);
+            assert!(prefs.streaming() && prefs.has_key);
+            assert_eq!(prefs.options.model, model);
+            assert_eq!(s.qwen_asr_api_key, "fixture");
+            match Realtime::new(&s, None) {
+                Realtime::Inference(c, history) => {
+                    assert!(
+                        history.is_empty()
+                            && c.config.hotwords.is_empty()
+                            && c.config.qwen_vocabulary_id.is_empty()
+                    );
+                    assert_eq!(c.endpoint.unwrap(), q.endpoints().unwrap()[0].1);
+                    assert_eq!(c.config.qwen_max_sentence_silence_ms, 900);
+                    assert!(c.config.qwen_native_polish);
+                }
+                Realtime::Legacy(c) => assert!(c.hotwords.is_empty() && model == MODEL),
+            }
+        }
+        q.options.dictionary = true;
+        select(&mut s, Some(q)).unwrap();
+        assert_eq!(words(&s), ["甲", "乙"]);
+        assert_eq!(vocabulary(&s), "vocab-test");
+    }
+    #[test]
+    fn custom_endpoints_never_inherit_another_hosts_credential() {
+        let mut s = AppSettings {
+            qwen_asr_api_key: "saved".into(),
+            ..Default::default()
+        };
+        let mut q = Qwen {
+            region: Region::Custom,
+            ..Default::default()
+        };
+        for invalid in [
+            "ws://example.invalid/b",
+            "wss://u@example.invalid/b",
+            "wss://example.invalid/b?token=no",
+        ] {
+            q.options.endpoint = invalid.into();
+            assert!(q.endpoints().is_err());
+        }
+        q.options.endpoint = "wss://example.invalid/stream".into();
+        assert!(select(&mut s, Some(q.clone())).is_err());
+        q.key = "other".into();
+        select(&mut s, Some(q.clone())).unwrap();
+        q.key.clear();
+        select(&mut s, Some(q.clone())).unwrap();
+        q.options.endpoint = "wss://another.invalid/stream".into();
+        assert!(select(&mut s, Some(q)).is_err());
+        assert_eq!(s.qwen_asr_ws_url, "wss://example.invalid/stream");
     }
     #[test]
     fn sending_audio_requires_explicit_selection_and_a_dedicated_key() {

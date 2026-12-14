@@ -1,6 +1,6 @@
 use super::{
-    inputs::{hint, panel, row, secret, selection},
-    *,
+    inputs::{hint, panel, secret, selection, setting},
+    probe, *,
 };
 use crate::{
     inputs::{Action, Edit},
@@ -8,7 +8,7 @@ use crate::{
 };
 use gpui_kit::{
     Entity, Task,
-    component::input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    component::input::{InputEvent, InputState, Textarea, TextareaState},
 };
 use voicex_core::{
     llm::{self, LLMApiMode, LLMConfig, ReasoningChoice},
@@ -27,6 +27,7 @@ struct Fields {
     expanded: bool,
     pending: Option<(Operation, Task<()>)>,
     feedback: Option<Result<String, String>>,
+    report: Option<probe::ResultView>,
 }
 impl Fields {
     fn new(profile: &Profile, w: &mut Window, cx: &mut Context<Shell>) -> Self {
@@ -78,6 +79,7 @@ impl Fields {
             expanded: false,
             pending: None,
             feedback: None,
+            report: None,
         }
     }
     fn invalidate(&mut self, catalog: bool) {
@@ -86,6 +88,7 @@ impl Fields {
         // populate a replacement form.
         self.pending = None;
         self.feedback = None;
+        self.report = None;
         if catalog {
             self.models.clear();
             self.expanded = false;
@@ -129,7 +132,12 @@ impl Fields {
                             }
                             f.models = models;
                         }
-                        Ok(Answer::Probe(text)) => f.feedback = Some(Ok(text)),
+                        Ok(Answer::Probe(result)) => {
+                            f.report = Some(Ok(probe::Report::model(*result)))
+                        }
+                        Err(reason) if operation == Operation::Probe => {
+                            f.report = Some(Err(reason))
+                        }
                         Err(reason) => f.feedback = Some(Err(reason)),
                     }
                     cx.notify();
@@ -213,7 +221,7 @@ impl Shell {
                     .id(("model-id", i))
                     .px_2()
                     .py_1()
-                    .text_sm()
+                    .text_size(px(inputs::FONT))
                     .cursor_pointer()
                     .hover(|style| style.bg(cx.theme().primary.opacity(0.1)))
                     .child(name.clone())
@@ -238,7 +246,7 @@ impl Shell {
             .flex_col()
             .gap_1()
             .pb_2()
-            .child(Input::new(&f.search).disabled(busy))
+            .child(super::inputs::input(&f.search).disabled(busy))
             .child(items)
     }
     fn provider_section(
@@ -254,30 +262,46 @@ impl Shell {
         let custom = f.endpoint.provider == "custom";
         let pending = f.pending.as_ref().map(|(op, _)| *op);
         let action = |id: &'static str, title: &'static str, op: Operation| {
-            Button::new(id)
-                .small()
-                .ghost()
-                .label(if pending == Some(op) {
-                    "请求中…"
-                } else {
-                    title
-                })
-                .disabled(busy || pending.is_some() || f.endpoint.forget_key)
+            let active = pending == Some(op);
+            let button = if op == Operation::Probe {
+                probe::action(id, title, active, cx)
+            } else {
+                Button::new(id).small().ghost().child(
+                    div().text_size(px(inputs::FONT)).child(if active {
+                        "取消刷新"
+                    } else {
+                        title
+                    }),
+                )
+            };
+            button
+                .disabled(busy || (pending.is_some() && !active) || f.endpoint.forget_key)
                 .on_click(cx.listener(move |s, _, _, cx| {
                     if let Some(form) = &mut s.polish_form {
-                        form.fields.load(op, &s.bus, cx);
+                        if active {
+                            form.fields.invalidate(false)
+                        } else {
+                            form.fields.load(op, &s.bus, cx);
+                        }
+                        cx.notify();
                     }
                 }))
         };
         let header = super::inputs::line()
+            .flex_wrap()
             .child(div().font_weight(FontWeight::SEMIBOLD).child("服务提供方"))
             .child(
                 div()
                     .flex()
-                    .gap_2()
+                    .items_center()
+                    .gap_1()
+                    .flex_wrap()
                     .child(action("refresh-models", "刷新模型列表", Operation::Models))
+                    .when_some(f.report.as_ref(), |d, result| {
+                        d.child(probe::status(result, cx))
+                    })
                     .child(
-                        action("probe-model", "测试模型", Operation::Probe)
+                        action("probe-model", "测试连接", Operation::Probe)
                             .tooltip("使用当前表单发送内置纠错样句，不发送听写记录"),
                     ),
             );
@@ -308,9 +332,21 @@ impl Shell {
             div()
                 .w(px(345.))
                 .min_w_0()
-                .child(Input::new(input).disabled(busy))
+                .child(super::inputs::input(input).disabled(busy))
         };
-        let mut group = panel(cx).child(row(cx, "服务提供方", false).child(provider));
+        let mut group = panel(cx)
+            .child(
+                setting(
+                    cx,
+                    "服务提供方",
+                    "选择用于纠错、翻译和朗读文本处理的模型服务。更改后请保存设置。",
+                    false,
+                )
+                .child(provider),
+            )
+            .when_some(f.report.as_ref().and_then(|r| r.as_ref().err()), |d, e| {
+                d.child(probe::error(e, cx))
+            });
         if custom {
             let modes = [
                 ("Chat Completions".into(), LLMApiMode::ChatCompletions),
@@ -318,37 +354,64 @@ impl Shell {
                 ("Gemini".into(), LLMApiMode::Gemini),
             ];
             group = group
-                .child(row(cx, "服务名称", true).child(field(&f.name)))
-                .child(row(cx, "接口协议", true).child(selection(
-                    "llm-mode",
-                    busy,
-                    modes,
-                    c.api_mode.clone(),
-                    |s, mode, _, _| {
-                        if let Some(form) = &mut s.polish_form {
-                            form.fields.endpoint.config.api_mode = mode;
-                            form.fields.invalidate(true);
-                        }
-                    },
-                    cx,
-                )));
+                .child(
+                    setting(
+                        cx,
+                        "服务名称",
+                        "在服务列表中区分多个自定义服务，仅保存在本机。",
+                        true,
+                    )
+                    .child(field(&f.name)),
+                )
+                .child(
+                    setting(cx, "接口协议", "选择与当前服务地址兼容的请求协议。", true).child(
+                        selection(
+                            "llm-mode",
+                            busy,
+                            modes,
+                            c.api_mode.clone(),
+                            |s, mode, _, _| {
+                                if let Some(form) = &mut s.polish_form {
+                                    form.fields.endpoint.config.api_mode = mode;
+                                    form.fields.invalidate(true);
+                                }
+                            },
+                            cx,
+                        ),
+                    ),
+                );
         }
         if f.endpoint.provider != "gemini" {
-            group = group.child(row(cx, "服务地址", true).child(field(&f.url)));
+            group = group.child(
+                setting(
+                    cx,
+                    "服务地址",
+                    "模型服务的 API 根地址。改到其他地址后需要重新输入密钥。",
+                    true,
+                )
+                .child(field(&f.url)),
+            );
         }
         let forget = f.endpoint.forget_key;
         group = group.child(
-            row(cx, "API Key", true).child(
+            setting(
+                cx,
+                "API Key",
+                "服务商提供的访问凭证。已保存时留空保留原值。",
+                true,
+            )
+            .child(
                 div()
                     .flex()
                     .items_center()
                     .w(px(345.))
                     .gap_2()
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&f.key).mask_toggle().disabled(busy || forget)),
+                        div().flex_1().min_w_0().child(
+                            super::inputs::input(&f.key)
+                                .mask_toggle()
+                                .disabled(busy || forget),
+                        ),
                     )
                     .when(selected.has_key, |d| {
                         d.child(
@@ -381,7 +444,13 @@ impl Shell {
             group = group.child(hint(cx, "地址已更改，原密钥不会沿用。请重新填写。").pb_2());
         }
         group = group.child(
-            row(cx, "模型名称", true).child(
+            setting(
+                cx,
+                "模型名称",
+                "可从列表选择，也可以直接填写服务商提供的模型 ID。",
+                true,
+            )
+            .child(
                 div()
                     .flex()
                     .items_center()
@@ -391,7 +460,7 @@ impl Shell {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&f.model).disabled(busy)),
+                            .child(super::inputs::input(&f.model).disabled(busy)),
                     )
                     .when(!f.models.is_empty(), |d| {
                         d.child(
@@ -432,22 +501,30 @@ impl Shell {
         if let Some(tier) = c.openai_service_tier
             && llm::is_official_openai_base_url(&c.base_url)
         {
-            group = group.child(row(cx, "服务等级", true).child(selection(
-                "llm-tier",
-                busy,
-                [
-                    ("标准".into(), OpenAiServiceTier::Default),
-                    ("快速".into(), OpenAiServiceTier::Fast),
-                ],
-                tier,
-                |s, tier, _, _| {
-                    if let Some(form) = &mut s.polish_form {
-                        form.fields.endpoint.config.openai_service_tier = Some(tier);
-                        form.fields.invalidate(false);
-                    }
-                },
-                cx,
-            )));
+            group = group.child(
+                setting(
+                    cx,
+                    "服务等级",
+                    "选择服务端的处理优先级。不同等级可能影响响应时间和费用。",
+                    true,
+                )
+                .child(selection(
+                    "llm-tier",
+                    busy,
+                    [
+                        ("标准".into(), OpenAiServiceTier::Default),
+                        ("快速".into(), OpenAiServiceTier::Fast),
+                    ],
+                    tier,
+                    |s, tier, _, _| {
+                        if let Some(form) = &mut s.polish_form {
+                            form.fields.endpoint.config.openai_service_tier = Some(tier);
+                            form.fields.invalidate(false);
+                        }
+                    },
+                    cx,
+                )),
+            );
         }
         let mut choices = vec![
             ("自动（最低）".into(), ReasoningChoice::Lowest),
@@ -461,19 +538,27 @@ impl Shell {
         {
             choices.push((saved.clone(), c.reasoning.clone()));
         }
-        group = group.child(row(cx, "推理强度", true).child(selection(
-            "llm-effort",
-            busy,
-            choices,
-            c.reasoning.clone(),
-            |s, v, _, _| {
-                if let Some(form) = &mut s.polish_form {
-                    form.fields.endpoint.config.reasoning = v;
-                    form.fields.invalidate(false);
-                }
-            },
-            cx,
-        )));
+        group = group.child(
+            setting(
+                cx,
+                "推理强度",
+                "控制模型用于思考的计算量。具体选项取决于模型和服务商。",
+                true,
+            )
+            .child(selection(
+                "llm-effort",
+                busy,
+                choices,
+                c.reasoning.clone(),
+                |s, v, _, _| {
+                    if let Some(form) = &mut s.polish_form {
+                        form.fields.endpoint.config.reasoning = v;
+                        form.fields.invalidate(false);
+                    }
+                },
+                cx,
+            )),
+        );
         let plan = llm::reasoning_plan(&c);
         let preview = if !plan.fields.is_empty() {
             format!("推理参数  {}", serde_json::Value::Object(plan.fields))
@@ -484,7 +569,15 @@ impl Shell {
         };
         group = group.child(hint(cx, preview).pb_2());
         if custom {
-            group = group.child(row(cx, "额外请求参数", true).child(field(&f.extra)));
+            group = group.child(
+                setting(
+                    cx,
+                    "额外请求参数",
+                    "填写 JSON 对象。参数会合并到模型请求中，可能覆盖默认字段。",
+                    true,
+                )
+                .child(field(&f.extra)),
+            );
         }
         group = group.child(
             hint(
@@ -511,38 +604,44 @@ impl Shell {
         let custom = form.fields.endpoint.provider == "custom";
         let prefs = self.inputs.settings.as_ref().unwrap();
 
-        let toggle =
-            |id: &'static str, label: &'static str, enabled: bool, change: fn(&mut Form, bool)| {
-                super::inputs::row(cx, label, id != "enable-polish").child(
-                    Switch::new(id)
-                        .accessibility_label(label)
-                        .small()
-                        .checked(enabled)
-                        .disabled(busy)
-                        .on_change(cx.listener(move |s, checked: &bool, _, cx| {
-                            if let Some(form) = &mut s.polish_form {
-                                change(form, *checked);
-                                cx.notify();
-                            }
-                        })),
-                )
-            };
+        let toggle = |id: &'static str,
+                      label: &'static str,
+                      help: &'static str,
+                      enabled: bool,
+                      change: fn(&mut Form, bool)| {
+            setting(cx, label, help, id != "enable-polish").child(
+                Switch::new(id)
+                    .accessibility_label(label)
+                    .small()
+                    .checked(enabled)
+                    .disabled(busy)
+                    .on_change(cx.listener(move |s, checked: &bool, _, cx| {
+                        if let Some(form) = &mut s.polish_form {
+                            change(form, *checked);
+                            cx.notify();
+                        }
+                    })),
+            )
+        };
         let controls = super::inputs::panel(cx)
             .child(toggle(
                 "enable-polish",
                 "启用 AI 纠错",
+                "对识别结果整理标点并修正错字。关闭后仍可单独使用翻译。",
                 form.enabled,
                 |f, v| f.enabled = v,
             ))
             .child(toggle(
                 "context",
                 "包含最近输入历史",
+                "开启后会把近期 Lab 听写记录作为纠错上下文发送给模型。",
                 form.context,
                 |f, v| f.context = v,
             ))
             .child(toggle(
                 "enable-translation",
                 "启用翻译模式",
+                "开启后可双击听写热键将语音翻译为英文。",
                 form.translation,
                 |f, v| f.translation = v,
             ))
@@ -606,6 +705,7 @@ impl Shell {
                 } else {
                     &form.prompt
                 })
+                .text_size(px(inputs::FONT))
                 .h(px(if custom { 137. } else { 207. }))
                 .disabled(busy),
             );

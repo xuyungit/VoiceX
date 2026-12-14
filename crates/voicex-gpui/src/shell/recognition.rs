@@ -1,6 +1,6 @@
 use super::{
-    inputs::{group, hint, panel, row, secret, selection},
-    *,
+    inputs::{FIELD_WIDTH, FONT, group, hint, input, line, panel, secret, selection, setting},
+    probe, *,
 };
 use crate::{
     asr::{self, Mode, Preferences, Region},
@@ -8,13 +8,19 @@ use crate::{
 };
 use gpui_kit::{
     Entity, Task,
-    component::input::{Input, InputEvent, InputState},
+    component::input::{InputEvent, InputState},
 };
 
 pub(crate) struct Form {
     online: bool,
     pending: Option<Task<()>>,
-    result: Option<Result<String, String>>,
+    result: Option<probe::ResultView>,
+    playback: crate::tts::SessionSlot,
+    audio_error: Option<String>,
+    options: asr::Options,
+    silence: Entity<InputState>,
+    vocabulary: Entity<InputState>,
+    endpoint: Entity<InputState>,
     region: Region,
     mode: Mode,
     batch_model: String,
@@ -23,9 +29,63 @@ pub(crate) struct Form {
     language: Entity<InputState>,
 }
 
+impl Drop for Form {
+    fn drop(&mut self) {
+        self.stop_preview();
+    }
+}
 impl Form {
+    pub(crate) fn stop_preview(&self) {
+        self.playback.release();
+    }
+    fn toggle_audio(&mut self, cx: &mut Context<Shell>) {
+        self.audio_error = None;
+        if self.playback.is_active() {
+            self.stop_preview();
+        } else {
+            let done = self.playback.claim();
+            cx.spawn(async move |shell, cx| {
+                let token = done.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        crate::history_playback::play_ogg(
+                            std::io::Cursor::new(asr::PROBE_AUDIO),
+                            &token,
+                            1.,
+                        )
+                    })
+                    .await;
+                if done.finish() {
+                    let _ = shell.update(cx, |s, cx| {
+                        if let Some(f) = &mut s.asr_form {
+                            f.audio_error = result.err().map(|e| e.to_string());
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
+        }
+        cx.notify();
+    }
     fn new(p: &Preferences, w: &mut Window, cx: &mut Context<Shell>) -> Self {
         let form = Self {
+            playback: Default::default(),
+            audio_error: None,
+            options: p.options.clone(),
+            silence: cx
+                .new(|cx| InputState::new(w, cx).default_value(p.options.silence.to_string())),
+            vocabulary: cx.new(|cx| {
+                InputState::new(w, cx)
+                    .placeholder("留空使用 VoiceX 用户词典即时热词")
+                    .default_value(p.options.vocabulary.clone())
+            }),
+            endpoint: cx.new(|cx| {
+                InputState::new(w, cx)
+                    .placeholder("wss://...")
+                    .default_value(p.options.endpoint.clone())
+            }),
             pending: None,
             result: None,
             online: p.online,
@@ -44,21 +104,41 @@ impl Form {
                     .default_value(p.language.clone())
             }),
         };
-        Self::watch(&form.language, w, cx);
-        Self::watch(&form.key, w, cx);
-        Self::watch(&form.workspace, w, cx);
+        for field in [
+            &form.language,
+            &form.key,
+            &form.workspace,
+            &form.silence,
+            &form.vocabulary,
+            &form.endpoint,
+        ] {
+            Self::watch(field, w, cx);
+        }
         form
     }
 
     fn change(&self, cx: &App) -> Option<asr::Qwen> {
         self.online.then(|| asr::Qwen {
             key: self.key.read(cx).value().to_string(),
+            ..self.draft(cx)
+        })
+    }
+    fn draft(&self, cx: &App) -> asr::Qwen {
+        let mut options = self.options.clone();
+        options.endpoint = self.endpoint.read(cx).value().to_string();
+        options.vocabulary = self.vocabulary.read(cx).value().to_string();
+        if self.mode != Mode::Batch && asr::inference(&options.model) {
+            options.silence = self.silence.read(cx).value().trim().parse().unwrap_or(0);
+        }
+        asr::Qwen {
+            key: String::new(),
+            options,
             region: self.region,
             mode: self.mode,
             batch_model: self.batch_model.clone(),
             workspace: self.workspace.read(cx).value().to_string(),
             language: self.language.read(cx).value().to_string(),
-        })
+        }
     }
     fn invalidate(&mut self) {
         self.pending = None;
@@ -91,10 +171,9 @@ impl Form {
                     if text.trim().is_empty() {
                         Err("未收到识别文本".into())
                     } else {
-                        Ok(format!(
-                            "{} ms · {}",
-                            started.elapsed().as_millis(),
-                            text.trim()
+                        Ok(probe::Report::speech(
+                            text.trim().into(),
+                            started.elapsed().as_millis() as u64,
                         ))
                     }
                 });
@@ -107,6 +186,338 @@ impl Form {
             });
         }));
         cx.notify();
+    }
+}
+
+fn toggle(
+    cx: &Context<Shell>,
+    name: &'static str,
+    help: &'static str,
+    value: bool,
+    locked: bool,
+    set: fn(&mut asr::Options, bool),
+) -> Div {
+    setting(cx, name, help, true).child(
+        Switch::new(gpui_kit::SharedString::from(format!("toggle-{name}")))
+            .checked(value)
+            .accessibility_label(name)
+            .disabled(locked)
+            .on_change(cx.listener(move |s, v: &bool, _, cx| {
+                if let Some(f) = &mut s.asr_form {
+                    f.invalidate();
+                    set(&mut f.options, *v);
+                    cx.notify();
+                }
+            })),
+    )
+}
+fn section(cx: &App, title: &'static str, divider: bool) -> Div {
+    hint(cx, title)
+        .font_weight(FontWeight::MEDIUM)
+        .pt_2()
+        .when(divider, |d| {
+            d.mt_1()
+                .border_t_1()
+                .border_color(cx.theme().sidebar_border)
+        })
+}
+impl Form {
+    fn models(&self, locked: bool, cx: &Context<Shell>) -> Div {
+        let mode = selection(
+            "asr-mode",
+            locked,
+            [
+                ("Realtime 实时流式".into(), false),
+                ("Batch 录音结束后批量识别".into(), true),
+            ],
+            self.mode == Mode::Batch,
+            |s, batch, _, _| {
+                if let Some(f) = &mut s.asr_form
+                    && batch != (f.mode == Mode::Batch)
+                {
+                    f.invalidate();
+                    f.mode = if batch { Mode::Batch } else { Mode::Realtime };
+                }
+            },
+            cx,
+        );
+        let mut body = panel(cx).child(section(cx, "识别方式", false)).child(
+            setting(
+                cx,
+                "识别模式",
+                "实时模式边录音边出字。批处理在录音结束后发送整段音频转写。",
+                false,
+            )
+            .child(mode),
+        );
+        let model = |id: &'static str| (id.to_string(), id.to_string());
+        if self.mode != Mode::Batch {
+            let realtime = selection(
+                "asr-realtime-model",
+                locked,
+                asr::realtime_models().map(model),
+                self.options.model.clone(),
+                |s, m, _, _| {
+                    if let Some(f) = &mut s.asr_form {
+                        f.invalidate();
+                        f.options.model = m;
+                    }
+                },
+                cx,
+            );
+            body = body.child(
+                setting(
+                    cx,
+                    "实时识别模型",
+                    "选择边说边识别的模型。Qwen-Audio 3.x 需要百炼业务空间。",
+                    true,
+                )
+                .child(realtime),
+            );
+            if asr::message(&self.options.model) {
+                body = body.child(toggle(
+                    cx,
+                    "Message 原生润色",
+                    "整理语气词、重复和改口。若只想使用原生润色，请关闭 AI 纠错和录后精修。",
+                    self.options.native_polish,
+                    locked,
+                    |o, v| o.native_polish = v,
+                ));
+            }
+            let refine = selection(
+                "asr-refine",
+                locked,
+                [("关闭".into(), false), ("批量精修".into(), true)],
+                self.mode == Mode::Refine,
+                |s, on, _, _| {
+                    if let Some(f) = &mut s.asr_form {
+                        f.invalidate();
+                        f.mode = if on { Mode::Refine } else { Mode::Realtime };
+                    }
+                },
+                cx,
+            );
+            body = body.child(
+                setting(
+                    cx,
+                    "录后精修",
+                    "录音结束后再提交整段音频转写一次，会增加等待时间。精修失败时保留已有实时稿。",
+                    true,
+                )
+                .child(refine),
+            );
+        }
+        if self.mode != Mode::Realtime {
+            let batch = selection(
+                "asr-batch-model",
+                locked,
+                asr::batch_models().map(model),
+                self.batch_model.clone(),
+                |s, m, _, _| {
+                    if let Some(f) = &mut s.asr_form {
+                        f.invalidate();
+                        f.batch_model = m;
+                    }
+                },
+                cx,
+            );
+            body = body.child(
+                setting(
+                    cx,
+                    "批处理模型",
+                    "用于整段录音识别或录后精修。列表只显示支持批量转写的模型。",
+                    true,
+                )
+                .child(batch),
+            );
+        }
+        body
+    }
+    fn configuration(&self, has_words: bool, locked: bool, cx: &Context<Shell>) -> Div {
+        let q = self.draft(cx);
+        let o = &q.options;
+        let region = selection(
+            "asr-region",
+            locked,
+            Region::ALL.map(|r| (r.title().to_string(), r)),
+            self.region,
+            |s, region, w, cx| {
+                if let Some(f) = &mut s.asr_form
+                    && f.region != region
+                {
+                    let p = &s.inputs.settings.as_ref().unwrap().asr;
+                    f.key = secret(p.has_key && region == p.region, w, cx);
+                    Self::watch(&f.key, w, cx);
+                    f.invalidate();
+                    f.region = region;
+                }
+            },
+            cx,
+        );
+        let field = |state: &Entity<InputState>| {
+            div()
+                .w(px(FIELD_WIDTH))
+                .child(input(state).disabled(locked))
+        };
+        let mut body = self
+            .models(locked, cx)
+            .child(section(cx, "服务与凭证", true))
+            .child(
+                setting(
+                    cx,
+                    "服务地域",
+                    "选择 API Key 所属地域。地址根据模型自动生成，切换地域需重新填写凭证。",
+                    false,
+                )
+                .child(region),
+            );
+        if self.region == Region::Custom {
+            body = body.child(
+                setting(
+                    cx,
+                    "服务地址",
+                    "填写完整的 wss:// 地址及路径。请单独填写凭证，地址变更后需重新输入。",
+                    true,
+                )
+                .child(field(&self.endpoint)),
+            );
+        }
+        if q.needs_space() && !q.embedded() {
+            body = body.child(
+                setting(
+                    cx,
+                    "百炼业务空间 ID",
+                    "从百炼控制台复制当前地域的业务空间 ID，用于生成服务地址。",
+                    true,
+                )
+                .child(field(&self.workspace)),
+            );
+        }
+        body = body.child(
+            setting(
+                cx,
+                "API 凭证",
+                "填写对应地域与业务空间的 DashScope API Key。已保存时留空保留原值。",
+                true,
+            )
+            .child(
+                div()
+                    .w(px(FIELD_WIDTH))
+                    .child(input(&self.key).mask_toggle().disabled(locked)),
+            ),
+        );
+        match q.endpoints() {
+            Ok(list) => {
+                body = body.child(hint(cx, "当前请求地址").pb_1());
+                for (label, url) in list {
+                    body = body.child(hint(cx, format!("{label}    {url}")).pb_1());
+                }
+            }
+            Err(e) => body = body.child(hint(cx, e).text_color(cx.theme().warning).pb_1()),
+        }
+        body = body.child(section(cx, "识别选项", true));
+        if q.needs_space() {
+            let badge = |title: &'static str| {
+                div()
+                    .text_size(px(12.))
+                    .rounded_xs()
+                    .px_2()
+                    .py_1()
+                    .text_color(cx.theme().success)
+                    .bg(cx.theme().success.opacity(0.1))
+                    .child(title)
+            };
+            body = body.child(
+                setting(
+                    cx,
+                    "Qwen-Audio 3.x 能力",
+                    "用户词典可作为即时热词发送。实时识别还可使用最近的听写记录。",
+                    false,
+                )
+                .child(
+                    line()
+                        .child(badge("即时热词"))
+                        .when(q.audio_realtime(), |d| d.child(badge("上下文增强"))),
+                ),
+            );
+        }
+        body = body.child(
+            setting(
+                cx,
+                "语言提示",
+                "留空自动检测。可填写语言代码，例如 zh、en，多种语言用英文逗号分隔。",
+                q.needs_space(),
+            )
+            .child(field(&self.language)),
+        );
+        if q.audio_realtime() {
+            body = body.child(toggle(
+                cx,
+                "识别历史上下文",
+                "开启后，实时听写会向服务发送最多 3 条近期听写记录作为上下文。测试仅使用示例音频。",
+                o.context,
+                locked,
+                |o, v| o.context = v,
+            ));
+        }
+        if q.needs_space() {
+            let weight = selection(
+                "asr-weight",
+                locked,
+                [1, 2, 3, 4, 5, 50].map(|n: u32| {
+                    (
+                        if n == 50 {
+                            "50 - 超级热词".into()
+                        } else {
+                            n.to_string()
+                        },
+                        n,
+                    )
+                }),
+                o.weight,
+                |s, n, _, _| {
+                    if let Some(f) = &mut s.asr_form {
+                        f.invalidate();
+                        f.options.weight = n;
+                    }
+                },
+                cx,
+            );
+            body=body.child(setting(cx,"即时热词权重","建议从 4 开始。50 为超级热词，召回更强，也更容易误插入，最多发送 50 个。",true).child(weight))
+                .child(setting(cx,"预编译热词表 ID","可选，填写阿里云 Vocabulary API 创建的列表 ID。用户词典非空时优先使用即时热词。",true).child(field(&self.vocabulary)))
+                .when(o.dictionary&&has_words&&!o.vocabulary.trim().is_empty(),|d|d.child(hint(cx,"用户词典非空，将使用即时热词，预编译热词表 ID 不生效。").text_color(cx.theme().warning).pb_1()));
+        }
+        if q.audio_realtime() {
+            if !asr::message(&o.model) {
+                body = body.child(toggle(
+                    cx,
+                    "语义断句",
+                    "由语义判断句尾，可能增加延迟。关闭时使用静音时长断句。",
+                    o.punctuation,
+                    locked,
+                    |o, v| o.punctuation = v,
+                ));
+            }
+            body = body
+                .child(
+                    setting(
+                        cx,
+                        "VAD 断句静音阈值（ms）",
+                        "范围 200 到 6000 毫秒，默认 1300。调小出句更快，长停顿也更容易被切开。",
+                        true,
+                    )
+                    .child(field(&self.silence)),
+                )
+                .child(toggle(
+                    cx,
+                    "静音心跳",
+                    "在长时间静音时保持连接。短时热键听写通常无需开启。",
+                    o.heartbeat,
+                    locked,
+                    |o, v| o.heartbeat = v,
+                ));
+        }
+        group("千问语音识别配置", body)
     }
 }
 
@@ -154,15 +565,34 @@ impl Shell {
             },
             cx,
         );
-        let common = panel(cx).child(row(cx, "服务提供方", false).child(provider));
-        let test = Button::new("test-asr")
-            .label(if form.pending.is_some() {
-                "取消测试"
-            } else {
-                "测试识别"
-            })
-            .small()
-            .ghost()
+        let common = panel(cx)
+            .child(
+                setting(
+                    cx,
+                    "识别服务",
+                    "选择本地或云端语音识别服务。测试使用当前页面的配置，保存后应用于听写。",
+                    false,
+                )
+                .child(provider),
+            )
+            .when(form.online, |d| {
+                d.child(toggle(
+                    cx,
+                    "此服务使用热词 / 词典",
+                    "将 Lab 用户词典用于当前识别服务。关闭时也不发送预编译词表 ID。",
+                    form.options.dictionary,
+                    locked,
+                    |o, v| o.dictionary = v,
+                ))
+                .child(
+                    hint(
+                        cx,
+                        "按模型使用原生热词或提示词。实时、批处理与录后精修共用此开关。",
+                    )
+                    .pb_2(),
+                )
+            });
+        let test = probe::action("test-asr", "测试识别", form.pending.is_some(), cx)
             .disabled(locked)
             .tooltip(if form.online {
                 "仅向所选地域发送内置示例音频，不打开麦克风"
@@ -179,150 +609,49 @@ impl Shell {
                     }
                 }
             }));
-        let common = common.when_some(form.result.as_ref(), |d, result| {
-            d.child(
-                match result {
-                    Ok(text) => hint(cx, text.clone()),
-                    Err(error) => hint(cx, error.clone()).text_color(cx.theme().danger),
+        let play = Button::new("play-asr-probe")
+            .ghost()
+            .small()
+            .h(px(28.))
+            .disabled(locked)
+            .child(
+                div()
+                    .text_size(px(FONT))
+                    .child(if form.playback.is_active() {
+                        "停止播放"
+                    } else {
+                        "播放测试语音"
+                    }),
+            )
+            .on_click(cx.listener(|s, _, _, cx| {
+                if let Some(f) = &mut s.asr_form {
+                    f.toggle_audio(cx)
                 }
-                .pb_2(),
-            )
-        });
-        let header = super::inputs::line()
+            }));
+        let header = line()
+            .flex_wrap()
             .child(div().font_weight(FontWeight::SEMIBOLD).child("服务提供方"))
-            .child(test);
+            .child(
+                line()
+                    .flex_wrap()
+                    .when_some(form.result.as_ref(), |d, r| d.child(probe::status(r, cx)))
+                    .child(play)
+                    .child(test),
+            );
         let details = if form.online {
-            let region = selection(
-                "asr-region",
-                locked,
-                Region::ALL.map(|r| (r.title().to_string(), r)),
-                form.region,
-                |s, region, w, cx| {
-                    if let Some(f) = &mut s.asr_form
-                        && f.region != region
-                    {
-                        let p = &s.inputs.settings.as_ref().unwrap().asr;
-                        f.invalidate();
-                        f.region = region;
-                        f.key = secret(p.has_key && region == p.region, w, cx);
-                        Form::watch(&f.key, w, cx);
-                    }
-                },
-                cx,
-            );
-            let mode = selection(
-                "asr-mode",
-                locked,
-                [
-                    ("实时识别".into(), false),
-                    ("录音结束后批量识别".into(), true),
-                ],
-                form.mode == Mode::Batch,
-                |s, batch, _, _| {
-                    if let Some(f) = &mut s.asr_form
-                        && batch != (f.mode == Mode::Batch)
-                    {
-                        f.invalidate();
-                        f.mode = if batch { Mode::Batch } else { Mode::Realtime };
-                    }
-                },
-                cx,
-            );
-            let refine = selection(
-                "asr-refine",
-                locked,
-                [("关闭".into(), false), ("批量精修".into(), true)],
-                form.mode == Mode::Refine,
-                |s, enabled, _, _| {
-                    if let Some(f) = &mut s.asr_form {
-                        f.invalidate();
-                        f.mode = if enabled {
-                            Mode::Refine
-                        } else {
-                            Mode::Realtime
-                        };
-                    }
-                },
-                cx,
-            );
-            let model = selection(
-                "asr-batch-model",
-                locked,
-                asr::batch_models().map(|m| (m.to_owned(), m.to_owned())),
-                form.batch_model.clone(),
-                |s, m, _, _| {
-                    if let Some(f) = &mut s.asr_form {
-                        f.invalidate();
-                        f.batch_model = m;
-                    }
-                },
-                cx,
-            );
-            let region_name = form.region.title();
-            let note = match form.mode {
-                Mode::Realtime => format!("麦克风音频将实时发送至百炼{region_name}。"),
-                Mode::Batch => format!("录音结束后，将整段音频发送至百炼{region_name}。"),
-                Mode::Refine => format!(
-                    "音频实时发送至百炼{region_name}，结束后再提交整段录音精修。精修成功后使用精修稿，失败时保留已有实时稿。"
-                ),
-            };
-            group(
-                "千问语音识别配置",
-                panel(cx)
-                    .child(row(cx, "识别模式", false).child(mode))
-                    .child(row(cx, "服务地域", true).child(region))
-                    .child(
-                        row(cx, "API Key", true).child(
-                            div()
-                                .w(px(325.))
-                                .child(Input::new(&form.key).mask_toggle().disabled(locked)),
-                        ),
-                    )
-                    .when(form.mode != Mode::Batch, |d| {
-                        d.child(row(cx, "实时模型", true).child(asr::MODEL))
-                            .child(row(cx, "录音后精修", true).child(refine))
-                    })
-                    .when(form.mode != Mode::Realtime, |d| {
-                        d.child(
-                            row(
-                                cx,
-                                if form.mode == Mode::Batch {
-                                    "批处理模型"
-                                } else {
-                                    "精修模型"
-                                },
-                                true,
-                            )
-                            .child(model),
-                        )
-                        .when(
-                            asr::needs_workspace(&form.batch_model),
-                            |d| {
-                                d.child(
-                                    row(cx, "Workspace ID", true).child(
-                                        div()
-                                            .w(px(325.))
-                                            .child(Input::new(&form.workspace).disabled(locked)),
-                                    ),
-                                )
-                            },
-                        )
-                    })
-                    .child(
-                        row(cx, "语言提示", true).child(
-                            div()
-                                .w(px(325.))
-                                .child(Input::new(&form.language).disabled(locked)),
-                        ),
-                    )
-                    .child(hint(cx, note).py_2()),
-            )
+            form.configuration(prefs.has_words, locked, cx)
         } else {
             group(
                 "本地语音识别配置",
                 panel(cx)
-                    .child(row(cx, "识别模式", false).child("录音结束后批量识别"))
-                    .child(row(cx, "模型", true).child(local_asr::model_label()))
+                    .child(
+                        setting(cx, "识别模式", "本地模型在录音结束后识别整段语音。", false)
+                            .child("录音结束后批量识别"),
+                    )
+                    .child(
+                        setting(cx, "模型", "由 Lab 本地识别引擎加载的模型。", true)
+                            .child(local_asr::model_label()),
+                    )
                     .child(hint(cx, "使用随 Lab 加载的本地模型，音频不发送到识别服务。").py_2()),
             )
         };
@@ -336,6 +665,13 @@ impl Shell {
                     .flex_col()
                     .gap(px(6.))
                     .child(header)
+                    .when_some(
+                        form.result.as_ref().and_then(|r| r.as_ref().err()),
+                        |d, e| d.child(probe::error(e, cx)),
+                    )
+                    .when_some(form.audio_error.as_ref(), |d, e| {
+                        d.child(probe::error(e, cx))
+                    })
                     .child(common),
             )
             .child(details)

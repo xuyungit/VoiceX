@@ -263,7 +263,7 @@ pub enum Operation {
 
 pub enum Answer {
     Models(Vec<String>),
-    Probe(String),
+    Probe(Box<llm::LlmProviderProbeResult>),
 }
 
 pub struct Request {
@@ -316,19 +316,37 @@ async fn run(operation: Operation, config: LLMConfig) -> Result<Answer, String> 
                 return Err("请填写服务地址、API Key 和模型 ID".into());
             }
             llm::validate_extra_body(config.extra_body.as_deref())?;
-            let result = llm::probe_provider(config).await?;
+            let result = llm::probe_provider_with_error(config, |issue| {
+                let failure = match issue {
+                    llm::ProbeError::Timeout => Failure::Timeout,
+                    llm::ProbeError::Empty => {
+                        return "模型返回了空内容，请检查模型和推理设置".into();
+                    }
+                    llm::ProbeError::Provider(err) => Failure::from(err),
+                };
+                match failure {
+                    Failure::Timeout => "模型响应超时，请重试".into(),
+                    Failure::Connection => "无法连接模型服务，请检查服务地址和网络".into(),
+                    Failure::Http(code @ (401 | 403)) => {
+                        format!("HTTP {code}，请检查密钥和模型访问权限")
+                    }
+                    Failure::Http(429) => "HTTP 429，请求过于频繁或额度不足".into(),
+                    Failure::Http(code) => {
+                        format!("模型服务返回 HTTP {code}，请检查服务地址、模型 ID 和请求参数")
+                    }
+                    Failure::Configuration => "请求配置无效，请检查模型和额外参数".into(),
+                    Failure::InvalidReply => "无法解析模型回复，请检查接口协议".into(),
+                }
+            })
+            .await?;
             if !result.ok {
-                return Err("测试失败，请检查服务地址、密钥和模型权限".into());
+                let reason = result.error_message.as_deref().unwrap_or("模型测试失败");
+                return Err(match result.response_time_ms {
+                    Some(ms) => format!("{reason} · {ms} ms"),
+                    None => reason.to_owned(),
+                });
             }
-            let verdict = if result.expected_match {
-                "纠错测试通过"
-            } else {
-                "连接成功，未命中预期纠错"
-            };
-            Ok(Answer::Probe(format!(
-                "{verdict} · {} ms",
-                result.response_time_ms.unwrap_or_default()
-            )))
+            Ok(Answer::Probe(Box::new(result)))
         }
     }
 }

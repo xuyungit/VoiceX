@@ -364,3 +364,30 @@ async fn discovery_and_sample_probe_use_the_draft_without_the_dictionary_or_hist
     assert_eq!(settings.llm_openai_model, "fixture");
     server.join().unwrap();
 }
+
+#[tokio::test]
+async fn probe_can_report_http_status_without_echoing_the_service_body() {
+    use voicex_core::llm::{ProbeError, build_llm_config_from_settings, probe_provider_with_error};
+    let (listener, settings) = setup();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = request(&mut stream);
+        reply(
+            &mut stream,
+            401,
+            json!({"error":{"message":"private response"}}),
+        );
+    });
+    let result = probe_provider_with_error(build_llm_config_from_settings(&settings), |problem| {
+        let ProbeError::Provider(error) = problem else {
+            panic!()
+        };
+        assert_eq!(Failure::from(error), Failure::Http(401));
+        "unauthorized".into()
+    })
+    .await
+    .unwrap();
+    server.join().unwrap();
+    assert!(!result.ok && result.response_time_ms.is_some());
+    assert_eq!(result.error_message.as_deref(), Some("unauthorized"));
+}

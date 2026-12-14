@@ -287,8 +287,9 @@ impl Pickers {
         }
     }
     pub fn language(&self, locked: bool) -> impl IntoElement + use<> {
-        div().w(px(260.)).h(px(28.)).child(
+        div().w(px(inputs::FIELD_WIDTH)).h(px(28.)).child(
             Select::new(&self.languages)
+                .text_size(px(inputs::FONT))
                 .id("voice-language")
                 .disabled(locked)
                 .search_placeholder("搜索语言")
@@ -302,10 +303,15 @@ impl Pickers {
             (&self.normal, "reading-voice", "音色")
         };
         div()
-            .w(px(if translate { 260. } else { 228. }))
+            .w(px(if translate {
+                inputs::FIELD_WIDTH
+            } else {
+                inputs::FIELD_WIDTH - 32.
+            }))
             .h(px(28.))
             .child(
                 Select::new(state)
+                    .text_size(px(inputs::FONT))
                     .id(id)
                     .disabled(locked)
                     .search_placeholder("搜索语言、音色名称或 ID")

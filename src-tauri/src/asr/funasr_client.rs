@@ -2,75 +2,44 @@
 
 use crate::network::connect_async;
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use futures_util::{SinkExt, Stream, StreamExt};
 use serde_json::{json, Value};
 use tokio::sync::mpsc::Receiver;
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::HeaderValue, Message};
 
-use super::audio_utils::{downmix_to_mono, resample_to_16k, resample_to_8k};
-use super::config::AsrConfig;
+use super::pcm::{downmix_to_mono, resample_to_16k, resample_to_8k};
+
 use super::models::{qwen_audio_protocol, QwenAudioProtocol};
 use super::protocol::{AsrError, AsrEvent, AsrPhase};
 use super::qwen_options::{build_instant_vocabulary, language_hints, qwen_endpoint, qwen_host};
 
-pub struct FunAsrRealtimeClient {
-    config: AsrConfig,
-    provider: InferenceProvider,
+/// Transport inputs are independent of the storage and desktop shell.
+#[derive(Default)]
+pub(crate) struct InferenceConfig {
+    pub model: String,
+    pub api_key: String,
+    pub language: String,
+    pub hotwords: Vec<String>,
+    pub enable_context: bool,
+    pub qwen_native_polish: bool,
+    pub qwen_semantic_punctuation_enabled: bool,
+    pub qwen_max_sentence_silence_ms: u32,
+    pub qwen_heartbeat: bool,
+    pub qwen_vocabulary_id: String,
+    pub qwen_hotword_weight: u32,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum InferenceProvider {
-    FunAsr,
-    QwenAudio,
+pub struct FunAsrRealtimeClient {
+    pub(super) config: InferenceConfig,
+    pub(super) endpoint: Result<String, AsrError>,
+    pub(super) qwen: bool,
+    pub(super) valid: bool,
 }
 
 impl FunAsrRealtimeClient {
-    pub fn new(config: AsrConfig) -> Self {
-        Self {
-            config,
-            provider: InferenceProvider::FunAsr,
-        }
-    }
-
-    pub fn new_qwen(config: AsrConfig) -> Self {
-        Self {
-            config,
-            provider: InferenceProvider::QwenAudio,
-        }
-    }
-
-    fn model(&self) -> &str {
-        match self.provider {
-            InferenceProvider::FunAsr => &self.config.funasr_model,
-            InferenceProvider::QwenAudio => &self.config.qwen_model,
-        }
-    }
-
-    fn ws_url(&self) -> &str {
-        match self.provider {
-            InferenceProvider::FunAsr => &self.config.funasr_ws_url,
-            InferenceProvider::QwenAudio => &self.config.qwen_ws_url,
-        }
-    }
-
-    fn api_key(&self) -> &str {
-        match self.provider {
-            InferenceProvider::FunAsr => &self.config.funasr_api_key,
-            InferenceProvider::QwenAudio => &self.config.qwen_api_key,
-        }
-    }
-
-    fn language(&self) -> &str {
-        match self.provider {
-            InferenceProvider::FunAsr => &self.config.funasr_language,
-            InferenceProvider::QwenAudio => &self.config.qwen_language,
-        }
-    }
-
     pub async fn stream_session<F>(
-        &self,
+        self,
         sample_rate: u32,
         channels: u16,
         audio_rx: Receiver<Vec<u8>>,
@@ -79,27 +48,23 @@ impl FunAsrRealtimeClient {
         on_event: F,
     ) -> Result<(), AsrError>
     where
-        F: Fn(AsrEvent) + Send + Sync + 'static,
+        F: FnMut(AsrEvent) + Send,
     {
-        if !self.config.is_valid() {
+        if !self.valid {
             return Err(AsrError::ConnectionFailed(
                 "Invalid DashScope inference ASR configuration".to_string(),
             ));
         }
 
-        let model = self.model().trim().to_string();
+        let model = self.config.model.trim().to_string();
         let stream_rate = target_sample_rate(&model);
-        let ws_url = if self.provider == InferenceProvider::QwenAudio {
-            qwen_inference_ws_url(self.ws_url(), &self.config.qwen_workspace_id)?
-        } else {
-            inference_ws_url(self.ws_url())?
-        };
-        let mut req = ws_url
+        let mut req = self
+            .endpoint?
             .into_client_request()
             .map_err(|e| AsrError::ConnectionFailed(e.to_string()).in_phase(AsrPhase::Connect))?;
         {
             let headers = req.headers_mut();
-            let auth = format!("Bearer {}", self.api_key().trim());
+            let auth = format!("Bearer {}", self.config.api_key.trim());
             let auth_value = HeaderValue::from_str(&auth).map_err(|e| {
                 AsrError::ConnectionFailed(format!("Invalid authorization header: {}", e))
                     .in_phase(AsrPhase::Connect)
@@ -162,13 +127,9 @@ impl FunAsrRealtimeClient {
             &task_id,
             stream_rate,
             &model,
-            self.language(),
+            &self.config.language,
             context_payload.as_ref(),
-            if self.provider == InferenceProvider::QwenAudio {
-                Some(&self.config)
-            } else {
-                None
-            },
+            if self.qwen { Some(&self.config) } else { None },
         )?;
         ws_write
             .send(Message::Text(start_message.into()))
@@ -192,12 +153,7 @@ impl FunAsrRealtimeClient {
             &mut ws_write,
             &task_id,
         );
-        let reader = read_events(
-            ws_read,
-            cancel,
-            qwen_is_message_model(&model),
-            Arc::new(on_event),
-        );
+        let reader = read_events(ws_read, cancel, qwen_is_message_model(&model), on_event);
         tokio::try_join!(writer, reader)?;
         Ok(())
     }
@@ -283,7 +239,7 @@ async fn read_events(
     mut ws_read: impl Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
     cancel: tokio_util::sync::CancellationToken,
     is_message: bool,
-    on_event: Arc<dyn Fn(AsrEvent) + Send + Sync>,
+    mut on_event: impl FnMut(AsrEvent) + Send,
 ) -> Result<(), AsrError> {
     let mut committed_text = String::new();
     let mut pending_partial = String::new();
@@ -531,7 +487,7 @@ fn build_run_task_message(
     model: &str,
     language: &str,
     context: Option<&Value>,
-    qwen_config: Option<&AsrConfig>,
+    qwen_config: Option<&InferenceConfig>,
 ) -> Result<String, AsrError> {
     let mut parameters = json!({
         "format": "pcm",
@@ -731,7 +687,7 @@ fn task_failed_error(header: &serde_json::Map<String, Value>) -> AsrError {
     AsrError::ServerError(format!("{}: {}", error_code, error_message))
 }
 
-fn inference_ws_url(raw_url: &str) -> Result<String, AsrError> {
+pub(super) fn inference_ws_url(raw_url: &str) -> Result<String, AsrError> {
     let trimmed = raw_url.trim().trim_end_matches('/');
     let (scheme, rest) = trimmed.split_once("://").ok_or_else(|| {
         AsrError::ConnectionFailed(format!("Invalid DashScope WebSocket endpoint: {}", raw_url))
@@ -752,15 +708,10 @@ fn inference_ws_url(raw_url: &str) -> Result<String, AsrError> {
     Ok(format!("{}://{}/api-ws/v1/inference", scheme, host))
 }
 
-fn qwen_inference_ws_url(raw_url: &str, workspace_id: &str) -> Result<String, AsrError> {
+pub(super) fn qwen_inference_ws_url(raw_url: &str, workspace_id: &str) -> Result<String, AsrError> {
     let url = qwen_endpoint(raw_url)?;
-    if !matches!(url.scheme(), "ws" | "wss") {
-        return Err(AsrError::ConnectionFailed(
-            "Qwen-Audio realtime endpoint must use ws:// or wss://".into(),
-        ));
-    }
     let host = qwen_host(&url, Some(workspace_id))?;
-    Ok(format!("{}://{host}/api-ws/v1/inference", url.scheme()))
+    inference_ws_url(&format!("{}://{host}", url.scheme()))
 }
 
 fn prepare_pcm_chunk(chunk: Vec<u8>, sample_rate: u32, channels: u16, stream_rate: u32) -> Vec<u8> {
@@ -781,12 +732,12 @@ fn target_sample_rate(model: &str) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use super::InferenceConfig;
     use super::{
         build_context_payload, build_instant_vocabulary, build_run_task_message, context_text_for,
         context_text_len, inference_ws_url, language_hints, model_supports_context,
         qwen_inference_ws_url, qwen_uses_inference_protocol, read_events, target_sample_rate,
     };
-    use crate::asr::AsrConfig;
 
     #[test]
     fn funasr_8k_model_maps_to_8k() {
@@ -802,14 +753,16 @@ mod tests {
 
     #[test]
     fn run_task_message_contains_expected_fields() {
-        let mut config = AsrConfig::default();
-        config.funasr_model = "fun-asr-realtime".to_string();
-        config.funasr_language = "zh, en".to_string();
+        let config = InferenceConfig {
+            model: "fun-asr-realtime".to_string(),
+            language: "zh, en".to_string(),
+            ..Default::default()
+        };
         let msg = build_run_task_message(
             "task-1",
             16_000,
-            &config.funasr_model,
-            &config.funasr_language,
+            &config.model,
+            &config.language,
             None,
             None,
         )
@@ -824,8 +777,10 @@ mod tests {
 
     #[test]
     fn run_task_message_includes_context_when_provided() {
-        let mut config = AsrConfig::default();
-        config.funasr_model = "fun-asr-realtime".to_string();
+        let config = InferenceConfig {
+            model: "fun-asr-realtime".to_string(),
+            ..Default::default()
+        };
         let context = super::build_context_payload(
             "fun-asr-realtime",
             &["VoiceX".to_string(), "热词".to_string()],
@@ -836,8 +791,8 @@ mod tests {
         let msg = build_run_task_message(
             "task-2",
             16_000,
-            &config.funasr_model,
-            &config.funasr_language,
+            &config.model,
+            &config.language,
             Some(&context),
             None,
         )
@@ -870,20 +825,22 @@ mod tests {
 
     #[test]
     fn qwen_audio_run_task_includes_protocol_features() {
-        let mut config = AsrConfig::default();
-        config.qwen_model = "qwen-audio-3.0-asr-flash-streaming".to_string();
-        config.qwen_language = "zh, en, ja, ko, fr".to_string();
-        config.hotwords = vec!["VoiceX".to_string(), "连续刚构桥".to_string()];
-        config.qwen_hotword_weight = 50;
-        config.qwen_semantic_punctuation_enabled = true;
-        config.qwen_max_sentence_silence_ms = 900;
-        config.qwen_heartbeat = true;
+        let config = InferenceConfig {
+            model: "qwen-audio-3.0-asr-flash-streaming".to_string(),
+            language: "zh, en, ja, ko, fr".to_string(),
+            hotwords: vec!["VoiceX".to_string(), "连续刚构桥".to_string()],
+            qwen_hotword_weight: 50,
+            qwen_semantic_punctuation_enabled: true,
+            qwen_max_sentence_silence_ms: 900,
+            qwen_heartbeat: true,
+            ..Default::default()
+        };
 
         let msg = build_run_task_message(
             "task-qwen",
             16_000,
-            &config.qwen_model,
-            &config.qwen_language,
+            &config.model,
+            &config.language,
             None,
             Some(&config),
         )
@@ -904,10 +861,10 @@ mod tests {
     #[test]
     fn qwen_message_uses_workspace_protocol_and_native_polish() {
         let model = "qwen-audio-3.1-asr-flash-message";
-        let config = AsrConfig {
+        let config = InferenceConfig {
             qwen_semantic_punctuation_enabled: true,
             qwen_native_polish: true,
-            ..AsrConfig::default()
+            ..InferenceConfig::default()
         };
         assert!(qwen_uses_inference_protocol(model));
         assert!(qwen_uses_inference_protocol(&format!("{model}-snapshot")));
@@ -960,7 +917,7 @@ mod tests {
             stream::iter(frames),
             tokio_util::sync::CancellationToken::new(),
             true,
-            Arc::new(move |event| received.lock().unwrap().push(event)),
+            move |event| received.lock().unwrap().push(event),
         )
         .await
         .unwrap();

@@ -84,8 +84,15 @@ impl Drop for Player {
 }
 
 fn play(path: &Path, token: &CancelToken, gain: f32) -> anyhow::Result<()> {
-    use SampleRate::*;
     let file = File::open(path).map_err(|_| anyhow::anyhow!("无法读取录音文件"))?;
+    play_ogg(file, token, gain)
+}
+pub(crate) fn play_ogg(
+    file: impl std::io::Read + std::io::Seek,
+    token: &CancelToken,
+    gain: f32,
+) -> anyhow::Result<()> {
+    use SampleRate::*;
     let rates = [Hz48000, Hz24000, Hz16000, Hz12000, Hz8000];
     let rate = negotiate_sample_rate_among(&rates.map(|r| r as u32))?;
     let opus_rate = rates.into_iter().find(|r| *r as u32 == rate).unwrap();

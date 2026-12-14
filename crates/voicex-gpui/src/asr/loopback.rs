@@ -39,7 +39,7 @@ async fn open(bus: &Bus, id: u64, refine: bool) -> (Live, Feed, Peer) {
         hotwords: vec![],
         enable_diagnostics: false,
     };
-    tokio::spawn(connection.run(bus.clone(), config));
+    tokio::spawn(connection.run(bus.clone(), Realtime::Legacy(config)));
     // Audio can arrive while the connection is still being established.
     audio.append(&[7; 4800]).unwrap();
     let mut ws = accept_async(listener.accept().await.unwrap().0)
@@ -74,6 +74,52 @@ async fn display(events: &Events, hud: &mut HudSharedState, expected: &str, coun
     hud::transcript(hud, event);
     assert_eq!(hud.raw_display_text(), expected);
     assert_eq!(hud.committed_chars, count);
+}
+
+#[tokio::test]
+async fn message_uses_inference_frames_and_commits_only_confirmed_speech() {
+    timeout(Duration::from_secs(5),async{
+        let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let model="qwen-audio-3.1-asr-flash-message";
+        let mut settings=AppSettings::default();
+        let draft=Qwen{workspace:"fixture-space".into(),key:"fixture".into(),options:Options{
+            model:model.into(),native_polish:true,heartbeat:true,silence:900,..Default::default()
+        },..Default::default()};
+        select(&mut settings,Some(draft)).unwrap();
+        let mut config=Realtime::new(&settings,None);
+        let Realtime::Inference(ref mut client,_)=config else{panic!()};
+        assert_eq!(client.endpoint.as_deref().unwrap(),"wss://fixture-space.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference");
+        client.endpoint=Ok(format!("ws://{}/api-ws/v1/inference",listener.local_addr().unwrap()));
+        let (bus,events)=async_channel::unbounded();
+        let (tx,jobs)=crossbeam_channel::unbounded();
+        let (_live,request)=begin(tx,false);
+        let mut audio=request.open(1,16000).unwrap();
+        let Job::Stream(connection)=jobs.try_recv().unwrap()else{panic!()};
+        tokio::spawn(connection.run(bus.clone(),config));
+        audio.append(&[7;1600]).unwrap();
+        let mut ws=accept_async(listener.accept().await.unwrap().0).await.unwrap();
+        let run=read(&mut ws).await;
+        assert_eq!(run["header"]["action"],"run-task");
+        assert_eq!(run["payload"]["model"],model);
+        let params=&run["payload"]["parameters"];
+        assert_eq!(params["disfluency_removal_enabled"],true);
+        assert_eq!(params["max_sentence_silence"],900);
+        assert_eq!(params["heartbeat"],true);
+        send(&mut ws,json!({"header":{"event":"task-started"}})).await;
+        assert_eq!(ws.next().await.unwrap().unwrap().into_data(),[7,0].repeat(1600));
+        audio.finish(1,&bus).unwrap();
+        assert!(matches!(events.recv().await,Ok(Event::StreamClosed(1,100,None))));
+        assert_eq!(read(&mut ws).await["header"]["action"],"finish-task");
+        for (id,text,end) in [(1,"已确认",true),(2,"预览",false)]{
+            send(&mut ws,json!({"header":{"event":"result-generated"},"payload":{"output":{"sentence":{"sentence_id":id,"text":text,"sentence_end":end}}}})).await;
+        }
+        send(&mut ws,json!({"header":{"event":"task-finished"}})).await;
+        let mut hud=HudSharedState::new();
+        display(&events,&mut hud,"已确认",3).await;
+        display(&events,&mut hud,"已确认预览",3).await;
+        display(&events,&mut hud,"已确认",3).await;
+        assert!(matches!(events.recv().await,Ok(Event::StreamDone(1,s,m))if s=="已确认"&&m==model));
+    }).await.unwrap();
 }
 
 #[tokio::test]
@@ -114,7 +160,9 @@ async fn interim_revisions_continue_after_one_sentence_and_release_flushes_the_t
             json!({"type":"session.finished","transcript":"今天。晴天！"}),
         )
         .await;
-        assert!(matches!(events.recv().await, Ok(Event::StreamDone(1, s)) if s == "今天。晴天！"));
+        assert!(
+            matches!(events.recv().await, Ok(Event::StreamDone(1, s,_)) if s == "今天。晴天！")
+        );
         assert!(events.is_empty());
     })
     .await
@@ -187,7 +235,7 @@ async fn rejection_during_capture_cancel_during_finalization_and_retry() {
         )
         .await;
         assert!(matches!(events.recv().await, Ok(Event::Transcript(3, _))));
-        assert!(matches!(events.recv().await, Ok(Event::StreamDone(3, s)) if s == "重试"));
+        assert!(matches!(events.recv().await, Ok(Event::StreamDone(3, s,_)) if s == "重试"));
         assert!(events.is_empty());
     })
     .await
@@ -206,7 +254,7 @@ async fn settings_sample_sends_only_the_fixed_ogg_and_returns_the_transcript() {
             hotwords:vec![],
             enable_diagnostics:false,
         };
-        let test=tokio::spawn(sample::stream(config));
+        let test=tokio::spawn(sample::stream(Realtime::Legacy(config)));
         let mut ws=accept_async(listener.accept().await.unwrap().0).await.unwrap();
         let session=read(&mut ws).await;
         assert_eq!(session["session"]["input_audio_transcription"]["language"],"en");
@@ -253,7 +301,7 @@ async fn batch_request(
         realtime: realtime.map(str::to_owned),
         cancel: Default::default(),
     };
-    let request = tokio::spawn(req.run(config));
+    let request = tokio::spawn(req.run(config, MODEL.into()));
     let peer = listener.accept().await.unwrap().0;
     let mut peer = peer.into_std().unwrap();
     peer.set_nonblocking(false).unwrap();
@@ -295,7 +343,7 @@ async fn refine_after_stream_finish_posts_one_full_wav_including_tail() {
         )
         .await;
         assert!(matches!(events.recv().await, Ok(Event::Transcript(1, _))));
-        let Event::StreamDone(1, text) = events.recv().await.unwrap() else {
+        let Event::StreamDone(1, text, _) = events.recv().await.unwrap() else {
             panic!()
         };
         let (event, wav) = batch_request(audio, Some(&text), 200, " 精修稿 ").await;
@@ -356,7 +404,7 @@ async fn escape_during_refine_aborts_http_without_delivering_realtime_text() {
                 realtime: Some("实时稿".into()),
                 cancel: cancel.clone(),
             }
-            .run(config),
+            .run(config, MODEL.into()),
         );
         let (peer, _) = listener.accept().await.unwrap();
         peer.readable().await.unwrap();

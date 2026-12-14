@@ -26,6 +26,7 @@ mod icons;
 mod inputs;
 mod overview;
 mod polish;
+mod probe;
 mod reading;
 mod recognition;
 mod voices;

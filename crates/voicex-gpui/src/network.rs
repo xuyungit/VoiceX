@@ -6,7 +6,7 @@ mod mac_pac;
 mod proxy;
 #[path = "../../../src-tauri/src/network/websocket.rs"]
 mod websocket;
-pub(crate) use websocket::connect_async;
+pub(crate) use websocket::{WsStream, connect_async};
 
 #[cfg(test)]
 mod tests {

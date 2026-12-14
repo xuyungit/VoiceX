@@ -40,6 +40,28 @@ pub(crate) fn generation_rate(tokens: Option<u32>, elapsed: Duration) -> Option<
 }
 
 pub async fn probe_provider(config: LLMConfig) -> Result<LlmProviderProbeResult, String> {
+    probe_provider_with_error(config, |error| match error {
+        ProbeError::Empty => "The provider returned an empty response.".to_string(),
+        ProbeError::Timeout => format!(
+            "LLM test timed out after {} seconds.",
+            LLM_PROVIDER_PROBE_TIMEOUT_SECS
+        ),
+        ProbeError::Provider(err) => err.to_string(),
+    })
+    .await
+}
+
+pub enum ProbeError {
+    Empty,
+    Timeout,
+    Provider(super::LLMError),
+}
+
+/// Allow a shell to describe service errors without exposing their response body.
+pub async fn probe_provider_with_error(
+    config: LLMConfig,
+    describe: impl FnOnce(ProbeError) -> String,
+) -> Result<LlmProviderProbeResult, String> {
     let provider_name = config.provider_type.display_name().to_string();
     let request_text = LLM_PROVIDER_PROBE_INPUT.to_string();
     let missing_fields = config.missing_request_fields();
@@ -107,7 +129,7 @@ pub async fn probe_provider(config: LLMConfig) -> Result<LlmProviderProbeResult,
                     request_text,
                     response_text: String::new(),
                     expected_match: false,
-                    error_message: Some("The provider returned an empty response.".to_string()),
+                    error_message: Some(describe(ProbeError::Empty)),
                     input_tokens: usage.input_tokens,
                     output_tokens: usage.output_tokens,
                     reasoning_tokens: usage.reasoning_tokens,
@@ -141,7 +163,7 @@ pub async fn probe_provider(config: LLMConfig) -> Result<LlmProviderProbeResult,
             request_text,
             response_text: String::new(),
             expected_match: false,
-            error_message: Some(err.to_string()),
+            error_message: Some(describe(ProbeError::Provider(err))),
             input_tokens: None,
             output_tokens: None,
             reasoning_tokens: None,
@@ -156,10 +178,7 @@ pub async fn probe_provider(config: LLMConfig) -> Result<LlmProviderProbeResult,
             request_text,
             response_text: String::new(),
             expected_match: false,
-            error_message: Some(format!(
-                "LLM test timed out after {} seconds.",
-                LLM_PROVIDER_PROBE_TIMEOUT_SECS
-            )),
+            error_message: Some(describe(ProbeError::Timeout)),
             input_tokens: None,
             output_tokens: None,
             reasoning_tokens: None,
