@@ -558,6 +558,10 @@ impl Shell {
             Page::Reading => {
                 let read = &self.inputs.settings.as_ref().unwrap().read;
                 if let Some(engine) = read.engine {
+                    if let Some(saved) = read.has_key {
+                        self.speech_form
+                            .get_or_insert_with(|| super::reading::Form::new(read, saved, w, cx));
+                    }
                     self.voice_pickers.get_or_insert_with(|| {
                         super::voices::Pickers::new(
                             engine,

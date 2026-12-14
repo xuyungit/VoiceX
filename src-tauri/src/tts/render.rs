@@ -7,9 +7,9 @@
 //! bytes each backend already receives from its provider instead of opening an
 //! audio device.
 
+pub use super::piece::RENDER_SAMPLE_RATE;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-pub(crate) use super::piece::{collect_piece, PieceSink};
 use std::time::Duration;
 
 use crate::commands::settings::AppSettings;
@@ -35,14 +35,6 @@ const MAX_LLM_RETRY_DELAY: Duration = Duration::from_secs(60);
 /// File rendering processes long documents in bounded LLM requests, separately
 /// from the user-selected total length limits for interactive reading.
 const LLM_CHUNK_MAX_CHARS: usize = 5_000;
-
-/// Sample rate requested from cloud providers when rendering to a file.
-///
-/// Every cloud backend supports 24 kHz MP3 (Edge and MiMo are fixed at 24 kHz;
-/// Volcengine, Aliyun and Azure offer it alongside 16 and 48 kHz), so fixing
-/// it keeps file rendering independent of whether the machine has an audio
-/// output device attached.
-pub const RENDER_SAMPLE_RATE: u32 = 24_000;
 
 /// What to do with the input text before speech synthesis.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -556,13 +548,6 @@ pub fn synthesize_to_writer<W: Write>(
         .flush()
         .map_err(|err| format!("failed to flush output MP3: {err}"))?;
     Ok(total_bytes)
-}
-
-pub(crate) fn require_api_key(api_key: &str) -> Result<(), String> {
-    if api_key.trim().is_empty() {
-        return Err("no API key configured for the selected TTS provider".to_string());
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -1,7 +1,6 @@
 //! The UI owns the HUD generation. Native selection and backend startup may
 //! dispatch to the main thread, so neither can run on the event loop.
 use crate::i18n::tr;
-pub(crate) use crate::tts::read_session::Started;
 use crate::{
     Event, Lab,
     dictation::Job,
@@ -28,28 +27,143 @@ use voicex_core::{
     storage::{HistoryRecord, TtsCounters},
 };
 
+pub(crate) enum Started {
+    Read(crate::tts::read_session::Started),
+    Preview,
+}
+impl Started {
+    fn counters(self) -> Option<TtsCounters> {
+        match self {
+            Self::Read(read) => Some(read.counters()),
+            Self::Preview => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Engine {
     #[cfg(target_os = "macos")]
     System,
     Edge,
+    Volcengine,
+    Aliyun,
+    Mimo,
+    DeepSeek,
+    Azure,
 }
 impl Engine {
+    pub fn from_settings(s: &AppSettings) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|e| e.id() == s.tts_provider_type)
+    }
+    pub const ALL: &[Self] = &[
+        #[cfg(target_os = "macos")]
+        Self::System,
+        Self::Volcengine,
+        Self::Aliyun,
+        Self::Mimo,
+        Self::DeepSeek,
+        Self::Azure,
+        Self::Edge,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::System => tr("系统语音"),
+            Self::Edge => tr("Edge 在线"),
+            Self::Volcengine => tr("火山引擎"),
+            Self::Aliyun => tr("阿里云百炼（通义千问 TTS）"),
+            Self::Mimo => tr("小米 MiMo"),
+            Self::DeepSeek => tr("DeepSeek 语音合成"),
+            Self::Azure => tr("微软 Azure Speech"),
+        }
+    }
+    pub fn credential(self, s: &AppSettings) -> Option<&str> {
+        match self {
+            Self::Volcengine => Some(&s.volc_tts_api_key),
+            Self::Aliyun => Some(&s.aliyun_tts_api_key),
+            Self::Mimo => Some(&s.mimo_tts_api_key),
+            Self::DeepSeek => Some(&s.llm_deepseek_api_key),
+            Self::Azure => Some(&s.azure_tts_api_key),
+            _ => None,
+        }
+    }
     pub fn id(self) -> &'static str {
         match self {
             #[cfg(target_os = "macos")]
             Self::System => "system",
             Self::Edge => PROVIDER_EDGE,
+            Self::Volcengine => tts::controller::PROVIDER_VOLCENGINE,
+            Self::Aliyun => tts::controller::PROVIDER_ALIYUN,
+            Self::Mimo => tts::controller::PROVIDER_MIMO,
+            Self::DeepSeek => tts::controller::PROVIDER_DEEPSEEK,
+            Self::Azure => tts::controller::PROVIDER_AZURE,
         }
     }
-    pub fn backend(self, _default_voice: bool) -> Arc<dyn TtsBackend> {
+    fn backend(self, s: &AppSettings, _default_voice: bool) -> Arc<dyn TtsBackend> {
         match self {
             #[cfg(target_os = "macos")]
             Self::System if _default_voice => Arc::new(tts::mac_say::MacSayBackend::new()),
             #[cfg(target_os = "macos")]
             Self::System => Arc::new(tts::mac_system::MacSystemBackend::new(AppHandle)),
-            Self::Edge => Arc::new(tts::edge::EdgeBackend::new()),
+            _ => tts::controller::cloud_backend(self.id(), Some(s))
+                .expect("registered cloud backend"),
         }
+    }
+}
+
+#[derive(Clone)]
+pub struct SpeechFields {
+    pub voice_key: String,
+    pub key: String,
+    pub instruction: Option<String>,
+    pub region: Option<String>,
+    pub custom: Option<(String, String)>,
+}
+
+impl SpeechFields {
+    pub fn apply(self, s: &mut AppSettings) -> Result<(), String> {
+        if tts::controller::translate_voice_key(s) != self.voice_key {
+            return Err(tr("朗读模型已切换，请重新编辑").into());
+        }
+        let key = match Engine::from_settings(s) {
+            Some(Engine::Volcengine) => {
+                if let Some(text) = self.instruction {
+                    s.volc_tts_instruction_v3 = text;
+                }
+                &mut s.volc_tts_api_key
+            }
+            Some(Engine::Aliyun) => {
+                if let Some(text) = self.instruction {
+                    s.aliyun_tts_instruction = text;
+                }
+                &mut s.aliyun_tts_api_key
+            }
+            Some(Engine::Mimo) => {
+                if let Some(text) = self.instruction {
+                    s.mimo_tts_instruction = text;
+                }
+                &mut s.mimo_tts_api_key
+            }
+            Some(Engine::Azure) => {
+                if let Some(region) = self.region {
+                    s.azure_tts_region = region;
+                }
+                &mut s.azure_tts_api_key
+            }
+            Some(Engine::DeepSeek) => &mut s.llm_deepseek_api_key,
+            _ => return Err(tr("请先选择朗读引擎").into()),
+        };
+        if !self.key.trim().is_empty() {
+            self.key.trim().clone_into(key);
+        }
+        if let Some((ordinary, translated)) = self.custom {
+            *tts::controller::provider_voice_slot(s) = ordinary;
+            crate::inputs::Edit::TranslateVoice(translated).apply(s)?;
+        }
+        Ok(())
     }
 }
 
@@ -70,6 +184,13 @@ pub struct Preferences {
     translate: Binding,
     summary: Option<Binding>,
     pub engine: Option<Engine>,
+    pub voice_key: String,
+    pub seed: voicex_core::settings::SeedTtsModel,
+    pub aliyun: String,
+    pub pitch: i32,
+    pub instruction: Option<String>,
+    pub has_key: Option<bool>,
+    pub region: String,
     pub plan: ReadPlan,
     pub preprocess: bool,
     pub target: String,
@@ -80,6 +201,18 @@ pub struct Preferences {
     pub model: Option<String>,
 }
 impl Preferences {
+    // A catalog never needs credentials. System voice enumeration must use
+    // AVSpeech even when the default voice will speak via say.
+    pub fn catalog(&self, engine: Engine) -> Arc<dyn TtsBackend> {
+        engine.backend(
+            &AppSettings {
+                volc_tts_model: self.seed,
+                aliyun_tts_model: self.aliyun.clone(),
+                ..AppSettings::default()
+            },
+            false,
+        )
+    }
     pub fn from_settings(s: &AppSettings) -> Result<Self, String> {
         let key = |raw: &Option<String>| {
             raw.as_deref()
@@ -92,28 +225,45 @@ impl Preferences {
         };
         let selected = llm::settings_for_llm_key(s, &s.tts_llm_provider_key);
         let config = llm::build_llm_config_from_settings(&selected);
+        let engine = Engine::from_settings(s);
+        let voice_key = tts::controller::translate_voice_key(s);
         Ok(Self {
             binding: key(&s.tts_hotkey_config)?.unwrap_or_else(Binding::default_read_selection),
             translate: key(&s.tts_translate_hotkey_config)?
                 .unwrap_or_else(Binding::default_translate_selection),
             summary: key(&s.tts_summary_hotkey_config)?,
-            engine: match s.tts_provider_type.as_str() {
-                #[cfg(target_os = "macos")]
-                "system" => Some(Engine::System),
-                PROVIDER_EDGE => Some(Engine::Edge),
+            engine,
+            region: s.azure_tts_region.clone(),
+            seed: s.volc_tts_model,
+            aliyun: s.aliyun_tts_model.clone(),
+            pitch: s.volc_tts_pitch_v3,
+            instruction: match engine {
+                Some(Engine::Mimo) => Some(s.mimo_tts_instruction.clone()),
+                Some(Engine::Volcengine)
+                    if s.volc_tts_model == voicex_core::settings::SeedTtsModel::V3 =>
+                {
+                    Some(s.volc_tts_instruction_v3.clone())
+                }
+                Some(Engine::Aliyun) if tts::aliyun::supports_instruction(&s.aliyun_tts_model) => {
+                    Some(s.aliyun_tts_instruction.clone())
+                }
                 _ => None,
             },
+            has_key: engine
+                .and_then(|e| e.credential(s))
+                .map(|key| !key.trim().is_empty()),
             plan: ReadPlan::new(
                 ReadKind::Read,
                 Some(s),
-                builtin_voice_request(s, String::new()),
+                tts::controller::voice_request(s, String::new()),
             ),
             preprocess: s.tts_preprocess_enabled,
             target: s.tts_translate_target_language.clone(),
             detail: s.tts_summary_detail,
             save_translation: s.tts_translate_save_history,
             copy_translation: s.tts_translate_copy_to_clipboard,
-            voice_override: translation_voice(s, &s.tts_provider_type).map(str::to_owned),
+            voice_override: translation_voice(s, &voice_key).map(str::to_owned),
+            voice_key,
             model: config
                 .is_valid()
                 .then(|| llm::model_label(&selected, &config)),
@@ -219,28 +369,22 @@ impl Progress {
 
 // The DB worker supplies a snapshot, never a live connection or a key to the UI.
 pub struct Request {
+    preview: bool,
     id: u64,
     progress: Progress,
     token: tts::CancelToken,
-    backend: Arc<dyn TtsBackend>,
+    backend: Arc<OnceLock<Arc<dyn TtsBackend>>>,
     jobs: crossbeam_channel::Sender<Job>,
 }
 
 fn plan_for(kind: ReadKind, settings: &mut AppSettings) -> ReadPlan {
-    if kind == ReadKind::Translate
-        && let Some(voice) =
-            translation_voice(settings, &settings.tts_provider_type).map(str::to_owned)
-    {
-        if settings.tts_provider_type == PROVIDER_EDGE {
-            settings.edge_tts_voice = voice;
-        } else {
-            settings.system_tts_voice_id = voice;
-        }
+    if kind == ReadKind::Translate {
+        tts::controller::apply_translate_voice_override(settings);
     }
     ReadPlan::new(
         kind,
         Some(settings),
-        builtin_voice_request(settings, String::new()),
+        tts::controller::voice_request(settings, String::new()),
     )
 }
 
@@ -291,27 +435,46 @@ impl Request {
         };
         std::thread::spawn(move || {
             let kind = self.progress.kind;
-            let result = validate_read_settings(kind, Some(&settings))
-                .map_err(ReadError::Stage)
-                .and_then(|()| {
-                    let plan = plan_for(kind, &mut settings);
-                    plan.run(
-                        AppHandle,
-                        SelectionTarget::Foreground,
-                        &self.token,
-                        self.backend.as_ref(),
-                        |request| {
-                            let result = crate::selection::read_selection(request);
-                            let method = match &result {
-                                Ok(outcome) => outcome.source.as_str(),
-                                Err(err) => err.code(),
-                            };
-                            crate::trace::mark(id, format_args!("selection result={method}"));
-                            result
-                        },
-                        |source, text| self.stage(&settings, source, text),
-                    )
-                });
+            let result = (|| {
+                let plan = plan_for(kind, &mut settings);
+                let engine = Engine::from_settings(&settings).ok_or_else(|| {
+                    ReadError::Engine(tts::TtsError::Backend("unsupported provider".into()))
+                })?;
+                let backend = self
+                    .backend
+                    .get_or_init(|| engine.backend(&settings, plan.request.voice.is_none()));
+                if self.preview {
+                    let request = tts::controller::voice_request(
+                        &settings,
+                        tr("你好，这是一段语音合成测试。").into(),
+                    );
+                    if self.token.is_cancelled() {
+                        return Err(ReadError::Cancelled);
+                    }
+                    backend
+                        .start(request, self.token.clone())
+                        .map_err(ReadError::Engine)?;
+                    return Ok(Started::Preview);
+                }
+                validate_read_settings(kind, Some(&settings)).map_err(ReadError::Stage)?;
+                plan.run(
+                    AppHandle,
+                    SelectionTarget::Foreground,
+                    &self.token,
+                    backend.as_ref(),
+                    |request| {
+                        let result = crate::selection::read_selection(request);
+                        let method = match &result {
+                            Ok(outcome) => outcome.source.as_str(),
+                            Err(err) => err.code(),
+                        };
+                        crate::trace::mark(id, format_args!("selection result={method}"));
+                        result
+                    },
+                    |source, text| self.stage(&settings, source, text),
+                )
+                .map(Started::Read)
+            })();
             let event = match result {
                 Ok(started) => Event::ReadStarted(id, started),
                 Err(err) => {
@@ -330,7 +493,7 @@ impl Request {
 
 pub struct Reader {
     progress: Progress,
-    backend: Arc<dyn TtsBackend>,
+    backend: Arc<OnceLock<Arc<dyn TtsBackend>>>,
     slot: SessionSlot,
     started: Option<Started>,
     caption: Option<SpeechProgress>,
@@ -350,16 +513,21 @@ impl Reader {
     fn update(&mut self, hud: &mut HudSharedState) {
         self.progress.update(hud);
         let Some(started) = &self.started else { return };
-        hud.reading_source = started.source;
-        if self.backend.status() == TtsStatus::Speaking {
+        let Some(backend) = self.backend.get() else {
+            return;
+        };
+        if let Started::Read(read) = started {
+            hud.reading_source = read.source;
+        }
+        if backend.status() == TtsStatus::Speaking {
             hud.mode = HudMode::ReadingSpeak;
         }
         if self.captions {
-            if let Some(next) = next_caption(self.caption.as_ref(), self.backend.progress()) {
+            if let Some(next) = next_caption(self.caption.as_ref(), backend.progress()) {
                 hud.caption_text.clone_from(&next.text);
                 self.caption = Some(next);
             }
-        } else if let Some(level) = self.backend.audio_level() {
+        } else if let Some(level) = backend.audio_level() {
             hud.set_reading_level(level);
         }
     }
@@ -367,18 +535,27 @@ impl Reader {
     fn finish(self) -> Option<TtsCounters> {
         if self.slot.is_active() {
             self.slot.release();
-            if let Err(e) = self.backend.stop() {
+            if let Some(backend) = self.backend.get()
+                && let Err(e) = backend.stop()
+            {
                 log::warn!("Failed to stop speech: {e}");
             }
         }
-        self.started.map(Started::counters)
+        self.started.and_then(Started::counters)
     }
 }
 
 impl Lab {
     pub fn toggle_reading(&mut self, kind: ReadKind, cx: &mut App) -> anyhow::Result<()> {
+        self.begin_reading(kind, false, cx)
+    }
+    pub(crate) fn preview_voice(&mut self, cx: &mut App) -> anyhow::Result<()> {
+        self.flush_settings(cx)?;
+        self.begin_reading(ReadKind::Read, true, cx)
+    }
+    fn begin_reading(&mut self, kind: ReadKind, preview: bool, cx: &mut App) -> anyhow::Result<()> {
         let pane = &self.shell.read(cx).inputs;
-        if !self.hotkey.enabled() {
+        if !preview && !self.hotkey.enabled() {
             return Ok(());
         }
         let stage = self.session.stage();
@@ -394,7 +571,7 @@ impl Lab {
             return Ok(());
         };
         let prefs = &settings.read;
-        if prefs.key(kind).is_none() || prefs.conflicts(kind, &settings.binding) {
+        if !preview && (prefs.key(kind).is_none() || prefs.conflicts(kind, &settings.binding)) {
             return Ok(());
         }
         let Some(engine) = prefs.engine else {
@@ -403,13 +580,13 @@ impl Lab {
         };
         let default_voice = prefs.plan.request.voice.is_none()
             && (kind != ReadKind::Translate || prefs.voice_override.is_none());
-        let backend = engine.backend(default_voice);
+        let backend = Arc::new(OnceLock::new());
         let progress = Progress::new(kind);
         let slot = SessionSlot::default();
         let token = slot.claim();
         self.reader = Some(Reader {
             progress: progress.clone(),
-            captions: prefs.plan.shows_captions(backend.as_ref()),
+            captions: prefs.plan.captions && !(engine.id() == "system" && default_voice),
             slot,
             backend: backend.clone(),
             started: None,
@@ -419,6 +596,7 @@ impl Lab {
         let id = self.session.epoch();
         let jobs = self.jobs.as_ref().expect("reading needs settings");
         jobs.send(Job::Read(Request {
+            preview,
             id,
             progress,
             token,
@@ -453,12 +631,17 @@ impl Lab {
             // Esc may win the race with delivery of an accepted request.
             // Record that read once, without touching the next HUD or reader.
             if !self.session.accepts(id) {
-                return self.record_reading(started.counters());
+                return started
+                    .counters()
+                    .map_or(Ok(()), |c| self.record_reading(c));
             }
             self.status(
-                match started.source {
-                    ReadingSource::Selection => tr("朗读选中文字 · Esc 停止"),
-                    ReadingSource::Clipboard => tr("朗读剪贴板 · Esc 停止"),
+                match &started {
+                    Started::Preview => tr("正在试听 · Esc 停止"),
+                    Started::Read(read) => match read.source {
+                        ReadingSource::Selection => tr("朗读选中文字 · Esc 停止"),
+                        ReadingSource::Clipboard => tr("朗读剪贴板 · Esc 停止"),
+                    },
                 },
                 cx,
             );
@@ -480,7 +663,7 @@ impl Lab {
                 cx.notify();
             })?;
             self.later(HUD_POLL.as_millis() as u64, Event::ReadTick(id), cx);
-        } else if let Some(reason) = reader.backend.failure() {
+        } else if let Some(reason) = reader.backend.get().and_then(|b| b.failure()) {
             let err = ReadError::Engine(tts::TtsError::Backend(reason));
             self.bus
                 .try_send(Event::Failed(id, error_message(reader.progress.kind, &err)))
@@ -616,8 +799,8 @@ mod tests {
         );
         let mut reader = Reader {
             progress: Progress::new(ReadKind::Read),
-            backend: backend.clone(),
-            started: Some(started),
+            backend: Arc::new(OnceLock::from(backend.clone() as Arc<dyn TtsBackend>)),
+            started: Some(Started::Read(started)),
             slot,
             caption: None,
             captions: true,
@@ -641,6 +824,91 @@ mod tests {
             (stats.read_count, stats.characters, stats.llm_count),
             (1, 3, 0)
         );
+    }
+
+    #[test]
+    fn each_cloud_catalog_uses_its_saved_voice_family_without_a_key() {
+        use crate::inputs::Edit;
+        use voicex_core::settings::SeedTtsModel;
+        let mut settings = AppSettings::default();
+        for (engine, model) in [
+            (Engine::Volcengine, "seed-tts-2.0"),
+            (Engine::Volcengine, "doubao-seed-tts-3.0"),
+            (Engine::Mimo, ""),
+            (Engine::DeepSeek, ""),
+            (Engine::Azure, ""),
+        ]
+        .into_iter()
+        .chain(tts::aliyun::models().map(|id| (Engine::Aliyun, id)))
+        {
+            Edit::Provider(engine).apply(&mut settings).unwrap();
+            match engine {
+                Engine::Aliyun => Edit::AliyunModel(model.into())
+                    .apply(&mut settings)
+                    .unwrap(),
+                Engine::Volcengine => Edit::Seed(model.parse::<SeedTtsModel>().unwrap())
+                    .apply(&mut settings)
+                    .unwrap(),
+                _ => (),
+            }
+            let read = Preferences::from_settings(&settings).unwrap();
+            assert_eq!(read.engine, Some(engine));
+            assert_eq!(read.has_key, Some(false));
+            let backend = read.catalog(engine);
+            let voices = backend.list_voices().unwrap();
+            if backend.custom_voice_only() {
+                assert_eq!(model, tts::aliyun::MODEL_COSYVOICE_V35);
+                assert!(voices.is_empty());
+            } else {
+                assert!(
+                    voices
+                        .iter()
+                        .any(|v| Some(&v.id) == read.plan.request.voice.as_ref()),
+                    "{engine:?} {model}"
+                );
+            }
+            assert!(read.voice_override.is_none());
+            Edit::TranslateVoice("translated".into())
+                .apply(&mut settings)
+                .unwrap();
+            let request = plan_for(ReadKind::Translate, &mut settings.clone()).request;
+            assert_eq!(request.voice.as_deref(), Some("translated"));
+            assert_ne!(read.plan.request.voice, request.voice);
+        }
+    }
+
+    #[test]
+    fn a_stale_speech_draft_cannot_overwrite_a_different_models_voice() {
+        use crate::inputs::Edit;
+        let mut s = AppSettings {
+            tts_provider_type: "aliyun".into(),
+            aliyun_tts_model: tts::aliyun::MODEL_COSYVOICE_V35.into(),
+            aliyun_tts_api_key: "saved".into(),
+            ..Default::default()
+        };
+        let draft = SpeechFields {
+            voice_key: tts::controller::translate_voice_key(&s),
+            key: String::new(),
+            instruction: Some("style".into()),
+            region: None,
+            custom: Some(("ordinary".into(), "translated".into())),
+        };
+        draft.clone().apply(&mut s).unwrap();
+        assert_eq!(s.aliyun_tts_api_key, "saved");
+        assert_eq!(s.aliyun_tts_voice_cosy_voice_v35, "ordinary");
+        assert_eq!(
+            plan_for(ReadKind::Translate, &mut s.clone())
+                .request
+                .voice
+                .as_deref(),
+            Some("translated")
+        );
+        let original = s.aliyun_tts_voice_qwen3.clone();
+        Edit::AliyunModel(tts::aliyun::MODEL_QWEN3.into())
+            .apply(&mut s)
+            .unwrap();
+        assert!(draft.apply(&mut s).is_err());
+        assert_eq!(s.aliyun_tts_voice_qwen3, original);
     }
 }
 

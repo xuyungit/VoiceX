@@ -7,22 +7,16 @@ use std::thread;
 
 use tauri::{AppHandle, Emitter, Manager};
 
-use super::aliyun::{AliyunBackend, AliyunConfig};
-use super::azure::{AzureBackend, AzureConfig};
-use super::deepseek::DeepSeekBackend;
-use super::edge::EdgeBackend;
 use super::llm_stage::LlmStageError;
-#[cfg(test)]
-use super::text_stage::stage_text;
-use super::text_stage::{prepare_text, validate_read_settings};
-use super::mimo::{MimoBackend, MimoConfig};
 use super::read_session::{read_action, ReadAction, ReadError, ReadPlan, Started};
 pub use super::reading::ReadKind;
 use super::reading::{
     lingers_after_read, next_caption, uses_say_voice, ReadingSource, HUD_ERROR_LINGER_MS,
     HUD_LINGER_MS, HUD_POLL,
 };
-use super::volcengine::{VolcengineBackend, VolcengineConfig};
+#[cfg(test)]
+use super::text_stage::stage_text;
+use super::text_stage::{prepare_text, validate_read_settings};
 use super::{
     log_event, SessionSlot, SpeechProgress, StopReason, TtsBackend, TtsError, TtsRequest,
     TtsStatus, TtsVoiceList,
@@ -34,21 +28,15 @@ use crate::services::hud_service::{HudPresentation, HudService, ReadingPhase};
 use crate::services::llm_service::settings_for_llm_key;
 
 mod voice;
-use voice::apply_translate_voice_override;
-pub use voice::{provider_voice_slot, translate_voice_key, voice_request};
+use voice::{apply_translate_voice_override, is_cloud_provider};
+pub use voice::{
+    provider_voice_slot, translate_voice_key, voice_request, PROVIDER_ALIYUN, PROVIDER_AZURE,
+    PROVIDER_DEEPSEEK, PROVIDER_EDGE, PROVIDER_MIMO, PROVIDER_VOLCENGINE,
+};
 
 /// Longest preview we will speak. The settings page sends a short fixed
 /// sentence; the cap only stops a malformed call from starting a long read.
 const PREVIEW_MAX_CHARS: usize = 500;
-
-/// Settings values selecting a cloud backend. Public so the file renderer
-/// ([`super::render`]) dispatches on the same strings the settings store.
-pub const PROVIDER_VOLCENGINE: &str = "volcengine";
-pub const PROVIDER_ALIYUN: &str = "aliyun";
-pub const PROVIDER_MIMO: &str = "mimo";
-pub const PROVIDER_DEEPSEEK: &str = "deepseek";
-pub const PROVIDER_AZURE: &str = "azure";
-pub use super::reading::PROVIDER_EDGE;
 
 /// What asked for a read: the global hotkey or the tray menu. Everything from
 /// the selection onward is the same; the two differ in where the selection
@@ -82,17 +70,6 @@ impl ReadTrigger {
             ReadTrigger::Menu => SelectionTarget::BeforeTrayMenu,
         }
     }
-}
-
-/// Whether `provider` names one of the network backends. The controller asks
-/// this in several places — voice listing, request building — and a new cloud
-/// provider that missed one of them would silently fall back to the system
-/// voice there.
-fn is_cloud_provider(provider: &str) -> bool {
-    matches!(
-        provider,
-        PROVIDER_VOLCENGINE | PROVIDER_ALIYUN | PROVIDER_MIMO | PROVIDER_DEEPSEEK | PROVIDER_AZURE | PROVIDER_EDGE
-    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -390,19 +367,11 @@ impl TtsController {
         provider: &str,
         settings: Option<&AppSettings>,
     ) -> Option<Arc<dyn TtsBackend>> {
-        Some(match provider {
-            PROVIDER_EDGE => Arc::new(EdgeBackend::new()),
-            PROVIDER_VOLCENGINE => Arc::new(VolcengineBackend::new(
-                VolcengineConfig::from_settings(settings?),
-            )),
-            PROVIDER_ALIYUN => Arc::new(AliyunBackend::new(AliyunConfig::from_settings(settings?))),
-            PROVIDER_DEEPSEEK => {
-                Arc::new(DeepSeekBackend::new(settings?.llm_deepseek_api_key.clone()))
-            }
-            PROVIDER_MIMO => Arc::new(MimoBackend::new(MimoConfig::from_settings(settings?))),
-            PROVIDER_AZURE => Arc::new(AzureBackend::new(AzureConfig::from_settings(settings?))),
-            _ => return self.system_backend(settings),
-        })
+        if is_cloud_provider(provider) {
+            voice::cloud_backend(provider, settings)
+        } else {
+            self.system_backend(settings)
+        }
     }
 
     /// Local speak path: empty voice id uses `say` (Siri / Spoken Content);
@@ -480,10 +449,13 @@ impl TtsController {
         if provider == PROVIDER_VOLCENGINE {
             let model = match model {
                 Some(id) => id.parse().map_err(TtsError::Backend)?,
-                None => settings.as_ref().map(|s| s.volc_tts_model).unwrap_or_default(),
+                None => settings
+                    .as_ref()
+                    .map(|s| s.volc_tts_model)
+                    .unwrap_or_default(),
             };
             return Ok(TtsVoiceList {
-                voices: model.list_voices(),
+                voices: super::volcengine::list_voices(model),
                 custom_voice_only: false,
             });
         }

@@ -328,3 +328,127 @@ async fn language_models() {
         "{failures} failed out of {checked} LLM requests"
     );
 }
+
+/// Exercise the real streaming endpoints and the application MP3 decoder.
+/// Do not play audio, open a window or read the selection. Custom instructions
+/// are intentionally excluded from the probe payload.
+#[tokio::test]
+#[ignore = "billable: synthetic speech with saved Lab voices"]
+async fn cloud_reading() {
+    use crate::tts::{self, aliyun, controller, decode, piece::RENDER_SAMPLE_RATE, volcengine};
+    use voicex_core::settings::SeedTtsModel;
+    let mut s = settings();
+    s.aliyun_tts_instruction.clear();
+    s.volc_tts_instruction_v3.clear();
+    use crate::reading::Engine as Speech;
+    let mut failed = 0;
+    let mut attempted = 0;
+    let cases = [
+        ("seed-tts-2.0", Speech::Volcengine),
+        ("doubao-seed-tts-3.0", Speech::Volcengine),
+    ]
+    .into_iter()
+    .chain(aliyun::models().map(|id| (id, Speech::Aliyun)))
+    .chain([Speech::Mimo, Speech::DeepSeek, Speech::Azure, Speech::Edge].map(|e| (e.id(), e)));
+    for (label, engine) in cases {
+        if !selected(label) {
+            continue;
+        }
+        s.tts_provider_type = engine.id().into();
+        match engine {
+            Speech::Volcengine => s.volc_tts_model = label.parse::<SeedTtsModel>().unwrap(),
+            Speech::Aliyun => s.aliyun_tts_model = label.into(),
+            _ => (),
+        }
+        let request = controller::voice_request(&s, "这是一段语音合成测试。".into());
+        if label == aliyun::MODEL_COSYVOICE_V35 && request.voice.is_none() {
+            println!("{label}: skipped (custom voice required)");
+            continue;
+        }
+        if engine.credential(&s).is_some_and(|k| k.trim().is_empty()) {
+            println!("{label}: skipped (no key)");
+            continue;
+        }
+        let slot = tts::SessionSlot::default();
+        let token = slot.claim();
+        let start = Instant::now();
+        attempted += 1;
+        let result = tokio::time::timeout(Duration::from_secs(35), async {
+            if matches!(engine, Speech::DeepSeek | Speech::Mimo) {
+                return tts::probe_pcm(&s, &request, &token).await;
+            }
+            let mut audio = Vec::new();
+            let mut sink = |_, _, _: &str, bytes: Vec<u8>| {
+                audio.extend(bytes);
+                Ok(())
+            };
+            match engine {
+                Speech::Volcengine => {
+                    volcengine::render(
+                        volcengine::VolcengineConfig::from_settings(&s),
+                        &request,
+                        &token,
+                        &mut sink,
+                    )
+                    .await?
+                }
+                Speech::Aliyun => {
+                    aliyun::render(
+                        aliyun::AliyunConfig::from_settings(&s),
+                        &request,
+                        &token,
+                        &mut sink,
+                    )
+                    .await?
+                }
+                Speech::Azure => {
+                    tts::azure::render(
+                        tts::azure::AzureConfig::from_settings(&s),
+                        &request,
+                        &token,
+                        &mut sink,
+                    )
+                    .await?
+                }
+                Speech::Edge => tts::edge::render(&request, &token, &mut sink).await?,
+                _ => unreachable!(),
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            tx.send(audio).unwrap();
+            drop(tx);
+            let mut samples = Vec::new();
+            decode::decode_mp3_stream(
+                decode::ChunkSource::new(rx, token.clone()),
+                RENDER_SAMPLE_RATE,
+                |pcm| {
+                    samples.extend_from_slice(pcm);
+                    true
+                },
+            )
+            .map_err(|_| "decode".to_owned())?;
+            Ok(samples)
+        })
+        .await;
+        slot.release();
+        let verdict = match result {
+            Err(_) => "timeout",
+            Ok(Err(e)) => reason(&e),
+            Ok(Ok(audio))
+                if audio.len() >= RENDER_SAMPLE_RATE as usize / 2
+                    && audio.iter().any(|v| v.abs() > 0.001) =>
+            {
+                println!(
+                    "{label}: ok {} samples {} ms",
+                    audio.len(),
+                    start.elapsed().as_millis()
+                );
+                continue;
+            }
+            Ok(Ok(_)) => "short-or-silent",
+        };
+        failed += 1;
+        println!("{label}: {verdict}");
+    }
+    assert!(attempted > 0);
+    assert_eq!(failed, 0);
+}

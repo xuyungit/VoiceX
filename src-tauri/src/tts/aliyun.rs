@@ -32,8 +32,8 @@ use serde_json::{json, Value};
 use super::caption_timeline::{self, CaptionTimeline};
 use super::cloud_backend::{CloudProvider, CloudRead, ReadSlot};
 use super::cloud_playback;
+use super::piece::{collect_piece, require_api_key, PieceSink, RENDER_SAMPLE_RATE};
 use super::playback::{negotiate_sample_rate_among, prebuffer_samples};
-use super::render::{collect_piece, require_api_key, PieceSink, RENDER_SAMPLE_RATE};
 use super::{
     cloud_http_client, log_event, piece_limit_for, retry_cloud_stream, split_for_backend,
     CancelToken, CloudStreamError, TtsError, TtsRequest, TtsVoice,
@@ -41,6 +41,7 @@ use super::{
 #[cfg(test)]
 use super::{SpeechProgress, TtsBackend, TtsStatus};
 
+#[path = "aliyun/voices.rs"]
 mod voices;
 
 /// Region host. The workspace-scoped `{id}.cn-beijing.maas.aliyuncs.com` form
@@ -299,6 +300,14 @@ const SPECS: [ModelSpec; 5] = [
     },
 ];
 
+pub fn models() -> impl Iterator<Item = &'static str> {
+    SPECS.iter().map(|spec| spec.id)
+}
+
+pub fn supports_instruction(model: &str) -> bool {
+    spec_for(model).accepts_instruction
+}
+
 fn spec_for(model: &str) -> &'static ModelSpec {
     SPECS
         .iter()
@@ -320,7 +329,7 @@ pub struct AliyunConfig {
 }
 
 impl AliyunConfig {
-    pub fn from_settings(settings: &crate::commands::settings::AppSettings) -> Self {
+    pub fn from_settings(settings: &crate::tts::AppSettings) -> Self {
         Self {
             api_key: settings.aliyun_tts_api_key.clone(),
             model: settings.aliyun_tts_model.clone(),
@@ -505,7 +514,7 @@ impl CloudProvider for AliyunBackend {
 
         let client = cloud_http_client().map_err(TtsError::Backend)?;
         let tx = cloud_playback::start_mp3(&read, &token, sample_rate, gain, prebuffer)?;
-        tauri::async_runtime::spawn(async move {
+        crate::tts::runtime::spawn(async move {
             for piece in pieces.iter() {
                 let Some(piece_tx) = CloudRead::open_piece(&tx, &token) else {
                     break;
@@ -986,10 +995,10 @@ mod tests {
 
     #[test]
     fn settings_picker_matches_the_native_model_and_voice_fields() {
-        use crate::commands::settings::AppSettings;
         use crate::tts::controller::{
             provider_voice_slot, translate_voice_key, voice_request, PROVIDER_ALIYUN,
         };
+        use crate::tts::AppSettings;
 
         let options: Value =
             serde_json::from_str(include_str!("../../../src/shared/readingOptions.json")).unwrap();
@@ -1583,7 +1592,7 @@ mod tests {
             });
 
             let started = Instant::now();
-            let outcome = tauri::async_runtime::block_on(stream_audio(
+            let outcome = crate::tts::runtime::block_on(stream_audio(
                 &cloud_http_client().unwrap(),
                 &api_key,
                 spec,
@@ -1716,7 +1725,7 @@ mod tests {
                 // Drained on a thread so a slow reader cannot stall the sender.
                 let drain = thread::spawn(move || rx.iter().count());
 
-                let outcome = tauri::async_runtime::block_on(stream_audio(
+                let outcome = crate::tts::runtime::block_on(stream_audio(
                     &cloud_http_client().unwrap(),
                     &api_key,
                     spec,

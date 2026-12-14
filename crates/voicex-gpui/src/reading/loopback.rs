@@ -19,10 +19,11 @@ fn speak(
     validate_read_settings(kind, Some(&settings)).map_err(ReadError::Stage)?;
     assert!(!settings.tts_translate_copy_to_clipboard);
     let request = Request {
+        preview: false,
         id: 1,
         progress,
         token: slot.claim(),
-        backend: backend.clone(),
+        backend: Arc::new(OnceLock::from(backend.clone() as Arc<dyn TtsBackend>)),
         jobs,
     };
     plan_for(kind, &mut settings)
@@ -33,7 +34,7 @@ fn speak(
             backend.as_ref(),
             |source, text| request.stage(&settings, source, text),
         )
-        .map(Started::counters)
+        .map(tts::read_session::Started::counters)
 }
 
 fn respond(listener: &TcpListener, status: u16, text: &str) -> (String, String) {
@@ -172,10 +173,11 @@ fn summary_uses_the_clipboard_once_after_an_eligible_selection_miss() {
     let backend = Arc::new(Speech::default());
     let slot = SessionSlot::default();
     let request = Request {
+        preview: false,
         id: 1,
         progress: Progress::new(kind),
         token: slot.claim(),
-        backend: backend.clone(),
+        backend: Arc::new(OnceLock::from(backend.clone() as Arc<dyn TtsBackend>)),
         jobs,
     };
     let started = plan_for(kind, &mut settings)

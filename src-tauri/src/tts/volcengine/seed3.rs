@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::{first_line, Event, VolcengineConfig};
 
-pub(super) const MODEL_ID: &str = "doubao-seed-tts-3.0";
+use crate::tts::seed_model::V3_ID as MODEL_ID;
 
 pub(super) fn request(
     client: &Client,

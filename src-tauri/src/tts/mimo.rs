@@ -31,8 +31,8 @@ use serde_json::{json, Value};
 
 use super::cloud_backend::{CloudProvider, CloudRead, ReadSlot};
 use super::cloud_playback;
+use super::piece::{require_api_key, PieceSink};
 use super::playback::negotiate_sample_rate;
-use super::render::{require_api_key, PieceSink};
 use super::{
     cloud_http_client, piece_limit_for, retry_cloud_request, retry_cloud_stream, split_for_backend,
     CancelToken, CloudStreamError, TtsError, TtsRequest, TtsVoice,
@@ -85,7 +85,7 @@ pub struct MimoConfig {
 }
 
 impl MimoConfig {
-    pub fn from_settings(settings: &crate::commands::settings::AppSettings) -> Self {
+    pub fn from_settings(settings: &crate::tts::AppSettings) -> Self {
         Self {
             api_key: settings.mimo_tts_api_key.clone(),
             instruction: settings.mimo_tts_instruction.clone(),
@@ -176,7 +176,7 @@ impl CloudProvider for MimoBackend {
             "failed to spawn the decoder",
             move |rx, token, read| cloud_playback::run_pcm(rx, device_rate, gain, token, read),
         )?;
-        tauri::async_runtime::spawn(async move {
+        crate::tts::runtime::spawn(async move {
             for piece in pieces.iter() {
                 let Some(piece_tx) = CloudRead::open_piece(&tx, &token) else {
                     break;
@@ -238,7 +238,7 @@ pub(crate) async fn render(
 /// assistant role for TTS model"). The user message is the style instruction
 /// and is simply omitted when there is none; an empty one is also accepted, but
 /// sending nothing is the honest form of "no instruction".
-fn build_body(text: &str, voice: &str, instruction: &str) -> Value {
+pub(super) fn build_body(text: &str, voice: &str, instruction: &str) -> Value {
     build_body_with_format(text, voice, instruction, "pcm16", true)
 }
 
@@ -323,7 +323,7 @@ fn parse_render_response(payload: &[u8]) -> Result<Vec<u8>, String> {
 /// `Ok(true)` means the piece completed and the caller may stream the next
 /// one; `Ok(false)` means the read was cancelled or the decoder hung up, so
 /// further pieces would only bill text nobody hears.
-async fn stream_audio(
+pub(super) async fn stream_audio(
     client: &reqwest::Client,
     api_key: &str,
     body: &Value,
@@ -665,7 +665,7 @@ mod tests {
         });
 
         let started = Instant::now();
-        let outcome = tauri::async_runtime::block_on(stream_audio(
+        let outcome = crate::tts::runtime::block_on(stream_audio(
             &cloud_http_client().unwrap(),
             &api_key,
             &build_body(text, default_voice(), ""),
@@ -715,7 +715,7 @@ mod tests {
             // Drained on a thread so a slow reader cannot stall the sender.
             let drain = thread::spawn(move || rx.iter().count());
 
-            let outcome = tauri::async_runtime::block_on(stream_audio(
+            let outcome = crate::tts::runtime::block_on(stream_audio(
                 &cloud_http_client().unwrap(),
                 &api_key,
                 &build_body("测试。", id, ""),

@@ -136,12 +136,14 @@ struct Options {
 }
 fn options(
     voices: &[TtsVoice],
-    edge: bool,
+    engine: Engine,
+    seed3: bool,
     filter: &str,
     target: &str,
     ordinary: &str,
     override_id: &str,
 ) -> Options {
+    let edge = engine == Engine::Edge;
     let target = primary(target);
     let effective = if override_id.is_empty() {
         ordinary
@@ -161,7 +163,7 @@ fn options(
         if v.id == override_id {
             explicit = Some(choice.clone());
         }
-        if code == target {
+        if seed3 || code == target {
             translated.push(choice.clone());
         } else if v.id == effective {
             warning = Some(tr_format!(
@@ -192,7 +194,7 @@ fn options(
         let key = |v: &Choice| (v.order, v.label.clone());
         normal.sort_by_key(key);
         translated.sort_by_key(key);
-    } else {
+    } else if engine.id() == "system" {
         normal.insert(0, Choice::new("", tr("系统默认（Siri）"), ""));
         if effective.is_empty() {
             warning=Some(tr("系统默认音色跟随 macOS「朗读内容」的语言设置，建议为翻译朗读单独选择目标语言音色。").into());
@@ -279,7 +281,8 @@ impl Pickers {
         let translated = read.voice_override.as_deref().unwrap_or_default();
         let opts = options(
             voices,
-            engine == Engine::Edge,
+            engine,
+            engine == Engine::Volcengine && read.seed == voicex_core::settings::SeedTtsModel::V3,
             filter,
             &read.target,
             id,
@@ -356,7 +359,15 @@ mod tests {
     #[test]
     fn edge_search_matches_all_words_in_localized_names_and_ids() {
         let voices = voices();
-        let o = options(&voices, true, "zh", "en", "zh-CN-XiaoxiaoNeural", "");
+        let o = options(
+            &voices,
+            Engine::Edge,
+            false,
+            "zh",
+            "en",
+            "zh-CN-XiaoxiaoNeural",
+            "",
+        );
         assert_eq!(o.languages.len(), 3);
         assert_eq!(o.normal.len(), 2);
         assert!(o.normal.iter().any(|v| v.matches("香港  hIu Chinese")));
@@ -373,15 +384,47 @@ mod tests {
     fn translation_retains_explicit_voice_when_target_or_catalog_changes() {
         let voices = voices();
         for id in ["en-US-JennyNeural", "missing"] {
-            let o = options(&voices, true, "en", "zh-TW", "en-GB-RyanNeural", id);
+            let o = options(
+                &voices,
+                Engine::Edge,
+                false,
+                "en",
+                "zh-TW",
+                "en-GB-RyanNeural",
+                id,
+            );
             assert_eq!(o.translated.len(), 4);
             assert!(o.translated[0].id.is_empty());
             assert_eq!(o.translated[1].id, id);
             assert_eq!(o.warning.is_some(), id != "missing");
         }
-        let o = options(&voices, false, "", "en", "", "en-US-JennyNeural");
-        assert!(o.normal[0].id.is_empty());
+        let o = options(
+            &voices,
+            Engine::Aliyun,
+            false,
+            "",
+            "en",
+            "",
+            "en-US-JennyNeural",
+        );
+        assert!(!o.normal[0].id.is_empty());
         assert!(o.warning.is_none());
         assert_eq!(o.translated.len(), 3);
+    }
+
+    #[test]
+    fn seed_three_keeps_all_translation_voices_regardless_of_language() {
+        let list = voices();
+        let o = options(
+            &list,
+            Engine::Volcengine,
+            true,
+            "",
+            "en",
+            "zh-CN-XiaoxiaoNeural",
+            "",
+        );
+        assert_eq!(o.translated.len(), list.len() + 1);
+        assert!(o.warning.is_none());
     }
 }

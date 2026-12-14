@@ -10,22 +10,22 @@
 //! concurrently — network, decode, playback — because the whole point is to
 //! start speaking at the first chunk rather than after the last one.
 
-use std::collections::HashMap;
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 #[cfg(test)]
 use std::thread;
 
 use base64::Engine;
 use futures_util::StreamExt;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
+#[path = "volcengine/seed3.rs"]
 mod seed3;
 
 use super::cloud_backend::{CloudProvider, CloudRead, ReadSlot};
 use super::cloud_playback;
+use super::piece::{collect_piece, require_api_key, PieceSink, RENDER_SAMPLE_RATE};
 use super::playback::{negotiate_sample_rate, prebuffer_samples};
-use super::render::{collect_piece, require_api_key, PieceSink, RENDER_SAMPLE_RATE};
 use super::{
     cloud_http_client, piece_limit_for, retry_cloud_stream, split_for_backend, CancelToken,
     CloudStreamError, TtsError, TtsRequest, TtsVoice,
@@ -35,67 +35,21 @@ use super::{TtsBackend, TtsStatus};
 
 const ENDPOINT: &str = "https://openspeech.bytedance.com/api/v3/tts/unidirectional";
 
-/// Default resource id. Note this is the literal model string, **not** the
-/// instance id shown in the console — passing the instance id returns
-/// `45000030 requested resource not granted` (plan §5.4).
-pub const DEFAULT_RESOURCE_ID: &str = "seed-tts-2.0";
+pub use super::seed_model::{SeedTtsModel, DEFAULT_RESOURCE_ID};
 
 /// Terminal status code the provider sends as the last chunk.
 const CODE_FINISHED: i64 = 20000000;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum SeedTtsModel {
-    #[serde(rename = "seed-tts-2.0")]
-    V2,
-    #[default]
-    #[serde(rename = "doubao-seed-tts-3.0")]
-    V3,
-}
-
-impl std::str::FromStr for SeedTtsModel {
-    type Err = String;
-
-    fn from_str(id: &str) -> Result<Self, Self::Err> {
-        match id {
-            DEFAULT_RESOURCE_ID => Ok(Self::V2),
-            seed3::MODEL_ID => Ok(Self::V3),
-            _ => Err(format!("unknown Volcengine TTS model '{id}'")),
-        }
-    }
-}
-
-impl SeedTtsModel {
-    fn max_chars(self) -> usize {
-        match self {
-            Self::V2 => 5_000,
-            Self::V3 => 10_000,
-        }
-    }
-
-    // Public voice tables: /docs/doubao-voice/tone-list-3 (2.0) and
-    // /docs/doubao-voice/voice-list-3-0-1 (3.0) on docs.volcengine.com.
-    fn speakers(self) -> &'static [[&'static str; 3]] {
-        static CATALOG: LazyLock<HashMap<SeedTtsModel, Vec<[&str; 3]>>> = LazyLock::new(|| {
-            serde_json::from_str(include_str!("../../../src/shared/volcTtsVoices.json"))
-                .expect("bundled Seed-TTS voices must be valid")
-        });
-        &CATALOG[&self]
-    }
-
-    pub fn default_speaker(self) -> &'static str {
-        self.speakers()[0][0]
-    }
-
-    pub(super) fn list_voices(self) -> Vec<TtsVoice> {
-        self.speakers()
-            .iter()
-            .map(|[id, name, language]| TtsVoice {
-                id: id.to_string(),
-                name: name.to_string(),
-                language: language.to_string(),
-            })
-            .collect()
-    }
+pub(super) fn list_voices(model: SeedTtsModel) -> Vec<TtsVoice> {
+    model
+        .speakers()
+        .iter()
+        .map(|[id, name, language]| TtsVoice {
+            id: id.to_string(),
+            name: name.to_string(),
+            language: language.to_string(),
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone)]
@@ -108,7 +62,7 @@ pub struct VolcengineConfig {
 }
 
 impl VolcengineConfig {
-    pub fn from_settings(settings: &crate::commands::settings::AppSettings) -> Self {
+    pub fn from_settings(settings: &crate::tts::AppSettings) -> Self {
         Self {
             api_key: settings.volc_tts_api_key.clone(),
             resource_id: settings.volc_tts_resource_id.clone(),
@@ -196,7 +150,7 @@ impl CloudProvider for VolcengineBackend {
     }
 
     fn voices(&self) -> Result<Vec<TtsVoice>, TtsError> {
-        Ok(self.config.model.list_voices())
+        Ok(list_voices(self.config.model))
     }
 
     fn begin(
@@ -227,7 +181,7 @@ impl CloudProvider for VolcengineBackend {
 
         let client = cloud_http_client().map_err(TtsError::Backend)?;
         let tx = cloud_playback::start_mp3(&read, &token, sample_rate, gain, prebuffer)?;
-        tauri::async_runtime::spawn(async move {
+        crate::tts::runtime::spawn(async move {
             for piece in pieces.iter() {
                 let Some(piece_tx) = CloudRead::open_piece(&tx, &token) else {
                     break;
@@ -643,7 +597,7 @@ mod tests {
         });
 
         let started = Instant::now();
-        let outcome = tauri::async_runtime::block_on(stream_audio(
+        let outcome = crate::tts::runtime::block_on(stream_audio(
             &cloud_http_client().unwrap(),
             &config,
             text,
@@ -717,6 +671,9 @@ mod tests {
                 assert!(!id.is_empty() && !name.is_empty() && !language.is_empty());
             }
         }
-        assert_eq!(SeedTtsModel::V2.default_speaker(), "zh_female_vv_uranus_bigtts");
+        assert_eq!(
+            SeedTtsModel::V2.default_speaker(),
+            "zh_female_vv_uranus_bigtts"
+        );
     }
 }

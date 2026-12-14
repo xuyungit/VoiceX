@@ -1,11 +1,55 @@
 //! Map the active provider and model to saved voices and playback controls.
 
-use super::{
-    PROVIDER_ALIYUN, PROVIDER_AZURE, PROVIDER_DEEPSEEK, PROVIDER_EDGE, PROVIDER_MIMO,
-    PROVIDER_VOLCENGINE,
-};
-use crate::commands::settings::AppSettings;
-use crate::tts::{aliyun, volcengine::SeedTtsModel, TtsRequest};
+use crate::tts::aliyun::{AliyunBackend, AliyunConfig};
+use crate::tts::azure::{AzureBackend, AzureConfig};
+use crate::tts::deepseek::DeepSeekBackend;
+use crate::tts::edge::EdgeBackend;
+use crate::tts::mimo::{MimoBackend, MimoConfig};
+use crate::tts::volcengine::{VolcengineBackend, VolcengineConfig};
+use crate::tts::{aliyun, volcengine::SeedTtsModel, AppSettings, TtsBackend, TtsRequest};
+use std::sync::Arc;
+
+pub(crate) fn cloud_backend(
+    provider: &str,
+    settings: Option<&AppSettings>,
+) -> Option<Arc<dyn TtsBackend>> {
+    Some(match provider {
+        PROVIDER_EDGE => Arc::new(EdgeBackend::new()),
+        PROVIDER_VOLCENGINE => Arc::new(VolcengineBackend::new(VolcengineConfig::from_settings(
+            settings?,
+        ))),
+        PROVIDER_ALIYUN => Arc::new(AliyunBackend::new(AliyunConfig::from_settings(settings?))),
+        PROVIDER_DEEPSEEK => Arc::new(DeepSeekBackend::new(settings?.llm_deepseek_api_key.clone())),
+        PROVIDER_MIMO => Arc::new(MimoBackend::new(MimoConfig::from_settings(settings?))),
+        PROVIDER_AZURE => Arc::new(AzureBackend::new(AzureConfig::from_settings(settings?))),
+        _ => return None,
+    })
+}
+
+/// Settings values selecting a cloud backend. Public so the file renderer
+/// in the original host dispatches on the same strings the settings store.
+pub const PROVIDER_VOLCENGINE: &str = "volcengine";
+pub const PROVIDER_ALIYUN: &str = "aliyun";
+pub const PROVIDER_MIMO: &str = "mimo";
+pub const PROVIDER_DEEPSEEK: &str = "deepseek";
+pub const PROVIDER_AZURE: &str = "azure";
+pub use crate::tts::reading::PROVIDER_EDGE;
+
+/// Whether `provider` names one of the network backends. The controller asks
+/// this in several places — voice listing, request building — and a new cloud
+/// provider that missed one of them would silently fall back to the system
+/// voice there.
+pub(crate) fn is_cloud_provider(provider: &str) -> bool {
+    matches!(
+        provider,
+        PROVIDER_VOLCENGINE
+            | PROVIDER_ALIYUN
+            | PROVIDER_MIMO
+            | PROVIDER_DEEPSEEK
+            | PROVIDER_AZURE
+            | PROVIDER_EDGE
+    )
+}
 
 // Use the same field for a shared borrow (reading) and a mutable one (overrides).
 // Seed and Aliyun voice IDs are specific to their model family.
@@ -55,7 +99,7 @@ pub fn translate_voice_key(settings: &AppSettings) -> String {
 
 /// Apply a nonblank translation override before backend selection. A missing
 /// or blank override keeps the reading voice.
-pub(super) fn apply_translate_voice_override(settings: &mut AppSettings) -> Option<String> {
+pub(crate) fn apply_translate_voice_override(settings: &mut AppSettings) -> Option<String> {
     let key = translate_voice_key(settings);
     let voice = crate::tts::reading::translation_voice(settings, &key)?.to_owned();
     provider_voice_slot(settings).clone_from(&voice);
@@ -101,9 +145,8 @@ pub fn voice_request(settings: &AppSettings, text: String) -> TtsRequest {
 
 #[cfg(test)]
 mod tests {
-    use super::super::is_cloud_provider;
-    use crate::tts::reading::uses_say_voice;
     use super::*;
+    use crate::tts::reading::uses_say_voice;
 
     #[test]
     fn edge_translation_override_preserves_reading_parameters() {

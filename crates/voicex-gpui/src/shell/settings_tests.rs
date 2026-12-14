@@ -455,3 +455,28 @@ async fn edit_tracking_and_restore_original(cx: &mut TestAppContext) {
         matches!(rx.try_recv(),Ok(Event::Query(Request::Edit{id,text,parents})) if id=="record" && text=="支座返力" && parents==["version"])
     );
 }
+
+#[gpui_kit::test]
+async fn reading_key_and_preview_use_the_selected_engine(cx: &mut TestAppContext) {
+    let settings = AppSettings {
+        tts_provider_type: "aliyun".into(),
+        aliyun_tts_api_key: "test-aliyun".into(),
+        aliyun_tts_model: crate::tts::aliyun::MODEL_COSYVOICE_V35.into(),
+        ..Default::default()
+    };
+    let (handle, _, rx) = mount(cx, Page::Reading, &settings);
+    click(cx, handle, "read-key");
+    let Event::Inputs(Action::Reveal(key, reply)) = rx.try_recv().unwrap() else {
+        panic!("expected key request")
+    };
+    assert_eq!(key.read(&settings).as_deref(), Some("test-aliyun"));
+    assert!(reply.send(key.read(&settings)).is_ok());
+    cx.run_until_parked();
+    click(cx, handle, "read-key");
+    click(cx, handle, "read-preview");
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Event::Inputs(Action::PreviewVoice))
+    ));
+    assert!(rx.is_empty());
+}

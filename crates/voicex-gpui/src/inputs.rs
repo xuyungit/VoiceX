@@ -169,6 +169,7 @@ pub enum SecretKey {
     Qwen,
     VolcApp,
     VolcAccess,
+    Tts(Engine),
 }
 
 impl SecretKey {
@@ -177,6 +178,7 @@ impl SecretKey {
             Self::Llm(provider, id) => crate::polish::saved_key(settings, provider, id.as_deref()),
             Self::Asr(engine, id) => engine.saved_key(settings, id),
             Self::Qwen => Some(settings.qwen_asr_api_key.clone()),
+            Self::Tts(engine) => engine.credential(settings).map(str::to_owned),
             Self::VolcApp => Some(settings.asr_app_key.clone()),
             Self::VolcAccess => Some(settings.asr_access_key.clone()),
         }
@@ -203,6 +205,14 @@ pub enum Edit {
     Provider(Engine),
     Voice(Engine, String),
     Rate(Engine, f32),
+    Volume(Engine, f32),
+    Seed(voicex_core::settings::SeedTtsModel),
+    AliyunModel(String),
+    SeedPitch(i32),
+    EdgePitch(i32),
+    #[cfg(target_os = "macos")]
+    SystemPitch(f32),
+    Speech(Box<crate::reading::SpeechFields>),
     Preprocess(bool),
     Target(String),
     Detail(Detail),
@@ -258,7 +268,7 @@ impl Edit {
             Self::TranslateHistory(on) => settings.tts_translate_save_history = on,
             Self::TranslateCopy(on) => settings.tts_translate_copy_to_clipboard = on,
             Self::TranslateVoice(voice) => {
-                let key = settings.tts_provider_type.clone();
+                let key = crate::tts::controller::translate_voice_key(settings);
                 if voice.is_empty() {
                     settings.tts_translate_voice_overrides.remove(&key);
                 } else {
@@ -268,15 +278,37 @@ impl Edit {
             Self::Captions(on) => settings.tts_captions_enabled = on,
             Self::CopySelection(on) => settings.tts_clipboard_fallback = on,
             Self::ReadClipboard(on) => settings.tts_clipboard_when_no_selection = on,
-            Self::Voice(engine, id) => match engine {
+            Self::Voice(engine, id) => {
+                if engine.id() != settings.tts_provider_type {
+                    return Err(tr("朗读模型已切换，请重新编辑").into());
+                }
+                *crate::tts::controller::provider_voice_slot(settings) = id;
+            }
+            Self::Speech(change) => change.apply(settings)?,
+            Self::Seed(model) => settings.volc_tts_model = model,
+            Self::SeedPitch(pitch) => settings.volc_tts_pitch_v3 = pitch,
+            Self::EdgePitch(pitch) => settings.edge_tts_pitch_hz = pitch,
+            #[cfg(target_os = "macos")]
+            Self::SystemPitch(pitch) => settings.system_tts_pitch = pitch,
+            Self::AliyunModel(model) => settings.aliyun_tts_model = model,
+            Self::Volume(engine, volume) => match engine {
                 #[cfg(target_os = "macos")]
-                Engine::System => settings.system_tts_voice_id = id,
-                Engine::Edge => settings.edge_tts_voice = id,
+                Engine::System => settings.system_tts_volume = volume,
+                Engine::Edge => settings.edge_tts_volume = volume,
+                Engine::Volcengine => settings.volc_tts_volume = volume,
+                Engine::Aliyun => settings.aliyun_tts_volume = volume,
+                Engine::Mimo => settings.mimo_tts_volume = volume,
+                Engine::DeepSeek => settings.deepseek_tts_volume = volume,
+                Engine::Azure => settings.azure_tts_volume = volume,
             },
             Self::Rate(engine, rate) => match engine {
                 #[cfg(target_os = "macos")]
                 Engine::System => settings.system_tts_rate = rate,
                 Engine::Edge => settings.edge_tts_rate = rate,
+                Engine::Volcengine => settings.volc_tts_rate = rate,
+                Engine::Aliyun => settings.aliyun_tts_rate = rate,
+                Engine::Azure => settings.azure_tts_rate = rate,
+                Engine::Mimo | Engine::DeepSeek => return Err(tr("该引擎不支持设置语速").into()),
             },
             Self::ReadySound(on) => settings.play_recording_ready_sound = on,
             Self::Override(rule) => {
@@ -319,6 +351,7 @@ impl Edit {
             Self::Rules(_) => Write::Form(Page::Rules),
             Self::Asr(_) => Write::Form(Page::Recognition),
             Self::Polish(_) => Write::Form(Page::Polish),
+            Self::Speech(_) => Write::Form(Page::Reading),
             Self::DeleteCustom(_) => Write::DeleteCustom,
             Self::Theme(_) | Self::Language(_) => Write::Control(Page::General),
             _ => Write::Control(page),
@@ -389,6 +422,7 @@ pub enum Action {
     Refresh,
     Devices(u64, Vec<AudioDevice>),
     Capture(Shortcut),
+    PreviewVoice,
     RefreshVoices,
     Voices(u64, Engine, Result<Vec<TtsVoice>, String>),
     Timeout(u64),
@@ -494,10 +528,10 @@ impl Lab {
             .inputs
             .settings
             .as_ref()
-            .and_then(|p| p.read.engine)
-            != settings.read.engine;
+            .is_none_or(|p| p.read.voice_key != settings.read.voice_key);
         self.shell.update(cx, |s, cx| {
             if engine_changed {
+                s.speech_form = None;
                 s.inputs.voices = None;
                 s.inputs.voice_language.clear();
                 s.inputs.voice_error = None;
@@ -569,7 +603,7 @@ impl Lab {
         self.flush_settings(cx)?;
         if matches!(
             self.shell.read(cx).inputs.page,
-            Page::Polish | Page::Recognition
+            Page::Polish | Page::Recognition | Page::Reading
         ) {
             self.main.update(cx, |_, w, cx| {
                 self.shell.update(cx, |s, cx| s.hide_keys(w, cx));
@@ -604,6 +638,7 @@ impl Lab {
         let Some(engine) = pane.settings.as_ref().and_then(|p| p.read.engine) else {
             return;
         };
+        let catalog = pane.settings.as_ref().unwrap().read.catalog(engine);
         let request = self.shell.update(cx, |s, cx| {
             s.inputs.request += 1;
             s.inputs.loading = Some(engine);
@@ -613,8 +648,7 @@ impl Lab {
         });
         let bus = self.bus.clone();
         std::thread::spawn(move || {
-            let result = engine
-                .backend(false)
+            let result = catalog
                 .list_voices()
                 .map_err(|_| tr("无法加载音色列表，请刷新重试").to_owned());
             let _ = bus.try_send(Event::Inputs(Action::Voices(request, engine, result)));
@@ -659,6 +693,7 @@ impl Lab {
                 })
             }
             Blur => self.leave_controls(cx)?,
+            PreviewVoice if idle && pane.page == Page::Reading => self.preview_voice(cx)?,
             RefreshVoices if idle => self.load_voices(cx),
             Voices(request, engine, result)
                 if pane.accepts(Page::Reading, request) && pane.loading == Some(engine) =>

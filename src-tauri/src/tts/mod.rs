@@ -32,8 +32,9 @@ pub mod volcengine;
 
 mod piece;
 mod read_session;
-mod text_stage;
 pub(crate) mod reading;
+mod seed_model;
+mod text_stage;
 use crate::{llm, ui_locale};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

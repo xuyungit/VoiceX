@@ -54,6 +54,7 @@ impl Shell {
             Page::Rules,
             Page::Recognition,
             Page::Polish,
+            Page::Reading,
         ] {
             if self.draft_mut(page).is_some_and(|draft| draft.clean()) {
                 self.leave_form(page);
@@ -67,6 +68,7 @@ impl Shell {
             Page::Dictionary => self.dictionary.as_mut().map(|f| &mut f.save),
             Page::Rules => self.rules.as_mut().map(|f| &mut f.save),
             Page::Recognition => self.asr_form.as_mut().map(|f| &mut f.save),
+            Page::Reading => self.speech_form.as_mut().map(|f| &mut f.save),
             Page::Polish => self.polish_form.as_mut().map(|f| &mut f.save),
             _ => None,
         }
@@ -76,6 +78,7 @@ impl Shell {
             Page::Dictionary => self.dictionary.as_ref()?.save.error.as_deref(),
             Page::Rules => self.rules.as_ref()?.save.error.as_deref(),
             Page::Recognition => self.asr_form.as_ref()?.save.error.as_deref(),
+            Page::Reading => self.speech_form.as_ref()?.save.error.as_deref(),
             Page::Polish => self.polish_form.as_ref()?.save.error.as_deref(),
             _ => None,
         }
@@ -110,6 +113,9 @@ impl Shell {
             Page::Dictionary => Some(Edit::Dictionary(self.dictionary.as_ref()?.words.clone())),
             Page::Rules => Some(Edit::Rules(self.rules.as_ref()?.change(cx))),
             Page::Recognition => Some(Edit::Asr(self.asr_form.as_ref()?.change(cx))),
+            Page::Reading => Some(Edit::Speech(Box::new(
+                self.speech_form.as_ref()?.change(cx),
+            ))),
             Page::Polish => Some(Edit::Polish(Box::new(
                 self.polish_form.as_ref()?.change(cx),
             ))),
@@ -134,6 +140,9 @@ impl Shell {
                         self.asr_form = None;
                     }
                 }
+            }
+            Page::Reading if self.speech_form.as_ref().is_some_and(|f| f.save.clean()) => {
+                self.speech_form = None
             }
             Page::Polish => {
                 if let Some(f) = &mut self.polish_form {
@@ -172,6 +181,14 @@ impl Shell {
                     if let Some(f) = &mut self.asr_form {
                         f.saved(&settings.asr, w, cx);
                     }
+                }
+                Page::Reading => {
+                    if let Some(f) = &self.speech_form
+                        && let Some(saved) = settings.read.has_key
+                    {
+                        f.key.reset(saved, w, cx);
+                    }
+                    self.voice_pickers = None;
                 }
                 Page::Polish => {
                     if let Some(f) = &mut self.polish_form {

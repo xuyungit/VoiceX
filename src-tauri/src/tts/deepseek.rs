@@ -75,7 +75,7 @@ impl CloudProvider for DeepSeekBackend {
             "failed to spawn playback",
             move |rx, token, read| cloud_playback::run_pcm(rx, device_rate, gain, token, read),
         )?;
-        tauri::async_runtime::spawn(async move {
+        crate::tts::runtime::spawn(async move {
             for piece in pieces.iter() {
                 let Some(piece_tx) = CloudRead::open_piece(&tx, &token) else {
                     break;
@@ -92,7 +92,7 @@ impl CloudProvider for DeepSeekBackend {
     }
 }
 
-async fn stream_piece(
+pub(super) async fn stream_piece(
     key: &str,
     voice: &str,
     text: &str,

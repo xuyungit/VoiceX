@@ -11,7 +11,7 @@ use llm::LLMApiMode;
 pub use llm::OpenAiServiceTier;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashSet},
     sync::LazyLock,
 };
 pub(crate) static DEFAULT_PROMPTS: LazyLock<BTreeMap<String, BTreeMap<String, String>>> =
@@ -73,30 +73,9 @@ pub enum Detail {
     Standard,
     Detailed,
 }
-pub const DEFAULT_RESOURCE_ID: &str = "seed-tts-2.0";
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum SeedTtsModel {
-    #[serde(rename = "seed-tts-2.0")]
-    V2,
-    #[default]
-    #[serde(rename = "doubao-seed-tts-3.0")]
-    V3,
-}
-impl SeedTtsModel {
-    // Public voice tables: /docs/doubao-voice/tone-list-3 (2.0) and
-    // /docs/doubao-voice/voice-list-3-0-1 (3.0) on docs.volcengine.com.
-    fn speakers(self) -> &'static [[&'static str; 3]] {
-        static CATALOG: LazyLock<HashMap<SeedTtsModel, Vec<[&str; 3]>>> = LazyLock::new(|| {
-            serde_json::from_str(include_str!("../../../../src/shared/volcTtsVoices.json"))
-                .expect("bundled Seed-TTS voices must be valid")
-        });
-        &CATALOG[&self]
-    }
-
-    pub fn default_speaker(self) -> &'static str {
-        self.speakers()[0][0]
-    }
-}
+#[path = "../../../../src-tauri/src/tts/seed_model.rs"]
+pub mod seed_model;
+pub use seed_model::{SeedTtsModel, DEFAULT_RESOURCE_ID};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

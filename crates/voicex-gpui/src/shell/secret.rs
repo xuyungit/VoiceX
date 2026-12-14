@@ -156,6 +156,9 @@ impl Shell {
         if let Some(f) = &self.asr_form {
             f.hide_keys(w, cx);
         }
+        if let Some(f) = &self.speech_form {
+            f.key.hide(w, cx);
+        }
         if let Some(f) = &self.polish_form {
             f.hide_keys(w, cx);
         }

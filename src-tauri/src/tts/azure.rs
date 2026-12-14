@@ -22,8 +22,8 @@ use futures_util::StreamExt;
 
 use super::cloud_backend::{CloudProvider, CloudRead, ReadSlot};
 use super::cloud_playback;
+use super::piece::{collect_piece, require_api_key, PieceSink, RENDER_SAMPLE_RATE};
 use super::playback::{negotiate_sample_rate_among, prebuffer_samples};
-use super::render::{collect_piece, require_api_key, PieceSink, RENDER_SAMPLE_RATE};
 use super::{
     cloud_http_client, piece_limit_for, retry_cloud_stream, split_for_backend, CancelToken,
     CloudStreamError, TtsError, TtsRequest, TtsVoice,
@@ -97,7 +97,7 @@ pub struct AzureConfig {
 }
 
 impl AzureConfig {
-    pub fn from_settings(settings: &crate::commands::settings::AppSettings) -> Self {
+    pub fn from_settings(settings: &crate::tts::AppSettings) -> Self {
         Self {
             api_key: settings.azure_tts_api_key.clone(),
             region: settings.azure_tts_region.clone(),
@@ -252,7 +252,7 @@ impl CloudProvider for AzureBackend {
 
         let client = cloud_http_client().map_err(TtsError::Backend)?;
         let tx = cloud_playback::start_mp3(&read, &token, sample_rate, gain, prebuffer)?;
-        tauri::async_runtime::spawn(async move {
+        crate::tts::runtime::spawn(async move {
             for piece in pieces.iter() {
                 let Some(piece_tx) = CloudRead::open_piece(&tx, &token) else {
                     break;
@@ -582,7 +582,7 @@ mod tests {
         });
 
         let started = Instant::now();
-        let outcome = tauri::async_runtime::block_on(stream_audio(
+        let outcome = crate::tts::runtime::block_on(stream_audio(
             &cloud_http_client().unwrap(),
             &config,
             &Synthesis {
@@ -639,7 +639,7 @@ mod tests {
             // Drained on a thread so a slow reader cannot stall the sender.
             let drain = thread::spawn(move || rx.iter().count());
 
-            let outcome = tauri::async_runtime::block_on(stream_audio(
+            let outcome = crate::tts::runtime::block_on(stream_audio(
                 &cloud_http_client().unwrap(),
                 &config,
                 &Synthesis {

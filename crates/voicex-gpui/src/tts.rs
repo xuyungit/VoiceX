@@ -1,5 +1,6 @@
 //! Shared VoiceX speech backends. Only the asynchronous runtime is host-specific.
 #![allow(dead_code)]
+use voicex_core::settings::seed_model;
 use voicex_core::{settings::AppSettings, storage::TtsCounters};
 include!("../../../src-tauri/src/tts/backend.rs");
 
@@ -40,3 +41,48 @@ pub mod text_stage;
 use crate::runtime;
 pub use voicex_core::settings::Detail;
 use voicex_core::{llm, ui_locale};
+
+#[path = "../../../src-tauri/src/tts/aliyun.rs"]
+pub mod aliyun;
+#[path = "../../../src-tauri/src/tts/azure.rs"]
+pub mod azure;
+#[path = "../../../src-tauri/src/tts/controller/voice.rs"]
+pub mod controller;
+#[path = "../../../src-tauri/src/tts/deepseek.rs"]
+pub mod deepseek;
+#[path = "../../../src-tauri/src/tts/mimo.rs"]
+pub mod mimo;
+#[path = "../../../src-tauri/src/tts/volcengine.rs"]
+pub mod volcengine;
+
+#[cfg(all(test, feature = "provider-audit"))]
+pub(crate) async fn probe_pcm(
+    s: &AppSettings,
+    request: &TtsRequest,
+    token: &CancelToken,
+) -> Result<Vec<f32>, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let voice = request.voice.as_deref().ok_or("missing voice")?;
+    if s.tts_provider_type == controller::PROVIDER_DEEPSEEK {
+        deepseek::stream_piece(&s.llm_deepseek_api_key, voice, &request.text, &tx, token).await?;
+    } else {
+        let body = mimo::build_body(&request.text, voice, "");
+        mimo::stream_audio(
+            &cloud_http_client()?,
+            &s.mimo_tts_api_key,
+            &body,
+            &tx,
+            token,
+        )
+        .await?;
+    }
+    drop(tx);
+    let mut pcm = Vec::new();
+    let mut converter = cloud_playback::PcmConverter::new();
+    let mut part = Vec::new();
+    for bytes in rx {
+        converter.process(&bytes, &mut part);
+        pcm.extend_from_slice(&part);
+    }
+    Ok(pcm)
+}
