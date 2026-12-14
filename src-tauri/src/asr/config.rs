@@ -12,11 +12,17 @@ fn dictionary_enabled(settings: &crate::asr::AppSettings) -> bool {
     dictionary_preference(settings, provider).unwrap_or(false)
 }
 
+pub(super) fn dictionary_channel(provider: &str) -> Option<&'static str> {
+    DICTIONARY_POLICIES
+        .get(provider)
+        .map(|policy| policy.channel.as_str())
+}
+
 pub(crate) fn dictionary_preference(
     settings: &crate::asr::AppSettings,
     provider: &str,
 ) -> Option<bool> {
-    if DICTIONARY_POLICIES.get(provider)?.channel == "unsupported" {
+    if dictionary_channel(provider)? == "unsupported" {
         return None;
     }
     Some(

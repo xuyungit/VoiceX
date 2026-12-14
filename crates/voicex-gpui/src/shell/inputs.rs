@@ -580,7 +580,7 @@ pub(super) fn reset_secret(
     });
 }
 
-fn menu_label(name: &str) -> PopupMenuItem {
+pub(super) fn menu_label(name: &str) -> PopupMenuItem {
     let title = name.to_string();
     PopupMenuItem::element(move |_, _| div().text_size(px(FONT)).child(title.clone()))
         .accessibility_label(name.to_string())

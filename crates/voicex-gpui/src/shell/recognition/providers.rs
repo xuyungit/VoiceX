@@ -1,10 +1,12 @@
 use super::*;
 use crate::asr::local::{self, Action, Phase};
 use asr::providers::{Kind, Profile};
+use gpui_kit::component::input::{NumberInput, Textarea, TextareaState};
 use std::collections::BTreeMap;
 
 pub(super) struct Fields {
     pub profile: Profile,
+    prompt: Option<Entity<TextareaState>>,
     models: Option<Result<Vec<local::ModelStatus>, String>>,
     removal: Option<String>,
     fields: BTreeMap<&'static str, Entity<InputState>>,
@@ -15,6 +17,27 @@ fn profile(p: &Preferences, e: Engine) -> &Profile {
         .find(|v| v.engine == e)
         .expect("known ASR service")
 }
+fn editable(engine: Engine, id: &str, kind: Kind) -> bool {
+    id == "google_stt_location"
+        || id == "funasr_ws_url"
+        || (matches!(kind, Kind::Model(..)) && !engine.local() && engine != Engine::Tencent)
+}
+
+fn presets(p: &Profile, id: &str, kind: Kind) -> Vec<(String, String)> {
+    if id == "funasr_ws_url" {
+        return [Region::Beijing, Region::Singapore]
+            .into_iter()
+            .map(|r| {
+                (
+                    r.title().to_string(),
+                    r.url().replace("/realtime", "/inference"),
+                )
+            })
+            .collect();
+    }
+    p.choices(kind)
+}
+
 impl Fields {
     pub fn new(
         service: Service,
@@ -27,12 +50,56 @@ impl Fields {
         };
         let profile = profile(p, engine).clone();
         let mut fields = BTreeMap::new();
+        let mut prompt = None;
         for f in engine.fields() {
             let field = match f.kind {
-                Kind::Secret => secret(profile.saved.contains(&f.id), w, cx),
-                Kind::Text | Kind::Address => {
-                    cx.new(|cx| InputState::new(w, cx).default_value(profile.values[f.id].clone()))
+                Kind::Prompt => {
+                    let state = cx.new(|cx| {
+                        TextareaState::new(w, cx)
+                            .auto_grow(3, 6)
+                            .default_value(profile.values[f.id].clone())
+                    });
+                    cx.subscribe_in(&state, w, |s, i, e: &InputEvent, _, cx| {
+                        if s.inputs.page != Page::Recognition {
+                            return;
+                        }
+                        let Some(form) = &mut s.asr_form else { return };
+                        if form.other.as_ref().and_then(|o| o.prompt.as_ref()) != Some(i) {
+                            return;
+                        }
+                        if matches!(e, InputEvent::Change) {
+                            form.invalidate();
+                        }
+                        s.editor_event(e, true, cx);
+                    })
+                    .detach();
+                    prompt = Some(state);
+                    continue;
                 }
+                Kind::Secret => secret(profile.saved.contains(&f.id), w, cx),
+                k if matches!(k, Kind::Text | Kind::Address) || editable(engine, f.id, k) => cx
+                    .new(|cx| {
+                        let state =
+                            InputState::new(w, cx).default_value(profile.values[f.id].clone());
+                        match f.id {
+                            "soniox_max_endpoint_delay_ms" => state
+                                .placeholder("服务默认值")
+                                .min(500.)
+                                .max(3000.)
+                                .step(100.),
+                            "google_stt_phrase_boost" => state.min(0.).max(20.).step(1.),
+                            "coli_asr_interval_ms" => state.min(200.).max(5000.).step(100.),
+                            "google_stt_language_code" => state.placeholder("cmn-Hans-CN, en-US"),
+                            "google_stt_project_id" => state.placeholder("例如 my-project-123456"),
+                            "elevenlabs_language" => state.placeholder("留空表示 auto"),
+                            "cohere_language" => state.placeholder("zh"),
+                            "funasr_language" => state.placeholder("留空自动检测"),
+                            "openai_asr_language" | "soniox_language" => {
+                                state.placeholder("zh, en")
+                            }
+                            _ => state,
+                        }
+                    }),
                 _ => continue,
             };
             cx.subscribe_in(&field, w, move |s, i, event: &InputEvent, w, cx| {
@@ -45,6 +112,13 @@ impl Fields {
                 }
                 if matches!(event, InputEvent::Change) {
                     form.invalidate();
+                    if matches!(f.kind, Kind::Model(..)) {
+                        form.other
+                            .as_mut()
+                            .unwrap()
+                            .profile
+                            .choose(f.id, i.read(cx).value().to_string());
+                    }
                     if f.kind == Kind::Address {
                         let p = &s.inputs.settings.as_ref().unwrap().asr;
                         form.other.as_mut().unwrap().saved(p, w, cx);
@@ -65,6 +139,7 @@ impl Fields {
         }
         Some(Self {
             profile,
+            prompt,
             fields,
             models: None,
             removal: None,
@@ -101,11 +176,100 @@ impl Fields {
     }
     pub fn draft(&self, cx: &App) -> Profile {
         let mut p = self.profile.clone();
+        if let Some(text) = &self.prompt {
+            p.values
+                .insert("openai_asr_prompt", text.read(cx).value().to_string());
+        }
         for (&id, state) in &self.fields {
             p.values.insert(id, state.read(cx).value().to_string());
         }
         p
     }
+    // Programmatic changes do not emit InputEvent::Change. Keep the editable
+    // field, the mode-dependent controls and the saved-key hint consistent.
+    fn choose(
+        &mut self,
+        id: &'static str,
+        value: String,
+        prefs: &Preferences,
+        w: &mut Window,
+        cx: &mut Context<Shell>,
+    ) {
+        self.profile.choose(id, value);
+        let update = if id == "openai_asr_mode" {
+            "openai_asr_model"
+        } else {
+            id
+        };
+        if let Some(field) = self.fields.get(update) {
+            field.update(cx, |input, cx| {
+                input.set_value(self.profile.values[update].clone(), w, cx)
+            });
+        }
+        if id == "funasr_ws_url" {
+            self.saved(prefs, w, cx);
+        }
+    }
+    fn editable_choice(
+        &self,
+        id: &'static str,
+        kind: Kind,
+        locked: bool,
+        cx: &Context<Shell>,
+    ) -> Div {
+        let state = &self.fields[id];
+        let current = state.read(cx).value();
+        let shell = cx.entity().downgrade();
+        let options = presets(&self.profile, id, kind);
+        let field = state.clone();
+        let trigger = Button::new(id)
+            .ghost()
+            .compact()
+            .size(px(20.))
+            .disabled(locked)
+            .accessibility_label("显示可选项")
+            .icon(Icon::new(gpui_kit::component::IconName::ChevronDown).small())
+            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |mut menu, _, _| {
+                for (label, value) in &options {
+                    let handle = shell.clone();
+                    let value = value.clone();
+                    let entity = field.clone();
+                    menu = menu.item(
+                        inputs::menu_label(label)
+                            .checked(value == current.as_str())
+                            .on_click(move |_, w, cx| {
+                                let _ = handle.update(cx, |s, cx| {
+                                    let Some(form) = s.asr_form.as_mut() else {
+                                        return;
+                                    };
+                                    let Some(other) = form.other.as_mut() else {
+                                        return;
+                                    };
+                                    if other.fields.get(id) != Some(&entity)
+                                        || entity.read(cx).value().as_str() == value
+                                    {
+                                        return;
+                                    }
+                                    other.choose(
+                                        id,
+                                        value.clone(),
+                                        &s.inputs.settings.as_ref().unwrap().asr,
+                                        w,
+                                        cx,
+                                    );
+                                    form.invalidate();
+                                    s.commit_choice(cx);
+                                });
+                            }),
+                    );
+                }
+                menu.scrollable(true).max_h(px(280.)).min_w(px(FIELD_WIDTH))
+            });
+        div()
+            .w(px(FIELD_WIDTH))
+            .child(input(state).disabled(locked).suffix(trigger))
+    }
+
     pub fn configuration(&self, locked: bool, cx: &Context<Shell>) -> Div {
         let p = &self.profile;
         let mut body = panel(cx);
@@ -117,8 +281,40 @@ impl Fields {
             .enumerate()
         {
             let id = f.id;
-            let row = setting(cx, f.title, f.help, index > 0);
+            let locked = locked || p.disabled(f);
+            let title = match id {
+                "openai_asr_model" if p.realtime() => "实时识别模型",
+                "gemini_model" if p.realtime() => "录音结束后的精修模型",
+                "openai_asr_model" | "gemini_model" => "Batch 转写模型",
+                _ => f.title,
+            };
+            let row = setting(cx, title, f.help, index > 0);
             let row = match f.kind {
+                Kind::Prompt => row.flex_col().items_start().gap_2().child(
+                    Textarea::new(self.prompt.as_ref().unwrap())
+                        .text_size(px(FONT))
+                        .w_full()
+                        .disabled(locked),
+                ),
+                k if editable(p.engine, id, k) => {
+                    row.child(self.editable_choice(id, k, locked, cx))
+                }
+                _ if matches!(
+                    id,
+                    "google_stt_phrase_boost"
+                        | "soniox_max_endpoint_delay_ms"
+                        | "coli_asr_interval_ms"
+                ) =>
+                {
+                    row.child(
+                        div().w(px(FIELD_WIDTH)).child(
+                            NumberInput::new(&self.fields[id])
+                                .disabled(locked)
+                                .text_size(px(FONT))
+                                .h(px(28.)),
+                        ),
+                    )
+                }
                 Kind::Secret | Kind::Text | Kind::Address => {
                     let edit = input(&self.fields[id]).disabled(locked);
                     row.child(div().w(px(FIELD_WIDTH)).child(if f.kind == Kind::Secret {
@@ -153,11 +349,17 @@ impl Fields {
                         locked,
                         options.into_iter().map(|(name, v)| (name, (id, v))),
                         (id, current.clone()),
-                        |s, (key, value), _, _| {
+                        |s, (key, value), w, cx| {
                             if let Some(form) = &mut s.asr_form {
                                 form.invalidate();
                                 if let Some(o) = &mut form.other {
-                                    o.profile.choose(key, value);
+                                    o.choose(
+                                        key,
+                                        value,
+                                        &s.inputs.settings.as_ref().unwrap().asr,
+                                        w,
+                                        cx,
+                                    );
                                 }
                             }
                         },
@@ -166,6 +368,42 @@ impl Fields {
                 }
             };
             body = body.child(row);
+            if id == "funasr_model"
+                && let Some((context, hotword)) = asr::models::funasr_capabilities(&p.values[id])
+            {
+                let supported = |v| if v { "支持" } else { "不支持" };
+                body = body.child(
+                    setting(
+                        cx,
+                        "模型能力",
+                        "上下文用于传递用户词典。热词指服务端词表能力，当前未接入在线词表管理。",
+                        true,
+                    )
+                    .child(hint(
+                        cx,
+                        format!(
+                            "上下文增强 {} · 热词 {}",
+                            supported(context),
+                            supported(hotword)
+                        ),
+                    )),
+                );
+            }
+            if id == "openai_asr_model" && p.realtime() && p.values[id] == "gpt-transcribe" {
+                body = body.child(
+                    hint(
+                        cx,
+                        "此模型在录音提交后出字；实时出字请选 gpt-live-transcribe。",
+                    )
+                    .pb_2(),
+                );
+            }
+        }
+        if p.engine == Engine::Baidu {
+            body = body.child(
+                setting(cx, "模型", "当前使用的百度语音识别模型。", true)
+                    .child(hint(cx, asr::models::default_model("baidu"))),
+            );
         }
         let note = match p.engine {
             Engine::DeepSeek => "与大语言模型中的 DeepSeek 共用 API Key。录音结束后整段识别。",
@@ -181,7 +419,7 @@ impl Fields {
             }
             _ => "批处理与精修使用整段音频，精修完成后只回填一次。",
         };
-        let mut section = group(p.engine.label(), body.child(hint(cx, note).py_2()));
+        let mut section = group(p.engine.title(), body.child(hint(cx, note).py_2()));
         if matches!(p.engine, Engine::Transcribe | Engine::QwenLocal) {
             section = section.child(self.management(locked, cx));
         }

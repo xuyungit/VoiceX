@@ -4,38 +4,55 @@ use super::{AppSettings, AsrConfig, AsrPhase, managed_models, models, transcribe
 use std::collections::BTreeMap;
 
 macro_rules! engines {
-    ($($variant:ident => ($key:literal, $label:literal)),+ $(,)?) => {
+    ($($variant:ident => ($key:literal, $label:literal, $title:literal)),+ $(,)?) => {
         #[derive(Clone,Copy,Debug,PartialEq,Eq)]
         pub enum Engine { $($variant),+ }
         impl Engine {
             pub const ALL: &'static [Self] = &[$(Self::$variant),+];
             pub fn id(self)-> &'static str { match self { $(Self::$variant => $key),+ } }
             pub fn label(self)-> &'static str { match self { $(Self::$variant => $label),+ } }
+            pub fn title(self)-> &'static str { match self { $(Self::$variant => $title),+ } }
             pub fn from_id(id:&str)->Option<Self> { match id { $($key => Some(Self::$variant),)+ _=>None } }
         }
     };
 }
 engines! {
-    Fun => ("funasr", "Fun-ASR (阿里云)"),
-    Google => ("google", "Google Cloud STT"),
-    Gemini => ("gemini", "Gemini"),
-    OpenAI => ("openai","OpenAI"),
-    Eleven => ("elevenlabs","ElevenLabs"),
-    Soniox => ("soniox","Soniox"),
-    Tencent => ("tencent","腾讯云语音识别"),
-    Baidu => ("baidu","百度 ASR"),
-    Cohere => ("cohere","Cohere"),
-    Step => ("stepaudio","StepAudio (阶跃星辰)"),
-    Mimo => ("mimo","MiMo (小米)"),
-    DeepSeek => ("deepseek","DeepSeek ASR"),
-    Transcribe => ("transcribe-local","本地识别 (transcribe.cpp)"),
-    QwenLocal => ("qwen-local","Qwen3-ASR 本地 (Apple Silicon)"),
-    Coli => ("coli","coli 本地识别"),
+    Google => ("google", "Google Cloud Speech-to-Text V2", "Google Cloud 配置"),
+    Fun => ("funasr", "Fun-ASR Realtime", "Fun-ASR 实时配置"),
+    Gemini => ("gemini", "Google Gemini", "Gemini 配置"),
+    Cohere => ("cohere", "Cohere Audio Transcription", "Cohere Batch 配置"),
+    OpenAI => ("openai", "OpenAI Audio Transcription", "OpenAI 配置"),
+    Eleven => ("elevenlabs", "ElevenLabs Speech to Text", "ElevenLabs 配置"),
+    Soniox => ("soniox", "Soniox Real-Time STT", "Soniox 实时配置"),
+    Step => ("stepaudio", "StepAudio", "StepAudio Batch 配置"),
+    Mimo => ("mimo", "小米 MiMo ASR", "小米 MiMo Batch 配置"),
+    DeepSeek => ("deepseek", "DeepSeek 语音识别", "DeepSeek Batch 配置"),
+    Baidu => ("baidu", "百度语音识别", "百度语音识别配置"),
+    Tencent => ("tencent", "腾讯云语音识别", "腾讯云实时语音识别设置"),
+    QwenLocal => ("qwen-local", "Qwen3-ASR（本地）", "Qwen3-ASR 本地配置"),
+    Transcribe => ("transcribe-local", "本地模型（transcribe.cpp）", "本地模型（transcribe.cpp）配置"),
+    Coli => ("coli", "本地离线 ASR (coli)", "本地 coli 配置"),
 }
+
+const LOCAL_LANGUAGES: &[(&str, &str)] = &[
+    ("Chinese", "中文（推荐）"),
+    ("English", "英文"),
+    ("", "自动检测（不推荐，会英文漂移）"),
+];
+const AUTO: (&str, &str) = ("auto", "自动检测");
+const ZH: (&str, &str) = ("zh", "中文");
+const EN: (&str, &str) = ("en", "英文");
+const COLI_MODES: &[(&str, &str)] = &[("true", MODES[0].1), ("false", MODES[1].1)];
+const MODES: &[(&str, &str)] = &[
+    ("realtime", "Realtime 实时流式"),
+    ("batch", "Batch 整段上传"),
+];
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
     Secret,
     Text,
+    Prompt,
     Address,
     Toggle,
     Mode,
@@ -70,7 +87,7 @@ macro_rules! key {
     ($key:ident) => {
         field!(
             $key,
-            "API Key",
+            "API 凭证",
             Kind::Secret,
             "只保存在 Lab 本机设置中。留空沿用当前服务已保存的密钥。"
         )
@@ -87,10 +104,10 @@ macro_rules! language {
     };
 }
 macro_rules! url {
-    ($key:ident) => {
+    ($key:ident, $title:literal) => {
         field!(
             $key,
-            "服务地址",
+            $title,
             Kind::Address,
             "更换地址后需重新输入密钥。请勿在地址内填写凭证。"
         )
@@ -126,24 +143,51 @@ macro_rules! refine {
         )
     };
 }
+
+fn model_label(provider: &str, id: &str) -> String {
+    let (note, legacy) = models::option_details(provider, id);
+    let detail = match note {
+        Some("modelLive") => "边说边出字",
+        Some("modelCommitted") => "录音提交后转写",
+        Some("modelAliasV5") => "自动指向 v5",
+        Some("modelGemini31EarliestShutdown") => "最早 2027-05-07 停用",
+        Some("modelGemini4LiveCandidate") => "实验，通常停录后出字",
+        Some("modelTencentHunyuan") => "混元 ASR",
+        Some("modelTencentChineseEnglish") => "中英大模型 2.0",
+        Some("modelArabic") => "阿拉伯语／英语",
+        _ => "",
+    };
+    [id, detail, if legacy { "旧版本" } else { "" }]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 impl Engine {
     pub fn local(self) -> bool {
         matches!(self, Self::QwenLocal | Self::Transcribe | Self::Coli)
+    }
+    pub fn dictionary_hint(self) -> &'static str {
+        match super::config::dictionary_channel(self.id()) {
+            Some("native") => "使用服务原生的热词 / 短语提示。",
+            Some("context") => "通过上下文传递词典，是否生效取决于所选模型。",
+            Some("mixed") => {
+                "按所选模型使用原生热词参数或提示词。实时、批处理与录音后精修共用此开关。"
+            }
+            Some("batch") => "仅在批处理和录音后精修时发送 keyterms，实时阶段不发送。",
+            Some("prompt") => "通过提示词传递词典，可能出现过度匹配。最多使用前 60 条。",
+            _ => "当前接入没有传递 ASR 词典。",
+        }
     }
     pub fn fields(self) -> &'static [Field] {
         use Kind::*;
         match self {
             Self::Fun => &[
                 key!(funasr_api_key),
-                url!(funasr_ws_url),
-                model!(funasr_model, "实时识别模型", "funasr", "realtime"),
+                url!(funasr_ws_url, "服务地址"),
+                model!(funasr_model, "模型", "funasr", "realtime"),
                 language!(funasr_language),
-                field!(
-                    enable_asr_context,
-                    "识别历史上下文",
-                    Toggle,
-                    "启用时可将最近三条 Lab 听写作为识别上下文。"
-                ),
             ],
             Self::Google => &[
                 field!(
@@ -160,38 +204,41 @@ impl Engine {
                 ),
                 field!(
                     google_stt_location,
-                    "服务地域",
+                    "区域",
                     List(&[
-                        ("us", "美国"),
-                        ("eu", "欧洲"),
-                        ("asia-southeast1", "新加坡"),
-                        ("asia-northeast1", "东京"),
-                        ("asia-south1", "孟买"),
-                        ("europe-west2", "伦敦"),
-                        ("europe-west3", "法兰克福"),
-                        ("northamerica-northeast1", "蒙特利尔")
+                        ("us", "us (Multi-region)"),
+                        ("eu", "eu (Multi-region)"),
+                        ("asia-southeast1", "asia-southeast1 (Singapore)"),
+                        ("asia-northeast1", "asia-northeast1 (Tokyo)"),
+                        ("asia-south1", "asia-south1 (Mumbai) [Preview]"),
+                        ("europe-west2", "europe-west2 (London) [Preview]"),
+                        ("europe-west3", "europe-west3 (Frankfurt) [Preview]"),
+                        (
+                            "northamerica-northeast1",
+                            "northamerica-northeast1 (Montreal) [Preview]"
+                        )
                     ]),
                     "Google Cloud STT V2 使用的识别地域。"
                 ),
                 field!(
                     google_stt_language_code,
-                    "识别语言",
+                    "语言",
                     Text,
                     "多个语言用逗号分隔，例如 cmn-Hans-CN, en-US。"
                 ),
                 field!(
                     google_stt_endpointing,
-                    "断句策略",
+                    "断句灵敏度",
                     List(&[
-                        ("supershort", "极短"),
-                        ("short", "短"),
-                        ("standard", "标准")
+                        ("supershort", "Supershort - 出字最快，断句更激进"),
+                        ("short", "Short - 较快出字，断句适中"),
+                        ("standard", "Standard - 标准断句")
                     ]),
                     "停顿越短越快断句。"
                 ),
                 field!(
                     google_stt_phrase_boost,
-                    "热词权重",
+                    "热词增强",
                     Text,
                     "数值范围 0 到 20。"
                 ),
@@ -202,18 +249,22 @@ impl Engine {
                 model!(gemini_live_model, "实时识别模型", "gemini-live", "realtime"),
                 refine!(gemini_post_recording_refine),
                 model!(gemini_model, "批处理模型", "gemini", "batch"),
-                language!(gemini_language),
+                field!(
+                    gemini_language,
+                    "语言提示",
+                    List(&[AUTO, ZH, EN, ("zh-en", "中文 + 英文")]),
+                    "可自动检测，也可指定中文、英文或中英双语。"
+                ),
             ],
             Self::OpenAI => &[
                 key!(openai_asr_api_key),
-                url!(openai_asr_base_url),
                 mode!(openai_asr_mode),
                 model!(openai_asr_model, "识别模型", "openai", "auto"),
                 field!(
                     openai_asr_delay,
-                    "出字延迟",
+                    "延迟档位",
                     List(&[
-                        ("", "默认"),
+                        ("", "默认（服务端决定）"),
                         ("minimal", "minimal"),
                         ("low", "low"),
                         ("medium", "medium"),
@@ -223,35 +274,41 @@ impl Engine {
                     "仅支持延迟参数的实时模型生效。"
                 ),
                 refine!(openai_asr_post_recording_refine),
-                model!(openai_asr_refine_model, "精修模型", "openai", "batch"),
+                model!(
+                    openai_asr_refine_model,
+                    "录音结束后的精修模型",
+                    "openai",
+                    "batch"
+                ),
+                url!(openai_asr_base_url, "Base URL"),
                 language!(openai_asr_language),
                 field!(
                     openai_asr_prompt,
-                    "识别提示词",
-                    Text,
+                    "提示词",
+                    Prompt,
                     "补充领域词汇或转写风格。"
                 ),
             ],
             Self::Eleven => &[
                 key!(elevenlabs_api_key),
                 mode!(elevenlabs_recognition_mode),
+                refine!(elevenlabs_post_recording_refine),
                 model!(
                     elevenlabs_realtime_model,
-                    "实时识别模型",
+                    "Realtime 模型",
                     "elevenlabs",
                     "realtime"
                 ),
-                refine!(elevenlabs_post_recording_refine),
-                model!(elevenlabs_batch_model, "批处理模型", "elevenlabs", "batch"),
+                model!(elevenlabs_batch_model, "Batch 模型", "elevenlabs", "batch"),
                 language!(elevenlabs_language),
             ],
             Self::Soniox => &[
                 key!(soniox_api_key),
-                model!(soniox_model, "实时识别模型", "soniox", "realtime"),
+                model!(soniox_model, "模型", "soniox", "realtime"),
                 language!(soniox_language),
                 Field {
                     id: "soniox_max_endpoint_delay_ms",
-                    title: "最大断句延迟 (ms)",
+                    title: "端点检测延迟 (ms)",
                     help: "留空使用服务默认值，或填写 500 到 3000 毫秒。",
                     kind: Text,
                     read: |s| {
@@ -267,7 +324,7 @@ impl Engine {
                                 v.parse()
                                     .ok()
                                     .filter(|n| (500..=3000).contains(n))
-                                    .ok_or("最大断句延迟需在 500 到 3000 毫秒之间")?,
+                                    .ok_or("端点检测延迟需在 500 到 3000 毫秒之间")?,
                             )
                         };
                         Ok(())
@@ -293,35 +350,50 @@ impl Engine {
                     Secret,
                     "与 Secret ID 配套的密钥。"
                 ),
-                model!(tencent_asr_model, "实时识别模型", "tencent", "realtime"),
+                model!(tencent_asr_model, "模型", "tencent", "realtime"),
             ],
             Self::Baidu => &[key!(baidu_api_key)],
             Self::Cohere => &[
                 key!(cohere_api_key),
-                model!(cohere_model, "批处理模型", "cohere", "batch"),
+                model!(cohere_model, "模型", "cohere", "batch"),
                 language!(cohere_language),
             ],
             Self::Step => &[
                 key!(stepaudio_api_key),
-                url!(stepaudio_base_url),
-                model!(stepaudio_model, "批处理模型", "stepaudio", "batch"),
-                language!(stepaudio_language),
+                model!(stepaudio_model, "模型", "stepaudio", "batch"),
+                url!(stepaudio_base_url, "Base URL"),
+                field!(
+                    stepaudio_language,
+                    "语言提示",
+                    List(&[AUTO, ZH, EN, ("", "留空")]),
+                    "可指定中文、英文、自动检测，或留空让服务决定。"
+                ),
             ],
             Self::Mimo => &[
                 key!(mimo_api_key),
-                url!(mimo_base_url),
-                model!(mimo_model, "批处理模型", "mimo", "batch"),
-                language!(mimo_language),
+                model!(mimo_model, "模型", "mimo", "batch"),
+                url!(mimo_base_url, "Base URL"),
+                field!(
+                    mimo_language,
+                    "语言提示",
+                    List(&[AUTO, ZH, EN]),
+                    "指定单一语种或由 MiMo 自动检测。"
+                ),
             ],
             Self::DeepSeek => &[field!(
                 llm_deepseek_api_key,
-                "API Key",
+                "API 凭证",
                 Secret,
                 "与大语言模型设置中的 DeepSeek 共用密钥，修改会同时生效。"
             )],
             Self::QwenLocal => &[
                 model!(qwen_local_model, "本地模型", "qwen-local", "batch"),
-                language!(qwen_local_language),
+                field!(
+                    qwen_local_language,
+                    "强制语种",
+                    List(LOCAL_LANGUAGES),
+                    "指定主要语种。自动检测有时会将中文转写成英文。"
+                ),
             ],
             Self::Transcribe => &[
                 model!(
@@ -330,7 +402,12 @@ impl Engine {
                     "transcribe-local",
                     "batch"
                 ),
-                language!(transcribe_local_language),
+                field!(
+                    transcribe_local_language,
+                    "强制语种",
+                    List(LOCAL_LANGUAGES),
+                    "指定主要语种。自动检测有时会将中文转写成英文。"
+                ),
             ],
             Self::Coli => &[
                 field!(
@@ -346,21 +423,34 @@ impl Engine {
                     "指定本机 SenseVoice 模型文件。"
                 ),
                 field!(
+                    coli_language,
+                    "语言",
+                    List(&[
+                        AUTO,
+                        ("zh", "普通话"),
+                        ("en", "英语"),
+                        ("ja", "日语"),
+                        ("ko", "韩语"),
+                        ("yue", "粤语")
+                    ]),
+                    "仅用于 SenseVoice。指定语言需要 coli 0.0.20 或更新版本。"
+                ),
+                field!(
                     coli_realtime,
-                    "实时识别",
-                    Toggle,
+                    "识别模式",
+                    List(COLI_MODES),
                     "关闭后录音结束时调用本地命令识别。"
                 ),
-                field!(coli_use_vad, "语音活动检测", Toggle, "只识别有语音的片段。"),
+                field!(coli_use_vad, "启用 VAD", Toggle, "只识别有语音的片段。"),
                 field!(
                     coli_asr_interval_ms,
-                    "识别间隔 (ms)",
+                    "流式间隔（ms）",
                     Text,
                     "范围为 200 到 5000 毫秒。"
                 ),
                 field!(
                     coli_final_refinement_mode,
-                    "录后识别",
+                    "录后精修",
                     List(&[
                         ("off", "关闭"),
                         ("sensevoice", "SenseVoice"),
@@ -401,27 +491,29 @@ impl Profile {
             dictionary: super::config::dictionary_preference(s, engine.id()),
         }
     }
-    fn realtime(&self) -> bool {
+    pub fn realtime(&self) -> bool {
         self.engine
             .fields()
             .iter()
             .find(|f| f.kind == Kind::Mode)
             .is_some_and(|f| self.values[f.id] == "realtime")
     }
+    pub fn disabled(&self, field: &Field) -> bool {
+        match field.id {
+            "elevenlabs_post_recording_refine" => !self.realtime(),
+            "coli_final_refinement_mode" => self.values["coli_realtime"] == "false",
+            _ => false,
+        }
+    }
     pub fn visible(&self, field: &Field) -> bool {
         match field.kind {
-            Kind::Refine => self.realtime(),
-            Kind::Model(_, "realtime")
-                if matches!(self.engine, Engine::Gemini | Engine::Eleven) =>
-            {
-                self.realtime()
+            _ if field.id == "coli_use_vad" => self.values["coli_realtime"] == "true",
+            _ if field.id == "coli_asr_interval_ms" => {
+                self.values["coli_realtime"] == "true" && self.values["coli_use_vad"] == "false"
             }
-            Kind::Model(_, "batch")
-                if matches!(
-                    self.engine,
-                    Engine::Gemini | Engine::Eleven | Engine::OpenAI
-                ) =>
-            {
+            Kind::Refine => self.realtime() || self.engine == Engine::Eleven,
+            Kind::Model(_, "realtime") if self.engine == Engine::Gemini => self.realtime(),
+            Kind::Model(_, "batch") if matches!(self.engine, Engine::Gemini | Engine::OpenAI) => {
                 (self.engine != Engine::OpenAI && !self.realtime())
                     || (self.realtime()
                         && self
@@ -439,8 +531,8 @@ impl Profile {
     }
     pub fn choices(&self, kind: Kind) -> Vec<(String, String)> {
         let choices: &[(&str, &str)] = match kind {
-            Kind::Mode => &[("realtime", "实时流式"), ("batch", "录音结束后批量识别")],
-            Kind::Refine => &[("off", "关闭"), ("batch_refine", "批处理精修")],
+            Kind::Mode => MODES,
+            Kind::Refine => &[("off", "关闭"), ("batch_refine", "录后再做 Batch 精修")],
             Kind::List(items) => items,
             Kind::Model("transcribe-local", _) => {
                 return transcribe_models::catalog()
@@ -463,7 +555,7 @@ impl Profile {
                     mode
                 };
                 return models::choices(id, mode)
-                    .map(|id| (id.to_string(), id.to_string()))
+                    .map(|value| (model_label(id, value), value.to_string()))
                     .collect();
             }
             _ => &[],
@@ -475,6 +567,20 @@ impl Profile {
     }
     pub fn choose(&mut self, id: &'static str, value: String) {
         self.values.insert(id, value);
+        if self
+            .engine
+            .fields()
+            .iter()
+            .any(|f| f.kind == Kind::Mode && f.id == id)
+            && !self.realtime()
+            && let Some(f) = self.engine.fields().iter().find(|f| f.kind == Kind::Refine)
+        {
+            self.values.insert(f.id, "off".into());
+        }
+        if id == "coli_realtime" && self.values[id] == "false" {
+            self.values
+                .insert("coli_final_refinement_mode", "off".into());
+        }
         if id == "openai_asr_mode" {
             let mode = &self.values[id];
             if (mode == "realtime"
@@ -682,13 +788,83 @@ mod tests {
                     .iter()
                     .filter(|f| matches!(f.kind, Kind::Model(..)) && p.visible(f))
                     .count(),
-                1
+                if e == Engine::Eleven { 2 } else { 1 }
             );
+            assert_eq!(p.values[refine], "off");
             p.apply(&mut s).unwrap();
             assert_eq!(
                 Preferences::from(&s).route,
                 Route::Provider(e, AsrPipelineMode::Batch)
             );
+        }
+    }
+
+    #[test]
+    fn catalog_explains_live_and_deferred_output_without_changing_ids() {
+        let p = Profile::read(Engine::OpenAI, &AppSettings::default());
+        let options = p.choices(Kind::Model("openai", "realtime"));
+        for (model, note) in [
+            ("gpt-live-transcribe", "边说边出字"),
+            ("gpt-transcribe", "录音提交后转写"),
+        ] {
+            assert!(
+                options
+                    .iter()
+                    .any(|(label, id)| id == model && label.contains(note))
+            );
+        }
+        assert_eq!(
+            models::funasr_capabilities("fun-asr-realtime"),
+            Some((true, true))
+        );
+    }
+
+    #[test]
+    fn language_menus_preserve_provider_specific_codes() {
+        for (engine, id, values) in [
+            (
+                Engine::Gemini,
+                "gemini_language",
+                &["auto", "zh", "en", "zh-en"][..],
+            ),
+            (
+                Engine::Step,
+                "stepaudio_language",
+                &["auto", "zh", "en", ""],
+            ),
+            (Engine::Mimo, "mimo_language", &["auto", "zh", "en"]),
+            (
+                Engine::Coli,
+                "coli_language",
+                &["auto", "zh", "en", "ja", "ko", "yue"],
+            ),
+            (
+                Engine::QwenLocal,
+                "qwen_local_language",
+                &["Chinese", "English", ""],
+            ),
+            (
+                Engine::Transcribe,
+                "transcribe_local_language",
+                &["Chinese", "English", ""],
+            ),
+        ] {
+            let field = engine.fields().iter().find(|f| f.id == id).unwrap();
+            let mut s = AppSettings::default();
+            let p = configured(engine, &s);
+            let choices = p.choices(field.kind);
+            assert!(
+                choices
+                    .iter()
+                    .map(|(_, value)| value.as_str())
+                    .eq(values.iter().copied())
+            );
+            for (_, value) in choices {
+                let mut edit = p.clone();
+                edit.choose(field.id, value.clone());
+                edit.apply(&mut s).unwrap();
+                assert_eq!((field.read)(&s), value);
+            }
         }
     }
 

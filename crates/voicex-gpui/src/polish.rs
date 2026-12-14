@@ -11,12 +11,12 @@ use voicex_core::{
 };
 
 const BUILTINS: [(&str, &str); 6] = [
-    ("volcengine", "火山引擎"),
+    ("volcengine", "火山引擎 (Doubao)"),
     ("openai", "OpenAI"),
-    ("qwen", "千问"),
+    ("qwen", "千问 (Qwen)"),
     ("deepseek", "DeepSeek"),
-    ("gemini", "Gemini"),
-    ("anthropic", "Anthropic"),
+    ("gemini", "Google Gemini"),
+    ("anthropic", "Anthropic (Claude)"),
 ];
 
 #[derive(Clone)]
@@ -89,7 +89,7 @@ impl From<&AppSettings> for Preferences {
         for endpoint in &settings.llm_custom_endpoints {
             add("custom", &endpoint.name, Some(&endpoint.id));
         }
-        add("custom", "新增自定义服务", None);
+        add("custom", "＋ 添加自定义节点…", None);
         Self {
             profiles,
             selected,
@@ -309,6 +309,39 @@ impl Request {
     }
 }
 
+fn describe_probe_error(issue: llm::ProbeError) -> String {
+    let failure = match issue {
+        llm::ProbeError::Timeout => Failure::Timeout,
+        llm::ProbeError::Empty => {
+            return "模型返回了空内容，请检查模型和推理设置".into();
+        }
+        llm::ProbeError::Provider(llm::LLMError::HttpStatus {
+            status: 400,
+            ref body,
+            ..
+        }) if body
+            .to_ascii_lowercase()
+            .contains("credit balance is too low") =>
+        {
+            return "账户余额不足，请检查服务商的账单与额度。".into();
+        }
+        llm::ProbeError::Provider(err) => Failure::from(err),
+    };
+    match failure {
+        Failure::Timeout => "模型响应超时，请重试".into(),
+        Failure::Connection => "无法连接模型服务，请检查服务地址和网络".into(),
+        Failure::Http(code @ (401 | 403)) => {
+            format!("HTTP {code}，请检查密钥和模型访问权限")
+        }
+        Failure::Http(429) => "HTTP 429，请求过于频繁或额度不足".into(),
+        Failure::Http(code) => {
+            format!("模型服务返回 HTTP {code}，请检查服务地址、模型 ID 和请求参数")
+        }
+        Failure::Configuration => "请求配置无效，请检查模型和额外参数".into(),
+        Failure::InvalidReply => "无法解析模型回复，请检查接口协议".into(),
+    }
+}
+
 async fn run(operation: Operation, config: LLMConfig) -> Result<Answer, String> {
     match operation {
         Operation::Models => {
@@ -330,29 +363,7 @@ async fn run(operation: Operation, config: LLMConfig) -> Result<Answer, String> 
                 return Err("请填写服务地址、API Key 和模型 ID".into());
             }
             llm::validate_extra_body(config.extra_body.as_deref())?;
-            let result = llm::probe_provider_with_error(config, |issue| {
-                let failure = match issue {
-                    llm::ProbeError::Timeout => Failure::Timeout,
-                    llm::ProbeError::Empty => {
-                        return "模型返回了空内容，请检查模型和推理设置".into();
-                    }
-                    llm::ProbeError::Provider(err) => Failure::from(err),
-                };
-                match failure {
-                    Failure::Timeout => "模型响应超时，请重试".into(),
-                    Failure::Connection => "无法连接模型服务，请检查服务地址和网络".into(),
-                    Failure::Http(code @ (401 | 403)) => {
-                        format!("HTTP {code}，请检查密钥和模型访问权限")
-                    }
-                    Failure::Http(429) => "HTTP 429，请求过于频繁或额度不足".into(),
-                    Failure::Http(code) => {
-                        format!("模型服务返回 HTTP {code}，请检查服务地址、模型 ID 和请求参数")
-                    }
-                    Failure::Configuration => "请求配置无效，请检查模型和额外参数".into(),
-                    Failure::InvalidReply => "无法解析模型回复，请检查接口协议".into(),
-                }
-            })
-            .await?;
+            let result = llm::probe_provider_with_error(config, describe_probe_error).await?;
             if !result.ok {
                 let reason = result.error_message.as_deref().unwrap_or("模型测试失败");
                 return Err(match result.response_time_ms {
@@ -383,6 +394,21 @@ pub fn notice(reason: Failure, intent: ProcessingIntent) -> String {
 mod tests {
     use super::*;
     use voicex_core::llm::LLMApiMode;
+    #[test]
+    fn low_balance_is_distinct_from_other_bad_requests_and_hides_server_text() {
+        let describe = |body: &str| {
+            describe_probe_error(llm::ProbeError::Provider(llm::LLMError::HttpStatus {
+                status: 400,
+                body: body.into(),
+                retry_after: None,
+            }))
+        };
+        let message = describe("Your credit balance is too low. private details");
+        assert!(message.contains("余额不足"));
+        assert!(!message.contains("private"));
+        assert!(describe("invalid model").contains("HTTP 400"));
+    }
+
     fn change(provider: &str, key: &str) -> Change {
         let mut endpoint = Preferences::from(&AppSettings::default())
             .profiles

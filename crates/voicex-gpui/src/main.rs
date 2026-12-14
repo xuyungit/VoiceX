@@ -19,6 +19,8 @@ mod output;
 #[path = "../../../src-tauri/src/permissions/access.rs"]
 #[allow(dead_code)]
 mod permissions;
+#[cfg(all(test, feature = "provider-audit"))]
+mod provider_audit;
 mod runtime;
 use output as input_host;
 #[path = "../../../src-tauri/src/foreground_app.rs"]

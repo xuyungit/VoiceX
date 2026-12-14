@@ -18,7 +18,7 @@ struct Fields {
     url: Entity<InputState>,
     key: Entity<InputState>,
     name: Entity<InputState>,
-    extra: Entity<InputState>,
+    extra: Entity<TextareaState>,
     search: Entity<InputState>,
     models: Vec<String>,
     expanded: bool,
@@ -41,13 +41,30 @@ impl Fields {
         };
         let name = input("自定义服务名称", if adding { "" } else { &endpoint.name });
         let url = input("https://example.com/v1", &config.base_url);
-        let model = input("输入模型 ID 或刷新列表选择", &config.model_name);
-        let extra = input(
-            "可选，JSON 对象",
-            config.extra_body.as_deref().unwrap_or_default(),
-        );
+        let model = input("选择或输入模型 ID", &config.model_name);
         let search = input("筛选可用模型", "");
-        for field in [&key, &url, &model, &extra, &name] {
+        let extra = cx.new(|cx| {
+            TextareaState::new(w, cx)
+                .auto_grow(3, 6)
+                .default_value(config.extra_body.clone().unwrap_or_default())
+        });
+        cx.subscribe_in(&extra, w, |s, i, e: &InputEvent, _, cx| {
+            if s.inputs.page != Page::Polish {
+                return;
+            }
+            let Some(form) = &mut s.polish_form else {
+                return;
+            };
+            if i != &form.fields.extra {
+                return;
+            }
+            if matches!(e, InputEvent::Change) {
+                form.fields.invalidate(false);
+            }
+            s.editor_event(e, true, cx);
+        })
+        .detach();
+        for field in [&key, &url, &model, &name] {
             cx.subscribe_in(field, w, |s, i, e: &InputEvent, w, cx| {
                 if s.inputs.page != Page::Polish {
                     return;
@@ -56,7 +73,7 @@ impl Fields {
                     return;
                 };
                 let f = &mut form.fields;
-                if ![&f.key, &f.url, &f.model, &f.extra, &f.name].contains(&i) {
+                if ![&f.key, &f.url, &f.model, &f.name].contains(&i) {
                     return;
                 }
                 if matches!(e, InputEvent::Change) {
@@ -246,11 +263,6 @@ impl Form {
 fn line() -> gpui_kit::Div {
     div().w_full().flex().items_center().gap_2()
 }
-fn choice(id: &'static str, title: &'static str, selected: bool) -> Button {
-    Button::new(id)
-        .label(title)
-        .map(|b| if selected { b.primary() } else { b.secondary() })
-}
 impl Shell {
     fn model_options(&self, f: &Fields, busy: bool, cx: &mut Context<Self>) -> Div {
         let query = f.search.read(cx).value().trim().to_lowercase();
@@ -358,6 +370,7 @@ impl Shell {
                     .when_some(f.report.as_ref(), |d, result| {
                         d.child(probe::status(result, cx))
                     })
+                    .child(action("refresh-models", "刷新模型", Operation::Models))
                     .child(
                         action("probe-model", "测试连接", Operation::Probe)
                             .tooltip("使用当前表单发送内置纠错样句，不发送听写记录"),
@@ -390,7 +403,7 @@ impl Shell {
         );
         let field = |input: &Entity<InputState>| {
             div()
-                .w(px(345.))
+                .w(px(inputs::FIELD_WIDTH))
                 .min_w_0()
                 .child(super::inputs::input(input).disabled(busy))
         };
@@ -417,14 +430,14 @@ impl Shell {
                 .child(
                     setting(
                         cx,
-                        "服务名称",
+                        "节点名称",
                         "在服务列表中区分多个自定义服务，仅保存在本机。",
                         true,
                     )
                     .child(field(&f.name)),
                 )
                 .child(
-                    setting(cx, "接口协议", "选择与当前服务地址兼容的请求协议。", true).child(
+                    setting(cx, "API 类型", "选择与当前服务地址兼容的请求协议。", true).child(
                         selection(
                             "llm-mode",
                             busy,
@@ -445,7 +458,7 @@ impl Shell {
             group = group.child(
                 setting(
                     cx,
-                    "服务地址",
+                    "Base URL",
                     "模型服务的 API 根地址。改到其他地址后需要重新输入密钥。",
                     true,
                 )
@@ -464,7 +477,7 @@ impl Shell {
                 div()
                     .flex()
                     .items_center()
-                    .w(px(345.))
+                    .w(px(inputs::FIELD_WIDTH))
                     .gap_2()
                     .child(
                         div().flex_1().min_w_0().child(
@@ -526,53 +539,40 @@ impl Shell {
         {
             group = group.child(hint(cx, "地址已更改，原密钥不会沿用。请重新填写。").pb_2());
         }
+        let models = Button::new("show-models")
+            .ghost()
+            .compact()
+            .size(px(20.))
+            .accessibility_label(if f.expanded {
+                "收起模型列表"
+            } else {
+                "选择模型"
+            })
+            .icon(Icon::new(gpui_kit::component::IconName::ChevronDown).small())
+            .disabled(busy || pending.is_some() || f.endpoint.forget_key)
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.flush_form(cx);
+                if let Some(form) = &mut s.polish_form {
+                    let fields = &mut form.fields;
+                    if fields.models.is_empty() {
+                        fields.load(Operation::Models, &s.bus, cx);
+                    } else {
+                        fields.expanded = !fields.expanded;
+                    }
+                    cx.notify();
+                }
+            }));
         group = group.child(
             setting(
                 cx,
                 "模型名称",
-                "可从列表选择，也可以直接填写服务商提供的模型 ID。",
+                "点击箭头获取或选择模型，也可以直接填写服务商提供的模型 ID。",
                 true,
             )
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .w(px(345.))
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(super::inputs::input(&f.model).disabled(busy)),
-                    )
-                    .when(!f.models.is_empty(), |d| {
-                        d.child(
-                            Button::new("show-models")
-                                .label(if f.expanded {
-                                    "收起".to_owned()
-                                } else {
-                                    format!("{} 个", f.models.len())
-                                })
-                                .small()
-                                .ghost()
-                                .disabled(busy)
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    if let Some(form) = &mut s.polish_form {
-                                        form.fields.expanded = !form.fields.expanded;
-                                        cx.notify();
-                                    }
-                                })),
-                        )
-                    })
-                    .child(action(
-                        "refresh-models",
-                        if f.models.is_empty() {
-                            "获取列表"
-                        } else {
-                            "刷新"
-                        },
-                        Operation::Models,
-                    )),
+                    .w(px(inputs::FIELD_WIDTH))
+                    .child(super::inputs::input(&f.model).disabled(busy).suffix(models)),
             ),
         );
         if c.model_name.chars().count() > 35 {
@@ -596,7 +596,7 @@ impl Shell {
             group = group.child(
                 setting(
                     cx,
-                    "服务等级",
+                    "服务档位",
                     "选择服务端的处理优先级。不同等级可能影响响应时间和费用。",
                     true,
                 )
@@ -668,7 +668,15 @@ impl Shell {
                     "填写 JSON 对象。参数会合并到模型请求中，可能覆盖默认字段。",
                     true,
                 )
-                .child(field(&f.extra)),
+                .flex_col()
+                .items_start()
+                .gap_2()
+                .child(
+                    Textarea::new(&f.extra)
+                        .w_full()
+                        .text_size(px(inputs::FONT))
+                        .disabled(busy),
+                ),
             );
         }
         group = group.child(hint(cx, "密钥明文保存在 Lab 本机库中。离开输入框时自动保存。").py_2());
@@ -751,26 +759,44 @@ impl Shell {
                     .child(
                         div().flex().items_center().gap_2().children(
                             [
-                                ("assistant-prompt", "润色提示词", false),
+                                ("assistant-prompt", "Assistant 提示词", false),
                                 ("translate-prompt", "翻译提示词", true),
                             ]
                             .into_iter()
                             .map(|(id, title, translation)| {
-                                choice(id, title, form.editing_translation == translation)
-                                    .disabled(busy)
-                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                        s.flush_form(cx);
-                                        if let Some(f) = &mut s.polish_form {
-                                            f.editing_translation = translation;
-                                            cx.notify();
-                                        }
-                                    }))
+                                div()
+                                    .border_b_2()
+                                    .border_color(if form.editing_translation == translation {
+                                        cx.theme().primary
+                                    } else {
+                                        cx.theme().group_box
+                                    })
+                                    .child(
+                                        Button::new(id)
+                                            .ghost()
+                                            .child(
+                                                div()
+                                                    .when(
+                                                        form.editing_translation == translation,
+                                                        |d| d.text_color(cx.theme().primary),
+                                                    )
+                                                    .child(title),
+                                            )
+                                            .disabled(busy)
+                                            .on_click(cx.listener(move |s, _, _, cx| {
+                                                s.flush_form(cx);
+                                                if let Some(f) = &mut s.polish_form {
+                                                    f.editing_translation = translation;
+                                                    cx.notify();
+                                                }
+                                            })),
+                                    )
                             }),
                         ),
                     )
                     .child(
                         Button::new("reset-prompt")
-                            .label("恢复默认")
+                            .label("重置当前标签")
                             .ghost()
                             .disabled(busy)
                             .on_click(cx.listener(|s, _, w, cx| {

@@ -110,7 +110,7 @@ impl Form {
             key: secret(p.has_key, w, cx),
             language: cx.new(|cx| {
                 InputState::new(w, cx)
-                    .placeholder("自动检测，如 zh / en")
+                    .placeholder("留空为自动检测，多个语种用逗号分隔")
                     .default_value(p.language.clone())
             }),
         };
@@ -281,7 +281,7 @@ impl Form {
             locked,
             [
                 ("Realtime 实时流式".into(), false),
-                ("Batch 录音结束后批量识别".into(), true),
+                ("Batch 整段上传".into(), true),
             ],
             self.mode == Mode::Batch,
             |s, batch, _, _| {
@@ -377,7 +377,7 @@ impl Form {
             body = body.child(
                 setting(
                     cx,
-                    "批处理模型",
+                    "Batch 模型",
                     "用于整段录音识别或录后精修。列表只显示支持批量转写的模型。",
                     true,
                 )
@@ -612,19 +612,18 @@ impl Shell {
                 )
                 .child(provider),
             )
-            .when_some(
-                form.other.as_ref().and_then(|o| o.profile.dictionary),
-                |d, enabled| {
-                    d.child(toggle(
-                        cx,
-                        "此服务使用热词 / 词典",
-                        "按模型能力使用 Lab 用户词典。测试识别不会附带词典。",
-                        enabled,
-                        locked,
-                        |o, v| o.other.as_mut().unwrap().profile.dictionary = Some(v),
-                    ))
-                },
-            )
+            .when_some(form.other.as_ref(), |d, other| {
+                let enabled = other.profile.dictionary;
+                d.child(toggle(
+                    cx,
+                    "此服务使用热词 / 词典",
+                    "按模型能力使用 Lab 用户词典。测试识别不会附带词典。",
+                    enabled.unwrap_or(false),
+                    locked || enabled.is_none(),
+                    |o, v| o.other.as_mut().unwrap().profile.dictionary = Some(v),
+                ))
+                .child(hint(cx, other.profile.engine.dictionary_hint()).pb_2())
+            })
             .when(form.service == Service::Volcengine, |d| {
                 d.child(form.volc.words(locked, cx))
             })

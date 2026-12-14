@@ -32,6 +32,10 @@ struct Model {
     provider: String,
     id: String,
     modes: Vec<String>,
+    note: Option<String>,
+    status: Option<String>,
+    supports_context: Option<bool>,
+    supports_hotword: Option<bool>,
     #[serde(default)]
     delay: bool,
     #[serde(default)]
@@ -117,4 +121,18 @@ pub fn choices(provider: &'static str, mode: &'static str) -> impl Iterator<Item
         .iter()
         .filter(move |m| m.provider == provider && m.modes.iter().any(|v| v == mode))
         .map(|m| m.id.as_str())
+}
+
+pub fn option_details(provider: &str, id: &str) -> (Option<&'static str>, bool) {
+    catalog()
+        .models
+        .iter()
+        .find(|m| m.provider == provider && m.id == id)
+        .map(|m| (m.note.as_deref(), m.status.as_deref() == Some("legacy")))
+        .unwrap_or_default()
+}
+
+pub fn funasr_capabilities(id: &str) -> Option<(bool, bool)> {
+    let model = provider_model("funasr", id)?;
+    Some((model.supports_context?, model.supports_hotword?))
 }

@@ -64,9 +64,17 @@ impl Sample {
                 let sample = super::batch::file("ogg", file_stream::PROBE_AUDIO)?;
                 let cancel = CancellationToken::new();
                 let _guard = cancel.clone().drop_guard();
-                return super::transcribe_audio_path(&sample.to_path_buf(), &mut config, cancel)
-                    .await
-                    .map_err(|e| super::display_error(config.provider_type, &e));
+                let outcome = super::transcribe_audio_path_detailed(
+                    &sample.to_path_buf(),
+                    &mut config,
+                    cancel,
+                )
+                .await
+                .map_err(|e| super::display_error(config.provider_type, &e))?;
+                if outcome.refinement_failed {
+                    return Err("实时识别已完成，录后精修失败。请检查批处理模型和权限。".into());
+                }
+                return Ok(outcome.text);
             }
             if route != Route::Qwen(Mode::Batch) {
                 let result = stream(Realtime::new(&draft, None)).await?;

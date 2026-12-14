@@ -22,6 +22,8 @@ use super::model_name::ModelName;
 pub struct AsrTranscriptionOutcome {
     pub text: String,
     pub model_name: Option<String>,
+    /// Dictation keeps the stream on failure. A settings probe must report it.
+    pub refinement_failed: bool,
 }
 
 pub async fn transcribe_audio_path(
@@ -109,6 +111,7 @@ async fn transcribe_file(
         _ => unreachable!("streaming or specialized file client already selected"),
     };
     Ok(AsrTranscriptionOutcome {
+        refinement_failed: false,
         text,
         model_name: ModelName::initial_asr_model(config),
     })
@@ -134,6 +137,7 @@ async fn run_transcribe_local_asr(
             }
         })?;
     Ok(AsrTranscriptionOutcome {
+        refinement_failed: false,
         text,
         model_name: ModelName::initial_asr_model(config),
     })
@@ -150,6 +154,7 @@ async fn run_coli_asr(
     let client = ColiAsrClient::new(config.clone());
     match client.refine_file(path).await {
         Ok(Some((text, model_name))) => Ok(AsrTranscriptionOutcome {
+            refinement_failed: false,
             text,
             model_name: Some(format!("Local / coli / {}", model_name)),
         }),
@@ -169,6 +174,7 @@ async fn run_google_asr(
         Ok(text) => {
             log::info!("Google STT Recognize (sync) succeeded");
             return Ok(AsrTranscriptionOutcome {
+                refinement_failed: false,
                 text,
                 model_name: ModelName::initial_asr_model(config),
             });
@@ -267,6 +273,7 @@ fn file_stream_outcome(
         }
     }
     Ok(AsrTranscriptionOutcome {
+        refinement_failed: false,
         text,
         model_name: ModelName::initial_asr_model(config),
     })
@@ -283,6 +290,7 @@ fn finish_file_refinement(
     }
     match result {
         Ok((text, model)) => Ok(AsrTranscriptionOutcome {
+            refinement_failed: false,
             text,
             model_name: model.or_else(|| ModelName::asr_model_from_config(config)),
         }),
@@ -291,7 +299,10 @@ fn finish_file_refinement(
                 "{} batch refinement failed during file transcription, keeping stream: {err}",
                 config.provider_type.display_name()
             );
-            Ok(streaming)
+            Ok(AsrTranscriptionOutcome {
+                refinement_failed: true,
+                ..streaming
+            })
         }
     }
 }
@@ -328,10 +339,12 @@ mod tests {
             };
             for err in [provider.empty_result_message(), "offline".into()] {
                 let kept = finish(Err(err)).unwrap();
+                assert!(kept.refinement_failed);
                 assert_eq!(kept.text, if gemini { " 实时 " } else { "实时" });
                 assert!(!kept.model_name.unwrap().contains("batch refine"));
             }
             let refined = finish(Ok(("精修".into(), None))).unwrap();
+            assert!(!refined.refinement_failed);
             assert_eq!(refined.text, "精修");
             assert!(refined.model_name.unwrap().contains("batch refine"));
             cancel.cancel();

@@ -66,12 +66,12 @@ impl Region {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Beijing => "中国内地（北京）",
-            Self::Singapore => "国际（新加坡）",
+            Self::Beijing => "北京 - 中国内地",
+            Self::Singapore => "新加坡 - 国际",
             Self::Custom => "自定义地址",
         }
     }
-    fn url(self) -> &'static str {
+    pub fn url(self) -> &'static str {
         match self {
             Self::Beijing => "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
             Self::Singapore => "wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime",
@@ -150,12 +150,15 @@ pub enum Service {
 }
 impl Service {
     pub fn all() -> impl Iterator<Item = Self> {
-        [Self::Qwen, Self::Volcengine].into_iter().chain(
+        std::iter::once(Self::Volcengine).chain(
             Engine::ALL
                 .iter()
                 .copied()
                 .filter(|e| *e != Engine::QwenLocal || managed_models::supported())
-                .map(Self::Provider),
+                .flat_map(|e| {
+                    std::iter::once(Self::Provider(e))
+                        .chain((e == Engine::Fun).then_some(Self::Qwen))
+                }),
         )
     }
     pub fn local(self) -> bool {
@@ -165,8 +168,8 @@ impl Service {
         match self {
             Self::Local => Engine::Transcribe.label(),
             Self::Provider(e) => e.label(),
-            Self::Qwen => "千问语音识别",
-            Self::Volcengine => "火山引擎 (Doubao)",
+            Self::Qwen => "Qwen Realtime ASR (通义千问)",
+            Self::Volcengine => "Volcengine Doubao (豆包)",
         }
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "voicex-gpui"
-version = "0.21.0"
+version = "0.22.0"
 edition = "2024"
 
 [build-dependencies]
@@ -8,6 +8,7 @@ tonic-prost-build = "0.14"
 protoc-bin-vendored = "3"
 
 [dev-dependencies]
+rusqlite = { version = "0.43", features = ["bundled"] }
 voicex-sync-protocol = { path = "../../sync-protocol" }
 tokio = { version = "1", features = ["test-util"] }
 
@@ -15,6 +16,7 @@ tokio = { version = "1", features = ["test-util"] }
 mp3lame-encoder = "0.2.4"
 
 [features]
+provider-audit = []
 download-integration-tests = []
 local-asr-integration = []
 polish-integration = []
