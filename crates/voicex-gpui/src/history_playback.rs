@@ -1,0 +1,152 @@
+//! One playback owner from the database lookup through the final device buffer.
+use crate::{
+    Bus, Event,
+    library::{Reply, Request},
+    ogg_decoder,
+    tts::{
+        CancelToken, SessionSlot,
+        playback::{Playback, negotiate_sample_rate_among},
+    },
+};
+use opusic_c::SampleRate;
+use std::{
+    fs::File,
+    path::Path,
+    sync::{Arc, Mutex},
+};
+
+#[derive(Default)]
+pub struct Player {
+    slot: SessionSlot,
+    current: Option<String>,
+    // A replacement waits for the previous output stream to drop, off the UI thread.
+    output: Arc<Mutex<()>>,
+    pub error: Option<String>,
+}
+
+impl Player {
+    pub fn owns(&self, id: &str) -> bool {
+        self.current.as_deref() == Some(id)
+    }
+
+    pub fn toggle(&mut self, id: String, bus: &Bus) {
+        let same = self.owns(&id);
+        self.stop();
+        if !same {
+            self.current = Some(id.clone());
+            let _ = bus.try_send(Event::Query(Request::Recording(id, self.slot.claim())));
+        }
+    }
+
+    pub fn stop(&mut self) {
+        self.slot.release();
+        self.current = None;
+        self.error = None;
+    }
+
+    pub fn loaded(
+        &mut self,
+        token: CancelToken,
+        path: Result<std::path::PathBuf, String>,
+        bus: &Bus,
+    ) {
+        if token.is_cancelled() {
+            return;
+        }
+        let path = match path {
+            Ok(path) => path,
+            Err(reason) => return self.ended(token, Err(reason)),
+        };
+        let output = self.output.clone();
+        let bus = bus.clone();
+        crate::runtime::spawn_blocking(move || {
+            let _guard = output.lock().unwrap();
+            if token.is_cancelled() {
+                return;
+            }
+            let result = play(&path, &token, 1.).map_err(|e| e.to_string());
+            let _ = bus.try_send(Event::Library(Reply::PlaybackEnded(token, result)));
+        });
+    }
+
+    pub fn ended(&mut self, token: CancelToken, result: Result<(), String>) {
+        if token.finish() {
+            self.current = None;
+            self.error = result.err();
+        }
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.slot.release();
+    }
+}
+
+fn play(path: &Path, token: &CancelToken, gain: f32) -> anyhow::Result<()> {
+    use SampleRate::*;
+    let file = File::open(path).map_err(|_| anyhow::anyhow!("无法读取录音文件"))?;
+    let rates = [Hz48000, Hz24000, Hz16000, Hz12000, Hz8000];
+    let rate = negotiate_sample_rate_among(&rates.map(|r| r as u32))?;
+    let opus_rate = rates.into_iter().find(|r| *r as u32 == rate).unwrap();
+    let bytes = ogg_decoder::decode_ogg_opus(file, opus_rate, || token.is_cancelled())
+        .map_err(|_| anyhow::anyhow!("无法解码录音文件"))?;
+    if token.is_cancelled() {
+        return Ok(());
+    }
+    anyhow::ensure!(!bytes.is_empty(), "录音文件为空");
+    let output = Playback::open(rate, gain, 0)?;
+    let mut samples = Vec::with_capacity(4096);
+    for chunk in bytes.as_chunks::<2>().0.chunks(4096) {
+        samples.clear();
+        samples.extend(
+            chunk
+                .iter()
+                .map(|&sample| i16::from_le_bytes(sample) as f32 / 32768.),
+        );
+        if token.is_cancelled() || !output.push(&samples) {
+            break;
+        }
+    }
+    output.mark_end_of_stream();
+    output.wait_until_drained(token)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switching_and_stopping_invalidate_pending_loads_and_device_events() {
+        let (bus, rx) = async_channel::unbounded();
+        let mut player = Player::default();
+        let next = || {
+            let Event::Query(Request::Recording(_, token)) = rx.try_recv().unwrap() else {
+                panic!("missing recording request");
+            };
+            token
+        };
+        player.toggle("a".into(), &bus);
+        let first = next();
+        player.toggle("b".into(), &bus);
+        let second = next();
+        player.loaded(first, Err("late".into()), &bus);
+        assert!(player.owns("b"));
+        player.toggle("b".into(), &bus);
+        assert!(second.is_cancelled() && player.current.is_none());
+        player.toggle("b".into(), &bus);
+        player.ended(second, Err("old output".into()));
+        assert!(player.owns("b") && player.error.is_none());
+        player.loaded(next(), Err("missing".into()), &bus);
+        assert_eq!(player.error.as_deref(), Some("missing"));
+        assert!(player.current.is_none());
+    }
+
+    #[test]
+    #[ignore = "opens the default output device with zero gain"]
+    fn recording_drains_at_zero_gain() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src-tauri/provider-probe.ogg");
+        play(&path, &SessionSlot::default().claim(), 0.).unwrap();
+    }
+}

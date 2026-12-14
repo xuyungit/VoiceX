@@ -5,7 +5,7 @@ use chrono::{DateTime, Datelike, Local};
 use gpui_kit::{
     Entity, Focusable, HighlightStyle, ListAlignment, ListState, StyledText,
     component::{
-        IconName,
+        IconName, WindowExt,
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
     },
 };
@@ -48,7 +48,8 @@ pub(super) struct Browser {
     input: Option<Entity<InputState>>,
     filter: Filter,
     displayed: String,
-    expanded: Option<String>,
+    details: detail::Dialogs,
+    player: crate::history_playback::Player,
     rows: Vec<HistoryRecord>,
     list: ListState,
     draft: Option<Draft>,
@@ -68,7 +69,8 @@ impl Browser {
             apps: Vec::new(),
             filter: Filter::default(),
             displayed: String::new(),
-            expanded: None,
+            details: Default::default(),
+            player: Default::default(),
             rows: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(160.)),
             draft: None,
@@ -148,7 +150,16 @@ impl Browser {
 }
 
 impl Shell {
+    pub fn stop_playback(&mut self, id: Option<&str>) {
+        if id.is_none_or(|id| self.browser.player.owns(id)) {
+            self.browser.player.stop();
+        }
+    }
+
     pub fn library_navigation(&mut self) {
+        if self.inputs.page != Page::History {
+            self.stop_playback(None);
+        }
         if let Some(reader) = &self.browser.readers {
             self.browser.generation = reader.begin();
             self.browser.loading = None;
@@ -175,6 +186,9 @@ impl Shell {
     pub fn library_reply(&mut self, reply: Reply, cx: &mut Context<Self>) {
         let b = &mut self.browser;
         match reply {
+            Reply::Detail(key, result) => b.details.loaded(key, result, cx),
+            Reply::Recording(token, path) => b.player.loaded(token, path, &self.bus),
+            Reply::PlaybackEnded(token, result) => b.player.ended(token, result),
             Reply::Opened(result) if self.inputs.page == Page::History => match result {
                 Ok((readers, apps)) => {
                     b.readers.get_or_insert(readers);
@@ -247,7 +261,6 @@ impl Shell {
     fn new_search(&mut self, debounce: bool) {
         self.confirm_delete = None;
         self.browser.draft = None;
-        self.browser.expanded = None;
         self.browser.search(&self.bus, true, debounce);
     }
 
@@ -264,6 +277,7 @@ impl Shell {
                     let m = key.modifiers;
                     if s.inputs.page == Page::History
                         && window.window_handle() == owner
+                        && !window.has_active_dialog(cx)
                         && key.key == "f"
                         && (m.platform || m.control)
                         && !m.shift
@@ -370,6 +384,10 @@ impl Shell {
             }))
             .child(tools);
         let mut body = div().flex().flex_col().flex_1().min_h_0();
+        if let Some(message) = &b.player.error {
+            body = body
+                .child(hint(cx, format!("录音播放失败 · {message}")).text_color(cx.theme().danger));
+        }
         if let Some(message) = &b.error {
             body = body.child(
                 line()
@@ -414,7 +432,7 @@ impl Shell {
                 );
             }
         } else {
-            body = body.child(
+            body = body.tab_group().child(
                 gpui_kit::list(b.list.clone(), move |ix, _, cx| {
                     view.update(cx, |s, cx| s.history_row(ix, cx).into_any_element())
                 })
@@ -501,19 +519,10 @@ impl Shell {
             meta = meta.child(tag("已编辑".into()));
         }
         if r.has_edit_conflict {
-            meta = meta.child(tag("编辑冲突".into()).text_color(cx.theme().danger));
+            meta = meta.child(tag("另一版修改".into()).text_color(cx.theme().danger));
         }
-        let duration = if r.duration_ms > 0 {
-            format!("{}:{:02}", r.duration_ms / 60000, r.duration_ms / 1000 % 60)
-        } else {
-            "--".into()
-        };
-        let mut controls = div()
-            .flex()
-            .items_center()
-            .gap(px(3.))
-            .flex_shrink_0()
-            .child(hint(cx, duration).mr_1());
+        let duration = detail::duration(r.duration_ms);
+        let mut controls = div().flex().items_center().gap(px(3.)).flex_shrink_0();
         if deleting {
             controls = controls
                 .child(
@@ -540,16 +549,36 @@ impl Shell {
                     .small()
                     .icon(Icon::default().data(svg).with_size(px(16.)))
                     .tooltip(label)
+                    .when(name != "play" || !b.player.owns(&r.id), |button| {
+                        button
+                            .opacity(0.)
+                            .group_hover("history-row", |style| style.opacity(1.))
+                            .in_focus(|style| style.opacity(1.))
+                    })
+            };
+            let play_id = id.clone();
+            let playing = b.player.owns(&play_id);
+            let (symbol, label) = if playing {
+                (icons::STOP, "停止播放")
+            } else {
+                (icons::PLAY, "播放录音")
             };
             let content = text.to_owned();
             let key = id.clone();
             controls = controls
                 .child(
+                    tool("play", symbol, label)
+                        .disabled(r.audio_path.is_none())
+                        .when(playing, |tool| tool.text_color(cx.theme().primary))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.browser.player.toggle(play_id.clone(), &s.bus);
+                            cx.notify();
+                        })),
+                )
+                .child(
                     tool("copy", icons::COPY, "复制")
                         .disabled(text.is_empty())
-                        .on_click(cx.listener(move |s, _, _, _| {
-                            let _ = s.bus.try_send(Event::Copy(content.clone()));
-                        })),
+                        .on_click(move |_, w, cx| detail::copy(&content, w, cx)),
                 )
                 .child(
                     tool("edit", icons::EDIT, "编辑")
@@ -593,7 +622,25 @@ impl Shell {
             .when(!group, |d| {
                 d.border_t_1().border_color(cx.theme().sidebar_border)
             })
-            .child(line().child(meta).child(controls));
+            .child(
+                line().child(meta).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_shrink_0()
+                        .child(hint(cx, duration).mr_1())
+                        .child(
+                            controls
+                                .id(format!("tools-{}", r.id))
+                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .on_key_down(|e, _, cx| {
+                                    if e.keystroke.key == "enter" {
+                                        cx.stop_propagation();
+                                    }
+                                }),
+                        ),
+                ),
+            );
         if let Some(draft) = editing {
             body = body
                 .child(
@@ -658,8 +705,7 @@ impl Shell {
                     )
                 }))
             };
-            let expanded = b.expanded.as_ref() == Some(&r.id);
-            let preview = excerpt(text, query, expanded);
+            let preview = excerpt(text, query);
             let mut clipped = preview != text;
             body = body.child(
                 div()
@@ -692,25 +738,24 @@ impl Shell {
                     if missing.len() == count {
                         continue;
                     }
-                    let part = excerpt(src, &words, expanded);
+                    let part = excerpt(src, &words);
                     clipped |= part != src;
                     body = body.child(
                         hint(cx, format!("{label}　")).child(styled(&part, matches(&part, &words))),
                     );
                 }
-                if clipped || expanded {
+                if clipped {
                     let key = r.id.clone();
                     body = body.child(
                         div().flex().child(
                             Button::new(format!("full-{key}"))
-                                .label(if expanded { "收起" } else { "查看全文" })
+                                .label("查看全文")
                                 .small()
                                 .ghost()
                                 .text_color(cx.theme().primary)
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    s.browser.expanded = (!expanded).then(|| key.clone());
-                                    s.browser.list.remeasure();
-                                    cx.notify();
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    cx.stop_propagation();
+                                    s.browser.details.open(key.clone(), s.bus.clone(), w, cx);
                                 })),
                         ),
                     );
@@ -728,13 +773,33 @@ impl Shell {
                 );
             }
         }
-        item.child(body)
+        if editing.is_some() || deleting {
+            return item.child(body);
+        }
+        let key = r.id.clone();
+        let by_key = key.clone();
+        item.child(
+            body.id(format!("history-{key}"))
+                .group("history-row")
+                .tab_index(0)
+                .focus_visible(|style| style.bg(cx.theme().primary.opacity(0.08)))
+                .cursor_pointer()
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    s.browser.details.open(key.clone(), s.bus.clone(), w, cx);
+                }))
+                .on_key_down(cx.listener(move |s, e: &gpui_kit::KeyDownEvent, w, cx| {
+                    if e.keystroke.key == "enter" {
+                        s.browser.details.open(by_key.clone(), s.bus.clone(), w, cx);
+                        cx.stop_propagation();
+                    }
+                })),
+        )
     }
 }
 
 // Match the original short preview, using character boundaries for every slice.
-fn excerpt<'a>(text: &'a str, query: &str, expanded: bool) -> std::borrow::Cow<'a, str> {
-    if query.is_empty() || expanded || text.chars().nth(140).is_none() {
+fn excerpt<'a>(text: &'a str, query: &str) -> std::borrow::Cow<'a, str> {
+    if query.is_empty() || text.chars().nth(140).is_none() {
         return text.into();
     }
     let folded = text.to_ascii_lowercase();
@@ -809,11 +874,11 @@ fn matches(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
 mod tests {
     use super::*;
     #[test]
-    fn long_search_shows_the_matching_sentence_and_expands_without_loss() {
+    fn only_search_clips_long_text_around_the_match() {
         let text = format!("{}。  会议时间 {}", "😊".repeat(300), "文".repeat(220));
-        let part = excerpt(&text, "时间", false);
+        let part = excerpt(&text, "时间");
         assert!(part.starts_with("…会议时间") && part.ends_with('…'));
-        assert_eq!(excerpt(&text, "时间", true), text);
+        assert_eq!(excerpt(&text, ""), text);
         assert_eq!(matches("aaaa", "aaa"), vec![0..4]);
     }
 

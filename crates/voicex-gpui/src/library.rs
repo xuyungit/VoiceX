@@ -1,14 +1,59 @@
 //! Requests for the Lab database worker. Full-text scans run separately on
 //! the same read-only, cancellable connections used by the original shell.
+use crate::tts::CancelToken;
 use chrono::Local;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use voicex_core::{
     storage::{
         AppUsageRange, AppUsageStat, DailyActivityResponse, Database, HistoryRecord,
         HistoryRecordType, edits, history_search::SearchReaders,
     },
-    sync_v2::store::{self, ModelUsageResponse, OverviewScope},
+    sync_v2::{
+        edit_resolution::resolve_edit_conflict_with_parents_in,
+        store::{self, EditConflictAlternative, ModelUsageResponse, OverviewScope},
+    },
 };
+
+pub struct Detail {
+    pub record: HistoryRecord,
+    pub alternatives: Vec<EditConflictAlternative>,
+}
+
+pub struct Resolution {
+    text: Option<String>,
+    parents: Vec<String>,
+}
+
+impl Detail {
+    fn load(db: &Database, id: &str) -> anyhow::Result<Box<Self>> {
+        let record = db.history_record(id)?;
+        let alternatives = if record.has_edit_conflict {
+            store::list_edit_conflict_alternatives_in(db.connection(), id)?
+        } else {
+            Vec::new()
+        };
+        Ok(Box::new(Self {
+            record,
+            alternatives,
+        }))
+    }
+
+    /// Use the heads on display, never a fresh set fetched when saving.
+    pub fn choose(&self, alternative: Option<usize>) -> Resolution {
+        let text = match alternative {
+            None => self.record.edited_text.clone(),
+            Some(i) => self.alternatives[i].final_text.clone(),
+        };
+        let parents = self
+            .record
+            .active_edit_id
+            .iter()
+            .cloned()
+            .chain(self.alternatives.iter().map(|a| a.edit_id.clone()))
+            .collect();
+        Resolution { text, parents }
+    }
+}
 
 pub struct Insights {
     pub activity: DailyActivityResponse,
@@ -18,6 +63,8 @@ pub struct Insights {
 
 pub enum Request {
     Open,
+    Recording(String, CancelToken),
+    Detail(u64, String, Option<Resolution>),
     Stats(AppUsageRange),
     Edit {
         id: String,
@@ -27,6 +74,9 @@ pub enum Request {
 }
 
 pub enum Reply {
+    Recording(CancelToken, Result<PathBuf, String>),
+    PlaybackEnded(CancelToken, Result<(), String>),
+    Detail(u64, Result<Box<Detail>, String>),
     Opened(Result<(SearchReaders, Vec<AppUsageStat>), String>),
     Stats(AppUsageRange, Result<Box<Insights>, String>),
     Edited(String, Result<(), String>),
@@ -69,6 +119,28 @@ fn stats(db: &Database, range: AppUsageRange) -> anyhow::Result<Box<Insights>> {
 impl Request {
     pub fn run(self, db: Result<&Database, String>) -> Reply {
         match self {
+            Self::Recording(id, token) => Reply::Recording(
+                token,
+                db.and_then(|db| {
+                    db.history_recording(&id)
+                        .map_err(|_| "找不到这条记录的录音".into())
+                }),
+            ),
+            Self::Detail(key, id, choice) => Reply::Detail(
+                key,
+                db.and_then(|db| {
+                    if let Some(choice) = choice {
+                        resolve_edit_conflict_with_parents_in(
+                            db.connection(),
+                            &id,
+                            choice.text.as_deref(),
+                            Some(choice.parents),
+                        )
+                        .map_err(|e| e.to_string())?;
+                    }
+                    Detail::load(db, &id).map_err(|e| e.to_string())
+                }),
+            ),
             Self::Open => Reply::Opened(db.and_then(|db| open(db).map_err(|e| e.to_string()))),
             Self::Stats(range) => Reply::Stats(
                 range,
@@ -146,6 +218,142 @@ impl Filter {
 mod tests {
     use super::*;
     use voicex_core::storage::{HISTORY_ERROR_ASR_FAILED, HISTORY_MODE_TRANSLATE_PREFIX};
+
+    #[test]
+    #[ignore = "resolves concurrent manual edits in an isolated SQLite database"]
+    fn resolution_keeps_unseen_edits_and_can_restore_the_output() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Database::open(root.path()).unwrap();
+        let mut record = HistoryRecord::translated_reading(
+            "原始识别".into(),
+            "听写输出".into(),
+            "测试模型".into(),
+        );
+        record.mode = "hold".into();
+        // An isolated space persists the logical clock, so simultaneous
+        // fixture edits have a deterministic ordering without sleeps.
+        let device = db.get_or_create_device_id().unwrap();
+        store::upsert_sync_space_tx(
+            db.connection(),
+            "fixture",
+            "selfhost",
+            "https://sync.invalid",
+            "server",
+            "test-account",
+            &device,
+            true,
+            true,
+            None,
+            true,
+        )
+        .unwrap();
+        record.source_device_id = Some(device);
+        db.insert_local_history_record(&record).unwrap();
+        let edit = |value: &str, parents: Vec<String>| {
+            let result = Request::Edit {
+                id: record.id.clone(),
+                text: value.into(),
+                parents,
+            }
+            .run(Ok(&db));
+            assert!(matches!(result, Reply::Edited(_, Ok(()))));
+        };
+        let detail = |resolution| {
+            let result = Request::Detail(3, record.id.clone(), resolution).run(Ok(&db));
+            let Reply::Detail(3, result) = result else {
+                panic!("wrong detail request")
+            };
+            result.unwrap()
+        };
+        edit("第一版", vec![]);
+        edit("第二版", vec![]);
+        let shown = detail(None);
+        assert_eq!(shown.record.edited_text.as_deref(), Some("第二版"));
+        assert_eq!(shown.alternatives[0].final_text.as_deref(), Some("第一版"));
+        edit("晚到的第三版", vec![]);
+        let next = detail(Some(shown.choose(Some(0))));
+        assert_eq!(next.record.edited_text.as_deref(), Some("第一版"));
+        assert_eq!(next.alternatives.len(), 1);
+        assert_eq!(
+            next.alternatives[0].final_text.as_deref(),
+            Some("晚到的第三版")
+        );
+        let kept = detail(Some(next.choose(None)));
+        assert!(!kept.record.has_edit_conflict);
+        assert_eq!(kept.record.edited_text.as_deref(), Some("第一版"));
+        let parents = vec![kept.record.active_edit_id.unwrap()];
+        edit(&record.text, parents.clone());
+        edit("新草稿", parents);
+        let restore = detail(None);
+        assert_eq!(restore.alternatives[0].final_text, None);
+        let restored = detail(Some(restore.choose(Some(0))));
+        assert!(!restored.record.has_edit_conflict);
+        assert_eq!(restored.record.edited_text, None);
+        assert_eq!(restored.record.text, record.text);
+        assert_eq!(restored.record.original_text, record.original_text);
+        let restores: i64 = db
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM sync_outbox_ops WHERE record_id=?1 AND op_type='history.edit'
+             AND op_id='edit:' || ?2",
+                [&record.id, restored.record.active_edit_id.as_ref().unwrap()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(restores, 1);
+        db.delete_history_record(&record.id).unwrap();
+        assert!(matches!(
+            Request::Detail(4, record.id, Some(shown.choose(None))).run(Ok(&db)),
+            Reply::Detail(4, Err(_))
+        ));
+    }
+
+    #[test]
+    #[ignore = "loads a fixture through a temporary history database"]
+    fn playback_uses_only_the_selected_local_recording() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Database::open(root.path()).unwrap();
+        let dir = root.path().join("recordings");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("synthetic.opus");
+        let bytes = include_bytes!("../../../src-tauri/provider-probe.ogg");
+        std::fs::write(&path, bytes).unwrap();
+        let mut row =
+            HistoryRecord::translated_reading("原文".into(), "听写".into(), "模型".into());
+        row.mode = "hold".into();
+        row.audio_path = Some(path.to_str().unwrap().into());
+        row.source_device_id = Some(db.get_or_create_device_id().unwrap());
+        db.insert_local_history_record(&row).unwrap();
+        let request = |id| {
+            let token = crate::tts::SessionSlot::default().claim();
+            let Reply::Recording(_, result) = Request::Recording(id, token).run(Ok(&db)) else {
+                panic!()
+            };
+            result
+        };
+        assert!(request("missing".into()).is_err());
+        let file = std::fs::File::open(request(row.id.clone()).unwrap()).unwrap();
+        let pcm =
+            crate::ogg_decoder::decode_ogg_opus(file, opusic_c::SampleRate::Hz48000, || false)
+                .unwrap();
+        assert_eq!(pcm.len(), (184_906 - 312) * 2);
+        assert!(
+            crate::ogg_decoder::decode_ogg_opus(
+                std::io::Cursor::new(bytes),
+                opusic_c::SampleRate::Hz48000,
+                || true
+            )
+            .unwrap()
+            .is_empty()
+        );
+        db.connection()
+            .execute(
+                "UPDATE history_record SET audio_path=?1",
+                [root.path().join("outside.opus").to_str().unwrap()],
+            )
+            .unwrap();
+        assert!(request(row.id).is_err());
+    }
 
     #[tokio::test]
     #[ignore = "creates an isolated SQLite database and exercises both search connections"]

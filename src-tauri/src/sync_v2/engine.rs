@@ -18,7 +18,7 @@ use thiserror::Error;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use voicex_sync_protocol::{
-    selfhost_space_id, stats_object_id, DeviceUpdateRequest, EditKind, EnvelopeStatus,
+    selfhost_space_id, stats_object_id, DeviceUpdateRequest, EnvelopeStatus,
     EnvelopeSubmission, PairRedeemRequest, PushEnvelopesRequest, PushEnvelopesResponse, SyncDomain, DEFAULT_PULL_LIMIT,
     MAX_PUSH_BATCH_LEN, MAX_PUSH_BODY_BYTES,
 };
@@ -39,7 +39,6 @@ use crate::sync_v2::store::{
     apply_remote_stats_daily_month_tx, apply_remote_stats_totals_tx,
     build_local_daily_month_shard_in, build_local_totals_shard_in, bump_local_stats_shard_tx,
     device_name_in, flush_pending_audio_deletes_in, get_overview_devices_in, import_existing_edits_tx,
-    on_local_edit_applied_with_parents_tx,
     seed_all_legacy_local_edits_tx, upsert_sync_space_tx, OverviewDeviceSyncInfo, SyncSpaceRecord,
 };
 use crate::sync_v2::transport::{SelfHostTransport, SyncTransport, TransportError};
@@ -1338,52 +1337,9 @@ pub fn resolve_edit_conflict_in(
     resolve_edit_conflict_with_parents_in(conn, record_id, chosen_text, None)
 }
 
-pub fn resolve_edit_conflict_with_parents_in(
-    conn: &Connection,
-    record_id: &str,
-    chosen_text: Option<&str>,
-    expected_parent_edit_ids: Option<Vec<String>>,
-) -> Result<(), StorageError> {
-    let output: String = conn
-        .query_row(
-            "SELECT text FROM history_record WHERE id = ?1",
-            params![record_id],
-            |r| r.get(0),
-        )
-        .optional()?
-        .ok_or_else(|| StorageError::NotFound(record_id.to_string()))?;
-
-    let tx = conn.unchecked_transaction()?;
-    let edit_id = uuid::Uuid::new_v4().to_string();
-    let now = Utc::now().to_rfc3339();
-    match chosen_text.filter(|t| *t != output) {
-        Some(text) => {
-            on_local_edit_applied_with_parents_tx(
-                &tx,
-                record_id,
-                &edit_id,
-                EditKind::Manual,
-                Some(text),
-                &now,
-                None,
-                expected_parent_edit_ids,
-            )?;
-        }
-        None => {
-            on_local_edit_applied_with_parents_tx(
-                &tx,
-                record_id,
-                &edit_id,
-                EditKind::ManualRestore,
-                None,
-                &now,
-                None,
-                expected_parent_edit_ids,
-            )?;
-        }
-    }
-    tx.commit().map_err(StorageError::from)
-}
+#[path = "../../../crates/voicex-core/src/sync_v2/edit_resolution.rs"]
+mod edit_resolution;
+pub use edit_resolution::resolve_edit_conflict_with_parents_in;
 
 pub fn get_status_snapshot_in(
     conn: &Connection,
@@ -1881,7 +1837,7 @@ mod tests {
     use crate::sync_v2::transport::BoxFuture;
     use std::collections::HashMap;
     use voicex_sync_protocol::{
-        AccountInfoResponse, DeviceInfo, EnvelopeItem, EnvelopeResult, PairRedeemResponse,
+        AccountInfoResponse, DeviceInfo, EditKind, EnvelopeItem, EnvelopeResult, PairRedeemResponse,
         PullEnvelopesResponse,
     };
 

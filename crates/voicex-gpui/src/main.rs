@@ -25,6 +25,7 @@ use output as input_host;
 #[allow(dead_code, unused_imports)]
 mod foreground_app;
 use voicex_core::gesture::{self, ProcessingIntent};
+mod history_playback;
 #[path = "../../../src-tauri/src/injector/mod.rs"]
 #[allow(dead_code, unused_imports)]
 mod injector;
@@ -45,6 +46,9 @@ mod mac_modifiers;
 #[allow(dead_code)]
 mod mac_pasteboard;
 mod network;
+#[path = "../../../src-tauri/src/asr/ogg_decoder.rs"]
+#[allow(dead_code)]
+mod ogg_decoder;
 mod platform;
 mod polish;
 mod reading;
@@ -487,6 +491,7 @@ impl Lab {
         };
         match event {
             Event::Quit => {
+                self.shell.update(cx, |s, _| s.stop_playback(None));
                 self.hotkey.enable(false);
                 self.stop(id, cx)?;
                 self.session.quit();
@@ -757,6 +762,7 @@ impl Lab {
                 }
             }
             Event::Delete(key) => {
+                self.shell.update(cx, |s, _| s.stop_playback(Some(&key)));
                 if let Some(jobs) = &self.jobs {
                     jobs.send(Job::Delete(key))?;
                 }

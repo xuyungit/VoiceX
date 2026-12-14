@@ -234,8 +234,23 @@ impl Database {
     pub fn record_tts_usage(&self, id: &str, delta: &TtsCounters) -> Result<(), StorageError> {
         record_tts_usage_in(&self.conn, id, &delta.clamped())
     }
-    pub fn delete_history_record(&self, id: &str) -> Result<(), StorageError> {
-        let path = self
+    pub fn history_record(&self, id: &str) -> Result<HistoryRecord, StorageError> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT {HISTORY_RECORD_SELECT_COLUMNS} FROM history_record h
+                      LEFT JOIN device_registry d ON d.device_id = h.source_device_id
+                      WHERE h.id = ?1"
+                ),
+                [id],
+                map_history_record_row,
+            )
+            .optional()?
+            .ok_or_else(|| StorageError::NotFound(id.into()))
+    }
+
+    fn audio_path(&self, id: &str) -> Result<Option<String>, StorageError> {
+        Ok(self
             .conn
             .query_row(
                 "SELECT audio_path FROM history_record WHERE id = ?1",
@@ -243,8 +258,21 @@ impl Database {
                 |r| r.get::<_, Option<String>>(0),
             )
             .optional()?
-            .flatten();
-        if let Some(path) = path {
+            .flatten())
+    }
+
+    /// The UI supplies only a record ID. Check the same recording boundary
+    /// as retention and deletion before handing the path to the audio worker.
+    pub fn history_recording(&self, id: &str) -> Result<PathBuf, StorageError> {
+        let path = self
+            .audio_path(id)?
+            .ok_or_else(|| StorageError::NotFound(id.into()))?;
+        check_recording_path(&self.recordings, &path)?;
+        Ok(PathBuf::from(path))
+    }
+
+    pub fn delete_history_record(&self, id: &str) -> Result<(), StorageError> {
+        if let Some(path) = self.audio_path(id)? {
             remove_audio_file_if_needed(&self.recordings, &path)?;
         }
         let tx = self.conn.unchecked_transaction()?;

@@ -340,8 +340,11 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                     }
                 }
                 Job::Library(request) => {
+                    let resolving =
+                        matches!(request, crate::library::Request::Detail(_, _, Some(_)));
                     let result = request.run(db.as_ref().map_err(|e| e.to_string()));
-                    let changed = matches!(result, crate::library::Reply::Edited(_, Ok(())));
+                    let changed =
+                        resolving || matches!(result, crate::library::Reply::Edited(_, Ok(())));
                     send(Event::Library(result));
                     if changed {
                         refresh();

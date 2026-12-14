@@ -1,6 +1,6 @@
 [package]
 name = "voicex-gpui"
-version = "0.13.2"
+version = "0.14.0"
 edition = "2024"
 
 [features]
@@ -51,6 +51,8 @@ thiserror = "1"
 enigo = "0.6"
 
 cpal = "0.18"
+ogg = "0.9"
+opusic-c = "1.6.1"
 crossbeam-channel = "0.5"
 image = { version = "0.25", default-features = false }
 raw-window-handle = "0.6"
