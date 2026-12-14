@@ -9,7 +9,12 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 mod diff;
+mod history_query;
+pub use history_query::HistoryRecordType;
+use history_query::{count_history_in, search_history_in};
 pub mod edits;
+#[cfg(feature = "history-search")]
+pub mod history_search;
 pub const HISTORY_ERROR_NONE: i32 = 0;
 pub const HISTORY_ERROR_ASR_FAILED: i32 = 1;
 
@@ -211,6 +216,14 @@ impl Database {
             self.apply_policy(&self.get_settings()?);
         }
         search_history_in(&self.conn, limit, offset, query, kind, app)
+    }
+    pub fn count_history(
+        &self,
+        query: &str,
+        kind: HistoryRecordType,
+        app: Option<&str>,
+    ) -> Result<u32, StorageError> {
+        count_history_in(&self.conn, query, kind, app)
     }
     pub fn get_history(&self, limit: u32, offset: u32) -> Result<Vec<HistoryRecord>, StorageError> {
         search_history_in(&self.conn, limit, offset, "", HistoryRecordType::All, None)
@@ -722,93 +735,6 @@ impl UsageStats {
     ) -> rusqlite::Result<Self> {
         Self::from_dictation_row(row, TtsCounters::from_row(row, 4, summaries)?)
     }
-}
-
-/// Presets for the history browser; failures remain independently discoverable.
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HistoryRecordType {
-    #[default]
-    All,
-    Dictation,
-    Translation,
-    TranslateRead,
-    Failed,
-}
-
-/// The `WHERE` clause shared by a search's pages and its count, with the
-/// values it binds; its placeholders are numbered from `first_param`.
-fn history_filter(
-    query: &str,
-    record_type: HistoryRecordType,
-    target_app_key: Option<&str>,
-    first_param: usize,
-) -> (String, Vec<rusqlite::types::Value>) {
-    let mut values: Vec<rusqlite::types::Value> = Vec::new();
-    let mut bind = |value: rusqlite::types::Value| {
-        values.push(value);
-        format!("?{}", first_param + values.len() - 1)
-    };
-    let ok = format!("h.error_code = {HISTORY_ERROR_NONE}");
-    let mut sql = match record_type {
-        HistoryRecordType::All => "1 = 1".to_string(),
-        HistoryRecordType::Dictation => {
-            let translated = bind(format!("{HISTORY_MODE_TRANSLATE_PREFIX}*").into());
-            let read = bind(HISTORY_MODE_TRANSLATE_READ.to_string().into());
-            format!("{ok} AND h.mode NOT GLOB {translated} AND h.mode != {read}")
-        }
-        HistoryRecordType::Translation => {
-            let translated = bind(format!("{HISTORY_MODE_TRANSLATE_PREFIX}*").into());
-            format!("{ok} AND h.mode GLOB {translated}")
-        }
-        HistoryRecordType::TranslateRead => {
-            let read = bind(HISTORY_MODE_TRANSLATE_READ.to_string().into());
-            format!("{ok} AND h.mode = {read}")
-        }
-        HistoryRecordType::Failed => format!("h.error_code != {HISTORY_ERROR_NONE}"),
-    };
-    if let Some(app_key) = target_app_key.map(str::trim).filter(|s| !s.is_empty()) {
-        let p = bind(app_key.to_ascii_lowercase().into());
-        sql.push_str(&format!(" AND h.target_app_key = {p}"));
-    }
-    // Spaces mean AND across keywords; a keyword may occur in any text version.
-    // LIKE folds ASCII case, preserves Chinese substrings, and treats user input literally.
-    for word in query.split_whitespace() {
-        let escaped = word
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_");
-        let p = bind(format!("%{escaped}%").into());
-        sql.push_str(&format!(
-            " AND (h.edited_text LIKE {p} ESCAPE '\\' OR h.text LIKE {p} ESCAPE '\\' OR h.original_text LIKE {p} ESCAPE '\\')"
-        ));
-    }
-    (sql, values)
-}
-
-fn search_history_in(
-    conn: &Connection,
-    limit: u32,
-    offset: u32,
-    query: &str,
-    record_type: HistoryRecordType,
-    target_app_key: Option<&str>,
-) -> Result<Vec<HistoryRecord>, StorageError> {
-    let (filter, filter_values) = history_filter(query, record_type, target_app_key, 3);
-    // The ID makes pagination deterministic even for equal timestamps.
-    let sql = format!(
-        "SELECT {HISTORY_RECORD_SELECT_COLUMNS}
-         FROM history_record h
-         LEFT JOIN device_registry d ON d.device_id = h.source_device_id
-         WHERE {filter}
-         ORDER BY h.timestamp DESC, h.id DESC LIMIT ?1 OFFSET ?2"
-    );
-    let mut values: Vec<rusqlite::types::Value> = vec![limit.into(), offset.into()];
-    values.extend(filter_values);
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(rusqlite::params_from_iter(values), map_history_record_row)?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(StorageError::from)
 }
 
 fn insert_local_history_record_in(

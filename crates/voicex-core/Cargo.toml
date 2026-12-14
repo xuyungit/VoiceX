@@ -6,6 +6,7 @@ license = "MIT"
 publish = false
 
 [features]
+history-search = ["dep:tokio", "rusqlite/hooks"]
 polish = ["dep:reqwest", "dep:tokio", "dep:regex"]
 
 [dependencies]
