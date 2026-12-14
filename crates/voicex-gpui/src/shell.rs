@@ -17,6 +17,7 @@ use voicex_core::{
     local_asr,
     storage::HistoryRecord,
 };
+mod autosave;
 mod detail;
 mod general;
 mod history;

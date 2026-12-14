@@ -551,12 +551,33 @@ pub(super) fn secret(
     w: &mut Window,
     cx: &mut Context<Shell>,
 ) -> gpui_kit::Entity<InputState> {
-    let placeholder = if saved {
+    cx.new(|cx| {
+        InputState::new(w, cx)
+            .masked(true)
+            .placeholder(secret_hint(saved))
+    })
+}
+fn secret_hint(saved: bool) -> &'static str {
+    if saved {
         "已保存 · 留空不更改"
     } else {
         "输入 API Key"
-    };
-    cx.new(|cx| InputState::new(w, cx).masked(true).placeholder(placeholder))
+    }
+}
+pub(super) fn reset_secret(
+    field: &gpui_kit::Entity<InputState>,
+    saved: bool,
+    w: &mut Window,
+    cx: &mut Context<Shell>,
+) {
+    field.update(cx, |key, cx| {
+        // Programmatic set_value does not emit Change. Never rehydrate a stored secret.
+        if !key.value().is_empty() {
+            key.set_value("", w, cx);
+        }
+        key.set_masked(true, w, cx);
+        key.set_placeholder(secret_hint(saved), w, cx);
+    });
 }
 
 fn menu_label(name: &str) -> PopupMenuItem {
@@ -607,7 +628,7 @@ fn dropdown(cx: &App, id: &'static str, width: f32, title: String, disabled: boo
         )
 }
 
-// Form dropdowns edit a draft. The active configuration changes only on save.
+// Menu items commit one complete selection. Closing the menu without a change is a no-op.
 pub(super) fn selection<T: Clone + PartialEq + 'static, I: IntoIterator<Item = (String, T)>>(
     id: &'static str,
     disabled: bool,
@@ -630,10 +651,15 @@ pub(super) fn selection<T: Clone + PartialEq + 'static, I: IntoIterator<Item = (
                 for (label, v) in &options {
                     let handle = shell.clone();
                     let picked = v.clone();
-                    menu = menu.item(menu_label(label).checked(*v == value).on_click(
+                    let selected = *v == value;
+                    menu = menu.item(menu_label(label).checked(selected).on_click(
                         move |_, w, cx| {
                             let _ = handle.update(cx, |s, cx| {
+                                if selected {
+                                    return;
+                                }
                                 change(s, picked.clone(), w, cx);
+                                s.commit_choice(cx);
                                 cx.notify();
                             });
                         },

@@ -181,10 +181,28 @@ impl Edit {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Write {
+    Control(Page),
+    Form(Page),
+}
+impl Edit {
+    fn write(&self, page: Page) -> Write {
+        match self {
+            Self::Asr(_) => Write::Form(Page::Recognition),
+            Self::Polish(_) => Write::Form(Page::Polish),
+            Self::Theme(_) => Write::Control(Page::General),
+            _ => Write::Control(page),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Panel {
     pub page: Page,
-    saving: Option<Page>,
+    // One reply per job, in worker order. Background form commits never
+    // disable controls, capture a shortcut or steal the next click.
+    writes: std::collections::VecDeque<Write>,
     pub settings: Option<Settings>,
     pub devices: Option<Vec<AudioDevice>>,
     pub meter: Option<Levels>,
@@ -204,7 +222,9 @@ impl Panel {
             .unwrap_or_default()
     }
     pub fn saving(&self) -> bool {
-        self.saving.is_some()
+        self.writes
+            .iter()
+            .any(|write| matches!(write, Write::Control(_)))
     }
     fn navigate(&mut self, page: Page) {
         self.page = page;
@@ -268,12 +288,20 @@ impl Lab {
     }
 
     pub fn settings_saved(&mut self, result: Result<Settings, String>, cx: &mut App) {
-        let saving = self.shell.read(cx).inputs.saving;
+        let saving = self.shell.update(cx, |s, _| s.inputs.writes.pop_front());
+        if let Some(Write::Form(page)) = saving {
+            let shell = self.shell.clone();
+            if let Err(e) = self.main.update(cx, |_, w, cx| {
+                shell.update(cx, |s, cx| s.form_saved(page, result, w, cx))
+            }) {
+                log::warn!("Settings window closed during save: {e}");
+            }
+            return;
+        }
         let settings = match result {
             Ok(settings) => settings,
             Err(error) => {
                 self.shell.update(cx, |s, _| {
-                    s.inputs.saving = None;
                     s.voice_pickers = None;
                     s.double_tap = None;
                 });
@@ -288,9 +316,6 @@ impl Lab {
                 cx,
             );
         }
-        let hint = settings
-            .timing
-            .translation_hint(settings.timing.translation);
         // Install only after loading the stored bindings. Test editors may
         // request dictation, but must never intercept reading shortcuts.
         if self.auto_hotkeys {
@@ -314,14 +339,7 @@ impl Lab {
                 s.inputs.request += 1;
             }
             s.voice_pickers = None;
-            if saving == Some(Page::Recognition) {
-                s.asr_form = None;
-            }
             s.inputs.settings = Some(settings);
-            s.inputs.saving = None;
-            if saving == Some(Page::Polish) {
-                s.polish_form = None;
-            }
             cx.notify();
         });
         if engine_changed {
@@ -330,13 +348,11 @@ impl Lab {
         if self.auto_hotkeys && !self.ensure_hook(cx) {
             return;
         }
-        if let Some(page) = saving
+        if let Some(Write::Control(page)) = saving
             && self.session.stage() == Stage::Idle
         {
             self.status(
-                if page == Page::Polish {
-                    format!("已保存 · {hint}")
-                } else if matches!(page, Page::General | Page::Input) {
+                if matches!(page, Page::General | Page::Input) {
                     String::new()
                 } else {
                     "设置已保存".into()
@@ -377,7 +393,14 @@ impl Lab {
         }
         Ok(())
     }
+    pub(crate) fn flush_settings(&mut self, cx: &mut App) -> anyhow::Result<()> {
+        if let Some(edit) = self.shell.update(cx, |s, cx| s.take_form_edit(cx)) {
+            self.input_action(Action::Save(edit), cx)?;
+        }
+        Ok(())
+    }
     fn leave_controls(&mut self, cx: &mut App) -> anyhow::Result<()> {
+        self.flush_settings(cx)?;
         self.cancel_capture(cx);
         if self.session.stage() == Stage::Active(Source::Meter) && self.jobs.is_some() {
             self.stop(self.session.epoch(), cx)?;
@@ -434,6 +457,7 @@ impl Lab {
             Navigate(page) if page != pane.page && !pane.saving() => {
                 self.leave_controls(cx)?;
                 self.shell.update(cx, |s, cx| {
+                    s.leave_form(s.inputs.page);
                     s.inputs.navigate(page);
                     s.voice_pickers = None;
                     s.library_navigation();
@@ -441,8 +465,6 @@ impl Lab {
                         s.status.clear();
                     }
                     s.confirm_delete = None;
-                    s.polish_form = None;
-                    s.asr_form = None;
                     s.double_tap = None;
                     cx.notify();
                 });
@@ -495,20 +517,18 @@ impl Lab {
                 self.cancel_capture(cx);
                 self.status("热键录制超时，保留原设置", cx);
             }
-            Save(edit) if idle && pane.settings.is_some() => {
+            Save(edit)
+                if pane.settings.is_some()
+                    && (idle || matches!(edit, Edit::Asr(_) | Edit::Polish(_))) =>
+            {
                 if let Some(jobs) = &self.jobs {
-                    let page = match &edit {
-                        Edit::Theme(_) => Page::General,
-                        Edit::Asr(_) => Page::Recognition,
-                        Edit::Polish(_) => Page::Polish,
-                        _ => pane.page,
-                    };
+                    let write = edit.write(pane.page);
                     jobs.send(Job::SetInput(edit))?;
                     self.shell.update(cx, |s, cx| {
-                        s.inputs.saving = Some(page);
+                        s.inputs.writes.push_back(write);
                         cx.notify();
                     });
-                    if !matches!(page, Page::General | Page::Input) {
+                    if matches!(write, Write::Control(Page::Reading)) {
                         self.status("正在保存设置", cx);
                     }
                 }
@@ -536,6 +556,26 @@ impl Lab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn form_writes_allow_navigation_without_unlocking_other_controls() {
+        let mut panel = Panel::default();
+        panel.writes.push_back(Edit::Asr(None).write(Page::Polish));
+        assert!(!panel.saving());
+        panel
+            .writes
+            .push_back(Edit::Theme(Appearance::default()).write(Page::Polish));
+        assert_eq!(
+            panel.writes.pop_front(),
+            Some(Write::Form(Page::Recognition))
+        );
+        assert!(panel.saving());
+        assert_eq!(
+            panel.writes.pop_front(),
+            Some(Write::Control(Page::General))
+        );
+        assert!(!panel.saving());
+    }
 
     #[test]
     fn edited_double_tap_interval_accepts_milliseconds_and_preserves_blank_values() {

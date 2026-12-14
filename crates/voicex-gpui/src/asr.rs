@@ -468,7 +468,10 @@ impl Connection {
             let prefs = Preferences::from(*s);
             prefs.streaming() && prefs.has_key && self.refine == (prefs.mode == Mode::Refine)
         }) else {
-            let _ = bus.try_send(Event::Failed(self.id, "请先保存千问实时识别设置".into()));
+            let _ = bus.try_send(Event::Failed(
+                self.id,
+                "请检查千问实时识别配置和凭证".into(),
+            ));
             return;
         };
         let config = Realtime::new(s, db);

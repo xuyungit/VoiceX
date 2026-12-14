@@ -543,6 +543,7 @@ impl Lab {
         };
         match event {
             Event::Quit => {
+                self.flush_settings(cx)?;
                 self.shell.update(cx, |s, _| s.stop_playback(None));
                 self.hotkey.enable(false);
                 self.stop(id, cx)?;
@@ -1317,7 +1318,13 @@ fn main() -> anyhow::Result<()> {
                     cx.observe_window_activation(w, |s: &mut Shell, w, _| {
                         if s.inputs.page == shell::Page::General && w.is_window_active() {
                             let _ = s.bus.try_send(Event::General(general::Action::Refresh));
-                        } else if s.inputs.page.has_shortcuts() && !w.is_window_active() {
+                        } else if !w.is_window_active()
+                            && (s.inputs.page.has_shortcuts()
+                                || matches!(
+                                    s.inputs.page,
+                                    shell::Page::Polish | shell::Page::Recognition
+                                ))
+                        {
                             let _ = s.bus.try_send(Event::Inputs(inputs::Action::Blur));
                         }
                     })

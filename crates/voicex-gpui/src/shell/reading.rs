@@ -294,7 +294,7 @@ impl Shell {
             cx,
             match &read.model {
                 Some(model) => format!("使用 {model} · 独立于听写润色开关"),
-                None => "请在「LLM」保存模型和密钥。无需开启听写润色。".into(),
+                None => "请在「LLM」配置模型和密钥。无需开启听写润色。".into(),
             },
         ))
         .child(option(

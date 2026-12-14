@@ -2,10 +2,7 @@ use super::{
     inputs::{hint, panel, secret, selection, setting},
     probe, *,
 };
-use crate::{
-    inputs::{Action, Edit},
-    polish::{Answer, Change, Endpoint, Operation, Preferences, Profile, Request},
-};
+use crate::polish::{Answer, Change, Endpoint, Operation, Preferences, Profile, Request};
 use gpui_kit::{
     Entity, Task,
     component::input::{InputEvent, InputState, Textarea, TextareaState},
@@ -50,22 +47,41 @@ impl Fields {
             config.extra_body.as_deref().unwrap_or_default(),
         );
         let search = input("筛选可用模型", "");
-        for field in [&key, &url, &model, &extra, &name, &search] {
-            cx.subscribe_in(field, w, |s, i, e: &InputEvent, _, cx| {
-                if !matches!(e, InputEvent::Change) {
+        for field in [&key, &url, &model, &extra, &name] {
+            cx.subscribe_in(field, w, |s, i, e: &InputEvent, w, cx| {
+                if s.inputs.page != Page::Polish {
                     return;
                 }
-                if let Some(form) = &mut s.polish_form {
-                    let f = &mut form.fields;
-                    if *i == f.url || *i == f.key {
-                        f.invalidate(true);
-                    } else if *i == f.model || *i == f.extra || *i == f.name {
-                        f.invalidate(false);
-                    }
-                    cx.notify();
+                let Some(form) = &mut s.polish_form else {
+                    return;
+                };
+                let f = &mut form.fields;
+                if ![&f.key, &f.url, &f.model, &f.extra, &f.name].contains(&i) {
+                    return;
                 }
+                if matches!(e, InputEvent::Change) {
+                    f.invalidate(*i == f.url || *i == f.key);
+                    if *i == f.url {
+                        let profile =
+                            &s.inputs.settings.as_ref().unwrap().polish.profiles[form.selected];
+                        let same = i.read(cx).value().trim().trim_end_matches('/')
+                            == profile.endpoint.config.base_url.trim_end_matches('/');
+                        inputs::reset_secret(&f.key, profile.has_key && same, w, cx);
+                    }
+                }
+                s.editor_event(e, false, cx);
             })
             .detach();
+        }
+        cx.subscribe_in(&search, w, |_, _, e: &InputEvent, _, cx| {
+            if matches!(e, InputEvent::Change) {
+                cx.notify()
+            }
+        })
+        .detach();
+        let mut endpoint = endpoint.clone();
+        if adding {
+            endpoint.creation_id = Some(uuid::Uuid::new_v4().to_string());
         }
         Self {
             model,
@@ -74,7 +90,7 @@ impl Fields {
             name,
             extra,
             search,
-            endpoint: endpoint.clone(),
+            endpoint,
             models: vec![],
             expanded: false,
             pending: None,
@@ -150,6 +166,8 @@ impl Fields {
 }
 
 pub(crate) struct Form {
+    pub(super) save: super::autosave::Draft,
+    confirm_forget: bool,
     selected: usize,
     enabled: bool,
     translation: bool,
@@ -161,7 +179,9 @@ pub(crate) struct Form {
 }
 impl Form {
     pub(super) fn new(p: &Preferences, w: &mut Window, cx: &mut Context<Shell>) -> Self {
-        Self {
+        let form = Self {
+            save: Default::default(),
+            confirm_forget: false,
             selected: p.selected,
             enabled: p.enabled,
             translation: p.translation,
@@ -178,9 +198,34 @@ impl Form {
                     .rows(5)
                     .default_value(p.prompt.clone())
             }),
+        };
+        for field in [&form.prompt, &form.translation_prompt] {
+            cx.subscribe_in(field, w, |s, i, e: &InputEvent, _, cx| {
+                if s.inputs.page == Page::Polish
+                    && s.polish_form
+                        .as_ref()
+                        .is_some_and(|f| *i == f.prompt || *i == f.translation_prompt)
+                {
+                    s.editor_event(e, true, cx);
+                }
+            })
+            .detach();
         }
+        form
     }
-    fn change(&self, cx: &Context<Shell>) -> Change {
+    pub(super) fn leave(&mut self) {
+        self.confirm_forget = false;
+        self.fields.invalidate(true);
+    }
+    pub(super) fn saved(&mut self, p: &Preferences, w: &mut Window, cx: &mut Context<Shell>) {
+        self.selected = p.selected;
+        self.enabled = p.enabled;
+        self.translation = p.translation;
+        let profile = &p.profiles[p.selected];
+        self.fields.endpoint = profile.endpoint.clone();
+        inputs::reset_secret(&self.fields.key, profile.has_key, w, cx);
+    }
+    pub(super) fn change(&self, cx: &App) -> Change {
         Change {
             endpoint: self.fields.draft(cx),
             enabled: self.enabled && !self.fields.endpoint.forget_key,
@@ -232,7 +277,7 @@ impl Shell {
                                 f.model.update(cx, |m, cx| m.set_value(id.clone(), w, cx));
                                 f.expanded = false;
                                 f.invalidate(false);
-                                cx.notify();
+                                s.commit_choice(cx);
                             }
                         }))
                     }),
@@ -277,6 +322,7 @@ impl Shell {
             button
                 .disabled(busy || (pending.is_some() && !active) || f.endpoint.forget_key)
                 .on_click(cx.listener(move |s, _, _, cx| {
+                    s.flush_form(cx);
                     if let Some(form) = &mut s.polish_form {
                         if active {
                             form.fields.invalidate(false)
@@ -315,6 +361,7 @@ impl Shell {
                 .collect::<Vec<_>>(),
             form.selected,
             |s, index, w, cx| {
+                s.flush_form(cx);
                 if let Some(form) = &mut s.polish_form
                     && index != form.selected
                 {
@@ -324,6 +371,7 @@ impl Shell {
                         cx,
                     );
                     form.selected = index;
+                    form.confirm_forget = false;
                 }
             },
             cx,
@@ -339,7 +387,7 @@ impl Shell {
                 setting(
                     cx,
                     "服务提供方",
-                    "选择用于纠错、翻译和朗读文本处理的模型服务。更改后请保存设置。",
+                    "选择用于纠错、翻译和朗读文本处理的模型服务。设置会自动保存。",
                     false,
                 )
                 .child(provider),
@@ -418,17 +466,24 @@ impl Shell {
                             Button::new("forget")
                                 .small()
                                 .ghost()
-                                .label(if forget {
-                                    "撤销清除"
+                                .label(if form.confirm_forget {
+                                    "确认清除"
                                 } else {
                                     "清除密钥"
                                 })
-                                .disabled(busy)
+                                .disabled(busy || forget)
                                 .on_click(cx.listener(|s, _, _, cx| {
                                     if let Some(form) = &mut s.polish_form {
-                                        let f = &mut form.fields;
-                                        f.endpoint.forget_key = !f.endpoint.forget_key;
-                                        f.invalidate(true);
+                                        if form.confirm_forget {
+                                            form.confirm_forget = false;
+                                            form.fields.endpoint.forget_key = true;
+                                            form.fields.invalidate(true);
+                                            form.enabled = false;
+                                            form.translation = false;
+                                            s.commit_choice(cx);
+                                        } else {
+                                            form.confirm_forget = true;
+                                        }
                                         cx.notify();
                                     }
                                 })),
@@ -436,8 +491,24 @@ impl Shell {
                     }),
             ),
         );
-        if forget {
-            group = group.child(hint(cx, "保存时将清除此密钥并关闭 AI 纠错和翻译模式。").pb_2());
+        if form.confirm_forget {
+            group = group.child(
+                super::inputs::line()
+                    .child(hint(cx, "清除密钥会同时关闭 AI 纠错和翻译模式。"))
+                    .child(
+                        Button::new("cancel-forget")
+                            .ghost()
+                            .small()
+                            .label("取消")
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                if let Some(f) = &mut s.polish_form {
+                                    f.confirm_forget = false;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .pb_2(),
+            );
         } else if selected.has_key
             && c.base_url.trim_end_matches('/') != f.endpoint.config.base_url.trim_end_matches('/')
         {
@@ -579,13 +650,7 @@ impl Shell {
                 .child(field(&f.extra)),
             );
         }
-        group = group.child(
-            hint(
-                cx,
-                "密钥明文保存在 Lab 本机库中。更改后请先保存再切换服务或页面。",
-            )
-            .py_2(),
-        );
+        group = group.child(hint(cx, "密钥明文保存在 Lab 本机库中。离开输入框时自动保存。").py_2());
         div()
             .flex()
             .flex_col()
@@ -618,7 +683,7 @@ impl Shell {
                     .on_change(cx.listener(move |s, checked: &bool, _, cx| {
                         if let Some(form) = &mut s.polish_form {
                             change(form, *checked);
-                            cx.notify();
+                            s.commit_choice(cx);
                         }
                     })),
             )
@@ -673,6 +738,7 @@ impl Shell {
                                 choice(id, title, form.editing_translation == translation)
                                     .disabled(busy)
                                     .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.flush_form(cx);
                                         if let Some(f) = &mut s.polish_form {
                                             f.editing_translation = translation;
                                             cx.notify();
@@ -695,6 +761,7 @@ impl Shell {
                                         (&f.prompt, default.llm_prompt_template)
                                     };
                                     field.update(cx, |p, cx| p.set_value(value, w, cx));
+                                    s.commit_choice(cx);
                                 }
                             })),
                     ),
@@ -716,20 +783,5 @@ impl Shell {
             .child(super::inputs::group("AI 纠错", controls))
             .child(content)
             .child(super::inputs::group("提示词", prompts))
-    }
-
-    pub(super) fn save_polish(&self, cx: &mut Context<Self>) -> Button {
-        Button::new("save-polish")
-            .label("保存设置")
-            .primary()
-            .disabled(self.inputs.blocked() || self.stage != Stage::Idle)
-            .on_click(cx.listener(|s, _, _, cx| {
-                if let Some(f) = &s.polish_form {
-                    let change = f.change(cx);
-                    let _ = s
-                        .bus
-                        .try_send(Event::Inputs(Action::Save(Edit::Polish(Box::new(change)))));
-                }
-            }))
     }
 }

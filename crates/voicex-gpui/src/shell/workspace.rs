@@ -376,13 +376,6 @@ impl Shell {
                     .font_weight(FontWeight::BOLD)
                     .child(page.title()),
             )
-            .when(
-                page == Page::Recognition && self.inputs.settings.is_some(),
-                |d| d.child(self.save_asr(cx)),
-            )
-            .when(page == Page::Polish && self.polish_form.is_some(), |d| {
-                d.child(self.save_polish(cx))
-            })
             .when(page == Page::Overview, |d| d.child(self.overview_tabs(cx)))
             .when(page == Page::Lab, |d| {
                 d.child(
@@ -584,6 +577,31 @@ impl Shell {
                                     ) * 100,
                             ))
                             .into_any_element()
+                    })
+                    .when_some(self.save_error(page), |d, error| {
+                        d.child(
+                            inputs::line()
+                                .px(px(26.))
+                                .py_2()
+                                .border_t_1()
+                                .border_color(theme.border)
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(px(12.))
+                                        .text_color(theme.danger)
+                                        .child(format!("设置未生效 · {error}")),
+                                )
+                                .child(
+                                    Button::new("retry-settings")
+                                        .ghost()
+                                        .small()
+                                        .label("重试")
+                                        .disabled(self.stage != Stage::Idle)
+                                        .on_click(cx.listener(|s, _, _, cx| s.commit_choice(cx))),
+                                ),
+                        )
                     })
                     .when_some(self.storage_error.clone(), |d, message| {
                         d.child(

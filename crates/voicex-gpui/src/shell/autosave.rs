@@ -1,0 +1,213 @@
+//! Text editors keep the draft until blur. Complete choices can go straight
+//! to the same FIFO worker. A reply never replaces an editor being typed in.
+use super::*;
+use crate::inputs::{Action, Edit, Settings};
+use gpui_kit::component::input::InputEvent;
+
+#[derive(Default)]
+pub(super) struct Draft {
+    dirty: bool,
+    pending: usize,
+    error: Option<String>,
+}
+impl Draft {
+    fn changed(&mut self) {
+        self.dirty = true;
+        self.error = None;
+    }
+    fn should_flush(&mut self, event: &InputEvent, multiline: bool) -> bool {
+        match event {
+            InputEvent::Change => {
+                self.changed();
+                false
+            }
+            InputEvent::Blur => self.dirty,
+            InputEvent::PressEnter { .. } => self.dirty && !multiline,
+            InputEvent::Focus => false,
+        }
+    }
+    fn submit(&mut self) -> bool {
+        if !std::mem::take(&mut self.dirty) {
+            return false;
+        }
+        self.pending += 1;
+        true
+    }
+    fn finish(&mut self, error: Option<String>) -> bool {
+        self.pending -= 1;
+        if self.pending > 0 || self.dirty {
+            return false;
+        }
+        self.error = error;
+        self.error.is_none()
+    }
+    fn clean(&self) -> bool {
+        !self.dirty && self.pending == 0 && self.error.is_none()
+    }
+}
+
+impl Shell {
+    fn draft_mut(&mut self, page: Page) -> Option<&mut Draft> {
+        match page {
+            Page::Recognition => self.asr_form.as_mut().map(|f| &mut f.save),
+            Page::Polish => self.polish_form.as_mut().map(|f| &mut f.save),
+            _ => None,
+        }
+    }
+    pub(super) fn save_error(&self, page: Page) -> Option<&str> {
+        match page {
+            Page::Recognition => self.asr_form.as_ref()?.save.error.as_deref(),
+            Page::Polish => self.polish_form.as_ref()?.save.error.as_deref(),
+            _ => None,
+        }
+    }
+    pub(super) fn editor_event(
+        &mut self,
+        event: &InputEvent,
+        multiline: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .draft_mut(self.inputs.page)
+            .is_some_and(|state| state.should_flush(event, multiline))
+        {
+            self.flush_form(cx);
+        }
+        cx.notify();
+    }
+    pub(super) fn commit_choice(&mut self, cx: &mut Context<Self>) {
+        if let Some(state) = self.draft_mut(self.inputs.page) {
+            state.changed();
+            self.flush_form(cx);
+            cx.notify();
+        }
+    }
+    pub(crate) fn take_form_edit(&mut self, cx: &App) -> Option<Edit> {
+        let page = self.inputs.page;
+        if !self.draft_mut(page)?.submit() {
+            return None;
+        }
+        match page {
+            Page::Recognition => Some(Edit::Asr(self.asr_form.as_ref()?.change(cx))),
+            Page::Polish => Some(Edit::Polish(Box::new(
+                self.polish_form.as_ref()?.change(cx),
+            ))),
+            _ => unreachable!(),
+        }
+    }
+    pub(super) fn flush_form(&mut self, cx: &App) {
+        if let Some(edit) = self.take_form_edit(cx) {
+            let _ = self.bus.try_send(Event::Inputs(Action::Save(edit)));
+        }
+    }
+    pub(crate) fn leave_form(&mut self, page: Page) {
+        match page {
+            Page::Recognition => {
+                if let Some(f) = &mut self.asr_form {
+                    f.leave();
+                    if f.save.clean() {
+                        self.asr_form = None;
+                    }
+                }
+            }
+            Page::Polish => {
+                if let Some(f) = &mut self.polish_form {
+                    f.leave();
+                    if f.save.clean() {
+                        self.polish_form = None;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    pub(crate) fn form_saved(
+        &mut self,
+        page: Page,
+        result: Result<Settings, String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let error = match result {
+            Ok(settings) => {
+                self.inputs.settings = Some(settings);
+                None
+            }
+            Err(error) => Some(error),
+        };
+        let settled = self
+            .draft_mut(page)
+            .is_some_and(|state| state.finish(error));
+        if self.inputs.page != page {
+            self.leave_form(page);
+        } else if settled {
+            let settings = self.inputs.settings.as_ref().unwrap();
+            match page {
+                Page::Recognition => {
+                    if let Some(f) = &mut self.asr_form {
+                        f.saved(&settings.asr, w, cx);
+                    }
+                }
+                Page::Polish => {
+                    if let Some(f) = &mut self.polish_form {
+                        f.saved(&settings.polish, w, cx);
+                    }
+                }
+                _ => {}
+            }
+        }
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Draft, InputEvent};
+    const ENTER: InputEvent = InputEvent::PressEnter {
+        secondary: false,
+        shift: false,
+    };
+    #[test]
+    fn prompt_newlines_stay_in_the_draft_until_blur() {
+        let mut state = Draft::default();
+        assert!(!state.should_flush(&InputEvent::Change, true));
+        assert!(!state.should_flush(&ENTER, true));
+        assert!(state.should_flush(&InputEvent::Blur, true));
+        assert!(state.submit());
+    }
+    #[test]
+    fn typing_is_batched_and_enter_then_blur_is_one_write() {
+        let mut state = Draft::default();
+        assert!(!state.submit());
+        for _ in 0..30 {
+            assert!(!state.should_flush(&InputEvent::Change, false));
+        }
+        assert!(state.should_flush(&ENTER, false));
+        assert!(state.submit());
+        assert!(!state.should_flush(&InputEvent::Blur, false));
+        assert!(!state.submit());
+        assert!(state.finish(None));
+        assert!(state.clean());
+    }
+    #[test]
+    fn only_the_latest_response_can_reset_fields_and_invalid_drafts_survive_navigation() {
+        let mut state = Draft::default();
+        state.changed();
+        assert!(state.submit());
+        state.changed();
+        assert!(state.submit());
+        assert!(!state.finish(Some("old".into())));
+        assert!(state.error.is_none());
+        state.changed();
+        assert!(!state.finish(None));
+        assert!(!state.clean());
+        assert!(state.submit());
+        assert!(!state.finish(Some("invalid".into())));
+        assert_eq!(state.error.as_deref(), Some("invalid"));
+        assert!(!state.clean());
+        state.changed();
+        assert!(state.submit());
+        assert!(state.finish(None));
+        assert!(state.clean());
+    }
+}

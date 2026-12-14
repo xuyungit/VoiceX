@@ -2,16 +2,14 @@ use super::{
     inputs::{FIELD_WIDTH, FONT, group, hint, input, line, panel, secret, selection, setting},
     probe, *,
 };
-use crate::{
-    asr::{self, Mode, Preferences, Region},
-    inputs::{Action, Edit},
-};
+use crate::asr::{self, Mode, Preferences, Region};
 use gpui_kit::{
     Entity, Task,
     component::input::{InputEvent, InputState},
 };
 
 pub(crate) struct Form {
+    pub(super) save: super::autosave::Draft,
     online: bool,
     pending: Option<Task<()>>,
     result: Option<probe::ResultView>,
@@ -71,6 +69,7 @@ impl Form {
     }
     fn new(p: &Preferences, w: &mut Window, cx: &mut Context<Shell>) -> Self {
         let form = Self {
+            save: Default::default(),
             playback: Default::default(),
             audio_error: None,
             options: p.options.clone(),
@@ -117,7 +116,16 @@ impl Form {
         form
     }
 
-    fn change(&self, cx: &App) -> Option<asr::Qwen> {
+    pub(super) fn leave(&mut self) {
+        self.invalidate();
+        self.stop_preview();
+    }
+    pub(super) fn saved(&mut self, p: &Preferences, w: &mut Window, cx: &mut Context<Shell>) {
+        if self.online {
+            inputs::reset_secret(&self.key, p.has_key, w, cx);
+        }
+    }
+    pub(super) fn change(&self, cx: &App) -> Option<asr::Qwen> {
         self.online.then(|| asr::Qwen {
             key: self.key.read(cx).value().to_string(),
             ..self.draft(cx)
@@ -145,13 +153,38 @@ impl Form {
         self.result = None;
     }
     fn watch(input: &Entity<InputState>, w: &mut Window, cx: &mut Context<Shell>) {
-        cx.subscribe_in(input, w, |s, _, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::Change)
-                && let Some(form) = &mut s.asr_form
-            {
-                form.invalidate();
-                cx.notify();
+        cx.subscribe_in(input, w, |s, field, event: &InputEvent, w, cx| {
+            if s.inputs.page != Page::Recognition {
+                return;
             }
+            let Some(form) = &mut s.asr_form else {
+                return;
+            };
+            if ![
+                &form.key,
+                &form.workspace,
+                &form.silence,
+                &form.endpoint,
+                &form.vocabulary,
+                &form.language,
+            ]
+            .contains(&field)
+            {
+                return;
+            }
+            if matches!(event, InputEvent::Change) {
+                form.invalidate();
+                if *field == form.endpoint {
+                    let saved = &s.inputs.settings.as_ref().unwrap().asr;
+                    inputs::reset_secret(
+                        &form.key,
+                        saved.has_key && saved.options.endpoint == field.read(cx).value().as_str(),
+                        w,
+                        cx,
+                    );
+                }
+            }
+            s.editor_event(event, false, cx);
         })
         .detach();
     }
@@ -206,7 +239,7 @@ fn toggle(
                 if let Some(f) = &mut s.asr_form {
                     f.invalidate();
                     set(&mut f.options, *v);
-                    cx.notify();
+                    s.commit_choice(cx);
                 }
             })),
     )
@@ -342,6 +375,7 @@ impl Form {
             Region::ALL.map(|r| (r.title().to_string(), r)),
             self.region,
             |s, region, w, cx| {
+                s.flush_form(cx);
                 if let Some(f) = &mut s.asr_form
                     && f.region != region
                 {
@@ -522,20 +556,6 @@ impl Form {
 }
 
 impl Shell {
-    pub(super) fn save_asr(&self, cx: &mut Context<Self>) -> Button {
-        Button::new("save-asr")
-            .label("保存设置")
-            .primary()
-            .disabled(self.inputs.blocked() || self.stage != Stage::Idle)
-            .on_click(cx.listener(|s, _, _, cx| {
-                if let Some(form) = &s.asr_form {
-                    let _ = s
-                        .bus
-                        .try_send(Event::Inputs(Action::Save(Edit::Asr(form.change(cx)))));
-                }
-            }))
-    }
-
     pub(super) fn recognition_section(
         &mut self,
         locked: bool,
@@ -553,6 +573,7 @@ impl Shell {
             ],
             form.online,
             |s, online, w, cx| {
+                s.flush_form(cx);
                 if let Some(f) = &mut s.asr_form
                     && f.online != online
                 {
@@ -570,7 +591,7 @@ impl Shell {
                 setting(
                     cx,
                     "识别服务",
-                    "选择本地或云端语音识别服务。测试使用当前页面的配置，保存后应用于听写。",
+                    "选择本地或云端识别服务。测试使用当前配置，输入框在离开时自动保存。",
                     false,
                 )
                 .child(provider),
@@ -600,6 +621,7 @@ impl Shell {
                 "使用内置示例音频测试本地识别，不打开麦克风"
             })
             .on_click(cx.listener(|s, _, _, cx| {
+                s.flush_form(cx);
                 if let Some(f) = &mut s.asr_form {
                     if f.pending.is_some() {
                         f.invalidate();

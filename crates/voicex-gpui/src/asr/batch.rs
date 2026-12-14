@@ -71,7 +71,7 @@ impl Request {
             let p = Preferences::from(*s);
             p.online && p.has_key && p.mode == expected
         }) else {
-            let _ = bus.try_send(Event::Failed(self.id, "请先保存千问批处理设置".into()));
+            let _ = bus.try_send(Event::Failed(self.id, "请检查千问批处理配置和凭证".into()));
             return;
         };
         let config = config(s);

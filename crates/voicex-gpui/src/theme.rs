@@ -55,6 +55,9 @@ pub fn apply_voicex_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut
 }
 
 fn configure(theme: &mut Theme, mode: ThemeMode) {
+    // Match the one-pixel outline on VoiceX dropdowns. Keep the accent
+    // border on focus without the toolkit's additional outer halo.
+    theme.focus_ring = false;
     theme.font_size = px(13.0);
     theme.mono_font_size = px(12.0);
     theme.radius = px(6.0);

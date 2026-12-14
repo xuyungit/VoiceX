@@ -23,6 +23,8 @@ const BUILTINS: [(&str, &str); 6] = [
 pub struct Endpoint {
     pub provider: &'static str,
     pub id: Option<String>,
+    // Stable across successive edits while a new profile's first write is in flight.
+    pub creation_id: Option<String>,
     pub name: String,
     pub config: LLMConfig,
     pub forget_key: bool,
@@ -73,6 +75,7 @@ impl From<&AppSettings> for Preferences {
                 endpoint: Endpoint {
                     provider,
                     id: id.cloned(),
+                    creation_id: None,
                     name: name.into(),
                     config,
                     forget_key: false,
@@ -116,10 +119,13 @@ fn address(value: &str) -> &str {
 impl Endpoint {
     fn stored_config(&self, s: &AppSettings) -> Result<LLMConfig, String> {
         if self.provider == "custom" {
-            let Some(id) = &self.id else {
+            let Some(id) = self.id.as_ref().or(self.creation_id.as_ref()) else {
                 return Ok(self.config.clone());
             };
             if !s.llm_custom_endpoints.iter().any(|e| &e.id == id) {
+                if self.id.is_none() {
+                    return Ok(self.config.clone());
+                }
                 return Err("此服务已被删除，请重新打开设置".into());
             }
             Ok(llm::build_llm_config_for_key(s, &format!("custom:{id}")))
@@ -148,6 +154,11 @@ impl Endpoint {
 
     fn apply(self, s: &mut AppSettings, required: bool) -> Result<(), String> {
         let c = self.resolve(s)?;
+        // An address blur must not silently delete a saved credential, even
+        // while correction and translation are disabled.
+        if !self.forget_key && c.api_key.is_empty() && !self.stored_config(s)?.api_key.is_empty() {
+            return Err("服务地址已更改，请重新填写密钥或明确清除原密钥。".into());
+        }
         if required && (c.model_name.is_empty() || !c.is_valid()) {
             return Err("请填写模型 ID 和 API Key。修改服务地址后需要重新填写密钥。".into());
         }
@@ -214,7 +225,10 @@ impl Endpoint {
                 return Err("请填写自定义服务名称".into());
             }
             llm::validate_extra_body(c.extra_body.as_deref())?;
-            let id = self.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let id = self
+                .id
+                .or(self.creation_id)
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
             let endpoint = CustomLlmEndpoint {
                 id: id.clone(),
                 name: name.into(),
@@ -410,6 +424,19 @@ mod tests {
         assert!(invalid.apply(&mut settings).is_err());
     }
     #[test]
+    fn multiple_writes_of_one_new_profile_update_the_same_record() {
+        let mut s = AppSettings::default();
+        let mut draft = change("custom", "fixture");
+        draft.endpoint.creation_id = Some("draft".into());
+        draft.clone().apply(&mut s).unwrap();
+        draft.endpoint.name = "Renamed".into();
+        draft.endpoint.config.api_key.clear();
+        draft.apply(&mut s).unwrap();
+        assert_eq!(s.llm_custom_endpoints.len(), 1);
+        assert_eq!(s.llm_custom_endpoints[0].name, "Renamed");
+        assert_eq!(s.llm_custom_endpoints[0].api_key, "fixture");
+    }
+    #[test]
     fn named_services_keep_separate_keys_models_and_request_fields() {
         let mut s = AppSettings::default();
         let mut first = change("custom", "first-key");
@@ -483,6 +510,9 @@ mod tests {
         moved.endpoint.config.base_url = "https://example.invalid/v1".into();
         assert!(moved.clone().apply(&mut s.clone()).is_err());
         moved.enabled = false;
+        assert!(moved.clone().apply(&mut s).is_err());
+        assert_eq!(build_llm_config_from_settings(&s).api_key, "custom");
+        moved.endpoint.forget_key = true;
         moved.apply(&mut s).unwrap();
         assert!(build_llm_config_from_settings(&s).api_key.is_empty());
         assert_eq!(s.llm_deepseek_api_key, "deepseek");
