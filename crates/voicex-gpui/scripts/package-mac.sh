@@ -19,7 +19,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleName</key><string>VoiceX Lab</string>
 <key>CFBundleExecutable</key><string>voicex-gpui</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>18</string>
+<key>CFBundleVersion</key><string>19</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>LSUIElement</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>默认在本机听写。选择千问实时后将音频发送至百炼识别。使用全局热键可将文字输入当前应用。</string>

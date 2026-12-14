@@ -10,7 +10,7 @@ use super::{
     AppSettings, CancelToken, TtsBackend, TtsCounters, TtsError, TtsRequest,
 };
 use crate::input_host::AppHandle;
-use crate::selection::{self, SelectionError, SelectionOutcome, SelectionRequest, SelectionTarget};
+use crate::selection::{SelectionError, SelectionOutcome, SelectionRequest, SelectionTarget};
 use std::{sync::Arc, time::Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +62,19 @@ pub(crate) enum ReadError {
     Stage(LlmStageError),
     Engine(TtsError),
     Cancelled,
+}
+
+impl ReadError {
+    /// Stable codes only. Selection and provider details can contain private text.
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::Selection(err) => err.code(),
+            Self::Clipboard(err) => err.code(),
+            Self::Stage(err) => err.code(),
+            Self::Engine(err) => err.code(),
+            Self::Cancelled => "cancelled",
+        }
+    }
 }
 
 /// Only an accepted request produces a receipt. Consume it once at the end
@@ -129,6 +142,7 @@ impl ReadPlan {
         target: SelectionTarget,
         token: &CancelToken,
         backend: &dyn TtsBackend,
+        select: impl FnOnce(SelectionRequest) -> Result<SelectionOutcome, SelectionError>,
         prepare: impl FnOnce(ReadingSource, String) -> Result<StagedText, LlmStageError>,
     ) -> Result<Started, ReadError> {
         if token.is_cancelled() {
@@ -142,7 +156,7 @@ impl ReadPlan {
             ],
         );
         let check = token.clone();
-        let selection = selection::read_selection(SelectionRequest {
+        let selection = select(SelectionRequest {
             app,
             target,
             allow_clipboard_fallback: self.copy,
@@ -152,14 +166,32 @@ impl ReadPlan {
             log_event("selection_discarded", &[("reason", "superseded".into())]);
             return Err(ReadError::Cancelled);
         }
-        let input = resolve(
+        self.speak_from(
             selection.map(|outcome| {
                 log_selection_ok(&outcome);
                 outcome.text
             }),
-            self.clipboard,
             clipboard_text::read,
-        )?;
+            token,
+            backend,
+            prepare,
+        )
+    }
+
+    /// Resolve the source once, before any model call. A rejected summary
+    /// never sends another document from the clipboard.
+    pub(crate) fn speak_from(
+        self,
+        selection: Result<String, SelectionError>,
+        read_clipboard: impl FnOnce() -> Result<String, ClipboardTextError>,
+        token: &CancelToken,
+        backend: &dyn TtsBackend,
+        prepare: impl FnOnce(ReadingSource, String) -> Result<StagedText, LlmStageError>,
+    ) -> Result<Started, ReadError> {
+        if token.is_cancelled() {
+            return Err(ReadError::Cancelled);
+        }
+        let input = resolve(selection, self.clipboard, read_clipboard)?;
         self.speak(input, token, backend, prepare)
     }
 

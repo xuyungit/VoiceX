@@ -330,9 +330,10 @@ impl Lab {
             if saving == Some(Page::Recognition) {
                 s.asr_key = None;
             }
-            s.inputs
-                .read_enabled
-                .retain(|kind| settings.read.key(*kind).is_some());
+            s.inputs.read_enabled.retain(|kind| {
+                settings.read.key(*kind).is_some()
+                    && !settings.read.conflicts(*kind, &settings.binding)
+            });
             self.hotkey
                 .reading(settings.read.keys(&s.inputs.read_enabled));
             s.inputs.settings = Some(settings);
@@ -458,7 +459,7 @@ impl Lab {
                     active.retain(|k| *k != kind);
                     format!("已关闭{}热键", kind.label())
                 } else {
-                    if s.read.has_conflict(&s.binding) {
+                    if s.read.conflicts(kind, &s.binding) {
                         self.status("听写和各朗读模式请使用不同热键", cx);
                         return Ok(());
                     }

@@ -832,6 +832,7 @@ impl TtsController {
                     target,
                     &token,
                     backend.as_ref(),
+                    crate::selection::read_selection,
                     |source, text| {
                         if source == ReadingSource::Clipboard {
                             from_clipboard.store(true, Ordering::SeqCst);
@@ -851,15 +852,12 @@ impl TtsController {
                 let code = match result {
                     Ok(started) => return record_read(started, &token, &app),
                     Err(ReadError::Cancelled) => return,
-                    Err(ReadError::Selection(err)) => err.code().to_string(),
-                    Err(ReadError::Clipboard(err)) => err.code().to_string(),
-                    Err(ReadError::Engine(err)) => err.code().to_string(),
                     Err(ReadError::Stage(LlmStageError::TooLong { chars, limit }))
                         if kind == ReadKind::Summary =>
                     {
                         format!("summary_limit:{chars}:{limit}")
                     }
-                    Err(ReadError::Stage(err)) => err.code().to_string(),
+                    Err(err) => err.code().to_string(),
                 };
                 // The HUD driver samples this when the session goes idle.
                 if let Ok(mut slot) = failure.lock() {

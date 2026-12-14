@@ -26,8 +26,9 @@ fn speak(
         jobs,
     };
     plan_for(kind, &mut settings)
-        .speak(
-            (ReadingSource::Selection, text.into()),
+        .speak_from(
+            Ok(text.into()),
+            || panic!("a valid selection must not read the clipboard"),
             &request.token,
             backend.as_ref(),
             |source, text| request.stage(&settings, source, text),
@@ -156,6 +157,40 @@ fn only_ordinary_reading_can_continue_after_a_model_error() {
         ["三公斤", "原文"]
     );
     assert!(rx.is_empty());
+}
+
+#[test]
+fn summary_uses_the_clipboard_once_after_an_eligible_selection_miss() {
+    let (server, mut settings) = server::setup();
+    settings.tts_clipboard_when_no_selection = true;
+    let worker = thread::spawn(move || {
+        let (_, input) = respond(&server, 200, "测试已经通过。");
+        assert_eq!(input, "INFO 测试通过  0 错误");
+    });
+    let kind = ReadKind::Summary;
+    let (jobs, _rx) = crossbeam_channel::unbounded();
+    let backend = Arc::new(Speech::default());
+    let slot = SessionSlot::default();
+    let request = Request {
+        id: 1,
+        progress: Progress::new(kind),
+        token: slot.claim(),
+        backend: backend.clone(),
+        jobs,
+    };
+    let started = plan_for(kind, &mut settings)
+        .speak_from(
+            Err(crate::selection::SelectionError::UnsupportedControl),
+            || Ok("INFO 测试通过  0 错误".into()),
+            &request.token,
+            backend.as_ref(),
+            |source, text| request.stage(&settings, source, text),
+        )
+        .unwrap();
+    worker.join().unwrap();
+    assert_eq!(started.source, ReadingSource::Clipboard);
+    assert_eq!(started.counters().llm_count, 1);
+    assert_eq!(backend.requests.lock().unwrap()[0].text, "测试已经通过。");
 }
 
 #[test]

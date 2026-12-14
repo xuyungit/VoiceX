@@ -128,7 +128,7 @@ enum Event {
     Up(Instant),
     HoldThreshold(u64),
     Countdown(u64, u32),
-    Ready(u64),
+    Ready(u64, Option<tokio_util::sync::CancellationToken>),
     Failed(u64, String),
     HookError(String),
     #[cfg(target_os = "macos")]
@@ -787,11 +787,14 @@ impl Lab {
                 self.status("已取消", cx);
             }
             Event::End(seq) => self.stop(seq, cx)?,
-            Event::Ready(seq)
+            Event::Ready(seq, cue)
                 if self.session.accepts(seq)
                     && matches!(self.session.stage(), Stage::Active(_)) =>
             {
                 trace::mark(seq, "ready");
+                if let Some(token) = cue {
+                    audio::play_ready_sound(seq, token);
+                }
                 let status = match (&self.dictation_key, self.session.stage()) {
                     (Some(key), _) => key.status(self.shell.read(cx).inputs.model_configured()),
                     (_, Stage::Active(Source::Meter)) => "录音中　仅测电平，不保存音频",

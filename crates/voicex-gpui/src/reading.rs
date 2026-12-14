@@ -7,10 +7,9 @@ use crate::{
     hotkey::Binding,
     hud::state::{HudMode, HudPresentation, HudSharedState, ReadingSource},
     input_host::AppHandle,
-    selection::{SelectionError, SelectionTarget},
+    selection::SelectionTarget,
     tts::{
         self, SessionSlot, SpeechProgress, TtsBackend, TtsStatus,
-        clipboard_text::ClipboardTextError,
         read_session::{ReadAction, ReadError, ReadPlan, read_action},
         reading::*,
         text_stage::{prepare_text, validate_read_settings},
@@ -129,64 +128,55 @@ impl Preferences {
     }
 
     pub fn keys(&self, enabled: &[ReadKind]) -> Vec<(ReadKind, Binding)> {
-        enabled
-            .iter()
-            .filter_map(|&k| Some((k, self.key(k)?.clone())))
+        KINDS
+            .into_iter()
+            .filter(|kind| enabled.contains(kind))
+            .filter_map(|kind| Some((kind, self.key(kind)?.clone())))
             .collect()
     }
 
+    // A conflicting saved shortcut disables only the lower-priority action.
+    pub fn conflicts(&self, kind: ReadKind, dictation: &Binding) -> bool {
+        let Some(key) = self.key(kind) else {
+            return false;
+        };
+        key.overlaps(dictation)
+            || KINDS
+                .into_iter()
+                .take_while(|k| *k != kind)
+                .filter_map(|k| self.key(k))
+                .any(|prior| key.overlaps(prior))
+    }
+
     pub fn has_conflict(&self, dictation: &Binding) -> bool {
-        let mut used = vec![dictation];
-        KINDS.into_iter().filter_map(|k| self.key(k)).any(|key| {
-            let duplicate = used.contains(&key);
-            used.push(key);
-            duplicate
-        })
+        KINDS
+            .into_iter()
+            .any(|kind| self.conflicts(kind, dictation))
     }
 }
 
-fn selection_error(err: SelectionError) -> &'static str {
-    match err {
-        SelectionError::NoSelection => "没有选中文字",
-        SelectionError::PermissionDenied => "缺少辅助功能权限",
-        SelectionError::SecureInput => "安全输入中，无法取词",
-        SelectionError::TargetElevated => "目标应用以管理员身份运行，无法取词",
-        SelectionError::FocusIsSelf | SelectionError::NoForegroundApp => "请先切到目标应用",
-        SelectionError::ForegroundChanged => "前台窗口已变化，请重新选择",
-        SelectionError::ClipboardSnapshotRefused(_) => "无法安全恢复剪贴板，已取消复制",
-        _ => "这个位置读不到选中文字",
-    }
-}
-
-const ENGINE_ERROR: &str = "朗读引擎出错，请检查朗读设置";
-
-fn error_message(err: ReadError) -> String {
-    match err {
-        ReadError::Selection(err) => selection_error(err),
-        ReadError::Clipboard(err) => match err {
-            ClipboardTextError::Empty => "读不到选中文字，剪贴板也是空的",
-            ClipboardTextError::NotText => "读不到选中文字，剪贴板里也不是文字",
-            ClipboardTextError::Concealed => "读不到选中文字，剪贴板里是保密内容，未朗读",
-            ClipboardTextError::Unavailable(_) => "读不到选中文字，剪贴板也读取失败",
-        },
-        ReadError::Stage(LlmStageError::TooLong { limit, .. }) => {
-            return format!("文字超过朗读上限（{limit} 字）");
+/// The Vue HUD and GPUI resolve the same stable codes. Lab currently uses Chinese.
+fn error_message(kind: ReadKind, err: &ReadError) -> String {
+    static MESSAGES: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../src/shared/readingErrors.json"))
+            .expect("bundled reading messages")
+    });
+    let messages = &MESSAGES["zh-CN"];
+    if kind == ReadKind::Summary {
+        if let ReadError::Stage(LlmStageError::TooLong { chars, limit }) = err {
+            return messages["summaryLimit"]
+                .as_str()
+                .unwrap()
+                .replace("{chars}", &chars.to_string())
+                .replace("{limit}", &limit.to_string());
         }
-        ReadError::Stage(err) => match err.code() {
-            "llm_not_configured" | "summary_not_configured" => "请先在「LLM」配置模型和密钥",
-            "llm_timeout" | "summary_timeout" => "朗读文本处理超时，请重试",
-            "summary_header" => "表格缺少表头，请连同表头一起选择",
-            "summary_context" | "summary_truncated" => "文本超出模型容量，请缩小选区",
-            "summary_template" => "概要提示词无效",
-            "summary_empty" => "模型未返回概要，请重试",
-            "summary_insufficient" => "模型未提取到要点，请多选一段",
-            "llm_failed" => "翻译失败，请检查模型设置",
-            _ => "生成概要失败，请检查模型设置",
-        },
-        ReadError::Engine(_) => ENGINE_ERROR,
-        ReadError::Cancelled => "已取消朗读",
+        if matches!(err.code(), "backend" | "start_timeout") {
+            return messages["summaryVoiceFailed"].as_str().unwrap().to_owned();
+        }
     }
-    .to_owned()
+    let code = err.code();
+    let key = MESSAGES["codes"][code].as_str().unwrap_or(code);
+    messages[key].as_str().unwrap_or(code).to_owned()
 }
 
 #[derive(Clone)]
@@ -309,21 +299,27 @@ impl Request {
                         SelectionTarget::Foreground,
                         &self.token,
                         self.backend.as_ref(),
+                        |request| {
+                            let result = crate::selection::read_selection(request);
+                            let method = match &result {
+                                Ok(outcome) => outcome.source.as_str(),
+                                Err(err) => err.code(),
+                            };
+                            crate::trace::mark(id, format_args!("selection result={method}"));
+                            result
+                        },
                         |source, text| self.stage(&settings, source, text),
                     )
                 });
             let event = match result {
                 Ok(started) => Event::ReadStarted(id, started),
                 Err(err) => {
-                    let code = match &err {
-                        ReadError::Selection(e) => e.code(),
-                        ReadError::Clipboard(e) => e.code(),
-                        ReadError::Stage(e) => e.code(),
-                        ReadError::Engine(_) => "tts_engine",
-                        ReadError::Cancelled => return,
-                    };
+                    let code = err.code();
+                    if code == "cancelled" {
+                        return;
+                    }
                     crate::trace::mark(id, format_args!("reading_error code={code}"));
-                    Event::Failed(id, error_message(err))
+                    Event::Failed(id, error_message(kind, &err))
                 }
             };
             let _ = bus.try_send(event);
@@ -381,13 +377,13 @@ impl Reader {
 impl Lab {
     pub fn toggle_reading(&mut self, kind: ReadKind, cx: &mut App) -> anyhow::Result<()> {
         let pane = &self.shell.read(cx).inputs;
-        if !pane.read_enabled.contains(&kind) || pane.blocked() {
+        if !pane.read_enabled.contains(&kind) {
             return Ok(());
         }
         let stage = self.session.stage();
         match read_action(
             stage == Stage::Active(Source::Reading),
-            stage != Stage::Idle,
+            stage != Stage::Idle || pane.blocked(),
         ) {
             ReadAction::Stop => return self.stop(self.session.epoch(), cx),
             ReadAction::Ignore => return Ok(()),
@@ -480,9 +476,10 @@ impl Lab {
                 cx.notify();
             })?;
             self.later(HUD_POLL.as_millis() as u64, Event::ReadTick(id), cx);
-        } else if reader.backend.failure().is_some() {
+        } else if let Some(reason) = reader.backend.failure() {
+            let err = ReadError::Engine(tts::TtsError::Backend(reason));
             self.bus
-                .try_send(Event::Failed(id, ENGINE_ERROR.into()))
+                .try_send(Event::Failed(id, error_message(reader.progress.kind, &err)))
                 .ok();
         } else {
             let linger = lingers_after_read(reader.captions, reader.caption.as_ref());
@@ -536,6 +533,33 @@ mod tests {
             Some(Binding::default_translate_selection()),
         );
         assert!(edit.apply(&mut s).is_err());
+    }
+
+    #[test]
+    fn a_saved_conflict_blocks_only_the_lower_priority_shortcut() {
+        let mut prefs = Preferences::from_settings(&AppSettings::default()).unwrap();
+        prefs.summary = Some(prefs.translate.clone());
+        let dictation = crate::hotkey::default_binding();
+        assert!(prefs.conflicts(ReadKind::Summary, &dictation));
+        assert!(!prefs.conflicts(ReadKind::Read, &dictation));
+        assert!(!prefs.conflicts(ReadKind::Translate, &dictation));
+        assert!(prefs.conflicts(ReadKind::Read, &prefs.binding));
+    }
+
+    #[test]
+    fn summary_errors_preserve_the_stage_and_do_not_expose_provider_details() {
+        let summary = |err| error_message(ReadKind::Summary, &err);
+        let limit = ReadError::Stage(LlmStageError::TooLong {
+            chars: 152,
+            limit: 150,
+        });
+        assert_eq!(summary(limit), "原文 152 字符，超过概要上限 150");
+        let engine = ReadError::Engine(tts::TtsError::Backend("private details".into()));
+        assert_eq!(summary(engine), "概要朗读的语音合成失败");
+        assert_eq!(
+            summary(ReadError::Stage(LlmStageError::Summary("summary_echo"))),
+            "模型返回了原文，未朗读"
+        );
     }
 
     #[test]

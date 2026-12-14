@@ -1,6 +1,8 @@
 #[path = "../../../../src-tauri/src/audio/device.rs"]
 #[allow(dead_code)]
 pub mod device;
+#[path = "../../../../src-tauri/src/audio/input.rs"]
+mod input;
 pub mod meter;
 #[path = "../../../../src-tauri/src/audio/resample.rs"]
 #[allow(dead_code)]
@@ -13,11 +15,9 @@ mod windows_input;
 #[path = "../../../../src-tauri/src/audio/recording_meter.rs"]
 mod spectrum;
 use crate::{Bus, Event, asr, gesture::COUNTDOWN_THRESHOLD_SECS, trace};
-use cpal::{
-    SampleFormat, Stream,
-    traits::{DeviceTrait, StreamTrait},
-};
+use cpal::{Stream, traits::StreamTrait};
 use crossbeam_channel::{Receiver, Sender, select_biased};
+use input::Opening;
 use meter::{MeterSnapshot, RecordingLevelMeter, Signal};
 pub use spectrum::MicrophoneLevel;
 use std::{
@@ -69,15 +69,13 @@ fn open(tx: Sender<Input>, id: u64, uid: Option<&str>) -> anyhow::Result<(Stream
         device::AudioCaptureError::NoDevice => anyhow::anyhow!("未检测到输入设备"),
         _ => anyhow::anyhow!("{err}"),
     })?;
-    let supported = dev.default_input_config()?;
-    let rate = supported.sample_rate();
-    let channels = supported.channels() as usize;
-    let format = supported.sample_format();
+    let (config, format) = input::select_config(&dev, 1)?;
+    let rate = config.sample_rate;
+    let channels = config.channels;
     trace::mark(
         id,
         format!("device rate={rate} channels={channels} {format:?}"),
     );
-    let config: cpal::StreamConfig = supported.into();
     #[cfg(windows)]
     let config = {
         let protocol = windows_input::windows_session_protocol();
@@ -102,50 +100,11 @@ fn open(tx: Sender<Input>, id: u64, uid: Option<&str>) -> anyhow::Result<(Stream
         };
         let _ = fault.try_send(message);
     };
-    let mut overflow = false;
-    macro_rules! build {
-        ($t:ty) => {
-            dev.build_input_stream(
-                config,
-                move |samples: &[$t], _| {
-                    if samples.is_empty() {
-                        return;
-                    }
-                    let time = Instant::now();
-                    if overflow {
-                        if tx.try_send(Input::Fault("音频队列已满".into())).is_ok() {
-                            overflow = false
-                        }
-                        return;
-                    }
-                    let nonzero = samples
-                        .iter()
-                        .any(|&x| cpal::Sample::to_sample::<f32>(x) != 0.);
-                    let pcm = samples
-                        .chunks_exact(channels)
-                        .map(|frame| {
-                            let mean = frame
-                                .iter()
-                                .map(|&x| cpal::Sample::to_sample::<f32>(x))
-                                .sum::<f32>()
-                                / channels as f32;
-                            (mean * i16::MAX as f32).clamp(i16::MIN as f32, i16::MAX as f32) as i16
-                        })
-                        .collect();
-                    overflow = tx.try_send(Input::Pcm(time, pcm, nonzero)).is_err();
-                },
-                err,
-                None,
-            )?
-        };
-    }
-    let stream = match format {
-        SampleFormat::F32 => build!(f32),
-        SampleFormat::I16 => build!(i16),
-        SampleFormat::I24 => build!(cpal::I24),
-        SampleFormat::I32 => build!(i32),
-        f => anyhow::bail!("不支持的采样格式 {f:?}"),
+    let sink = MicSink {
+        tx,
+        overflow: false,
     };
+    let stream = input::build_stream(dev, config, format, sink, err)?;
     stream.play()?;
     Ok((stream, rate))
 }
@@ -186,7 +145,12 @@ fn record<S>(
     let start = Instant::now();
     let (stream, rate) = open_input(tx, id)?;
     let limit_seconds = recording.map(|r| r.seconds);
-    let mut chime = None;
+    // The capture worker owns cancellation. A queued Ready must not play
+    // after stop, device failure, or a newer stream taking over.
+    let mut ready_sound = recording
+        .filter(|r| r.ready_sound)
+        .map(|_| tokio_util::sync::CancellationToken::new());
+    let chime = ready_sound.clone().map(|token| token.drop_guard());
     let mut audio = match (limit_seconds, online) {
         (None, _) => None,
         (Some(_), Some(request)) => Some(Capture::Online(request.open(id, rate)?)),
@@ -239,26 +203,7 @@ fn record<S>(
                 }
                 if opening.frames == 0 {
                     trace::at(at, id, "first_pcm");
-                    if recording.is_some_and(|r| r.ready_sound) && chime.is_none() {
-                        let token = tokio_util::sync::CancellationToken::new();
-                        chime = Some(token.clone().drop_guard());
-                        std::thread::spawn(move || {
-                            let started = Instant::now();
-                            let status = match crate::cue::play_ready_chime(&token) {
-                                Ok(Some(wait)) => format!("drained wait_ms={}", wait.as_millis()),
-                                Ok(None) => "cancelled".into(),
-                                Err(reason) => format!("failed {reason}"),
-                            };
-                            trace::mark(
-                                id,
-                                format!(
-                                    "ready_sound {status} elapsed_ms={}",
-                                    started.elapsed().as_millis()
-                                ),
-                            );
-                        });
-                    }
-                    bus.try_send(Event::Ready(id))
+                    bus.try_send(Event::Ready(id, ready_sound.take()))
                         .map_err(|_| anyhow::anyhow!("会话已退出"))?;
                 }
                 let silent = opening.observe(pcm.len(), nonzero, rate);
@@ -303,17 +248,49 @@ fn record<S>(
     Ok(command)
 }
 
-#[derive(Default)]
-struct Opening {
-    frames: u64,
-    nonzero: bool,
+struct MicSink {
+    tx: Sender<Input>,
+    overflow: bool,
 }
-impl Opening {
-    fn observe(&mut self, n: usize, nonzero: bool, rate: u32) -> bool {
-        self.frames += n as u64;
-        self.nonzero |= nonzero;
-        !self.nonzero && self.frames >= 5 * u64::from(rate)
+
+impl input::InputSink for MicSink {
+    fn begin(&mut self) -> bool {
+        if !self.overflow {
+            return true;
+        }
+        self.overflow = self
+            .tx
+            .try_send(Input::Fault("音频队列已满".into()))
+            .is_err();
+        false
     }
+
+    fn submit(&mut self, mono: Vec<i16>, nonzero: bool) {
+        self.overflow = self
+            .tx
+            .try_send(Input::Pcm(Instant::now(), mono, nonzero))
+            .is_err();
+    }
+}
+
+/// Dispatched by the session owner after accepting the first PCM event.
+/// Opening an output device may block, especially with Bluetooth microphones.
+pub fn play_ready_sound(id: u64, token: tokio_util::sync::CancellationToken) {
+    crate::runtime::spawn_blocking(move || {
+        let started = Instant::now();
+        let status = match crate::cue::play_ready_chime(&token) {
+            Ok(Some(wait)) => format!("drained wait_ms={}", wait.as_millis()),
+            Ok(None) => "cancelled".into(),
+            Err(reason) => format!("failed {reason}"),
+        };
+        trace::mark(
+            id,
+            format!(
+                "ready_sound {status} elapsed_ms={}",
+                started.elapsed().as_millis()
+            ),
+        );
+    });
 }
 
 pub fn worker(bus: Bus) -> Sender<Command> {
@@ -451,6 +428,37 @@ mod tests {
         }
     }
     #[test]
+    fn silent_first_frame_dispatches_one_cue_and_stop_invalidates_it() {
+        let (_tx, rx) = crossbeam_channel::unbounded();
+        let (bus, events) = async_channel::unbounded();
+        record(
+            |tx, _| {
+                for _ in 0..2 {
+                    tx.send(Input::Pcm(Instant::now(), vec![0; 8000], false))?;
+                }
+                Ok((tx, 16000))
+            },
+            5,
+            Levels::default(),
+            Some(Recording {
+                seconds: 1,
+                ready_sound: true,
+            }),
+            None,
+            &rx,
+            &bus,
+        )
+        .unwrap();
+        assert!(matches!(events.try_recv(), Ok(Event::Countdown(5, 1))));
+        let Event::Ready(5, Some(cue)) = events.try_recv().unwrap() else {
+            panic!("expected a cue")
+        };
+        assert!(cue.is_cancelled());
+        assert!(matches!(events.try_recv(), Ok(Event::Captured(5, _))));
+        assert!(events.is_empty());
+    }
+
+    #[test]
     fn countdown_finishes_once_when_a_packet_crosses_the_limit() {
         let (_tx, rx) = crossbeam_channel::unbounded();
         let (bus, events) = async_channel::unbounded();
@@ -472,7 +480,7 @@ mod tests {
         .unwrap();
         assert!(matches!(command, Command::Finish(3)));
         assert!(matches!(events.try_recv(), Ok(Event::Countdown(3, 1))));
-        assert!(matches!(events.try_recv(), Ok(Event::Ready(3))));
+        assert!(matches!(events.try_recv(), Ok(Event::Ready(3, None))));
         let Event::Captured(3, audio) = events.try_recv().unwrap() else {
             panic!()
         };
@@ -501,7 +509,7 @@ mod tests {
         assert!(matches!(command, Command::Finish(4)));
         assert!(start.elapsed() >= Duration::from_secs(1));
         assert!(matches!(events.try_recv(), Ok(Event::Countdown(4, 1))));
-        assert!(matches!(events.try_recv(), Ok(Event::Ready(4))));
+        assert!(matches!(events.try_recv(), Ok(Event::Ready(4, None))));
         assert!(
             matches!(events.try_recv(), Ok(Event::Captured(4, audio)) if audio.duration_ms() == 30)
         );

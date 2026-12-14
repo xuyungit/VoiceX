@@ -11,6 +11,9 @@ static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
 pub fn spawn(task: impl Future<Output = ()> + Send + 'static) {
     RUNTIME.spawn(task);
 }
+pub fn spawn_blocking(task: impl FnOnce() + Send + 'static) {
+    RUNTIME.spawn_blocking(task);
+}
 pub fn block_on<F: Future>(task: F) -> F::Output {
     RUNTIME.block_on(task)
 }

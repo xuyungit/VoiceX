@@ -2,7 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { ResolvedLocale } from "../i18n";
-import { hudMessages } from "../i18n/locales/hud";
+import { hudMessages, readingErrorText } from "../i18n/locales/hud";
 import { trimCaptionPunctuation } from "../utils/text";
 import { type MicrophoneLevel, RecordingLevelMeter } from "./recordingLevel";
 
@@ -320,50 +320,11 @@ const errorCodeMessages: Record<string, HudMessageKey> = {
   // The microphone never opened (session/message.rs, AudioStartFailure).
   no_input_device: "noInputDevice",
   audio_start_failed: "audioStartFailed",
-  no_selection: "readingNoSelection",
-  permission_denied: "readingPermissionDenied",
-  secure_input: "readingSecureInput",
-  // Windows: UIPI keeps a normal process out of an elevated one.
-  target_elevated: "readingTargetElevated",
-  focus_is_self: "readingFocusIsSelf",
-  unsupported_control: "readingUnsupported",
-  copy_timeout: "readingUnsupported",
-  backend: "readingBackendError",
-  // No engine to speak with at all — the system voice off macOS.
-  unsupported: "readingEngineUnavailable",
-  start_timeout: "readingBackendError",
-  // LLM stage failures. The read is refused outright — never a fallback to
-  // the untranslated text.
-  llm_not_configured: "readingLlmNotConfigured",
-  llm_failed: "readingLlmFailed",
-  llm_timeout: "readingLlmTimeout",
-  summary_not_configured: "summaryNotConfigured",
-  summary_timeout: "summaryTimeout",
-  summary_failed: "summaryFailed",
-  summary_empty: "summaryEmpty",
-  summary_insufficient: "summaryInsufficient",
-  summary_header: "summaryHeader",
-  summary_template: "summaryTemplate",
-  summary_echo: "summaryEcho",
-  summary_context: "summaryContext",
-  summary_invalid: "summaryInvalid",
-  summary_truncated: "summaryTruncated",
-  text_too_long: "readingTextTooLong",
-  // No readable selection, and the clipboard read in its place failed too.
-  clipboard_empty: "readingClipboardEmpty",
-  clipboard_not_text: "readingClipboardNotText",
-  clipboard_concealed: "readingClipboardConcealed",
-  clipboard_unavailable: "readingClipboardUnavailable",
 };
 
 function errorText() {
-  const overLimit = /^summary_limit:(\d+):(\d+)$/.exec(currentErrorMessage);
-  if (overLimit) {
-    return t("summaryLimit").replace("{chars}", overLimit[1]).replace("{limit}", overLimit[2]);
-  }
-  if (readingKind === "summary" && ["backend", "start_timeout"].includes(currentErrorMessage)) {
-    return t("summaryVoiceFailed");
-  }
+  const reading = readingErrorText(currentLocale, currentErrorMessage, readingKind === "summary");
+  if (reading) return reading;
   return Object.prototype.hasOwnProperty.call(errorCodeMessages, currentErrorMessage)
     ? t(errorCodeMessages[currentErrorMessage])
     : currentErrorMessage;

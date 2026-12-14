@@ -16,22 +16,24 @@ use std::{
 };
 
 use chrono::Utc;
-use cpal::{
-    traits::{DeviceTrait, StreamTrait},
-    SampleFormat, Stream, StreamConfig,
-};
+use cpal::{traits::StreamTrait, Stream};
+#[cfg(target_os = "windows")]
+use cpal::StreamConfig;
 use ogg::writing::{PacketWriteEndInfo, PacketWriter};
 use opusic_c::{Application, Channels, Encoder as OpusEncoder, SampleRate as OpusSampleRate};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{self, Receiver, Sender};
 
+#[cfg(test)]
+use super::input::{i24_to_f32, process_input};
 #[cfg(any(target_os = "windows", test))]
 use super::windows_input::windows_input_buffer_size;
 #[cfg(target_os = "windows")]
 use super::windows_input::windows_session_protocol;
 use super::{
     device::{device_name, AudioInputDeviceManager},
+    input::{self, InputSink, Opening},
     recording_meter::RecordingSpectrum,
     resample::LinearResampler,
     wav, AudioChunker, MicrophoneLevel,
@@ -166,31 +168,31 @@ struct CallbackProducer {
     opening_silence: OpeningSilence,
 }
 
-/// Count native frames before downmix or quantization can erase a quiet input.
-/// None means a non-silent sample has permanently disarmed this recording.
+/// Publish only changes to the opening silence warning.
 struct OpeningSilence {
-    remaining_frames: Option<u64>,
+    input: Opening,
+    visible: bool,
     device_name: String,
     notice: tokio::sync::watch::Sender<Option<String>>,
 }
 
-impl OpeningSilence {
-    fn observe<T: cpal::Sample>(&mut self, data: &[T], channels: usize) {
-        let Some(remaining) = self.remaining_frames else {
-            return;
-        };
-        if data.iter().any(|s| *s != T::EQUILIBRIUM) {
-            self.remaining_frames = None;
-            if remaining == 0 {
-                let _ = self.notice.send(None);
-            }
-        } else if remaining > 0 {
-            let left = remaining.saturating_sub((data.len() / channels) as u64);
-            self.remaining_frames = Some(left);
-            if left == 0 {
-                let _ = self.notice.send(Some(std::mem::take(&mut self.device_name)));
-            }
+impl InputSink for CallbackProducer {
+    fn begin(&mut self) -> bool {
+        if !self.state.is_running() {
+            return false;
         }
+        self.state.mark_first_frame_if_needed();
+        true
+    }
+
+    fn submit(&mut self, mono: Vec<i16>, nonzero: bool) {
+        let silence = &mut self.opening_silence;
+        let visible = silence.input.observe(mono.len(), nonzero, self.state.sample_rate);
+        if visible != silence.visible {
+            silence.visible = visible;
+            let _ = silence.notice.send(visible.then(|| std::mem::take(&mut silence.device_name)));
+        }
+        self.enqueue_mono(mono);
     }
 }
 
@@ -202,7 +204,8 @@ impl CallbackProducer {
     ) -> (Self, tokio::sync::watch::Receiver<Option<String>>) {
         let (notice, receiver) = tokio::sync::watch::channel(None);
         let opening_silence = OpeningSilence {
-            remaining_frames: Some(u64::from(state.sample_rate) * 5),
+            input: Opening::default(),
+            visible: false,
             device_name,
             notice,
         };
@@ -694,7 +697,7 @@ impl AudioCaptureService {
 
         let device = AudioInputDeviceManager::resolve_device(self.preferred_device_uid.as_deref())?;
         let output_channels = self.config.channels;
-        let (config, sample_format) = Self::select_config(&device, output_channels)?;
+        let (config, sample_format) = input::select_config(&device, output_channels)?;
         #[cfg(target_os = "windows")]
         let config = {
             let session_protocol = windows_session_protocol();
@@ -744,7 +747,9 @@ impl AudioCaptureService {
         let (producer, opening_silence) =
             CallbackProducer::new(raw_tx, Arc::clone(&callback_state), device_name.clone());
 
-        let stream = match Self::build_stream(device, config, sample_format, producer) {
+        let stream = match input::build_stream(device, config, sample_format, producer, |err| {
+            log::error!("Audio input error: {err}");
+        }) {
             Ok(stream) => stream,
             Err(err) => {
                 cleanup_unused_sinks(file_sink, wav_sink);
@@ -965,8 +970,7 @@ impl AudioCaptureService {
         );
         let worker_state = Arc::clone(&callback_state);
         let worker = std::thread::spawn(move || worker.run(raw_rx, worker_state));
-        producer.opening_silence.observe(samples, 1);
-        producer.enqueue_mono(samples.to_vec());
+        producer.submit(samples.to_vec(), samples.iter().any(|s| *s != 0));
         self.active = Some(ActiveCapture {
             stream: None,
             callback_state,
@@ -985,218 +989,6 @@ impl AudioCaptureService {
             channels,
         })
     }
-
-    fn select_config(
-        device: &cpal::Device,
-        channels: u16,
-    ) -> Result<(StreamConfig, SampleFormat), AudioCaptureError> {
-        let configs: Vec<_> = device
-            .supported_input_configs()
-            .map_err(|e| AudioCaptureError::StartFailed(format!("Failed to query configs: {}", e)))?
-            .collect();
-
-        let default_config = device
-            .default_input_config()
-            .map_err(|_| AudioCaptureError::NoDevice)?;
-
-        let config_for_rate = |range: &cpal::SupportedStreamConfigRange, rate: u32| {
-            range.try_with_sample_rate(rate).map(|_| {
-                (
-                    StreamConfig {
-                        channels: range.channels(),
-                        sample_rate: rate,
-                        buffer_size: cpal::BufferSize::Default,
-                    },
-                    range.sample_format(),
-                )
-            })
-        };
-
-        #[cfg(target_os = "windows")]
-        {
-            let default_rate = default_config.sample_rate();
-            let default_format = default_config.sample_format();
-
-            // Prefer the device default on Windows to avoid low-quality resampling paths.
-            for range in configs.iter() {
-                if range.sample_format() == default_format && range.channels() == channels {
-                    if let Some(config) = config_for_rate(range, default_rate) {
-                        return Ok(config);
-                    }
-                }
-            }
-
-            for range in configs.iter() {
-                if range.sample_format() == default_format {
-                    if let Some(config) = config_for_rate(range, default_rate) {
-                        return Ok(config);
-                    }
-                }
-            }
-
-            for range in configs.iter() {
-                if range.channels() == channels {
-                    if let Some(config) = config_for_rate(range, default_rate) {
-                        return Ok(config);
-                    }
-                }
-            }
-
-            for range in configs.iter() {
-                if let Some(config) = config_for_rate(range, default_rate) {
-                    return Ok(config);
-                }
-            }
-        }
-
-        // Try preferred Opus-friendly sample rates in order.
-        for &target in &[16000u32, 48000u32, 24000u32] {
-            for range in configs.iter() {
-                if range.channels() == channels {
-                    if let Some(config) = config_for_rate(range, target) {
-                        return Ok(config);
-                    }
-                }
-            }
-
-            for range in configs.iter() {
-                if let Some(config) = config_for_rate(range, target) {
-                    return Ok(config);
-                }
-            }
-        }
-
-        Ok((default_config.config(), default_config.sample_format()))
-    }
-
-    fn build_stream(
-        device: cpal::Device,
-        config: StreamConfig,
-        sample_format: SampleFormat,
-        producer: CallbackProducer,
-    ) -> Result<Stream, AudioCaptureError> {
-        match sample_format {
-            SampleFormat::I8 => {
-                Self::build_typed_stream::<i8, _>(device, config, producer, |s| {
-                    *s as f32 / i8::MAX as f32
-                })
-            }
-            SampleFormat::U8 => {
-                Self::build_typed_stream::<u8, _>(device, config, producer, |s| {
-                    // Convert 0..255 to -1.0..1.0
-                    (*s as f32 / u8::MAX as f32) * 2.0 - 1.0
-                })
-            }
-            SampleFormat::I16 => {
-                Self::build_typed_stream::<i16, _>(device, config, producer, |s| {
-                    *s as f32 / i16::MAX as f32
-                })
-            }
-            SampleFormat::U16 => {
-                Self::build_typed_stream::<u16, _>(device, config, producer, |s| {
-                    // Convert 0..65535 to -1.0..1.0
-                    (*s as f32 / u16::MAX as f32) * 2.0 - 1.0
-                })
-            }
-            SampleFormat::I24 => {
-                Self::build_typed_stream::<cpal::I24, _>(device, config, producer, i24_to_f32)
-            }
-            SampleFormat::I32 => {
-                Self::build_typed_stream::<i32, _>(device, config, producer, |s| {
-                    *s as f32 / i32::MAX as f32
-                })
-            }
-            SampleFormat::U32 => {
-                Self::build_typed_stream::<u32, _>(device, config, producer, |s| {
-                    (*s as f32 / u32::MAX as f32) * 2.0 - 1.0
-                })
-            }
-            SampleFormat::I64 => {
-                Self::build_typed_stream::<i64, _>(device, config, producer, |s| {
-                    *s as f32 / i64::MAX as f32
-                })
-            }
-            SampleFormat::U64 => {
-                Self::build_typed_stream::<u64, _>(device, config, producer, |s| {
-                    (*s as f32 / u64::MAX as f32) * 2.0 - 1.0
-                })
-            }
-            SampleFormat::F32 => {
-                Self::build_typed_stream::<f32, _>(device, config, producer, |s| *s)
-            }
-            SampleFormat::F64 => {
-                Self::build_typed_stream::<f64, _>(device, config, producer, |s| *s as f32)
-            }
-            other => Err(AudioCaptureError::StartFailed(format!(
-                "Unsupported sample format: {:?}",
-                other
-            ))),
-        }
-    }
-
-    fn build_typed_stream<T, F>(
-        device: cpal::Device,
-        config: StreamConfig,
-        mut producer: CallbackProducer,
-        to_f32: F,
-    ) -> Result<Stream, AudioCaptureError>
-    where
-        T: cpal::SizedSample,
-        F: Fn(&T) -> f32 + Send + 'static,
-    {
-        let channels = config.channels as usize;
-        let stream = device
-            .build_input_stream(
-                config,
-                move |data: &[T], _: &cpal::InputCallbackInfo| {
-                    process_input(data, channels, &mut producer, &to_f32);
-                },
-                move |err| {
-                    log::error!("Audio input error: {}", err);
-                },
-                None,
-            )
-            .map_err(|e| {
-                AudioCaptureError::StartFailed(format!("Failed to build stream: {}", e))
-            })?;
-
-        Ok(stream)
-    }
-}
-
-// CPAL has already aligned WASAPI's 24 significant bits in the I24 value.
-fn i24_to_f32(sample: &cpal::I24) -> f32 {
-    cpal::Sample::to_sample(*sample)
-}
-
-fn process_input<T, F>(data: &[T], channels: usize, producer: &mut CallbackProducer, to_f32: F)
-where
-    T: cpal::Sample,
-    F: Fn(&T) -> f32,
-{
-    if !producer.state.is_running() {
-        return;
-    }
-    producer.state.mark_first_frame_if_needed();
-
-    let frames = data.len() / channels;
-    if frames == 0 {
-        return;
-    }
-
-    producer.opening_silence.observe(data, channels);
-    let mut mono = Vec::with_capacity(frames);
-    for frame in data.chunks_exact(channels) {
-        let mut sum = 0f32;
-        for sample in frame {
-            sum += to_f32(sample);
-        }
-        let avg = sum / channels as f32;
-        let clamped = (avg * i16::MAX as f32).clamp(i16::MIN as f32, i16::MAX as f32) as i16;
-        mono.push(clamped);
-    }
-
-    producer.enqueue_mono(mono);
 }
 
 impl Default for AudioCaptureService {
@@ -1597,9 +1389,9 @@ mod opus_finalization_tests {
             let (mut producer, notice) =
                 CallbackProducer::new(tx.clone(), Arc::clone(&state), "Mic".into());
             if hear_sound {
-                producer.opening_silence.observe(&[(1u32 << 31) + 1], 1);
+                process_input(&[(1u32 << 31) + 1], 1, &mut producer, |s| cpal::Sample::to_sample(*s));
             }
-            producer.opening_silence.observe(&silence, 1);
+            process_input(&silence, 1, &mut producer, |s| cpal::Sample::to_sample(*s));
             assert_eq!(notice.borrow().is_some(), !hear_sound);
         }
     }

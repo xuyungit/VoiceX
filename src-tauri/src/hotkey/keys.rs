@@ -188,6 +188,15 @@ pub(super) fn key_code_from_key(key: Key) -> u32 {
     code
 }
 
+impl HotkeyConfiguration {
+    /// Match saved bindings with the same key identity rules as a native press.
+    pub(crate) fn overlaps(&self, other: &Self) -> bool {
+        binding_keys_overlap(self.key_code, other.key_code)
+            && self.modifiers_bits() == other.modifiers_bits()
+            && self.uses_fn == other.uses_fn
+    }
+}
+
 pub(super) fn binding_keys_overlap(a: u32, b: u32) -> bool {
     if a == b {
         return true;

@@ -185,9 +185,11 @@ impl ActionBinding {
     /// refuse another.
     fn is_active_binding(&self, cfg: &HotkeyConfiguration) -> bool {
         self.is_enabled()
-            && binding_keys_overlap(cfg.key_code, self.key_code.load(Ordering::SeqCst))
-            && cfg.modifiers_bits() == self.modifiers.load(Ordering::SeqCst)
-            && cfg.uses_fn == self.uses_fn.load(Ordering::SeqCst)
+            && cfg.overlaps(&HotkeyConfiguration::new(
+                self.key_code.load(Ordering::SeqCst),
+                self.modifiers.load(Ordering::SeqCst),
+                self.uses_fn.load(Ordering::SeqCst),
+            ))
     }
 
     /// Called from the tap callback: no locks, atomics only.
@@ -992,9 +994,11 @@ impl HotkeyManager {
         if !self.active_enabled.load(Ordering::SeqCst) {
             return false;
         }
-        binding_keys_overlap(cfg.key_code, self.active_key_code.load(Ordering::SeqCst))
-            && cfg.modifiers_bits() == self.active_modifiers.load(Ordering::SeqCst)
-            && cfg.uses_fn == self.active_uses_fn.load(Ordering::SeqCst)
+        cfg.overlaps(&HotkeyConfiguration::new(
+            self.active_key_code.load(Ordering::SeqCst),
+            self.active_modifiers.load(Ordering::SeqCst),
+            self.active_uses_fn.load(Ordering::SeqCst),
+        ))
     }
 
     /// Control whether ESC should be swallowed by the global hook.

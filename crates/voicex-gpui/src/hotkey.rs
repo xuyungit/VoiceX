@@ -270,11 +270,11 @@ impl Keys {
             } else {
                 Pass
             }
-        } else if let Some((kind, _)) = self.reading.iter().find(|(_, k)| matches(k)) {
-            Read(*kind)
         } else if enabled && self.active.is_none() && matches(&self.binding) {
             self.active = Some(key);
             Start
+        } else if let Some((kind, _)) = self.reading.iter().find(|(_, k)| matches(k)) {
+            Read(*kind)
         } else {
             Pass
         };
@@ -472,6 +472,19 @@ mod tests {
         assert_eq!(keys.route(KeyRelease(KeyR), &none, true, true), Swallow);
         assert_eq!(keys.route(KeyPress(F8), &none, true, true), Start);
         assert_eq!(keys.route(KeyRelease(F8), &none, true, true), Finish);
+    }
+
+    #[test]
+    fn overlapping_bindings_cannot_divert_an_active_dictation_key_to_reading() {
+        let mut keys = Keys::default();
+        keys.apply(Control::Reading(vec![(
+            ReadKind::Summary,
+            keys.binding.clone(),
+        )]));
+        let mods = ModifierState::default();
+        assert_eq!(keys.route(KeyPress(F8), &mods, true, false), Start);
+        assert_eq!(keys.route(KeyPress(F8), &mods, true, true), Swallow);
+        assert_eq!(keys.route(KeyRelease(F8), &mods, true, true), Finish);
     }
 
     #[test]
