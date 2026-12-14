@@ -7,8 +7,8 @@ use crate::foreground_app::{
 pub(crate) struct InjectionOptions {
     pub(crate) mode: TextInjectionMode,
     pub(crate) clipboard_bridge: bool,
-    skip_clipboard_restore: bool,
-    focus_roundtrip_pid: Option<u32>,
+    pub(crate) skip_clipboard_restore: bool,
+    pub(crate) focus_roundtrip_pid: Option<u32>,
 }
 
 impl InjectionOptions {

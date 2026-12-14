@@ -57,16 +57,19 @@ pub fn inject_serialized_with_receipt(
     identity: AttemptIdentity,
     resolve: impl FnOnce() -> (TextInjector, Option<ResolvedApp>),
 ) -> InjectionReceipt {
-    let tracker = DispatchTracker::default();
+    let tracker = DispatchTracker::new(identity);
     #[cfg(target_os = "macos")]
     let guard = guard.with_injection_id(tracker.injection_id);
+    tracker.stage("lock");
     let result = with_injection_lock(&INJECTION_MUTEX, &guard, || {
         if text.is_empty() {
             return Err(InjectorError::EmptyText);
         }
+        tracker.stage("prepare");
         let guard = guard.for_dispatch()?;
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         crate::input_host::dispatch_boundary();
+        tracker.stage("resolve");
         let (injector, resolved_app) = resolve();
         tracker.resolved_app(resolved_app);
         guard.check_cancelled()?;
@@ -78,7 +81,7 @@ pub fn inject_serialized_with_receipt(
     if let Err(ref error) = result {
         log::warn!("Text injection failed: {}", error);
     }
-    tracker.finish(identity, result)
+    tracker.finish(result)
 }
 
 fn with_injection_lock<T>(

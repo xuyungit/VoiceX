@@ -261,9 +261,13 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                     send(Event::InputSaved(result.map(Box::new)));
                 }
                 Job::Deliver(id, mut row, cancel) => {
+                    output::injection_stage(id, "worker");
                     let result = match &prefs {
                         Ok(settings) => output::deliver(id, &mut row, cancel, &settings.into()),
-                        Err(_) => crate::injector::InjectionOutcome::Failed,
+                        Err(_) => {
+                            trace::mark(id, "input_result settings_unavailable");
+                            crate::injector::InjectionOutcome::Failed
+                        }
                     };
                     send(Event::Delivered(id, row, result));
                 }
@@ -301,10 +305,14 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                             if let Ok(failure) = result
                                 && !cancel.is_cancelled()
                             {
+                                trace::mark(id, "text_ready");
                                 send(Event::Recognized(id, Box::new(row), failure));
                             }
                         }
-                        Err(e) => send(Event::Failed(id, e.to_string())),
+                        Err(e) => {
+                            trace::mark(id, "asr_failed");
+                            send(Event::Failed(id, e.to_string()));
+                        }
                     }
                 }
                 Job::Read(request) => request.start(bus.clone(), prefs.as_ref().ok().cloned()),
@@ -357,6 +365,8 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
             }
         }
         drop(engine);
+        #[cfg(target_os = "macos")]
+        crate::injector::TextInjector::finish_pending_restore();
         if let Ok(db) = db
             && db.close().is_err()
         {

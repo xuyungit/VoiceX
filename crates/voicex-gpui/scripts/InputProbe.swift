@@ -13,6 +13,7 @@ let receiver = CommandLine.arguments[1] != "source"
 let newerCopy = CommandLine.arguments[1] == "copy"
 let directory = URL(fileURLWithPath: CommandLine.arguments[2])
 let syntheticTaps = CommandLine.arguments[3] == "synthetic_translation"
+let bridge = ProcessInfo.processInfo.environment["LAB_TEST_RDP"] != nil
 if syntheticTaps,
    let session = CGSessionCopyCurrentDictionary() as? [String: Any],
    session["CGSSessionScreenIsLocked"] as? Bool == true {
@@ -35,8 +36,27 @@ win.center()
 let board = NSPasteboard(name: .init("com.voicex.gpui-lab.test.\(pid)"))
 let before = "original synthetic clipboard"
 let newer = "newer synthetic copy"
+// Model a clipboard owner that renders its data only when the injector asks.
+final class SlowOwner: NSObject, NSPasteboardItemDataProvider {
+    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem,
+                    provideDataForType type: NSPasteboard.PasteboardType) {
+        Thread.sleep(forTimeInterval: 0.35)
+        item.setString(before, forType: type)
+    }
+}
+let owner = SlowOwner()
 var leaked = 0
 var pastes = 0
+var lostActivation = false
+var reactivated = false
+if bridge && receiver {
+    NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification,
+                                           object: app, queue: .main) { _ in lostActivation = true }
+    NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
+                                           object: app, queue: .main) { _ in
+        if lostActivation { reactivated = true }
+    }
+}
 let monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { event in
     if [kVK_F8, kVK_Escape].contains(Int(event.keyCode)) {
         leaked += 1
@@ -45,6 +65,11 @@ let monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { e
     if event.keyCode == kVK_ANSI_V && event.modifierFlags.contains(.command) {
         if event.type == .keyDown {
             guard receiver && win.isKeyWindow && app.isActive && win.firstResponder === text else { exit(3) }
+            if bridge {
+                guard reactivated,
+                      board.types?.contains(.init("org.nspasteboard.TransientType")) == false
+                else { print("No reactivation or clipboard not shareable"); exit(3) }
+            }
             pastes += 1
             guard text.readSelection(from: board) else { exit(4) }
             if newerCopy {
@@ -78,7 +103,12 @@ let post: @MainActor @Sendable (Int, Bool) -> Void = { code, down in
 after(16) { print("Editor timeout"); exit(4) }
 if receiver {
     board.clearContents()
-    guard board.setString(before, forType: .string) else { exit(4) }
+    if bridge {
+        let item = NSPasteboardItem()
+        guard item.setDataProvider(owner, forTypes: [.string]), board.writeObjects([item]) else { exit(4) }
+    } else {
+        guard board.setString(before, forType: .string) else { exit(4) }
+    }
     FileManager.default.createFile(atPath: directory.appendingPathComponent("ready").path, contents: nil)
     Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { timer in
         guard FileManager.default.fileExists(atPath: signal.path) else { return }

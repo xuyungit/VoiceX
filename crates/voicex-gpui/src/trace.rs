@@ -53,6 +53,15 @@ pub fn init() -> anyhow::Result<(std::thread::JoinHandle<()>, std::path::PathBuf
     });
     mark(
         0,
+        format_args!(
+            "build version={} os={} arch={}",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ),
+    );
+    mark(
+        0,
         "root <appdata>/com.voicex.gpui-lab sync=off db=lab-only mute=off",
     );
     Ok((join, dir))

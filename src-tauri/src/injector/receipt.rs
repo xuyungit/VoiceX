@@ -51,19 +51,24 @@ struct Progress {
 #[derive(Clone)]
 pub(super) struct DispatchTracker {
     pub(super) injection_id: uuid::Uuid,
+    identity: AttemptIdentity,
     progress: Arc<Mutex<Progress>>,
 }
 
-impl Default for DispatchTracker {
-    fn default() -> Self {
+impl DispatchTracker {
+    pub(super) fn new(identity: AttemptIdentity) -> Self {
         Self {
             injection_id: uuid::Uuid::new_v4(),
+            identity,
             progress: Arc::new(Mutex::new(Progress::default())),
         }
     }
-}
 
-impl DispatchTracker {
+    /// Mark entry, so the last stage is visible even while a native call blocks.
+    pub(super) fn stage(&self, name: &'static str) {
+        crate::input_host::injection_stage(self.identity.injection_epoch, name);
+    }
+
     pub(super) fn resolved_app(&self, app: Option<ResolvedApp>) {
         self.progress
             .lock()
@@ -86,11 +91,7 @@ impl DispatchTracker {
             .finished = Some(Instant::now());
     }
 
-    pub(super) fn finish(
-        self,
-        identity: AttemptIdentity,
-        result: Result<(), InjectorError>,
-    ) -> InjectionReceipt {
+    pub(super) fn finish(self, result: Result<(), InjectorError>) -> InjectionReceipt {
         let progress = self.progress.lock().unwrap_or_else(|e| e.into_inner());
         let outcome = match result {
             Ok(()) if progress.started.is_some() => DispatchOutcome::CommandsPosted,
@@ -102,10 +103,10 @@ impl DispatchTracker {
             Err(error) => DispatchOutcome::Failed { code: error.code() },
         };
         InjectionReceipt {
-            session_id: identity.session_id,
-            record_id: identity.record_id,
+            session_id: self.identity.session_id,
+            record_id: self.identity.record_id,
             injection_id: self.injection_id,
-            injection_epoch: identity.injection_epoch,
+            injection_epoch: self.identity.injection_epoch,
             outcome,
             dispatch_started_at: progress.started,
             dispatch_finished_at: progress.finished,
@@ -128,26 +129,21 @@ mod tests {
 
     #[test]
     fn cancellation_and_errors_after_dispatch_are_never_reported_as_undispatched() {
-        let tracker = DispatchTracker::default();
+        let tracker = DispatchTracker::new(identity(1));
         assert_eq!(
-            tracker
-                .finish(identity(1), Err(InjectorError::Cancelled))
-                .outcome,
+            tracker.finish(Err(InjectorError::Cancelled)).outcome,
             DispatchOutcome::CancelledBeforeDispatch
         );
-        let tracker = DispatchTracker::default();
+        let tracker = DispatchTracker::new(identity(2));
         tracker.attempting_input();
-        let receipt = tracker.finish(identity(2), Err(InjectorError::Cancelled));
+        let receipt = tracker.finish(Err(InjectorError::Cancelled));
         assert_eq!(receipt.outcome, DispatchOutcome::PartialOrUncertain);
         assert!(receipt.dispatch_started_at <= receipt.dispatch_finished_at);
-        let tracker = DispatchTracker::default();
+        let tracker = DispatchTracker::new(identity(3));
         tracker.attempting_input();
         assert_eq!(
             tracker
-                .finish(
-                    identity(3),
-                    Err(InjectorError::TypingError("native".into()))
-                )
+                .finish(Err(InjectorError::TypingError("native".into())))
                 .outcome,
             DispatchOutcome::PartialOrUncertain
         );
@@ -155,19 +151,19 @@ mod tests {
 
     #[test]
     fn successful_attempts_have_distinct_ids_and_require_an_input_call() {
-        let tracker = DispatchTracker::default();
+        let tracker = DispatchTracker::new(identity(0));
         assert_eq!(
-            tracker.finish(identity(0), Ok(())).outcome,
+            tracker.finish(Ok(())).outcome,
             DispatchOutcome::Failed {
                 code: "no_input_dispatched"
             }
         );
-        let first = DispatchTracker::default();
+        let first = DispatchTracker::new(identity(7));
         first.attempting_input();
-        let first = first.finish(identity(7), Ok(()));
-        let second = DispatchTracker::default();
+        let first = first.finish(Ok(()));
+        let second = DispatchTracker::new(identity(7));
         second.attempting_input();
-        let second = second.finish(identity(7), Ok(()));
+        let second = second.finish(Ok(()));
         assert_eq!(first.outcome, DispatchOutcome::CommandsPosted);
         assert_ne!(first.injection_id, second.injection_id);
         assert_eq!(first.injection_epoch, 7);

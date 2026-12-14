@@ -20,6 +20,10 @@ pub(crate) use handle::AppHandle;
 // The Lab has no post-edit observer to invalidate.
 pub(crate) fn dispatch_boundary() {}
 
+pub(crate) fn injection_stage(epoch: u64, name: &'static str) {
+    crate::trace::mark(epoch, format_args!("input_stage {name}"));
+}
+
 pub struct Settings {
     mode: TextInjectionMode,
     overrides: Vec<TextInjectionAppOverride>,
@@ -53,6 +57,7 @@ pub fn deliver(
     settings: &Settings,
 ) -> InjectionOutcome {
     let Ok(record_id) = Uuid::parse_str(&row.id) else {
+        crate::trace::mark(epoch, "input_result invalid_record");
         return InjectionOutcome::Failed;
     };
     let identity = AttemptIdentity {
@@ -70,8 +75,17 @@ pub fn deliver(
                 None
             }
         };
-        let (options, _) =
-            InjectionOptions::for_app(app.as_ref(), settings.mode, &settings.overrides);
+        let options = settings.options(app.as_ref());
+        crate::trace::mark(
+            epoch,
+            format_args!(
+                "input_policy mode={:?} bridge={} retain={} roundtrip={}",
+                options.mode,
+                options.clipboard_bridge,
+                options.skip_clipboard_restore,
+                cfg!(target_os = "macos") && options.focus_roundtrip_pid.is_some()
+            ),
+        );
         let resolved = app.map(|app| ResolvedApp {
             process_id: app.process_id,
             target_app: app.to_target_app_identity(),
@@ -80,6 +94,21 @@ pub fn deliver(
         });
         (options.injector(), resolved)
     });
+    // These are the OS call boundaries from the shared receipt, not the time
+    // the destination displayed the text. Native cleanup can finish later.
+    if let Some(at) = receipt.dispatch_started_at {
+        crate::trace::at(at, epoch, "input_native_start");
+    }
+    if let Some(at) = receipt.dispatch_finished_at {
+        crate::trace::at(at, epoch, "input_native_end");
+    }
+    let code = match &receipt.outcome {
+        injector::DispatchOutcome::CommandsPosted => "posted",
+        injector::DispatchOutcome::CancelledBeforeDispatch => "cancelled",
+        injector::DispatchOutcome::PartialOrUncertain => "uncertain",
+        injector::DispatchOutcome::Failed { code } => code,
+    };
+    crate::trace::mark(epoch, format_args!("input_result {code}"));
     crate::trace::mark(
         epoch,
         format!(
@@ -101,10 +130,60 @@ pub fn deliver(
     outcome
 }
 
+impl Settings {
+    fn options(&self, app: Option<&crate::foreground_app::ForegroundAppInfo>) -> InjectionOptions {
+        let (options, _) = InjectionOptions::for_app(app, self.mode, &self.overrides);
+        // Windows App refreshes the redirected clipboard on reactivation.
+        // Request that independently of an explicit "keep clipboard" rule.
+        #[cfg(target_os = "macos")]
+        if let Some(target) =
+            app.filter(|a| !a.is_self && (a.is_macos_rdp() || macos::test_bridge(a.process_id)))
+        {
+            return InjectionOptions {
+                clipboard_bridge: true,
+                focus_roundtrip_pid: Some(target.process_id),
+                ..options
+            };
+        }
+        options
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::inputs::Edit;
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn windows_app_reactivates_without_disabling_restore_for_the_user() {
+        let mut app = crate::foreground_app::ForegroundAppInfo {
+            platform: "macOS".into(),
+            bundle_id: Some("com.microsoft.rdc.macos".into()),
+            display_name: None,
+            process_name: None,
+            executable_path: None,
+            app_user_model_id: None,
+            process_id: 42,
+            is_self: false,
+        };
+        let mut settings = Settings::from(&AppSettings::default());
+        let remote = settings.options(Some(&app));
+        assert_eq!(remote.focus_roundtrip_pid, Some(42));
+        assert!(remote.clipboard_bridge && !remote.skip_clipboard_restore);
+        settings.overrides.push(TextInjectionAppOverride {
+            platform: "macos".into(),
+            app_name: "Windows App".into(),
+            match_kind: "bundle_id".into(),
+            match_value: "com.microsoft.rdc.macos".into(),
+            mode: "pasteboard".into(),
+            skip_clipboard_restore: true,
+        });
+        assert!(settings.options(Some(&app)).skip_clipboard_restore);
+        app.bundle_id = Some("example.editor".into());
+        assert_eq!(settings.options(Some(&app)).focus_roundtrip_pid, None);
+        assert_eq!(settings.options(None).focus_roundtrip_pid, None);
+    }
+
     #[test]
     fn next_delivery_uses_the_saved_mode_without_restarting() {
         let mut prefs = AppSettings::default();

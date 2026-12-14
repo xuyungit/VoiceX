@@ -111,6 +111,10 @@ const MACOS_V_KEYCODE: u16 = 9;
 /// the injection critical path, so it does not delay injection completion.
 #[cfg(target_os = "macos")]
 const CLIPBOARD_RESTORE_DELAY_MS: u64 = 900;
+// Extra time for a redirected session to consume the announced payload.
+// This delay starts after posting Command-V, never before.
+#[cfg(target_os = "macos")]
+const REDIRECTED_RESTORE_DELAY_MS: u64 = 3_000;
 #[cfg(not(target_os = "macos"))]
 const CLIPBOARD_RESTORE_DELAY_MS: u64 = 500;
 
@@ -753,14 +757,11 @@ fn write_pasteboard_text(
             item.setString_forType(&empty, &NSString::from_str(marker));
         }
     }
-    let written_change_count = write_if_unchanged(pasteboard, expected, &[item], transient)
+    write_if_unchanged(pasteboard, expected, &[item], transient)
         .map_err(InjectorError::ClipboardError)?
         .ok_or_else(|| {
             InjectorError::ClipboardError("Clipboard changed while preparing paste".into())
-        })?;
-
-    verify_pasteboard_text(pasteboard, text, written_change_count)?;
-    Ok(written_change_count)
+        })
 }
 
 #[cfg(target_os = "macos")]
@@ -799,14 +800,41 @@ fn restore_pasteboard_if_unchanged(
     pasteboard: &NSPasteboard,
     backup: &PasteboardSnapshot,
     written_change_count: isize,
-) {
+) -> &'static str {
     match backup.restore_if_unchanged(pasteboard, written_change_count, true) {
-        Ok(true) => {}
+        Ok(true) => "restored",
         Ok(false) => {
-            log::info!("Skipping clipboard restore because clipboard changed after injection")
+            log::info!("Skipping clipboard restore because clipboard changed after injection");
+            "restore_superseded"
         }
-        Err(err) => log::warn!("Failed to restore the clipboard after injection: {err}"),
+        Err(err) => {
+            log::warn!("Failed to restore the clipboard after injection: {err}");
+            "restore_failed"
+        }
     }
+}
+
+// While our temporary write still owns the pasteboard, another dictation
+// must inherit the original backup, not back up the previous dictated text.
+// The timer owns the bytes. This slot retains no clipboard data afterwards.
+#[cfg(target_os = "macos")]
+struct PendingRestore {
+    revision: isize,
+    original: std::sync::Weak<PasteboardSnapshot>,
+    worker: thread::JoinHandle<()>,
+}
+
+#[cfg(target_os = "macos")]
+static PENDING_RESTORE: std::sync::Mutex<Option<PendingRestore>> = std::sync::Mutex::new(None);
+
+#[cfg(target_os = "macos")]
+fn pending_backup(revision: isize) -> Option<std::sync::Arc<PasteboardSnapshot>> {
+    PENDING_RESTORE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|pending| pending.revision == revision)
+        .and_then(|pending| pending.original.upgrade())
 }
 
 /// Text injection mode
@@ -903,14 +931,8 @@ impl TextInjector {
         }
     }
 
-    /// `skip_clipboard_restore` should be set for targets known to bridge the
-    /// clipboard over a variable-latency channel (for example a per-app
-    /// text-injection override configured for a remote-desktop client). A
-    /// fixed restore delay races that bridge: if the delay fires before the
-    /// remote side has actually read the fresh clipboard content, we hand it
-    /// back whatever was there before instead, and the remote host pastes
-    /// that stale value. Restoring the clipboard is not safe to do
-    /// automatically for these targets, so we skip it entirely.
+    /// Only an explicit keep-clipboard rule disables restoration. A focus
+    /// round-trip can also be requested independently with delayed restore.
     pub fn with_mode(mode: TextInjectionMode, skip_clipboard_restore: bool) -> Self {
         Self {
             mode,
@@ -943,6 +965,14 @@ impl TextInjector {
     /// configured pid is ignored.
     pub fn with_focus_roundtrip_target(mut self, pid: Option<u32>) -> Self {
         self.focus_roundtrip_pid = pid;
+        #[cfg(target_os = "macos")]
+        {
+            self.restore_delay_ms = if pid.is_some() {
+                REDIRECTED_RESTORE_DELAY_MS
+            } else {
+                CLIPBOARD_RESTORE_DELAY_MS
+            };
+        }
         self
     }
 
@@ -984,6 +1014,12 @@ impl TextInjector {
             .inject_ready(text)
     }
 
+    fn stage(&self, name: &'static str) {
+        if let Some(tracker) = &self.dispatch_tracker {
+            tracker.stage(name);
+        }
+    }
+
     pub(super) fn inject_ready(&self, text: &str) -> Result<(), InjectorError> {
         match self.mode {
             TextInjectionMode::Pasteboard => self.inject_via_pasteboard(text),
@@ -996,6 +1032,7 @@ impl TextInjector {
         // Tauri reuses these blocking worker threads without an AppKit event
         // loop to drain their autoreleased clipboard objects.
         autoreleasepool(|_| {
+            self.stage("clipboard_open");
             let pasteboard = crate::input_host::pasteboard();
 
             let before = pasteboard.changeCount();
@@ -1003,7 +1040,11 @@ impl TextInjector {
             // be put back, so they are left out instead of costing the rest.
             let backup = if self.skip_clipboard_restore {
                 None
+            } else if let Some(original) = pending_backup(before) {
+                self.stage("backup_reused");
+                Some(original)
             } else {
+                self.stage("clipboard_backup");
                 match PasteboardSnapshot::capture(
                     &pasteboard,
                     PASTEBOARD_BACKUP_MAX_BYTES,
@@ -1011,14 +1052,16 @@ impl TextInjector {
                 ) {
                     Ok(snapshot) => {
                         if !snapshot.skipped_types().is_empty() {
+                            self.stage("backup_partial");
                             log::info!(
                                 "Clipboard backup leaves out types it cannot restore: {:?}",
                                 snapshot.skipped_types()
                             );
                         }
-                        Some(snapshot)
+                        Some(std::sync::Arc::new(snapshot))
                     }
                     Err(err) => {
+                        self.stage("backup_unavailable");
                         log::warn!(
                             "Clipboard not backed up ({err}); it will keep the dictated text after the paste"
                         );
@@ -1028,41 +1071,69 @@ impl TextInjector {
             };
 
             // 2. Set new text
+            self.stage("clipboard_write");
             self.guard.check_before_event()?;
-            let written_change_count =
-                write_pasteboard_text(&pasteboard, before, text, !self.skip_clipboard_restore)?;
+            // The RDP client must see a normal shareable write even when
+            // we're going to restore the user's original clipboard later.
+            let transient = self.focus_roundtrip_pid.is_none() && !self.skip_clipboard_restore;
+            let written_change_count = write_pasteboard_text(&pasteboard, before, text, transient)?;
 
             let pasted = (|| {
+                self.stage("clipboard_verify");
+                verify_pasteboard_text(&pasteboard, text, written_change_count)?;
                 // 3. Allow clipboard observers to see our payload. A cancelled
                 // wait must not continue to the paste shortcut.
+                self.stage("paste_wait");
                 if !self.run_focus_roundtrip_if_configured()? && self.pre_paste_delay_ms > 0 {
                     self.guard
                         .sleep(Duration::from_millis(self.pre_paste_delay_ms))?;
                 }
 
                 // 4. Recheck after the wait, before sending any paste keys.
+                self.stage("modifiers");
                 self.guard.wait_until_ready("paste_wait")?;
+                self.stage("recheck");
                 self.check_paste_before_dispatch(
                     &pasteboard,
                     written_change_count,
                     read_focus_snapshot_from_worker,
                 )?;
+                self.stage("paste");
                 self.send_paste_command()
             })();
 
             // 5. Schedule the clipboard restore off the injection critical path.
             if let Some(backup) = backup {
                 if pasted.is_ok() {
-                    self.schedule_clipboard_restore(move || {
+                    let original = std::sync::Arc::downgrade(&backup);
+                    let tracker = self.dispatch_tracker.clone();
+                    let worker = self.schedule_clipboard_restore(move || {
                         autoreleasepool(|_| {
                             let board = crate::input_host::pasteboard();
-                            restore_pasteboard_if_unchanged(&board, &backup, written_change_count);
+                            let result = restore_pasteboard_if_unchanged(
+                                &board,
+                                &backup,
+                                written_change_count,
+                            );
+                            if let Some(tracker) = tracker {
+                                tracker.stage(result);
+                            }
                         });
+                    });
+                    *PENDING_RESTORE.lock().unwrap() = Some(PendingRestore {
+                        revision: written_change_count,
+                        original,
+                        worker,
                     });
                 } else {
                     // No paste was sent: undo our temporary clipboard write
                     // immediately, provided no newer copy owns the board.
-                    restore_pasteboard_if_unchanged(&pasteboard, &backup, written_change_count);
+                    self.stage("rollback");
+                    self.stage(restore_pasteboard_if_unchanged(
+                        &pasteboard,
+                        &backup,
+                        written_change_count,
+                    ));
                 }
             } else if self.skip_clipboard_restore {
                 log::debug!(
@@ -1078,6 +1149,7 @@ impl TextInjector {
 
     #[cfg(not(target_os = "macos"))]
     fn inject_via_pasteboard(&self, text: &str) -> Result<(), InjectorError> {
+        self.stage("clipboard_open");
         let mut clipboard =
             Clipboard::new().map_err(|e| InjectorError::ClipboardError(e.to_string()))?;
 
@@ -1100,14 +1172,18 @@ impl TextInjector {
             })
         };
         let pasted = (|| {
+            self.stage("clipboard_verify");
             self.verify_clipboard_text(&mut clipboard, text)?;
+            self.stage("paste_wait");
             self.guard
                 .sleep(Duration::from_millis(self.pre_paste_delay_ms))?;
             #[cfg(target_os = "windows")]
             {
                 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_V;
+                self.stage("recheck");
                 let shortcut = crate::win_clipboard::ClipboardShortcut::new(VK_V);
                 self.check_windows_paste(written)?;
+                self.stage("paste");
                 self.tracked_input(|| shortcut.post().map_err(InjectorError::PasteCommandFailed))
             }
             #[cfg(not(target_os = "windows"))]
@@ -1119,6 +1195,7 @@ impl TextInjector {
             if matches!(pasted, Ok(()) | Err(InjectorError::PasteCommandFailed(_))) {
                 self.schedule_clipboard_restore(restore);
             } else {
+                self.stage("rollback");
                 restore();
             }
         }
@@ -1142,11 +1219,15 @@ impl TextInjector {
         let (paste, backup) = ClipboardSnapshot::for_paste(
             text,
             self.skip_clipboard_restore,
-            || ClipboardSnapshot::capture(&clipboard, PASTEBOARD_BACKUP_MAX_BYTES),
+            || {
+                self.stage("clipboard_backup");
+                ClipboardSnapshot::capture(&clipboard, PASTEBOARD_BACKUP_MAX_BYTES)
+            },
             registered_format,
         )
         .map_err(InjectorError::ClipboardSnapshotRefused)?;
         // Rendering may advance the sequence under our lock.
+        self.stage("clipboard_write");
         self.check_windows_paste(sequence_number())?;
         paste
             .publish(&clipboard, backup.as_ref())
@@ -1202,6 +1283,7 @@ impl TextInjector {
             target_pid
         );
 
+        self.stage("focus_acquire");
         let mut activation = BridgeActivation::new(target_pid);
         let acquire = activation.acquire(
             &self.guard,
@@ -1213,6 +1295,7 @@ impl TextInjector {
         let activated = matches!(acquire, Ok(true));
         let away = acquire.and_then(|active| {
             if active {
+                self.stage("focus_away");
                 self.guard
                     .sleep(Duration::from_millis(CLIPBOARD_FOCUS_ROUNDTRIP_AWAY_MS))
             } else {
@@ -1229,6 +1312,7 @@ impl TextInjector {
         } else {
             pre_paste_delay
         };
+        self.stage("focus_return");
         let reactivation = activation.finish(
             self_pid,
             activated,
@@ -1282,9 +1366,11 @@ impl TextInjector {
         }
 
         if activation.bounced {
+            self.stage("focus_settle");
             self.guard
                 .sleep(Duration::from_millis(CLIPBOARD_FOCUS_ROUNDTRIP_RETURN_MS))
         } else {
+            self.stage("focus_unconfirmed");
             log::warn!(
                 "Focus round-trip: self-activation was not confirmed; verifying destination after the bridge delay"
             );
@@ -1381,7 +1467,10 @@ impl TextInjector {
     /// injection lock (see `INJECTION_MUTEX`) before touching the clipboard
     /// so the restore cannot interleave with a newer injection's
     /// write → verify → paste sequence.
-    fn schedule_clipboard_restore(&self, restore: impl FnOnce() + Send + 'static) {
+    fn schedule_clipboard_restore(
+        &self,
+        restore: impl FnOnce() + Send + 'static,
+    ) -> thread::JoinHandle<()> {
         let delay = Duration::from_millis(self.restore_delay_ms);
         thread::spawn(move || {
             thread::sleep(delay);
@@ -1389,7 +1478,17 @@ impl TextInjector {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             restore();
-        });
+        })
+    }
+
+    /// Called after the Lab's final delivery, on its worker, outside the injection lock.
+    #[cfg(target_os = "macos")]
+    #[allow(dead_code)]
+    pub fn finish_pending_restore() {
+        let pending = PENDING_RESTORE.lock().unwrap().take();
+        if pending.is_some_and(|pending| pending.worker.join().is_err()) {
+            log::warn!("Clipboard restore worker stopped unexpectedly");
+        }
     }
 
     fn inject_via_typing(&self, text: &str) -> Result<(), InjectorError> {
@@ -1411,6 +1510,7 @@ impl TextInjector {
             return self.inject_via_pasteboard(text);
         }
 
+        self.stage("typing");
         #[cfg(target_os = "macos")]
         {
             let chunks =
@@ -1756,6 +1856,12 @@ mod tests {
             known_rdp_without_skip_restore.pre_paste_delay_ms,
             CLIPBOARD_BRIDGE_PRE_PASTE_DELAY_MS
         );
+        #[cfg(target_os = "macos")]
+        {
+            let remote = known_rdp_without_skip_restore.with_focus_roundtrip_target(Some(42));
+            assert!(remote.restore_delay_ms > local.restore_delay_ms);
+            assert!(!remote.skip_clipboard_restore);
+        }
     }
 
     #[cfg(target_os = "macos")]

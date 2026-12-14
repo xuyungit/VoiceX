@@ -657,6 +657,7 @@ impl Lab {
             Event::StreamDone(seq, text)
                 if self.session.accepts(seq) && self.session.stage() == Stage::Recognizing =>
             {
+                trace::mark(seq, "stream_final");
                 if let Some(duration_ms) = self.streaming.take().and_then(|s| s.duration_ms) {
                     self.recognize(seq, Input::Stream { text, duration_ms })?;
                 }
@@ -697,6 +698,9 @@ impl Lab {
                 if let Some(cancel) = self.session.begin_delivery(seq) =>
             {
                 if row.llm_invoked {
+                    if let Some(reason) = failure {
+                        trace::mark(seq, format_args!("correction_error {reason:?}"));
+                    }
                     trace::mark(
                         seq,
                         if failure.is_some() {
@@ -719,6 +723,7 @@ impl Lab {
                     && let Some(jobs) = &self.jobs
                 {
                     self.status("正在输入文字 · Esc 取消", cx);
+                    output::injection_stage(seq, "queue");
                     jobs.send(Job::Deliver(seq, row, cancel))?;
                 } else {
                     self.publish(seq, row, injector::InjectionOutcome::NotAttempted, cx)?;

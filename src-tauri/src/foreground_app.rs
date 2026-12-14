@@ -175,10 +175,7 @@ fn all_match_candidates(info: &ForegroundAppInfo) -> Vec<AppMatchCandidate> {
 /// post-edit observation (excluding remote targets).
 pub fn is_clipboard_bridge_target(app: &ForegroundAppInfo, skip_clipboard_restore: bool) -> bool {
     skip_clipboard_restore
-        || app
-            .bundle_id
-            .as_deref()
-            .is_some_and(|id| id.eq_ignore_ascii_case("com.microsoft.rdc.macos"))
+        || app.is_macos_rdp()
         || app.process_name.as_deref().is_some_and(|name| {
             ["mstsc.exe", "msrdc.exe", "windowsapp.exe"]
                 .iter()
@@ -200,6 +197,12 @@ pub(crate) fn clean_app_display_name(platform: &str, raw: &str) -> String {
 }
 
 impl ForegroundAppInfo {
+    pub(crate) fn is_macos_rdp(&self) -> bool {
+        self.bundle_id
+            .as_deref()
+            .is_some_and(|id| id.eq_ignore_ascii_case("com.microsoft.rdc.macos"))
+    }
+
     pub(crate) fn packaged_app_id(&self) -> Option<&str> {
         if !self.platform.trim().eq_ignore_ascii_case("windows") {
             return None;
