@@ -1,5 +1,5 @@
 use super::*;
-use crate::asr::local::{self, Action, Phase};
+use crate::asr::local::{self, Action};
 use asr::providers::{Kind, Profile};
 use gpui_kit::component::input::{NumberInput, Textarea, TextareaState};
 use std::collections::BTreeMap;
@@ -7,8 +7,7 @@ use std::collections::BTreeMap;
 pub(super) struct Fields {
     pub profile: Profile,
     prompt: Option<Entity<TextareaState>>,
-    models: Option<Result<Vec<local::ModelStatus>, String>>,
-    removal: Option<String>,
+    pub(super) managed: Option<local_models::Session>,
     secrets: BTreeMap<&'static str, Secret>,
     fields: BTreeMap<&'static str, Entity<InputState>>,
 }
@@ -136,21 +135,21 @@ impl Fields {
             .detach();
             fields.insert(f.id, field);
         }
-        if matches!(engine, Engine::Transcribe | Engine::QwenLocal) {
+        let managed = matches!(engine, Engine::Transcribe | Engine::QwenLocal).then(|| {
             cx.spawn(async move |shell, cx| {
                 let _ = shell.update(cx, |s, _| {
                     local::request(s.bus.clone(), engine, String::new(), Action::Refresh)
                 });
             })
             .detach();
-        }
+            local_models::Session::default()
+        });
         Some(Self {
             profile,
             prompt,
             fields,
             secrets,
-            models: None,
-            removal: None,
+            managed,
         })
     }
     pub fn saved(&mut self, p: &Preferences, w: &mut Window, cx: &mut Context<Shell>) {
@@ -291,6 +290,12 @@ impl Fields {
         {
             let id = f.id;
             let locked = locked || p.disabled(f);
+            if let Some(session) = &self.managed
+                && matches!(f.kind, Kind::Model(..))
+            {
+                body = session.model_rows(body, p, f, locked, cx);
+                continue;
+            }
             let title = match id {
                 "openai_asr_model" if p.realtime() => "实时识别模型",
                 "gemini_model" if p.realtime() => "录音结束后的精修模型",
@@ -415,12 +420,14 @@ impl Fields {
                     .child(hint(cx, asr::models::default_model("baidu"))),
             );
         }
+        if let Some(session) = &self.managed {
+            return session.section(body, p.engine, cx);
+        }
         let note = match p.engine {
             Engine::DeepSeek => "与大语言模型中的 DeepSeek 共用 API Key。录音结束后整段识别。",
             Engine::Baidu => "百度千帆实时识别。测试时只发送内置语音样例。",
             Engine::Google => "使用 Chirp 3。请粘贴完整的服务账号 JSON，确认已开通所选地域。",
             Engine::Coli => "使用本机已安装的 coli 和模型。请确认命令和模型路径可用。",
-            Engine::Transcribe | Engine::QwenLocal => "录音结束后在本机识别，音频不会发送到云端。",
             Engine::Step | Engine::Mimo | Engine::Cohere => {
                 "录音结束后，将整段音频发送至所选服务。"
             }
@@ -429,155 +436,6 @@ impl Fields {
             }
             _ => "批处理与精修使用整段音频，精修完成后只回填一次。",
         };
-        let mut section = group(p.engine.title(), body.child(hint(cx, note).py_2()));
-        if matches!(p.engine, Engine::Transcribe | Engine::QwenLocal) {
-            section = section.child(self.management(locked, cx));
-        }
-        section
-    }
-}
-
-impl Form {
-    pub(crate) fn models_updated(&mut self, update: local::Update, cx: &mut Context<Shell>) {
-        if let Some(f) = &mut self.other
-            && f.profile.engine == update.engine
-        {
-            f.models = Some(update.result);
-            cx.notify();
-        }
-    }
-}
-impl Fields {
-    fn management(&self, locked: bool, cx: &Context<Shell>) -> Div {
-        let engine = self.profile.engine;
-        let mut body = panel(cx).mt_3();
-        let refresh = Button::new("refresh-local")
-            .small()
-            .ghost()
-            .label("刷新")
-            .on_click(cx.listener(move |s, _, _, _| {
-                local::request(s.bus.clone(), engine, String::new(), Action::Refresh)
-            }));
-        body = body.child(
-            line()
-                .child(div().font_weight(FontWeight::MEDIUM).child("模型管理"))
-                .child(refresh),
-        );
-        let models = match self.models.as_ref() {
-            None => return body.child(hint(cx, "正在读取模型状态…").pb_2()),
-            Some(Err(err)) => {
-                return body.child(hint(cx, err.clone()).text_color(cx.theme().danger).pb_2());
-            }
-            Some(Ok(models)) => models,
-        };
-        let active = models.iter().any(|m| {
-            matches!(
-                m.phase,
-                Phase::Downloading | Phase::Pausing | Phase::Verifying | Phase::WaitingForIdle
-            )
-        });
-        for (i, m) in models.iter().enumerate() {
-            let bundled = local::bundled(&m.id);
-            let status = match m.phase {
-                _ if bundled => "随应用提供",
-                Phase::Missing => "未安装",
-                Phase::Downloading => "下载中",
-                Phase::Pausing => "正在暂停",
-                Phase::Paused => "已暂停",
-                Phase::Verifying => "正在校验",
-                Phase::WaitingForIdle => "等待识别结束",
-                Phase::Error => "下载或校验失败",
-                Phase::Ready if m.in_use => "使用中",
-                Phase::Ready => "已安装",
-            };
-            let mib = |n: u64| n as f64 / 1048576.;
-            let text = if m.downloaded_bytes > 0 && !m.installed {
-                format!(
-                    "{status} · {:.1} / {:.1} MB · {:.1} MB/s",
-                    mib(m.downloaded_bytes),
-                    mib(m.download_bytes),
-                    mib(m.speed_bytes_per_second)
-                )
-            } else {
-                format!("{status} · {:.0} MB", mib(m.download_bytes))
-            };
-            let action = |key: &'static str, label: &'static str, op: Action| {
-                let id = m.id.clone();
-                Button::new((key, i))
-                    .small()
-                    .ghost()
-                    .disabled(locked && op != Action::Pause)
-                    .label(label)
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        let Some(fields) = s.asr_form.as_mut().and_then(|form| form.other.as_mut())
-                        else {
-                            return;
-                        };
-                        if fields.profile.engine != engine {
-                            return;
-                        }
-                        if matches!(op, Action::Remove(_)) && fields.removal.as_ref() != Some(&id) {
-                            fields.removal = Some(id.clone());
-                        } else {
-                            fields.removal = None;
-                            local::request(s.bus.clone(), engine, id.clone(), op);
-                        }
-                        cx.notify();
-                    }))
-            };
-            let mut buttons = div().flex().gap_1();
-            if m.phase == Phase::Downloading {
-                buttons = buttons.child(action("pause", "暂停", Action::Pause));
-            } else if !bundled && !active && !m.in_use {
-                if !m.installed {
-                    let mirror = if engine == Engine::Transcribe {
-                        "HF Mirror"
-                    } else {
-                        "ModelScope"
-                    };
-                    buttons = buttons
-                        .child(action("mirror", mirror, Action::Download(false)))
-                        .child(action(
-                            "huggingface",
-                            "Hugging Face",
-                            Action::Download(true),
-                        ));
-                }
-                if m.installed || m.downloaded_bytes > 0 {
-                    let label = if self.removal.as_ref() == Some(&m.id) {
-                        "确认删除"
-                    } else if m.installed {
-                        "删除模型"
-                    } else {
-                        "清除缓存"
-                    };
-                    buttons = buttons.child(action("remove", label, Action::Remove(!m.installed)));
-                }
-            }
-            body = body.child(
-                line()
-                    .py_2()
-                    .border_t_1()
-                    .border_color(cx.theme().sidebar_border)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(m.label.clone())
-                            .child(hint(cx, text)),
-                    )
-                    .child(buttons),
-            );
-            if let Some(err) = &m.error {
-                body = body.child(hint(cx, err.clone()).text_color(cx.theme().danger).pb_2())
-            }
-        }
-        body.child(
-            hint(
-                cx,
-                "点击下载源安装或续传。下载完成后，在上方选择要使用的模型。",
-            )
-            .pb_2(),
-        )
+        group(p.engine.title(), body.child(hint(cx, note).py_2()))
     }
 }

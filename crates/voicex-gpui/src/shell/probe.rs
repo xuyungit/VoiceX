@@ -136,7 +136,8 @@ pub(super) fn action(id: &'static str, title: &'static str, testing: bool, cx: &
         .small()
         .ghost()
         .h(px(28.))
-        .bg(cx.theme().primary.opacity(0.10))
+        .px(px(10.))
+        .bg(cx.theme().primary.opacity(0.13))
         .child(
             div()
                 .text_size(px(inputs::FONT))

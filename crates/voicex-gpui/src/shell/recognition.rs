@@ -3,6 +3,7 @@ use super::{
     probe, *,
 };
 use crate::asr::{self, Mode, Preferences, Region, Service};
+mod local_models;
 mod providers;
 mod volcengine;
 use asr::providers::Engine;
@@ -258,19 +259,40 @@ fn toggle(
     locked: bool,
     set: fn(&mut Form, bool),
 ) -> Div {
-    setting(cx, name, help, true).child(
-        Switch::new(gpui_kit::SharedString::from(format!("toggle-{name}")))
-            .checked(value)
-            .accessibility_label(name)
-            .disabled(locked)
-            .on_change(cx.listener(move |s, v: &bool, _, cx| {
-                if let Some(f) = &mut s.asr_form {
-                    f.invalidate();
-                    set(f, *v);
-                    s.commit_choice(cx);
-                }
-            })),
-    )
+    setting(cx, name, help, true).child(switch(cx, name, value, locked, set))
+}
+
+fn dictionary(
+    cx: &Context<Shell>,
+    help: &'static str,
+    hint: &'static str,
+    value: bool,
+    locked: bool,
+    set: fn(&mut Form, bool),
+) -> Div {
+    let name = "此服务使用热词 / 词典";
+    inputs::setting_status(cx, name, help, inputs::status(cx).child(hint))
+        .child(switch(cx, name, value, locked, set))
+}
+
+fn switch(
+    cx: &Context<Shell>,
+    name: &'static str,
+    value: bool,
+    locked: bool,
+    set: fn(&mut Form, bool),
+) -> Switch {
+    Switch::new(gpui_kit::SharedString::from(format!("toggle-{name}")))
+        .checked(value)
+        .accessibility_label(name)
+        .disabled(locked)
+        .on_change(cx.listener(move |s, v: &bool, _, cx| {
+            if let Some(f) = &mut s.asr_form {
+                f.invalidate();
+                set(f, *v);
+                s.commit_choice(cx);
+            }
+        }))
 }
 fn section(cx: &App, title: &'static str, divider: bool) -> Div {
     hint(cx, title)
@@ -623,35 +645,27 @@ impl Shell {
             )
             .when_some(form.other.as_ref(), |d, other| {
                 let enabled = other.profile.dictionary;
-                d.child(toggle(
+                d.child(dictionary(
                     cx,
-                    "此服务使用热词 / 词典",
                     "按模型能力使用 Lab 用户词典。测试识别不会附带词典。",
+                    other.profile.engine.dictionary_hint(),
                     enabled.unwrap_or(false),
                     locked || enabled.is_none(),
                     |o, v| o.other.as_mut().unwrap().profile.dictionary = Some(v),
                 ))
-                .child(hint(cx, other.profile.engine.dictionary_hint()).pb_2())
             })
             .when(form.service == Service::Volcengine, |d| {
                 d.child(form.volc.words(locked, cx))
             })
             .when(form.service == Service::Qwen, |d| {
-                d.child(toggle(
+                d.child(dictionary(
                     cx,
-                    "此服务使用热词 / 词典",
                     "将 Lab 用户词典用于当前识别服务。关闭时也不发送预编译词表 ID。",
+                    "按所选模型使用原生热词参数或提示词。实时、批处理与录音后精修共用此开关。",
                     form.options.dictionary,
                     locked,
                     |o, v| o.options.dictionary = v,
                 ))
-                .child(
-                    hint(
-                        cx,
-                        "按模型使用原生热词或提示词。实时、批处理与录后精修共用此开关。",
-                    )
-                    .pb_2(),
-                )
             });
         let test = probe::action("test-asr", "测试识别", form.pending.is_some(), cx)
             .disabled(locked)
@@ -691,6 +705,7 @@ impl Shell {
                 }
             }));
         let header = line()
+            .px(px(2.))
             .flex_wrap()
             .child(div().font_weight(FontWeight::SEMIBOLD).child("服务提供方"))
             .child(
@@ -707,19 +722,7 @@ impl Shell {
         } else if form.service == Service::Qwen {
             form.configuration(prefs.has_words, locked, cx)
         } else {
-            group(
-                "本地语音识别配置",
-                panel(cx)
-                    .child(
-                        setting(cx, "识别模式", "本地模型在录音结束后识别整段语音。", false)
-                            .child("录音结束后批量识别"),
-                    )
-                    .child(
-                        setting(cx, "模型", "由 Lab 本地识别引擎加载的模型。", true)
-                            .child(local_asr::model_label()),
-                    )
-                    .child(hint(cx, "使用随 Lab 加载的本地模型，音频不发送到识别服务。").py_2()),
-            )
+            unreachable!("local services use managed provider fields")
         };
         div()
             .flex()

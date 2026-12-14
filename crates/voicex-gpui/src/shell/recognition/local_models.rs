@@ -1,0 +1,479 @@
+//! The inspected model and download source are transient. Only "使用此模型"
+//! changes the recognizer and goes through settings autosave.
+use super::*;
+use crate::asr::{
+    local::{self, Action, Catalog, DownloadSource, ModelStatus, Phase},
+    providers::{Field, Profile},
+};
+use gpui_kit::component::{WindowExt, button::ButtonVariant};
+
+#[derive(Default)]
+pub(super) struct Session {
+    inspected: Option<String>,
+    source: DownloadSource,
+    catalog: Option<Catalog>,
+    error: Option<String>,
+}
+
+impl Form {
+    pub(crate) fn models_updated(&mut self, update: local::Update, cx: &mut Context<Shell>) {
+        if let Some(session) = self
+            .other
+            .as_mut()
+            .filter(|fields| fields.profile.engine == update.engine)
+            .and_then(|fields| fields.managed.as_mut())
+        {
+            match update.result {
+                Ok(catalog) => {
+                    if session.catalog.is_none() {
+                        session.source = catalog.source;
+                    }
+                    session.catalog = Some(catalog);
+                    session.error = None;
+                }
+                Err(e) => session.error = Some(message(&e).to_owned()),
+            }
+            cx.notify();
+        }
+    }
+}
+
+fn session(shell: &mut Shell, engine: Engine) -> Option<&mut Session> {
+    shell
+        .asr_form
+        .as_mut()?
+        .other
+        .as_mut()
+        .filter(|fields| fields.profile.engine == engine)?
+        .managed
+        .as_mut()
+}
+
+fn active(m: &ModelStatus) -> bool {
+    matches!(
+        m.phase,
+        Phase::Downloading | Phase::Pausing | Phase::Verifying | Phase::WaitingForIdle
+    )
+}
+fn bytes(n: u64) -> String {
+    if n >= 1_000_000_000 {
+        format!("{:.2} GB", n as f64 / 1e9)
+    } else {
+        format!("{:.1} MB", n as f64 / 1e6)
+    }
+}
+fn message(reason: &str) -> &str {
+    match reason {
+        "insufficient_space" => "磁盘空间不足，请清理空间后重试。",
+        "model_in_use" => "模型正在使用，请稍后重试。",
+        "download_in_progress" => "已有模型正在下载，请先暂停或等待下载完成。",
+        "bundled_engine_missing" => "未找到内置引擎，请检查应用是否完整。",
+        "model_not_installed" => "模型尚未安装，请先下载。",
+        _ => reason,
+    }
+}
+
+impl Session {
+    pub(super) fn model_rows(
+        &self,
+        body: Div,
+        p: &Profile,
+        field: &Field,
+        locked: bool,
+        cx: &Context<Shell>,
+    ) -> Div {
+        let key = field.id;
+        let engine = p.engine;
+        let selected = self.inspected.as_ref().unwrap_or(&p.values[key]);
+        let mut options = p.choices(field.kind);
+        if let Some((label, _)) = options.first_mut() {
+            label.push_str(" · 推荐");
+        }
+        let picker = inputs::picker(
+            key.into(),
+            FIELD_WIDTH,
+            locked,
+            options,
+            selected.clone(),
+            move |s, id, _, _| {
+                if let Some(state) = session(s, engine) {
+                    state.inspected = Some(id);
+                }
+            },
+            cx,
+        );
+        let any_download = self
+            .catalog
+            .as_ref()
+            .is_some_and(|c| c.models.iter().any(active));
+        let mirror = if engine == Engine::Transcribe {
+            "HF Mirror（国内镜像）"
+        } else {
+            "ModelScope（魔搭）"
+        };
+        let source = inputs::picker(
+            "model-source".into(),
+            FIELD_WIDTH,
+            locked || any_download || self.catalog.is_none(),
+            [
+                (mirror.into(), DownloadSource::Mirror),
+                ("Hugging Face".into(), DownloadSource::HuggingFace),
+            ],
+            self.source,
+            move |s, source, _, _| {
+                if let Some(state) = session(s, engine) {
+                    state.source = source;
+                }
+            },
+            cx,
+        );
+        let body = body
+            .child(
+                setting(
+                    cx,
+                    field.title,
+                    "先选择要查看的模型。下载完成后，点击“使用此模型”切换。",
+                    false,
+                )
+                .child(picker),
+            )
+            .child(
+                setting(
+                    cx,
+                    "下载源",
+                    "选择下载模型的站点。下载开始后会记住该选项。",
+                    true,
+                )
+                .child(source),
+            );
+        let mut details = inputs::status(cx);
+        let mut controls = div();
+        let mut stacked = false;
+        if let Some(catalog) = &self.catalog {
+            if let Some(m) = catalog.models.iter().find(|m| m.id == *selected) {
+                let bundled = engine == Engine::Transcribe && local::bundled(&m.id);
+                stacked = active(m);
+                details = model_details(m, bundled, cx);
+                controls = ModelActions {
+                    engine,
+                    key,
+                    current: p.values[key] == m.id,
+                    source: self.source,
+                    locked: locked || !catalog.engine_available,
+                    bundled,
+                    any_download,
+                }
+                .render(m, cx);
+            } else {
+                details = details.child("未找到该模型，请重新选择。");
+            }
+            if !catalog.engine_available {
+                details = details.child(
+                    div()
+                        .text_color(cx.theme().warning)
+                        .child(message("bundled_engine_missing")),
+                );
+            }
+        } else if self.error.is_none() {
+            details = details.child("正在读取模型状态…");
+        }
+        body.child(
+            inputs::setting_status(
+                cx,
+                "模型状态",
+                "占用空间包括模型、缓存和未完成下载。重新下载和删除在“更多”中操作。",
+                details,
+            )
+            .when(stacked, |d| d.flex_col().items_start().gap(px(8.)))
+            .child(controls),
+        )
+    }
+
+    pub(super) fn section(&self, mut body: Div, engine: Engine, cx: &Context<Shell>) -> Div {
+        if let Some(catalog) = &self.catalog {
+            let prefix = if engine == Engine::Transcribe {
+                "transcribe.cpp "
+            } else {
+                ""
+            };
+            body = body.child(
+                setting(
+                    cx,
+                    "内置引擎",
+                    "识别引擎随应用提供，模型需要单独下载。",
+                    true,
+                )
+                .child(hint(cx, format!("{prefix}{}", catalog.engine_version))),
+            );
+        }
+        if let Some(error) = &self.error {
+            body = body.child(
+                line()
+                    .py_2()
+                    .child(hint(cx, error.clone()).text_color(cx.theme().danger))
+                    .child(
+                        button("refresh-local", "刷新")
+                            .ghost()
+                            .on_click(cx.listener(move |s, _, _, _| {
+                                local::request(
+                                    s.bus.clone(),
+                                    engine,
+                                    String::new(),
+                                    Action::Refresh,
+                                );
+                            })),
+                    ),
+            );
+        }
+        let title = div().gap(px(6.)).child(engine.title()).child(inputs::help(
+            cx,
+            "local-configuration",
+            "录音结束后在本机识别，音频不会发送到云端。首次使用时请选择并下载模型。",
+        ));
+        inputs::group_title(title, body)
+    }
+}
+
+fn model_details(m: &ModelStatus, bundled: bool, cx: &App) -> Div {
+    let mut details = inputs::status(cx);
+    let phase = match m.phase {
+        _ if bundled => "已安装（开发版只读模型）",
+        Phase::Ready => "已安装",
+        Phase::Missing => "未下载",
+        Phase::Downloading => "正在下载",
+        Phase::Pausing => "正在暂停",
+        Phase::Paused => "已暂停，可继续下载",
+        Phase::Verifying => "正在校验已下载文件",
+        Phase::WaitingForIdle => "文件已就绪，等待应用空闲",
+        Phase::Error => "下载或文件检查失败",
+    };
+    let mut size = format!("下载 {}", bytes(m.download_bytes));
+    if m.disk_bytes > 0 {
+        size.push_str(&format!(
+            " · 已占用 {}（含缓存和未完成下载）",
+            bytes(m.disk_bytes)
+        ));
+    }
+    details = details.child(phase).child(size);
+    if let Some(error) = &m.error {
+        details = details.child(
+            div()
+                .text_color(cx.theme().danger)
+                .child(message(error).to_owned()),
+        );
+    }
+
+    details
+}
+
+struct ModelActions {
+    engine: Engine,
+    key: &'static str,
+    current: bool,
+    source: DownloadSource,
+    locked: bool,
+    bundled: bool,
+    any_download: bool,
+}
+
+impl ModelActions {
+    fn render(self, m: &ModelStatus, cx: &Context<Shell>) -> Div {
+        let Self {
+            engine,
+            key,
+            current,
+            source,
+            locked,
+            bundled,
+            any_download,
+        } = self;
+        let mut controls = line().gap(px(8.)).flex_shrink_0();
+        let request = |id: &'static str, name: &'static str, action| {
+            let model = m.id.clone();
+            button(id, name).on_click(cx.listener(move |s, _, _, _| {
+                local::request(s.bus.clone(), engine, model.clone(), action);
+            }))
+        };
+        let download = |name| {
+            request(
+                "model-download",
+                name,
+                Action::Download {
+                    source,
+                    restart: false,
+                },
+            )
+            .disabled(locked || any_download)
+        };
+        if active(m) {
+            controls = controls.w_full().child(progress(m, cx)).child(
+                request("model-pause", "暂停", Action::Pause).disabled(m.phase == Phase::Pausing),
+            );
+        } else {
+            if m.installed {
+                let model = m.id.clone();
+                controls = controls.child(
+                    button(
+                        "model-use",
+                        if current {
+                            "正在使用"
+                        } else {
+                            "使用此模型"
+                        },
+                    )
+                    .when(!current, |b| b.primary())
+                    .disabled(locked || current)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if let Some(f) = &mut s.asr_form
+                            && f.service == Service::Provider(engine)
+                        {
+                            f.invalidate();
+                            if let Some(other) = &mut f.other {
+                                other.profile.choose(key, model.clone());
+                                s.commit_choice(cx);
+                            }
+                        }
+                    })),
+                );
+                if m.downloaded_bytes > 0 {
+                    controls = controls.child(download("继续下载"));
+                }
+            } else {
+                controls = controls.child(
+                    download(if m.downloaded_bytes > 0 || m.phase == Phase::Paused {
+                        "继续下载"
+                    } else {
+                        "下载模型"
+                    })
+                    .primary(),
+                );
+            }
+            if !bundled {
+                controls = controls.child(more(engine, m, source, any_download, locked, cx));
+            }
+        }
+
+        controls
+    }
+}
+
+fn button(id: &'static str, label: &'static str) -> Button {
+    Button::new(id)
+        .small()
+        .h(px(28.))
+        .px(px(10.))
+        .accessibility_label(label)
+        .child(
+            div()
+                .text_size(px(FONT))
+                .font_weight(inputs::BODY_WEIGHT)
+                .child(label),
+        )
+}
+
+fn progress(m: &ModelStatus, cx: &App) -> Div {
+    let ratio = (m.downloaded_bytes as f32 / m.download_bytes as f32).min(1.);
+    let mut numbers = line()
+        .text_size(px(11.))
+        .text_color(cx.theme().muted_foreground)
+        .child(format!(
+            "{} / {}",
+            bytes(m.downloaded_bytes),
+            bytes(m.download_bytes)
+        ));
+    if m.speed_bytes_per_second > 0 {
+        numbers = numbers.child(format!("{}/s", bytes(m.speed_bytes_per_second)));
+    }
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .gap(px(4.))
+        .child(
+            div()
+                .w_full()
+                .h(px(6.))
+                .rounded_full()
+                .bg(cx.theme().border)
+                .child(
+                    div()
+                        .h_full()
+                        .rounded_full()
+                        .w(gpui_kit::relative(ratio))
+                        .bg(cx.theme().primary),
+                ),
+        )
+        .child(numbers)
+}
+
+fn more(
+    engine: Engine,
+    m: &ModelStatus,
+    source: DownloadSource,
+    block_download: bool,
+    locked: bool,
+    cx: &Context<Shell>,
+) -> impl IntoElement + use<> {
+    let handle = cx.entity().downgrade();
+    let model = m.clone();
+    button("model-more", "更多")
+        .disabled(locked)
+        .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
+            let action = |label: &'static str, op: Action| {
+                let handle = handle.clone();
+                let id = model.id.clone();
+                let prompt = format!(
+                    "删除 {} 及其缓存和未完成下载，释放约 {}？删除后可重新下载。",
+                    model.label,
+                    bytes(model.disk_bytes)
+                );
+                inputs::menu_label(label).on_click(move |_, w, cx| {
+                    let handle = handle.clone();
+                    let id = id.clone();
+                    let run = move |cx: &mut App| {
+                        let _ = handle.update(cx, |s, _| {
+                            if s.inputs.page == Page::Recognition && session(s, engine).is_some() {
+                                local::request(s.bus.clone(), engine, id.clone(), op);
+                            }
+                        });
+                    };
+                    if op == Action::Remove(false) {
+                        let prompt = prompt.clone();
+                        w.open_alert_dialog(cx, move |d, _, _| {
+                            let run = run.clone();
+                            d.confirm()
+                                .title("删除模型")
+                                .description(prompt.clone())
+                                .ok_variant(ButtonVariant::Danger)
+                                .ok_text("删除")
+                                .cancel_text("取消")
+                                .on_ok(move |_, _, cx| {
+                                    run(cx);
+                                    true
+                                })
+                        });
+                    } else {
+                        run(cx);
+                    }
+                })
+            };
+            menu.item(
+                action(
+                    "重新下载",
+                    Action::Download {
+                        source,
+                        restart: true,
+                    },
+                )
+                .disabled(block_download),
+            )
+            .item(
+                action("清理未完成下载", Action::Remove(true))
+                    .disabled(model.downloaded_bytes == 0),
+            )
+            .item(
+                action("删除模型", Action::Remove(false))
+                    .disabled(model.in_use || model.disk_bytes == 0),
+            )
+        })
+}

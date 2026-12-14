@@ -382,7 +382,7 @@ impl Shell {
                     .when(page == Page::Dictionary, |d| {
                         d.flex().items_baseline().gap_2().child(
                             hint(cx, format!("{} 项", self.word_count()))
-                                .font_weight(FontWeight::NORMAL),
+                                .font_weight(inputs::BODY_WEIGHT),
                         )
                     }),
             )
@@ -558,7 +558,7 @@ impl Shell {
             .bg(theme.background)
             .text_color(theme.foreground)
             .text_size(px(13.))
-            .font_weight(FontWeight::NORMAL)
+            .font_weight(inputs::BODY_WEIGHT)
             .child(self.sidebar(cx))
             .child(
                 div()

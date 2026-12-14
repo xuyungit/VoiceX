@@ -7,18 +7,54 @@ use crate::{
 use gpui_kit::component::input::{Input, InputState};
 
 pub(super) fn group(label: &'static str, body: Div) -> Div {
+    group_title(div().child(label), body)
+}
+
+pub(super) fn group_title(title: Div, body: Div) -> Div {
     div()
         .flex()
         .flex_col()
         .gap(px(6.))
         .flex_shrink_0()
         .child(
-            div()
+            title
                 .px(px(2.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(label),
+                .min_h(px(22.))
+                .flex()
+                .items_center()
+                .text_size(px(FONT))
+                .font_weight(FontWeight::SEMIBOLD),
         )
         .child(body)
+}
+
+pub(super) fn status(cx: &App) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .max_w(px(480.))
+        .text_size(px(11.))
+        .line_height(px(16.5))
+        .text_color(cx.theme().foreground.opacity(0.5))
+}
+
+pub(super) fn setting_status(
+    cx: &App,
+    name: &'static str,
+    help: &'static str,
+    details: Div,
+) -> Div {
+    row_base(cx, true).child(
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap(px(3.))
+            .child(label(cx, name, help))
+            .child(details),
+    )
 }
 
 pub(super) fn panel(cx: &App) -> Div {
@@ -105,12 +141,22 @@ pub(super) fn label(cx: &App, name: &'static str, text: &'static str) -> Div {
         .flex()
         .items_center()
         .gap(px(6.))
+        .text_size(px(FONT))
+        .line_height(px(19.5))
+        .font_weight(BODY_WEIGHT)
         .child(name)
         .child(help(cx, name, text))
 }
 
 pub(super) const FIELD_WIDTH: f32 = 300.;
 pub(super) const FONT: f32 = 13.;
+// At the same size Core Graphics smooths GPUI glyphs more heavily than
+// the original WebKit page with -webkit-font-smoothing: antialiased.
+pub(super) const BODY_WEIGHT: FontWeight = if cfg!(target_os = "macos") {
+    FontWeight::LIGHT
+} else {
+    FontWeight::NORMAL
+};
 pub(super) fn input(state: &gpui_kit::Entity<InputState>) -> Input {
     Input::new(state).text_size(px(FONT)).h(px(28.))
 }
@@ -123,10 +169,10 @@ fn field(cx: &App, width: f32) -> Div {
         .gap(px(8.))
         .px(px(10.))
         .text_size(px(FONT))
-        .font_weight(FontWeight::NORMAL)
+        .font_weight(BODY_WEIGHT)
         .border_1()
         .border_color(cx.theme().input)
-        .rounded(px(5.))
+        .rounded(px(6.))
         .bg(cx.theme().background)
 }
 
@@ -548,8 +594,18 @@ impl Shell {
 
 pub(super) fn menu_label(name: &str) -> PopupMenuItem {
     let title = name.to_string();
-    PopupMenuItem::element(move |_, _| div().text_size(px(FONT)).child(title.clone()))
-        .accessibility_label(name.to_string())
+    PopupMenuItem::element(move |_, _| {
+        div()
+            .min_h(px(28.))
+            .flex()
+            .items_center()
+            .px(px(2.))
+            .text_size(px(FONT))
+            .line_height(px(19.5))
+            .font_weight(BODY_WEIGHT)
+            .child(title.clone())
+    })
+    .accessibility_label(name.to_string())
 }
 
 // The button clips tall children and replaces its own hover style.
@@ -559,7 +615,7 @@ fn dropdown_frame(cx: &App, width: f32, disabled: bool) -> Div {
         .flex()
         .w(px(width))
         .h(px(28.))
-        .rounded(px(5.))
+        .rounded(px(6.))
         .border_1()
         .border_color(cx.theme().input)
         .bg(cx.theme().background)
@@ -581,22 +637,28 @@ fn dropdown(
         .disabled(disabled)
         .w(px(width - 2.))
         .h(px(26.))
-        .px(px(10.))
+        .px(px(11.))
         .py_0()
-        .rounded(px(4.))
+        .rounded(px(5.))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .truncate()
                 .text_size(px(FONT))
-                .font_weight(FontWeight::NORMAL)
+                .font_weight(BODY_WEIGHT)
+                .line_height(px(19.5))
+                .text_color(
+                    cx.theme()
+                        .foreground
+                        .opacity(if disabled { 0.4 } else { 0.88 }),
+                )
                 .child(title),
         )
         .child(
             Icon::new(gpui_kit::component::IconName::ChevronDown)
-                .small()
-                .text_color(cx.theme().muted_foreground),
+                .with_size(px(16.))
+                .text_color(cx.theme().foreground.opacity(0.27)),
         )
 }
 
@@ -624,6 +686,35 @@ pub(super) fn selection_sized<
     change: fn(&mut Shell, T, &mut Window, &mut Context<Shell>),
     cx: &Context<Shell>,
 ) -> impl IntoElement + use<T, I> {
+    picker(
+        id,
+        width,
+        disabled,
+        choices,
+        value,
+        move |s, v, w, cx| {
+            change(s, v, w, cx);
+            s.commit_choice(cx);
+        },
+        cx,
+    )
+}
+
+// Browsing a model or download source is local to the picker, not an edit.
+pub(super) fn picker<T, I, F>(
+    id: gpui_kit::ElementId,
+    width: f32,
+    disabled: bool,
+    choices: I,
+    value: T,
+    change: F,
+    cx: &Context<Shell>,
+) -> impl IntoElement + use<T, I, F>
+where
+    T: Clone + PartialEq + 'static,
+    I: IntoIterator<Item = (String, T)>,
+    F: Fn(&mut Shell, T, &mut Window, &mut Context<Shell>) + Copy + 'static,
+{
     let options: Vec<_> = choices.into_iter().collect();
     let title = options
         .iter()
@@ -646,7 +737,6 @@ pub(super) fn selection_sized<
                                     return;
                                 }
                                 change(s, picked.clone(), w, cx);
-                                s.commit_choice(cx);
                                 cx.notify();
                             });
                         },

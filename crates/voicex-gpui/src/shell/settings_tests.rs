@@ -174,3 +174,114 @@ async fn asr_credentials_can_be_copied_without_submitting_a_new_key(cx: &mut Tes
     }
     assert!(rx.is_empty());
 }
+
+#[gpui_kit::test]
+async fn inspecting_a_model_only_commits_when_activated(cx: &mut TestAppContext) {
+    use crate::asr::{
+        self,
+        local::{Catalog, DownloadSource, ModelStatus, Phase, Update},
+        providers::Engine,
+    };
+    let specs = &asr::transcribe_models::catalog().models;
+    let settings = AppSettings {
+        asr_provider_type: "transcribe-local".into(),
+        transcribe_local_model: specs[0].id.clone(),
+        ..Default::default()
+    };
+    let (handle, shell, rx) = mount(cx, Page::Recognition, &settings);
+    cx.run_until_parked();
+    let snapshot = |cx: &mut TestAppContext, phase| {
+        let models = specs
+            .iter()
+            .enumerate()
+            .map(|(i, spec)| {
+                let phase = if i == 0 { Phase::Ready } else { phase };
+                ModelStatus {
+                    id: spec.id.clone(),
+                    label: spec.label.clone(),
+                    phase,
+                    installed: phase == Phase::Ready,
+                    download_bytes: spec.files[0].bytes,
+                    downloaded_bytes: 0,
+                    disk_bytes: spec.files[0].bytes,
+                    speed_bytes_per_second: 0,
+                    in_use: false,
+                    error: None,
+                }
+            })
+            .collect();
+        shell.update(cx, |s, cx| {
+            s.asr_form.as_mut().unwrap().models_updated(
+                Update {
+                    engine: Engine::Transcribe,
+                    result: Ok(Catalog {
+                        models,
+                        engine_available: true,
+                        engine_version: asr::transcribe_models::catalog().engine.version.clone(),
+                        source: DownloadSource::Mirror,
+                    }),
+                },
+                cx,
+            )
+        });
+        cx.run_until_parked();
+    };
+    snapshot(cx, Phase::Missing);
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        let provider = w.find("asr-provider").bounds();
+        for key in [
+            "transcribe_local_model",
+            "model-source",
+            "transcribe_local_language",
+        ] {
+            let row = w.find(key).bounds();
+            assert_eq!(row.origin.x, provider.origin.x);
+            assert_eq!(row.size, provider.size);
+        }
+        assert_eq!(w.find("model-use").disabled(), Some(true));
+    })
+    .unwrap();
+    let choose_last = |cx: &mut TestAppContext, id| {
+        click(cx, handle, id);
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            w.press("up", cx);
+            w.render_frame(cx);
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    choose_last(cx, "transcribe_local_model");
+    choose_last(cx, "model-source");
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("model-download").visible());
+    })
+    .unwrap();
+    snapshot(cx, Phase::Downloading);
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("model-pause").visible());
+        assert_eq!(w.find("model-source").label(), Some("Hugging Face"));
+        assert_eq!(w.find("model-source").disabled(), Some(true));
+    })
+    .unwrap();
+    snapshot(cx, Phase::Ready);
+    choose_last(cx, "model-more");
+    click(cx, handle, "cancel");
+    let saves = || {
+        std::iter::from_fn(|| rx.try_recv().ok()).filter_map(|event| match event {
+            Event::Inputs(Action::Save(e)) => Some(e),
+            _ => None,
+        })
+    };
+    assert_eq!(saves().count(), 0);
+    click(cx, handle, "model-use");
+    let Edit::Asr(asr::Change::Provider(profile)) = saves().next().unwrap() else {
+        panic!("missing provider edit")
+    };
+    assert_eq!(profile.values["transcribe_local_model"], specs[1].id);
+    assert_eq!(saves().count(), 0);
+}

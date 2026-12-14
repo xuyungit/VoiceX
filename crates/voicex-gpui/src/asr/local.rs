@@ -10,17 +10,49 @@ use super::{
 use crate::{Bus, Event, runtime};
 use std::path::{Path, PathBuf};
 
+#[derive(Clone, Copy, PartialEq, Default)]
+pub enum DownloadSource {
+    #[default]
+    Mirror,
+    HuggingFace,
+}
+
+// Both managers default to their own regional mirror.
+trait Sources: Copy + Default + PartialEq {
+    const HUGGING_FACE: Self;
+}
+impl Sources for TranscribeSource {
+    const HUGGING_FACE: Self = Self::Huggingface;
+}
+impl Sources for Source {
+    const HUGGING_FACE: Self = Self::Huggingface;
+}
+
+pub struct Catalog {
+    pub models: Vec<ModelStatus>,
+    pub engine_version: String,
+    pub engine_available: bool,
+    pub source: DownloadSource,
+}
+
 pub struct Update {
     pub engine: Engine,
-    pub result: Result<Vec<ModelStatus>, String>,
+    pub result: Result<Catalog, String>,
 }
-fn report<S>(bus: &Bus, engine: Engine, status: Status<S>) {
+fn report<S: Sources>(bus: &Bus, engine: Engine, status: Status<S>) {
     let result = if !status.supported {
         Err("当前系统不支持此本地引擎".into())
-    } else if !status.engine_available {
-        Err("未找到本地识别引擎，请检查 Lab 运行包".into())
     } else {
-        Ok(status.models)
+        Ok(Catalog {
+            models: status.models,
+            engine_version: status.engine_version,
+            engine_available: status.engine_available,
+            source: if status.source == S::HUGGING_FACE {
+                DownloadSource::HuggingFace
+            } else {
+                DownloadSource::Mirror
+            },
+        })
     };
     let _ = bus.try_send(Event::Models(Update { engine, result }));
 }
@@ -55,7 +87,10 @@ pub fn init(root: &Path, resources: PathBuf, bus: Bus) -> Result<(), String> {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Action {
     Refresh,
-    Download(bool),
+    Download {
+        source: DownloadSource,
+        restart: bool,
+    },
     Pause,
     Remove(bool),
 }
@@ -66,11 +101,19 @@ async fn apply<M: LocalModel>(
     service: &ModelManager<M>,
     id: &str,
     action: Action,
-    source: M::Source,
-) -> Result<(), String> {
+) -> Result<(), String>
+where
+    M::Source: Sources,
+{
     match action {
         Action::Refresh => report(bus, engine, service.status()?),
-        Action::Download(_) => service.start(id, source, false).await?,
+        Action::Download { source, restart } => {
+            let source = match source {
+                DownloadSource::Mirror => M::Source::default(),
+                DownloadSource::HuggingFace => M::Source::HUGGING_FACE,
+            };
+            service.start(id, source, restart).await?
+        }
         Action::Pause => service.pause(id).await?,
         Action::Remove(partial) => service.remove(id, partial)?,
     }
@@ -78,38 +121,13 @@ async fn apply<M: LocalModel>(
 }
 pub fn request(bus: Bus, engine: Engine, id: String, action: Action) {
     runtime::spawn(async move {
-        let hf = action == Action::Download(true);
         let result = async {
             match engine {
                 Engine::Transcribe => {
-                    apply(
-                        &bus,
-                        engine,
-                        TranscribeModels::global()?,
-                        &id,
-                        action,
-                        if hf {
-                            TranscribeSource::Huggingface
-                        } else {
-                            TranscribeSource::HfMirror
-                        },
-                    )
-                    .await
+                    apply(&bus, engine, TranscribeModels::global()?, &id, action).await
                 }
                 Engine::QwenLocal => {
-                    apply(
-                        &bus,
-                        engine,
-                        ManagedModels::global()?,
-                        &id,
-                        action,
-                        if hf {
-                            Source::Huggingface
-                        } else {
-                            Source::Modelscope
-                        },
-                    )
-                    .await
+                    apply(&bus, engine, ManagedModels::global()?, &id, action).await
                 }
                 _ => Ok(()),
             }
@@ -131,27 +149,100 @@ pub fn bundled(id: &str) -> bool {
 mod tests {
     use super::*;
     use crate::asr::{self, batch, providers::Profile};
-    #[tokio::test]
-    #[ignore = "loads bundled transcribe.cpp, Silero and Q4 with the fixed speech sample"]
-    async fn bundled_q4_is_read_only_and_recognizes_the_probe_in_an_isolated_lab() {
+    #[test]
+    fn runtime_without_weights_uses_the_managed_installation() {
+        use asr::{
+            model_storage::stage_files,
+            transcribe_models::{catalog, main_library_name},
+        };
         let temp = tempfile::tempdir().unwrap();
-        let (bus, _) = async_channel::unbounded();
-        let resources =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/release/transcribe-cpp");
+        let engine = temp.path().join("runtime");
+        std::fs::create_dir(&engine).unwrap();
+        std::fs::write(engine.join(main_library_name()), []).unwrap();
+        let spec = &catalog().models[0];
+        let root = temp.path().join("models");
+        let open = || {
+            TranscribeModels::with_events(
+                root.clone(),
+                engine.clone(),
+                Default::default(),
+                Some(spec),
+                |_| {},
+            )
+        };
+        let manager = open();
+        let status = manager.status().unwrap();
+        assert!(status.engine_available && !status.models[0].installed);
+        assert!(!manager.bundled(&spec.id));
+        assert_eq!(
+            manager.check_ready(&spec.id).unwrap_err(),
+            "model_not_installed"
+        );
+        // Use the original sparse fixtures. No network or inference here.
+        stage_files(&manager.staging(&spec.id), &spec.files);
+        manager.publish(spec).unwrap();
+        drop(manager);
+        let reopened = open();
+        assert!(reopened.status().unwrap().models[0].installed);
+        let lease = reopened.lease(&spec.id).unwrap();
+        assert!(lease.model_file.starts_with(&root));
+        drop(lease);
+        reopened.remove(&spec.id, false).unwrap();
+        assert!(!reopened.status().unwrap().models[0].installed);
+    }
+
+    #[tokio::test]
+    #[ignore = "loads transcribe.cpp, Silero and a real cached Q4 with the fixed speech sample"]
+    async fn bundled_q4_or_managed_install_recognizes_the_probe_in_an_isolated_lab() {
+        let temp = tempfile::tempdir().unwrap();
+        let (bus, events) = async_channel::unbounded();
+        let target = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target");
+        let packaged = std::env::var_os("LAB_TEST_UNBUNDLED_RUNTIME");
+        let resources = packaged
+            .as_ref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| target.join("release/transcribe-cpp"));
         init(temp.path(), resources, bus).unwrap();
         let manager = TranscribeModels::global().unwrap();
-        let id = asr::transcribe_models::default_model();
-        assert!(manager.bundled(&id));
-        assert!(
+        let spec = &asr::transcribe_models::catalog().models[0];
+        let id = spec.id.clone();
+        if packaged.is_some() {
+            assert!(!manager.bundled(&id));
+            assert_eq!(manager.check_ready(&id).unwrap_err(), "model_not_installed");
+            // A complete staged download exercises the real rehash and installation
+            // path without a network request. Never point the manager at the cache.
+            let stage = manager.staging(&id);
+            std::fs::create_dir_all(&stage).unwrap();
+            for file in &spec.files {
+                let cached = target.join("lab-assets").join(&file.name);
+                assert_eq!(
+                    std::fs::copy(cached, stage.join(&file.name)).unwrap(),
+                    file.bytes
+                );
+            }
             manager
-                .status()
-                .unwrap()
-                .models
-                .iter()
-                .any(|m| m.id == id && m.installed)
-        );
-        assert!(manager.remove(&id, false).is_err());
-        assert!(manager.start(&id, Default::default(), false).await.is_err());
+                .start(&id, TranscribeSource::Huggingface, false)
+                .await
+                .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                while let Ok(Event::Models(u)) = events.recv().await {
+                    let catalog = u.result.unwrap();
+                    let m = &catalog.models[0];
+                    assert!(m.error.is_none(), "{:?}", m.error);
+                    if m.phase == Phase::Ready {
+                        assert!(catalog.source == DownloadSource::HuggingFace);
+                        break;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        } else {
+            assert!(manager.bundled(&id));
+            assert!(manager.remove(&id, false).is_err());
+            assert!(manager.start(&id, Default::default(), false).await.is_err());
+        }
+        manager.check_ready(&id).unwrap();
         let mut settings = asr::AppSettings::default();
         let profile = Profile::read(Engine::Transcribe, &settings);
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -194,6 +285,6 @@ mod tests {
         assert!(
             matches!(event,Event::BatchDone(21,t) if !t.model.is_empty() && !t.text.trim().is_empty() && t.duration_ms>0)
         );
-        assert!(!temp.path().join("models/transcribe-cpp").join(id).exists());
+        assert_eq!(manager.directory(&id).exists(), packaged.is_some());
     }
 }
