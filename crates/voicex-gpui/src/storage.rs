@@ -1,5 +1,5 @@
-//! Bind the shared icon cache exclusively to the validated Lab directory.
-//! Its own connection keeps shell icon lookups off the dictation worker.
+//! The icon cache and observer share a connection to the validated Lab directory.
+//! Neither needs the dictation worker to persist background updates.
 use crate::{
     Bus, Event, app_icons,
     foreground_app::{self, RecentTargetApp},
@@ -19,12 +19,12 @@ pub(crate) use voicex_core::storage::{
 mod recent_apps;
 pub(crate) use recent_apps::get_recent_target_apps_in;
 
-static CACHE: OnceLock<Mutex<Database>> = OnceLock::new();
+static BACKGROUND_DB: OnceLock<Mutex<Database>> = OnceLock::new();
 
 pub fn with_db<T>(
     f: impl FnOnce(&Connection) -> Result<T, StorageError>,
 ) -> Result<T, StorageError> {
-    let db = CACHE
+    let db = BACKGROUND_DB
         .get()
         .ok_or(StorageError::NotInitialized)?
         .lock()
@@ -35,9 +35,9 @@ pub fn with_db<T>(
 pub fn attach(dir: &Path, bus: &Bus) -> anyhow::Result<()> {
     let db = Database::open(dir)?;
     let recent = get_recent_target_apps_in(db.connection())?;
-    CACHE
+    BACKGROUND_DB
         .set(Mutex::new(db))
-        .map_err(|_| anyhow::anyhow!("Lab icon cache already attached"))?;
+        .map_err(|_| anyhow::anyhow!("Lab database already attached"))?;
     app_icons::init(dir)?;
     let icons = dir.join("app_icons");
     let (tx, rx) = crossbeam_channel::unbounded();

@@ -34,6 +34,7 @@ use output as input_host;
 #[allow(dead_code, unused_imports)]
 mod foreground_app;
 use voicex_core::gesture::{self, ProcessingIntent};
+mod changes;
 mod history_playback;
 #[path = "../../../src-tauri/src/injector/mod.rs"]
 #[allow(dead_code, unused_imports)]
@@ -72,6 +73,11 @@ mod services {
 }
 mod platform;
 mod polish;
+#[allow(dead_code)]
+#[path = "../../../src-tauri/src/post_edit/mod.rs"]
+mod post_edit;
+mod post_edit_host;
+use voicex_core::sync_v2;
 mod reading;
 mod replay;
 #[path = "../../../src-tauri/src/selection/mod.rs"]
@@ -116,6 +122,8 @@ use voicex_core::{
 type Bus = async_channel::Sender<Event>;
 
 enum Event {
+    RefreshHistory,
+    ObservationChanged,
     AppCache(crossbeam_channel::Sender<app_icons::AppIconLookupRequest>),
     RecentApps(Vec<foreground_app::RecentTargetApp>),
     AppImages(std::collections::HashMap<String, Vec<u8>>),
@@ -291,6 +299,9 @@ impl Lab {
         if !self.session.begin(source) {
             return Ok(());
         }
+        if live && source.keeps_samples() {
+            post_edit::coordinator::next_recording();
+        }
         // The initial app is only a recent target. Resolve the actual recipient again at delivery.
         if live
             && source == Source::Hold
@@ -421,6 +432,9 @@ impl Lab {
                 self.target == platform::target()
             ),
         );
+        if stage == Stage::Delivering {
+            post_edit::coordinator::cancel();
+        }
         self.cancel_replay();
         self.streaming = None;
         self.prewarm = None;
@@ -594,6 +608,7 @@ impl Lab {
                 self.shell.update(cx, |s, _| s.stop_playback(None));
                 self.hotkey.enable(false);
                 self.stop(id, cx)?;
+                post_edit::coordinator::cancel();
                 self.session.quit();
                 if let Some(jobs) = &self.jobs {
                     jobs.send(Job::Quit)?;
@@ -898,6 +913,12 @@ impl Lab {
                     jobs.send(Job::Library(request))?;
                 }
             }
+            Event::RefreshHistory => {
+                if let Some(jobs) = &self.jobs {
+                    jobs.send(Job::Refresh)?;
+                }
+            }
+            Event::ObservationChanged => self.shell.update(cx, |s, cx| s.observation_changed(cx)),
             Event::AppCache(tx) => cx.set_global(shell::AppImages::new(tx)),
             Event::RecentApps(apps) => self.shell.update(cx, |s, cx| {
                 shell::AppImages::invalidate(cx);

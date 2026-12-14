@@ -1,14 +1,16 @@
 [package]
 name = "voicex-gpui"
-version = "0.25.0"
+version = "0.26.0"
 edition = "2024"
 
 [build-dependencies]
 tonic-prost-build = "0.14"
 protoc-bin-vendored = "3"
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+env_logger = { version = "0.11", default-features = false }
+
 [dev-dependencies]
-voicex-sync-protocol = { path = "../../sync-protocol" }
 tokio = { version = "1", features = ["test-util"] }
 
 [target.'cfg(not(target_os = "windows"))'.dependencies]
@@ -30,6 +32,7 @@ harness = false
 required-features = ["reading-integration"]
 
 [dependencies]
+voicex-sync-protocol = { path = "../../sync-protocol" }
 rusqlite = { version = "0.43", features = ["bundled"] }
 png = "0.18"
 tonic = { version = "0.14", features = ["tls-aws-lc", "tls-native-roots", "transport"] }
@@ -120,7 +123,7 @@ windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32
     "Win32_Graphics_Gdi", "Win32_Storage_Packaging_Appx", "Win32_UI_Shell", "Win32_System_Diagnostics_Debug"] }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
-    "Win32_System_Com", "Win32_UI_Accessibility",
+    "Win32_System_Com", "Win32_UI_Accessibility", "Win32_System_Variant", "Win32_System_Ole",
     "Win32_Graphics_Dwm", "Win32_UI_Shell", "Win32_UI_Shell_Common",
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",

@@ -393,3 +393,65 @@ async fn english_override_menu_saves_and_clears_the_target(cx: &mut TestAppConte
     }
     crate::i18n::apply("zh-CN");
 }
+
+#[gpui_kit::test]
+async fn edit_tracking_and_restore_original(cx: &mut TestAppContext) {
+    use super::View;
+    use crate::{
+        changes::{Comparison, Pair},
+        library::{Reply, Request},
+        post_edit::records::ListedRecord,
+    };
+    let (handle, shell, rx) = mount(cx, Page::Input, &fixture());
+    let reply = |cx: &mut TestAppContext, result| {
+        cx.update(|cx| shell.update(cx, |s, cx| s.library_reply(result, cx)))
+    };
+    reply(cx, Reply::Tracking(Ok(false)));
+    click(cx, handle, "post-edit");
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Event::View(View::Tracking(true)))
+    ));
+    reply(cx, Reply::Tracking(Ok(true)));
+    cx.update(|cx| {
+        shell.update(cx, |s, cx| {
+            s.inputs.page = Page::History;
+            cx.notify();
+        })
+    });
+    click(cx, handle, "tab-edits");
+    let Event::View(view @ View::EditTab(true)) = rx.try_recv().unwrap() else {
+        panic!("missing tab change")
+    };
+    cx.update(|cx| shell.update(cx, |s, cx| s.change_view(view, cx)));
+    let Event::Query(Request::Comparisons(key, 0, _)) = rx.try_recv().unwrap() else {
+        panic!("missing comparison query")
+    };
+    let record = crate::post_edit_host::tests::sample_edit("record");
+    let diff = Comparison::new(&record.original_text, &record.edited_text);
+    let entry = ListedRecord {
+        record,
+        active_edit_id: Some("version".into()),
+        target_app_platform: None,
+        target_app_key: None,
+    };
+    reply(
+        cx,
+        Reply::Comparisons(
+            key,
+            0,
+            Ok(crate::changes::Page {
+                rows: vec![Pair { entry, diff }],
+                more: false,
+                save_failed: false,
+            }),
+        ),
+    );
+    click(cx, handle, "change-text");
+    click(cx, handle, "restore-edit");
+    assert!(rx.is_empty());
+    click(cx, handle, "save-edit");
+    assert!(
+        matches!(rx.try_recv(),Ok(Event::Query(Request::Edit{id,text,parents})) if id=="record" && text=="支座返力" && parents==["version"])
+    );
+}

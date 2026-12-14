@@ -29,6 +29,7 @@ mod mac_pasteboard;
 mod network;
 pub mod permissions;
 pub mod post_edit;
+mod post_edit_host;
 pub mod selection;
 pub mod services;
 pub mod session;

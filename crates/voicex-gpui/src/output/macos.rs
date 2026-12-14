@@ -58,7 +58,8 @@ pub(crate) fn pasteboard() -> Retained<NSPasteboard> {
 
 #[cfg(test)]
 pub(crate) fn post_event(event: &CGEvent) {
-    event.post_to_pid(std::process::id() as i32);
+    // Only the isolated AppKit integration test registers its own child.
+    event.post_to_pid(TEST_EDITOR.get().copied().unwrap_or_else(std::process::id) as i32);
 }
 
 #[cfg(test)]

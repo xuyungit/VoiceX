@@ -2036,6 +2036,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "env_filter"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1bf3c259d255ca70051b30e2e95b5446cdb8949ac4cd22c0d7fd634d89f568e2"
+dependencies = [
+ "log",
+]
+
+[[package]]
+name = "env_logger"
+version = "0.11.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13c863f0904021b108aa8b2f55046443e6b1ebde8fd4a15c399893aae4fa069f"
+dependencies = [
+ "env_filter",
+ "log",
+]
+
+[[package]]
 name = "epoll"
 version = "4.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9284,7 +9303,7 @@ dependencies = [
 
 [[package]]
 name = "voicex-gpui"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -9298,6 +9317,7 @@ dependencies = [
  "crossbeam-channel",
  "dispatch2",
  "enigo",
+ "env_logger",
  "flate2",
  "futures-util",
  "gpui-kit",

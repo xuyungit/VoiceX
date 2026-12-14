@@ -8,9 +8,10 @@ use chrono::{Duration, SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
-use tauri::Emitter;
+use std::sync::Mutex;
 
+use crate::post_edit_host::history_changed;
+pub use crate::post_edit_host::{changed, init};
 use crate::storage::{self, StorageError};
 
 // Tombstones only need to outlive observers still running for a deleted
@@ -56,7 +57,6 @@ static POLICY: Mutex<Policy> = Mutex::new(Policy {
     settings: Settings { mode: Mode::Off },
     generation: 0,
 });
-static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 static SAVE_ERROR: Mutex<Option<String>> = Mutex::new(None);
 // prepare() runs inside the injection resolver. Consent lookup must never wait
 // for SQLite or a settings/clear operation holding POLICY.
@@ -205,7 +205,7 @@ fn metadata(record: &Record) -> Result<String, StorageError> {
     serde_json::to_string(&value).map_err(json)
 }
 
-pub fn init(app: &tauri::AppHandle) -> Result<(), StorageError> {
+pub(crate) fn load_policy() -> Result<(), StorageError> {
     let settings = storage::with_db(|conn| {
         let value: Option<String> = conn
             .query_row(
@@ -219,7 +219,6 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), StorageError> {
             .transpose()
     })?
     .unwrap_or_default();
-    let _ = APP.set(app.clone());
     let mut policy = POLICY.lock().unwrap();
     policy.settings = settings;
     policy.generation = policy.generation.wrapping_add(1);
@@ -227,16 +226,6 @@ pub fn init(app: &tauri::AppHandle) -> Result<(), StorageError> {
     apply_mode(policy.settings.mode);
     drop(policy);
 
-    // Tombstone expiration is housekeeping and does not need to block startup.
-    tauri::async_runtime::spawn(async {
-        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-        let _ = tauri::async_runtime::spawn_blocking(|| {
-            if let Err(err) = storage::with_db(cleanup) {
-                log::warn!("Deferred post-edit tombstone cleanup failed: {err}");
-            }
-        })
-        .await;
-    });
     Ok(())
 }
 
@@ -288,7 +277,7 @@ fn publish_policy(policy: &Policy) {
 
 /// Entries follow their dictation's retention (deleted with it), so only
 /// tombstones expire here.
-fn cleanup(conn: &Connection) -> Result<(), StorageError> {
+pub(crate) fn cleanup(conn: &Connection) -> Result<(), StorageError> {
     let cutoff = timestamp(Utc::now() - Duration::days(TOMBSTONE_DAYS));
     conn.execute(
         "DELETE FROM post_edit_deleted WHERE timestamp < ?1",
@@ -509,7 +498,7 @@ pub fn save(ticket: CaptureTicket, record: &Record) -> Result<(), StorageError> 
                 deletions: record.deletions,
                 substitutions: record.substitutions,
             };
-            crate::sync_v2::store::on_local_edit_applied_tx(
+            crate::post_edit_host::on_observed_edit_tx(
                 &tx,
                 &record.record_id,
                 &record.id,
@@ -537,6 +526,10 @@ pub fn save(ticket: CaptureTicket, record: &Record) -> Result<(), StorageError> 
     result.map(|_| ())
 }
 
+pub(crate) fn save_error() -> Option<String> {
+    SAVE_ERROR.lock().unwrap().clone()
+}
+
 pub fn list(limit: u32, offset: u32) -> Result<RecordPage, StorageError> {
     let records = storage::with_db(|conn| {
         cleanup(conn)?;
@@ -544,7 +537,7 @@ pub fn list(limit: u32, offset: u32) -> Result<RecordPage, StorageError> {
     })?;
     Ok(RecordPage {
         records,
-        save_error: SAVE_ERROR.lock().unwrap().clone(),
+        save_error: save_error(),
     })
 }
 
@@ -675,24 +668,6 @@ fn delete_comparison(
         delete_source(conn, source)?;
     }
     Ok(())
-}
-fn history_changed(id: &str) {
-    if let Some(app) = APP.get() {
-        use tauri::Manager;
-        if let Some(sync_v2) = app.try_state::<crate::sync_v2::engine::SyncV2Service>() {
-            sync_v2.notify_local_change();
-        }
-        if let Err(error) = app.emit("history:updated", serde_json::json!({ "id": id })) {
-            log::warn!("Could not notify dictation history: {error}");
-        }
-    }
-}
-pub fn changed() {
-    if let Some(app) = APP.get() {
-        if let Err(error) = app.emit("post-edit:updated", ()) {
-            log::warn!("Could not notify post-edit history: {error}");
-        }
-    }
 }
 
 #[cfg(test)]

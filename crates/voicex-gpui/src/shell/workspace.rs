@@ -593,11 +593,7 @@ impl Shell {
             .flex()
             .flex_col()
             .max_w(px(max_width))
-            .gap(px(if matches!(page, Page::History | Page::Overview) {
-                12.
-            } else {
-                24.
-            }))
+            .gap(px(if page == Page::Overview { 12. } else { 24. }))
             .when(page == Page::History, |d| d.size_full())
             .child(header)
             .child(body);

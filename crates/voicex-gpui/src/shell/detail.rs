@@ -268,8 +268,8 @@ fn block(id: impl Into<gpui_kit::ElementId>, text: &str, muted: bool, cx: &App) 
         .bg(cx.theme().muted)
         .p(px(12.))
         .text_color(color)
-        .text_size(px(14.))
-        .line_height(px(22.))
+        .text_size(px(13.))
+        .line_height(px(20.))
         .child(SelectableText::new(id, text.to_owned()))
 }
 

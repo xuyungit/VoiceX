@@ -1,3 +1,4 @@
+mod edits;
 use super::inputs::{hint, line};
 use super::*;
 use crate::i18n::tr;
@@ -24,6 +25,10 @@ const TYPES: [(&str, Kind); 5] = [
 ];
 
 pub enum View {
+    Tracking(bool),
+    EditTab(bool),
+    MoreEdits(u64),
+    ReloadEdits,
     Kind(Kind),
     App(Option<String>),
     More(u64),
@@ -39,11 +44,16 @@ struct Draft {
     id: String,
     parents: Vec<String>,
     text: Entity<TextareaState>,
+    original: String,
+    initial: String,
+    preview: Option<crate::changes::Comparison>,
+    pending: Option<gpui_kit::Task<()>>,
     saving: bool,
     error: Option<String>,
 }
 
 pub(super) struct Browser {
+    edits: edits::State,
     readers: Option<SearchReaders>,
     apps: Vec<AppUsageStat>,
     input: Option<Entity<InputState>>,
@@ -65,6 +75,7 @@ pub(super) struct Browser {
 impl Browser {
     pub fn new() -> Self {
         Self {
+            edits: edits::State::new(),
             readers: None,
             input: None,
             apps: Vec::new(),
@@ -173,15 +184,28 @@ impl Shell {
             self.browser.loading = None;
         }
         if self.inputs.page == Page::History {
-            let _ = self.bus.try_send(Event::Query(Request::Open));
+            if self.browser.edits.open {
+                self.browser.edits.load(&self.bus, false);
+            } else {
+                let _ = self.bus.try_send(Event::Query(Request::Open));
+            }
         } else {
             self.refresh_library();
         }
     }
 
+    pub fn observation_changed(&mut self, cx: &mut Context<Self>) {
+        if self.inputs.page == Page::Input {
+            cx.notify();
+        }
+    }
     pub fn refresh_library(&mut self) {
         if self.inputs.page == Page::History {
             self.confirm_delete = None;
+            if self.browser.edits.open {
+                self.browser.edits.load(&self.bus, false);
+                return;
+            }
             self.browser
                 .search(&self.bus, self.browser.reset_scroll, false);
         } else if self.inputs.page == Page::Overview && self.overview_view.open {
@@ -194,6 +218,20 @@ impl Shell {
     pub fn library_reply(&mut self, reply: Reply, cx: &mut Context<Self>) {
         let b = &mut self.browser;
         match reply {
+            Reply::Tracking(result) => {
+                if matches!(result, Ok(false)) && b.edits.open {
+                    b.draft = None;
+                }
+                b.edits.tracking(result);
+            }
+            Reply::Comparisons(key, offset, result) => b.edits.accept(key, offset, result),
+            Reply::Discarded(result) => {
+                b.edits.deleting = false;
+                self.confirm_delete = None;
+                if let Err(e) = result {
+                    b.edits.error = Some(e);
+                }
+            }
             Reply::Detail(key, result) => b.details.loaded(key, result, cx),
             Reply::Recording(token, path) => b.player.loaded(token, path, &self.bus),
             Reply::PlaybackEnded(token, result) => b.player.ended(token, result),
@@ -218,6 +256,7 @@ impl Shell {
                         Ok(()) => {
                             b.draft = None;
                             b.list.remeasure();
+                            b.edits.list.remeasure();
                         }
                         Err(reason) => {
                             draft.saving = false;
@@ -237,6 +276,30 @@ impl Shell {
     pub fn change_view(&mut self, view: View, cx: &mut Context<Self>) {
         use View::*;
         match view {
+            Tracking(enabled) => {
+                let state = &mut self.browser.edits;
+                if state.saving || state.enabled.is_none() {
+                    return;
+                }
+                state.saving = true;
+                let _ = self.bus.try_send(Event::Query(Request::Tracking(enabled)));
+            }
+            EditTab(open) => {
+                if self.browser.draft.is_some() || self.browser.edits.open == open {
+                    return;
+                }
+                self.confirm_delete = None;
+                self.stop_playback(None);
+                self.browser.edits.open = open;
+                self.library_navigation();
+            }
+            MoreEdits(key) => {
+                let e = &mut self.browser.edits;
+                if e.open && e.key == key && e.more && !e.loading {
+                    e.load(&self.bus, true);
+                }
+            }
+            ReloadEdits => self.browser.edits.load(&self.bus, false),
             Kind(kind) => {
                 self.browser.filter.kind = kind;
                 self.new_search(false);
@@ -273,6 +336,27 @@ impl Shell {
     }
 
     pub(super) fn history_panel(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        let state = &self.browser.edits;
+        if state.enabled != Some(true) {
+            return self.dictations(w, cx);
+        }
+        let open = state.open;
+        let tabs = self.history_tabs(cx);
+        let panel = if open {
+            self.edit_records(cx)
+        } else {
+            self.dictations(w, cx)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(px(8.))
+            .child(tabs)
+            .child(panel)
+    }
+    fn dictations(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let b = &mut self.browser;
         let input = b
             .input
@@ -285,6 +369,7 @@ impl Shell {
                     let key = &e.keystroke;
                     let m = key.modifiers;
                     if s.inputs.page == Page::History
+                        && !s.browser.edits.open
                         && window.window_handle() == owner
                         && !window.has_active_dialog(cx)
                         && key.key == "f"
@@ -302,7 +387,8 @@ impl Shell {
                 })
                 .detach();
                 cx.subscribe_in(&input, w, |s, i, event: &InputEvent, _, cx| {
-                    if !matches!(event, InputEvent::Change | InputEvent::PressEnter { .. })
+                    if s.browser.edits.open
+                        || !matches!(event, InputEvent::Change | InputEvent::PressEnter { .. })
                         || i.read(cx).is_composing()
                     {
                         return;
@@ -319,7 +405,9 @@ impl Shell {
             .clone();
         let b = &self.browser;
         let saving = b.draft.as_ref().is_some_and(|d| d.saving);
-        let mut field = Input::new(&input)
+        // Input::h only sizes multiline editors. Size the single-line frame itself.
+        let mut field = gpui_kit::Styled::h(Input::new(&input), px(34.))
+            .text_size(px(14.))
             .disabled(saving)
             .cleanable(true)
             .prefix(Icon::new(IconName::Search).small());
@@ -340,7 +428,7 @@ impl Shell {
             .child(
                 self.choice(
                     "record-type",
-                    160.,
+                    176.,
                     gpui_kit::Anchor::TopRight,
                     saving,
                     TYPES
@@ -349,7 +437,8 @@ impl Shell {
                         .collect(),
                     |k| Event::View(View::Kind(k)),
                     cx,
-                ),
+                )
+                .h(px(34.)),
             );
         if !b.apps.is_empty() {
             let mut options = vec![(tr("全部应用").into(), b.filter.app.is_none(), None)];
@@ -360,15 +449,18 @@ impl Shell {
                     Some(a.app_key.clone()),
                 )
             }));
-            tools = tools.child(self.choice(
-                "record-app",
-                144.,
-                gpui_kit::Anchor::TopRight,
-                saving,
-                options,
-                |key| Event::View(View::App(key)),
-                cx,
-            ));
+            tools = tools.child(
+                self.choice(
+                    "record-app",
+                    150.,
+                    gpui_kit::Anchor::TopRight,
+                    saving,
+                    options,
+                    |key| Event::View(View::App(key)),
+                    cx,
+                )
+                .h(px(34.)),
+            );
         }
         let view = cx.entity();
         let panel = div()
@@ -377,7 +469,7 @@ impl Shell {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .gap(px(12.))
+            .gap(px(16.))
             .capture_key_down(cx.listener(move |_, e: &gpui_kit::KeyDownEvent, w, cx| {
                 if input.read(cx).is_composing() {
                     return;
@@ -446,7 +538,8 @@ impl Shell {
                 );
             }
         } else {
-            body = body.tab_group().child(
+            // Let the hover background extend into the gutter, as in History.vue.
+            body = body.tab_group().mx(px(-10.)).child(
                 gpui_kit::list(b.list.clone(), move |ix, _, cx| {
                     view.update(cx, |s, cx| s.history_row(ix, cx).into_any_element())
                 })
@@ -461,6 +554,201 @@ impl Shell {
             .child(panel.child(body))
     }
 
+    fn finish_edit(&mut self, save: bool, cx: &mut Context<Self>) {
+        let Some(draft) = &mut self.browser.draft else {
+            return;
+        };
+        if draft.saving {
+            return;
+        }
+        if save {
+            let text = draft.text.read(cx).value().to_string();
+            if text.trim().is_empty() || text == draft.initial {
+                return;
+            }
+            draft.saving = true;
+            let _ = self.bus.try_send(Event::Query(Request::Edit {
+                id: draft.id.clone(),
+                text,
+                parents: draft.parents.clone(),
+            }));
+        } else {
+            self.browser.draft = None;
+            self.browser.list.remeasure();
+            self.browser.edits.list.remeasure();
+        }
+        cx.notify();
+    }
+    fn editor(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
+        let value = draft.text.read(cx).value();
+        let can_save = !draft.saving && !value.trim().is_empty() && value.as_str() != draft.initial;
+        let changed = value.as_str() != draft.original;
+        let key = if cfg!(target_os = "macos") {
+            "⌘↩"
+        } else {
+            "Ctrl+Enter"
+        };
+        let restore = draft.original.clone();
+        let state = draft.text.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .capture_key_down(cx.listener(|s, e: &gpui_kit::KeyDownEvent, _, cx| {
+                if s.browser
+                    .draft
+                    .as_ref()
+                    .is_none_or(|d| d.text.read(cx).is_composing())
+                {
+                    return;
+                }
+                let key = &e.keystroke;
+                let save = key.key == "enter" && (key.modifiers.platform || key.modifiers.control);
+                if save || key.key == "escape" {
+                    s.finish_edit(save, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                Textarea::new(&draft.text)
+                    .disabled(draft.saving)
+                    .h(px(112.)),
+            )
+            .when_some(draft.error.clone(), |d, message| {
+                d.child(hint(cx, message).text_color(cx.theme().danger))
+            })
+            .child(
+                line()
+                    .child(
+                        hint(
+                            cx,
+                            tr_format!("{key} 保存 · Esc 取消", "{key} to save · Esc to cancel"),
+                        )
+                        .text_size(px(11.))
+                        .truncate(),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .when(changed, |d| {
+                                d.child(
+                                    Button::new("restore-edit")
+                                        .label(tr("恢复原文"))
+                                        .small()
+                                        .ghost()
+                                        .disabled(draft.saving)
+                                        .on_click(move |_, w, cx| {
+                                            state.update(cx, |t, cx| {
+                                                t.set_value(restore.clone(), w, cx);
+                                                t.focus(w, cx);
+                                            })
+                                        }),
+                                )
+                            })
+                            .child(
+                                Button::new("cancel-edit")
+                                    .label(tr("取消"))
+                                    .small()
+                                    .ghost()
+                                    .disabled(draft.saving)
+                                    .on_click(cx.listener(|s, _, _, cx| s.finish_edit(false, cx))),
+                            )
+                            .child(
+                                Button::new("save-edit")
+                                    .label(tr("保存"))
+                                    .disabled(!can_save)
+                                    .small()
+                                    .primary()
+                                    .on_click(cx.listener(|s, _, _, cx| s.finish_edit(true, cx))),
+                            ),
+                    ),
+            )
+            .when_some(draft.preview.as_ref(), |d, preview| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .p(px(10.))
+                        .rounded(px(6.))
+                        .bg(cx.theme().group_box)
+                        .child(hint(cx, tr("与听写原文对比")).text_size(px(11.)))
+                        .child(edits::comparison(preview, true, cx)),
+                )
+            })
+    }
+    fn start_edit(
+        &mut self,
+        id: String,
+        original: String,
+        value: String,
+        parents: Vec<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = cx.new(|cx| {
+            TextareaState::new(w, cx)
+                .rows(4)
+                .default_value(value.clone())
+        });
+        text.update(cx, |t, cx| t.focus(w, cx));
+        cx.subscribe_in(&text, w, |s, t, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change)
+                && s.browser.draft.as_ref().is_some_and(|d| d.text == *t)
+            {
+                s.preview_edit(cx);
+            }
+        })
+        .detach();
+        self.browser.draft = Some(Draft {
+            id,
+            parents,
+            text,
+            initial: value,
+            original,
+            saving: false,
+            error: None,
+            preview: None,
+            pending: None,
+        });
+        self.confirm_delete = None;
+        self.preview_edit(cx);
+    }
+    fn preview_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = &mut self.browser.draft else {
+            return;
+        };
+        draft.error = None;
+        draft.pending = None;
+        draft.preview = None;
+        if self.browser.edits.open {
+            let before = draft.original.clone();
+            let after = draft.text.read(cx).value().to_string();
+            if before != after {
+                let editor = draft.text.clone();
+                draft.pending = Some(cx.spawn(async move |shell, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(160))
+                        .await;
+                    let preview = cx
+                        .background_executor()
+                        .spawn(async move { crate::changes::Comparison::new(&before, &after) })
+                        .await;
+                    let _ = shell.update(cx, |s, cx| {
+                        if let Some(d) = s.browser.draft.as_mut().filter(|d| d.text == editor) {
+                            d.preview = Some(preview);
+                            s.browser.edits.list.remeasure();
+                            cx.notify();
+                        }
+                    });
+                }));
+            }
+        }
+        self.browser.list.remeasure();
+        self.browser.edits.list.remeasure();
+        cx.notify();
+    }
     fn history_row(&self, ix: usize, cx: &mut Context<Self>) -> Div {
         let b = &self.browser;
         let Some(r) = b.rows.get(ix) else {
@@ -487,7 +775,13 @@ impl Shell {
                 Some(day) => day.format(tr("%Y年%-m月%-d日")).to_string(),
                 None => tr("日期未知").into(),
             };
-            item = item.child(hint(cx, name).pt(px(8.)).pb(px(4.)));
+            item = item.child(
+                hint(cx, name)
+                    .px(px(10.))
+                    .pt(px(8.))
+                    .pb(px(4.))
+                    .line_height(px(19.2)),
+            );
         }
         let text = r.edited_text.as_deref().unwrap_or(&r.text);
         let editing = b.draft.as_ref().filter(|draft| draft.id == id);
@@ -499,7 +793,7 @@ impl Shell {
             .flex()
             .min_w_0()
             .items_center()
-            .gap(px(6.))
+            .gap(px(10.))
             .child(hint(
                 cx,
                 time.map(|t| t.format("%H:%M").to_string())
@@ -530,7 +824,7 @@ impl Shell {
             meta = meta.child(tag(tr("AI 纠错").into()));
         }
         if r.edited_text.is_some() {
-            meta = meta.child(tag(tr("已编辑").into()));
+            meta = meta.child(tag(tr("已修改").into()));
         }
         if r.has_edit_conflict {
             meta = meta.child(tag(tr("另一版修改").into()).text_color(cx.theme().danger));
@@ -603,19 +897,7 @@ impl Shell {
                             };
                             let value = row.edited_text.as_ref().unwrap_or(&row.text).clone();
                             let parents = row.active_edit_id.clone().into_iter().collect();
-                            let text =
-                                cx.new(|cx| TextareaState::new(w, cx).rows(4).default_value(value));
-                            text.update(cx, |t, cx| t.focus(w, cx));
-                            s.browser.draft = Some(Draft {
-                                id: key.clone(),
-                                parents,
-                                text,
-                                saving: false,
-                                error: None,
-                            });
-                            s.confirm_delete = None;
-                            s.browser.list.remeasure();
-                            cx.notify();
+                            s.start_edit(key.clone(), row.text.clone(), value, parents, w, cx);
                         })),
                 )
                 .child(
@@ -627,17 +909,19 @@ impl Shell {
                         })),
                 );
         }
+        if !group {
+            item = item.child(div().mx(px(10.)).h(px(1.)).bg(cx.theme().sidebar_border));
+        }
         let mut body = div()
             .flex()
             .flex_col()
             .gap(px(4.))
+            .px(px(10.))
             .pt(px(10.))
             .pb(px(12.))
-            .when(!group, |d| {
-                d.border_t_1().border_color(cx.theme().sidebar_border)
-            })
+            .rounded(px(6.))
             .child(
-                line().child(meta).child(
+                line().min_h(px(26.)).child(meta).child(
                     div()
                         .flex()
                         .items_center()
@@ -656,56 +940,7 @@ impl Shell {
                 ),
             );
         if let Some(draft) = editing {
-            body = body
-                .child(
-                    Textarea::new(&draft.text)
-                        .disabled(draft.saving)
-                        .h(px(112.)),
-                )
-                .when_some(draft.error.clone(), |d, message| {
-                    d.child(hint(cx, message).text_color(cx.theme().danger))
-                })
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            Button::new("cancel-edit")
-                                .label(tr("取消"))
-                                .disabled(draft.saving)
-                                .small()
-                                .ghost()
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    s.browser.draft = None;
-                                    s.browser.list.remeasure();
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new("save-edit")
-                                .label(tr("保存"))
-                                .disabled(draft.saving)
-                                .small()
-                                .primary()
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    if let Some(draft) = &mut s.browser.draft {
-                                        let text = draft.text.read(cx).value().to_string();
-                                        if text.trim().is_empty() {
-                                            draft.error = Some(tr("内容不能为空").into());
-                                        } else if !draft.saving {
-                                            draft.saving = true;
-                                            let _ = s.bus.try_send(Event::Query(Request::Edit {
-                                                id: draft.id.clone(),
-                                                text,
-                                                parents: draft.parents.clone(),
-                                            }));
-                                        }
-                                        cx.notify();
-                                    }
-                                })),
-                        ),
-                );
+            body = body.child(self.editor(draft, cx));
         } else {
             let query = &b.displayed;
             let styled = |text: &str, spans: Vec<std::ops::Range<usize>>| {
@@ -723,8 +958,8 @@ impl Shell {
             let mut clipped = preview != text;
             body = body.child(
                 div()
-                    .text_size(px(15.))
-                    .line_height(px(24.))
+                    .text_size(px(14.))
+                    .line_height(px(14. * 1.65))
                     .child(styled(&preview, matches(&preview, query))),
             );
             if !query.is_empty() {
@@ -799,6 +1034,7 @@ impl Shell {
         item.child(
             body.id(format!("history-{key}"))
                 .group("history-row")
+                .hover(|d| d.bg(cx.theme().group_box))
                 .tab_index(0)
                 .focus_visible(|style| style.bg(cx.theme().primary.opacity(0.08)))
                 .cursor_pointer()

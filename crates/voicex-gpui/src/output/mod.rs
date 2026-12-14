@@ -17,8 +17,8 @@ pub(crate) use macos::{install, pasteboard, post_event};
 mod handle;
 pub(crate) use handle::AppHandle;
 
-// The Lab has no post-edit observer to invalidate.
-pub(crate) fn dispatch_boundary() {}
+pub(crate) use crate::post_edit::coordinator::dispatch_boundary;
+use crate::post_edit::{coordinator, diagnostics::Reason};
 
 pub(crate) fn injection_stage(epoch: u64, name: &'static str) {
     crate::trace::mark(epoch, format_args!("input_stage {name}"));
@@ -56,6 +56,18 @@ pub fn deliver(
     cancel: Cancel,
     settings: &Settings,
 ) -> InjectionOutcome {
+    deliver_with(epoch, row, cancel, settings, || {
+        detect_foreground_app(&AppHandle)
+    })
+}
+
+fn deliver_with(
+    epoch: u64,
+    row: &mut HistoryRecord,
+    cancel: Cancel,
+    settings: &Settings,
+    foreground: impl FnOnce() -> Result<crate::foreground_app::ForegroundAppInfo, String>,
+) -> InjectionOutcome {
     let Ok(record_id) = Uuid::parse_str(&row.id) else {
         crate::trace::mark(epoch, "input_result invalid_record");
         return InjectionOutcome::Failed;
@@ -66,9 +78,11 @@ pub fn deliver(
         injection_epoch: epoch,
     };
     let guard = InjectionGuard::new(move || cancel.is_cancelled());
+    let attempt = coordinator::begin_attempt();
+    let mut pending = None;
     let receipt = injector::inject_serialized_with_receipt(&row.text, guard, identity, || {
         // Resolve inside the original lock after the original modifier checks.
-        let app = match detect_foreground_app(&AppHandle) {
+        let app = match foreground() {
             Ok(app) => Some(app),
             Err(_) => {
                 crate::trace::mark(epoch, "foreground_unavailable");
@@ -89,6 +103,7 @@ pub fn deliver(
                 cfg!(target_os = "macos") && options.focus_roundtrip_pid.is_some()
             ),
         );
+        pending = prepare_observation(attempt, &row.mode, options.clipboard_bridge, app.as_ref());
         let resolved = app.map(|app| ResolvedApp {
             process_id: app.process_id,
             target_app: app.to_target_app_identity(),
@@ -123,14 +138,39 @@ pub fn deliver(
     if outcome == InjectionOutcome::Dispatched
         && let Some(app) = receipt
             .resolved_app
-            .and_then(|app| app.target_app)
+            .as_ref()
+            .and_then(|app| app.target_app.clone())
             .filter(|app| !app.is_self)
     {
         row.target_app_platform = Some(app.platform);
         row.target_app_key = Some(app.app_key);
         row.target_app_name = Some(app.app_name);
     }
+    if pending.is_some() {
+        coordinator::finish_dispatch(attempt, receipt, row.text.clone(), pending);
+    } else if outcome != InjectionOutcome::Dispatched {
+        coordinator::skipped(attempt, Reason::DispatchFailed);
+    }
     outcome
+}
+
+fn prepare_observation(
+    attempt: u64,
+    mode: &str,
+    remote: bool,
+    app: Option<&crate::foreground_app::ForegroundAppInfo>,
+) -> Option<coordinator::Pending> {
+    let reason = if !mode.starts_with("assistant") {
+        Reason::ModeExcluded
+    } else if remote {
+        Reason::RemoteTargetUnsupported
+    } else if let Some(app) = app.filter(|a| !a.is_self) {
+        return coordinator::prepare(attempt, app.process_id);
+    } else {
+        Reason::TargetUnavailable
+    };
+    coordinator::skipped(attempt, reason);
+    None
 }
 
 impl Settings {
@@ -243,5 +283,145 @@ mod tests {
             let (options, _) = InjectionOptions::for_app(None, settings.mode, &settings.overrides);
             assert_eq!(options.mode, mode);
         }
+    }
+}
+
+#[cfg(test)]
+mod observation_tests {
+    use super::*;
+    use crate::post_edit::diagnostics::{self, Status};
+
+    #[test]
+    fn translations_and_remote_sessions_never_start_a_native_read() {
+        let _guard = diagnostics::TEST_LOCK.lock().unwrap();
+        diagnostics::set_enabled(true);
+        for (mode, remote, expected) in [
+            ("translate_en_hands_free", false, Reason::ModeExcluded),
+            (
+                "assistant_push_to_talk",
+                true,
+                Reason::RemoteTargetUnsupported,
+            ),
+            ("assistant_push_to_talk", false, Reason::TargetUnavailable),
+        ] {
+            assert!(
+                prepare_observation(coordinator::begin_attempt(), mode, remote, None).is_none()
+            );
+            let s = diagnostics::snapshot();
+            assert_eq!((s.status, s.reason), (Status::Skipped, expected));
+        }
+        diagnostics::set_enabled(false);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "Run separately with the synthetic AppKit session-fixture. Requires Accessibility."]
+    fn appkit_edit_reaches_lab_history() {
+        use crate::{
+            foreground_app::ForegroundAppInfo,
+            post_edit::{
+                platform::{ObserverWorker, ReadError},
+                records,
+            },
+            storage,
+        };
+        use base64::Engine;
+        use std::{
+            io::{BufRead, BufReader, Write},
+            process::{Command, Stdio},
+            time::{Duration, Instant},
+        };
+        let root = tempfile::tempdir().unwrap();
+        let db = voicex_core::storage::Database::open(root.path()).unwrap();
+        let (tx, _rx) = async_channel::unbounded();
+        storage::attach(root.path(), &tx).unwrap();
+        records::init(&tx).unwrap();
+        records::set_mode(records::Mode::Records).unwrap();
+        let mut fixture =
+            Command::new(std::env::var_os("VOICEX_POST_EDIT_SESSION_FIXTURE").unwrap())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+        let pid = fixture.id();
+        let mut replies = BufReader::new(fixture.stdout.take().unwrap()).lines();
+        assert_eq!(replies.next().unwrap().unwrap(), "ready");
+        let mut input = fixture.stdin.take().unwrap();
+        let mut send = |cmd: &str| {
+            writeln!(input, "{cmd}").unwrap();
+            assert_eq!(replies.next().unwrap().unwrap(), "ok");
+        };
+        send("set\tplain\t\t0");
+        let reader = ObserverWorker::start().unwrap();
+        assert!(
+            reader
+                .capture(0, pid, Duration::from_secs(2))
+                .unwrap()
+                .text
+                .is_empty()
+        );
+        assert_eq!(crate::foreground_app::frontmost_pid(), Some(pid));
+        install(Some(pid));
+        let mut row = HistoryRecord::translated_reading(
+            "synthetic".into(),
+            "支座返力".into(),
+            "fixture".into(),
+        );
+        row.mode = "assistant_push_to_talk".into();
+        let settings = Settings {
+            mode: TextInjectionMode::Typing,
+            overrides: vec![],
+        };
+        let outcome = deliver_with(1, &mut row, Cancel::default(), &settings, || {
+            Ok(ForegroundAppInfo {
+                platform: "macos".into(),
+                process_id: pid,
+                display_name: Some("AppKit fixture".into()),
+                process_name: Some("fixture".into()),
+                bundle_id: Some("local.fixture".into()),
+                app_user_model_id: None,
+                executable_path: None,
+                is_self: false,
+            })
+        });
+        assert_eq!(outcome, InjectionOutcome::Dispatched);
+        db.persist_record(row.clone()).unwrap();
+        let wait = |predicate: &dyn Fn(&diagnostics::Snapshot) -> bool| {
+            let end = Instant::now() + Duration::from_secs(6);
+            loop {
+                let s = diagnostics::snapshot();
+                if predicate(&s) {
+                    return s;
+                }
+                assert!(Instant::now() < end, "{s:?}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        wait(&|s| s.status == Status::Observing);
+        send(&format!(
+            "edit\t{}",
+            base64::engine::general_purpose::STANDARD.encode("支座反力")
+        ));
+        let first = wait(&|s| s.substitutions == Some(1));
+        let stable_ms = first.last_observed_ms.unwrap_or(0)
+            + crate::post_edit::observation::STABLE_FOR.as_millis() as u64;
+        wait(&|s| s.substitutions == Some(1) && s.last_observed_ms.is_some_and(|t| t >= stable_ms));
+        coordinator::next_recording();
+        wait(&|s| s.reason == Reason::NextRecording);
+        let end = Instant::now() + Duration::from_secs(3);
+        while records::list(1, 0).unwrap().records.is_empty() {
+            assert!(Instant::now() < end, "missing observed edit");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let saved = db.history_record(&row.id).unwrap();
+        assert_eq!(saved.edited_text.as_deref(), Some("支座反力"));
+        assert_eq!(saved.text, "支座返力");
+        send("secure");
+        let secure = ObserverWorker::start()
+            .unwrap()
+            .capture(0, pid, Duration::from_secs(1));
+        assert!(matches!(secure, Err(ReadError::SecureInput)));
+        writeln!(input, "quit").unwrap();
+        assert!(fixture.wait().unwrap().success());
     }
 }

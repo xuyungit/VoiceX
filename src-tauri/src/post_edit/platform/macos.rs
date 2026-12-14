@@ -86,7 +86,7 @@ fn measure_queries<T>(
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]
-extern "C" {
+unsafe extern "C" {
     fn AXObserverCreate(
         pid: i32,
         callback: extern "C" fn(ObserverRef, ElementRef, CFStringRef, *mut c_void),

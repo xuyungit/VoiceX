@@ -63,6 +63,9 @@ pub struct Insights {
 }
 
 pub enum Request {
+    Tracking(bool),
+    Comparisons(u64, usize, usize),
+    DiscardEdit(String, String),
     Open,
     Recording(String, CancelToken),
     Detail(u64, String, Option<Resolution>),
@@ -75,6 +78,9 @@ pub enum Request {
 }
 
 pub enum Reply {
+    Tracking(Result<bool, String>),
+    Comparisons(u64, usize, Result<crate::changes::Page, String>),
+    Discarded(Result<(), String>),
     Recording(CancelToken, Result<PathBuf, String>),
     PlaybackEnded(CancelToken, Result<(), String>),
     Detail(u64, Result<Box<Detail>, String>),
@@ -120,6 +126,24 @@ fn stats(db: &Database, range: AppUsageRange) -> anyhow::Result<Box<Insights>> {
 impl Request {
     pub fn run(self, db: Result<&Database, String>) -> Reply {
         match self {
+            Self::Comparisons(key, offset, count) => Reply::Comparisons(
+                key,
+                offset,
+                db.and_then(|_| crate::changes::load(offset, count)),
+            ),
+            Self::DiscardEdit(id, source) => Reply::Discarded(db.and_then(|_| {
+                crate::post_edit::records::delete_record(&id, Some(&source))
+                    .map_err(|e| e.to_string())
+            })),
+            Self::Tracking(enable) => {
+                use crate::post_edit::records::{self, Mode};
+                let mode = if enable { Mode::Records } else { Mode::Off };
+                Reply::Tracking(db.and_then(|_| {
+                    records::set_mode(mode)
+                        .map(|s| s.mode == Mode::Records)
+                        .map_err(|e| e.to_string())
+                }))
+            }
             Self::Recording(id, token) => Reply::Recording(
                 token,
                 db.and_then(|db| {

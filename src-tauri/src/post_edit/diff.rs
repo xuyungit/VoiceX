@@ -141,17 +141,27 @@ pub fn analyze(before: &str, after: &str) -> Result<NetEdits, DiffError> {
     compute(before, after).map(|(counts, _)| counts)
 }
 
+pub(crate) fn within_text_budget(text: &str) -> bool {
+    text.encode_utf16().nth(16_384).is_none()
+}
+
 fn compute(before: &str, after: &str) -> Result<(NetEdits, Vec<Change>), DiffError> {
-    let a: Vec<_> = before.graphemes(true).collect();
-    let b: Vec<_> = after.graphemes(true).collect();
-    if before.encode_utf16().count() > 16_384 || after.encode_utf16().count() > 16_384 {
+    if !within_text_budget(before) || !within_text_budget(after) {
         return Err(DiffError::BudgetExceeded);
     }
+    let a: Vec<_> = before.graphemes(true).collect();
+    let b: Vec<_> = after.graphemes(true).collect();
+    align(&a, &b)
+}
+
+/// The observer aligns graphemes. The history view uses the same bounded
+/// algorithm on word boundaries so a spelling correction marks the whole word.
+pub(crate) fn align(a: &[&str], b: &[&str]) -> Result<(NetEdits, Vec<Change>), DiffError> {
     let mut counts = NetEdits {
         baseline_graphemes: a.len(),
         ..Default::default()
     };
-    let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let prefix = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     let suffix = a
         .iter()
         .rev()

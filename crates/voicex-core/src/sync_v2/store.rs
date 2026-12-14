@@ -1052,6 +1052,46 @@ pub fn on_local_edit_applied_with_parents_tx(
     metadata: Option<EditMetadataPayload>,
     explicit_parent_edit_ids: Option<Vec<String>>,
 ) -> Result<(), StorageError> {
+    apply_edit_tx(
+        conn,
+        record_id,
+        edit_id,
+        edit_kind,
+        final_text,
+        edited_at,
+        metadata,
+        explicit_parent_edit_ids,
+        true,
+    )
+}
+
+/// Keep a locally observed change private even on a record eligible for sharing.
+pub fn on_device_edit_tx(
+    conn: &Connection,
+    record_id: &str,
+    edit_id: &str,
+    edit_kind: EditKind,
+    final_text: Option<&str>,
+    edited_at: &str,
+    metadata: Option<EditMetadataPayload>,
+) -> Result<(), StorageError> {
+    apply_edit_tx(
+        conn, record_id, edit_id, edit_kind, final_text, edited_at, metadata, None, false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_edit_tx(
+    conn: &Connection,
+    record_id: &str,
+    edit_id: &str,
+    edit_kind: EditKind,
+    final_text: Option<&str>,
+    edited_at: &str,
+    metadata: Option<EditMetadataPayload>,
+    explicit_parent_edit_ids: Option<Vec<String>>,
+    allow_sharing: bool,
+) -> Result<(), StorageError> {
     let row: Option<(String, i32, bool, bool, Option<String>)> = conn
         .query_row(
             "SELECT mode, error_code, is_final, sync_eligible, sync_space_id
@@ -1097,18 +1137,19 @@ pub fn on_local_edit_applied_with_parents_tx(
         .map_err(|e| StorageError::SerializeFailed(e.to_string()))?;
 
     // S1: Only share into the active space if the record belongs to that exact space.
-    let should_share = space.as_ref().is_some_and(|s| {
-        record_space.as_deref() == Some(s.space_id.as_str())
-            && can_share_history_edit(
-                &s.scope_config(),
-                RecordEligibility {
-                    mode: &mode,
-                    error_code,
-                    is_final,
-                },
-                sync_eligible,
-            )
-    });
+    let should_share = allow_sharing
+        && space.as_ref().is_some_and(|s| {
+            record_space.as_deref() == Some(s.space_id.as_str())
+                && can_share_history_edit(
+                    &s.scope_config(),
+                    RecordEligibility {
+                        mode: &mode,
+                        error_code,
+                        is_final,
+                    },
+                    sync_eligible,
+                )
+        });
     let space_id_opt = if should_share {
         space.as_ref().map(|s| s.space_id.as_str())
     } else {

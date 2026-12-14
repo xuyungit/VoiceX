@@ -23,6 +23,7 @@ pub enum Input {
 }
 pub enum Job {
     AttachTargets,
+    Refresh,
     CaptureTarget,
     Deliver(u64, Box<HistoryRecord>, Cancel),
     Stream(crate::asr::Connection),
@@ -282,6 +283,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
             };
             match job {
                 Job::Quit => break,
+                Job::Refresh => refresh(),
                 Job::AttachTargets => {
                     if db.is_ok()
                         && let Err(err) = crate::storage::attach(&root.join("dictation"), &bus)
@@ -291,6 +293,10 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                             "Could not load apps · {err}"
                         )));
                     }
+                    let enabled = crate::post_edit::records::init(&bus)
+                        .map(|_| crate::post_edit::diagnostics::enabled())
+                        .map_err(|e| e.to_string());
+                    send(Event::Library(crate::library::Reply::Tracking(enabled)));
                 }
                 Job::CaptureTarget => {
                     if let Ok(db) = &db {

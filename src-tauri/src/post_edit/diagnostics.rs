@@ -91,6 +91,15 @@ fn current() -> &'static Mutex<Snapshot> {
     })
 }
 
+// A native host can redraw the settings row on changes without polling.
+pub(crate) static NOTIFY: OnceLock<fn()> = OnceLock::new();
+
+fn notify() {
+    if let Some(update) = NOTIFY.get() {
+        update();
+    }
+}
+
 pub fn enabled() -> bool {
     ENABLED.load(Ordering::SeqCst)
 }
@@ -135,6 +144,11 @@ pub(super) fn publish(
     if !enabled() || !super::coordinator::attempt_is_current(attempt) {
         return;
     }
+    let changed = state.status != status
+        || state.reason != reason
+        || state.insertions != edits.map(|e| e.insertions)
+        || state.deletions != edits.map(|e| e.deletions)
+        || state.substitutions != edits.map(|e| e.substitutions);
     state.enabled = true;
     state.status = status;
     state.reason = reason;
@@ -147,6 +161,10 @@ pub(super) fn publish(
         state.range_evidence = None;
         state.last_observed_ms = None;
         state.had_intermediate_changes = false;
+    }
+    drop(state);
+    if changed {
+        notify();
     }
 }
 
@@ -171,6 +189,8 @@ pub(super) fn boundary(reason: Reason) {
     if enabled() && matches!(state.status, Status::Verifying | Status::Observing) {
         state.status = Status::Partial;
         state.reason = reason;
+        drop(state);
+        notify();
     }
 }
 

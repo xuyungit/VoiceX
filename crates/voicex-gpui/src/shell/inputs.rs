@@ -207,7 +207,7 @@ impl Shell {
         options: Vec<(String, bool, T)>,
         event: fn(T) -> Event,
         cx: &App,
-    ) -> impl IntoElement + use<T> {
+    ) -> Div {
         let name = options
             .iter()
             .find(|(_, active, _)| *active)
@@ -471,6 +471,7 @@ impl Shell {
                         ))
                         .child(picker),
                 )
+                .child(self.tracking_setting(locked, cx))
                 .child(self.app_overrides(locked, cx)),
         )
     }
@@ -657,7 +658,7 @@ fn dropdown(
         .accessibility_label(title.clone())
         .disabled(disabled)
         .w(px(width - 2.))
-        .h(px(26.))
+        .h_full()
         .px(px(11.))
         .py_0()
         .rounded(px(5.))

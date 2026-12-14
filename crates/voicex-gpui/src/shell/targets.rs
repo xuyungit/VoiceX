@@ -83,6 +83,17 @@ fn icon(req: Request, size: f32, cx: &App) -> Div {
         ),
     }
 }
+pub(super) fn edit_icon(entry: &crate::post_edit::records::ListedRecord, cx: &App) -> Div {
+    icon(
+        request(
+            entry.target_app_platform.as_deref(),
+            entry.target_app_key.as_deref(),
+            entry.record.app_name.as_deref().unwrap_or_default(),
+        ),
+        16.,
+        cx,
+    )
+}
 pub(super) fn history_icon(r: &HistoryRecord, cx: &App) -> Div {
     icon(
         request(

@@ -4,7 +4,7 @@ use super::diff::{self, NetEdits};
 use super::platform::CompositionState;
 use super::range::{RangeError, RangeTracker, Snapshot};
 
-pub(super) const STABLE_FOR: Duration = Duration::from_millis(400);
+pub(crate) const STABLE_FOR: Duration = Duration::from_millis(400);
 pub(super) const MAX_READS: usize = 120;
 const MIN_REPLACED_GRAPHEMES: usize = 4;
 
