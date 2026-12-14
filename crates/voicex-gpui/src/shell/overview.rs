@@ -3,7 +3,7 @@
 use super::inputs::hint;
 use super::*;
 
-fn count(n: i64) -> String {
+pub(super) fn count(n: i64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (index, c) in digits.chars().enumerate() {
@@ -15,7 +15,7 @@ fn count(n: i64) -> String {
     out
 }
 
-fn characters(n: i64) -> String {
+pub(super) fn characters(n: i64) -> String {
     let (factor, unit) = match n {
         0..10_000 => return n.to_string(),
         10_000..100_000_000 => (10_000, "万"),
@@ -27,7 +27,7 @@ fn characters(n: i64) -> String {
     format!("{}{unit}", value as f64 / precision as f64)
 }
 
-fn duration(ms: i64) -> String {
+pub(super) fn duration(ms: i64) -> String {
     let minutes = ms / 60_000;
     match (minutes / 60, minutes % 60) {
         (0, m) => format!("{m} 分钟"),
@@ -36,7 +36,7 @@ fn duration(ms: i64) -> String {
     }
 }
 
-fn short_duration(ms: f64) -> String {
+pub(super) fn short_duration(ms: f64) -> String {
     let seconds = (ms / 1_000.).round() as i64;
     if seconds < 60 {
         format!("{seconds} 秒")
@@ -146,6 +146,9 @@ impl Shell {
                     .child(pill(cx, "同步", "关", true)),
             );
         }
+        if self.overview_view.open {
+            return page.child(self.insights(cx));
+        }
         let Some(history) = &self.history else {
             return page.child(hint(cx, "正在读取统计…"));
         };
@@ -205,6 +208,44 @@ impl Shell {
                 ("朗读 AI 调用次数", count(t.llm_count)),
             ],
         ))
+        .when(!history.weekly.is_empty(), |page| {
+            let total = history.weekly.iter().map(|a| a.usage_count).sum::<i64>();
+            let top = history.weekly.iter().take(3).map(|a| {
+                let pct = (a.usage_count as f64 * 100. / total.max(1) as f64).round();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .min_w_0()
+                    .child(div().truncate().max_w(px(86.)).child(a.app_name.clone()))
+                    .child(hint(cx, format!("{pct}%")))
+            });
+            page.child(
+                inputs::line()
+                    .flex_wrap()
+                    .gap(px(10.))
+                    .rounded(px(10.))
+                    .bg(cx.theme().group_box)
+                    .px_4()
+                    .py_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(hint(cx, "本周最常注入应用"))
+                            .children(top),
+                    )
+                    .child(
+                        self.button("weekly-apps", "查看完整分布与活动", || {
+                            Event::View(View::Overview(true))
+                        })
+                        .small()
+                        .ghost()
+                        .text_color(cx.theme().primary),
+                    ),
+            )
+        })
     }
 }
 

@@ -27,11 +27,13 @@ pub enum Job {
     Style(&'static str),
     SetInput(inputs::Edit),
     Delete(String),
+    Library(crate::library::Request),
     Quit,
 }
 pub struct History {
     pub rows: Vec<HistoryRecord>,
     pub totals: UsageStats,
+    pub weekly: Vec<voicex_core::storage::AppUsageStat>,
 }
 
 pub fn resources() -> anyhow::Result<PathBuf> {
@@ -95,7 +97,22 @@ fn snapshot(db: &Database) -> anyhow::Result<History> {
     let rows = db.history_page(50, 0, "", HistoryRecordType::All, None)?;
     let device = db.get_or_create_device_id()?;
     let totals = db.get_local_usage_stats(&device)?;
-    Ok(History { rows, totals })
+    use voicex_core::{
+        storage::AppUsageRange,
+        sync_v2::store::{OverviewScope, get_app_usage_stats_scoped_in},
+    };
+    let weekly = get_app_usage_stats_scoped_in(
+        db.connection(),
+        &device,
+        OverviewScope::Local,
+        AppUsageRange::Week,
+        chrono::Local::now().date_naive(),
+    )?;
+    Ok(History {
+        rows,
+        totals,
+        weekly,
+    })
 }
 
 // Only the synthetic audio modes pass a newly allocated, empty tempdir here.
@@ -312,6 +329,14 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                         Err(e) => send(Event::StorageError(format!(
                             "记录未保存，请先复制结果 · {e}"
                         ))),
+                    }
+                }
+                Job::Library(request) => {
+                    let result = request.run(db.as_ref().map_err(|e| e.to_string()));
+                    let changed = matches!(result, crate::library::Reply::Edited(_, Ok(())));
+                    send(Event::Library(result));
+                    if changed {
+                        refresh();
                     }
                 }
                 Job::Delete(id) => {

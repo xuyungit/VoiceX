@@ -69,7 +69,7 @@ fn next_segment(key: &gpui_kit::Keystroke, current: usize, count: usize) -> Opti
 }
 
 impl Shell {
-    fn segments<const N: usize>(
+    pub(super) fn segments<const N: usize>(
         &self,
         id: &'static str,
         choices: [Button; N],
@@ -380,7 +380,7 @@ impl Shell {
             .when(page == Page::Polish && self.polish_form.is_some(), |d| {
                 d.child(self.save_polish(cx))
             })
-            .when(page == Page::Overview, |d| d.child(hint(cx, "仅本机")))
+            .when(page == Page::Overview, |d| d.child(self.overview_tabs(cx)))
             .when(page == Page::Lab, |d| {
                 d.child(
                     div().flex().gap_2().child(
@@ -436,10 +436,10 @@ impl Shell {
             .child(self.preview_controls(cx))
             .child(line().mt_1().child(title("最近记录"))
                 .child(self.button("history","全部记录",|| Event::Inputs(Action::Navigate(Page::History))).ghost()))
-            .child(self.records(true,cx))
+            .child(self.recent_records(cx))
     }
 
-    fn records(&self, recent: bool, cx: &mut Context<Self>) -> Div {
+    fn recent_records(&self, cx: &mut Context<Self>) -> Div {
         let mut list = div()
             .flex()
             .flex_col()
@@ -451,7 +451,7 @@ impl Shell {
                 .flat_map(|h| h.rows.iter().map(|r| (r, false))),
         );
         let mut empty = true;
-        for (row, pending) in rows.take(if recent { 3 } else { usize::MAX }) {
+        for (row, pending) in rows.take(3) {
             list = list.child(self.entry(row, pending, cx));
             empty = false;
         }
@@ -479,9 +479,7 @@ impl Shell {
         let column = div().flex().flex_col().gap(px(24.));
         match page {
             Page::Overview => self.overview(cx),
-            Page::History => column
-                .child(hint(cx, "Lab 在本机保留 30 天记录，这里显示最近 50 条。"))
-                .child(self.records(false, cx)),
+            Page::History => self.history_panel(w, cx),
             Page::General => self.general(cx),
             Page::About => self.about(cx),
             Page::Lab => self.lab(cx),
@@ -516,7 +514,12 @@ impl Shell {
             .flex()
             .flex_col()
             .max_w(px(max_width))
-            .gap(px(if page == Page::Overview { 12. } else { 24. }))
+            .gap(px(if matches!(page, Page::History | Page::Overview) {
+                12.
+            } else {
+                24.
+            }))
+            .when(page == Page::History, |d| d.size_full())
             .child(header)
             .child(body);
         let theme = cx.theme();
@@ -534,14 +537,30 @@ impl Shell {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(
+                    .child(if page == Page::History {
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .px(px(32.))
+                            .pt(px(36.))
+                            .pb(px(12.))
+                            .child(content)
+                            .into_any_element()
+                    } else {
                         div()
                             .flex_1()
                             .min_h_0()
                             .child(div().px(px(32.)).pt(px(36.)).pb(px(32.)).child(content))
                             .overflow_y_scrollbar()
-                            .id(("page-content", page as usize)),
-                    )
+                            .id((
+                                "page-content",
+                                page as usize
+                                    + usize::from(
+                                        page == Page::Overview && self.overview_view.open,
+                                    ) * 100,
+                            ))
+                            .into_any_element()
+                    })
                     .when_some(self.storage_error.clone(), |d, message| {
                         d.child(
                             div()

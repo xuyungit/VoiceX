@@ -28,6 +28,7 @@ use voicex_core::gesture::{self, ProcessingIntent};
 #[path = "../../../src-tauri/src/injector/mod.rs"]
 #[allow(dead_code, unused_imports)]
 mod injector;
+mod library;
 #[cfg(target_os = "macos")]
 #[path = "../../../src-tauri/src/mac_ax.rs"]
 #[allow(dead_code)]
@@ -106,6 +107,9 @@ enum Event {
     Recognized(u64, Box<HistoryRecord>, Option<voicex_core::llm::Failure>),
     Delivered(u64, Box<HistoryRecord>, injector::InjectionOutcome),
     History(History),
+    Library(library::Reply),
+    Query(library::Request),
+    View(shell::View),
     Delete(String),
     Copy(String),
     CopyLatest,
@@ -725,6 +729,13 @@ impl Lab {
             {
                 self.publish(seq, row, result, cx)?;
             }
+            Event::Query(request) => {
+                if let Some(jobs) = &self.jobs {
+                    jobs.send(Job::Library(request))?;
+                }
+            }
+            Event::Library(reply) => self.shell.update(cx, |s, cx| s.library_reply(reply, cx)),
+            Event::View(view) => self.shell.update(cx, |s, cx| s.change_view(view, cx)),
             Event::History(history) => {
                 let saved = !history.rows.is_empty();
                 self.shell.update(cx, |s, cx| {
@@ -735,6 +746,7 @@ impl Lab {
                         s.pending = None;
                     }
                     s.history = Some(history);
+                    s.refresh_library();
                     cx.notify()
                 });
                 if self.testing && saved {

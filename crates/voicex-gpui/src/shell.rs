@@ -18,6 +18,9 @@ use voicex_core::{
     storage::HistoryRecord,
 };
 mod general;
+mod history;
+mod insights;
+pub use history::View;
 mod icons;
 mod inputs;
 mod overview;
@@ -35,6 +38,8 @@ pub struct Shell {
     pub stage: Stage,
     pub hotkey: bool,
     pub history: Option<History>,
+    browser: history::Browser,
+    overview_view: insights::State,
     pub pending: Option<HistoryRecord>,
     pub confirm_delete: Option<String>,
     pub storage_error: Option<String>,
@@ -57,6 +62,8 @@ impl Shell {
             stage: Stage::Idle,
             hotkey: live,
             history: None,
+            browser: history::Browser::new(),
+            overview_view: Default::default(),
             pending: None,
             confirm_delete: None,
             storage_error: None,

@@ -426,6 +426,7 @@ impl Lab {
                 self.leave_controls(cx)?;
                 self.shell.update(cx, |s, cx| {
                     s.inputs.navigate(page);
+                    s.library_navigation();
                     if stage == Stage::Idle && s.inputs.settings.is_some() {
                         s.status.clear();
                     }

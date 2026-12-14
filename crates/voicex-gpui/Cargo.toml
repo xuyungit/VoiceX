@@ -1,6 +1,6 @@
 [package]
 name = "voicex-gpui"
-version = "0.12.2"
+version = "0.13.0"
 edition = "2024"
 
 [features]
@@ -20,7 +20,7 @@ arboard = "3.7"
 flate2 = "1"
 regex = "1"
 tokio-util = { version = "0.7", features = ["rt"] }
-voicex-core = { path = "../voicex-core", features = ["polish"] }
+voicex-core = { path = "../voicex-core", features = ["polish", "history-search"] }
 chrono = "0.4"
 tempfile = "3"
 gpui-kit = "=0.13.0"

@@ -1,0 +1,829 @@
+use super::inputs::{hint, line};
+use super::*;
+use crate::library::{Filter, PAGE, Reply, Request};
+use chrono::{DateTime, Datelike, Local};
+use gpui_kit::{
+    Entity, Focusable, HighlightStyle, ListAlignment, ListState, StyledText,
+    component::{
+        IconName,
+        input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    },
+};
+use voicex_core::storage::{
+    AppUsageRange, AppUsageStat, HISTORY_MODE_TRANSLATE_PREFIX, HISTORY_MODE_TRANSLATE_READ,
+    HistoryRecordType as Kind, history_search::SearchReaders,
+};
+
+const TYPES: [(&str, Kind); 5] = [
+    ("全部记录", Kind::All),
+    ("听写", Kind::Dictation),
+    ("翻译听写", Kind::Translation),
+    ("翻译朗读", Kind::TranslateRead),
+    ("识别失败", Kind::Failed),
+];
+
+pub enum View {
+    Kind(Kind),
+    App(Option<String>),
+    More(u64),
+    Overview(bool),
+    Metric(usize),
+    Mode(usize),
+    Range(AppUsageRange),
+    Sort(usize),
+    Model(usize),
+}
+
+struct Draft {
+    id: String,
+    parents: Vec<String>,
+    text: Entity<TextareaState>,
+    saving: bool,
+    error: Option<String>,
+}
+
+pub(super) struct Browser {
+    readers: Option<SearchReaders>,
+    apps: Vec<AppUsageStat>,
+    input: Option<Entity<InputState>>,
+    filter: Filter,
+    displayed: String,
+    expanded: Option<String>,
+    rows: Vec<HistoryRecord>,
+    list: ListState,
+    draft: Option<Draft>,
+    total: Option<u32>,
+    loading: Option<usize>,
+    generation: u64,
+    more: bool,
+    reset_scroll: bool,
+    error: Option<String>,
+}
+
+impl Browser {
+    pub fn new() -> Self {
+        Self {
+            readers: None,
+            input: None,
+            apps: Vec::new(),
+            filter: Filter::default(),
+            displayed: String::new(),
+            expanded: None,
+            rows: Vec::new(),
+            list: ListState::new(0, ListAlignment::Top, px(160.)),
+            draft: None,
+            total: None,
+            loading: None,
+            generation: 0,
+            more: false,
+            reset_scroll: true,
+            error: None,
+        }
+    }
+
+    fn search(&mut self, bus: &Bus, reset: bool, debounce: bool) {
+        let Some(readers) = &self.readers else { return };
+        self.generation = readers.begin();
+        self.total = None;
+        self.loading = Some(0);
+        self.error = None;
+        self.reset_scroll = reset;
+        let limit = if reset {
+            PAGE
+        } else {
+            self.rows.len().max(PAGE)
+        };
+        self.filter
+            .load(readers, self.generation, 0, limit, debounce, bus.clone());
+    }
+
+    fn next(&mut self, id: u64, bus: &Bus) {
+        if id != self.generation || !self.more || self.loading.is_some() || self.error.is_some() {
+            return;
+        }
+        if let Some(readers) = &self.readers {
+            self.loading = Some(self.rows.len());
+            self.filter
+                .load(readers, id, self.rows.len(), PAGE, false, bus.clone());
+        }
+    }
+
+    fn accept(&mut self, limit: usize, result: Result<Vec<HistoryRecord>, String>) {
+        let Some(offset) = self.loading.take() else {
+            return;
+        };
+        let mut rows = match result {
+            Ok(rows) => rows,
+            Err(error) => {
+                self.error = Some(error);
+                return;
+            }
+        };
+        self.more = rows.len() > limit;
+        rows.truncate(limit);
+        if offset == 0 {
+            self.displayed = self.filter.query.clone();
+            let mut anchor = self.list.logical_scroll_top();
+            let top = self.rows.get(anchor.item_ix).map(|row| &row.id);
+            if !self.reset_scroll
+                && let Some(index) = top.and_then(|id| rows.iter().position(|row| &row.id == id))
+            {
+                anchor.item_ix = index;
+            }
+            self.rows = rows;
+            self.list.reset(self.rows.len() + usize::from(self.more));
+            if !self.reset_scroll && !self.rows.is_empty() {
+                anchor.item_ix = anchor.item_ix.min(self.rows.len() - 1);
+                self.list.scroll_to(anchor);
+            }
+            self.reset_scroll = false;
+        } else {
+            self.rows.extend(rows);
+            self.list.splice(
+                offset..self.list.item_count(),
+                self.rows.len() - offset + usize::from(self.more),
+            );
+        }
+    }
+}
+
+impl Shell {
+    pub fn library_navigation(&mut self) {
+        if let Some(reader) = &self.browser.readers {
+            self.browser.generation = reader.begin();
+            self.browser.loading = None;
+        }
+        if self.inputs.page == Page::History {
+            let _ = self.bus.try_send(Event::Query(Request::Open));
+        } else {
+            self.refresh_library();
+        }
+    }
+
+    pub fn refresh_library(&mut self) {
+        if self.inputs.page == Page::History {
+            self.confirm_delete = None;
+            self.browser
+                .search(&self.bus, self.browser.reset_scroll, false);
+        } else if self.inputs.page == Page::Overview && self.overview_view.open {
+            let _ = self
+                .bus
+                .try_send(Event::Query(Request::Stats(self.overview_view.range)));
+        }
+    }
+
+    pub fn library_reply(&mut self, reply: Reply, cx: &mut Context<Self>) {
+        let b = &mut self.browser;
+        match reply {
+            Reply::Opened(result) if self.inputs.page == Page::History => match result {
+                Ok((readers, apps)) => {
+                    b.readers.get_or_insert(readers);
+                    b.apps = apps;
+                    b.search(&self.bus, false, false);
+                }
+                Err(reason) => b.error = Some(reason),
+            },
+            Reply::Count(id, result) if b.generation == id => match result {
+                Ok(total) => b.total = Some(total),
+                Err(reason) => b.error = Some(reason),
+            },
+            Reply::Rows(id, limit, result) if b.generation == id => b.accept(limit, result),
+            Reply::Edited(id, result) => {
+                if let Some(draft) = &mut b.draft
+                    && draft.id == id
+                {
+                    match result {
+                        Ok(()) => {
+                            b.draft = None;
+                            b.list.remeasure();
+                        }
+                        Err(reason) => {
+                            draft.saving = false;
+                            draft.error = Some(reason);
+                        }
+                    }
+                }
+            }
+            Reply::Stats(range, result) if self.overview_view.range == range => {
+                self.overview_view.data = Some(result);
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    pub fn change_view(&mut self, view: View, cx: &mut Context<Self>) {
+        use View::*;
+        match view {
+            Kind(kind) => {
+                self.browser.filter.kind = kind;
+                self.new_search(false);
+            }
+            App(app) => {
+                self.browser.filter.app = app;
+                self.new_search(false);
+            }
+            More(id) => {
+                self.browser.next(id, &self.bus);
+                return;
+            }
+            Overview(open) => {
+                self.overview_view.open = open;
+                self.refresh_library();
+            }
+            Metric(i) => self.overview_view.metric = i,
+            Mode(i) => self.overview_view.mode = i,
+            Sort(i) => self.overview_view.sort = i,
+            Model(i) => self.overview_view.model = i,
+            Range(range) => {
+                self.overview_view.range = range;
+                self.overview_view.data = None;
+                self.refresh_library();
+            }
+        }
+        cx.notify();
+    }
+
+    fn new_search(&mut self, debounce: bool) {
+        self.confirm_delete = None;
+        self.browser.draft = None;
+        self.browser.expanded = None;
+        self.browser.search(&self.bus, true, debounce);
+    }
+
+    pub(super) fn history_panel(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        let b = &mut self.browser;
+        let input = b
+            .input
+            .get_or_insert_with(|| {
+                let input =
+                    cx.new(|cx| InputState::new(w, cx).placeholder("搜索历史，空格分隔多个关键词"));
+                let owner = w.window_handle();
+                cx.observe_keystrokes(move |s, e, window, cx| {
+                    let key = &e.keystroke;
+                    let m = key.modifiers;
+                    if s.inputs.page == Page::History
+                        && window.window_handle() == owner
+                        && key.key == "f"
+                        && (m.platform || m.control)
+                        && !m.shift
+                        && !m.alt
+                        && let Some(input) = &s.browser.input
+                        && !input.read(cx).is_composing()
+                    {
+                        input.update(cx, |i, cx| {
+                            i.focus(window, cx);
+                            i.select_all(window, cx);
+                        });
+                    }
+                })
+                .detach();
+                cx.subscribe_in(&input, w, |s, i, event: &InputEvent, _, cx| {
+                    if !matches!(event, InputEvent::Change | InputEvent::PressEnter { .. })
+                        || i.read(cx).is_composing()
+                    {
+                        return;
+                    }
+                    let query = i.read(cx).value().trim().to_owned();
+                    let debounce = !query.is_empty() && matches!(event, InputEvent::Change);
+                    s.browser.filter.query = query;
+                    s.new_search(debounce);
+                    cx.notify();
+                })
+                .detach();
+                input
+            })
+            .clone();
+        let b = &self.browser;
+        let saving = b.draft.as_ref().is_some_and(|d| d.saving);
+        let mut field = Input::new(&input)
+            .disabled(saving)
+            .cleanable(true)
+            .prefix(Icon::new(IconName::Search).small());
+        if b.filter.active() {
+            let count = match b.total {
+                Some(n) => format!("{n} 条结果"),
+                None if b.loading.is_some() => "正在搜索…".into(),
+                None => format!("已加载 {} 条结果", b.rows.len()),
+            };
+            field = field.suffix(hint(cx, count));
+        }
+        let mut tools = div()
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .gap(px(8.))
+            .child(div().flex_1().min_w_0().child(field))
+            .child(
+                self.choice(
+                    "record-type",
+                    160.,
+                    gpui_kit::Anchor::TopRight,
+                    saving,
+                    TYPES
+                        .into_iter()
+                        .map(|(label, k)| (label.into(), k == b.filter.kind, k))
+                        .collect(),
+                    |k| Event::View(View::Kind(k)),
+                    cx,
+                ),
+            );
+        if !b.apps.is_empty() {
+            let mut options = vec![("全部应用".into(), b.filter.app.is_none(), None)];
+            options.extend(b.apps.iter().map(|a| {
+                (
+                    a.app_name.clone(),
+                    b.filter.app.as_ref() == Some(&a.app_key),
+                    Some(a.app_key.clone()),
+                )
+            }));
+            tools = tools.child(self.choice(
+                "record-app",
+                144.,
+                gpui_kit::Anchor::TopRight,
+                saving,
+                options,
+                |key| Event::View(View::App(key)),
+                cx,
+            ));
+        }
+        let view = cx.entity();
+        let panel = div()
+            .id("history-browser")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(px(12.))
+            .capture_key_down(cx.listener(move |_, e: &gpui_kit::KeyDownEvent, w, cx| {
+                if input.read(cx).is_composing() {
+                    return;
+                }
+                let key = &e.keystroke;
+                if key.key == "escape" && input.read(cx).focus_handle(cx).is_focused(w) {
+                    input.update(cx, |i, cx| i.replace_all("", w, cx));
+                } else {
+                    return;
+                }
+                w.prevent_default();
+                cx.stop_propagation();
+            }))
+            .child(tools);
+        let mut body = div().flex().flex_col().flex_1().min_h_0();
+        if let Some(message) = &b.error {
+            body = body.child(
+                line()
+                    .child(hint(cx, message.clone()).text_color(cx.theme().danger))
+                    .child(self.button("retry-list", "重试", || Event::Query(Request::Open))),
+            );
+        } else if b.rows.is_empty() {
+            let loading = b.readers.is_none() || b.loading.is_some();
+            body = body
+                .items_center()
+                .pt(px(52.))
+                .gap_3()
+                .child(
+                    Icon::new(IconName::Search)
+                        .with_size(px(28.))
+                        .text_color(cx.theme().muted_foreground),
+                )
+                .child(hint(
+                    cx,
+                    if loading {
+                        "正在搜索…"
+                    } else if b.filter.active() {
+                        "没有找到符合条件的记录"
+                    } else {
+                        "暂无历史记录"
+                    },
+                ));
+            if !loading && b.filter.active() {
+                body = body.child(
+                    Button::new("clear-history-search")
+                        .label("清除搜索条件")
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.browser.filter = Filter::default();
+                            s.browser
+                                .input
+                                .as_ref()
+                                .unwrap()
+                                .update(cx, |i, cx| i.set_value("", w, cx));
+                            s.new_search(false);
+                            cx.notify();
+                        })),
+                );
+            }
+        } else {
+            body = body.child(
+                gpui_kit::list(b.list.clone(), move |ix, _, cx| {
+                    view.update(cx, |s, cx| s.history_row(ix, cx).into_any_element())
+                })
+                .size_full(),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(panel.child(body))
+    }
+
+    fn history_row(&self, ix: usize, cx: &mut Context<Self>) -> Div {
+        let b = &self.browser;
+        let Some(r) = b.rows.get(ix) else {
+            if b.more && b.loading.is_none() {
+                let _ = self.bus.try_send(Event::View(View::More(b.generation)));
+            }
+            return hint(cx, "正在加载…").py_2();
+        };
+        let id = r.id.clone();
+        let when = |r: &HistoryRecord| {
+            DateTime::parse_from_rfc3339(&r.timestamp)
+                .ok()
+                .map(|t| t.with_timezone(&Local))
+        };
+        let today = Local::now().date_naive();
+        let time = when(r);
+        let day = time.map(|t| t.date_naive());
+        let group = ix == 0 || day != when(&b.rows[ix - 1]).map(|t| t.date_naive());
+        let mut item = div().w_full().flex().flex_col();
+        if group {
+            let name = match day {
+                Some(day) if day == today => "今天".into(),
+                Some(day) if day.year() == today.year() => day.format("%-m月%-d日").to_string(),
+                Some(day) => day.format("%Y年%-m月%-d日").to_string(),
+                None => "日期未知".into(),
+            };
+            item = item.child(hint(cx, name).pt(px(8.)).pb(px(4.)));
+        }
+        let text = r.edited_text.as_deref().unwrap_or(&r.text);
+        let editing = b.draft.as_ref().filter(|draft| draft.id == id);
+        let busy = b.draft.as_ref().is_some_and(|draft| draft.saving);
+        let deleting = self.confirm_delete.as_ref() == Some(&id);
+        let failed = r.error_code != 0;
+        let is_read = r.mode == HISTORY_MODE_TRANSLATE_READ;
+        let mut meta = div()
+            .flex()
+            .min_w_0()
+            .items_center()
+            .gap(px(6.))
+            .child(hint(
+                cx,
+                time.map(|t| t.format("%H:%M").to_string())
+                    .unwrap_or_default(),
+            ));
+        let tag = |text: String| {
+            hint(cx, text)
+                .px(px(6.))
+                .py(px(2.))
+                .rounded(px(4.))
+                .bg(cx.theme().group_box)
+                .truncate()
+        };
+        if let Some(app) = &r.target_app_name {
+            meta = meta.child(
+                tag(app.clone())
+                    .max_w(px(122.))
+                    .text_color(cx.theme().foreground),
+            );
+        }
+        if failed {
+            meta = meta.child(tag("识别失败".into()).text_color(cx.theme().danger));
+        } else if is_read {
+            meta = meta.child(tag("翻译朗读".into()));
+        } else if r.mode.starts_with(HISTORY_MODE_TRANSLATE_PREFIX) {
+            meta = meta.child(tag("翻译听写".into()));
+        } else if r.ai_correction_applied {
+            meta = meta.child(tag("AI 纠错".into()));
+        }
+        if r.edited_text.is_some() {
+            meta = meta.child(tag("已编辑".into()));
+        }
+        if r.has_edit_conflict {
+            meta = meta.child(tag("编辑冲突".into()).text_color(cx.theme().danger));
+        }
+        let duration = if r.duration_ms > 0 {
+            format!("{}:{:02}", r.duration_ms / 60000, r.duration_ms / 1000 % 60)
+        } else {
+            "--".into()
+        };
+        let mut controls = div()
+            .flex()
+            .items_center()
+            .gap(px(3.))
+            .flex_shrink_0()
+            .child(hint(cx, duration).mr_1());
+        if deleting {
+            controls = controls
+                .child(
+                    Button::new("cancel-remove")
+                        .label("取消")
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.confirm_delete = None;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    self.button("confirm-remove", "确认删除", move || {
+                        Event::Delete(id.clone())
+                    })
+                    .small()
+                    .danger(),
+                );
+        } else if editing.is_none() {
+            let tool = |name: &'static str, svg: &'static [u8], label: &'static str| {
+                Button::new(format!("{name}-{}", r.id))
+                    .ghost()
+                    .small()
+                    .icon(Icon::default().data(svg).with_size(px(16.)))
+                    .tooltip(label)
+            };
+            let content = text.to_owned();
+            let key = id.clone();
+            controls = controls
+                .child(
+                    tool("copy", icons::COPY, "复制")
+                        .disabled(text.is_empty())
+                        .on_click(cx.listener(move |s, _, _, _| {
+                            let _ = s.bus.try_send(Event::Copy(content.clone()));
+                        })),
+                )
+                .child(
+                    tool("edit", icons::EDIT, "编辑")
+                        .disabled(failed || text.is_empty() || busy)
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            let Some(row) = s.browser.rows.iter().find(|r| r.id == key) else {
+                                return;
+                            };
+                            let value = row.edited_text.as_ref().unwrap_or(&row.text).clone();
+                            let parents = row.active_edit_id.clone().into_iter().collect();
+                            let text =
+                                cx.new(|cx| TextareaState::new(w, cx).rows(4).default_value(value));
+                            text.update(cx, |t, cx| t.focus(w, cx));
+                            s.browser.draft = Some(Draft {
+                                id: key.clone(),
+                                parents,
+                                text,
+                                saving: false,
+                                error: None,
+                            });
+                            s.confirm_delete = None;
+                            s.browser.list.remeasure();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    tool("delete", icons::TRASH, "删除")
+                        .disabled(busy)
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.confirm_delete = Some(id.clone());
+                            cx.notify();
+                        })),
+                );
+        }
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .pt(px(10.))
+            .pb(px(12.))
+            .when(!group, |d| {
+                d.border_t_1().border_color(cx.theme().sidebar_border)
+            })
+            .child(line().child(meta).child(controls));
+        if let Some(draft) = editing {
+            body = body
+                .child(
+                    Textarea::new(&draft.text)
+                        .disabled(draft.saving)
+                        .h(px(112.)),
+                )
+                .when_some(draft.error.clone(), |d, message| {
+                    d.child(hint(cx, message).text_color(cx.theme().danger))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("cancel-edit")
+                                .label("取消")
+                                .disabled(draft.saving)
+                                .small()
+                                .ghost()
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.browser.draft = None;
+                                    s.browser.list.remeasure();
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("save-edit")
+                                .label("保存")
+                                .disabled(draft.saving)
+                                .small()
+                                .primary()
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    if let Some(draft) = &mut s.browser.draft {
+                                        let text = draft.text.read(cx).value().to_string();
+                                        if text.trim().is_empty() {
+                                            draft.error = Some("内容不能为空".into());
+                                        } else if !draft.saving {
+                                            draft.saving = true;
+                                            let _ = s.bus.try_send(Event::Query(Request::Edit {
+                                                id: draft.id.clone(),
+                                                text,
+                                                parents: draft.parents.clone(),
+                                            }));
+                                        }
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                );
+        } else {
+            let query = &b.displayed;
+            let styled = |text: &str, spans: Vec<std::ops::Range<usize>>| {
+                StyledText::new(text.to_owned()).with_highlights(spans.into_iter().map(|range| {
+                    (
+                        range,
+                        HighlightStyle {
+                            background_color: Some(cx.theme().primary.opacity(0.22)),
+                            ..Default::default()
+                        },
+                    )
+                }))
+            };
+            let expanded = b.expanded.as_ref() == Some(&r.id);
+            let preview = excerpt(text, query, expanded);
+            let mut clipped = preview != text;
+            body = body.child(
+                div()
+                    .text_size(px(15.))
+                    .line_height(px(24.))
+                    .child(styled(&preview, matches(&preview, query))),
+            );
+            if !query.is_empty() {
+                let visible = text.to_ascii_lowercase();
+                let mut missing: Vec<_> = query
+                    .split_whitespace()
+                    .map(str::to_ascii_lowercase)
+                    .filter(|q| !visible.contains(q))
+                    .collect();
+                for (label, source) in [
+                    ("修改前", Some(r.text.as_str())),
+                    (
+                        if is_read { "原文" } else { "原始识别" },
+                        r.original_text.as_deref(),
+                    ),
+                ] {
+                    if missing.is_empty() {
+                        break;
+                    }
+                    let Some(src) = source else { continue };
+                    let folded = src.to_ascii_lowercase();
+                    let words = missing.join(" ");
+                    let count = missing.len();
+                    missing.retain(|q| !folded.contains(q));
+                    if missing.len() == count {
+                        continue;
+                    }
+                    let part = excerpt(src, &words, expanded);
+                    clipped |= part != src;
+                    body = body.child(
+                        hint(cx, format!("{label}　")).child(styled(&part, matches(&part, &words))),
+                    );
+                }
+                if clipped || expanded {
+                    let key = r.id.clone();
+                    body = body.child(
+                        div().flex().child(
+                            Button::new(format!("full-{key}"))
+                                .label(if expanded { "收起" } else { "查看全文" })
+                                .small()
+                                .ghost()
+                                .text_color(cx.theme().primary)
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.browser.expanded = (!expanded).then(|| key.clone());
+                                    s.browser.list.remeasure();
+                                    cx.notify();
+                                })),
+                        ),
+                    );
+                }
+            }
+            if failed {
+                body = body.child(
+                    hint(
+                        cx,
+                        r.error_message
+                            .clone()
+                            .unwrap_or_else(|| "语音识别失败".into()),
+                    )
+                    .text_color(cx.theme().danger),
+                );
+            }
+        }
+        item.child(body)
+    }
+}
+
+// Match the original short preview, using character boundaries for every slice.
+fn excerpt<'a>(text: &'a str, query: &str, expanded: bool) -> std::borrow::Cow<'a, str> {
+    if query.is_empty() || expanded || text.chars().nth(140).is_none() {
+        return text.into();
+    }
+    let folded = text.to_ascii_lowercase();
+    let (hit, len) = query
+        .split_whitespace()
+        .filter_map(|word| {
+            folded
+                .find(&word.to_ascii_lowercase())
+                .map(|i| (i, word.len()))
+        })
+        .min_by_key(|&(i, _)| i)
+        .unwrap_or_default();
+    let before = &text[..hit];
+    let mut start = 0;
+    if let Some((lead, _)) = before.char_indices().rev().nth(27)
+        && lead > 0
+    {
+        let from = before.char_indices().rev().nth(59).map_or(0, |(i, _)| i);
+        start = ["。", "！", "？", "；", "\n", ". ", "! ", "? ", "; "]
+            .into_iter()
+            .filter_map(|end| before[from..].rfind(end).map(|i| from + i + end.len()))
+            .max()
+            .unwrap_or(lead);
+        start = hit - before[start..].trim_start().len();
+    }
+    let end = text[start..]
+        .char_indices()
+        .nth(140)
+        .map_or(text.len(), |(i, _)| start + i)
+        .max(hit + len);
+    format!(
+        "{}{}{}",
+        if start > 0 { "…" } else { "" },
+        &text[start..end],
+        if end < text.len() { "…" } else { "" }
+    )
+    .into()
+}
+
+// SQLite LIKE folds only ASCII here. Keep byte offsets valid for Unicode and
+// merge intersecting highlights before handing them to GPUI.
+fn matches(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
+    if query.is_empty() {
+        return vec![];
+    }
+    let folded = text.to_ascii_lowercase();
+    let mut spans = Vec::new();
+    for token in query.split_whitespace() {
+        let word = token.to_ascii_lowercase();
+        let mut cursor = 0;
+        while let Some(at) = folded[cursor..].find(&word) {
+            let start = cursor + at;
+            spans.push(start..start + word.len());
+            cursor = start + word.chars().next().unwrap().len_utf8();
+        }
+    }
+    spans.sort_unstable_by_key(|s| s.start);
+    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+    for span in spans {
+        if let Some(last) = out.last_mut()
+            && span.start <= last.end
+        {
+            last.end = last.end.max(span.end);
+        } else {
+            out.push(span);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn long_search_shows_the_matching_sentence_and_expands_without_loss() {
+        let text = format!("{}。  会议时间 {}", "😊".repeat(300), "文".repeat(220));
+        let part = excerpt(&text, "时间", false);
+        assert!(part.starts_with("…会议时间") && part.ends_with('…'));
+        assert_eq!(excerpt(&text, "时间", true), text);
+        assert_eq!(matches("aaaa", "aaa"), vec![0..4]);
+    }
+
+    #[test]
+    fn literal_matches_keep_utf8_boundaries_and_combine_overlaps() {
+        let text = "😊 GPui_50% 中文";
+        let spans = matches(text, "gpUI ui_ % 中文");
+        assert_eq!(
+            spans.into_iter().map(|r| &text[r]).collect::<Vec<_>>(),
+            ["GPui_", "%", "中文"]
+        );
+    }
+}

@@ -135,6 +135,27 @@ impl Shell {
         options: Vec<(String, bool, Edit)>,
         cx: &App,
     ) -> impl IntoElement + use<> {
+        self.choice(
+            id,
+            width,
+            anchor,
+            disabled,
+            options,
+            |edit| Event::Inputs(Action::Save(edit)),
+            cx,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn choice<T: Clone + 'static>(
+        &self,
+        id: &'static str,
+        width: f32,
+        anchor: gpui_kit::Anchor,
+        disabled: bool,
+        options: Vec<(String, bool, T)>,
+        event: fn(T) -> Event,
+        cx: &App,
+    ) -> impl IntoElement + use<T> {
         let name = options
             .iter()
             .find(|(_, active, _)| *active)
@@ -162,7 +183,7 @@ impl Shell {
                     let edit = edit.clone();
                     menu = menu.item(PopupMenuItem::new(name.clone()).checked(*active).on_click(
                         move |_, _, _| {
-                            let _ = tx.try_send(Event::Inputs(Action::Save(edit.clone())));
+                            let _ = tx.try_send(event(edit.clone()));
                         },
                     ));
                 }
