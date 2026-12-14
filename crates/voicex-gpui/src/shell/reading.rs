@@ -1,4 +1,4 @@
-use super::inputs::{hint, line, section};
+use super::inputs::{group, hint, line, panel, row, section};
 use super::*;
 use crate::{
     hotkey,
@@ -8,7 +8,13 @@ use crate::{
 };
 
 impl Shell {
-    fn read_shortcut(&self, locked: bool, read: &Preferences, kind: ReadKind) -> gpui_kit::Div {
+    fn read_shortcut(
+        &self,
+        locked: bool,
+        read: &Preferences,
+        kind: ReadKind,
+        cx: &App,
+    ) -> gpui_kit::Div {
         let pane = &self.inputs;
         let which = Shortcut::Reading(kind);
         let capturing = pane.capture.is_some_and(|(_, key)| key == which);
@@ -37,12 +43,14 @@ impl Shell {
             ReadKind::Translate => binding == Some(&hotkey::Binding::default_translate_selection()),
             ReadKind::Summary => binding.is_none(),
         };
-        line().child(div().text_sm().child(kind.label())).child(
+        row(cx, kind.label(), kind != ReadKind::Read).child(
             div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().text_sm().text_color(rgb(0x9bcaff)).child(label))
+                .flex_wrap()
+                .justify_end()
+                .child(div().text_sm().text_color(cx.theme().primary).child(label))
                 .child(
                     self.button(
                         format!("capture-{}", kind.as_str()),
@@ -72,16 +80,30 @@ impl Shell {
         )
     }
 
-    pub(super) fn read_section(&self, locked: bool, read: &Preferences) -> gpui_kit::Div {
+    pub(super) fn read_section(&self, locked: bool, read: &Preferences, cx: &App) -> gpui_kit::Div {
         let pane = &self.inputs;
-        let mut body = section().flex_shrink_0()
-            .child(line()
-                .child(div().font_weight(gpui_kit::FontWeight::SEMIBOLD).child("选中文字朗读"))
-                .when(self.stage == Stage::Active(Source::Reading), |v| v.child(
-                    self.button("stop-read", "停止朗读", || Event::Cancel))))
-            .children(KINDS.into_iter().map(|kind| self.read_shortcut(locked,read,kind)))
-            .child(hint("切到其他应用选中文字后按热键，再按或 Esc 停止。请与正式版错开热键。"))
-            .child(hint("朗读前整理、翻译和生成概要会把正文发给所选模型。开启剪贴板朗读后，正文也可能来自剪贴板。"));
+        let shortcuts = panel(cx)
+            .children(
+                KINDS
+                    .into_iter()
+                    .map(|kind| self.read_shortcut(locked, read, kind, cx)),
+            )
+            .when(self.stage == Stage::Active(Source::Reading), |v| {
+                v.child(self.button("stop-read", "停止朗读", || Event::Cancel))
+            })
+            .child(
+                hint(
+                    cx,
+                    "切到其他应用选中文字后按热键，再按或 Esc 停止。请与正式版错开热键。",
+                )
+                .pb(px(10.)),
+            );
+        let page = div()
+            .flex()
+            .flex_col()
+            .gap(px(24.))
+            .child(group("选中朗读", shortcuts));
+        let mut body = section(cx);
         let select = |engine: Engine, name: &'static str| {
             let b = self
                 .edit(engine.id(), name, Edit::Provider(engine))
@@ -97,15 +119,16 @@ impl Shell {
         let choices = choices.child(select(Engine::System, "系统语音"));
         body = body.child(
             line()
-                .child(div().text_sm().child("朗读引擎"))
+                .child(div().child("引擎"))
                 .child(choices.child(select(Engine::Edge, "Edge 在线"))),
         );
         let Some(engine) = read.engine else {
-            return body.child(hint("请选择朗读引擎"));
+            return page.child(group("朗读引擎", body.child(hint(cx, "请选择朗读引擎"))));
         };
         let cloud = engine == Engine::Edge;
         if cloud {
             body = body.child(hint(
+                cx,
                 "Edge 会将朗读文本发送给微软。开启无选区朗读时，文本也可能来自剪贴板。",
             ));
         }
@@ -146,7 +169,7 @@ impl Shell {
                         .min_w_0()
                         .truncate()
                         .text_sm()
-                        .text_color(rgb(0x9bcaff))
+                        .text_color(cx.theme().primary)
                         .child(name.to_owned()),
                 )
                 .child(list)
@@ -192,7 +215,7 @@ impl Shell {
                 div()
                     .id("voices")
                     .max_h(px(196.))
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .flex()
                     .flex_wrap()
                     .gap_2()
@@ -252,56 +275,60 @@ impl Shell {
         );
         body = body.when(say, |d| {
             d.child(hint(
+                cx,
                 "系统默认声音只显示朗读图标。选定具体音色后可显示逐句字幕。",
             ))
         });
         let option = |id: &'static str, text: &'static str, value: bool, change: Edit| {
-            let b = self
-                .edit(id, if value { "已开启" } else { "已关闭" }, change)
-                .disabled(locked);
-            line().child(div().text_sm().child(text)).child(if value {
-                b.primary()
-            } else {
-                b.secondary()
-            })
+            let bus = self.bus.clone();
+            line().min_h(px(32.)).child(text).child(
+                Switch::new(id)
+                    .small()
+                    .checked(value)
+                    .accessibility_label(text)
+                    .disabled(locked)
+                    .on_change(move |_, _, _| {
+                        let _ = bus.try_send(Event::Inputs(Action::Save(change.clone())));
+                    }),
+            )
         };
-        body.when(!say || read.voice_override.is_some(), |d| {
-            d.child(option(
-                "captions",
-                "朗读字幕",
-                plan.captions,
-                Edit::Captions(!plan.captions),
+        let body = body
+            .when(!say || read.voice_override.is_some(), |d| {
+                d.child(option(
+                    "captions",
+                    "朗读字幕",
+                    plan.captions,
+                    Edit::Captions(!plan.captions),
+                ))
+            })
+            .child(option(
+                "copy-selection",
+                "无法直接取词时尝试模拟复制",
+                plan.copy,
+                Edit::CopySelection(!plan.copy),
             ))
-        })
-        .child(option(
-            "copy-selection",
-            "无法直接取词时尝试模拟复制",
-            plan.copy,
-            Edit::CopySelection(!plan.copy),
+            .child(option(
+                "read-clipboard",
+                "没有可读选区时朗读剪贴板",
+                plan.clipboard,
+                Edit::ReadClipboard(!plan.clipboard),
+            ));
+        let processing=section(cx)
+        .child(hint(cx, "朗读前整理、翻译和生成概要会把正文发给所选模型。开启剪贴板朗读后，正文也可能来自剪贴板。"))
+        .child(hint(
+            cx,
+            match &read.model {
+                Some(model) => format!("使用 {model} · 独立于听写润色开关"),
+                None => "请在「LLM」保存模型和密钥。无需开启听写润色。".into(),
+            },
         ))
-        .child(option(
-            "read-clipboard",
-            "没有可读选区时朗读剪贴板",
-            plan.clipboard,
-            Edit::ReadClipboard(!plan.clipboard),
-        ))
-        .child(
-            div()
-                .mt_2()
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                .child("朗读文本处理"),
-        )
-        .child(hint(match &read.model {
-            Some(model) => format!("使用 {model} · 独立于听写润色开关"),
-            None => "请在「润色与翻译」保存模型和密钥。无需开启听写润色。".into(),
-        }))
         .child(option(
             "preprocess",
             "普通朗读前整理文字",
             read.preprocess,
             Edit::Preprocess(!read.preprocess),
         ))
-        .child(hint("保留原意并整理格式，整理失败时直接读原文。"))
+        .child(hint(cx, "保留原意并整理格式，整理失败时直接读原文。"))
         .child(div().text_sm().child("翻译目标语言"))
         .child(
             div()
@@ -367,7 +394,10 @@ impl Shell {
             ),
         )
         .child(hint(
+            cx,
             "普通短文直接朗读。长文、表格等先生成概要，生成失败时停止朗读。",
-        ))
+        ));
+        page.child(group("朗读引擎", body))
+            .child(group("朗读文本处理", processing))
     }
 }

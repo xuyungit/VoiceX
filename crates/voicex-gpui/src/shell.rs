@@ -5,7 +5,10 @@ use crate::{
     replay::{Replay, Step},
 };
 use gpui_kit::base::Disableable;
-use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, scroll::ScrollableElement};
+use gpui_kit::component::{button::ButtonVariants, switch::Switch};
+use gpui_kit::{App, Div, FontWeight};
 use gpui_kit::{
     Context, ScrollHandle, Window, component::button::Button, div, point, prelude::*, px, rgb,
 };
@@ -14,9 +17,13 @@ use voicex_core::{
     local_asr,
     storage::HistoryRecord,
 };
+mod icons;
 mod inputs;
+mod overview;
 mod polish;
 mod reading;
+mod workspace;
+pub use workspace::Page;
 pub struct Shell {
     pub polish_form: Option<polish::Form>,
     pub asr_key: Option<gpui_kit::Entity<gpui_kit::component::input::InputState>>,
@@ -54,7 +61,7 @@ impl Shell {
                 "等待全局热键".into()
             } else {
                 if interactive {
-                    "按钮和文件只存历史 · 开启全局热键后会自动输入到当前光标处".into()
+                    String::new()
                 } else {
                     "就绪".into()
                 }
@@ -81,14 +88,8 @@ impl Render for Shell {
                 self.style
             ),
         );
-        if let Some(form) = &self.polish_form {
-            return self.polish_settings(form, cx).into_any_element();
-        }
-        if self.inputs.open {
-            return self.input_settings(window, cx).into_any_element();
-        }
         if self.interactive {
-            return self.workspace(cx).into_any_element();
+            return self.workspace(window, cx).into_any_element();
         }
         let action = |id: &'static str, label: &'static str, event: fn() -> Event, active: bool| {
             let bus = self.bus.clone();
@@ -307,310 +308,53 @@ impl Shell {
             .pb_3()
             .gap_1()
             .border_b_1()
-            .border_color(rgb(0x323742))
+            .border_color(cx.theme().border)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_xs().text_color(rgb(0xa4afc2)).child(
-                        if row.mode == voicex_core::storage::HISTORY_MODE_TRANSLATE_READ {
-                            format!("{time}     ·     翻译朗读")
-                        } else {
-                            format!(
-                                "{time}     ·     {:.1} 秒{}{}",
-                                row.duration_ms as f64 / 1000.,
-                                if row.mode.starts_with(
-                                    voicex_core::storage::HISTORY_MODE_TRANSLATE_PREFIX
-                                ) {
-                                    "     ·     英文翻译"
-                                } else if row.llm_invoked {
-                                    if row.original_text.is_some() {
-                                        "     ·     已润色"
-                                    } else {
-                                        "     ·     已调用润色"
-                                    }
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(
+                                if row.mode == voicex_core::storage::HISTORY_MODE_TRANSLATE_READ {
+                                    format!("{time}     ·     翻译朗读")
                                 } else {
-                                    ""
+                                    format!(
+                                        "{time}     ·     {:.1} 秒{}{}",
+                                        row.duration_ms as f64 / 1000.,
+                                        if row.mode.starts_with(
+                                            voicex_core::storage::HISTORY_MODE_TRANSLATE_PREFIX
+                                        ) {
+                                            "     ·     英文翻译"
+                                        } else if row.llm_invoked {
+                                            if row.original_text.is_some() {
+                                                "     ·     已润色"
+                                            } else {
+                                                "     ·     已调用润色"
+                                            }
+                                        } else {
+                                            ""
+                                        },
+                                        if pending {
+                                            "     ·     尚未保存"
+                                        } else {
+                                            ""
+                                        }
+                                    )
                                 },
-                                if pending {
-                                    "     ·     尚未保存"
-                                } else {
-                                    ""
-                                }
-                            )
-                        },
-                    ))
+                            ),
+                    )
                     .child(controls),
             )
             .child(
                 div()
                     .w_full()
-                    .text_base()
-                    .text_color(rgb(0xe3e9f3))
+                    .text_size(px(14.))
+                    .text_color(cx.theme().foreground)
                     .child(body),
             )
-    }
-
-    fn workspace(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let busy = self.stage != Stage::Idle;
-        let online = self.inputs.settings.as_ref().is_some_and(|s| s.asr.online);
-        let enabled = self.inputs.model_configured();
-        let label = self.inputs.label();
-        let loading = self.inputs.settings.is_none() || self.inputs.saving;
-        let toggle = format!(
-            "{} {}",
-            if self.hotkey { "关闭" } else { "启用" },
-            if label.chars().count() > 10 {
-                "热键"
-            } else {
-                &label
-            }
-        );
-        let settings = self
-            .button("input-settings", "输入与朗读", || {
-                Event::Inputs(crate::inputs::Action::Open)
-            })
-            .ghost()
-            .disabled(busy || self.inputs.saving);
-        let primary = match self.stage {
-            Stage::Idle => "开始听写",
-            Stage::Active(Source::Button) if online => "结束听写",
-            Stage::Active(Source::Button) => "结束并识别",
-            Stage::Active(Source::Reading) => "停止朗读",
-            Stage::Active(Source::Preview) => "停止回放",
-            _ => "取消",
-        };
-        let totals = self
-            .history
-            .as_ref()
-            .map(|h| {
-                format!(
-                    "听写 {} 次 · {} 字    朗读 {} 次 · {} 字",
-                    h.totals.total_recording_count,
-                    h.totals.total_characters,
-                    h.totals.tts.read_count
-                        + h.totals.tts.translate_count
-                        + h.totals.tts.summary_count,
-                    h.totals.tts.characters
-                )
-            })
-            .unwrap_or_default();
-        let list = self
-            .pending
-            .iter()
-            .map(|r| (r, true))
-            .chain(
-                self.history
-                    .iter()
-                    .flat_map(|h| h.rows.iter().map(|r| (r, false))),
-            )
-            .map(|(r, pending)| self.entry(r, pending, cx))
-            .collect::<Vec<_>>();
-        let blank = list.is_empty();
-        let style = |id, label, event: fn() -> Event, active| {
-            self.button(id, label, event)
-                .map(|b| if active { b.secondary() } else { b.ghost() })
-        };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_5()
-            .bg(rgb(0x17191e))
-            .text_color(rgb(0xe8edf5))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().flex().items_center().gap(px(3.)).mr_1().children(
-                                [9., 18., 25., 16., 8.].into_iter().map(|height| {
-                                    div()
-                                        .w(px(3.))
-                                        .h(px(height))
-                                        .rounded_full()
-                                        .bg(rgb(0x78b8ff))
-                                }),
-                            ))
-                            .child(
-                                div()
-                                    .text_xl()
-                                    .font_weight(gpui_kit::FontWeight::BOLD)
-                                    .child("VoiceX"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_md()
-                                    .bg(rgb(0x233450))
-                                    .text_color(rgb(0x99c4ff))
-                                    .child(concat!("LAB ", env!("CARGO_PKG_VERSION"))),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(self.polish_button(cx))
-                            .child(
-                                div()
-                                    .ml_2()
-                                    .text_xs()
-                                    .text_color(rgb(0xa5aec0))
-                                    .mr_1()
-                                    .child("HUD"),
-                            )
-                            .child(style(
-                                "classic",
-                                "Classic",
-                                || Event::Style(Style::Classic),
-                                self.style == Style::Classic,
-                            ))
-                            .child(style(
-                                "enhanced",
-                                "Enhanced",
-                                || Event::Style(Style::Enhanced),
-                                self.style == Style::Enhanced,
-                            ))
-                            .child(
-                                self.button("preview", "预览", || Event::Preview)
-                                    .ghost()
-                                    .disabled(busy),
-                            )
-                            .child(self.button("quit", "退出", || Event::Quit).ghost()),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .p_4()
-                    .rounded_xl()
-                    .bg(rgb(0x202835))
-                    .border_1()
-                    .border_color(rgb(0x303e53))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .child(
-                                        div()
-                                            .text_lg()
-                                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                            .child(if online { "实时听写" } else { "本地听写" }),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(0x9cacc5))
-                                            .child(if online { crate::asr::MODEL } else { local_asr::model_label() }),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        settings,
-                                    )
-                                    .child(
-                                        self.button(
-                                            "hotkey",
-                                            toggle,
-                                            || Event::EnableHotkey,
-                                        )
-                                        .ghost()
-                                        .disabled(busy || loading),
-                                    )
-                                    .child(
-                                        self.button("file", "导入 WAV", || Event::PickFile)
-                                            .disabled(busy),
-                                    )
-                                    .child(
-                                        self.button("record", primary, || Event::Toggle)
-                                            .disabled(!busy && loading)
-                                            .map(|b| if busy { b.danger() } else { b.primary() }),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(0xaccfff))
-                            .child(self.status.clone()),
-                    ),
-            )
-            .when_some(self.storage_error.clone(), |d, error| {
-                d.child(div().text_sm().text_color(rgb(0xffab92)).child(error))
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .mt_1()
-                    .child(
-                        div()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child("最近记录"),
-                    )
-                    .child(div().text_xs().text_color(rgb(0x9ca9bd)).child(totals)),
-            )
-            .child(
-                div()
-                    .id("history")
-                    .track_scroll(&self.scroll)
-                    .overflow_y_scroll()
-                    .flex_1()
-                    .min_h_0()
-                    .rounded_lg()
-                    .bg(rgb(0x202329))
-                    .when(blank, |d| {
-                        d.child(
-                            div()
-                                .size_full()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .justify_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_color(rgb(0xc6d1e1))
-                                        .child("听写和翻译朗读会显示在这里"),
-                                )
-                                .child(div().text_sm().text_color(rgb(0x93a2bb)).child(
-                                    format!("按住 {label} 说话，或点按开始、再按结束。文字写入发送时聚焦的输入框。"),
-                                )),
-                        )
-                    })
-                    .children(list),
-            )
-            .child(div().text_xs().text_color(rgb(0x99a4b4)).child(
-                match (online, enabled) {
-                    (true, true) => "千问实时 · 音频发送至百炼 · 润色和翻译会发送文字至所选服务 · 导入文件在本机识别",
-                    (true, false) => "千问实时 · 麦克风音频发送至百炼 · 导入文件在本机识别 · 文字保存在 Lab 历史",
-                    (false, true) => "本机识别 · 润色和翻译会发送文字至所选服务 · 原音不落盘 · Lab 历史保留 30 天",
-                    (false, false) => "仅在本机处理  ·  原音不落盘  ·  文字在 Lab 独立目录保留 30 天，显示最近 50 条",
-                },
-            ))
     }
 }

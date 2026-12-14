@@ -1,0 +1,613 @@
+use super::inputs::{hint, line, section};
+use super::*;
+use crate::{
+    inputs::{Action, Edit},
+    theme::Appearance,
+};
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Page {
+    #[default]
+    Overview,
+    History,
+    General,
+    Recognition,
+    Polish,
+    Input,
+    Reading,
+    About,
+    Lab,
+}
+
+impl Page {
+    pub fn has_shortcuts(self) -> bool {
+        matches!(self, Self::Input | Self::Reading)
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Overview => "概览",
+            Self::History => "历史",
+            Self::General => "通用",
+            Self::Recognition => "ASR",
+            Self::Polish => "LLM",
+            Self::Input => "输入",
+            Self::Reading => "朗读",
+            Self::About => "关于",
+            Self::Lab => "听写测试",
+        }
+    }
+}
+
+const APPEARANCES: [(Appearance, &str, &[u8]); 3] = [
+    (Appearance::System, "跟随系统", icons::SYSTEM),
+    (Appearance::Light, "浅色", icons::LIGHT),
+    (Appearance::Dark, "深色", icons::DARK),
+];
+
+fn glyph(svg: &[u8]) -> Icon {
+    Icon::default().data(svg).with_size(px(16.))
+}
+
+fn title(text: &'static str) -> Div {
+    div().font_weight(FontWeight::SEMIBOLD).child(text)
+}
+
+// Match the original SegmentedControl for single-value settings.
+fn next_segment(key: &gpui_kit::Keystroke, current: usize, count: usize) -> Option<usize> {
+    let m = key.modifiers;
+    if m.control || m.alt || m.shift || m.platform {
+        return None;
+    }
+    match key.key.as_str() {
+        "home" => Some(0),
+        "end" => Some(count - 1),
+        "left" | "up" => Some((current + count - 1) % count),
+        "right" | "down" => Some((current + 1) % count),
+        _ => None,
+    }
+}
+
+impl Shell {
+    fn segments<const N: usize>(
+        &self,
+        id: &'static str,
+        choices: [Button; N],
+        active: usize,
+        disabled: bool,
+        event: fn(usize) -> Event,
+        cx: &App,
+    ) -> gpui_kit::Stateful<Div> {
+        let bus = self.bus.clone();
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .p(px(2.))
+            .bg(cx.theme().group_box)
+            .rounded(px(8.))
+            .border_1()
+            .border_color(cx.theme().border)
+            .tab_index(0)
+            .tab_stop(!disabled)
+            .focus_visible(|s| s.border_color(cx.theme().ring))
+            .on_key_down(move |e, w, cx| {
+                if !disabled && let Some(index) = next_segment(&e.keystroke, active, N) {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    if index != active {
+                        let _ = bus.try_send(event(index));
+                    }
+                }
+            })
+            .children(choices.into_iter().enumerate().map(|(index, button)| {
+                let tx = self.bus.clone();
+                button
+                    .disabled(disabled)
+                    .tab_stop(false)
+                    .toggled(active == index)
+                    .map(|b| {
+                        if active == index {
+                            b.secondary()
+                        } else {
+                            b.ghost()
+                        }
+                    })
+                    .on_click(move |_, _, _| {
+                        if index != active {
+                            let _ = tx.try_send(event(index));
+                        }
+                    })
+            }))
+    }
+
+    fn nav_item(
+        &self,
+        label: &'static str,
+        page: Option<Page>,
+        symbol: &'static [u8],
+        cx: &App,
+    ) -> impl IntoElement + use<> {
+        let selected = page == Some(self.inputs.page);
+        let theme = cx.theme();
+        let tx = self.bus.clone();
+        div()
+            .id(label)
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .h(px(32.))
+            .px(px(9.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(gpui_kit::transparent_black())
+            .when(selected, |d| d.bg(theme.sidebar_accent))
+            .when(!selected, |d| d.text_color(theme.muted_foreground))
+            .when(page.is_none(), |d| d.opacity(0.5))
+            .when_some(page, |d, page| {
+                d.tab_index(0)
+                    .focus_visible(|s| s.border_color(theme.ring))
+                    .when(!selected, |d| {
+                        d.hover(|s| s.bg(theme.accent).text_color(theme.foreground))
+                    })
+                    .cursor_pointer()
+                    .on_click(move |_, _, _| {
+                        let _ = tx.try_send(Event::Inputs(Action::Navigate(page)));
+                    })
+            })
+            .child(
+                div()
+                    .w(px(18.))
+                    .flex()
+                    .justify_center()
+                    .child(glyph(symbol).when(selected, |i| i.text_color(theme.primary))),
+            )
+            .child(label)
+    }
+
+    fn theme_menu(&self) -> impl IntoElement + use<> {
+        let tx = self.bus.clone();
+        let selected = self.inputs.appearance();
+        let (_, label, symbol) = APPEARANCES
+            .iter()
+            .find(|(value, _, _)| *value == selected)
+            .unwrap();
+        Button::new("appearance")
+            .ghost()
+            .icon(glyph(symbol))
+            .accessibility_label("外观")
+            .tooltip(*label)
+            .disabled(
+                self.stage != Stage::Idle
+                    || self.inputs.blocked()
+                    || self.inputs.settings.is_none(),
+            )
+            .dropdown_menu_with_anchor(gpui_kit::Anchor::BottomRight, move |mut menu, _, _| {
+                for (value, label, symbol) in APPEARANCES {
+                    let tx = tx.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(label)
+                            .icon(glyph(symbol))
+                            .checked(value == selected)
+                            .on_click(move |_, _, _| {
+                                if value != selected {
+                                    let _ = tx
+                                        .try_send(Event::Inputs(Action::Save(Edit::Theme(value))));
+                                }
+                            }),
+                    );
+                }
+                menu
+            })
+    }
+
+    fn sidebar(&self, cx: &App) -> Div {
+        let theme = cx.theme();
+        let item = |page: Page, icon| self.nav_item(page.title(), Some(page), icon, cx);
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .w(px(188.))
+            .h_full()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.sidebar_border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(18.))
+                    .pt(px(32.))
+                    .pb(px(16.))
+                    .child(
+                        glyph(icons::LOGO)
+                            .with_size(px(18.))
+                            .text_color(theme.foreground.opacity(0.82)),
+                    )
+                    .child(title("VoiceX").text_size(px(14.))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .px(px(10.))
+                    .gap(px(1.))
+                    .tab_group()
+                    .child(item(Page::Overview, icons::CHART))
+                    .child(self.nav_item("热词", None, icons::BOOK, cx))
+                    .child(item(Page::History, icons::HISTORY))
+                    .child(
+                        hint(cx, "设置")
+                            .text_color(theme.foreground.opacity(0.48))
+                            .px(px(10.))
+                            .pt(px(14.))
+                            .pb(px(4.)),
+                    )
+                    .child(item(Page::General, icons::TUNE))
+                    .child(item(Page::Recognition, icons::MIC))
+                    .child(item(Page::Polish, icons::BRAIN))
+                    .child(item(Page::Input, icons::KEYBOARD))
+                    .child(item(Page::Reading, icons::SPEAKER))
+                    .child(self.nav_item("同步", None, icons::SYNC, cx))
+                    .child(self.nav_item("文本规则", None, icons::WAND, cx))
+                    .child(
+                        div()
+                            .mx(px(10.))
+                            .my(px(8.))
+                            .h(px(1.))
+                            .bg(theme.sidebar_border),
+                    )
+                    .child(item(Page::About, icons::INFO)),
+            )
+            .child(
+                line()
+                    .px(px(12.))
+                    .pb(px(12.))
+                    .child(
+                        self.button("lab", "听写测试", || {
+                            Event::Inputs(Action::Navigate(Page::Lab))
+                        })
+                        .map(|b| {
+                            if self.inputs.page == Page::Lab {
+                                b.secondary()
+                            } else {
+                                b.ghost()
+                            }
+                        }),
+                    )
+                    .child(self.theme_menu()),
+            )
+    }
+
+    fn general(&self, cx: &App) -> Div {
+        #[cfg(target_os = "macos")]
+        let permissions = [
+            (
+                "麦克风",
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+            ),
+            (
+                "辅助功能",
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+            ),
+            (
+                "输入监控",
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
+            ),
+        ];
+        #[cfg(windows)]
+        let permissions = [("麦克风", "ms-settings:privacy-microphone")];
+        let links = inputs::panel(cx).children(permissions.into_iter().enumerate().map(
+            |(i, (label, url))| {
+                inputs::row(cx, label, i > 0).child(
+                    Button::new(label)
+                        .label("打开设置")
+                        .on_click(move |_, _, cx| cx.open_url(url)),
+                )
+            },
+        ));
+        let preview = self.stage == Stage::Active(Source::Preview);
+        let styles = self.segments(
+            "hud-style",
+            [
+                Button::new("classic").label("经典"),
+                Button::new("enhanced").label("增强"),
+            ],
+            usize::from(self.style == Style::Enhanced),
+            false,
+            |i| Event::Style([Style::Classic, Style::Enhanced][i]),
+            cx,
+        );
+        let preview_button = self
+            .button(
+                "preview",
+                if preview { "停止预览" } else { "预览" },
+                move || {
+                    if preview {
+                        Event::Cancel
+                    } else {
+                        Event::Preview
+                    }
+                },
+            )
+            .disabled(!preview && self.stage != Stage::Idle);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(24.))
+            .child(inputs::group("系统权限", links))
+            .child(inputs::group(
+                "悬浮窗",
+                inputs::panel(cx)
+                    .child(inputs::row(cx, "视觉样式", false).child(styles))
+                    .child(inputs::row(cx, "听写和朗读预览", true).child(preview_button)),
+            ))
+    }
+
+    fn about(&self, cx: &App) -> Div {
+        let info = section(cx)
+            .child(
+                line()
+                    .child(title("VoiceX Lab"))
+                    .child(hint(cx, env!("CARGO_PKG_VERSION"))),
+            )
+            .child(hint(
+                cx,
+                "设置和记录保存在独立的本机数据库中。Lab 不连接正式同步服务，不保存原始录音。",
+            ))
+            .child(hint(
+                cx,
+                "关闭主窗口后可通过菜单栏或托盘重新打开。灰色的侧栏页面尚未接入。",
+            ));
+        div().flex().flex_col().gap(px(24.)).child(info).child(
+            line()
+                .justify_end()
+                .child(self.button("quit", "退出 VoiceX Lab", || Event::Quit)),
+        )
+    }
+
+    fn hotkey_toggle(&self) -> Button {
+        self.button(
+            "toggle-hotkey",
+            if self.hotkey {
+                "关闭听写热键"
+            } else {
+                "启用听写热键"
+            },
+            || Event::EnableHotkey,
+        )
+        .disabled(
+            self.stage != Stage::Idle || self.inputs.blocked() || self.inputs.settings.is_none(),
+        )
+    }
+
+    fn header(&self, cx: &mut Context<Self>) -> Div {
+        let page = self.inputs.page;
+        let busy = self.stage != Stage::Idle;
+        let loading = self.inputs.settings.is_none() || self.inputs.blocked();
+        let online = self.inputs.settings.as_ref().is_some_and(|s| s.asr.online);
+        let primary = match self.stage {
+            Stage::Idle => "开始听写",
+            Stage::Active(Source::Button) if online => "结束听写",
+            Stage::Active(Source::Button) => "结束并识别",
+            Stage::Active(Source::Reading) => "停止朗读",
+            Stage::Active(Source::Preview) => "停止预览",
+            _ => "取消",
+        };
+        line()
+            .min_h(px(28.))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .text_size(px(20.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(page.title()),
+            )
+            .when(page == Page::Input, |d| d.child(self.hotkey_toggle()))
+            .when(page == Page::Polish && self.polish_form.is_some(), |d| {
+                d.child(self.save_polish(cx))
+            })
+            .when(page == Page::Overview, |d| d.child(hint(cx, "仅本机")))
+            .when(page == Page::Lab, |d| {
+                d.child(
+                    div().flex().gap_2().child(
+                        self.button("record", primary, || Event::Toggle)
+                            .disabled(!busy && loading)
+                            .map(|b| {
+                                if busy {
+                                    b.danger()
+                                } else {
+                                    b.primary().icon(glyph(icons::MIC))
+                                }
+                            }),
+                    ),
+                )
+            })
+    }
+
+    fn lab(&self, cx: &mut Context<Self>) -> Div {
+        let online = self.inputs.settings.as_ref().is_some_and(|s| s.asr.online);
+        let model = if online {
+            crate::asr::MODEL
+        } else {
+            local_asr::model_label()
+        };
+        let name = if online {
+            "千问实时"
+        } else {
+            "本地批处理"
+        };
+        let status = if self.hotkey {
+            "已启用"
+        } else {
+            "未启用"
+        };
+        let body = div().flex().flex_col().gap(px(20.));
+        body.child(section(cx)
+            .child(line()
+                .child(div().flex().items_center().gap_2()
+                    .child(title("听写热键"))
+                    .child(div().px_2().py_1().rounded_md().bg(cx.theme().muted).child(self.inputs.label()))
+                    .child(hint(cx,status)))
+                .child(self.hotkey_toggle()))
+            .child(hint(cx,"按住说话，或点按开始、再按结束。热键听写会输入到当前光标处，按钮听写只存历史。"))
+            .child(div().h(px(1.)).bg(cx.theme().border))
+            .child(line().child(title(name)).child(hint(cx,model)))
+            .child(hint(cx,match (online,self.inputs.model_configured()) {
+                (true,true) => "麦克风音频发送至百炼，润色和翻译发送文字至所选模型。",
+                (true,false) => "麦克风音频发送至百炼。",
+                (false,true) => "在本机识别。润色和翻译会将文字发送至所选模型。",
+                (false,false) => "音频在本机处理，不保存原始录音。",
+            })))
+            .child(line().mt_1().child(title("最近记录"))
+                .child(self.button("history","全部记录",|| Event::Inputs(Action::Navigate(Page::History))).ghost()))
+            .child(self.records(true,cx))
+    }
+
+    fn records(&self, recent: bool, cx: &mut Context<Self>) -> Div {
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .rounded(px(10.))
+            .bg(cx.theme().group_box);
+        let rows = self.pending.iter().map(|r| (r, true)).chain(
+            self.history
+                .iter()
+                .flat_map(|h| h.rows.iter().map(|r| (r, false))),
+        );
+        let mut empty = true;
+        for (row, pending) in rows.take(if recent { 3 } else { usize::MAX }) {
+            list = list.child(self.entry(row, pending, cx));
+            empty = false;
+        }
+        if empty {
+            list = list
+                .py(px(32.))
+                .items_center()
+                .gap_2()
+                .child(glyph(icons::HISTORY).text_color(cx.theme().muted_foreground))
+                .child(hint(
+                    cx,
+                    if self.history.is_none() {
+                        "正在读取历史…"
+                    } else {
+                        "听写和翻译朗读的记录会显示在这里"
+                    },
+                ));
+        }
+        list
+    }
+
+    fn body(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        let locked = self.stage != Stage::Idle || self.inputs.blocked();
+        let page = self.inputs.page;
+        let column = div().flex().flex_col().gap(px(24.));
+        match page {
+            Page::Overview => self.overview(cx),
+            Page::History => column
+                .child(hint(cx, "Lab 在本机保留 30 天记录，这里显示最近 50 条。"))
+                .child(self.records(false, cx)),
+            Page::General => self.general(cx),
+            Page::About => self.about(cx),
+            Page::Lab => self.lab(cx),
+            _ if self.inputs.settings.is_none() => hint(cx, "正在读取设置…"),
+            Page::Recognition => self.recognition_section(locked, w, cx),
+            Page::Input => column
+                .child(self.hotkey_section(locked, cx))
+                .child(self.microphone_section(locked, cx)),
+            Page::Reading => {
+                self.read_section(locked, &self.inputs.settings.as_ref().unwrap().read, cx)
+            }
+            Page::Polish => {
+                let prefs = &self.inputs.settings.as_ref().unwrap().polish;
+                self.polish_form
+                    .get_or_insert_with(|| polish::Form::new(prefs, w, cx));
+                column.child(self.polish_settings(self.polish_form.as_ref().unwrap(), cx))
+            }
+        }
+    }
+
+    pub(super) fn workspace(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        let body = self.body(w, cx);
+        let header = self.header(cx);
+        let page = self.inputs.page;
+        let max_width = match page {
+            Page::Overview => 760.,
+            Page::History => 1080.,
+            _ => 720.,
+        };
+        let content = div()
+            .flex()
+            .flex_col()
+            .max_w(px(max_width))
+            .gap(px(if page == Page::Overview { 12. } else { 24. }))
+            .child(header)
+            .child(body);
+        let theme = cx.theme();
+        div()
+            .size_full()
+            .flex()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .text_size(px(13.))
+            .child(self.sidebar(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .child(div().px(px(32.)).pt(px(36.)).pb(px(32.)).child(content))
+                            .overflow_y_scrollbar()
+                            .id(("page-content", page as usize)),
+                    )
+                    .when_some(self.storage_error.clone(), |d, message| {
+                        d.child(
+                            div()
+                                .px(px(26.))
+                                .py_2()
+                                .text_color(theme.danger)
+                                .child(message),
+                        )
+                    })
+                    .when(!self.status.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .border_t_1()
+                                .border_color(theme.border)
+                                .px(px(26.))
+                                .py(px(10.))
+                                .text_size(px(12.))
+                                .text_color(theme.foreground)
+                                .child(self.status.clone()),
+                        )
+                    }),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_segment;
+    use gpui_kit::Keystroke;
+
+    #[test]
+    fn settings_segments_wrap_and_leave_modified_shortcuts_alone() {
+        let next = |key, i| next_segment(&Keystroke::parse(key).unwrap(), i, 3);
+        assert_eq!(next("left", 0), Some(2));
+        assert_eq!(next("down", 2), Some(0));
+        assert_eq!(next("home", 1), Some(0));
+        assert_eq!(next("end", 1), Some(2));
+        assert_eq!(next("shift-right", 1), None);
+        assert_eq!(next("enter", 1), None);
+    }
+}

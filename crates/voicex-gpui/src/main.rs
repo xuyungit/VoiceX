@@ -80,8 +80,7 @@ type Bus = async_channel::Sender<Event>;
 
 enum Event {
     Toggle,
-    PickFile,
-    Import(PathBuf),
+    TestSpeech(PathBuf),
     EnableHotkey,
     ReadSelection(tts::reading::ReadKind),
     ReadStarted(u64, reading::Started),
@@ -605,28 +604,7 @@ impl Lab {
                 Stage::Active(Source::Button) => self.finish_input(Source::Button, cx)?,
                 _ => self.stop(id, cx)?,
             },
-            Event::PickFile if self.session.stage() == Stage::Idle => {
-                let prompt = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
-                    files: true,
-                    directories: false,
-                    multiple: false,
-                    prompt: Some("选择 16 位 PCM WAV".into()),
-                });
-                let tx = self.bus.clone();
-                cx.spawn(async move |_| match prompt.await {
-                    Ok(Ok(Some(mut paths))) => {
-                        if let Some(path) = paths.pop() {
-                            let _ = tx.try_send(Event::Import(path));
-                        }
-                    }
-                    Ok(Ok(None)) => (),
-                    _ => {
-                        let _ = tx.try_send(Event::StorageError("无法打开文件选择器".into()));
-                    }
-                })
-                .detach();
-            }
-            Event::Import(path) if self.session.stage() == Stage::Idle => {
+            Event::TestSpeech(path) if self.session.stage() == Stage::Idle => {
                 self.start(Instant::now(), Source::File, cx)?;
                 self.recognize(self.session.epoch(), Input::File(path))?;
             }
@@ -1130,7 +1108,12 @@ fn main() -> anyhow::Result<()> {
         gpui_kit::component::set_locale("zh-CN");
         cx.set_quit_mode(QuitMode::Explicit);
         platform::setup();
-        theme::apply_voicex_theme(ThemeMode::Dark, None, cx);
+        let initial_theme = if interactive {
+            cx.window_appearance().into()
+        } else {
+            ThemeMode::Dark
+        };
+        theme::apply_voicex_theme(initial_theme, None, cx);
         let width = f32::from(cx.primary_display().unwrap().bounds().size.width);
         let hud = cx.open_window(
             WindowOptions {
@@ -1160,10 +1143,18 @@ fn main() -> anyhow::Result<()> {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    size(px(810.), px(560.)),
+                    if interactive {
+                        size(px(900.), px(650.))
+                    } else {
+                        size(px(810.), px(560.))
+                    },
                     cx,
                 ))),
-                window_min_size: Some(size(px(740.), px(380.))),
+                window_min_size: Some(if interactive {
+                    size(px(800.), px(600.))
+                } else {
+                    size(px(740.), px(380.))
+                }),
                 titlebar: Some(gpui_kit::TitlebarOptions {
                     title: Some("VoiceX Lab".into()),
                     ..Default::default()
@@ -1182,11 +1173,19 @@ fn main() -> anyhow::Result<()> {
                 });
                 cx.new(|cx| {
                     cx.observe_window_activation(w, |s: &mut Shell, w, _| {
-                        if s.inputs.open && !w.is_window_active() {
+                        if s.inputs.page.has_shortcuts() && !w.is_window_active() {
                             let _ = s.bus.try_send(Event::Inputs(inputs::Action::Blur));
                         }
                     })
                     .detach();
+                    if interactive {
+                        cx.observe_window_appearance(w, |s: &mut Shell, w, cx| {
+                            if s.inputs.appearance() == theme::Appearance::System {
+                                theme::apply_voicex_theme(w.appearance().into(), Some(w), cx);
+                            }
+                        })
+                        .detach();
+                    }
                     Shell::new(tx, live, interactive)
                 })
             },
@@ -1265,7 +1264,7 @@ fn main() -> anyhow::Result<()> {
                     hotkey::install(bus.clone(), lab.hotkey.clone(), false);
                 }
                 if let Some(path) = test_speech {
-                    let _ = bus.try_send(Event::Import(path));
+                    let _ = bus.try_send(Event::TestSpeech(path));
                     cx.update(|cx| lab.later(60000, Event::Quit, cx));
                 } else if input_test || double_tap_test {
                     cx.update(|cx| lab.later(18000, Event::Quit, cx));

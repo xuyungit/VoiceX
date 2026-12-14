@@ -174,7 +174,7 @@ fn error_message(err: ReadError) -> String {
             return format!("文字超过朗读上限（{limit} 字）");
         }
         ReadError::Stage(err) => match err.code() {
-            "llm_not_configured" | "summary_not_configured" => "请先在「润色与翻译」配置模型和密钥",
+            "llm_not_configured" | "summary_not_configured" => "请先在「LLM」配置模型和密钥",
             "llm_timeout" | "summary_timeout" => "朗读文本处理超时，请重试",
             "summary_header" => "表格缺少表头，请连同表头一起选择",
             "summary_context" | "summary_truncated" => "文本超出模型容量，请缩小选区",

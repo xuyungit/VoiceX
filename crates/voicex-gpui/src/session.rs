@@ -5,7 +5,7 @@ use crate::gesture::{
 use std::time::{Duration, Instant};
 use voicex_core::{local_asr::MAX_SECONDS, settings::AppSettings};
 
-// Shorten live countdown trials without changing saved settings or WAV import.
+// Shorten live countdown trials without changing saved settings or synthetic audio fixtures.
 const LAB_RECORDING_LIMIT_SECONDS: u32 = 60;
 
 #[derive(Clone, Copy)]
@@ -120,7 +120,7 @@ impl DictationKey {
                 if configured {
                     "英文翻译录音中 · 再按一次热键结束 · Esc 取消"
                 } else {
-                    "翻译未配置，将输入原文 · 请在「润色与翻译」中填写模型和密钥 · Esc 取消"
+                    "翻译未配置，将输入原文 · 请在「LLM」中填写模型和密钥 · Esc 取消"
                 }
             }
             Phase::HandsFree => "免按录音中 · 再按一次热键 结束 · Esc 取消",

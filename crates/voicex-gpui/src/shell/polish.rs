@@ -52,7 +52,7 @@ pub(crate) struct Form {
     prompt: Entity<TextareaState>,
 }
 impl Form {
-    fn new(p: &Preferences, w: &mut Window, cx: &mut Context<Shell>) -> Self {
+    pub(super) fn new(p: &Preferences, w: &mut Window, cx: &mut Context<Shell>) -> Self {
         Self {
             selected: p.selected,
             enabled: p.enabled,
@@ -91,12 +91,12 @@ impl Form {
 fn line() -> gpui_kit::Div {
     div().w_full().flex().items_center().gap_2()
 }
-fn label(name: &'static str) -> gpui_kit::Div {
+fn label(cx: &App, name: &'static str) -> gpui_kit::Div {
     div()
         .w(px(84.))
         .flex_shrink_0()
         .text_sm()
-        .text_color(rgb(0xb4c1d6))
+        .text_color(cx.theme().muted_foreground)
         .child(name)
 }
 fn choice(id: &'static str, title: &'static str, selected: bool) -> Button {
@@ -105,97 +105,61 @@ fn choice(id: &'static str, title: &'static str, selected: bool) -> Button {
         .map(|b| if selected { b.primary() } else { b.secondary() })
 }
 impl Shell {
-    pub(super) fn polish_button(&self, cx: &mut Context<Self>) -> Button {
-        let enabled = self.inputs.model_configured();
-        choice("polish", "润色与翻译", enabled)
-            .disabled(
-                self.stage != Stage::Idle
-                    || self.inputs.blocked()
-                    || self.inputs.settings.is_none(),
-            )
-            .on_click(cx.listener(|s, _, w, cx| {
-                if let Some(p) = &s.inputs.settings {
-                    s.polish_form = Some(Form::new(&p.polish, w, cx));
-                    s.status = "仅保存到 Lab 独立数据库，API Key 在本机以明文存储。".into();
-                    cx.notify();
-                }
-            }))
-    }
     pub(super) fn polish_settings(
         &self,
         form: &Form,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let busy = self.inputs.saving || self.stage != Stage::Idle;
+        let busy = self.inputs.saving() || self.stage != Stage::Idle;
         let custom = PROVIDERS[form.selected].0 == "custom";
         let prefs = self.inputs.settings.as_ref().unwrap();
         let profile = &prefs.polish.profiles[form.selected];
-        let header = line()
-            .justify_between()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        Button::new("back")
-                            .label("‹ 返回听写")
-                            .ghost()
-                            .disabled(self.inputs.saving)
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.polish_form = None;
-                                s.status = "已返回听写，未修改设置".into();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .text_xl()
-                            .font_weight(gpui_kit::FontWeight::BOLD)
-                            .child("润色与翻译"),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        choice(
-                            "enable-polish",
-                            if form.enabled {
-                                "润色已启用"
-                            } else {
-                                "启用润色"
-                            },
-                            form.enabled,
-                        )
+        let toggle =
+            |id: &'static str, label: &'static str, enabled: bool, change: fn(&mut Form, bool)| {
+                super::inputs::row(cx, label, id != "enable-polish").child(
+                    Switch::new(id)
+                        .accessibility_label(label)
+                        .small()
+                        .checked(enabled)
                         .disabled(busy)
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            if let Some(f) = &mut s.polish_form {
-                                f.enabled = !f.enabled;
+                        .on_change(cx.listener(move |s, checked: &bool, _, cx| {
+                            if let Some(form) = &mut s.polish_form {
+                                change(form, *checked);
                                 cx.notify();
                             }
                         })),
-                    )
-                    .child(
-                        choice(
-                            "enable-translation",
-                            if form.translation {
-                                "翻译已启用"
-                            } else {
-                                "启用翻译"
-                            },
-                            form.translation,
-                        )
-                        .disabled(busy)
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            if let Some(f) = &mut s.polish_form {
-                                f.translation = !f.translation;
-                                cx.notify();
-                            }
-                        })),
+                )
+            };
+        let controls = super::inputs::panel(cx)
+            .child(toggle(
+                "enable-polish",
+                "启用 AI 纠错",
+                form.enabled,
+                |f, v| f.enabled = v,
+            ))
+            .child(toggle(
+                "context",
+                "包含最近输入历史",
+                form.context,
+                |f, v| f.context = v,
+            ))
+            .child(toggle(
+                "enable-translation",
+                "启用翻译模式",
+                form.translation,
+                |f, v| f.translation = v,
+            ))
+            .child(
+                super::inputs::hint(
+                    cx,
+                    format!(
+                        "{}超过 {} 个字符才纠错。开启历史后，最多附带 {} 条 Lab 记录。",
+                        prefs.timing.translation_hint(form.translation),
+                        voicex_core::llm::MIN_CORRECTION_CHARS,
+                        voicex_core::llm::LLM_HISTORY_LIMIT
                     ),
+                )
+                .pb(px(10.)),
             );
         let providers = PROVIDERS.iter().enumerate().map(|(index, &(id, title))| {
             choice(id, title, form.selected == index)
@@ -212,20 +176,11 @@ impl Shell {
                 }))
         });
         let fields = &form.fields;
-        let content = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .flex_shrink_0()
-            .p_4()
-            .rounded_xl()
-            .bg(rgb(0x202835))
-            .border_1()
-            .border_color(rgb(0x303e53))
+        let content = super::inputs::section(cx)
             .child(
                 line()
                     .flex_wrap()
-                    .child(label("服务商"))
+                    .child(label(cx, "服务商"))
                     .children(providers),
             )
             .when(custom, |d| {
@@ -236,7 +191,7 @@ impl Shell {
                 ];
                 d.child(
                     line()
-                        .child(label("接口协议"))
+                        .child(label(cx, "接口协议"))
                         .children(modes.into_iter().map(|(name, mode)| {
                             choice(name, name, mode == fields.mode)
                                 .disabled(busy)
@@ -249,7 +204,7 @@ impl Shell {
                         })),
                 )
                 .child(
-                    line().child(label("服务地址")).child(
+                    line().child(label(cx, "服务地址")).child(
                         div()
                             .flex_1()
                             .min_w_0()
@@ -258,7 +213,7 @@ impl Shell {
                 )
             })
             .child(
-                line().child(label("模型 ID")).child(
+                line().child(label(cx, "模型 ID")).child(
                     div()
                         .flex_1()
                         .min_w_0()
@@ -267,7 +222,7 @@ impl Shell {
             )
             .child(
                 line()
-                    .child(label("API Key"))
+                    .child(label(cx, "API Key"))
                     .child(
                         div().flex_1().min_w_0().child(
                             Input::new(&fields.key)
@@ -298,32 +253,11 @@ impl Shell {
                         )
                     }),
             )
-            .child(
-                line()
-                    .child(label("最近听写"))
-                    .child(
-                        choice(
-                            "context",
-                            if form.context {
-                                "提供上下文"
-                            } else {
-                                "不提供"
-                            },
-                            form.context,
-                        )
-                        .disabled(busy)
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            if let Some(f) = &mut s.polish_form {
-                                f.context = !f.context;
-                                cx.notify();
-                            }
-                        })),
-                    )
-                    .child(div().text_xs().text_color(rgb(0xa5b4cd)).child(format!(
-                        "仅润色使用，最多附带 {} 条 Lab 历史。",
-                        voicex_core::llm::LLM_HISTORY_LIMIT
-                    ))),
-            )
+            .child(super::inputs::hint(
+                cx,
+                "密钥明文保存在 Lab 本机库中。更改后请先保存再切页。",
+            ));
+        let prompts = super::inputs::section(cx)
             .child(
                 line()
                     .justify_between()
@@ -373,10 +307,20 @@ impl Shell {
                 .h(px(if custom { 137. } else { 207. }))
                 .disabled(busy),
             );
-        let save = Button::new("save-polish")
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(24.))
+            .child(super::inputs::group("AI 纠错", controls))
+            .child(super::inputs::group("服务提供方", content))
+            .child(super::inputs::group("提示词", prompts))
+    }
+
+    pub(super) fn save_polish(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("save-polish")
             .label("保存设置")
             .primary()
-            .disabled(busy)
+            .disabled(self.inputs.blocked() || self.stage != Stage::Idle)
             .on_click(cx.listener(|s, _, _, cx| {
                 if let Some(f) = &s.polish_form {
                     let change = f.change(cx);
@@ -384,40 +328,6 @@ impl Shell {
                         .bus
                         .try_send(Event::Inputs(Action::Save(Edit::Polish(Box::new(change)))));
                 }
-            }));
-        div()
-            .size_full()
-            .p_5()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .bg(rgb(0x17191e))
-            .text_color(rgb(0xe8edf5))
-            .child(header)
-            .child(div().text_sm().text_color(rgb(0xb5c9e9)).child(format!(
-                "{}润色处理超过 {} 个字符的听写和导入结果。仅向润色服务发送文字。",
-                prefs.timing.translation_hint(form.translation),
-                voicex_core::llm::MIN_CORRECTION_CHARS
-            )))
-            .child(
-                div()
-                    .id("polish-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(content),
-            )
-            .child(
-                line()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_sm()
-                            .flex_1()
-                            .text_color(rgb(0xaccfff))
-                            .child(self.status.clone()),
-                    )
-                    .child(save),
-            )
+            }))
     }
 }

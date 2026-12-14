@@ -435,6 +435,7 @@ mod tests {
             Edit::Hold(700),
             Edit::Window(320),
             Edit::DoubleTap(false),
+            Edit::Theme(crate::theme::Appearance::Dark),
         ] {
             jobs.send(Job::SetInput(edit)).unwrap();
             assert!(matches!(next(), Event::InputSaved(Ok(_))));
@@ -479,6 +480,7 @@ mod tests {
         assert_eq!(input.read.plan.request.rate, Some(0.75));
         assert!(!input.read.plan.captions);
         assert!(!input.read.plan.clipboard);
+        assert_eq!(input.appearance, crate::theme::Appearance::Dark);
         assert_eq!(saved.llm_openai_api_key, initial.llm_openai_api_key);
         let totals = snapshot(&db).unwrap().totals;
         assert_eq!(totals.total_recording_count, 0);

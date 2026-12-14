@@ -4,6 +4,40 @@ use gpui_kit::{
     px, rgb, rgba,
 };
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    pub fn from_setting(value: &str) -> Self {
+        match value {
+            "light" => Self::Light,
+            "dark" => Self::Dark,
+            _ => Self::System,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    pub fn resolve(self, system: gpui_kit::WindowAppearance) -> ThemeMode {
+        match self {
+            Self::System => system.into(),
+            Self::Light => ThemeMode::Light,
+            Self::Dark => ThemeMode::Dark,
+        }
+    }
+}
+
 /// Applies VoiceX's exact design system tokens (mirrored from `VoiceX/src/styles/variables.css`
 /// and `VoiceX/src/App.vue`) on top of `gpui-component`'s active `Theme`.
 ///
@@ -28,7 +62,7 @@ fn configure(theme: &mut Theme, mode: ThemeMode) {
 
     #[cfg(target_os = "windows")]
     {
-        theme.font_family = "Microsoft YaHei UI".into();
+        theme.font_family = "Segoe UI".into();
     }
 
     let c = &mut theme.colors;
@@ -219,5 +253,25 @@ fn configure(theme: &mut Theme, mode: ThemeMode) {
         c.scrollbar_thumb = rgba(0x00000038).into();
         c.scrollbar_thumb_hover = rgba(0x00000059).into();
         c.overlay = rgba(0x00000050).into();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Appearance, ThemeMode};
+    use gpui_kit::WindowAppearance;
+
+    #[test]
+    fn only_system_theme_tracks_appearance_changes() {
+        for (setting, light, dark) in [
+            ("system", ThemeMode::Light, ThemeMode::Dark),
+            ("light", ThemeMode::Light, ThemeMode::Light),
+            ("dark", ThemeMode::Dark, ThemeMode::Dark),
+        ] {
+            let theme = Appearance::from_setting(setting);
+            assert_eq!(theme.key(), setting);
+            assert_eq!(theme.resolve(WindowAppearance::Light), light);
+            assert_eq!(theme.resolve(WindowAppearance::VibrantDark), dark);
+        }
     }
 }

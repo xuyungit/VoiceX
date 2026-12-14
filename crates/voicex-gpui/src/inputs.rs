@@ -10,6 +10,8 @@ use crate::{
     hotkey::{self, Binding},
     reading::{Engine, Preferences},
     session::Timing,
+    shell::Page,
+    theme::{self, Appearance},
     trace,
     tts::{Detail, TtsVoice, reading::ReadKind},
 };
@@ -21,6 +23,7 @@ use voicex_core::{
 };
 
 pub struct Settings {
+    pub appearance: Appearance,
     pub asr: crate::asr::Preferences,
     pub timing: Timing,
     pub polish: crate::polish::Preferences,
@@ -38,6 +41,7 @@ impl TryFrom<&AppSettings> for Settings {
                 .ok_or("无法读取听写热键，请恢复 F8")?,
         };
         Ok(Self {
+            appearance: Appearance::from_setting(&value.ui_theme),
             read: Preferences::from_settings(value)?,
             asr: value.into(),
             timing: value.into(),
@@ -60,6 +64,7 @@ pub enum Shortcut {
 
 #[derive(Clone)]
 pub enum Edit {
+    Theme(Appearance),
     Hotkey(Shortcut, Option<Binding>),
     Provider(Engine),
     Voice(Engine, String),
@@ -100,6 +105,7 @@ impl Edit {
                     return Err("听写和各朗读模式请使用不同热键".into());
                 }
             }
+            Self::Theme(theme) => settings.ui_theme = theme.key().into(),
             Self::Asr(key) => crate::asr::select(settings, key)?,
             Self::Provider(engine) => settings.tts_provider_type = engine.id().into(),
             Self::Preprocess(on) => settings.tts_preprocess_enabled = on,
@@ -142,9 +148,8 @@ impl Edit {
 
 #[derive(Default)]
 pub struct Panel {
-    pub open: bool,
-    pub saving: bool,
-    saving_asr: bool,
+    pub page: Page,
+    saving: Option<Page>,
     pub settings: Option<Settings>,
     pub devices: Option<Vec<AudioDevice>>,
     pub meter: Option<Levels>,
@@ -155,9 +160,29 @@ pub struct Panel {
     pub translate_voices: bool,
     pub loading: Option<Engine>,
     next_capture: u64,
-    device_request: u64,
+    request: u64,
 }
 impl Panel {
+    pub fn appearance(&self) -> Appearance {
+        self.settings
+            .as_ref()
+            .map(|s| s.appearance)
+            .unwrap_or_default()
+    }
+    pub fn saving(&self) -> bool {
+        self.saving.is_some()
+    }
+    fn navigate(&mut self, page: Page) {
+        self.page = page;
+        self.request += 1;
+        self.devices = None;
+        self.voices_open = false;
+        self.loading = None;
+    }
+    fn accepts(&self, page: Page, request: u64) -> bool {
+        self.page == page && self.request == request
+    }
+
     pub fn label(&self) -> String {
         self.settings
             .as_ref()
@@ -169,20 +194,19 @@ impl Panel {
             .is_some_and(|s| s.polish.configured())
     }
     pub fn blocked(&self) -> bool {
-        self.saving || self.capture.is_some()
+        self.saving() || self.capture.is_some()
     }
 }
 
 pub enum Action {
-    Open,
-    Back,
+    Navigate(Page),
     Blur,
     Refresh,
     Devices(u64, Vec<AudioDevice>),
     Capture(Shortcut),
     ToggleReading(ReadKind),
     ListVoices(Engine, bool),
-    Voices(Engine, Result<Vec<TtsVoice>, String>),
+    Voices(u64, Engine, Result<Vec<TtsVoice>, String>),
     Timeout(u64),
     Save(Edit),
     Test,
@@ -231,7 +255,7 @@ impl Lab {
         trace::mark(0, format!("exclusive_hotkey {enable}"));
         self.status(
             if enable && translation && !configured {
-                format!("已启用 {name} · 双击翻译需先在「润色与翻译」中填写模型和密钥")
+                format!("已启用 {name} · 双击翻译需先在「LLM」中填写模型和密钥")
             } else if enable && translation {
                 format!("已启用 {name} · 长按听写，点按免按，双击翻译 · Esc 取消")
             } else if enable {
@@ -244,15 +268,21 @@ impl Lab {
     }
     pub fn settings_saved(&mut self, result: Result<Settings, String>, cx: &mut App) {
         let saving = self.shell.read(cx).inputs.saving;
-        let editing_polish = self.shell.read(cx).polish_form.is_some();
         let settings = match result {
             Ok(settings) => settings,
             Err(error) => {
-                self.shell.update(cx, |s, _| s.inputs.saving = false);
+                self.shell.update(cx, |s, _| s.inputs.saving = None);
                 self.status(format!("设置未生效 · {error}"), cx);
                 return;
             }
         };
+        if settings.appearance != self.shell.read(cx).inputs.appearance() {
+            theme::apply_voicex_theme(
+                settings.appearance.resolve(cx.window_appearance()),
+                None,
+                cx,
+            );
+        }
         let hint = settings
             .timing
             .translation_hint(settings.timing.translation);
@@ -270,9 +300,8 @@ impl Lab {
                     s.inputs.voices_open = false;
                 }
             }
-            if s.inputs.saving_asr {
+            if saving == Some(Page::Recognition) {
                 s.asr_key = None;
-                s.inputs.saving_asr = false;
             }
             s.inputs
                 .read_enabled
@@ -280,23 +309,22 @@ impl Lab {
             self.hotkey
                 .reading(settings.read.keys(&s.inputs.read_enabled));
             s.inputs.settings = Some(settings);
-            s.inputs.saving = false;
-            if saving {
+            s.inputs.saving = None;
+            if saving == Some(Page::Polish) {
                 s.polish_form = None;
             }
             cx.notify();
         });
-        if saving && self.session.stage() == Stage::Idle {
-            let name = self.shell.read(cx).inputs.label();
+        if let Some(page) = saving
+            && self.session.stage() == Stage::Idle
+        {
             self.status(
-                if editing_polish {
+                if page == Page::Polish {
                     format!("已保存 · {hint}")
-                } else if self.shell.read(cx).inputs.open {
-                    "设置已保存".into()
-                } else if self.hotkey.enabled() {
-                    format!("已保存 · 正在使用 {name}")
+                } else if page == Page::General {
+                    "外观已保存".into()
                 } else {
-                    format!("已保存 · 启用 {name} 后可在其他应用听写")
+                    "设置已保存".into()
                 },
                 cx,
             );
@@ -337,6 +365,28 @@ impl Lab {
         }
         Ok(())
     }
+    fn leave_controls(&mut self, cx: &mut App) -> anyhow::Result<()> {
+        self.cancel_capture(cx);
+        if self.session.stage() == Stage::Active(Source::Meter) && self.jobs.is_some() {
+            self.stop(self.session.epoch(), cx)?;
+        }
+        Ok(())
+    }
+
+    fn refresh_devices(&self, cx: &mut App) {
+        let request = self.shell.update(cx, |s, cx| {
+            s.inputs.devices = None;
+            s.inputs.request += 1;
+            cx.notify();
+            s.inputs.request
+        });
+        let bus = self.bus.clone();
+        std::thread::spawn(move || {
+            let devices = AudioInputDeviceManager::get_devices();
+            let _ = bus.try_send(Event::Inputs(Action::Devices(request, devices)));
+        });
+    }
+
     pub fn input_action(&mut self, action: Action, cx: &mut App) -> anyhow::Result<()> {
         use Action::*;
         let stage = self.session.stage();
@@ -344,43 +394,33 @@ impl Lab {
         let pane = &self.shell.read(cx).inputs;
         let idle = stage == Stage::Idle && !pane.blocked();
         match action {
-            Open | Refresh if idle => {
-                let request = self.shell.update(cx, |s, cx| {
-                    s.inputs.open = true;
-                    s.inputs.devices = None;
-                    s.inputs.device_request += 1;
+            Navigate(page) if page != pane.page && !pane.saving() => {
+                self.leave_controls(cx)?;
+                self.shell.update(cx, |s, cx| {
+                    s.inputs.navigate(page);
+                    if stage == Stage::Idle && s.inputs.settings.is_some() {
+                        s.status.clear();
+                    }
+                    s.confirm_delete = None;
+                    s.polish_form = None;
+                    s.asr_key = None;
                     cx.notify();
-                    s.inputs.device_request
                 });
-                let bus = self.bus.clone();
-                std::thread::spawn(move || {
-                    let devices = AudioInputDeviceManager::get_devices();
-                    let _ = bus.try_send(Event::Inputs(Devices(request, devices)));
-                });
+                if page == Page::Input {
+                    self.refresh_devices(cx);
+                }
             }
-            Devices(request, list) if pane.open && pane.device_request == request => {
+            Refresh if idle && pane.page == Page::Input => self.refresh_devices(cx),
+            Devices(request, list) if pane.accepts(Page::Input, request) => {
                 self.shell.update(cx, |s, cx| {
                     s.inputs.devices = Some(list);
                     cx.notify();
                 })
             }
-            Back | Blur => {
-                let close = matches!(action, Back);
-                self.cancel_capture(cx);
-                if stage == Stage::Active(Source::Meter) && self.jobs.is_some() {
-                    self.stop(id, cx)?;
-                }
-                if close {
-                    self.shell.update(cx, |s, cx| {
-                        s.inputs.open = false;
-                        s.asr_key = None;
-                        cx.notify();
-                    });
-                }
-            }
+            Blur => self.leave_controls(cx)?,
             ToggleReading(kind)
                 if idle
-                    && pane.open
+                    && pane.page == Page::Reading
                     && let Some(s) = &pane.settings =>
             {
                 let mut active = pane.read_enabled.clone();
@@ -418,7 +458,10 @@ impl Lab {
                 });
                 self.status(message, cx);
             }
-            ListVoices(engine, translate) if idle && pane.open && pane.loading.is_none() => {
+            ListVoices(engine, translate)
+                if idle && pane.page == Page::Reading && pane.loading.is_none() =>
+            {
+                let request = pane.request;
                 if pane.voices.is_some() {
                     self.shell.update(cx, |s, cx| {
                         s.inputs.voices_open =
@@ -439,17 +482,16 @@ impl Lab {
                         .backend(false)
                         .list_voices()
                         .map_err(|_| "无法加载音色列表".to_owned());
-                    let _ = bus.try_send(Event::Inputs(Voices(engine, result)));
+                    let _ = bus.try_send(Event::Inputs(Voices(request, engine, result)));
                 });
             }
-            Voices(engine, result) => {
+            Voices(request, engine, result) if pane.accepts(Page::Reading, request) => {
                 self.shell.update(cx, |s, cx| {
                     s.inputs.loading = None;
-                    if s.inputs.open
-                        && s.inputs
-                            .settings
-                            .as_ref()
-                            .is_some_and(|p| p.read.engine == Some(engine))
+                    if s.inputs
+                        .settings
+                        .as_ref()
+                        .is_some_and(|p| p.read.engine == Some(engine))
                     {
                         match result {
                             Ok(mut items) => {
@@ -464,7 +506,7 @@ impl Lab {
                 });
             }
             Capture(_) if pane.capture.is_some() => self.cancel_capture(cx),
-            Capture(which) if idle && pane.open => {
+            Capture(which) if idle && pane.page.has_shortcuts() => {
                 if !self.ensure_hook(cx) {
                     return Ok(());
                 }
@@ -482,26 +524,59 @@ impl Lab {
                 self.cancel_capture(cx);
                 self.status("热键录制超时，保留原设置", cx);
             }
-            Save(edit) if idle && (pane.open || self.shell.read(cx).polish_form.is_some()) => {
+            Save(edit) if idle && pane.settings.is_some() => {
                 if let Some(jobs) = &self.jobs {
-                    let asr = matches!(edit, Edit::Asr(_));
+                    let page = match &edit {
+                        Edit::Theme(_) => Page::General,
+                        Edit::Asr(_) => Page::Recognition,
+                        Edit::Polish(_) => Page::Polish,
+                        _ => pane.page,
+                    };
                     jobs.send(Job::SetInput(edit))?;
                     self.shell.update(cx, |s, cx| {
-                        s.inputs.saving = true;
-                        s.inputs.saving_asr = asr;
+                        s.inputs.saving = Some(page);
                         cx.notify();
                     });
                     self.status("正在保存设置", cx);
                 }
             }
-            Test if pane.open && stage == Stage::Active(Source::Meter) => self.stop(id, cx)?,
-            Test if pane.open && idle => self.start(Instant::now(), Source::Meter, cx)?,
-            Tick(seq) if seq == id && pane.open && stage == Stage::Active(Source::Meter) => {
+            Test if pane.page == Page::Input && stage == Stage::Active(Source::Meter) => {
+                self.stop(id, cx)?
+            }
+            Test if pane.page == Page::Input && idle => {
+                self.start(Instant::now(), Source::Meter, cx)?
+            }
+            Tick(seq)
+                if seq == id
+                    && pane.page == Page::Input
+                    && stage == Stage::Active(Source::Meter) =>
+            {
                 self.shell.update(cx, |_, cx| cx.notify());
                 self.later(50, Event::Inputs(Tick(id)), cx);
             }
             _ => (),
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn returning_to_settings_does_not_reopen_old_voice_or_device_results() {
+        let mut panel = Panel::default();
+        panel.navigate(Page::Reading);
+        panel.loading = Some(Engine::Edge);
+        let voices = panel.request;
+        panel.navigate(Page::Input);
+        assert!(panel.loading.is_none());
+        let devices = panel.request;
+        panel.navigate(Page::Reading);
+        assert!(!panel.accepts(Page::Reading, voices));
+        panel.navigate(Page::Input);
+        assert!(!panel.accepts(Page::Input, devices));
+        assert!(panel.accepts(Page::Input, panel.request));
     }
 }
