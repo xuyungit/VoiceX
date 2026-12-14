@@ -43,6 +43,17 @@ pub struct Settings {
     pub read: Preferences,
     pub device: Option<String>,
 }
+impl Settings {
+    pub fn bind_hotkeys(&self, hotkey: &hotkey::Hotkey, include_reading: bool) {
+        let reading = if include_reading {
+            self.read.keys(&self.binding)
+        } else {
+            Vec::new()
+        };
+        trace::mark(0, format_args!("hotkey_bindings reading={}", reading.len()));
+        hotkey.bind(self.binding.clone(), reading);
+    }
+}
 impl TryFrom<&AppSettings> for Settings {
     type Error = String;
     fn try_from(value: &AppSettings) -> Result<Self, String> {
@@ -178,7 +189,6 @@ pub struct Panel {
     pub devices: Option<Vec<AudioDevice>>,
     pub meter: Option<Levels>,
     pub capture: Option<(u64, Shortcut)>,
-    pub read_enabled: Vec<ReadKind>,
     pub voices: Option<Vec<TtsVoice>>,
     pub voices_open: bool,
     pub translate_voices: bool,
@@ -228,7 +238,6 @@ pub enum Action {
     Refresh,
     Devices(u64, Vec<AudioDevice>),
     Capture(Shortcut),
-    ToggleReading(ReadKind),
     ListVoices(Engine, bool),
     Voices(u64, Engine, Result<Vec<TtsVoice>, String>),
     Timeout(u64),
@@ -238,58 +247,24 @@ pub enum Action {
 }
 
 impl Lab {
-    fn ensure_hook(&mut self, _cx: &mut App) -> bool {
+    fn ensure_hook(&mut self, cx: &mut App) -> bool {
         if !self.hook_installed {
             #[cfg(target_os = "macos")]
             if !crate::platform::macos::accessibility_allowed() {
-                self.status("请在「辅助功能」中允许 VoiceX Lab，重启后再使用热键", _cx);
-                if !self.testing {
-                    _cx.open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
-                }
+                trace::mark(0, "hotkey_unavailable accessibility");
+                self.status("请在「通用」检查辅助功能权限，允许 VoiceX Lab 后重启", cx);
                 return false;
             }
             self.hook_installed = hotkey::install(self.bus.clone(), self.hotkey.clone(), true);
+            if self.hook_installed && self.auto_hotkeys {
+                self.hotkey.enable(true);
+                trace::mark(0, "exclusive_hotkey true");
+                self.status("", cx);
+            }
         }
         self.hook_installed
     }
-    pub fn disable_reading_key(&self, cx: &mut App) {
-        self.hotkey.reading(Vec::new());
-        self.shell.update(cx, |s, cx| {
-            s.inputs.read_enabled.clear();
-            cx.notify();
-        });
-    }
 
-    pub fn toggle_hotkey(&mut self, cx: &mut App) {
-        let pane = &self.shell.read(cx).inputs;
-        if self.session.stage() != Stage::Idle || pane.blocked() || pane.settings.is_none() {
-            return;
-        }
-        let name = pane.label();
-        let translation = pane
-            .settings
-            .as_ref()
-            .is_some_and(|s| s.timing.translation_window().is_some());
-        let configured = pane.model_configured();
-        let enable = !self.hotkey.enabled();
-        if enable && !self.ensure_hook(cx) {
-            return;
-        }
-        self.hotkey.enable(enable);
-        trace::mark(0, format!("exclusive_hotkey {enable}"));
-        self.status(
-            if enable && translation && !configured {
-                format!("已启用 {name} · 双击翻译需先在「LLM」中填写模型和密钥")
-            } else if enable && translation {
-                format!("已启用 {name} · 长按听写，点按免按，双击翻译 · Esc 取消")
-            } else if enable {
-                format!("已启用 {name} · 按住说话，或点按开始、再按结束 · Esc 取消")
-            } else {
-                format!("{name} 已关闭")
-            },
-            cx,
-        );
-    }
     pub fn settings_saved(&mut self, result: Result<Settings, String>, cx: &mut App) {
         let saving = self.shell.read(cx).inputs.saving;
         let settings = match result {
@@ -313,7 +288,11 @@ impl Lab {
         let hint = settings
             .timing
             .translation_hint(settings.timing.translation);
-        self.hotkey.bind(settings.binding.clone());
+        // Install only after loading the stored bindings. Test editors may
+        // request dictation, but must never intercept reading shortcuts.
+        if self.auto_hotkeys {
+            settings.bind_hotkeys(&self.hotkey, !self.testing);
+        }
 
         self.shell.update(cx, |s, cx| {
             if let Some(previous) = &s.inputs.settings {
@@ -330,12 +309,6 @@ impl Lab {
             if saving == Some(Page::Recognition) {
                 s.asr_key = None;
             }
-            s.inputs.read_enabled.retain(|kind| {
-                settings.read.key(*kind).is_some()
-                    && !settings.read.conflicts(*kind, &settings.binding)
-            });
-            self.hotkey
-                .reading(settings.read.keys(&s.inputs.read_enabled));
             s.inputs.settings = Some(settings);
             s.inputs.saving = None;
             if saving == Some(Page::Polish) {
@@ -343,6 +316,9 @@ impl Lab {
             }
             cx.notify();
         });
+        if self.auto_hotkeys && !self.ensure_hook(cx) {
+            return;
+        }
         if let Some(page) = saving
             && self.session.stage() == Stage::Idle
         {
@@ -356,9 +332,6 @@ impl Lab {
                 },
                 cx,
             );
-        }
-        if std::mem::take(&mut self.start_hotkey) {
-            self.toggle_hotkey(cx);
         }
     }
     pub fn cancel_capture(&self, cx: &mut App) {
@@ -450,46 +423,6 @@ impl Lab {
                 })
             }
             Blur => self.leave_controls(cx)?,
-            ToggleReading(kind)
-                if idle
-                    && pane.page == Page::Reading
-                    && let Some(s) = &pane.settings =>
-            {
-                let mut active = pane.read_enabled.clone();
-                let message = if active.contains(&kind) {
-                    active.retain(|k| *k != kind);
-                    format!("已关闭{}热键", kind.label())
-                } else {
-                    if s.read.conflicts(kind, &s.binding) {
-                        self.status("听写和各朗读模式请使用不同热键", cx);
-                        return Ok(());
-                    }
-                    if s.read.engine.is_none() {
-                        self.status("请先选择朗读引擎", cx);
-                        return Ok(());
-                    }
-                    let Some(key) = s.read.key(kind) else {
-                        self.status("请先录制热键", cx);
-                        return Ok(());
-                    };
-                    active.push(kind);
-                    format!(
-                        "已启用{} · {} · 再按或 Esc 停止",
-                        kind.label(),
-                        hotkey::label(key)
-                    )
-                };
-                let keys = s.read.keys(&active);
-                if !keys.is_empty() && !self.ensure_hook(cx) {
-                    return Ok(());
-                }
-                self.hotkey.reading(keys);
-                self.shell.update(cx, |s, cx| {
-                    s.inputs.read_enabled = active;
-                    cx.notify();
-                });
-                self.status(message, cx);
-            }
             ListVoices(engine, translate)
                 if idle && pane.page == Page::Reading && pane.loading.is_none() =>
             {
@@ -538,7 +471,7 @@ impl Lab {
                 });
             }
             Capture(_) if pane.capture.is_some() => self.cancel_capture(cx),
-            Capture(which) if idle && pane.page.has_shortcuts() => {
+            Capture(which) if idle && pane.page.has_shortcuts() && pane.settings.is_some() => {
                 if !self.ensure_hook(cx) {
                     return Ok(());
                 }

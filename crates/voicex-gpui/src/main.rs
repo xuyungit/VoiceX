@@ -93,7 +93,6 @@ type Bus = async_channel::Sender<Event>;
 enum Event {
     Toggle,
     TestSpeech(PathBuf),
-    EnableHotkey,
     ReadSelection(tts::reading::ReadKind),
     ReadStarted(u64, reading::Started),
     ReadTick(u64),
@@ -167,7 +166,7 @@ struct Lab {
     streaming: Option<asr::Live>,
     style: Style,
     target: Option<(u32, usize)>,
-    start_hotkey: bool,
+    auto_hotkeys: bool,
     dictation_key: Option<session::DictationKey>,
     correction_failure: Option<voicex_core::llm::Failure>,
 }
@@ -489,7 +488,6 @@ impl Lab {
         match event {
             Event::Quit => {
                 self.hotkey.enable(false);
-                self.disable_reading_key(cx);
                 self.stop(id, cx)?;
                 self.session.quit();
                 if let Some(jobs) = &self.jobs {
@@ -558,7 +556,6 @@ impl Lab {
             }
             Event::Preview => self.start(Instant::now(), Source::Preview, cx)?,
             Event::Probe => self.start(Instant::now(), Source::Meter, cx)?,
-            Event::EnableHotkey => self.toggle_hotkey(cx),
             Event::ReadSelection(kind) => self.toggle_reading(kind, cx)?,
             Event::ReadStarted(seq, started) => self.read_tick(seq, Some(started), cx)?,
             Event::ReadTick(seq) if self.session.accepts(seq) => self.read_tick(seq, None, cx)?,
@@ -825,7 +822,6 @@ impl Lab {
                 self.cancel_capture(cx);
                 if !recovered {
                     self.hotkey.enable(false);
-                    self.disable_reading_key(cx);
                 }
                 if matches!(
                     self.session.stage(),
@@ -846,7 +842,6 @@ impl Lab {
                 self.cancel_capture(cx);
                 trace::mark(id, "hook_failed");
                 self.hotkey.enable(false);
-                self.disable_reading_key(cx);
                 self.hook_installed = false;
                 if matches!(
                     self.session.stage(),
@@ -1089,8 +1084,7 @@ fn main() -> anyhow::Result<()> {
             || (testing && hidden && std::env::var_os("LAB_TEST_POLISH_PORT").is_some()),
         "双击试验需要隐藏的测试实例和本地模拟服务"
     );
-    let start_hotkey =
-        (input_test && !double_tap_test) || (has("--dictate") && interactive && !testing);
+    let auto_hotkeys = interactive && (!testing || (input_test && !double_tap_test));
     let test_dir = testing.then(tempfile::tempdir).transpose()?;
     if let Some(dir) = &test_dir
         && let Some(port) = std::env::var_os("LAB_TEST_POLISH_PORT")
@@ -1294,7 +1288,7 @@ fn main() -> anyhow::Result<()> {
                     streaming: None,
                     style: Style::Enhanced,
                     target: None,
-                    start_hotkey,
+                    auto_hotkeys,
                     dictation_key: None,
                     correction_failure: None,
                 };

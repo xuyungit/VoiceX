@@ -26,18 +26,10 @@ impl Shell {
                 .map(hotkey::label)
                 .unwrap_or_else(|| "未设置".into())
         };
-        let active = pane.read_enabled.contains(&kind);
-        let toggle = self
-            .button(
-                format!("enable-{}", kind.as_str()),
-                if active {
-                    "关闭热键"
-                } else {
-                    "启用热键"
-                },
-                move || Event::Inputs(Action::ToggleReading(kind)),
-            )
-            .disabled(locked || binding.is_none());
+        let conflict = pane
+            .settings
+            .as_ref()
+            .is_some_and(|s| read.conflicts(kind, &s.binding));
         let reset = match kind {
             ReadKind::Read => binding == Some(&hotkey::Binding::default_read_selection()),
             ReadKind::Translate => binding == Some(&hotkey::Binding::default_translate_selection()),
@@ -72,11 +64,7 @@ impl Shell {
                     .ghost()
                     .disabled(locked || reset),
                 )
-                .child(if active {
-                    toggle.primary()
-                } else {
-                    toggle.secondary()
-                }),
+                .when(conflict, |row| row.child(hint(cx, "热键冲突"))),
         )
     }
 

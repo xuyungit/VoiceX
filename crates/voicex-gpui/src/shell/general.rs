@@ -32,7 +32,7 @@ impl Shell {
                 .child(label(
                     cx,
                     "登录时自动启动",
-                    "登录系统后在后台启动 VoiceX Lab，不打开主窗口。听写热键仍需手动启用。",
+                    "登录系统后在后台启动 VoiceX Lab，不打开主窗口。",
                 ))
                 .child(toggle),
         );

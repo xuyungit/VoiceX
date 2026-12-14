@@ -339,21 +339,6 @@ impl Shell {
         )
     }
 
-    fn hotkey_toggle(&self) -> Button {
-        self.button(
-            "toggle-hotkey",
-            if self.hotkey {
-                "关闭听写热键"
-            } else {
-                "启用听写热键"
-            },
-            || Event::EnableHotkey,
-        )
-        .disabled(
-            self.stage != Stage::Idle || self.inputs.blocked() || self.inputs.settings.is_none(),
-        )
-    }
-
     fn header(&self, cx: &mut Context<Self>) -> Div {
         let page = self.inputs.page;
         let busy = self.stage != Stage::Idle;
@@ -376,7 +361,6 @@ impl Shell {
                     .font_weight(FontWeight::BOLD)
                     .child(page.title()),
             )
-            .when(page == Page::Input, |d| d.child(self.hotkey_toggle()))
             .when(page == Page::Polish && self.polish_form.is_some(), |d| {
                 d.child(self.save_polish(cx))
             })
@@ -421,8 +405,7 @@ impl Shell {
                 .child(div().flex().items_center().gap_2()
                     .child(title("听写热键"))
                     .child(div().px_2().py_1().rounded_md().bg(cx.theme().muted).child(self.inputs.label()))
-                    .child(hint(cx,status)))
-                .child(self.hotkey_toggle()))
+                    .child(hint(cx,status))))
             .child(hint(cx,"按住说话，或点按开始、再按结束。热键听写会输入到当前光标处，按钮听写只存历史。"))
             .child(div().h(px(1.)).bg(cx.theme().border))
             .child(line().child(title(name)).child(hint(cx,model)))

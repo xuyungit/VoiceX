@@ -64,16 +64,13 @@ impl Default for Hotkey {
 }
 
 enum Control {
-    Bind(Binding),
-    Reading(Vec<(ReadKind, Binding)>),
+    Bind(Binding, Vec<(ReadKind, Binding)>),
     Capture(Option<u64>),
 }
 impl Hotkey {
-    pub fn bind(&self, binding: Binding) {
-        let _ = self.control.0.send(Control::Bind(binding));
-    }
-    pub fn reading(&self, key: Vec<(ReadKind, Binding)>) {
-        let _ = self.control.0.send(Control::Reading(key));
+    pub fn bind(&self, dictation: Binding, reading: Vec<(ReadKind, Binding)>) {
+        // One key event must see one complete settings revision.
+        let _ = self.control.0.send(Control::Bind(dictation, reading));
     }
     pub fn capture(&self, request: Option<u64>) {
         let _ = self.control.0.send(Control::Capture(request));
@@ -147,7 +144,7 @@ struct Keys {
     binding: Binding,
     reading: Vec<(ReadKind, Binding)>,
     // Retain ownership through repeat and release, even if modifiers,
-    // the binding or the enabled switch have changed in the meantime.
+    // the binding or listener state have changed in the meantime.
     held: HashMap<Key, Owner>,
     active: Option<Key>,
     capture: Option<u64>,
@@ -190,8 +187,10 @@ impl Keys {
     }
     fn apply(&mut self, control: Control) {
         match control {
-            Control::Bind(binding) => self.binding = binding,
-            Control::Reading(binding) => self.reading = binding,
+            Control::Bind(binding, reading) => {
+                self.binding = binding;
+                self.reading = reading;
+            }
             Control::Capture(id) => {
                 self.capture = id;
                 self.candidate = None;
@@ -262,7 +261,7 @@ impl Keys {
                 self.candidate = sample.map(|s| s.to_config());
                 Swallow
             }
-        } else if !enabled && self.reading.is_empty() {
+        } else if !enabled {
             Pass
         } else if key == Key::Escape {
             if cancellable || self.active.is_some() {
@@ -270,7 +269,7 @@ impl Keys {
             } else {
                 Pass
             }
-        } else if enabled && self.active.is_none() && matches(&self.binding) {
+        } else if self.active.is_none() && matches(&self.binding) {
             self.active = Some(key);
             Start
         } else if let Some((kind, _)) = self.reading.iter().find(|(_, k)| matches(k)) {
@@ -404,45 +403,73 @@ mod tests {
     use super::{Action::*, *};
     use rdev::{EventType::*, Key::*};
     #[test]
-    fn reading_owns_one_press_independently_of_dictation() {
+    fn disabled_listener_passes_all_keys_and_rebinding_preserves_held_keys() {
         let mut keys = Keys::default();
         let mods = ModifierState::default();
         let read = snapshot(F9, &mods).unwrap().to_config();
-        keys.apply(Control::Reading(vec![(ReadKind::Read, read)]));
+        keys.apply(Control::Bind(
+            default_binding(),
+            vec![(ReadKind::Read, read)],
+        ));
         assert_eq!(keys.route(KeyPress(F8), &mods, false, false), Pass);
         assert_eq!(keys.route(KeyRelease(F8), &mods, false, false), Pass);
+        assert_eq!(keys.route(KeyPress(F9), &mods, false, false), Pass);
+        assert_eq!(keys.route(KeyRelease(F9), &mods, false, false), Pass);
         assert_eq!(
-            keys.route(KeyPress(F9), &mods, false, false),
+            keys.route(KeyPress(F9), &mods, true, false),
             Read(ReadKind::Read)
         );
         assert_eq!(keys.route(KeyPress(F9), &mods, false, true), Swallow);
-        assert_eq!(keys.route(KeyPress(Escape), &mods, false, true), Cancel);
+        assert_eq!(keys.route(KeyPress(Escape), &mods, true, true), Cancel);
         assert_eq!(keys.route(KeyRelease(Escape), &mods, false, false), Swallow);
-        keys.apply(Control::Reading(vec![]));
+        keys.apply(Control::Bind(default_binding(), vec![]));
         assert_eq!(keys.route(KeyRelease(F9), &mods, true, false), Swallow);
         assert_eq!(keys.route(KeyPress(F9), &mods, true, false), Pass);
     }
 
     #[test]
-    fn three_reading_shortcuts_keep_their_own_mode_and_swallow_repeats() {
+    fn saved_shortcuts_take_effect_together_and_clear_without_a_restart() {
+        use crate::{inputs::Settings, reading::Engine};
+        use voicex_core::settings::AppSettings;
+
         let mut keys = Keys::default();
         let mods = ModifierState::default();
-        let pairs = [
+        let stored = |key| Some(snapshot(key, &mods).unwrap().to_config().to_storage());
+        let mut saved = AppSettings {
+            hotkey_config: stored(F7),
+            tts_provider_type: Engine::Edge.id().into(),
+            tts_hotkey_config: stored(F9),
+            tts_translate_hotkey_config: stored(F10),
+            tts_summary_hotkey_config: stored(F11),
+            ..Default::default()
+        };
+        let gate = Hotkey::default();
+        let update = |keys: &mut Keys, saved: &AppSettings, reading| {
+            Settings::try_from(saved)
+                .unwrap()
+                .bind_hotkeys(&gate, reading);
+            keys.apply(gate.control.1.try_recv().unwrap());
+            assert!(gate.control.1.is_empty());
+        };
+        update(&mut keys, &saved, true);
+        assert_eq!(keys.route(KeyPress(F8), &mods, true, false), Pass);
+        assert_eq!(keys.route(KeyPress(F7), &mods, true, false), Start);
+        assert_eq!(keys.route(KeyRelease(F7), &mods, true, true), Finish);
+        for (key, kind) in [
             (F9, ReadKind::Read),
             (F10, ReadKind::Translate),
             (F11, ReadKind::Summary),
-        ];
-        keys.apply(Control::Reading(
-            pairs
-                .iter()
-                .map(|&(key, kind)| (kind, snapshot(key, &mods).unwrap().to_config()))
-                .collect(),
-        ));
-        for (key, kind) in pairs {
+        ] {
             assert_eq!(keys.route(KeyPress(key), &mods, true, false), Read(kind));
             assert_eq!(keys.route(KeyPress(key), &mods, true, true), Swallow);
             assert_eq!(keys.route(KeyRelease(key), &mods, true, true), Swallow);
         }
+        saved.tts_summary_hotkey_config = None;
+        update(&mut keys, &saved, true);
+        assert_eq!(keys.route(KeyPress(F11), &mods, true, false), Pass);
+        update(&mut keys, &saved, false);
+        assert_eq!(keys.route(KeyPress(F9), &mods, true, false), Pass);
+        assert_eq!(keys.route(KeyPress(F7), &mods, true, false), Start);
     }
     #[test]
     fn default_read_chord_releases_without_finishing_dictation() {
@@ -454,10 +481,10 @@ mod tests {
             ..Default::default()
         };
         let none = ModifierState::default();
-        keys.apply(Control::Reading(vec![(
-            ReadKind::Read,
-            Binding::default_read_selection(),
-        )]));
+        keys.apply(Control::Bind(
+            default_binding(),
+            vec![(ReadKind::Read, Binding::default_read_selection())],
+        ));
         assert_eq!(
             keys.route(KeyPress(KeyR), &mods, true, false),
             Read(ReadKind::Read)
@@ -477,10 +504,10 @@ mod tests {
     #[test]
     fn overlapping_bindings_cannot_divert_an_active_dictation_key_to_reading() {
         let mut keys = Keys::default();
-        keys.apply(Control::Reading(vec![(
-            ReadKind::Summary,
-            keys.binding.clone(),
-        )]));
+        keys.apply(Control::Bind(
+            default_binding(),
+            vec![(ReadKind::Summary, keys.binding.clone())],
+        ));
         let mods = ModifierState::default();
         assert_eq!(keys.route(KeyPress(F8), &mods, true, false), Start);
         assert_eq!(keys.route(KeyPress(F8), &mods, true, true), Swallow);
@@ -527,7 +554,7 @@ mod tests {
             panic!()
         };
         assert_eq!(config.to_storage(), "311|4096|0");
-        keys.apply(Control::Bind(config));
+        keys.apply(Control::Bind(config, vec![]));
         assert_eq!(keys.route(KeyRelease(Num7), &none, true, false), Swallow);
         assert_eq!(keys.route(KeyPress(F8), &none, true, false), Pass);
         assert_eq!(keys.route(KeyPress(Num7), &ctrl, true, false), Start);
@@ -648,7 +675,7 @@ mod tests {
             panic!()
         };
         assert_eq!(binding.to_storage(), "60|0|0");
-        keys.apply(Control::Bind(binding));
+        keys.apply(Control::Bind(binding, vec![]));
         assert_eq!(keys.route(KeyPress(ShiftLeft), &mods, true, false), Pass);
         assert_eq!(keys.route(KeyRelease(ShiftLeft), &mods, true, false), Pass);
         assert_eq!(keys.route(KeyPress(ShiftRight), &mods, true, false), Start);

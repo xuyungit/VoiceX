@@ -127,10 +127,10 @@ impl Preferences {
         }
     }
 
-    pub fn keys(&self, enabled: &[ReadKind]) -> Vec<(ReadKind, Binding)> {
+    pub fn keys(&self, dictation: &Binding) -> Vec<(ReadKind, Binding)> {
         KINDS
             .into_iter()
-            .filter(|kind| enabled.contains(kind))
+            .filter(|kind| self.engine.is_some() && !self.conflicts(*kind, dictation))
             .filter_map(|kind| Some((kind, self.key(kind)?.clone())))
             .collect()
     }
@@ -377,7 +377,7 @@ impl Reader {
 impl Lab {
     pub fn toggle_reading(&mut self, kind: ReadKind, cx: &mut App) -> anyhow::Result<()> {
         let pane = &self.shell.read(cx).inputs;
-        if !pane.read_enabled.contains(&kind) {
+        if !self.hotkey.enabled() {
             return Ok(());
         }
         let stage = self.session.stage();
@@ -393,6 +393,9 @@ impl Lab {
             return Ok(());
         };
         let prefs = &settings.read;
+        if prefs.key(kind).is_none() || prefs.conflicts(kind, &settings.binding) {
+            return Ok(());
+        }
         let Some(engine) = prefs.engine else {
             self.status("请先选择朗读引擎", cx);
             return Ok(());
@@ -538,12 +541,20 @@ mod tests {
     #[test]
     fn a_saved_conflict_blocks_only_the_lower_priority_shortcut() {
         let mut prefs = Preferences::from_settings(&AppSettings::default()).unwrap();
+        prefs.engine = Some(Engine::Edge);
         prefs.summary = Some(prefs.translate.clone());
         let dictation = crate::hotkey::default_binding();
         assert!(prefs.conflicts(ReadKind::Summary, &dictation));
         assert!(!prefs.conflicts(ReadKind::Read, &dictation));
         assert!(!prefs.conflicts(ReadKind::Translate, &dictation));
         assert!(prefs.conflicts(ReadKind::Read, &prefs.binding));
+        assert_eq!(
+            prefs.keys(&dictation),
+            [
+                (ReadKind::Read, prefs.binding),
+                (ReadKind::Translate, prefs.translate)
+            ]
+        );
     }
 
     #[test]

@@ -59,7 +59,8 @@ async function check(translation, fail) {
     assert(requests[0].body.messages.at(-1).content.includes(original))
     const dir = join(home, mac ? 'Library/Application Support' : '', 'com.voicex.gpui-lab')
     const trace = readFileSync(join(dir, readdirSync(dir).find(n => n.endsWith('.tsv'))), 'utf8')
-    assert(![original, polished, 'test-only', 'input_sent', 'device rate'].some(t => trace.includes(t)))
+    assert(![original, polished, 'test-only', 'input_sent', 'device rate',
+      'hotkey_bindings ', 'exclusive_hotkey true'].some(t => trace.includes(t)))
     const rows = trace.split(/\r?\n/).map(line => line.split('\t'))
     let index = -1
     const next = re => {

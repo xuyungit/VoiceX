@@ -500,6 +500,7 @@ mod tests {
         assert_eq!(input.binding, chord);
         assert_eq!(input.read.binding, read);
         assert_eq!(input.read.key(ReadKind::Summary), Some(&summary));
+        assert_eq!(input.read.keys(&input.binding).len(), 3);
         assert_eq!(input.read.detail, Detail::Detailed);
         assert_eq!(input.read.target, "ja");
         assert_eq!(
