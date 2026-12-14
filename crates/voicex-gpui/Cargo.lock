@@ -8871,7 +8871,7 @@ dependencies = [
 
 [[package]]
 name = "voicex-gpui"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -8936,6 +8936,7 @@ dependencies = [
  "urlencoding",
  "uuid",
  "voicex-core",
+ "voicex-sync-protocol",
  "windows 0.62.2",
  "windows-sys 0.59.0",
 ]

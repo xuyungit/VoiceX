@@ -49,6 +49,8 @@ impl Draft {
 impl Shell {
     fn draft_mut(&mut self, page: Page) -> Option<&mut Draft> {
         match page {
+            Page::Dictionary => self.dictionary.as_mut().map(|f| &mut f.save),
+            Page::Rules => self.rules.as_mut().map(|f| &mut f.save),
             Page::Recognition => self.asr_form.as_mut().map(|f| &mut f.save),
             Page::Polish => self.polish_form.as_mut().map(|f| &mut f.save),
             _ => None,
@@ -56,6 +58,8 @@ impl Shell {
     }
     pub(super) fn save_error(&self, page: Page) -> Option<&str> {
         match page {
+            Page::Dictionary => self.dictionary.as_ref()?.save.error.as_deref(),
+            Page::Rules => self.rules.as_ref()?.save.error.as_deref(),
             Page::Recognition => self.asr_form.as_ref()?.save.error.as_deref(),
             Page::Polish => self.polish_form.as_ref()?.save.error.as_deref(),
             _ => None,
@@ -88,6 +92,8 @@ impl Shell {
             return None;
         }
         match page {
+            Page::Dictionary => Some(Edit::Dictionary(self.dictionary.as_ref()?.words.clone())),
+            Page::Rules => Some(Edit::Rules(self.rules.as_ref()?.change(cx))),
             Page::Recognition => Some(Edit::Asr(self.asr_form.as_ref()?.change(cx))),
             Page::Polish => Some(Edit::Polish(Box::new(
                 self.polish_form.as_ref()?.change(cx),
@@ -102,6 +108,10 @@ impl Shell {
     }
     pub(crate) fn leave_form(&mut self, page: Page) {
         match page {
+            Page::Dictionary if self.dictionary.as_ref().is_some_and(|f| f.save.clean()) => {
+                self.dictionary = None
+            }
+            Page::Rules if self.rules.as_ref().is_some_and(|f| f.save.clean()) => self.rules = None,
             Page::Recognition => {
                 if let Some(f) = &mut self.asr_form {
                     f.leave();

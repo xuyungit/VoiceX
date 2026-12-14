@@ -39,7 +39,9 @@ pub use dictation::{
     active_custom_endpoint, build_llm_config_for_key, build_llm_config_from_settings,
     settings_for_llm_key,
 };
-pub use provider_test::{probe_provider, probe_provider_with_error, LlmProviderProbeResult, ProbeError};
+pub use provider_test::{
+    probe_provider, probe_provider_with_error, LlmProviderProbeResult, ProbeError,
+};
 pub use reasoning::{plan as reasoning_plan, supported_efforts, ReasoningChoice, ReasoningSource};
 pub use timeout::correction_timeout_for_text;
 
@@ -162,6 +164,12 @@ impl Polisher {
             runtime: None,
             pool: None,
         }
+    }
+
+    /// Refresh only after the settings transaction succeeds. Keep the current
+    /// runtime and HTTP pool, and leave compilation off the dictation path.
+    pub fn update_rules(&mut self, rules: &[ReplacementRule]) {
+        self.rules = PostProcessingService::compile_rules(rules);
     }
 
     fn connection(&mut self, id: u64, config: &LLMConfig) -> Result<(&Runtime, Client), Failure> {

@@ -19,9 +19,11 @@ use voicex_core::{
 };
 mod autosave;
 mod detail;
+mod dictionary;
 mod general;
 mod history;
 mod insights;
+mod rules;
 pub use history::View;
 mod icons;
 mod inputs;
@@ -34,6 +36,8 @@ mod voices;
 mod workspace;
 pub use workspace::Page;
 pub struct Shell {
+    dictionary: Option<dictionary::Form>,
+    rules: Option<rules::Form>,
     pub polish_form: Option<polish::Form>,
     pub double_tap: Option<gpui_kit::Entity<gpui_kit::component::input::InputState>>,
     pub voice_pickers: Option<voices::Pickers>,
@@ -61,6 +65,8 @@ impl Shell {
         Self {
             general: Default::default(),
             inputs: Default::default(),
+            dictionary: None,
+            rules: None,
             polish_form: None,
             voice_pickers: None,
             asr_form: None,

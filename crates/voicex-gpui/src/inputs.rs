@@ -20,7 +20,7 @@ use gpui_kit::App;
 use std::time::Instant;
 use voicex_core::{
     dictation::{Source, Stage},
-    settings::AppSettings,
+    settings::{AppSettings, ReplacementRule},
 };
 
 /// Blank edits retain the saved interval. Use the production input range.
@@ -32,7 +32,67 @@ fn bound_window(ms: u32) -> u32 {
     ms.clamp(250, 700)
 }
 
+#[derive(Clone)]
+pub struct TextRules {
+    pub trailing: bool,
+    pub threshold: String,
+    pub blank_lines: bool,
+    pub rules: Vec<ReplacementRule>,
+}
+impl From<&AppSettings> for TextRules {
+    fn from(s: &AppSettings) -> Self {
+        Self {
+            trailing: s.remove_trailing_punctuation,
+            threshold: s.short_sentence_threshold.to_string(),
+            blank_lines: s.remove_blank_lines,
+            rules: s.replacement_rules.clone(),
+        }
+    }
+}
+impl TextRules {
+    fn apply(mut self, settings: &mut AppSettings) -> Result<(), String> {
+        let threshold = if self.trailing {
+            self.threshold
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|v| (1..=100).contains(v))
+                .ok_or("短句阈值应为 1 到 100 之间的整数")?
+        } else {
+            settings.short_sentence_threshold
+        };
+        // Picking a mode before typing must not publish an empty pattern.
+        // Existing entries remain until the user explicitly removes them.
+        self.rules.retain(|rule| {
+            !rule.keyword.is_empty()
+                || !rule.replacement.is_empty()
+                || settings
+                    .replacement_rules
+                    .iter()
+                    .any(|saved| saved.id == rule.id)
+        });
+        for (n, rule) in self.rules.iter().enumerate() {
+            if !rule.enabled || settings.replacement_rules.get(n) == Some(rule) {
+                continue;
+            }
+            if rule.keyword.is_empty() {
+                return Err(format!("请填写第 {} 条规则的关键词，或删除此规则", n + 1));
+            }
+            if rule.match_mode == "regex" && regex::Regex::new(&rule.keyword).is_err() {
+                return Err(format!("第 {} 条规则的正则表达式无效", n + 1));
+            }
+        }
+        settings.remove_trailing_punctuation = self.trailing;
+        settings.short_sentence_threshold = threshold;
+        settings.remove_blank_lines = self.blank_lines;
+        settings.replacement_rules = self.rules;
+        Ok(())
+    }
+}
+
 pub struct Settings {
+    pub words: Vec<String>,
+    pub text_rules: TextRules,
     pub appearance: Appearance,
     pub asr: crate::asr::Preferences,
     pub timing: Timing,
@@ -64,6 +124,8 @@ impl TryFrom<&AppSettings> for Settings {
                 .ok_or("无法读取听写热键，请恢复 F8")?,
         };
         Ok(Self {
+            words: crate::asr::dictionary_entries(&value.dictionary_text),
+            text_rules: value.into(),
             appearance: Appearance::from_setting(&value.ui_theme),
             read: Preferences::from_settings(value)?,
             asr: value.into(),
@@ -89,6 +151,8 @@ pub enum Shortcut {
 
 #[derive(Clone)]
 pub enum Edit {
+    Dictionary(Vec<String>),
+    Rules(TextRules),
     Theme(Appearance),
     Hotkey(Shortcut, Option<Binding>),
     Provider(Engine),
@@ -132,6 +196,8 @@ impl Edit {
                     return Err("听写和各朗读模式请使用不同热键".into());
                 }
             }
+            Self::Dictionary(words) => settings.dictionary_text = words.join("\n"),
+            Self::Rules(text) => text.apply(settings)?,
             Self::Theme(theme) => settings.ui_theme = theme.key().into(),
             Self::Asr(change) => change.apply(settings)?,
             Self::Provider(engine) => settings.tts_provider_type = engine.id().into(),
@@ -189,6 +255,8 @@ enum Write {
 impl Edit {
     fn write(&self, page: Page) -> Write {
         match self {
+            Self::Dictionary(_) => Write::Form(Page::Dictionary),
+            Self::Rules(_) => Write::Form(Page::Rules),
             Self::Asr(_) => Write::Form(Page::Recognition),
             Self::Polish(_) => Write::Form(Page::Polish),
             Self::Theme(_) => Write::Control(Page::General),
@@ -519,7 +587,7 @@ impl Lab {
             }
             Save(edit)
                 if pane.settings.is_some()
-                    && (idle || matches!(edit, Edit::Asr(_) | Edit::Polish(_))) =>
+                    && (idle || matches!(edit.write(pane.page), Write::Form(_))) =>
             {
                 if let Some(jobs) = &self.jobs {
                     let write = edit.write(pane.page);
@@ -556,6 +624,39 @@ impl Lab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_new_patterns_never_match_or_erase_saved_rules() {
+        let mut settings = AppSettings::default();
+        let mut text = TextRules::from(&settings);
+        text.rules.push(ReplacementRule {
+            id: "stable".into(),
+            keyword: String::new(),
+            replacement: String::new(),
+            match_mode: "regex".into(),
+            enabled: true,
+        });
+        text.clone().apply(&mut settings).unwrap();
+        assert!(settings.replacement_rules.is_empty());
+        text.rules[0].keyword = "remove".into();
+        text.clone().apply(&mut settings).unwrap();
+        text.rules[0].keyword.clear();
+        assert!(text.apply(&mut settings).is_err());
+        assert_eq!(settings.replacement_rules[0].keyword, "remove");
+    }
+
+    #[test]
+    fn hidden_threshold_does_not_block_disabling_punctuation_removal() {
+        let mut settings = AppSettings::default();
+        let saved = settings.short_sentence_threshold;
+        let mut text = TextRules::from(&settings);
+        text.threshold = "101".into();
+        assert!(text.clone().apply(&mut settings).is_err());
+        text.trailing = false;
+        text.apply(&mut settings).unwrap();
+        assert!(!settings.remove_trailing_punctuation);
+        assert_eq!(settings.short_sentence_threshold, saved);
+    }
 
     #[test]
     fn form_writes_allow_navigation_without_unlocking_other_controls() {

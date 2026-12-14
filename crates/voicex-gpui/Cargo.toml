@@ -1,6 +1,6 @@
 [package]
 name = "voicex-gpui"
-version = "0.20.0"
+version = "0.21.0"
 edition = "2024"
 
 [build-dependencies]
@@ -8,6 +8,7 @@ tonic-prost-build = "0.14"
 protoc-bin-vendored = "3"
 
 [dev-dependencies]
+voicex-sync-protocol = { path = "../../sync-protocol" }
 tokio = { version = "1", features = ["test-util"] }
 
 [target.'cfg(not(target_os = "windows"))'.dependencies]

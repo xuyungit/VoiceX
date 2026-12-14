@@ -1353,7 +1353,9 @@ fn main() -> anyhow::Result<()> {
                             && (s.inputs.page.has_shortcuts()
                                 || matches!(
                                     s.inputs.page,
-                                    shell::Page::Polish | shell::Page::Recognition
+                                    shell::Page::Polish
+                                        | shell::Page::Recognition
+                                        | shell::Page::Rules
                                 ))
                         {
                             let _ = s.bus.try_send(Event::Inputs(inputs::Action::Blur));

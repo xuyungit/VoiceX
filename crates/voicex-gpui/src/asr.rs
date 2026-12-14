@@ -109,6 +109,10 @@ pub struct Options {
     pub silence: u32,
     pub heartbeat: bool,
 }
+pub fn dictionary_entries(text: &str) -> Vec<String> {
+    config::dictionary_words(text, true)
+}
+
 fn dictionary_enabled(s: &AppSettings, provider: &str) -> bool {
     config::dictionary_preference(s, provider).unwrap_or(false)
 }

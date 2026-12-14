@@ -9,6 +9,8 @@ use crate::{
 pub enum Page {
     #[default]
     Overview,
+    Dictionary,
+    Rules,
     History,
     General,
     Recognition,
@@ -27,6 +29,8 @@ impl Page {
     fn title(self) -> &'static str {
         match self {
             Self::Overview => "概览",
+            Self::Dictionary => "热词",
+            Self::Rules => "文本规则",
             Self::History => "历史",
             Self::General => "通用",
             Self::Recognition => "ASR",
@@ -238,7 +242,7 @@ impl Shell {
                     .gap(px(1.))
                     .tab_group()
                     .child(item(Page::Overview, icons::CHART))
-                    .child(self.nav_item("热词", None, icons::BOOK, cx))
+                    .child(item(Page::Dictionary, icons::BOOK))
                     .child(item(Page::History, icons::HISTORY))
                     .child(
                         hint(cx, "设置")
@@ -253,7 +257,7 @@ impl Shell {
                     .child(item(Page::Input, icons::KEYBOARD))
                     .child(item(Page::Reading, icons::SPEAKER))
                     .child(self.nav_item("同步", None, icons::SYNC, cx))
-                    .child(self.nav_item("文本规则", None, icons::WAND, cx))
+                    .child(item(Page::Rules, icons::WAND))
                     .child(
                         div()
                             .mx(px(10.))
@@ -374,7 +378,13 @@ impl Shell {
                 div()
                     .text_size(px(20.))
                     .font_weight(FontWeight::BOLD)
-                    .child(page.title()),
+                    .child(page.title())
+                    .when(page == Page::Dictionary, |d| {
+                        d.flex().items_baseline().gap_2().child(
+                            hint(cx, format!("{} 项", self.word_count()))
+                                .font_weight(FontWeight::NORMAL),
+                        )
+                    }),
             )
             .when(page == Page::Overview, |d| d.child(self.overview_tabs(cx)))
             .when(page == Page::Lab, |d| {
@@ -488,6 +498,8 @@ impl Shell {
             Page::About => self.about(cx),
             Page::Lab => self.lab(cx),
             _ if self.inputs.settings.is_none() => hint(cx, "正在读取设置…"),
+            Page::Dictionary => self.dictionary_section(locked, w, cx),
+            Page::Rules => self.rules_section(locked, w, cx),
             Page::Recognition => self.recognition_section(locked, w, cx),
             Page::Input => column
                 .child(self.hotkey_section(locked, w, cx))

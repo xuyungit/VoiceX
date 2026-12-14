@@ -284,6 +284,11 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                             .save_settings_from_base(&current, None)
                             .map_err(|e| e.to_string())?;
                         let inputs = inputs::Settings::try_from(&saved)?;
+                        if let (Ok(previous), Some(engine)) = (&prefs, &mut polisher)
+                            && previous.replacement_rules != saved.replacement_rules
+                        {
+                            engine.update_rules(&saved.replacement_rules);
+                        }
                         prefs = Ok(saved);
                         Ok(inputs)
                     });
@@ -426,6 +431,162 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "stream-integration")]
+    #[test]
+    fn saved_text_rules_affect_the_next_utterance_and_failed_edits_leave_them_intact() {
+        use crate::inputs::Edit;
+        use voicex_core::settings::ReplacementRule;
+        let root = tempfile::tempdir().unwrap();
+        let (bus, events) = async_channel::unbounded();
+        let jobs = worker(bus, root.path().into(), PathBuf::new());
+        let next = || events.recv_blocking().unwrap();
+        let Event::InputSaved(Ok(initial)) = next() else {
+            panic!()
+        };
+        assert!(matches!(next(), Event::History(_)));
+        let mut settings = initial.text_rules;
+        settings.trailing = true;
+        settings.threshold = "3".into();
+        settings.blank_lines = true;
+        settings.rules = vec![
+            ReplacementRule {
+                id: "first".into(),
+                keyword: "语音".into(),
+                replacement: "vx1".into(),
+                match_mode: "exact".into(),
+                enabled: true,
+            },
+            ReplacementRule {
+                id: "second".into(),
+                keyword: "VX".into(),
+                replacement: "VoiceX".into(),
+                match_mode: "contains".into(),
+                enabled: true,
+            },
+            ReplacementRule {
+                id: "third".into(),
+                keyword: "([0-9])".into(),
+                replacement: "\n\n第 $1 行".into(),
+                match_mode: "regex".into(),
+                enabled: true,
+            },
+        ];
+        let submit = |settings| jobs.send(Job::SetInput(Edit::Rules(settings))).unwrap();
+        let recognize = |id| {
+            jobs.send(Job::Recognize(
+                Turn {
+                    id,
+                    cancel: Cancel::default(),
+                    intent: crate::ProcessingIntent::Assistant,
+                },
+                Input::Cloud {
+                    text: "语音。".into(),
+                    model: "fixture".into(),
+                    duration_ms: 250,
+                },
+            ))
+            .unwrap();
+            let Event::Recognized(_, row, None) = next() else {
+                panic!("missing result")
+            };
+            assert_eq!(row.original_text.as_deref(), Some("语音。"));
+            row.text
+        };
+        submit(settings.clone());
+        assert!(matches!(next(), Event::InputSaved(Ok(_))));
+        assert_eq!(recognize(1), "VoiceX\n第 1 行");
+        let mut invalid = settings.clone();
+        invalid.rules[2].keyword = "[".into();
+        submit(invalid);
+        assert!(matches!(next(), Event::InputSaved(Err(_))));
+        assert_eq!(recognize(2), "VoiceX\n第 1 行");
+        settings.rules[1].enabled = false;
+        settings.rules.pop();
+        submit(settings.clone());
+        assert!(matches!(next(), Event::InputSaved(Ok(_))));
+        assert_eq!(recognize(3), "vx1");
+        settings.rules.clear();
+        submit(settings);
+        assert!(matches!(next(), Event::InputSaved(Ok(_))));
+        assert_eq!(recognize(4), "语音");
+        jobs.send(Job::Quit).unwrap();
+        assert!(matches!(next(), Event::DictationReleased));
+    }
+
+    #[cfg(feature = "stream-integration")]
+    #[test]
+    fn dictionary_and_rule_edits_survive_reopen_and_queue_local_knowledge_changes() {
+        use crate::inputs::Edit;
+        use voicex_core::{
+            settings::ReplacementRule,
+            sync_v2::{knowledge, store},
+        };
+        use voicex_sync_protocol::SyncDomain;
+        let root = tempfile::tempdir().unwrap();
+        let db = open_lab(root.path()).unwrap();
+        let c = db.connection();
+        store::upsert_sync_space_tx(
+            c,
+            "lab",
+            "selfhost",
+            "https://sync.invalid",
+            "test",
+            "test",
+            "test",
+            true,
+            true,
+            Some("fixture"),
+            true,
+        )
+        .unwrap();
+        for d in [SyncDomain::Dictionary, SyncDomain::Rules] {
+            knowledge::set_enabled(c, "lab", d, true).unwrap();
+        }
+        db.close().unwrap();
+        let (bus, events) = async_channel::unbounded();
+        let jobs = worker(bus, root.path().into(), PathBuf::new());
+        let next = || events.recv_blocking().unwrap();
+        let Event::InputSaved(Ok(initial)) = next() else {
+            panic!()
+        };
+        assert!(matches!(next(), Event::History(_)));
+        let mut rules = initial.text_rules;
+        rules.rules.push(ReplacementRule {
+            id: "stable".into(),
+            keyword: "未识别".into(),
+            replacement: "VoiceX".into(),
+            enabled: true,
+            match_mode: "contains".into(),
+        });
+        for edit in [
+            Edit::Dictionary(vec!["语音".into(), "VoiceX".into()]),
+            Edit::Rules(rules.clone()),
+            Edit::Dictionary(vec!["VoiceX".into()]),
+        ] {
+            jobs.send(Job::SetInput(edit)).unwrap();
+        }
+        for _ in 0..3 {
+            assert!(matches!(next(), Event::InputSaved(Ok(_))));
+        }
+        jobs.send(Job::Quit).unwrap();
+        assert!(matches!(next(), Event::DictationReleased));
+        let db = open_lab(root.path()).unwrap();
+        let saved = db.get_settings().unwrap();
+        assert_eq!(saved.dictionary_text, "VoiceX");
+        assert_eq!(saved.replacement_rules, rules.rules);
+        assert_eq!(crate::asr::AsrConfig::from(&saved).hotwords, ["VoiceX"]);
+        let count: i64 = db
+            .connection()
+            .query_row(
+                "SELECT count(*) FROM sync_outbox_ops WHERE op_type='knowledge.change'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 4);
+        db.close().unwrap();
+    }
 
     #[cfg(feature = "stream-integration")]
     #[test]

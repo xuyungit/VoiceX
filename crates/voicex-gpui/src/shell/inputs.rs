@@ -601,7 +601,13 @@ fn dropdown_frame(cx: &App, width: f32, disabled: bool) -> Div {
             d.hover(|s| s.border_color(cx.theme().primary))
         })
 }
-fn dropdown(cx: &App, id: &'static str, width: f32, title: String, disabled: bool) -> Button {
+fn dropdown(
+    cx: &App,
+    id: impl Into<gpui_kit::ElementId>,
+    width: f32,
+    title: String,
+    disabled: bool,
+) -> Button {
     Button::new(id)
         .ghost()
         .compact()
@@ -637,6 +643,21 @@ pub(super) fn selection<T: Clone + PartialEq + 'static, I: IntoIterator<Item = (
     change: fn(&mut Shell, T, &mut Window, &mut Context<Shell>),
     cx: &Context<Shell>,
 ) -> impl IntoElement + use<T, I> {
+    selection_sized(id.into(), FIELD_WIDTH, disabled, choices, value, change, cx)
+}
+
+pub(super) fn selection_sized<
+    T: Clone + PartialEq + 'static,
+    I: IntoIterator<Item = (String, T)>,
+>(
+    id: gpui_kit::ElementId,
+    width: f32,
+    disabled: bool,
+    choices: I,
+    value: T,
+    change: fn(&mut Shell, T, &mut Window, &mut Context<Shell>),
+    cx: &Context<Shell>,
+) -> impl IntoElement + use<T, I> {
     let options: Vec<_> = choices.into_iter().collect();
     let title = options
         .iter()
@@ -644,8 +665,8 @@ pub(super) fn selection<T: Clone + PartialEq + 'static, I: IntoIterator<Item = (
         .map(|(label, _)| label.clone())
         .unwrap_or_default();
     let shell = cx.entity().downgrade();
-    dropdown_frame(cx, FIELD_WIDTH, disabled).child(
-        dropdown(cx, id, FIELD_WIDTH, title, disabled).dropdown_menu_with_anchor(
+    dropdown_frame(cx, width, disabled).child(
+        dropdown(cx, id, width, title, disabled).dropdown_menu_with_anchor(
             gpui_kit::Anchor::TopRight,
             move |mut menu, _, _| {
                 for (label, v) in &options {
@@ -665,7 +686,7 @@ pub(super) fn selection<T: Clone + PartialEq + 'static, I: IntoIterator<Item = (
                         },
                     ));
                 }
-                menu.scrollable(true).max_h(px(280.)).min_w(px(FIELD_WIDTH))
+                menu.scrollable(true).max_h(px(280.)).min_w(px(width))
             },
         ),
     )
