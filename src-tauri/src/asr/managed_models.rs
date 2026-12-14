@@ -7,7 +7,6 @@ use std::{
     path::{Path, PathBuf},
     sync::OnceLock,
 };
-use tauri::{AppHandle, Manager};
 
 pub use super::model_manager::{Engine, ModelFile, ModelStatus, Phase};
 pub type Catalog = model_manager::Catalog<ModelSpec>;
@@ -116,29 +115,6 @@ pub struct ModelLease {
 }
 
 impl ManagedModels {
-    pub fn init(app: &AppHandle) -> Result<(), String> {
-        let engine = if cfg!(debug_assertions) {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries/qwen-asr-aarch64-apple-darwin")
-        } else {
-            std::env::current_exe()
-                .map_err(|e| e.to_string())?
-                .parent()
-                .ok_or("No executable directory")?
-                .join("qwen-asr")
-        };
-        let manager = Self::desktop(
-            app,
-            app.path()
-                .app_data_dir()
-                .map_err(|e| e.to_string())?
-                .join("models/qwen3-asr"),
-            engine,
-        );
-        manager.install_global()?;
-        app.manage(manager);
-        Ok(())
-    }
-
     pub fn global() -> Result<&'static Self, String> {
         GLOBAL
             .get()

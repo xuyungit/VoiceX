@@ -1,8 +1,6 @@
 //! The device is already closed here. Only the originating dictation session
 //! can accept the result and proceed to correction or delivery.
-use super::{
-    AsrFailure, AsrProviderType, Mode, Preferences, file_request, qwen_batch::QwenBatchConfig,
-};
+use super::{AsrFailure, AsrProviderType, Mode, file_request, qwen_batch::QwenBatchConfig};
 use crate::{Bus, Event, runtime, trace};
 use voicex_core::{
     local_asr::{Audio, Cancel},
@@ -14,16 +12,19 @@ use voicex_core::{
 mod wav;
 
 pub(super) fn config(s: &AppSettings) -> QwenBatchConfig {
-    QwenBatchConfig {
-        qwen_batch_model: s.qwen_asr_batch_model.clone(),
-        qwen_ws_url: s.qwen_asr_ws_url.clone(),
-        qwen_workspace_id: s.qwen_asr_workspace_id.clone(),
-        qwen_api_key: s.qwen_asr_api_key.clone(),
-        qwen_language: s.qwen_asr_language.clone(),
-        qwen_vocabulary_id: super::vocabulary(s),
-        qwen_hotword_weight: s.qwen_asr_hotword_weight,
-        hotwords: super::words(s),
-    }
+    super::AsrConfig::from(s).into()
+}
+
+// Original batch clients consume a path. Own a private file for exactly the
+// lifetime of the request, including errors, timeout and cancellation.
+pub(super) fn file(ext: &str, bytes: &[u8]) -> Result<tempfile::TempPath, String> {
+    use std::io::Write;
+    let mut f = tempfile::Builder::new()
+        .suffix(&format!(".{ext}"))
+        .tempfile()
+        .map_err(|e| e.to_string())?;
+    f.write_all(bytes).map_err(|e| e.to_string())?;
+    Ok(f.into_temp_path())
 }
 
 fn encode(audio: Audio) -> Result<Vec<u8>, String> {
@@ -73,12 +74,32 @@ impl Request {
             let _ = bus.try_send(Event::Failed(self.id, "无法读取识别配置".into()));
             return;
         };
-        let prefs = Preferences::from(s);
-        if prefs.route != self.route || self.route.refine() != self.realtime.is_some() {
+        if let Err(e) = super::providers::validate_shared_key(s) {
+            let _ = bus.try_send(Event::Failed(self.id, e));
+            return;
+        }
+        let (route, _, _, _, has_key) = Route::resolve(s);
+        if route != self.route || self.route.refine() != self.realtime.is_some() {
             let _ = bus.try_send(Event::Failed(self.id, "识别设置已改变，请重新听写".into()));
             return;
         }
         match self.route {
+            Route::Provider(..) | Route::Local => {
+                let config = if route == Route::Local {
+                    // Fresh Lab settings use a credential-free legacy default.
+                    let mut local = s.clone();
+                    local.asr_provider_type = super::Engine::Transcribe.id().into();
+                    super::AsrConfig::from(&local)
+                } else {
+                    super::AsrConfig::from(s)
+                };
+                runtime::spawn(async move {
+                    if let Some(event) = self.run_shared(config).await {
+                        let _ = bus.try_send(event);
+                    }
+                });
+                return;
+            }
             Route::Volcengine(super::AsrPipelineMode::Batch) => {
                 let config = super::Realtime::new(s, db);
                 runtime::spawn(async move {
@@ -88,7 +109,7 @@ impl Request {
                 });
                 return;
             }
-            Route::Qwen(Mode::Batch | Mode::Refine) if prefs.has_key => {}
+            Route::Qwen(Mode::Batch | Mode::Refine) if has_key => {}
             _ => {
                 let _ = bus.try_send(Event::Failed(self.id, "请检查批处理配置和凭证".into()));
                 return;
@@ -101,6 +122,61 @@ impl Request {
                 let _ = bus.try_send(event);
             }
         });
+    }
+
+    async fn run_shared(self, mut config: super::AsrConfig) -> Option<Event> {
+        use super::{model_name::ModelName, refinement::PostRecordingRefineProvider};
+        let id = self.id;
+        let duration_ms = self.audio.duration_ms();
+        let timeout =
+            file_request::file_asr_timeout(config.provider_type, Some(duration_ms as u64));
+        let token = tokio_util::sync::CancellationToken::new();
+        let _guard = token.clone().drop_guard();
+        let first = ModelName::initial_asr_model(&config).unwrap_or_default();
+        let provider = config.provider_type;
+        if let Err(e) = config.validate_for_recognition(super::AsrPhase::Finalizing) {
+            return Some(Event::Failed(id, e.display_message));
+        }
+
+        let task = async {
+            let audio = file("wav", &encode(self.audio)?)?;
+            let path = audio.to_path_buf();
+            if let Some(provider) = PostRecordingRefineProvider::from_config(&config) {
+                let model = provider.target_model_name(&config);
+                let (text, resolved) = provider.refine_file(config, &path).await?;
+                return Ok((text, resolved.or(model)));
+            }
+            let result = super::transcribe_audio_path_detailed(&path, &mut config, token).await?;
+            Ok::<_, String>((result.text, result.model_name))
+        };
+        let result =
+            file_request::wait_for_file_asr(self.cancel.cancelled(), timeout, task).await?;
+        let (text, model, notice) = match result {
+            Ok((text, model)) if !text.trim().is_empty() => {
+                (text.trim().to_string(), model.unwrap_or(first), None)
+            }
+            failure => {
+                if let Some(text) = self.realtime.filter(|t| !t.trim().is_empty()) {
+                    trace::mark(id, "refine_failed");
+                    (text, first, Some("精修失败，已使用实时识别结果"))
+                } else {
+                    let message = failure
+                        .err()
+                        .map(|e| super::display_error(provider, &e))
+                        .unwrap_or_else(|| "没有检测到语音，请重试".into());
+                    return Some(Event::Failed(id, message));
+                }
+            }
+        };
+        Some(Event::BatchDone(
+            id,
+            Transcript {
+                text,
+                model,
+                duration_ms,
+                notice,
+            },
+        ))
     }
 
     // The nostream endpoint still consumes a paced PCM WebSocket stream.

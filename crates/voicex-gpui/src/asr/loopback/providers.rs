@@ -1,0 +1,201 @@
+//! Exercise the desktop worker, not only the transport codecs.
+use super::*;
+use crate::asr::providers::Engine;
+use crate::polish::{self, Answer, Operation};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+async fn request(listener: &TcpListener) -> (TcpStream, String, Vec<u8>) {
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let mut wire = Vec::new();
+    while !wire.ends_with(b"\r\n\r\n") {
+        wire.push(socket.read_u8().await.unwrap());
+    }
+    let headers = String::from_utf8(wire).unwrap().to_lowercase();
+    let size = headers
+        .lines()
+        .find_map(|s| s.strip_prefix("content-length: "))
+        .unwrap_or("0")
+        .parse()
+        .unwrap();
+    let mut body = vec![0; size];
+    socket.read_exact(&mut body).await.unwrap();
+    (socket, headers, body)
+}
+async fn reply(mut socket: TcpStream, code: u16, body: Value) {
+    let body = body.to_string();
+    let message = format!(
+        "HTTP/1.1 {code} Test\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    socket.write_all(message.as_bytes()).await.unwrap();
+}
+async fn fixture() -> (TcpListener, AppSettings) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut s = AppSettings::default();
+    let mut p = Profile::read(Engine::OpenAI, &s);
+    p.values.insert(
+        "openai_asr_base_url",
+        format!("http://{}/v1", listener.local_addr().unwrap()),
+    );
+    p.values.insert("openai_asr_api_key", "only-asr".into());
+    p.apply(&mut s).unwrap();
+    (listener, s)
+}
+#[tokio::test]
+async fn openai_live_pcm_and_final_pass_use_the_selected_profile() {
+    timeout(Duration::from_secs(8),async{
+        let (listener,mut s)=fixture().await;
+        let mut p=Profile::read(Engine::OpenAI,&s);
+        p.choose("openai_asr_mode","realtime".into());
+        p.choose("openai_asr_post_recording_refine","batch_refine".into());
+        p.apply(&mut s).unwrap();
+        let route=Preferences::from(&s).route;
+        let (bus,events)=async_channel::unbounded();
+        let (tx,jobs)=crossbeam_channel::unbounded();
+        let (_live,start)=begin(tx,route);
+        let mut audio=start.open(51,16000).unwrap();
+        let Job::Stream(conn)=jobs.recv().unwrap() else {panic!()};
+        conn.start(bus.clone(),Some(&s),None);
+        let mut peer=accept_async(listener.accept().await.unwrap().0).await.unwrap();
+        assert_eq!(read(&mut peer).await["type"],"session.update");
+        send(&mut peer,json!({"type":"session.updated"})).await;
+        audio.append(&[42;3200]).unwrap();
+        for _ in 0..2{assert_eq!(read(&mut peer).await["type"],"input_audio_buffer.append");}
+        audio.finish(51,&bus).unwrap();
+        assert_eq!(read(&mut peer).await["type"],"input_audio_buffer.commit");
+        send(&mut peer,json!({"type":"input_audio_buffer.committed","item_id":"a"})).await;
+        send(&mut peer,json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"a","transcript":"初稿"})).await;
+        let Event::StreamClosed(51,200,Some(audio))=events.recv().await.unwrap() else {panic!()};
+        assert!(matches!(events.recv().await,Ok(Event::Transcript(51,e)) if e.is_final));
+        let Event::StreamDone(51,text,_)=events.recv().await.unwrap() else{panic!()};
+        assert_eq!(text,"初稿");
+        batch::Request{id:51,route,audio,realtime:Some(text),cancel:Default::default()}.start(bus,Some(&s),None);
+        let (peer,h,body)=request(&listener).await;
+        assert!(h.starts_with("post /v1/audio/transcriptions "));
+        assert!(h.contains("authorization: bearer only-asr"));
+        assert!(body.windows(4).any(|w|w==b"RIFF"));
+        reply(peer,200,json!({"text":"最终稿"})).await;
+        assert!(matches!(events.recv().await,Ok(Event::BatchDone(51,t)) if t.text=="最终稿" && t.model.contains("refine")));
+        assert!(events.is_empty());
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn sample_uses_ogg_without_private_context_and_rejected_capture_can_retry() {
+    timeout(Duration::from_secs(6), async {
+        let (listener, mut s) = fixture().await;
+        s.dictionary_text = "fixture-private".into();
+        s.openai_asr_prompt = "fixture-private".into();
+        s.enable_asr_context = true;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        Sample {
+            change: Change::Provider(Profile::read(Engine::OpenAI, &s)),
+            reply: tx,
+        }
+        .start(Some(&s), |_| panic!());
+        let (peer, _, body) = request(&listener).await;
+        assert!(body.windows(4).any(|w| w == b"OggS"));
+        assert!(!String::from_utf8_lossy(&body).contains("fixture-private"));
+        reply(peer, 200, json!({"text":"示例"})).await;
+        assert_eq!(rx.await.unwrap().unwrap(), "示例");
+        let (bus, rx) = async_channel::unbounded();
+        let route = Preferences::from(&s).route;
+        for (id, code) in [(1, 403), (2, 200)] {
+            let mut audio = Audio::new(16000).unwrap();
+            audio.append(&[42; 1600]).unwrap();
+            batch::Request {
+                id,
+                route,
+                audio,
+                realtime: None,
+                cancel: Default::default(),
+            }
+            .start(bus.clone(), Some(&s), None);
+            let (peer, _, body) = request(&listener).await;
+            assert!(body.windows(4).any(|w| w == b"RIFF"));
+            reply(peer, code, json!({"text":"听写"})).await;
+            match rx.recv().await.unwrap() {
+                Event::Failed(1, _) if id == 1 => {}
+                Event::BatchDone(2, t) if id == 2 => assert_eq!(t.text, "听写"),
+                _ => panic!("unexpected response"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn model_picker_keeps_manual_ids_and_uses_native_catalogue_auth() {
+    timeout(Duration::from_secs(6), async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = format!("http://{}/v1", listener.local_addr().unwrap());
+        let settings = AppSettings::default();
+        let prefs = polish::Preferences::from(&settings);
+        for id in [
+            "volcengine",
+            "qwen",
+            "deepseek",
+            "openai",
+            "anthropic",
+            "custom",
+        ] {
+            let mut endpoint = prefs
+                .profiles
+                .iter()
+                .find(|p| p.endpoint.provider == id)
+                .unwrap()
+                .endpoint
+                .clone();
+            endpoint.config.api_key = "mock-only".into();
+            endpoint.config.base_url = addr.clone();
+            endpoint.config.model_name = "manual-id".into();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            polish::Request {
+                operation: Operation::Models,
+                endpoint: endpoint.clone(),
+                reply: tx,
+            }
+            .start(Some(&settings));
+            let (peer, h, _) = request(&listener).await;
+            assert!(h.starts_with("get /v1/models"), "{id}");
+            assert!(h.contains(if id == "anthropic" {
+                "x-api-key: mock-only"
+            } else {
+                "authorization: bearer mock-only"
+            }));
+            reply(
+                peer,
+                200,
+                json!({"data":[{"id":"b"},{"id":"a"},{"id":"b"}]}),
+            )
+            .await;
+            assert!(matches!(rx.await.unwrap(),Ok(Answer::Models(ids)) if ids==["a","b"]));
+            assert_eq!(endpoint.config.model_name, "manual-id");
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn custom_gemini_catalog_paginates_and_excludes_embedding_models() {
+    timeout(Duration::from_secs(6),async{
+        let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let settings=AppSettings::default();
+        let mut endpoint=polish::Preferences::from(&settings).profiles.into_iter().find(|p|p.endpoint.provider=="custom").unwrap().endpoint;
+        endpoint.config.api_key="mock-only".into();
+        endpoint.config.base_url=format!("http://{}/v1beta",listener.local_addr().unwrap());
+        endpoint.config.api_mode=voicex_core::llm::LLMApiMode::Gemini;
+        let (tx,rx)=tokio::sync::oneshot::channel();
+        polish::Request{operation:Operation::Models,endpoint,reply:tx}.start(Some(&settings));
+        let (peer,h,_)=request(&listener).await;
+        assert!(h.starts_with("get /v1beta/models?pagesize=100 "));
+        assert!(h.contains("x-goog-api-key: mock-only"));
+        reply(peer,200,json!({"models":[{"name":"models/embedding","supportedGenerationMethods":["embedContent"]},{"name":"models/flash","supportedGenerationMethods":["generateContent"]}],"nextPageToken":"second"})).await;
+        let (peer,h,_)=request(&listener).await;
+        assert!(h.contains("pagetoken=second"));
+        reply(peer,200,json!({"models":[{"name":"alias"}]})).await;
+        assert!(matches!(rx.await.unwrap(),Ok(Answer::Models(ids)) if ids==["alias","flash"]));
+    }).await.unwrap();
+}

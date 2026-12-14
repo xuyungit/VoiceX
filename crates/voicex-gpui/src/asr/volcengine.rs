@@ -1,8 +1,5 @@
 //! Map Lab edits into the legacy settings fields. Saved keys never enter the UI.
-use super::{
-    custom_endpoint, dictionary_policy, provider::AsrPipelineMode,
-    volcengine_stream::VolcengineConfig,
-};
+use super::{custom_endpoint, provider::AsrPipelineMode};
 use voicex_core::settings::AppSettings;
 
 pub const ASYNC: &str = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async";
@@ -104,16 +101,6 @@ impl Draft {
     }
 }
 
-pub(super) fn config(s: &AppSettings) -> VolcengineConfig {
-    VolcengineConfig::from_settings(
-        s,
-        dictionary_policy::dictionary_words(
-            &s.dictionary_text,
-            super::dictionary_enabled(s, "volcengine"),
-        ),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,7 +131,7 @@ mod tests {
         let p = Preferences::from(&s);
         assert_eq!(p.route, Route::Volcengine(AsrPipelineMode::Realtime));
         assert!(p.streaming());
-        assert_eq!(config(&s).hotwords, ["甲", "乙"]);
+        assert_eq!(crate::asr::AsrConfig::from(&s).hotwords, ["甲", "乙"]);
         assert_eq!((s.end_window_size, s.force_to_speech_time), (Some(0), None));
 
         let mut d = draft(NOSTREAM);
@@ -154,8 +141,8 @@ mod tests {
         d.dictionary = false;
         d.clone().apply(&mut s).unwrap();
         let p = Preferences::from(&s);
-        assert!(p.route.cloud_batch() && !p.streaming() && !s.enable_nonstream);
-        assert!(config(&s).hotwords.is_empty());
+        assert!(p.route.file_batch() && !p.streaming() && !s.enable_nonstream);
+        assert!(crate::asr::AsrConfig::from(&s).hotwords.is_empty());
         Change::Local.apply(&mut s).unwrap();
         d.url = ASYNC.into();
         d.apply(&mut s).unwrap();

@@ -4,24 +4,32 @@ use serde::{Deserialize, Serialize};
 
 include!("dictionary_policy.rs");
 
-fn dictionary_enabled(settings: &crate::commands::settings::AppSettings) -> bool {
+fn dictionary_enabled(settings: &crate::asr::AppSettings) -> bool {
     let provider = match settings.asr_provider_type.as_str() {
         "gemini-live" => "gemini",
         provider => provider,
     };
-    let Some(policy) = DICTIONARY_POLICIES.get(provider) else {
-        return false;
-    };
-    if policy.channel == "unsupported" {
-        return false;
+    dictionary_preference(settings, provider).unwrap_or(false)
+}
+
+pub(crate) fn dictionary_preference(
+    settings: &crate::asr::AppSettings,
+    provider: &str,
+) -> Option<bool> {
+    if DICTIONARY_POLICIES.get(provider)?.channel == "unsupported" {
+        return None;
     }
-    settings.asr_dictionary_enabled.get(provider).copied().unwrap_or_else(|| {
-        match provider {
-            "qwen-local" => settings.qwen_local_use_dictionary,
-            "elevenlabs" => settings.elevenlabs_enable_keyterms,
-            _ => default_dictionary_enabled(provider),
-        }
-    })
+    Some(
+        settings
+            .asr_dictionary_enabled
+            .get(provider)
+            .copied()
+            .unwrap_or_else(|| match provider {
+                "qwen-local" => settings.qwen_local_use_dictionary,
+                "elevenlabs" => settings.elevenlabs_enable_keyterms,
+                _ => default_dictionary_enabled(provider),
+            }),
+    )
 }
 
 pub use super::provider::{AsrPipelineMode, AsrProviderType};
@@ -418,8 +426,8 @@ impl From<AsrConfig> for super::qwen_client::QwenRealtimeConfig {
     }
 }
 
-impl From<&crate::commands::settings::AppSettings> for AsrConfig {
-    fn from(settings: &crate::commands::settings::AppSettings) -> Self {
+impl From<&crate::asr::AppSettings> for AsrConfig {
+    fn from(settings: &crate::asr::AppSettings) -> Self {
         let use_dictionary = dictionary_enabled(settings);
         let provider_type = match settings.asr_provider_type.as_str() {
             "google" => AsrProviderType::Google,
@@ -987,7 +995,7 @@ impl AsrConfig {
 mod tests {
     #[test]
     fn dictionary_switch_isolates_providers_and_clears_all_bias_channels() {
-        use crate::commands::settings::AppSettings;
+        use crate::asr::AppSettings;
         let mut settings = AppSettings::default();
         settings.dictionary_text = " VoiceX \nVoiceX\n\n反力".into();
         settings.qwen_asr_vocabulary_id = "qwen-vocabulary".into();
@@ -1024,7 +1032,7 @@ mod tests {
 
     #[test]
     fn dictionary_switch_preserves_legacy_preferences_and_roundtrips() {
-        use crate::commands::settings::AppSettings;
+        use crate::asr::AppSettings;
         let mut settings: AppSettings = serde_json::from_value(serde_json::json!({
             "dictionaryText": "VoiceX",
             "qwenLocalUseDictionary": false,
@@ -1115,7 +1123,7 @@ mod tests {
 
     #[test]
     fn deepseek_is_batch_only_and_uses_shared_key() {
-        let mut settings = crate::commands::settings::AppSettings::default();
+        let mut settings = crate::asr::AppSettings::default();
         settings.asr_provider_type = "deepseek".into();
         settings.llm_deepseek_api_key = "test-key".into();
         let config = super::AsrConfig::from(&settings);
@@ -1163,7 +1171,7 @@ mod tests {
 
     #[test]
     fn gemini_modes_and_refinement_map_to_correct_pipeline() {
-        let mut settings = crate::commands::settings::AppSettings::default();
+        let mut settings = crate::asr::AppSettings::default();
         settings.asr_provider_type = "gemini".into();
         settings.gemini_api_key = "test-key".into();
         settings.gemini_model = "gemini-transcribe-1".into();

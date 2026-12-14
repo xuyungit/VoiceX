@@ -3,7 +3,9 @@ use super::{
     probe, *,
 };
 use crate::asr::{self, Mode, Preferences, Region, Service};
+mod providers;
 mod volcengine;
+use asr::providers::Engine;
 use gpui_kit::{
     Entity, Task,
     component::input::{InputEvent, InputState},
@@ -13,6 +15,7 @@ pub(crate) struct Form {
     pub(super) save: super::autosave::Draft,
     service: Service,
     volc: volcengine::Fields,
+    other: Option<providers::Fields>,
     pending: Option<Task<()>>,
     result: Option<probe::ResultView>,
     playback: crate::tts::SessionSlot,
@@ -70,6 +73,10 @@ impl Form {
         cx.notify();
     }
     fn new(p: &Preferences, w: &mut Window, cx: &mut Context<Shell>) -> Self {
+        let service = match p.route.service() {
+            Service::Local => Service::Provider(Engine::Transcribe),
+            v => v,
+        };
         let form = Self {
             save: Default::default(),
             playback: Default::default(),
@@ -89,7 +96,8 @@ impl Form {
             }),
             pending: None,
             result: None,
-            service: p.route.service(),
+            service,
+            other: providers::Fields::new(service, p, w, cx),
             volc: volcengine::Fields::new(&p.volc, w, cx),
             region: p.region,
             mode: p.mode,
@@ -127,11 +135,13 @@ impl Form {
         match self.service {
             Service::Qwen => inputs::reset_secret(&self.key, p.has_key, w, cx),
             Service::Volcengine => self.volc.clear_keys(&p.volc, w, cx),
+            Service::Provider(_) => self.other.as_mut().unwrap().saved(p, w, cx),
             Service::Local => {}
         }
     }
     pub(super) fn change(&self, cx: &App) -> asr::Change {
         match self.service {
+            Service::Provider(_) => asr::Change::Provider(self.other.as_ref().unwrap().draft(cx)),
             Service::Local => asr::Change::Local,
             Service::Qwen => asr::Change::Qwen(asr::Qwen {
                 key: self.key.read(cx).value().to_string(),
@@ -577,7 +587,7 @@ impl Shell {
         let provider = selection(
             "asr-provider",
             locked,
-            Service::ALL.map(|service| (service.label().to_owned(), service)),
+            Service::all().map(|service| (service.label().to_owned(), service)),
             form.service,
             |s, service, w, cx| {
                 s.flush_form(cx);
@@ -586,6 +596,7 @@ impl Shell {
                     inputs::reset_secret(&f.key, p.has_key && f.region == p.region, w, cx);
                     f.volc.clear_keys(&p.volc, w, cx);
                     f.invalidate();
+                    f.other = providers::Fields::new(service, p, w, cx);
                     f.service = service;
                 }
             },
@@ -600,6 +611,19 @@ impl Shell {
                     false,
                 )
                 .child(provider),
+            )
+            .when_some(
+                form.other.as_ref().and_then(|o| o.profile.dictionary),
+                |d, enabled| {
+                    d.child(toggle(
+                        cx,
+                        "此服务使用热词 / 词典",
+                        "按模型能力使用 Lab 用户词典。测试识别不会附带词典。",
+                        enabled,
+                        locked,
+                        |o, v| o.other.as_mut().unwrap().profile.dictionary = Some(v),
+                    ))
+                },
             )
             .when(form.service == Service::Volcengine, |d| {
                 d.child(form.volc.words(locked, cx))
@@ -623,7 +647,7 @@ impl Shell {
             });
         let test = probe::action("test-asr", "测试识别", form.pending.is_some(), cx)
             .disabled(locked)
-            .tooltip(if form.service != Service::Local {
+            .tooltip(if !form.service.local() {
                 "仅向所选服务发送内置示例音频，不打开麦克风"
             } else {
                 "使用内置示例音频测试本地识别，不打开麦克风"
@@ -668,7 +692,9 @@ impl Shell {
                     .child(play)
                     .child(test),
             );
-        let details = if form.service == Service::Volcengine {
+        let details = if let Some(other) = &form.other {
+            other.configuration(locked, cx)
+        } else if form.service == Service::Volcengine {
             form.volc.configuration(locked, cx)
         } else if form.service == Service::Qwen {
             form.configuration(prefs.has_words, locked, cx)

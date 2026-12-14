@@ -1,11 +1,11 @@
 //! Separate final passes for microphone dictation and file transcription.
 use std::path::Path;
 
+use super::model_name::ModelName;
 use super::{
     AsrConfig, AsrPipelineMode, AsrProviderType, ColiAsrClient, ElevenLabsTranscriptionClient,
     GeminiTranscriptionClient, OpenAITranscriptionClient, QwenTranscriptionClient,
 };
-use crate::services::history_service::HistoryService;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PostRecordingRefineProvider {
@@ -81,7 +81,7 @@ impl PostRecordingRefineProvider {
                 .coli_final_refinement_mode
                 .display_name()
                 .map(str::to_owned),
-            _ => HistoryService::asr_model_from_config(config),
+            _ => ModelName::asr_model_from_config(config),
         }
     }
 

@@ -4,7 +4,7 @@ use reqwest::multipart::{Form, Part};
 use serde::Deserialize;
 use std::path::Path;
 
-const ENDPOINT: &str = "https://api.deepseek.com/v1/tools/asr";
+pub(super) const ENDPOINT: &str = "https://api.deepseek.com/v1/tools/asr";
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 
 pub struct DeepSeekTranscriptionClient {
@@ -209,7 +209,7 @@ mod tests {
     #[ignore = "requires a DeepSeek API key and network"]
     async fn live_transcribes_voicex_probe() {
         let key = std::env::var("DEEPSEEK_API_KEY").unwrap();
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("provider-probe.ogg");
+        let path = Path::new(crate::asr::RESOURCE_ROOT).join("provider-probe.ogg");
         let mut config = crate::asr::AsrConfig::default();
         config.provider_type = crate::asr::AsrProviderType::DeepSeek;
         config.deepseek_api_key = key;

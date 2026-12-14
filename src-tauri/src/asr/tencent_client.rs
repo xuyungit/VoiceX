@@ -447,7 +447,7 @@ mod tests {
 
     #[test]
     fn only_sends_enabled_dictionary_terms_within_tencent_limits() {
-        use crate::commands::settings::AppSettings;
+        use crate::asr::AppSettings;
 
         let mut settings = AppSettings {
             asr_provider_type: "tencent".into(),

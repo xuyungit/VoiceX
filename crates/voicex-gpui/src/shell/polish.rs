@@ -126,7 +126,9 @@ impl Fields {
         e
     }
     fn load(&mut self, operation: Operation, bus: &Bus, cx: &mut Context<Shell>) {
-        self.invalidate(operation == Operation::Models);
+        // Keep the last successful catalogue while refreshing this same account.
+        // Edits to its URL, key or API mode invalidate it at the source.
+        self.invalidate(false);
         let (reply, rx) = tokio::sync::oneshot::channel();
         let request = Request {
             operation,
@@ -143,9 +145,14 @@ impl Fields {
                     match result {
                         Ok(Answer::Models(models)) => {
                             f.expanded = !models.is_empty();
-                            if !f.expanded {
-                                f.feedback = Some(Ok("没有可选模型，请手动填写模型 ID".into()));
-                            }
+                            f.feedback = Some(Ok(if f.expanded {
+                                format!(
+                                    "已获取 {} 个模型，可搜索选择，也可手动填写模型 ID。",
+                                    models.len()
+                                )
+                            } else {
+                                "没有可选模型，请手动填写模型 ID".into()
+                            }));
                             f.models = models;
                         }
                         Ok(Answer::Probe(result)) => {
@@ -247,6 +254,7 @@ fn choice(id: &'static str, title: &'static str, selected: bool) -> Button {
 impl Shell {
     fn model_options(&self, f: &Fields, busy: bool, cx: &mut Context<Self>) -> Div {
         let query = f.search.read(cx).value().trim().to_lowercase();
+        let current = f.model.read(cx).value();
         let mut items = div()
             .flex()
             .flex_col()
@@ -264,6 +272,10 @@ impl Shell {
             items = items.child(
                 div()
                     .id(("model-id", i))
+                    .when(current.as_str() == name, |d| {
+                        d.bg(cx.theme().primary.opacity(0.12))
+                            .text_color(cx.theme().primary)
+                    })
                     .px_2()
                     .py_1()
                     .text_size(px(inputs::FONT))
@@ -275,6 +287,7 @@ impl Shell {
                             if let Some(form) = &mut s.polish_form {
                                 let f = &mut form.fields;
                                 f.model.update(cx, |m, cx| m.set_value(id.clone(), w, cx));
+                                f.search.update(cx, |m, cx| m.set_value("", w, cx));
                                 f.expanded = false;
                                 f.invalidate(false);
                                 s.commit_choice(cx);
@@ -342,7 +355,6 @@ impl Shell {
                     .items_center()
                     .gap_1()
                     .flex_wrap()
-                    .child(action("refresh-models", "刷新模型列表", Operation::Models))
                     .when_some(f.report.as_ref(), |d, result| {
                         d.child(probe::status(result, cx))
                     })
@@ -551,7 +563,16 @@ impl Shell {
                                     }
                                 })),
                         )
-                    }),
+                    })
+                    .child(action(
+                        "refresh-models",
+                        if f.models.is_empty() {
+                            "获取列表"
+                        } else {
+                            "刷新"
+                        },
+                        Operation::Models,
+                    )),
             ),
         );
         if c.model_name.chars().count() > 35 {

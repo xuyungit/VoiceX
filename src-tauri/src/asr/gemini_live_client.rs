@@ -758,7 +758,7 @@ mod tests {
 
     #[test]
     fn dictionary_switch_applies_to_both_live_protocols() {
-        let mut settings = crate::commands::settings::AppSettings::default();
+        let mut settings = crate::asr::AppSettings::default();
         settings.asr_provider_type = "gemini".into();
         settings.gemini_recognition_mode = "realtime".into();
         settings.dictionary_text = "NeverSpokenBrand".into();

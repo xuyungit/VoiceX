@@ -14,16 +14,7 @@ impl QwenTranscriptionClient {
     pub fn new(config: AsrConfig) -> Self {
         Self {
             valid: config.is_valid(),
-            config: QwenBatchConfig {
-                qwen_batch_model: config.qwen_batch_model,
-                qwen_ws_url: config.qwen_ws_url,
-                qwen_workspace_id: config.qwen_workspace_id,
-                qwen_api_key: config.qwen_api_key,
-                qwen_language: config.qwen_language,
-                qwen_vocabulary_id: config.qwen_vocabulary_id,
-                qwen_hotword_weight: config.qwen_hotword_weight,
-                hotwords: config.hotwords,
-            },
+            config: config.into(),
             http: reqwest::Client::new(),
         }
     }
@@ -40,5 +31,20 @@ impl QwenTranscriptionClient {
         self.config
             .transcribe(&self.http, filename, mime, &bytes)
             .await
+    }
+}
+
+impl From<AsrConfig> for QwenBatchConfig {
+    fn from(config: AsrConfig) -> Self {
+        QwenBatchConfig {
+            qwen_batch_model: config.qwen_batch_model,
+            qwen_ws_url: config.qwen_ws_url,
+            qwen_workspace_id: config.qwen_workspace_id,
+            qwen_api_key: config.qwen_api_key,
+            qwen_language: config.qwen_language,
+            qwen_vocabulary_id: config.qwen_vocabulary_id,
+            qwen_hotword_weight: config.qwen_hotword_weight,
+            hotwords: config.hotwords,
+        }
     }
 }

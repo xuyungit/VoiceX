@@ -24,7 +24,14 @@ pub enum Job {
     Deliver(u64, Box<HistoryRecord>, Cancel),
     Stream(crate::asr::Connection),
     Batch(crate::asr::batch::Request),
-    Warm(u64),
+    Warm(
+        u64,
+        Option<
+            tokio::sync::oneshot::Sender<
+                Option<crate::asr::transcribe_local_client::ModelHoldGuard>,
+            >,
+        >,
+    ),
     Recognize(Turn, Input),
     Save(Box<HistoryRecord>),
     Read(crate::reading::Request),
@@ -299,9 +306,18 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                 Job::Stream(connection) => {
                     connection.start(bus.clone(), prefs.as_ref().ok(), db.as_ref().ok())
                 }
-                Job::Warm(id) => {
+                Job::Warm(id, prewarm) => {
                     if let (Some(engine), Ok(settings)) = (&mut polisher, &prefs) {
                         engine.warm(id, settings, "recording_started");
+                        if let Some(tx) = prewarm
+                            && !tx.is_closed()
+                        {
+                            let _ = tx.send(
+                                crate::asr::transcribe_local_client::prewarm_for_recording(
+                                    settings.transcribe_local_model.clone(),
+                                ),
+                            );
+                        }
                     }
                 }
                 Job::Recognize(turn, input) => {

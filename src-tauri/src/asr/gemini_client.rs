@@ -679,7 +679,7 @@ mod tests {
 
     #[test]
     fn dictionary_disabled_omits_both_gemini_bias_channels() {
-        let mut settings = crate::commands::settings::AppSettings::default();
+        let mut settings = crate::asr::AppSettings::default();
         settings.asr_provider_type = "gemini".into();
         settings.dictionary_text = "NeverSpokenBrand".into();
         let config = AsrConfig::from(&settings);

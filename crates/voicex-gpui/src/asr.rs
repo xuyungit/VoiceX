@@ -1,4 +1,4 @@
-//! Lab adapter for Volcengine and Qwen realtime and short-audio recognition. No app handle,
+//! Lab adapter for the shared recognition clients. No app handle,
 //! audio device or database is held by the network task.
 use crate::{Bus, Event, dictation::Job, runtime, trace};
 use crossbeam_channel::Sender;
@@ -6,66 +6,43 @@ use tokio::sync::mpsc;
 use tokio_util::sync::{CancellationToken, DropGuard};
 use voicex_core::{local_asr::Audio, settings::AppSettings};
 pub mod batch;
+fn display_error(provider: AsrProviderType, reason: &str) -> String {
+    AsrFailure::from_raw_reason(provider, AsrPhase::Finalizing, reason).display_message
+}
+pub mod local;
+pub mod providers;
+use providers::{Engine, Profile};
 pub(crate) use qwen_batch::qwen_audio_flash_batch_model as needs_workspace;
 
 #[allow(dead_code)]
 #[path = "../../../src-tauri/src/audio/chunker.rs"]
 mod chunker;
-#[allow(dead_code)]
-#[path = "../../../src-tauri/src/asr/pcm.rs"]
-mod pcm;
-#[allow(dead_code)]
-#[path = "../../../src-tauri/src/asr/protocol.rs"]
-mod protocol;
-#[path = "../../../src-tauri/src/asr/provider.rs"]
-mod provider;
-#[path = "../../../src-tauri/src/asr/qwen_client.rs"]
-mod qwen_client;
-#[path = "../../../src-tauri/src/asr/transcript_accumulator.rs"]
-mod transcript_accumulator;
-pub use protocol::AsrEvent;
-use protocol::{AsrError, AsrFailure};
-#[path = "../../../src-tauri/src/asr/file_request.rs"]
-mod file_request;
-#[allow(dead_code)]
-mod models {
-    include!("../../../src-tauri/src/asr/model_catalog.rs");
-
-    pub fn choices(mode: &'static str) -> impl Iterator<Item = &'static str> {
-        catalog()
-            .models
-            .iter()
-            .filter(move |m| m.provider == "qwen" && m.modes.iter().any(|v| v == mode))
-            .map(|m| m.id.as_str())
-    }
+include!("../../../src-tauri/src/asr/shared.rs");
+#[cfg(test)]
+use config::{ElevenLabsRecognitionMode, PostRecordingBatchRefineMode, QwenRecognitionMode};
+#[cfg(test)]
+use protocol::AsrFailureKind;
+const RESOURCE_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../src-tauri");
+use crate::runtime::spawn;
+fn recent_history() -> Vec<String> {
+    // File probes are never given session history. Live streams use the worker's Lab DB.
+    Vec::new()
 }
 pub fn batch_models() -> impl Iterator<Item = &'static str> {
-    models::choices("batch")
+    models::choices("qwen", "batch")
 }
 pub fn realtime_models() -> impl Iterator<Item = &'static str> {
-    models::choices("realtime")
+    models::choices("qwen", "realtime")
 }
-#[path = "../../../src-tauri/src/asr/dictionary_policy.rs"]
-mod dictionary_policy;
-#[path = "../../../src-tauri/src/asr/funasr_client.rs"]
-mod funasr_client;
-#[path = "../../../src-tauri/src/asr/qwen_batch.rs"]
-mod qwen_batch;
-#[path = "../../../src-tauri/src/asr/qwen_options.rs"]
-mod qwen_options;
 pub use funasr_client::qwen_uses_inference_protocol as inference;
 pub fn message(model: &str) -> bool {
     models::qwen_audio_protocol(model) == Some(models::QwenAudioProtocol::Message)
 }
-pub mod volcengine;
-#[path = "../../../src-tauri/src/asr/volcengine_stream.rs"]
-mod volcengine_stream;
-pub use provider::AsrPipelineMode;
 mod realtime;
+pub mod volcengine;
 use realtime::Realtime;
 
-use provider::AsrProviderType;
-use qwen_client::{QwenRealtimeClient, QwenRealtimeConfig};
+use qwen_client::QwenRealtimeConfig;
 
 // The original realtime client handles this model. The Qwen Audio family
 // uses DashScope's run-task protocol.
@@ -133,20 +110,7 @@ pub struct Options {
     pub heartbeat: bool,
 }
 fn dictionary_enabled(s: &AppSettings, provider: &str) -> bool {
-    s.asr_dictionary_enabled
-        .get(provider)
-        .copied()
-        .unwrap_or_else(|| dictionary_policy::default_dictionary_enabled(provider))
-}
-fn words(s: &AppSettings) -> Vec<String> {
-    dictionary_policy::dictionary_words(&s.dictionary_text, dictionary_enabled(s, "qwen"))
-}
-fn vocabulary(s: &AppSettings) -> String {
-    if dictionary_enabled(s, "qwen") {
-        s.qwen_asr_vocabulary_id.clone()
-    } else {
-        String::new()
-    }
+    config::dictionary_preference(s, provider).unwrap_or(false)
 }
 impl From<&AppSettings> for Options {
     fn from(s: &AppSettings) -> Self {
@@ -178,12 +142,25 @@ pub enum Service {
     Local,
     Qwen,
     Volcengine,
+    Provider(Engine),
 }
 impl Service {
-    pub const ALL: [Self; 3] = [Self::Local, Self::Qwen, Self::Volcengine];
+    pub fn all() -> impl Iterator<Item = Self> {
+        [Self::Qwen, Self::Volcengine].into_iter().chain(
+            Engine::ALL
+                .iter()
+                .copied()
+                .filter(|e| *e != Engine::QwenLocal || managed_models::supported())
+                .map(Self::Provider),
+        )
+    }
+    pub fn local(self) -> bool {
+        matches!(self, Self::Local) || matches!(self,Self::Provider(e) if e.local())
+    }
     pub fn label(self) -> &'static str {
         match self {
-            Self::Local => "Qwen3-ASR 本地",
+            Self::Local => Engine::Transcribe.label(),
+            Self::Provider(e) => e.label(),
             Self::Qwen => "千问语音识别",
             Self::Volcengine => "火山引擎 (Doubao)",
         }
@@ -195,6 +172,7 @@ pub enum Change {
     Local,
     Qwen(Qwen),
     Volcengine(volcengine::Draft),
+    Provider(Profile),
 }
 impl Change {
     pub fn apply(self, s: &mut AppSettings) -> Result<(), String> {
@@ -202,6 +180,7 @@ impl Change {
             Self::Local => select(s, None),
             Self::Qwen(change) => select(s, Some(change)),
             Self::Volcengine(change) => change.apply(s),
+            Self::Provider(change) => change.apply(s),
         }
     }
 }
@@ -214,51 +193,10 @@ pub enum Route {
     Local,
     Qwen(Mode),
     Volcengine(AsrPipelineMode),
+    Provider(Engine, AsrPipelineMode),
 }
 impl Route {
-    pub fn service(self) -> Service {
-        match self {
-            Self::Local => Service::Local,
-            Self::Qwen(_) => Service::Qwen,
-            Self::Volcengine(_) => Service::Volcengine,
-        }
-    }
-    pub fn cloud_batch(self) -> bool {
-        matches!(
-            self,
-            Self::Qwen(Mode::Batch) | Self::Volcengine(AsrPipelineMode::Batch)
-        )
-    }
-    pub fn streaming(self) -> bool {
-        self != Self::Local && !self.cloud_batch()
-    }
-    pub fn refine(self) -> bool {
-        self == Self::Qwen(Mode::Refine)
-    }
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::Local => Service::Local.label(),
-            Self::Qwen(mode) => mode.title(),
-            Self::Volcengine(AsrPipelineMode::Realtime) => "火山引擎实时",
-            Self::Volcengine(AsrPipelineMode::RealtimeWithFinalPass) => "火山引擎实时 + 原生双阶段",
-            Self::Volcengine(AsrPipelineMode::Batch) => "火山引擎整段识别",
-        }
-    }
-}
-pub struct Preferences {
-    pub options: Options,
-    pub has_words: bool,
-    pub mode: Mode,
-    pub batch_model: String,
-    pub workspace: String,
-    pub route: Route,
-    pub volc: volcengine::Options,
-    pub has_key: bool,
-    pub region: Region,
-    pub language: String,
-}
-impl From<&AppSettings> for Preferences {
-    fn from(s: &AppSettings) -> Self {
+    fn resolve(s: &AppSettings) -> (Self, Mode, Region, volcengine::Options, bool) {
         let region = Region::from_url(&s.qwen_asr_ws_url);
         let supported = region != Region::Custom || custom_endpoint(&s.qwen_asr_ws_url);
         let batch = s.qwen_asr_recognition_mode == "batch";
@@ -288,9 +226,81 @@ impl From<&AppSettings> for Preferences {
             {
                 Route::Qwen(mode)
             }
-            _ => Route::Local,
+            id => match Engine::from_id(id) {
+                Some(engine) => Route::Provider(engine, AsrConfig::from(s).pipeline_mode()),
+                None => Route::Local,
+            },
         };
+        (
+            route,
+            mode,
+            region,
+            volc,
+            supported && !s.qwen_asr_api_key.trim().is_empty(),
+        )
+    }
+
+    pub fn service(self) -> Service {
+        match self {
+            Self::Local => Service::Local,
+            Self::Qwen(_) => Service::Qwen,
+            Self::Volcengine(_) => Service::Volcengine,
+            Self::Provider(e, _) => Service::Provider(e),
+        }
+    }
+    pub fn file_batch(self) -> bool {
+        matches!(
+            self,
+            Self::Qwen(Mode::Batch)
+                | Self::Volcengine(AsrPipelineMode::Batch)
+                | Self::Provider(_, AsrPipelineMode::Batch)
+        )
+    }
+    pub fn streaming(self) -> bool {
+        self != Self::Local && !self.file_batch()
+    }
+    pub fn refine(self) -> bool {
+        matches!(
+            self,
+            Self::Qwen(Mode::Refine) | Self::Provider(_, AsrPipelineMode::RealtimeWithFinalPass)
+        )
+    }
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Local => Service::Local.label(),
+            Self::Provider(e, _) => e.label(),
+            Self::Qwen(mode) => mode.title(),
+            Self::Volcengine(AsrPipelineMode::Realtime) => "火山引擎实时",
+            Self::Volcengine(AsrPipelineMode::RealtimeWithFinalPass) => "火山引擎实时 + 原生双阶段",
+            Self::Volcengine(AsrPipelineMode::Batch) => "火山引擎整段识别",
+        }
+    }
+}
+pub struct Preferences {
+    pub profiles: Vec<Profile>,
+    pub active_model: String,
+    pub options: Options,
+    pub has_words: bool,
+    pub mode: Mode,
+    pub batch_model: String,
+    pub workspace: String,
+    pub route: Route,
+    pub volc: volcengine::Options,
+    pub has_key: bool,
+    pub region: Region,
+    pub language: String,
+}
+impl From<&AppSettings> for Preferences {
+    fn from(s: &AppSettings) -> Self {
+        let (route, mode, region, volc, has_key) = Route::resolve(s);
         Self {
+            profiles: Engine::ALL.iter().map(|e| Profile::read(*e, s)).collect(),
+            active_model: if matches!(route, Route::Provider(..)) {
+                model_name::ModelName::asr_model_from_config(&AsrConfig::from(s))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            },
             options: s.into(),
             has_words: !s.dictionary_text.trim().is_empty(),
             mode,
@@ -298,7 +308,7 @@ impl From<&AppSettings> for Preferences {
             workspace: s.qwen_asr_workspace_id.clone(),
             route,
             volc,
-            has_key: supported && !s.qwen_asr_api_key.trim().is_empty(),
+            has_key,
             region,
             language: s.qwen_asr_language.clone(),
         }
@@ -548,8 +558,6 @@ pub struct Connection {
     cancel: CancellationToken,
 }
 
-#[path = "../../../src-tauri/src/asr/file_stream.rs"]
-mod file_stream;
 pub(crate) use file_stream::PROBE_AUDIO;
 mod sample;
 pub use sample::Sample;
@@ -562,14 +570,20 @@ impl Connection {
         db: Option<&voicex_core::storage::Database>,
     ) {
         let Some(s) = settings.filter(|s| {
-            let prefs = Preferences::from(*s);
-            prefs.streaming()
-                && self.route == prefs.route
-                && (self.route.service() != Service::Qwen || prefs.has_key)
+            let (route, _, _, _, has_key) = Route::resolve(s);
+            route.streaming()
+                && self.route == route
+                && (route.service() != Service::Qwen || has_key)
         }) else {
             let _ = bus.try_send(Event::Failed(self.id, "请检查实时识别配置和凭证".into()));
             return;
         };
+        if matches!(self.route, Route::Provider(..))
+            && let Err(failure) = AsrConfig::from(s).validate_for_recognition(AsrPhase::Connect)
+        {
+            let _ = bus.try_send(Event::Failed(self.id, failure.display_message));
+            return;
+        }
         let config = Realtime::new(s, db);
         runtime::spawn(self.run(bus, config));
     }
@@ -586,22 +600,25 @@ impl Connection {
             return;
         }
         let mut first = true;
-        let mut final_text = None;
+        let last = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let final_text = last.clone();
+        let output = bus.clone();
         let model = config.model().to_owned();
         let provider = config.provider();
         let result = config
-            .stream(rate, rx, cancel.clone(), |event| {
+            .stream(rate, rx, cancel.clone(), move |event| {
                 if first {
                     trace::mark(id, "first_transcript");
                     first = false;
                 }
-                final_text = event.is_final.then(|| event.text.clone());
-                let _ = bus.try_send(Event::Transcript(id, event));
+                *final_text.lock().unwrap() = event.is_final.then(|| event.text.clone());
+                let _ = output.try_send(Event::Transcript(id, event));
             })
             .await;
         if cancel.is_cancelled() {
             return;
         }
+        let final_text = last.lock().unwrap().take();
         let event = match (result, final_text) {
             (Ok(()), Some(text)) if !text.trim().is_empty() => Event::StreamDone(id, text, model),
             (Ok(()), _) if route.refine() => Event::StreamDone(id, String::new(), model),
@@ -697,14 +714,14 @@ mod tests {
                     assert_eq!(c.config.qwen_max_sentence_silence_ms, 900);
                     assert!(c.config.qwen_native_polish);
                 }
-                Realtime::Volcengine(..) => panic!(),
+                Realtime::Volcengine(..) | Realtime::Shared(..) => panic!(),
                 Realtime::Legacy(c) => assert!(c.hotwords.is_empty() && model == MODEL),
             }
         }
         q.options.dictionary = true;
         select(&mut s, Some(q)).unwrap();
-        assert_eq!(words(&s), ["甲", "乙"]);
-        assert_eq!(vocabulary(&s), "vocab-test");
+        assert_eq!(AsrConfig::from(&s).hotwords, ["甲", "乙"]);
+        assert_eq!(AsrConfig::from(&s).qwen_vocabulary_id, "vocab-test");
     }
     #[test]
     fn custom_endpoints_never_inherit_another_hosts_credential() {
@@ -753,7 +770,10 @@ mod tests {
         select(&mut s, beijing("asr-only")).unwrap();
         assert!(Preferences::from(&s).route != Route::Local);
         select(&mut s, None).unwrap();
-        assert!(Preferences::from(&s).route == Route::Local);
+        assert_eq!(
+            Preferences::from(&s).route,
+            Route::Provider(Engine::Transcribe, AsrPipelineMode::Batch)
+        );
         select(&mut s, beijing("")).unwrap();
         assert_eq!(s.qwen_asr_api_key, "asr-only");
         assert_eq!(s.llm_qwen_api_key, "llm-only");

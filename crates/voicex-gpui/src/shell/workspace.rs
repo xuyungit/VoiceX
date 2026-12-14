@@ -399,6 +399,7 @@ impl Shell {
         let prefs = self.inputs.settings.as_ref().map(|s| &s.asr);
         let route = prefs.map(|p| p.route).unwrap_or_default();
         let (name, model) = match (route, prefs) {
+            (Route::Provider(..), Some(p)) => (route.title(), p.active_model.clone()),
             (Route::Volcengine(m), _) => (route.title(), m.volcengine_model().to_string()),
             (Route::Qwen(mode), Some(p)) => (
                 mode.title(),
@@ -430,8 +431,10 @@ impl Shell {
                 (Service::Volcengine,false) => "麦克风音频发送至火山引擎。",
                 (Service::Qwen,true) => "麦克风音频发送至百炼，润色和翻译发送文字至所选模型。",
                 (Service::Qwen,false) => "麦克风音频发送至百炼。",
-                (Service::Local,true) => "在本机识别。润色和翻译会将文字发送至所选模型。",
-                (Service::Local,false) => "音频在本机处理，不保存原始录音。",
+                (Service::Provider(e),true) if !e.local() => "麦克风音频发送至所选识别服务，润色和翻译发送文字至所选模型。",
+                (Service::Provider(e),false) if !e.local() => "麦克风音频发送至所选识别服务。",
+                (Service::Local|Service::Provider(_),true) => "在本机识别。润色和翻译会将文字发送至所选模型。",
+                (Service::Local|Service::Provider(_),false) => "音频在本机处理，不保存原始录音。",
             })))
             .child(self.hold_settings(cx))
             .child(self.preview_controls(cx))

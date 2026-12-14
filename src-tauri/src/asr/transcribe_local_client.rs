@@ -356,7 +356,7 @@ unsafe extern "C" fn abort_callback_trampoline(user_data: *mut c_void) -> bool {
     if user_data.is_null() {
         return false;
     }
-    let ctx = &*(user_data as *const AbortContext);
+    let ctx = unsafe { &*(user_data as *const AbortContext) };
     ctx.cancel.is_cancelled()
 }
 
@@ -729,7 +729,7 @@ fn schedule_idle_unload_after(generation: u64, delay: Duration) {
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         handle.spawn(task);
     } else {
-        tauri::async_runtime::spawn(task);
+        super::spawn(task);
     }
 }
 
@@ -760,7 +760,7 @@ pub(crate) fn prewarm_for_recording(model_id: String) -> Option<ModelHoldGuard> 
     let hold = ModelHoldGuard::acquire_with_delay(IDLE_UNLOAD_DELAY, Some(prewarm_cancel.clone()))?;
     let model_file = lease.model_file.clone();
 
-    tauri::async_runtime::spawn(async move {
+    super::spawn(async move {
         let Ok(permit) = acquire_engine_permit(&prewarm_cancel).await else {
             return;
         };
@@ -1468,7 +1468,7 @@ unsafe fn cstr_to_string(ptr: *const c_char) -> String {
     if ptr.is_null() {
         return String::new();
     }
-    CStr::from_ptr(ptr).to_string_lossy().into_owned()
+    unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned()
 }
 
 #[cfg(test)]
@@ -1476,7 +1476,7 @@ mod tests {
     use super::*;
 
     fn dev_engine_and_vad() -> (PathBuf, PathBuf) {
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let manifest_dir = PathBuf::from(crate::asr::RESOURCE_ROOT);
         let subdir = if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
             "windows-x86_64"
         } else {
@@ -1491,7 +1491,7 @@ mod tests {
 
     #[test]
     fn speech_probe_gives_identical_inference_samples_as_ogg_and_wav() {
-        let ogg = Path::new(env!("CARGO_MANIFEST_DIR")).join("provider-probe.ogg");
+        let ogg = Path::new(crate::asr::RESOURCE_ROOT).join("provider-probe.ogg");
         let pcm = crate::asr::ogg_decoder::decode_ogg_opus_to_pcm16k(&ogg).unwrap();
         let wav = crate::audio::write_temp_wav(16_000, 1, &pcm).unwrap();
         let samples = decode_audio_to_f32_16k(&wav);
@@ -1628,7 +1628,7 @@ mod tests {
         );
 
         // 3. Real speech (provider-probe.ogg) -> speech detected!
-        let probe_ogg = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("provider-probe.ogg");
+        let probe_ogg = PathBuf::from(crate::asr::RESOURCE_ROOT).join("provider-probe.ogg");
         let speech_pcm = decode_audio_to_f32_16k(&probe_ogg).unwrap();
         let segments = detect_speech_segments(&api, vad, &speech_pcm, &cancel).unwrap();
         assert!(
@@ -1696,7 +1696,7 @@ mod tests {
                 .expect("set VOICEX_TEST_TRANSCRIBE_GGUF to a Qwen3-ASR GGUF file"),
         );
         let (engine_dir, vad_path) = dev_engine_and_vad();
-        let probe_ogg = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("provider-probe.ogg");
+        let probe_ogg = PathBuf::from(crate::asr::RESOURCE_ROOT).join("provider-probe.ogg");
 
         // 1. Prewarm model under an active recording hold (simulates background load while recording)
         let hold1 = ModelHoldGuard::acquire_with_delay(Duration::from_millis(120), None).unwrap();

@@ -45,10 +45,22 @@ mod mac_modifiers;
 #[path = "../../../src-tauri/src/mac_pasteboard.rs"]
 #[allow(dead_code)]
 mod mac_pasteboard;
+#[path = "../../../src-tauri/src/network/mod.rs"]
 mod network;
-#[path = "../../../src-tauri/src/asr/ogg_decoder.rs"]
+#[cfg(test)]
+#[path = "network.rs"]
+mod network_tests;
+use asr::ogg_decoder;
 #[allow(dead_code)]
-mod ogg_decoder;
+#[path = "../../../src-tauri/src/services/asr_debug_service.rs"]
+pub(crate) mod asr_debug_service;
+#[path = "../../../src-tauri/src/gemini.rs"]
+mod gemini;
+#[path = "../../../src-tauri/src/work_gate.rs"]
+mod work_gate;
+mod services {
+    pub(crate) use crate::asr_debug_service;
+}
 mod platform;
 mod polish;
 mod reading;
@@ -115,6 +127,7 @@ enum Event {
     Query(library::Request),
     Provider(Box<polish::Request>),
     AsrSample(asr::Sample),
+    Models(asr::local::Update),
     View(shell::View),
     Delete(String),
     Copy(String),
@@ -171,6 +184,9 @@ struct Lab {
     replay: Option<Arc<AtomicBool>>,
     reader: Option<reading::Reader>,
     streaming: Option<asr::Live>,
+    prewarm: Option<
+        tokio::sync::oneshot::Receiver<Option<asr::transcribe_local_client::ModelHoldGuard>>,
+    >,
     style: Style,
     target: Option<(u32, usize)>,
     auto_hotkeys: bool,
@@ -349,7 +365,16 @@ impl Lab {
             if source.keeps_samples()
                 && let Some(jobs) = &self.jobs
             {
-                jobs.send(Job::Warm(id))?;
+                let tx = matches!(
+                    route,
+                    asr::Route::Local | asr::Route::Provider(asr::providers::Engine::Transcribe, _)
+                )
+                .then(|| {
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    self.prewarm = Some(rx);
+                    tx
+                });
+                jobs.send(Job::Warm(id, tx))?;
             }
         } else if source == Source::Hold {
             self.status("正在测试热键 · 合成音频", cx);
@@ -378,6 +403,7 @@ impl Lab {
         );
         self.cancel_replay();
         self.streaming = None;
+        self.prewarm = None;
         self.finish_reading()?;
         if matches!(stage, Stage::Active(source) if source.uses_microphone())
             || stage == Stage::ClosingInput
@@ -416,6 +442,7 @@ impl Lab {
             trace::mark(id, "recording_limit");
             self.show_recognizing(cx)?;
         }
+        self.prewarm = None;
         Ok(self.session.input_closed(id))
     }
     fn show_recognizing(&self, cx: &mut App) -> anyhow::Result<()> {
@@ -429,7 +456,7 @@ impl Lab {
         self.status(
             if self.streaming.is_some() {
                 "正在等待最终识别结果 · Esc 取消"
-            } else if self.route.cloud_batch() {
+            } else if !self.route.service().local() {
                 "正在进行整段识别 · Esc 取消"
             } else {
                 "正在本机识别 · Esc 取消"
@@ -736,17 +763,13 @@ impl Lab {
             }
             Event::Captured(seq, audio) if self.session.accepts(seq) => {
                 if self.input_closed(seq, cx)? {
-                    if self.route.cloud_batch() {
-                        self.batch(seq, audio, None)?;
-                    } else {
-                        self.recognize(seq, Input::Mic(audio))?;
-                    }
+                    self.batch(seq, audio, None)?;
                 }
             }
             Event::BatchDone(seq, result) if self.session.recognition(seq).is_some() => {
                 trace::mark(seq, "batch_result");
                 self.refine_notice = result.notice;
-                if !self.route.cloud_batch() {
+                if self.route.refine() {
                     self.hud.update(cx, |v, _, cx| {
                         hud::transcript(
                             &mut v.state,
@@ -831,6 +854,14 @@ impl Lab {
             {
                 self.publish(seq, row, result, cx)?;
             }
+            Event::Models(update) => self.main.update(cx, |_, w, cx| {
+                self.shell.update(cx, |s, cx| {
+                    if let Some(f) = &mut s.asr_form {
+                        f.models_updated(update, cx);
+                    }
+                });
+                w.refresh();
+            })?,
             Event::AsrSample(request) => {
                 if let Some(jobs) = &self.jobs {
                     jobs.send(Job::AsrSample(request))?;
@@ -969,6 +1000,7 @@ impl Lab {
                 trace::mark(seq, "session_error");
                 self.session.end(seq);
                 self.streaming = None;
+                self.prewarm = None;
                 self.cancel_replay();
                 let delay = if self.reader.is_some() {
                     self.finish_reading()?;
@@ -1376,6 +1408,10 @@ fn main() -> anyhow::Result<()> {
                         }
                     })
                 });
+                if interactive {
+                    asr::local::init(&root, resources.clone(), bus.clone())
+                        .map_err(anyhow::Error::msg)?;
+                }
                 let jobs = interactive.then(|| dictation::worker(bus.clone(), root, resources));
                 let keys = bus.clone();
                 let _esc = cx.update(|cx| {
@@ -1403,6 +1439,7 @@ fn main() -> anyhow::Result<()> {
                     replay: None,
                     reader: None,
                     streaming: None,
+                    prewarm: None,
                     style: Style::Enhanced,
                     target: None,
                     auto_hotkeys,
@@ -1468,6 +1505,7 @@ fn main() -> anyhow::Result<()> {
                     }
                 }
             }
+            asr::transcribe_local_client::shutdown_before_exit();
             trace::mark(0, "exit");
             cx.update(|cx| cx.quit());
         })

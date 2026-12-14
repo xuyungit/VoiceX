@@ -16,7 +16,7 @@ use crate::asr::{
     QwenLocalAsrClient, QwenTranscriptionClient, StepAudioTranscriptionClient,
     TranscribeLocalAsrClient,
 };
-use crate::services::history_service::HistoryService;
+use super::model_name::ModelName;
 
 #[derive(Debug)]
 pub struct AsrTranscriptionOutcome {
@@ -110,7 +110,7 @@ async fn transcribe_file(
     };
     Ok(AsrTranscriptionOutcome {
         text,
-        model_name: HistoryService::initial_asr_model(config),
+        model_name: ModelName::initial_asr_model(config),
     })
 }
 
@@ -135,7 +135,7 @@ async fn run_transcribe_local_asr(
         })?;
     Ok(AsrTranscriptionOutcome {
         text,
-        model_name: HistoryService::initial_asr_model(config),
+        model_name: ModelName::initial_asr_model(config),
     })
 }
 
@@ -170,7 +170,7 @@ async fn run_google_asr(
             log::info!("Google STT Recognize (sync) succeeded");
             return Ok(AsrTranscriptionOutcome {
                 text,
-                model_name: HistoryService::initial_asr_model(config),
+                model_name: ModelName::initial_asr_model(config),
             });
         }
         Err(e) => {
@@ -268,7 +268,7 @@ fn file_stream_outcome(
     }
     Ok(AsrTranscriptionOutcome {
         text,
-        model_name: HistoryService::initial_asr_model(config),
+        model_name: ModelName::initial_asr_model(config),
     })
 }
 
@@ -284,7 +284,7 @@ fn finish_file_refinement(
     match result {
         Ok((text, model)) => Ok(AsrTranscriptionOutcome {
             text,
-            model_name: model.or_else(|| HistoryService::asr_model_from_config(config)),
+            model_name: model.or_else(|| ModelName::asr_model_from_config(config)),
         }),
         Err(err) => {
             log::warn!(

@@ -8,7 +8,6 @@ use super::{
     FunAsrRealtimeClient, GeminiLiveClient, GoogleSttClient, OpenAIRealtimeClient,
     QwenRealtimeClient, SonioxClient,
 };
-use crate::services::history_service::HistoryService;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub(crate) enum StreamClient {
@@ -70,10 +69,25 @@ impl StreamClient {
         on_event: impl Fn(AsrEvent) + Send + Sync + 'static,
     ) -> Result<(), AsrError> {
         let history = if config.enable_context {
-            HistoryService::new().get_recent_history(3)
+            super::recent_history()
         } else {
             Vec::new()
         };
+        self.run_with_history(config, sample_rate, channels, rx, cancel, history, on_event)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn run_with_history(
+        self,
+        config: AsrConfig,
+        sample_rate: u32,
+        channels: u16,
+        rx: Receiver<Vec<u8>>,
+        cancel: CancellationToken,
+        history: Vec<String>,
+        on_event: impl Fn(AsrEvent) + Send + Sync + 'static,
+    ) -> Result<(), AsrError> {
         if !history.is_empty() {
             log::info!(
                 "ASR starting session with {} history records as context",
@@ -104,7 +118,9 @@ impl StreamClient {
             }
             Self::Qwen => {
                 if !config.is_valid() {
-                    return Err(AsrError::ConnectionFailed("Invalid Qwen ASR configuration".into()));
+                    return Err(AsrError::ConnectionFailed(
+                        "Invalid Qwen ASR configuration".into(),
+                    ));
                 }
                 QwenRealtimeClient::new(config)
                     .stream_session(sample_rate, channels, rx, cancel, history, on_event)

@@ -11,7 +11,6 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
-use tauri::{AppHandle, Emitter, Manager};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Deserialize)]
@@ -102,7 +101,8 @@ pub struct ModelManager<M: LocalModel>(pub(super) Arc<Service<M>>);
 pub(super) struct Service<M: LocalModel> {
     root: PathBuf,
     engine: PathBuf,
-    app: Option<AppHandle>,
+    bundled: Option<&'static str>,
+    notify: Option<Box<dyn Fn(Status<M::Source>) + Send + Sync>>,
     pub work_gate: crate::work_gate::WorkGate,
     pub inner: Mutex<ModelState<M::Source>>,
 }
@@ -145,12 +145,35 @@ impl<M: LocalModel> ModelManager<M> {
             .ok_or_else(|| "unknown_model".into())
     }
 
-    pub(super) fn desktop(app: &AppHandle, root: PathBuf, engine: PathBuf) -> Self {
+    pub(super) fn with_events(
+        root: PathBuf,
+        engine: PathBuf,
+        gate: crate::work_gate::WorkGate,
+        bundled: Option<&'static M>,
+        notify: impl Fn(Status<M::Source>) + Send + Sync + 'static,
+    ) -> Self {
         let mut manager = Self::new(root, engine);
         let service = Arc::get_mut(&mut manager.0).expect("new model service");
-        service.work_gate = app.state::<crate::updater::UpdateService>().work_gate();
-        service.app = Some(app.clone());
+        service.work_gate = gate;
+        service.notify = Some(Box::new(notify));
+        // Bundled files are read-only. A missing bundle leaves normal managed installs available.
+        if let Some(spec) = bundled {
+            let info = spec.info();
+            if info.files.iter().all(|f| {
+                service
+                    .engine
+                    .join(&f.name)
+                    .metadata()
+                    .is_ok_and(|m| m.is_file() && m.len() == f.bytes)
+            }) {
+                service.bundled = Some(info.id);
+            }
+        }
         manager
+    }
+
+    pub fn bundled(&self, id: &str) -> bool {
+        self.0.bundled == Some(id)
     }
 
     fn initialized(&self) -> Result<MutexGuard<'_, ModelState<M::Source>>, String> {
@@ -173,7 +196,8 @@ impl<M: LocalModel> ModelManager<M> {
         Self(Arc::new(Service {
             root,
             engine,
-            app: None,
+            bundled: None,
+            notify: None,
             work_gate: Default::default(),
             inner: Mutex::new(ModelState::default()),
         }))
@@ -243,6 +267,9 @@ impl<M: LocalModel> ModelManager<M> {
     }
 
     pub(super) fn installed(&self, spec: &M) -> Result<bool, String> {
+        if self.bundled(spec.info().id) {
+            return Ok(true);
+        }
         self.installation(spec).installed()
     }
 
@@ -294,10 +321,8 @@ impl<M: LocalModel> ModelManager<M> {
     }
 
     fn emit(&self) {
-        if let Some(app) = &self.0.app {
-            if let Err(e) = app.emit(M::EVENT, self.snapshot()) {
-                log::warn!("Model status event failed: {e}");
-            }
+        if let Some(notify) = &self.0.notify {
+            notify(self.snapshot());
         }
     }
 
@@ -309,6 +334,9 @@ impl<M: LocalModel> ModelManager<M> {
     }
 
     pub async fn start(&self, id: &str, source: M::Source, restart: bool) -> Result<(), String> {
+        if self.bundled(id) {
+            return Err("bundled_model".into());
+        }
         self.checked_engine()?;
         let spec = Self::model(id)?;
         let started = {
@@ -337,7 +365,7 @@ impl<M: LocalModel> ModelManager<M> {
         }
         let cancel = started?;
         let manager = self.clone();
-        tauri::async_runtime::spawn(async move {
+        super::spawn(async move {
             let result = manager.download(spec, source, &cancel).await;
             {
                 let mut state = manager.0.inner.lock().unwrap();
@@ -360,6 +388,9 @@ impl<M: LocalModel> ModelManager<M> {
     }
 
     pub fn remove(&self, id: &str, partial_only: bool) -> Result<(), String> {
+        if self.bundled(id) {
+            return Err("bundled_model".into());
+        }
         if !M::supported() {
             return Err("unsupported_platform".into());
         }

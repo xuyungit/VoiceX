@@ -110,3 +110,11 @@ pub fn default_model(key: &str) -> String {
         .expect("ASR default must exist in catalog")
         .clone()
 }
+
+pub fn choices(provider: &'static str, mode: &'static str) -> impl Iterator<Item = &'static str> {
+    catalog()
+        .models
+        .iter()
+        .filter(move |m| m.provider == provider && m.modes.iter().any(|v| v == mode))
+        .map(|m| m.id.as_str())
+}

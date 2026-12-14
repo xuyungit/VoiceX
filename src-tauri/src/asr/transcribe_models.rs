@@ -10,7 +10,6 @@ use std::{
     path::{Path, PathBuf},
     sync::OnceLock,
 };
-use tauri::{AppHandle, Manager};
 
 pub use super::model_manager::Engine;
 use super::model_manager::ModelFile;
@@ -60,7 +59,7 @@ pub(crate) fn main_library_name() -> &'static str {
 
 pub(crate) const VAD_MODEL_FILENAME: &str = "silero-vad-v6.2-F32.gguf";
 
-fn dev_vendor_subdir() -> &'static str {
+pub(super) fn dev_vendor_subdir() -> &'static str {
     if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
         "windows-x86_64"
     } else {
@@ -150,30 +149,10 @@ pub struct TranscribeModelLease {
 }
 
 impl TranscribeModels {
-    pub fn init(app: &AppHandle) -> Result<(), String> {
-        let engine_dir = if cfg!(debug_assertions) {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("vendor/transcribe-cpp")
-                .join(dev_vendor_subdir())
-        } else {
-            app.path()
-                .resource_dir()
-                .map_err(|e| e.to_string())?
-                .join("transcribe-cpp")
-        };
-        let manager = Self::desktop(
-            app,
-            app.path()
-                .app_data_dir()
-                .map_err(|e| e.to_string())?
-                .join("models/transcribe-cpp"),
-            engine_dir,
-        );
+    pub fn install_global(&self) -> Result<(), String> {
         GLOBAL
-            .set(manager.clone())
-            .map_err(|_| "Transcribe models already initialized")?;
-        app.manage(manager);
-        Ok(())
+            .set(self.clone())
+            .map_err(|_| "Transcribe models already initialized".into())
     }
 
     pub fn global() -> Result<&'static Self, String> {
@@ -193,7 +172,7 @@ impl TranscribeModels {
             return Ok(direct);
         }
         if cfg!(debug_assertions) {
-            let dev_shared = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            let dev_shared = PathBuf::from(crate::asr::RESOURCE_ROOT)
                 .join("vendor/transcribe-cpp")
                 .join(VAD_MODEL_FILENAME);
             if dev_shared.is_file() {
@@ -211,7 +190,12 @@ impl TranscribeModels {
             .ok_or_else(|| "unknown_model".to_string())?;
         Ok(TranscribeModelLease {
             _guard: self.acquire(spec)?,
-            model_file: self.directory(id).join(&primary_file.name),
+            model_file: if self.bundled(id) {
+                self.engine_dir()?
+            } else {
+                self.directory(id)
+            }
+            .join(&primary_file.name),
         })
     }
 }
@@ -328,7 +312,7 @@ mod tests {
     #[test]
     fn vendored_engine_exists_for_current_platform() {
         if supported() {
-            let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            let dir = PathBuf::from(crate::asr::RESOURCE_ROOT)
                 .join("vendor/transcribe-cpp")
                 .join(dev_vendor_subdir());
             assert!(
@@ -336,7 +320,7 @@ mod tests {
                 "expected vendored library at {}",
                 dir.join(main_library_name()).display()
             );
-            let vad = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            let vad = PathBuf::from(crate::asr::RESOURCE_ROOT)
                 .join("vendor/transcribe-cpp")
                 .join(VAD_MODEL_FILENAME);
             assert!(

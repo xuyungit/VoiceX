@@ -458,3 +458,6 @@ async fn batch_settings_test_uses_the_builtin_ogg() {
 
 #[path = "loopback/volcengine.rs"]
 mod volcengine_tests;
+
+#[path = "loopback/providers.rs"]
+mod providers_test;

@@ -527,3 +527,19 @@ mod tests {
         assert!(!start.observe(240000, false, 48000));
     }
 }
+
+#[path = "../../../../src-tauri/src/audio/wav.rs"]
+pub(crate) mod wav;
+
+pub fn write_temp_wav(rate: u32, channels: u16, pcm: &[u8]) -> Result<std::path::PathBuf, String> {
+    use std::io::Write;
+    let mut temp = tempfile::Builder::new()
+        .suffix(".wav")
+        .tempfile()
+        .map_err(|e| e.to_string())?;
+    let header = wav::pcm16_header(rate, channels, pcm.len())?;
+    temp.write_all(&header)
+        .and_then(|_| temp.write_all(pcm))
+        .map_err(|e| e.to_string())?;
+    temp.into_temp_path().keep().map_err(|e| e.to_string())
+}

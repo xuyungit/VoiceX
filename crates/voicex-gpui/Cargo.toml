@@ -1,9 +1,20 @@
 [package]
 name = "voicex-gpui"
-version = "0.19.0"
+version = "0.20.0"
 edition = "2024"
 
+[build-dependencies]
+tonic-prost-build = "0.14"
+protoc-bin-vendored = "3"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+mp3lame-encoder = "0.2.4"
+
 [features]
+download-integration-tests = []
 local-asr-integration = []
 polish-integration = []
 reading-integration = []
@@ -16,6 +27,17 @@ harness = false
 required-features = ["reading-integration"]
 
 [dependencies]
+tonic = { version = "0.14", features = ["tls-aws-lc", "tls-native-roots", "transport"] }
+tonic-prost = "0.14"
+prost = "0.14"
+prost-types = "0.14"
+tokio-stream = "0.1"
+ring = "0.17"
+hmac = "0.12"
+sha1 = "0.10"
+sha2 = "0.10"
+rand = "0.8"
+libloading = "0.8"
 arboard = "3.7"
 flate2 = "1"
 regex = "1"
@@ -27,14 +49,14 @@ gpui-kit = "=0.13.0"
 tray-icon = "0.27"
 rdev = { version = "0.5", features = ["unstable_grab"] }
 symphonia = { version = "0.6", default-features = false, features = ["mp3"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util", "process", "fs"] }
 # The WebSocket connector needs a rustls provider even without Tauri's HTTP dependencies.
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 tokio-socks = "0.5"
 tokio-native-tls = "0.3"
 native-tls = "0.2"
-reqwest = { version = "0.13", default-features = false, features = ["native-tls", "system-proxy", "json"] }
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "rustls-no-provider", "system-proxy", "json", "multipart", "form", "http2", "query", "stream"] }
 futures-util = "0.3"
 hex = "0.4"
 ipnet = "2"
@@ -87,7 +109,7 @@ objc2-foundation = { version = "0.3", features = [
 ] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_System_Registry", "Win32_Networking_WinHttp", "Win32_Security", "Win32_System_RemoteDesktop", "Win32_UI_Input_KeyboardAndMouse",
+windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_Networking_WinHttp", "Win32_Security", "Win32_System_RemoteDesktop", "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging", "Win32_UI_Accessibility", "Win32_Foundation",
     "Win32_System_Threading", "Win32_System_DataExchange", "Win32_System_Memory",
     "Win32_Graphics_Gdi", "Win32_Storage_Packaging_Appx"] }

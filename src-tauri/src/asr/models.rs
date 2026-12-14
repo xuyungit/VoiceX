@@ -289,7 +289,7 @@ mod tests {
         let mut batch =
             serde_json::json!({"asrProviderType":"gemini", "geminiModel":"custom-batch"});
         assert!(!migrate_known_model_settings(&mut batch));
-        let restored: crate::commands::settings::AppSettings =
+        let restored: crate::asr::AppSettings =
             serde_json::from_value(batch).unwrap();
         assert_eq!(restored.gemini_recognition_mode, "batch");
         assert_eq!(restored.gemini_model, "custom-batch");

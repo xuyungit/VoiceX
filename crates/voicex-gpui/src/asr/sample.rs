@@ -53,9 +53,21 @@ impl Sample {
             let _ = reply.send(Err(reason));
             return;
         }
-        let route = super::Preferences::from(&draft).route;
+        let route = Route::resolve(&draft).0;
         strip_context(&mut draft);
         let probe = async move {
+            if matches!(route, Route::Provider(..)) {
+                let mut config = super::AsrConfig::from(&draft);
+                config
+                    .validate_for_recognition(super::AsrPhase::Connect)
+                    .map_err(|e| e.display_message)?;
+                let sample = super::batch::file("ogg", file_stream::PROBE_AUDIO)?;
+                let cancel = CancellationToken::new();
+                let _guard = cancel.clone().drop_guard();
+                return super::transcribe_audio_path(&sample.to_path_buf(), &mut config, cancel)
+                    .await
+                    .map_err(|e| super::display_error(config.provider_type, &e));
+            }
             if route != Route::Qwen(Mode::Batch) {
                 let result = stream(Realtime::new(&draft, None)).await?;
                 if !route.refine() {
@@ -85,6 +97,7 @@ impl Sample {
 pub(super) fn strip_context(draft: &mut AppSettings) {
     draft.enable_asr_context = false;
     draft.dictionary_text.clear();
+    draft.openai_asr_prompt.clear();
     draft.qwen_asr_vocabulary_id.clear();
 }
 
@@ -101,9 +114,10 @@ pub(super) async fn recognize_pcm(config: Realtime, pcm: Vec<u8>) -> Result<Stri
     let cancel = CancellationToken::new();
     let _guard = cancel.clone().drop_guard();
     let rx = file_stream::feed(pcm, file_stream::DEFAULT_PACING_MS, cancel.clone());
-    let transcript = file_stream::FileTranscript::default();
+    let transcript = std::sync::Arc::new(file_stream::FileTranscript::default());
+    let output = transcript.clone();
     config
-        .stream(16000, rx, cancel.clone(), |event| transcript.record(event))
+        .stream(16000, rx, cancel.clone(), move |event| output.record(event))
         .await
         .map_err(|err| super::AsrFailure::from_error(provider, &err).display_message)?;
     transcript.finish(&cancel, Ok(()))
