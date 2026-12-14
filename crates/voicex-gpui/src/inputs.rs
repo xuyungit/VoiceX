@@ -150,6 +150,28 @@ pub enum Shortcut {
 }
 
 #[derive(Clone)]
+pub enum SecretKey {
+    Llm(&'static str, Option<String>),
+    Asr(crate::asr::providers::Engine, &'static str),
+    Qwen,
+    VolcApp,
+    VolcAccess,
+}
+
+impl SecretKey {
+    pub fn read(&self, settings: &AppSettings) -> Option<String> {
+        match self {
+            Self::Llm(provider, id) => crate::polish::saved_key(settings, provider, id.as_deref()),
+            Self::Asr(engine, id) => engine.saved_key(settings, id),
+            Self::Qwen => Some(settings.qwen_asr_api_key.clone()),
+            Self::VolcApp => Some(settings.asr_app_key.clone()),
+            Self::VolcAccess => Some(settings.asr_access_key.clone()),
+        }
+        .filter(|v| !v.trim().is_empty())
+    }
+}
+
+#[derive(Clone)]
 pub enum Edit {
     Dictionary(Vec<String>),
     Rules(TextRules),
@@ -175,6 +197,7 @@ pub enum Edit {
     Device(String),
     Asr(crate::asr::Change),
     Polish(Box<crate::polish::Change>),
+    DeleteCustom(String),
 }
 impl Edit {
     pub fn apply(self, settings: &mut AppSettings) -> Result<(), String> {
@@ -242,6 +265,7 @@ impl Edit {
             Self::Window(ms) => settings.double_tap_window_ms = bound_window(ms),
             Self::Device(uid) => settings.input_device_uid = Some(uid),
             Self::Polish(change) => change.apply(settings)?,
+            Self::DeleteCustom(id) => crate::polish::delete_custom(settings, &id)?,
         }
         Ok(())
     }
@@ -250,6 +274,7 @@ impl Edit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Write {
     Control(Page),
+    DeleteCustom,
     Form(Page),
 }
 impl Edit {
@@ -259,6 +284,7 @@ impl Edit {
             Self::Rules(_) => Write::Form(Page::Rules),
             Self::Asr(_) => Write::Form(Page::Recognition),
             Self::Polish(_) => Write::Form(Page::Polish),
+            Self::DeleteCustom(_) => Write::DeleteCustom,
             Self::Theme(_) => Write::Control(Page::General),
             _ => Write::Control(page),
         }
@@ -292,7 +318,7 @@ impl Panel {
     pub fn saving(&self) -> bool {
         self.writes
             .iter()
-            .any(|write| matches!(write, Write::Control(_)))
+            .any(|write| !matches!(write, Write::Form(_)))
     }
     fn navigate(&mut self, page: Page) {
         self.page = page;
@@ -332,6 +358,7 @@ pub enum Action {
     Voices(u64, Engine, Result<Vec<TtsVoice>, String>),
     Timeout(u64),
     Save(Edit),
+    Reveal(SecretKey, tokio::sync::oneshot::Sender<Option<String>>),
     Test,
     Tick(u64),
 }
@@ -377,6 +404,15 @@ impl Lab {
                 return;
             }
         };
+        if saving == Some(Write::DeleteCustom) {
+            self.shell.update(cx, |s, cx| {
+                // Rebuild from the committed selection, never from a shifted row index.
+                s.polish_form = None;
+                s.inputs.settings = Some(settings);
+                cx.notify();
+            });
+            return;
+        }
         if settings.appearance != self.shell.read(cx).inputs.appearance() {
             theme::apply_voicex_theme(
                 settings.appearance.resolve(cx.window_appearance()),
@@ -469,6 +505,14 @@ impl Lab {
     }
     fn leave_controls(&mut self, cx: &mut App) -> anyhow::Result<()> {
         self.flush_settings(cx)?;
+        if matches!(
+            self.shell.read(cx).inputs.page,
+            Page::Polish | Page::Recognition
+        ) {
+            self.main.update(cx, |_, w, cx| {
+                self.shell.update(cx, |s, cx| s.hide_keys(w, cx));
+            })?;
+        }
         self.cancel_capture(cx);
         if self.session.stage() == Stage::Active(Source::Meter) && self.jobs.is_some() {
             self.stop(self.session.epoch(), cx)?;
@@ -585,6 +629,11 @@ impl Lab {
                 self.cancel_capture(cx);
                 self.status("热键录制超时，保留原设置", cx);
             }
+            Reveal(key, reply) => {
+                if let Some(jobs) = &self.jobs {
+                    jobs.send(Job::Reveal(key, reply))?;
+                }
+            }
             Save(edit)
                 if pane.settings.is_some()
                     && (idle || matches!(edit.write(pane.page), Write::Form(_))) =>
@@ -625,6 +674,44 @@ impl Lab {
 mod tests {
     use super::*;
 
+    #[test]
+    fn reveal_is_scoped_to_the_requested_service_and_field() {
+        use crate::asr::providers::Engine::{DeepSeek, OpenAI, Tencent};
+        let s = AppSettings {
+            asr_app_key: "app".into(),
+            asr_access_key: "access".into(),
+            qwen_asr_api_key: "qwen".into(),
+            openai_asr_api_key: "audio".into(),
+            llm_openai_api_key: "model".into(),
+            llm_deepseek_api_key: "shared".into(),
+            tencent_asr_secret_id: "id".into(),
+            tencent_asr_secret_key: "key".into(),
+            ..Default::default()
+        };
+        for (field, value) in [
+            (SecretKey::VolcApp, "app"),
+            (SecretKey::VolcAccess, "access"),
+            (SecretKey::Qwen, "qwen"),
+            (SecretKey::Asr(OpenAI, "openai_asr_api_key"), "audio"),
+            (SecretKey::Llm("openai", None), "model"),
+            (SecretKey::Asr(DeepSeek, "llm_deepseek_api_key"), "shared"),
+            (SecretKey::Asr(Tencent, "tencent_asr_secret_id"), "id"),
+            (SecretKey::Asr(Tencent, "tencent_asr_secret_key"), "key"),
+        ] {
+            assert_eq!(field.read(&s).as_deref(), Some(value));
+        }
+        assert!(
+            SecretKey::Asr(Tencent, "openai_asr_api_key")
+                .read(&s)
+                .is_none()
+        );
+        assert!(
+            SecretKey::Asr(OpenAI, "openai_asr_model")
+                .read(&s)
+                .is_none()
+        );
+        assert!(SecretKey::Llm("unknown", None).read(&s).is_none());
+    }
     #[test]
     fn empty_new_patterns_never_match_or_erase_saved_rules() {
         let mut settings = AppSettings::default();

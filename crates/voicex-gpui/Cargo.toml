@@ -1,6 +1,6 @@
 [package]
 name = "voicex-gpui"
-version = "0.22.0"
+version = "0.23.0"
 edition = "2024"
 
 [build-dependencies]
@@ -16,6 +16,7 @@ tokio = { version = "1", features = ["test-util"] }
 mp3lame-encoder = "0.2.4"
 
 [features]
+settings-ui-tests = ["gpui-kit/test-support"]
 provider-audit = []
 download-integration-tests = []
 local-asr-integration = []

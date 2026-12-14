@@ -546,40 +546,6 @@ impl Shell {
     }
 }
 
-pub(super) fn secret(
-    saved: bool,
-    w: &mut Window,
-    cx: &mut Context<Shell>,
-) -> gpui_kit::Entity<InputState> {
-    cx.new(|cx| {
-        InputState::new(w, cx)
-            .masked(true)
-            .placeholder(secret_hint(saved))
-    })
-}
-fn secret_hint(saved: bool) -> &'static str {
-    if saved {
-        "已保存 · 留空不更改"
-    } else {
-        "输入 API Key"
-    }
-}
-pub(super) fn reset_secret(
-    field: &gpui_kit::Entity<InputState>,
-    saved: bool,
-    w: &mut Window,
-    cx: &mut Context<Shell>,
-) {
-    field.update(cx, |key, cx| {
-        // Programmatic set_value does not emit Change. Never rehydrate a stored secret.
-        if !key.value().is_empty() {
-            key.set_value("", w, cx);
-        }
-        key.set_masked(true, w, cx);
-        key.set_placeholder(secret_hint(saved), w, cx);
-    });
-}
-
 pub(super) fn menu_label(name: &str) -> PopupMenuItem {
     let title = name.to_string();
     PopupMenuItem::element(move |_, _| div().text_size(px(FONT)).child(title.clone()))

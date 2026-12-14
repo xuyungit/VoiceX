@@ -1,5 +1,5 @@
-//! Saved credentials never cross the worker boundary. A draft carries only
-//! what the user typed in the currently mounted password field.
+//! Settings snapshots never carry saved credentials. An explicit reveal request
+//! reads one key, and only user edits contribute a credential to a draft.
 use tokio::sync::oneshot;
 use voicex_core::{
     gesture::ProcessingIntent,
@@ -100,6 +100,41 @@ impl From<&AppSettings> for Preferences {
             prompt: settings.llm_prompt_template.clone(),
         }
     }
+}
+
+/// Match the original selector. Removing the first row selects its successor.
+pub fn delete_custom(s: &mut AppSettings, id: &str) -> Result<(), String> {
+    let index = s
+        .llm_custom_endpoints
+        .iter()
+        .position(|e| e.id == id)
+        .ok_or("此自定义节点已不存在")?;
+    s.llm_custom_endpoints.remove(index);
+    if let Some(next) = s.llm_custom_endpoints.get(index.saturating_sub(1)) {
+        s.llm_active_custom_endpoint_id.clone_from(&next.id);
+        s.llm_provider_type = "custom".into();
+    } else {
+        s.llm_active_custom_endpoint_id.clear();
+        s.llm_provider_type = "volcengine".into();
+    }
+    Ok(())
+}
+
+pub fn saved_key(s: &AppSettings, provider: &str, id: Option<&str>) -> Option<String> {
+    if provider == "custom" {
+        // The normal runtime resolver falls back to the first node for an
+        // unknown ID. Viewing a credential must always require an exact ID.
+        let id = id?;
+        return s
+            .llm_custom_endpoints
+            .iter()
+            .find(|e| e.id == id)
+            .map(|e| e.api_key.clone());
+    }
+    BUILTINS
+        .iter()
+        .any(|(key, _)| *key == provider)
+        .then(|| llm::build_llm_config_for_key(s, provider).api_key)
 }
 
 #[derive(Clone)]
@@ -225,6 +260,7 @@ impl Endpoint {
                 return Err("请填写自定义服务名称".into());
             }
             llm::validate_extra_body(c.extra_body.as_deref())?;
+            let existing = self.id.is_some();
             let id = self
                 .id
                 .or(self.creation_id)
@@ -241,6 +277,8 @@ impl Endpoint {
             };
             if let Some(target) = s.llm_custom_endpoints.iter_mut().find(|e| e.id == id) {
                 *target = endpoint;
+            } else if existing {
+                return Err("此节点已被删除，请重新选择服务".into());
             } else {
                 s.llm_custom_endpoints.push(endpoint);
             }
@@ -448,6 +486,35 @@ mod tests {
         invalid.translation = true;
         invalid.translation_prompt.clear();
         assert!(invalid.apply(&mut settings).is_err());
+    }
+    #[test]
+    fn deleting_custom_nodes_selects_the_neighbour_then_volcengine() {
+        let mut s = AppSettings::default();
+        s.llm_volcengine_api_key = "builtin".into();
+        for id in ["one", "two", "three"] {
+            let mut draft = change("custom", id);
+            draft.endpoint.creation_id = Some(id.into());
+            draft.apply(&mut s).unwrap();
+        }
+        // Equal display names must not affect selection or credential lookup.
+        s.llm_active_custom_endpoint_id = "two".into();
+        assert!(delete_custom(&mut s, "missing").is_err());
+        assert_eq!(s.llm_active_custom_endpoint_id, "two");
+        delete_custom(&mut s, "two").unwrap();
+        assert_eq!(s.llm_active_custom_endpoint_id, "one");
+        assert!(saved_key(&s, "custom", Some("two")).is_none());
+        assert!(saved_key(&s, "custom", None).is_none());
+        let mut stale = change("custom", "replacement");
+        stale.endpoint.id = Some("two".into());
+        assert!(stale.apply(&mut s).is_err());
+        delete_custom(&mut s, "one").unwrap();
+        assert_eq!(s.llm_active_custom_endpoint_id, "three");
+        assert_eq!(build_llm_config_from_settings(&s).api_key, "three");
+        delete_custom(&mut s, "three").unwrap();
+        assert!(s.llm_custom_endpoints.is_empty() && s.llm_active_custom_endpoint_id.is_empty());
+        assert_eq!(s.llm_provider_type, "volcengine");
+        assert_eq!(build_llm_config_from_settings(&s).api_key, "builtin");
+        assert!(s.enable_llm_correction);
     }
     #[test]
     fn multiple_writes_of_one_new_profile_update_the_same_record() {

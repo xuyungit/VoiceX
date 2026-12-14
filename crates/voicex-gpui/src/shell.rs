@@ -27,6 +27,11 @@ mod rules;
 pub use history::View;
 mod icons;
 mod inputs;
+mod secret;
+#[cfg(all(test, feature = "settings-ui-tests"))]
+mod settings_tests;
+use crate::inputs::SecretKey;
+use secret::Secret;
 mod overview;
 mod polish;
 mod probe;

@@ -1,4 +1,4 @@
-//! The editor owns only visible values and credential presence. The database
+//! The settings snapshot holds only values and credential presence. The database
 //! worker overlays edits onto its current settings before validating a route.
 use super::{AppSettings, AsrConfig, AsrPhase, managed_models, models, transcribe_models};
 use std::collections::BTreeMap;
@@ -168,6 +168,13 @@ impl Engine {
     pub fn local(self) -> bool {
         matches!(self, Self::QwenLocal | Self::Transcribe | Self::Coli)
     }
+    pub fn saved_key(self, s: &AppSettings, id: &str) -> Option<String> {
+        self.fields()
+            .iter()
+            .find(|f| f.id == id && f.kind == Kind::Secret)
+            .map(|f| (f.read)(s))
+    }
+
     pub fn dictionary_hint(self) -> &'static str {
         match super::config::dictionary_channel(self.id()) {
             Some("native") => "使用服务原生的热词 / 短语提示。",

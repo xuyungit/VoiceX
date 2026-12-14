@@ -1,8 +1,10 @@
 use super::{
-    inputs::{hint, panel, secret, selection, setting},
+    inputs::{hint, panel, selection, setting},
     probe, *,
 };
+use crate::inputs::{Action, Edit};
 use crate::polish::{Answer, Change, Endpoint, Operation, Preferences, Profile, Request};
+use gpui_kit::component::{WindowExt, button::ButtonVariant};
 use gpui_kit::{
     Entity, Task,
     component::input::{InputEvent, InputState, Textarea, TextareaState},
@@ -16,7 +18,7 @@ struct Fields {
     endpoint: Endpoint,
     model: Entity<InputState>,
     url: Entity<InputState>,
-    key: Entity<InputState>,
+    key: Secret,
     name: Entity<InputState>,
     extra: Entity<TextareaState>,
     search: Entity<InputState>,
@@ -31,7 +33,7 @@ impl Fields {
         let endpoint = &profile.endpoint;
         let config = &endpoint.config;
         let adding = endpoint.provider == "custom" && endpoint.id.is_none();
-        let key = secret(profile.has_key, w, cx);
+        let key = Secret::new(profile.has_key, w, cx);
         let mut input = |placeholder: &'static str, value: &str| {
             cx.new(|cx| {
                 InputState::new(w, cx)
@@ -64,7 +66,7 @@ impl Fields {
             s.editor_event(e, true, cx);
         })
         .detach();
-        for field in [&key, &url, &model, &name] {
+        for field in [&key.field, &url, &model, &name] {
             cx.subscribe_in(field, w, |s, i, e: &InputEvent, w, cx| {
                 if s.inputs.page != Page::Polish {
                     return;
@@ -73,17 +75,17 @@ impl Fields {
                     return;
                 };
                 let f = &mut form.fields;
-                if ![&f.key, &f.url, &f.model, &f.name].contains(&i) {
+                if ![&f.key.field, &f.url, &f.model, &f.name].contains(&i) {
                     return;
                 }
                 if matches!(e, InputEvent::Change) {
-                    f.invalidate(*i == f.url || *i == f.key);
+                    f.invalidate(*i == f.url || *i == f.key.field);
                     if *i == f.url {
                         let profile =
                             &s.inputs.settings.as_ref().unwrap().polish.profiles[form.selected];
                         let same = i.read(cx).value().trim().trim_end_matches('/')
                             == profile.endpoint.config.base_url.trim_end_matches('/');
-                        inputs::reset_secret(&f.key, profile.has_key && same, w, cx);
+                        f.key.reset(profile.has_key && same, w, cx);
                     }
                 }
                 s.editor_event(e, false, cx);
@@ -138,7 +140,7 @@ impl Fields {
     fn draft(&self, cx: &App) -> Endpoint {
         let mut e = self.endpoint.clone();
         e.config = self.config(cx);
-        e.config.api_key = self.key.read(cx).value().to_string();
+        e.config.api_key = self.key.draft(cx);
         e.name = self.name.read(cx).value().to_string();
         e
     }
@@ -237,6 +239,9 @@ impl Form {
         }
         form
     }
+    pub(super) fn hide_keys(&self, w: &mut Window, cx: &mut App) {
+        self.fields.key.hide(w, cx);
+    }
     pub(super) fn leave(&mut self) {
         self.confirm_forget = false;
         self.fields.invalidate(true);
@@ -247,7 +252,7 @@ impl Form {
         self.translation = p.translation;
         let profile = &p.profiles[p.selected];
         self.fields.endpoint = profile.endpoint.clone();
-        inputs::reset_secret(&self.fields.key, profile.has_key, w, cx);
+        self.fields.key.reset(profile.has_key, w, cx);
     }
     pub(super) fn change(&self, cx: &App) -> Change {
         Change {
@@ -319,6 +324,46 @@ impl Shell {
             .child(super::inputs::input(&f.search).disabled(busy))
             .child(items)
     }
+    fn confirm_delete_node(
+        &mut self,
+        id: &str,
+        name: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.flush_form(cx);
+        let shell = cx.entity().downgrade();
+        let id = id.to_owned();
+        let message = format!("删除节点「{name}」？此操作不可撤销。");
+        w.open_alert_dialog(cx, move |dialog, _, _| {
+            let id = id.clone();
+            let shell = shell.clone();
+            dialog
+                .confirm()
+                .title("删除此节点")
+                .description(message.clone())
+                .ok_variant(ButtonVariant::Danger)
+                .ok_text("删除")
+                .cancel_text("取消")
+                .on_ok(move |_, _, cx| {
+                    let _ =
+                        shell.update(cx, |s, cx| {
+                            if let Some(form) = &mut s.polish_form
+                                && form.fields.endpoint.id.as_ref() == Some(&id)
+                                && s.inputs.page == Page::Polish
+                            {
+                                form.fields.invalidate(true);
+                                let _ = s.bus.try_send(Event::Inputs(Action::Save(
+                                    Edit::DeleteCustom(id.clone()),
+                                )));
+                                cx.notify();
+                            }
+                        });
+                    true
+                })
+        });
+    }
+
     fn provider_section(
         &self,
         form: &Form,
@@ -376,8 +421,14 @@ impl Shell {
                             .tooltip("使用当前表单发送内置纠错样句，不发送听写记录"),
                     ),
             );
-        let provider = selection(
-            "llm-provider",
+        let delete = f.endpoint.id.as_ref().filter(|_| custom);
+        let provider = inputs::selection_sized(
+            "llm-provider".into(),
+            if delete.is_some() {
+                inputs::FIELD_WIDTH - 32.
+            } else {
+                inputs::FIELD_WIDTH
+            },
             busy,
             p.profiles
                 .iter()
@@ -390,6 +441,7 @@ impl Shell {
                 if let Some(form) = &mut s.polish_form
                     && index != form.selected
                 {
+                    form.hide_keys(w, cx);
                     form.fields = Fields::new(
                         &s.inputs.settings.as_ref().unwrap().polish.profiles[index],
                         w,
@@ -415,7 +467,30 @@ impl Shell {
                     "选择用于纠错、翻译和朗读文本处理的模型服务。设置会自动保存。",
                     false,
                 )
-                .child(provider),
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(provider)
+                        .when_some(delete, |d, id| {
+                            let id = id.clone();
+                            let name = selected.endpoint.name.clone();
+                            d.child(
+                                Button::new("delete-llm-node")
+                                    .ghost()
+                                    .compact()
+                                    .size(px(28.))
+                                    .icon(Icon::default().data(icons::TRASH).small())
+                                    .accessibility_label("删除此节点")
+                                    .tooltip("删除此节点")
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        s.confirm_delete_node(&id, &name, w, cx)
+                                    })),
+                            )
+                        }),
+                ),
             )
             .when_some(f.report.as_ref().and_then(|r| r.as_ref().err()), |d, e| {
                 d.child(probe::error(e, cx))
@@ -479,13 +554,12 @@ impl Shell {
                     .items_center()
                     .w(px(inputs::FIELD_WIDTH))
                     .gap_2()
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            super::inputs::input(&f.key)
-                                .mask_toggle()
-                                .disabled(busy || forget),
-                        ),
-                    )
+                    .child(div().flex_1().min_w_0().child(f.key.input(
+                        "llm-key",
+                        SecretKey::Llm(f.endpoint.provider, f.endpoint.id.clone()),
+                        busy || forget,
+                        cx,
+                    )))
                     .when(selected.has_key, |d| {
                         d.child(
                             Button::new("forget")

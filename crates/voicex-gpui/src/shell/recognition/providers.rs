@@ -9,6 +9,7 @@ pub(super) struct Fields {
     prompt: Option<Entity<TextareaState>>,
     models: Option<Result<Vec<local::ModelStatus>, String>>,
     removal: Option<String>,
+    secrets: BTreeMap<&'static str, Secret>,
     fields: BTreeMap<&'static str, Entity<InputState>>,
 }
 fn profile(p: &Preferences, e: Engine) -> &Profile {
@@ -50,6 +51,7 @@ impl Fields {
         };
         let profile = profile(p, engine).clone();
         let mut fields = BTreeMap::new();
+        let mut secrets = BTreeMap::new();
         let mut prompt = None;
         for f in engine.fields() {
             let field = match f.kind {
@@ -76,7 +78,12 @@ impl Fields {
                     prompt = Some(state);
                     continue;
                 }
-                Kind::Secret => secret(profile.saved.contains(&f.id), w, cx),
+                Kind::Secret => {
+                    let key = Secret::new(profile.saved.contains(&f.id), w, cx);
+                    let editor = key.field.clone();
+                    secrets.insert(f.id, key);
+                    editor
+                }
                 k if matches!(k, Kind::Text | Kind::Address) || editable(engine, f.id, k) => cx
                     .new(|cx| {
                         let state =
@@ -141,6 +148,7 @@ impl Fields {
             profile,
             prompt,
             fields,
+            secrets,
             models: None,
             removal: None,
         })
@@ -160,18 +168,13 @@ impl Fields {
                         .trim()
                         .trim_end_matches('/')
             });
-        for f in profile
-            .engine
-            .fields()
-            .iter()
-            .filter(|f| f.kind == Kind::Secret)
-        {
-            inputs::reset_secret(
-                &self.fields[f.id],
-                same && profile.saved.contains(&f.id),
-                w,
-                cx,
-            );
+        for (id, key) in &self.secrets {
+            key.reset(same && profile.saved.contains(id), w, cx);
+        }
+    }
+    pub(super) fn hide_keys(&self, w: &mut Window, cx: &mut App) {
+        for key in self.secrets.values() {
+            key.hide(w, cx);
         }
     }
     pub fn draft(&self, cx: &App) -> Profile {
@@ -181,7 +184,13 @@ impl Fields {
                 .insert("openai_asr_prompt", text.read(cx).value().to_string());
         }
         for (&id, state) in &self.fields {
-            p.values.insert(id, state.read(cx).value().to_string());
+            p.values.insert(
+                id,
+                match self.secrets.get(id) {
+                    Some(key) => key.draft(cx),
+                    None => state.read(cx).value().to_string(),
+                },
+            );
         }
         p
     }
@@ -289,84 +298,85 @@ impl Fields {
                 _ => f.title,
             };
             let row = setting(cx, title, f.help, index > 0);
-            let row = match f.kind {
-                Kind::Prompt => row.flex_col().items_start().gap_2().child(
-                    Textarea::new(self.prompt.as_ref().unwrap())
-                        .text_size(px(FONT))
-                        .w_full()
-                        .disabled(locked),
-                ),
-                k if editable(p.engine, id, k) => {
-                    row.child(self.editable_choice(id, k, locked, cx))
-                }
-                _ if matches!(
-                    id,
-                    "google_stt_phrase_boost"
-                        | "soniox_max_endpoint_delay_ms"
-                        | "coli_asr_interval_ms"
-                ) =>
-                {
-                    row.child(
-                        div().w(px(FIELD_WIDTH)).child(
-                            NumberInput::new(&self.fields[id])
-                                .disabled(locked)
-                                .text_size(px(FONT))
-                                .h(px(28.)),
-                        ),
-                    )
-                }
-                Kind::Secret | Kind::Text | Kind::Address => {
-                    let edit = input(&self.fields[id]).disabled(locked);
-                    row.child(div().w(px(FIELD_WIDTH)).child(if f.kind == Kind::Secret {
-                        edit.mask_toggle()
-                    } else {
-                        edit
-                    }))
-                }
-                Kind::Toggle => row.child(
-                    Switch::new(id)
-                        .checked(p.values[id] == "true")
-                        .disabled(locked)
-                        .accessibility_label(f.title)
-                        .on_change(cx.listener(move |s, v: &bool, _, cx| {
-                            if let Some(form) = &mut s.asr_form {
-                                form.invalidate();
-                                if let Some(other) = &mut form.other {
-                                    other.profile.choose(id, v.to_string());
-                                    s.commit_choice(cx);
-                                }
-                            }
-                        })),
-                ),
-                _ => {
-                    let current = &p.values[id];
-                    let mut options = p.choices(f.kind);
-                    if !options.iter().any(|(_, v)| v == current) {
-                        options.push((current.clone(), current.clone()));
+            let row =
+                match f.kind {
+                    Kind::Prompt => row.flex_col().items_start().gap_2().child(
+                        Textarea::new(self.prompt.as_ref().unwrap())
+                            .text_size(px(FONT))
+                            .w_full()
+                            .disabled(locked),
+                    ),
+                    k if editable(p.engine, id, k) => {
+                        row.child(self.editable_choice(id, k, locked, cx))
                     }
-                    row.child(selection(
+                    _ if matches!(
                         id,
-                        locked,
-                        options.into_iter().map(|(name, v)| (name, (id, v))),
-                        (id, current.clone()),
-                        |s, (key, value), w, cx| {
-                            if let Some(form) = &mut s.asr_form {
-                                form.invalidate();
-                                if let Some(o) = &mut form.other {
-                                    o.choose(
-                                        key,
-                                        value,
-                                        &s.inputs.settings.as_ref().unwrap().asr,
-                                        w,
-                                        cx,
-                                    );
+                        "google_stt_phrase_boost"
+                            | "soniox_max_endpoint_delay_ms"
+                            | "coli_asr_interval_ms"
+                    ) =>
+                    {
+                        row.child(
+                            div().w(px(FIELD_WIDTH)).child(
+                                NumberInput::new(&self.fields[id])
+                                    .disabled(locked)
+                                    .text_size(px(FONT))
+                                    .h(px(28.)),
+                            ),
+                        )
+                    }
+                    Kind::Secret => row.child(div().w(px(FIELD_WIDTH)).child(
+                        self.secrets[id].input(id, SecretKey::Asr(p.engine, id), locked, cx),
+                    )),
+                    Kind::Text | Kind::Address => row.child(
+                        div()
+                            .w(px(FIELD_WIDTH))
+                            .child(input(&self.fields[id]).disabled(locked)),
+                    ),
+                    Kind::Toggle => row.child(
+                        Switch::new(id)
+                            .checked(p.values[id] == "true")
+                            .disabled(locked)
+                            .accessibility_label(f.title)
+                            .on_change(cx.listener(move |s, v: &bool, _, cx| {
+                                if let Some(form) = &mut s.asr_form {
+                                    form.invalidate();
+                                    if let Some(other) = &mut form.other {
+                                        other.profile.choose(id, v.to_string());
+                                        s.commit_choice(cx);
+                                    }
                                 }
-                            }
-                        },
-                        cx,
-                    ))
-                }
-            };
+                            })),
+                    ),
+                    _ => {
+                        let current = &p.values[id];
+                        let mut options = p.choices(f.kind);
+                        if !options.iter().any(|(_, v)| v == current) {
+                            options.push((current.clone(), current.clone()));
+                        }
+                        row.child(selection(
+                            id,
+                            locked,
+                            options.into_iter().map(|(name, v)| (name, (id, v))),
+                            (id, current.clone()),
+                            |s, (key, value), w, cx| {
+                                if let Some(form) = &mut s.asr_form {
+                                    form.invalidate();
+                                    if let Some(o) = &mut form.other {
+                                        o.choose(
+                                            key,
+                                            value,
+                                            &s.inputs.settings.as_ref().unwrap().asr,
+                                            w,
+                                            cx,
+                                        );
+                                    }
+                                }
+                            },
+                            cx,
+                        ))
+                    }
+                };
             body = body.child(row);
             if id == "funasr_model"
                 && let Some((context, hotword)) = asr::models::funasr_capabilities(&p.values[id])

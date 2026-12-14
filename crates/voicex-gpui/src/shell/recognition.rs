@@ -1,5 +1,5 @@
 use super::{
-    inputs::{FIELD_WIDTH, FONT, group, hint, input, line, panel, secret, selection, setting},
+    inputs::{FIELD_WIDTH, FONT, group, hint, input, line, panel, selection, setting},
     probe, *,
 };
 use crate::asr::{self, Mode, Preferences, Region, Service};
@@ -28,7 +28,7 @@ pub(crate) struct Form {
     mode: Mode,
     batch_model: String,
     workspace: Entity<InputState>,
-    key: Entity<InputState>,
+    key: Secret,
     language: Entity<InputState>,
 }
 
@@ -107,7 +107,7 @@ impl Form {
                     .placeholder("百炼业务空间 ID")
                     .default_value(p.workspace.clone())
             }),
-            key: secret(p.has_key, w, cx),
+            key: Secret::new(p.has_key, w, cx),
             language: cx.new(|cx| {
                 InputState::new(w, cx)
                     .placeholder("留空为自动检测，多个语种用逗号分隔")
@@ -116,7 +116,7 @@ impl Form {
         };
         for field in [
             &form.language,
-            &form.key,
+            &form.key.field,
             &form.workspace,
             &form.silence,
             &form.vocabulary,
@@ -127,13 +127,20 @@ impl Form {
         form
     }
 
+    pub(super) fn hide_keys(&self, w: &mut Window, cx: &mut App) {
+        self.key.hide(w, cx);
+        self.volc.hide_keys(w, cx);
+        if let Some(o) = &self.other {
+            o.hide_keys(w, cx);
+        }
+    }
     pub(super) fn leave(&mut self) {
         self.invalidate();
         self.stop_preview();
     }
     pub(super) fn saved(&mut self, p: &Preferences, w: &mut Window, cx: &mut Context<Shell>) {
         match self.service {
-            Service::Qwen => inputs::reset_secret(&self.key, p.has_key, w, cx),
+            Service::Qwen => self.key.reset(p.has_key, w, cx),
             Service::Volcengine => self.volc.clear_keys(&p.volc, w, cx),
             Service::Provider(_) => self.other.as_mut().unwrap().saved(p, w, cx),
             Service::Local => {}
@@ -144,7 +151,7 @@ impl Form {
             Service::Provider(_) => asr::Change::Provider(self.other.as_ref().unwrap().draft(cx)),
             Service::Local => asr::Change::Local,
             Service::Qwen => asr::Change::Qwen(asr::Qwen {
-                key: self.key.read(cx).value().to_string(),
+                key: self.key.draft(cx),
                 ..self.draft(cx)
             }),
             Service::Volcengine => asr::Change::Volcengine(self.volc.draft(cx)),
@@ -181,7 +188,7 @@ impl Form {
             };
             if form.service != Service::Qwen
                 || ![
-                    &form.key,
+                    &form.key.field,
                     &form.workspace,
                     &form.silence,
                     &form.endpoint,
@@ -196,9 +203,10 @@ impl Form {
                 form.invalidate();
                 if *field == form.endpoint {
                     let saved = &s.inputs.settings.as_ref().unwrap().asr;
-                    inputs::reset_secret(
-                        &form.key,
-                        saved.has_key && saved.options.endpoint == field.read(cx).value().as_str(),
+                    form.key.reset(
+                        saved.has_key
+                            && saved.region == form.region
+                            && saved.options.endpoint == field.read(cx).value().as_str(),
                         w,
                         cx,
                     );
@@ -400,8 +408,8 @@ impl Form {
                     && f.region != region
                 {
                     let p = &s.inputs.settings.as_ref().unwrap().asr;
-                    f.key = secret(p.has_key && region == p.region, w, cx);
-                    Self::watch(&f.key, w, cx);
+                    f.key = Secret::new(p.has_key && region == p.region, w, cx);
+                    Self::watch(&f.key.field, w, cx);
                     f.invalidate();
                     f.region = region;
                 }
@@ -454,11 +462,12 @@ impl Form {
                 "填写对应地域与业务空间的 DashScope API Key。已保存时留空保留原值。",
                 true,
             )
-            .child(
-                div()
-                    .w(px(FIELD_WIDTH))
-                    .child(input(&self.key).mask_toggle().disabled(locked)),
-            ),
+            .child(div().w(px(FIELD_WIDTH)).child(self.key.input(
+                "qwen-key",
+                SecretKey::Qwen,
+                locked,
+                cx,
+            ))),
         );
         match q.endpoints() {
             Ok(list) => {
@@ -593,7 +602,7 @@ impl Shell {
                 s.flush_form(cx);
                 if let Some(f) = &mut s.asr_form {
                     let p = &s.inputs.settings.as_ref().unwrap().asr;
-                    inputs::reset_secret(&f.key, p.has_key && f.region == p.region, w, cx);
+                    f.key.reset(p.has_key && f.region == p.region, w, cx);
                     f.volc.clear_keys(&p.volc, w, cx);
                     f.invalidate();
                     f.other = providers::Fields::new(service, p, w, cx);

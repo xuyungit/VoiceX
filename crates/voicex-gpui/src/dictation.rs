@@ -38,6 +38,10 @@ pub enum Job {
     ReadUsage(voicex_core::storage::TtsCounters),
     Style(&'static str),
     SetInput(inputs::Edit),
+    Reveal(
+        inputs::SecretKey,
+        tokio::sync::oneshot::Sender<Option<String>>,
+    ),
     Provider(Box<crate::polish::Request>),
     AsrSample(crate::asr::Sample),
     Delete(String),
@@ -276,6 +280,9 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                     .map_err(|e| e.to_string())
                 }),
                 Job::Provider(request) => request.start(prefs.as_ref().ok()),
+                Job::Reveal(key, reply) => {
+                    let _ = reply.send(prefs.as_ref().ok().and_then(|s| key.read(s)));
+                }
                 Job::SetInput(change) => {
                     let result = db.as_ref().map_err(|e| e.to_string()).and_then(|db| {
                         let mut current = db.get_settings().map_err(|e| e.to_string())?;
@@ -627,6 +634,58 @@ mod tests {
             matches!(next(), Event::History(h) if h.rows.len() == 1 && h.totals.total_recording_count == 1)
         );
         assert!(matches!(next(), Event::DictationReleased));
+    }
+
+    #[test]
+    fn reveal_and_delete_use_the_committed_node_in_an_isolated_lab() {
+        use crate::inputs::{Edit, SecretKey};
+        let root = tempfile::tempdir().unwrap();
+        let db = open_lab(root.path()).unwrap();
+        let mut initial = db.get_settings().unwrap();
+        initial.llm_provider_type = "custom".into();
+        initial.llm_active_custom_endpoint_id = "fixture".into();
+        initial
+            .llm_custom_endpoints
+            .push(voicex_core::settings::CustomLlmEndpoint {
+                id: "fixture".into(),
+                name: "Fixture".into(),
+                model: "sample".into(),
+                api_key: "test-only".into(),
+                base_url: "https://example.invalid".into(),
+                api_mode: "chat_completions".into(),
+                reasoning_effort: String::new(),
+                extra_body: String::new(),
+            });
+        db.save_settings(&initial).unwrap();
+        db.close().unwrap();
+        let (bus, events) = async_channel::unbounded();
+        let jobs = worker(bus, root.path().into(), PathBuf::new());
+        let next = || events.recv_blocking().unwrap();
+        assert!(matches!(next(), Event::InputSaved(Ok(_))));
+        assert!(matches!(next(), Event::History(_)));
+        let reveal = || {
+            let (reply, rx) = tokio::sync::oneshot::channel();
+            jobs.send(Job::Reveal(
+                SecretKey::Llm("custom", Some("fixture".into())),
+                reply,
+            ))
+            .unwrap();
+            rx.blocking_recv().unwrap()
+        };
+        assert_eq!(reveal().as_deref(), Some("test-only"));
+        jobs.send(Job::SetInput(Edit::DeleteCustom("fixture".into())))
+            .unwrap();
+        assert!(matches!(next(), Event::InputSaved(Ok(_))));
+        assert!(reveal().is_none());
+        jobs.send(Job::Quit).unwrap();
+        assert!(matches!(next(), Event::DictationReleased));
+        let db = open_lab(root.path()).unwrap();
+        let saved = db.get_settings().unwrap();
+        assert!(
+            saved.llm_custom_endpoints.is_empty() && saved.llm_active_custom_endpoint_id.is_empty()
+        );
+        assert_eq!(saved.llm_provider_type, "volcengine");
+        db.close().unwrap();
     }
 
     #[test]

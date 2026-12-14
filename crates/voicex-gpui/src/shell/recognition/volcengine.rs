@@ -5,8 +5,8 @@ use crate::asr::{
 };
 
 pub(super) struct Fields {
-    app: Entity<InputState>,
-    access: Entity<InputState>,
+    app: Secret,
+    access: Secret,
     resource: Entity<InputState>,
     url: Entity<InputState>,
     end: Entity<InputState>,
@@ -30,8 +30,8 @@ impl Fields {
             url: text(p.url.clone(), "wss://openspeech.bytedance.com/api/v3/…"),
             end: text(ms(p.end), "服务默认值"),
             force: text(ms(p.force), "服务默认值"),
-            app: secret(p.has_app, w, cx),
-            access: secret(p.has_access, w, cx),
+            app: Secret::new(p.has_app, w, cx),
+            access: Secret::new(p.has_access, w, cx),
             two_pass: p.mode == Mode::RealtimeWithFinalPass,
             ddc: p.ddc,
             dictionary: p.dictionary,
@@ -63,18 +63,22 @@ impl Fields {
     }
     fn inputs(&self) -> [&Entity<InputState>; 6] {
         [
-            &self.app,
-            &self.access,
+            &self.app.field,
+            &self.access.field,
             &self.resource,
             &self.url,
             &self.end,
             &self.force,
         ]
     }
+    pub(super) fn hide_keys(&self, w: &mut Window, cx: &mut App) {
+        self.app.hide(w, cx);
+        self.access.hide(w, cx);
+    }
     pub(super) fn clear_keys(&self, p: &Options, w: &mut Window, cx: &mut Context<Shell>) {
         let same = same_destination(self.url.read(cx).value().trim(), &p.url);
-        inputs::reset_secret(&self.app, same && p.has_app, w, cx);
-        inputs::reset_secret(&self.access, same && p.has_access, w, cx);
+        self.app.reset(same && p.has_app, w, cx);
+        self.access.reset(same && p.has_access, w, cx);
     }
     fn mode(&self, cx: &App) -> Mode {
         Mode::volcengine(self.url.read(cx).value().trim(), self.two_pass)
@@ -82,8 +86,8 @@ impl Fields {
     pub(super) fn draft(&self, cx: &App) -> Draft {
         let text = |state: &Entity<InputState>| state.read(cx).value().to_string();
         Draft {
-            app: text(&self.app),
-            access: text(&self.access),
+            app: self.app.draft(cx),
+            access: self.access.draft(cx),
             resource: text(&self.resource),
             url: text(&self.url),
             ddc: self.ddc,
@@ -128,11 +132,10 @@ impl Fields {
             },
             cx,
         );
-        let field = |state: &Entity<InputState>, secret: bool| {
-            let field = input(state).disabled(locked);
+        let field = |state: &Entity<InputState>| {
             div()
                 .w(px(FIELD_WIDTH))
-                .child(if secret { field.mask_toggle() } else { field })
+                .child(input(state).disabled(locked))
         };
         let credentials = panel(cx)
             .child(
@@ -142,7 +145,12 @@ impl Fields {
                     "火山引擎语音应用的 App key。已保存的凭证留空不更改。",
                     false,
                 )
-                .child(field(&self.app, true)),
+                .child(div().w(px(FIELD_WIDTH)).child(self.app.input(
+                    "volc-app",
+                    SecretKey::VolcApp,
+                    locked,
+                    cx,
+                ))),
             )
             .child(
                 setting(
@@ -151,7 +159,12 @@ impl Fields {
                     "对应应用的 Access key。仅保存在 Lab 本机库中。",
                     true,
                 )
-                .child(field(&self.access, true)),
+                .child(div().w(px(FIELD_WIDTH)).child(self.access.input(
+                    "volc-access",
+                    SecretKey::VolcAccess,
+                    locked,
+                    cx,
+                ))),
             )
             .child(
                 setting(
@@ -160,14 +173,12 @@ impl Fields {
                     "所开通的语音识别服务对应的资源 ID。",
                     true,
                 )
-                .child(field(&self.resource, false)),
+                .child(field(&self.resource)),
             );
         let address = self.url.read(cx).value().to_string();
-        let url = field(&self.url, false)
-            .id("volc-endpoint")
-            .tooltip(move |w, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(address.clone()).build(w, cx)
-            });
+        let url = field(&self.url).id("volc-endpoint").tooltip(move |w, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(address.clone()).build(w, cx)
+        });
         let recognition = panel(cx)
             .child(setting(cx, "识别模式",
                 "实时模式边说边出字。原生双阶段在同一连接修订最终稿。整段模式在录音结束后将音频发往火山引擎。",
@@ -188,7 +199,7 @@ impl Fields {
                     "连续静音多久后判定一句结束。范围 0 到 5000 毫秒。",
                     false,
                 )
-                .child(field(&self.end, false)),
+                .child(field(&self.end)),
             )
             .child(
                 setting(
@@ -197,7 +208,7 @@ impl Fields {
                     "触发判停所需的最短语音时长。范围 0 到 60000 毫秒。",
                     true,
                 )
-                .child(field(&self.force, false)),
+                .child(field(&self.force)),
             );
         div()
             .flex()

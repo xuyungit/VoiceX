@@ -1,0 +1,163 @@
+//! A saved credential is fetched only on an explicit eye click. It is never
+//! part of a settings snapshot, and viewing it is not a form edit.
+use super::*;
+use crate::inputs::{Action, SecretKey};
+use gpui_kit::{
+    Entity, Task,
+    component::{
+        IconName, WindowExt,
+        input::{Input, InputEvent, InputState},
+        notification::Notification,
+    },
+};
+
+#[derive(Clone)]
+pub(super) struct Secret {
+    pub field: Entity<InputState>,
+    state: Entity<Visibility>,
+}
+struct Visibility {
+    saved: bool,
+    viewing: bool,
+    pending: Option<Task<()>>,
+}
+fn hint(saved: bool) -> &'static str {
+    if saved {
+        "••••••••••••••••"
+    } else {
+        "输入 API Key"
+    }
+}
+impl Secret {
+    pub fn new(saved: bool, w: &mut Window, cx: &mut Context<Shell>) -> Self {
+        let field = cx.new(|cx| InputState::new(w, cx).masked(true).placeholder(hint(saved)));
+        let state = cx.new(|cx: &mut Context<Visibility>| {
+            cx.subscribe(&field, |state, _, e: &InputEvent, _| {
+                if matches!(e, InputEvent::Change) {
+                    state.pending = None;
+                    state.viewing = false;
+                }
+            })
+            .detach();
+            Visibility {
+                saved,
+                viewing: false,
+                pending: None,
+            }
+        });
+        Self { field, state }
+    }
+    pub fn draft(&self, cx: &App) -> String {
+        if self.state.read(cx).viewing {
+            String::new()
+        } else {
+            self.field.read(cx).value().to_string()
+        }
+    }
+    pub fn reset(&self, saved: bool, w: &mut Window, cx: &mut App) {
+        self.state.update(cx, |state, _| {
+            state.pending = None;
+            state.saved = saved;
+            state.viewing = false;
+        });
+        self.field.update(cx, |field, cx| {
+            field.set_value("", w, cx);
+            field.set_masked(true, w, cx);
+            field.set_placeholder(hint(saved), w, cx);
+        });
+    }
+    pub fn hide(&self, w: &mut Window, cx: &mut App) {
+        let state = self.state.read(cx);
+        if state.viewing {
+            self.reset(state.saved, w, cx);
+        } else {
+            self.state.update(cx, |state, _| state.pending = None);
+            self.field
+                .update(cx, |field, cx| field.set_masked(true, w, cx));
+        }
+    }
+
+    pub fn input(
+        &self,
+        id: &'static str,
+        key: SecretKey,
+        disabled: bool,
+        cx: &Context<Shell>,
+    ) -> Input {
+        let secret = self.clone();
+        let masked = self.field.read(cx).presentation().is_masked();
+        let button = Button::new(id)
+            .icon(if masked {
+                IconName::Eye
+            } else {
+                IconName::EyeOff
+            })
+            .accessibility_label(if masked {
+                "显示密钥"
+            } else {
+                "隐藏密钥"
+            })
+            .xsmall()
+            .text()
+            .tab_stop(false)
+            .disabled(disabled || self.state.read(cx).pending.is_some())
+            .on_click(cx.listener(move |shell, _, w, cx| {
+                if !secret.field.read(cx).presentation().is_masked() {
+                    secret.hide(w, cx);
+                } else if !secret.state.read(cx).saved || !secret.field.read(cx).value().is_empty()
+                {
+                    secret.field.update(cx, |f, cx| f.set_masked(false, w, cx));
+                } else {
+                    secret.reveal(key.clone(), &shell.bus, w, cx);
+                }
+                cx.notify();
+            }));
+        inputs::input(&self.field).disabled(disabled).suffix(button)
+    }
+
+    fn reveal(&self, key: SecretKey, bus: &Bus, w: &mut Window, cx: &mut Context<Shell>) {
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        let _ = bus.try_send(Event::Inputs(Action::Reveal(key, reply)));
+        let editor = self.field.clone();
+        let state = self.state.downgrade();
+        // Changing the address, switching nodes or typing drops the pending
+        // task before an older reply can reach the editor.
+        let task = cx.spawn_in(w, async move |shell, cx| {
+            let result = rx.await.ok().flatten();
+            let _ = cx.update(|w, cx| {
+                let Some(state) = state.upgrade() else { return };
+                state.update(cx, |s, _| {
+                    s.pending = None;
+                    s.viewing = result.is_some();
+                });
+                if let Some(value) = result {
+                    editor.update(cx, |f, cx| {
+                        f.set_value(value, w, cx);
+                        f.set_masked(false, w, cx);
+                        f.focus(w, cx);
+                        f.select_all(w, cx);
+                    });
+                } else {
+                    w.push_notification(
+                        Notification::error("无法读取已保存的密钥，请重新打开设置。"),
+                        cx,
+                    );
+                }
+                let _ = shell.update(cx, |_, cx| cx.notify());
+            });
+        });
+        self.state.update(cx, |s, _| s.pending = Some(task));
+    }
+}
+
+impl Shell {
+    pub(crate) fn hide_keys(&self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(f) = &self.asr_form {
+            f.hide_keys(w, cx);
+        }
+        if let Some(f) = &self.polish_form {
+            f.hide_keys(w, cx);
+        }
+        cx.notify();
+    }
+}
