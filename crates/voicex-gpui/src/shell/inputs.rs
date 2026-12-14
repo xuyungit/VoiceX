@@ -723,19 +723,19 @@ pub(super) fn selection_sized<
 }
 
 // Browsing a model or download source is local to the picker, not an edit.
-pub(super) fn picker<T, I, F>(
+pub(super) fn picker<V: 'static, T, I, F>(
     id: gpui_kit::ElementId,
     width: f32,
     disabled: bool,
     choices: I,
     value: T,
     change: F,
-    cx: &Context<Shell>,
-) -> impl IntoElement + use<T, I, F>
+    cx: &Context<V>,
+) -> impl IntoElement + use<V, T, I, F>
 where
     T: Clone + PartialEq + 'static,
     I: IntoIterator<Item = (String, T)>,
-    F: Fn(&mut Shell, T, &mut Window, &mut Context<Shell>) + Copy + 'static,
+    F: Fn(&mut V, T, &mut Window, &mut Context<V>) + Copy + 'static,
 {
     let options: Vec<_> = choices.into_iter().collect();
     let title = options

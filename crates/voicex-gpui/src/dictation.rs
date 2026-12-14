@@ -50,6 +50,7 @@ pub enum Job {
     AsrSample(crate::asr::Sample),
     Delete(String),
     Library(crate::library::Request),
+    HistoryTask(crate::history_task::Request),
     Quit,
 }
 pub struct History {
@@ -437,6 +438,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                         ))),
                     }
                 }
+                Job::HistoryTask(task) => task.start(db.as_ref().ok()),
                 Job::Library(request) => {
                     let resolving =
                         matches!(request, crate::library::Request::Detail(_, _, Some(_)));

@@ -99,6 +99,43 @@ pub fn model_label(settings: &AppSettings, config: &LLMConfig) -> String {
     format!("{} / {}", provider, config.model_name.trim())
 }
 
+/// Explicit history actions bypass hotkey switches and minimum length.
+pub async fn history_request(
+    settings: &AppSettings,
+    text: &str,
+    intent: ProcessingIntent,
+    context: Vec<String>,
+) -> Result<(String, String), Failure> {
+    let config = build_llm_config_from_settings(settings);
+    if !config.missing_request_fields().is_empty()
+        || (intent == ProcessingIntent::TranslateEn
+            && settings.translation_prompt_template.trim().is_empty())
+    {
+        return Err(Failure::Configuration);
+    }
+    let model = model_label(settings, &config);
+    let client = LLMClient::new(config);
+    let request = CorrectionRequest::with_history(settings, text, intent, |_| context);
+    let reply = request
+        .send(&client)
+        .await
+        .map_err(|_| Failure::Timeout)??;
+    if reply.trim().is_empty() {
+        return Err(Failure::InvalidReply);
+    }
+    Ok((reply, model))
+}
+
+pub fn post_process_history(settings: &AppSettings, text: &str) -> String {
+    PostProcessingService::process(
+        text,
+        settings.remove_trailing_punctuation,
+        settings.short_sentence_threshold,
+        settings.remove_blank_lines,
+        &settings.replacement_rules,
+    )
+}
+
 pub fn recent(db: &Database, limit: u32) -> Vec<String> {
     match db.get_history(limit, 0) {
         Ok(rows) => rows

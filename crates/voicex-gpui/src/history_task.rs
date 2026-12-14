@@ -1,0 +1,211 @@
+//! Read-only history actions. Only the database worker resolves recording paths
+//! and credentials. Closing the dialog drops the receiver and cancels the call.
+use crate::{
+    asr::{self, Service},
+    i18n::tr,
+    polish, runtime,
+};
+use std::{path::PathBuf, time::Duration};
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
+use voicex_core::{gesture::ProcessingIntent, llm, settings::AppSettings, storage::Database};
+
+#[derive(Clone)]
+pub enum Action {
+    Translate(String),
+    Retry {
+        id: String,
+        service: Service,
+        llm: Option<String>,
+    },
+}
+pub struct Output {
+    pub transcript: Option<(String, String)>,
+    pub correction: Option<(String, String)>,
+    pub text: String,
+    pub warning: Option<String>,
+}
+pub struct Request {
+    pub action: Action,
+    pub reply: oneshot::Sender<Result<Output, String>>,
+}
+impl Request {
+    pub fn start(self, db: Option<&Database>) {
+        let Self { action, mut reply } = self;
+        if reply.is_closed() {
+            return;
+        }
+        let task = match db
+            .ok_or_else(|| tr("无法读取 Lab 设置").to_owned())
+            .and_then(|db| prepare(db, action))
+        {
+            Ok(task) => task,
+            Err(e) => {
+                let _ = reply.send(Err(e));
+                return;
+            }
+        };
+        runtime::spawn(async move {
+            let cancel = CancellationToken::new();
+            let _guard = cancel.clone().drop_guard();
+            tokio::select! {
+                biased;
+                _=reply.closed()=>(),
+                result=tokio::time::timeout(Duration::from_secs(300), task.run(cancel))=>{
+                    let _=reply.send(result.unwrap_or_else(|_|Err(tr("请求超时，请重试").into())));
+                }
+            }
+        });
+    }
+}
+struct Task {
+    settings: AppSettings,
+    text: String,
+    recording: Option<PathBuf>,
+    intent: ProcessingIntent,
+    correct: bool,
+    recent: Vec<String>,
+}
+fn prepare(db: &Database, action: Action) -> Result<Task, String> {
+    let mut settings = db.get_settings().map_err(|e| e.to_string())?;
+    match action {
+        Action::Translate(text) => {
+            if text.trim().is_empty() {
+                return Err(tr("没有可翻译的文字").into());
+            }
+            Ok(Task {
+                settings,
+                text,
+                recording: None,
+                intent: ProcessingIntent::TranslateEn,
+                correct: true,
+                recent: vec![],
+            })
+        }
+        Action::Retry {
+            id,
+            service,
+            llm: llm_key,
+        } => {
+            let path = db
+                .history_recording(&id)
+                .map_err(|_| tr("找不到这条记录的录音").to_string())?;
+            let row = db.history_record(&id).map_err(|e| e.to_string())?;
+            settings.asr_provider_type = match service {
+                Service::Volcengine => "volcengine",
+                Service::Qwen => "qwen",
+                Service::Local => "transcribe-local",
+                Service::Provider(e) => e.id(),
+            }
+            .into();
+            asr::providers::validate_shared_key(&settings)?;
+            let intent = if row.mode.starts_with("translate_en") {
+                ProcessingIntent::TranslateEn
+            } else {
+                ProcessingIntent::Assistant
+            };
+            if let Some(key) = llm_key.as_deref() {
+                settings = llm::settings_for_llm_key(&settings, key).into_owned();
+            }
+            let recent = if llm_key.is_some()
+                && intent == ProcessingIntent::Assistant
+                && settings.enable_llm_history_context
+            {
+                llm::recent(db, llm::LLM_HISTORY_LIMIT)
+            } else {
+                vec![]
+            };
+            Ok(Task {
+                settings,
+                text: String::new(),
+                recording: Some(path),
+                intent,
+                correct: llm_key.is_some(),
+                recent,
+            })
+        }
+    }
+}
+impl Task {
+    async fn run(mut self, cancel: CancellationToken) -> Result<Output, String> {
+        let s = &self.settings;
+        let transcript = if let Some(path) = self.recording {
+            let mut cfg = asr::AsrConfig::from(s);
+            cfg.validate_for_recognition(asr::AsrPhase::Finalizing)
+                .map_err(asr::failure_text)?;
+            let result = asr::transcribe_audio_path_detailed(&path, &mut cfg, cancel)
+                .await
+                .map_err(|e| {
+                    asr::failure_text(asr::AsrFailure::from_raw_reason(
+                        cfg.provider_type,
+                        asr::AsrPhase::Finalizing,
+                        &e,
+                    ))
+                })?;
+            if result.text.trim().is_empty() {
+                return Err(tr("没有检测到语音").into());
+            }
+            self.text = result.text;
+            Some((
+                self.text.clone(),
+                result
+                    .model_name
+                    .or_else(|| asr::model_name::ModelName::asr_model_from_config(&cfg))
+                    .unwrap_or_default(),
+            ))
+        } else {
+            None
+        };
+        let mut warning = None;
+        let correction = if self.correct {
+            match llm::history_request(s, &self.text, self.intent, self.recent).await {
+                Ok(out) => Some(out),
+                Err(reason) if transcript.is_some() => {
+                    warning = Some(polish::notice(reason, self.intent));
+                    None
+                }
+                Err(reason) => return Err(polish::notice(reason, self.intent)),
+            }
+        } else {
+            None
+        };
+        let value = correction.as_ref().map_or(&self.text, |p| &p.0);
+        let text = if self.intent == ProcessingIntent::Assistant {
+            llm::post_process_history(s, value)
+        } else {
+            value.clone()
+        };
+        Ok(Output {
+            transcript,
+            correction,
+            text,
+            warning,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn actions_require_valid_input_and_never_create_a_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(dir.path()).unwrap();
+        assert!(prepare(&db, Action::Translate("  ".into())).is_err());
+        assert!(
+            prepare(
+                &db,
+                Action::Retry {
+                    id: "missing".into(),
+                    service: Service::Qwen,
+                    llm: None
+                }
+            )
+            .is_err()
+        );
+        let task = prepare(&db, Action::Translate("支座反力".into())).unwrap();
+        assert!(task.recent.is_empty() && task.recording.is_none());
+        assert!(runtime::block_on(task.run(CancellationToken::new())).is_err());
+        assert!(db.get_history(10, 0).unwrap().is_empty());
+    }
+}

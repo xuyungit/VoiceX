@@ -49,6 +49,18 @@ pub fn cancel() {
     ATTEMPT.fetch_add(1, Ordering::SeqCst);
     diagnostics::boundary(Reason::SessionCancelled);
 }
+/// The host's main window took focus. A target app can keep reporting its
+/// last focused element even while inactive. Finish on the worker without
+/// reading a different control or overriding cancellation.
+pub fn host_activated() {
+    if let Some(c) = existing() {
+        if let Some((generation, stop)) = c.active.lock().unwrap().as_ref() {
+            stop.lock().unwrap().get_or_insert(EndReason::FocusLeft);
+            c.worker.events.notify(*generation, CONTROL);
+        }
+    }
+}
+
 /// Recording starts immediately; only the observation thread attempts a final read.
 pub fn next_recording() {
     if let Some(c) = existing() {
@@ -529,6 +541,14 @@ fn observe(
             )
         ) {
             return Completion::cached(observation, generation, stop_reason.unwrap());
+        }
+        if stop_reason == Some(EndReason::FocusLeft) {
+            return Completion {
+                result: observation.finish(EndReason::FocusLeft),
+                reason: Reason::FocusLeft,
+                code: None,
+                generation,
+            };
         }
         let now = clock.now();
         let deadline = deadlines[checkpoint]

@@ -36,6 +36,7 @@ mod foreground_app;
 use voicex_core::gesture::{self, ProcessingIntent};
 mod changes;
 mod history_playback;
+mod history_task;
 #[path = "../../../src-tauri/src/injector/mod.rs"]
 #[allow(dead_code, unused_imports)]
 mod injector;
@@ -123,6 +124,7 @@ type Bus = async_channel::Sender<Event>;
 
 enum Event {
     RefreshHistory,
+    HistoryTask(history_task::Request),
     ObservationChanged,
     AppCache(crossbeam_channel::Sender<app_icons::AppIconLookupRequest>),
     RecentApps(Vec<foreground_app::RecentTargetApp>),
@@ -913,7 +915,13 @@ impl Lab {
                     jobs.send(Job::Library(request))?;
                 }
             }
+            Event::HistoryTask(task) => {
+                if let Some(jobs) = &self.jobs {
+                    jobs.send(Job::HistoryTask(task))?;
+                }
+            }
             Event::RefreshHistory => {
+                self.shell.update(cx, |s, cx| s.refresh_detail(cx));
                 if let Some(jobs) = &self.jobs {
                     jobs.send(Job::Refresh)?;
                 }
@@ -1399,6 +1407,9 @@ fn main() -> anyhow::Result<()> {
                 });
                 cx.new(|cx| {
                     cx.observe_window_activation(w, |s: &mut Shell, w, _| {
+                        if w.is_window_active() {
+                            post_edit::coordinator::host_activated();
+                        }
                         if s.inputs.page == shell::Page::General && w.is_window_active() {
                             let _ = s.bus.try_send(Event::General(general::Action::Refresh));
                         } else if !w.is_window_active()

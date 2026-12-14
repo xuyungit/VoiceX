@@ -15,7 +15,7 @@ fn display_error(provider: AsrProviderType, reason: &str) -> String {
     ))
 }
 // Keep the shared classifier and expose only the safe failure category.
-fn failure_text(failure: AsrFailure) -> String {
+pub(crate) fn failure_text(failure: AsrFailure) -> String {
     if !crate::i18n::english() {
         return failure.display_message;
     }

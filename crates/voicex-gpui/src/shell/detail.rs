@@ -46,6 +46,12 @@ impl Dialogs {
         });
     }
 
+    pub fn refresh(&self, cx: &mut App) {
+        if let Some(panel) = self.active.as_ref().and_then(WeakEntity::upgrade) {
+            panel.update(cx, |p, cx| p.request(None, cx));
+        }
+    }
+
     pub fn loaded(&self, key: u64, result: Result<Box<Detail>, String>, cx: &mut App) {
         if key == self.key
             && let Some(view) = self.active.as_ref().and_then(WeakEntity::upgrade)
@@ -256,7 +262,7 @@ fn summary(r: &HistoryRecord, cx: &App) -> Div {
         )
 }
 
-fn block(id: impl Into<gpui_kit::ElementId>, text: &str, muted: bool, cx: &App) -> Div {
+pub(super) fn block(id: impl Into<gpui_kit::ElementId>, text: &str, muted: bool, cx: &App) -> Div {
     let color = if muted {
         cx.theme().muted_foreground
     } else {

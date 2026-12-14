@@ -669,7 +669,7 @@ impl Profile {
     }
 }
 // ASR has a fixed origin. A proxy key saved on the LLM page belongs to that proxy.
-pub(super) fn validate_shared_key(s: &AppSettings) -> Result<(), String> {
+pub(crate) fn validate_shared_key(s: &AppSettings) -> Result<(), String> {
     if s.asr_provider_type == "deepseek" {
         let api =
             reqwest::Url::parse(super::deepseek_client::ENDPOINT).expect("DeepSeek ASR endpoint");

@@ -406,13 +406,17 @@ mod observation_tests {
         let stable_ms = first.last_observed_ms.unwrap_or(0)
             + crate::post_edit::observation::STABLE_FOR.as_millis() as u64;
         wait(&|s| s.substitutions == Some(1) && s.last_observed_ms.is_some_and(|t| t >= stable_ms));
-        coordinator::next_recording();
-        wait(&|s| s.reason == Reason::NextRecording);
+        // The synthetic editor deliberately retains focus. Do not depend on
+        // a native blur notification, another recording or a 60s timeout.
+        let switched = Instant::now();
+        coordinator::host_activated();
+        wait(&|s| s.reason == Reason::FocusLeft);
         let end = Instant::now() + Duration::from_secs(3);
         while records::list(1, 0).unwrap().records.is_empty() {
             assert!(Instant::now() < end, "missing observed edit");
             std::thread::sleep(Duration::from_millis(20));
         }
+        assert!(switched.elapsed() < Duration::from_secs(3));
         let saved = db.history_record(&row.id).unwrap();
         assert_eq!(saved.edited_text.as_deref(), Some("支座反力"));
         assert_eq!(saved.text, "支座返力");

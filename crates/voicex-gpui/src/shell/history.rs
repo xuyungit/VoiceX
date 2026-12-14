@@ -1,4 +1,5 @@
 mod edits;
+mod tools;
 use super::inputs::{hint, line};
 use super::*;
 use crate::i18n::tr;
@@ -194,6 +195,9 @@ impl Shell {
         }
     }
 
+    pub fn refresh_detail(&self, cx: &mut App) {
+        self.browser.details.refresh(cx);
+    }
     pub fn observation_changed(&mut self, cx: &mut Context<Self>) {
         if self.inputs.page == Page::Input {
             cx.notify();
@@ -907,7 +911,8 @@ impl Shell {
                             s.confirm_delete = Some(id.clone());
                             cx.notify();
                         })),
-                );
+                )
+                .child(self.more_actions(r, busy, cx));
         }
         if !group {
             item = item.child(div().mx(px(10.)).h(px(1.)).bg(cx.theme().sidebar_border));
