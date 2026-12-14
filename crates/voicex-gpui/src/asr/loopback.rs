@@ -26,7 +26,10 @@ async fn read(ws: &mut Peer) -> Value {
 async fn open(bus: &Bus, id: u64, refine: bool) -> (Live, Feed, Peer) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (tx, jobs) = crossbeam_channel::unbounded();
-    let (live, request) = begin(tx, refine);
+    let (live, request) = begin(
+        tx,
+        Route::Qwen(if refine { Mode::Refine } else { Mode::Realtime }),
+    );
     let mut audio = request.open(id, 48_000).unwrap();
     let Job::Stream(connection) = jobs.try_recv().unwrap() else {
         panic!()
@@ -92,7 +95,7 @@ async fn message_uses_inference_frames_and_commits_only_confirmed_speech() {
         client.endpoint=Ok(format!("ws://{}/api-ws/v1/inference",listener.local_addr().unwrap()));
         let (bus,events)=async_channel::unbounded();
         let (tx,jobs)=crossbeam_channel::unbounded();
-        let (_live,request)=begin(tx,false);
+        let (_live,request)=begin(tx,Route::Qwen(Mode::Realtime));
         let mut audio=request.open(1,16000).unwrap();
         let Job::Stream(connection)=jobs.try_recv().unwrap()else{panic!()};
         tokio::spawn(connection.run(bus.clone(),config));
@@ -296,6 +299,11 @@ async fn batch_request(
 ) -> (Event, Vec<u8>) {
     let (listener, config) = batch_server().await;
     let req = batch::Request {
+        route: Route::Qwen(if realtime.is_some() {
+            Mode::Refine
+        } else {
+            Mode::Batch
+        }),
         id: 7,
         audio,
         realtime: realtime.map(str::to_owned),
@@ -399,6 +407,7 @@ async fn escape_during_refine_aborts_http_without_delivering_realtime_text() {
         let cancel = voicex_core::local_asr::Cancel::default();
         let task = tokio::spawn(
             batch::Request {
+                route: Route::Qwen(Mode::Batch),
                 id: 1,
                 audio,
                 realtime: Some("实时稿".into()),
@@ -446,3 +455,6 @@ async fn batch_settings_test_uses_the_builtin_ogg() {
     .await
     .unwrap()
 }
+
+#[path = "loopback/volcengine.rs"]
+mod volcengine_tests;

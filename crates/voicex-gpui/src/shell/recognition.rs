@@ -2,7 +2,8 @@ use super::{
     inputs::{FIELD_WIDTH, FONT, group, hint, input, line, panel, secret, selection, setting},
     probe, *,
 };
-use crate::asr::{self, Mode, Preferences, Region};
+use crate::asr::{self, Mode, Preferences, Region, Service};
+mod volcengine;
 use gpui_kit::{
     Entity, Task,
     component::input::{InputEvent, InputState},
@@ -10,7 +11,8 @@ use gpui_kit::{
 
 pub(crate) struct Form {
     pub(super) save: super::autosave::Draft,
-    online: bool,
+    service: Service,
+    volc: volcengine::Fields,
     pending: Option<Task<()>>,
     result: Option<probe::ResultView>,
     playback: crate::tts::SessionSlot,
@@ -87,7 +89,8 @@ impl Form {
             }),
             pending: None,
             result: None,
-            online: p.online,
+            service: p.route.service(),
+            volc: volcengine::Fields::new(&p.volc, w, cx),
             region: p.region,
             mode: p.mode,
             batch_model: p.batch_model.clone(),
@@ -121,15 +124,21 @@ impl Form {
         self.stop_preview();
     }
     pub(super) fn saved(&mut self, p: &Preferences, w: &mut Window, cx: &mut Context<Shell>) {
-        if self.online {
-            inputs::reset_secret(&self.key, p.has_key, w, cx);
+        match self.service {
+            Service::Qwen => inputs::reset_secret(&self.key, p.has_key, w, cx),
+            Service::Volcengine => self.volc.clear_keys(&p.volc, w, cx),
+            Service::Local => {}
         }
     }
-    pub(super) fn change(&self, cx: &App) -> Option<asr::Qwen> {
-        self.online.then(|| asr::Qwen {
-            key: self.key.read(cx).value().to_string(),
-            ..self.draft(cx)
-        })
+    pub(super) fn change(&self, cx: &App) -> asr::Change {
+        match self.service {
+            Service::Local => asr::Change::Local,
+            Service::Qwen => asr::Change::Qwen(asr::Qwen {
+                key: self.key.read(cx).value().to_string(),
+                ..self.draft(cx)
+            }),
+            Service::Volcengine => asr::Change::Volcengine(self.volc.draft(cx)),
+        }
     }
     fn draft(&self, cx: &App) -> asr::Qwen {
         let mut options = self.options.clone();
@@ -160,15 +169,16 @@ impl Form {
             let Some(form) = &mut s.asr_form else {
                 return;
             };
-            if ![
-                &form.key,
-                &form.workspace,
-                &form.silence,
-                &form.endpoint,
-                &form.vocabulary,
-                &form.language,
-            ]
-            .contains(&field)
+            if form.service != Service::Qwen
+                || ![
+                    &form.key,
+                    &form.workspace,
+                    &form.silence,
+                    &form.endpoint,
+                    &form.vocabulary,
+                    &form.language,
+                ]
+                .contains(&field)
             {
                 return;
             }
@@ -192,7 +202,7 @@ impl Form {
         let (reply, rx) = tokio::sync::oneshot::channel();
         let started = std::time::Instant::now();
         let _ = bus.try_send(Event::AsrSample(asr::Sample {
-            online: self.change(cx),
+            change: self.change(cx),
             reply,
         }));
         self.result = None;
@@ -228,7 +238,7 @@ fn toggle(
     help: &'static str,
     value: bool,
     locked: bool,
-    set: fn(&mut asr::Options, bool),
+    set: fn(&mut Form, bool),
 ) -> Div {
     setting(cx, name, help, true).child(
         Switch::new(gpui_kit::SharedString::from(format!("toggle-{name}")))
@@ -238,7 +248,7 @@ fn toggle(
             .on_change(cx.listener(move |s, v: &bool, _, cx| {
                 if let Some(f) = &mut s.asr_form {
                     f.invalidate();
-                    set(&mut f.options, *v);
+                    set(f, *v);
                     s.commit_choice(cx);
                 }
             })),
@@ -314,7 +324,7 @@ impl Form {
                     "整理语气词、重复和改口。若只想使用原生润色，请关闭 AI 纠错和录后精修。",
                     self.options.native_polish,
                     locked,
-                    |o, v| o.native_polish = v,
+                    |o, v| o.options.native_polish = v,
                 ));
             }
             let refine = selection(
@@ -491,7 +501,7 @@ impl Form {
                 "开启后，实时听写会向服务发送最多 3 条近期听写记录作为上下文。测试仅使用示例音频。",
                 o.context,
                 locked,
-                |o, v| o.context = v,
+                |o, v| o.options.context = v,
             ));
         }
         if q.needs_space() {
@@ -529,7 +539,7 @@ impl Form {
                     "由语义判断句尾，可能增加延迟。关闭时使用静音时长断句。",
                     o.punctuation,
                     locked,
-                    |o, v| o.punctuation = v,
+                    |o, v| o.options.punctuation = v,
                 ));
             }
             body = body
@@ -548,7 +558,7 @@ impl Form {
                     "在长时间静音时保持连接。短时热键听写通常无需开启。",
                     o.heartbeat,
                     locked,
-                    |o, v| o.heartbeat = v,
+                    |o, v| o.options.heartbeat = v,
                 ));
         }
         group("千问语音识别配置", body)
@@ -567,21 +577,16 @@ impl Shell {
         let provider = selection(
             "asr-provider",
             locked,
-            [
-                ("Qwen3-ASR 本地".into(), false),
-                ("千问语音识别".into(), true),
-            ],
-            form.online,
-            |s, online, w, cx| {
+            Service::ALL.map(|service| (service.label().to_owned(), service)),
+            form.service,
+            |s, service, w, cx| {
                 s.flush_form(cx);
-                if let Some(f) = &mut s.asr_form
-                    && f.online != online
-                {
+                if let Some(f) = &mut s.asr_form {
                     let p = &s.inputs.settings.as_ref().unwrap().asr;
-                    f.key = secret(p.has_key && f.region == p.region, w, cx);
-                    Form::watch(&f.key, w, cx);
+                    inputs::reset_secret(&f.key, p.has_key && f.region == p.region, w, cx);
+                    f.volc.clear_keys(&p.volc, w, cx);
                     f.invalidate();
-                    f.online = online;
+                    f.service = service;
                 }
             },
             cx,
@@ -596,14 +601,17 @@ impl Shell {
                 )
                 .child(provider),
             )
-            .when(form.online, |d| {
+            .when(form.service == Service::Volcengine, |d| {
+                d.child(form.volc.words(locked, cx))
+            })
+            .when(form.service == Service::Qwen, |d| {
                 d.child(toggle(
                     cx,
                     "此服务使用热词 / 词典",
                     "将 Lab 用户词典用于当前识别服务。关闭时也不发送预编译词表 ID。",
                     form.options.dictionary,
                     locked,
-                    |o, v| o.dictionary = v,
+                    |o, v| o.options.dictionary = v,
                 ))
                 .child(
                     hint(
@@ -615,8 +623,8 @@ impl Shell {
             });
         let test = probe::action("test-asr", "测试识别", form.pending.is_some(), cx)
             .disabled(locked)
-            .tooltip(if form.online {
-                "仅向所选地域发送内置示例音频，不打开麦克风"
+            .tooltip(if form.service != Service::Local {
+                "仅向所选服务发送内置示例音频，不打开麦克风"
             } else {
                 "使用内置示例音频测试本地识别，不打开麦克风"
             })
@@ -660,7 +668,9 @@ impl Shell {
                     .child(play)
                     .child(test),
             );
-        let details = if form.online {
+        let details = if form.service == Service::Volcengine {
+            form.volc.configuration(locked, cx)
+        } else if form.service == Service::Qwen {
             form.configuration(prefs.has_words, locked, cx)
         } else {
             group(

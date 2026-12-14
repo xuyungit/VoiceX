@@ -177,7 +177,7 @@ struct Lab {
     dictation_key: Option<session::DictationKey>,
     correction_failure: Option<voicex_core::llm::Failure>,
     refine_notice: Option<&'static str>,
-    cloud_batch: bool,
+    route: asr::Route,
 }
 impl Lab {
     fn status(&self, text: impl Into<String>, cx: &mut App) {
@@ -235,10 +235,11 @@ impl Lab {
             return Ok(());
         }
         let prefs = pane.settings.as_ref();
-        let cloud = prefs
-            .filter(|p| live && source.keeps_samples() && p.asr.online)
-            .map(|p| p.asr.mode);
-        let streaming = matches!(cloud, Some(asr::Mode::Realtime | asr::Mode::Refine));
+        let route = prefs
+            .filter(|_| live && source.keeps_samples())
+            .map(|p| p.asr.route)
+            .unwrap_or_default();
+        let streaming = route.streaming();
         let device = prefs.and_then(|p| p.device.clone());
         let recording = prefs
             .filter(|_| source.keeps_samples())
@@ -262,12 +263,9 @@ impl Lab {
             return Ok(());
         }
         self.refine_notice = None;
-        self.cloud_batch = cloud == Some(asr::Mode::Batch);
+        self.route = route;
         let stream = if streaming {
-            let (active, start) = asr::begin(
-                self.jobs.clone().expect("dictation worker"),
-                cloud == Some(asr::Mode::Refine),
-            );
+            let (active, start) = asr::begin(self.jobs.clone().expect("dictation worker"), route);
             self.streaming = Some(active);
             Some(start)
         } else {
@@ -430,9 +428,9 @@ impl Lab {
         })?;
         self.status(
             if self.streaming.is_some() {
-                "正在等待千问最终结果 · Esc 取消"
-            } else if self.cloud_batch {
-                "正在进行千问批处理 · Esc 取消"
+                "正在等待最终识别结果 · Esc 取消"
+            } else if self.route.cloud_batch() {
+                "正在进行整段识别 · Esc 取消"
             } else {
                 "正在本机识别 · Esc 取消"
             },
@@ -458,6 +456,7 @@ impl Lab {
             );
             jobs.send(Job::Batch(asr::batch::Request {
                 id,
+                route: self.route,
                 audio,
                 realtime,
                 cancel,
@@ -537,7 +536,7 @@ impl Lab {
         }
         let event = match event {
             Event::StreamDeadline(seq) if self.session.accepts(seq) && self.streaming.is_some() => {
-                Event::Failed(seq, "等待千问识别结果超时，请重试".into())
+                Event::Failed(seq, "等待识别结果超时，请重试".into())
             }
             other => other,
         };
@@ -737,7 +736,7 @@ impl Lab {
             }
             Event::Captured(seq, audio) if self.session.accepts(seq) => {
                 if self.input_closed(seq, cx)? {
-                    if self.cloud_batch {
+                    if self.route.cloud_batch() {
                         self.batch(seq, audio, None)?;
                     } else {
                         self.recognize(seq, Input::Mic(audio))?;
@@ -747,7 +746,7 @@ impl Lab {
             Event::BatchDone(seq, result) if self.session.recognition(seq).is_some() => {
                 trace::mark(seq, "batch_result");
                 self.refine_notice = result.notice;
-                if !self.cloud_batch {
+                if !self.route.cloud_batch() {
                     self.hud.update(cx, |v, _, cx| {
                         hud::transcript(
                             &mut v.state,
@@ -924,7 +923,7 @@ impl Lab {
                 let status = match (&self.dictation_key, self.session.stage()) {
                     (Some(key), _) => key.status(self.shell.read(cx).inputs.model_configured()),
                     (_, Stage::Active(Source::Meter)) => "录音中　仅测电平，不保存音频",
-                    _ if self.streaming.is_some() => "千问实时听写 · 点击结束",
+                    _ if self.streaming.is_some() => "实时听写 · 点击结束",
                     _ => "正在录音 · 点击结束开始识别",
                 };
                 self.status(status, cx);
@@ -1410,7 +1409,7 @@ fn main() -> anyhow::Result<()> {
                     dictation_key: None,
                     correction_failure: None,
                     refine_notice: None,
-                    cloud_batch: false,
+                    route: Default::default(),
                 };
                 if live {
                     lab.hotkey.enable(true);

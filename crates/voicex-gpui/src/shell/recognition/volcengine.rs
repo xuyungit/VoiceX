@@ -1,0 +1,211 @@
+use super::*;
+use crate::asr::{
+    AsrPipelineMode as Mode,
+    volcengine::{ASYNC, Draft, NOSTREAM, Options, same_destination},
+};
+
+pub(super) struct Fields {
+    app: Entity<InputState>,
+    access: Entity<InputState>,
+    resource: Entity<InputState>,
+    url: Entity<InputState>,
+    end: Entity<InputState>,
+    force: Entity<InputState>,
+    two_pass: bool,
+    ddc: bool,
+    dictionary: bool,
+}
+impl Fields {
+    pub(super) fn new(p: &Options, w: &mut Window, cx: &mut Context<Shell>) -> Self {
+        let mut text = |value: String, hint: &'static str| {
+            cx.new(|cx| {
+                InputState::new(w, cx)
+                    .default_value(value)
+                    .placeholder(hint)
+            })
+        };
+        let ms = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
+        let fields = Self {
+            resource: text(p.resource.clone(), "输入资源 ID"),
+            url: text(p.url.clone(), "wss://openspeech.bytedance.com/api/v3/…"),
+            end: text(ms(p.end), "服务默认值"),
+            force: text(ms(p.force), "服务默认值"),
+            app: secret(p.has_app, w, cx),
+            access: secret(p.has_access, w, cx),
+            two_pass: p.mode == Mode::RealtimeWithFinalPass,
+            ddc: p.ddc,
+            dictionary: p.dictionary,
+        };
+        for field in fields.inputs() {
+            cx.subscribe_in(field, w, |s, i, event: &InputEvent, w, cx| {
+                if s.inputs.page != Page::Recognition {
+                    return;
+                }
+                let Some(form) = &mut s.asr_form else {
+                    return;
+                };
+                if form.service != Service::Volcengine || !form.volc.inputs().contains(&i) {
+                    return;
+                }
+                if matches!(event, InputEvent::Change) {
+                    form.invalidate();
+                    if *i == form.volc.url {
+                        let p = &s.inputs.settings.as_ref().unwrap().asr.volc;
+                        form.volc.two_pass = form.volc.mode(cx) == Mode::RealtimeWithFinalPass;
+                        form.volc.clear_keys(p, w, cx);
+                    }
+                }
+                s.editor_event(event, false, cx);
+            })
+            .detach();
+        }
+        fields
+    }
+    fn inputs(&self) -> [&Entity<InputState>; 6] {
+        [
+            &self.app,
+            &self.access,
+            &self.resource,
+            &self.url,
+            &self.end,
+            &self.force,
+        ]
+    }
+    pub(super) fn clear_keys(&self, p: &Options, w: &mut Window, cx: &mut Context<Shell>) {
+        let same = same_destination(self.url.read(cx).value().trim(), &p.url);
+        inputs::reset_secret(&self.app, same && p.has_app, w, cx);
+        inputs::reset_secret(&self.access, same && p.has_access, w, cx);
+    }
+    fn mode(&self, cx: &App) -> Mode {
+        Mode::volcengine(self.url.read(cx).value().trim(), self.two_pass)
+    }
+    pub(super) fn draft(&self, cx: &App) -> Draft {
+        let text = |state: &Entity<InputState>| state.read(cx).value().to_string();
+        Draft {
+            app: text(&self.app),
+            access: text(&self.access),
+            resource: text(&self.resource),
+            url: text(&self.url),
+            ddc: self.ddc,
+            two_pass: self.two_pass,
+            end: text(&self.end),
+            force: text(&self.force),
+            dictionary: self.dictionary,
+        }
+    }
+    pub(super) fn words(&self, locked: bool, cx: &Context<Shell>) -> Div {
+        toggle(
+            cx,
+            "此服务使用热词 / 词典",
+            "识别时将 Lab 用户词典作为即时热词发送给火山引擎。测试识别不发送用户词典。",
+            self.dictionary,
+            locked,
+            |f, v| f.volc.dictionary = v,
+        )
+    }
+    pub(super) fn configuration(&self, locked: bool, cx: &Context<Shell>) -> Div {
+        let mode = selection(
+            "volc-mode",
+            locked,
+            [
+                ("实时流式 (bigmodel_async)".into(), Mode::Realtime),
+                ("实时 + 原生双阶段".into(), Mode::RealtimeWithFinalPass),
+                ("离线整段模式 (bigmodel_nostream)".into(), Mode::Batch),
+            ],
+            self.mode(cx),
+            |s, m, w, cx| {
+                if let Some(f) = &mut s.asr_form {
+                    f.invalidate();
+                    let v = &mut f.volc;
+                    let url = if m.is_batch() { NOSTREAM } else { ASYNC };
+                    let same = same_destination(v.url.read(cx).value().trim(), url);
+                    v.two_pass = m == Mode::RealtimeWithFinalPass;
+                    v.url.update(cx, |field, cx| field.set_value(url, w, cx));
+                    if !same {
+                        v.clear_keys(&s.inputs.settings.as_ref().unwrap().asr.volc, w, cx);
+                    }
+                }
+            },
+            cx,
+        );
+        let field = |state: &Entity<InputState>, secret: bool| {
+            let field = input(state).disabled(locked);
+            div()
+                .w(px(FIELD_WIDTH))
+                .child(if secret { field.mask_toggle() } else { field })
+        };
+        let credentials = panel(cx)
+            .child(
+                setting(
+                    cx,
+                    "App key",
+                    "火山引擎语音应用的 App key。已保存的凭证留空不更改。",
+                    false,
+                )
+                .child(field(&self.app, true)),
+            )
+            .child(
+                setting(
+                    cx,
+                    "Access key",
+                    "对应应用的 Access key。仅保存在 Lab 本机库中。",
+                    true,
+                )
+                .child(field(&self.access, true)),
+            )
+            .child(
+                setting(
+                    cx,
+                    "Resource ID",
+                    "所开通的语音识别服务对应的资源 ID。",
+                    true,
+                )
+                .child(field(&self.resource, false)),
+            );
+        let address = self.url.read(cx).value().to_string();
+        let url = field(&self.url, false)
+            .id("volc-endpoint")
+            .tooltip(move |w, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(address.clone()).build(w, cx)
+            });
+        let recognition = panel(cx)
+            .child(setting(cx, "识别模式",
+                "实时模式边说边出字。原生双阶段在同一连接修订最终稿。整段模式在录音结束后将音频发往火山引擎。",
+                false).child(mode))
+            .child(toggle(cx, "启用语义顺滑（DDC）",
+                "去除停顿词、语气词和重复词。", self.ddc, locked, |f,v| f.volc.ddc=v))
+            .child(setting(cx, "WebSocket 地址",
+                "选择模式时自动填入官方地址。改用自定义 wss 地址时需要重新填写凭证。",
+                true).child(url))
+            .when(self.mode(cx).is_batch(), |d| {
+                d.child(hint(cx, "录音结束后会将整段音频发送至火山引擎，需要网络连接。").py_2())
+            });
+        let vad = panel(cx)
+            .child(
+                setting(
+                    cx,
+                    "判停静音时长 (ms)",
+                    "连续静音多久后判定一句结束。范围 0 到 5000 毫秒。",
+                    false,
+                )
+                .child(field(&self.end, false)),
+            )
+            .child(
+                setting(
+                    cx,
+                    "最短判停语音时长 (ms)",
+                    "触发判停所需的最短语音时长。范围 0 到 60000 毫秒。",
+                    true,
+                )
+                .child(field(&self.force, false)),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(24.))
+            .flex_shrink_0()
+            .child(group("API 凭证", credentials))
+            .child(group("语音识别", recognition))
+            .child(group("端点设置", vad))
+    }
+}

@@ -1,0 +1,487 @@
+//! Shared Volcengine WebSocket transport for bigmodel_async and bigmodel_nostream.
+
+use crate::network::connect_async;
+use std::io::Write;
+use std::time::Duration;
+
+use flate2::{write::GzEncoder, Compression};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::json;
+
+use tokio::sync::mpsc::Receiver;
+use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::HeaderValue, Message};
+
+use super::pcm::resample_to_16k;
+
+use super::protocol::{
+    decode_server_error_frame, decode_server_payload, decode_server_response, encode_audio_packet,
+    encode_full_request, parse_header_size, parse_message_type, AsrError, AsrEvent,
+};
+
+/// Only the values sent to Volcengine. Neither shell passes other providers' credentials.
+pub struct VolcengineConfig {
+    pub ws_url: String,
+    pub app_key: String,
+    pub access_key: String,
+    pub resource_id: String,
+    pub enable_nonstream: bool,
+    pub show_utterances: bool,
+    pub enable_accelerate_text: bool,
+    pub accelerate_score: Option<u8>,
+    pub enable_itn: bool,
+    pub enable_punc: bool,
+    pub enable_ddc: bool,
+    pub model_name: String,
+
+    // VAD config
+    pub end_window_size: Option<u32>,
+    pub force_to_speech_time: Option<u32>,
+
+    // Hotwords
+    pub hotwords: Vec<String>,
+}
+
+impl VolcengineConfig {
+    pub(super) fn from_settings(settings: &super::AppSettings, hotwords: Vec<String>) -> Self {
+        Self {
+            ws_url: settings.asr_ws_url.clone(),
+            app_key: settings.asr_app_key.clone(),
+            access_key: settings.asr_access_key.clone(),
+            resource_id: settings.asr_resource_id.clone(),
+            enable_nonstream: settings.enable_nonstream,
+            show_utterances: true,
+            enable_accelerate_text: true,
+            accelerate_score: Some(3),
+            enable_itn: true,
+            enable_punc: true,
+            enable_ddc: settings.enable_ddc,
+            model_name: "bigmodel".into(),
+            end_window_size: settings.end_window_size,
+            force_to_speech_time: settings.force_to_speech_time,
+            hotwords,
+        }
+    }
+}
+
+/// ASR client for streaming speech recognition
+pub struct AsrClient {
+    config: VolcengineConfig,
+}
+
+impl AsrClient {
+    pub fn new(config: impl Into<VolcengineConfig>) -> Self {
+        Self {
+            config: config.into(),
+        }
+    }
+
+    /// Run a streaming session: send full request, then stream audio chunks until the channel closes.
+    pub async fn stream_session<F>(
+        &self,
+        sample_rate: u32,
+        channels: u16,
+        audio_rx: Receiver<Vec<u8>>,
+        cancel: tokio_util::sync::CancellationToken,
+        history: Vec<String>,
+        mut on_event: F,
+    ) -> Result<(), AsrError>
+    where
+        F: FnMut(AsrEvent) + Send,
+    {
+        if [
+            &self.config.app_key,
+            &self.config.access_key,
+            &self.config.resource_id,
+        ]
+        .iter()
+        .any(|s| s.trim().is_empty())
+        {
+            return Err(AsrError::ConnectionFailed(
+                "Invalid ASR configuration".to_string(),
+            ));
+        }
+
+        let stream_rate = 16_000;
+
+        log::info!(
+            "ASR connecting (capture {} Hz -> stream {} Hz, {} ch)",
+            sample_rate,
+            stream_rate,
+            channels
+        );
+
+        let mut req = self
+            .config
+            .ws_url
+            .clone()
+            .into_client_request()
+            .map_err(|e| AsrError::ConnectionFailed(e.to_string()))?;
+        {
+            let headers = req.headers_mut();
+            if let Ok(v) = HeaderValue::from_str(&self.config.app_key) {
+                headers.insert("X-Api-App-Key", v);
+            }
+            if let Ok(v) = HeaderValue::from_str(&self.config.access_key) {
+                headers.insert("X-Api-Access-Key", v);
+            }
+            if let Ok(v) = HeaderValue::from_str(&self.config.resource_id) {
+                headers.insert("X-Api-Resource-Id", v);
+            }
+            if let Ok(v) = HeaderValue::from_str(&uuid::Uuid::new_v4().to_string()) {
+                headers.insert("X-Api-Connect-Id", v);
+            }
+        }
+
+        let (ws_stream, resp) = tokio::select! {
+            _ = cancel.cancelled() => return Ok(()),
+            result = connect_async(req) => result,
+        }
+        .map_err(|e| AsrError::ConnectionFailed(e.to_string()))?;
+
+        if let Some(logid) = resp
+            .headers()
+            .get("X-Tt-Logid")
+            .and_then(|v| v.to_str().ok())
+        {
+            log::info!("ASR connected, logid={}", logid);
+        } else {
+            log::debug!("ASR connected (no logid header)");
+        }
+
+        let (mut ws_write, mut ws_read) = ws_stream.split();
+        log::debug!("ASR WebSocket connected");
+
+        // Send full client request (gzip)
+        log::info!(
+            "ASR request: two_pass={}, end_window_size={:?}, force_to_speech_time={:?}, show_utterances={}, enable_ddc={}",
+            self.config.enable_nonstream,
+            self.config.end_window_size,
+            self.config.force_to_speech_time,
+            self.config.show_utterances,
+            self.config.enable_ddc
+        );
+        let full_payload = build_full_request_payload(&self.config, stream_rate, channels, history);
+        let full_payload_gzip = gzip_compress(&full_payload)?;
+        let full_packet = encode_full_request(&full_payload_gzip);
+        ws_write
+            .send(Message::Binary(full_packet.into()))
+            .await
+            .map_err(|e| AsrError::ConnectionFailed(format!("Send full request failed: {e}")))?;
+        log::debug!("ASR full request sent");
+
+        // The writer and reader share this future's lifetime. A rejected
+        // handshake or terminal packet can end a still-open capture immediately.
+        let mut msg_count: u32 = 0;
+        let read = async {
+            log::debug!("ASR reader task started");
+            while let Some(msg) = tokio::select! {
+                _ = cancel.cancelled() => None,
+                v = ws_read.next() => v,
+            } {
+                match msg {
+                    Ok(Message::Binary(bin)) => {
+                        msg_count += 1;
+                        log::debug!("ASR recv #{} binary len={}", msg_count, bin.len());
+                        if bin.len() < 4 {
+                            log::warn!("ASR binary too short: {}", bin.len());
+                            continue;
+                        }
+
+                        let header_size_words = std::cmp::max(parse_header_size(&bin), 1);
+                        let header_bytes = header_size_words * 4;
+                        let msg_type = parse_message_type(&bin).unwrap_or(0);
+                        let flags = bin[1] & 0x0f;
+                        let serialization = bin[2] >> 4;
+                        let compression = bin[2] & 0x0f;
+
+                        if msg_type == 0b1111 {
+                            let err = decode_server_error_frame(&bin).ok_or_else(|| {
+                                AsrError::ProtocolError("Invalid Volcengine ASR error frame".into())
+                            })?;
+                            log::debug!("Volcengine ASR error {}: {}", err.code, err.message);
+                            return Err(AsrError::ServerError(format!(
+                                "Volcengine ASR returned error code {}",
+                                err.code
+                            )));
+                        }
+
+                        let mut cursor = header_bytes;
+
+                        let mut is_last = false;
+                        if flags & 0x01 != 0 {
+                            if bin.len() < cursor + 4 {
+                                log::warn!(
+                                    "ASR binary shorter than seq (len={}, cursor={})",
+                                    bin.len(),
+                                    cursor
+                                );
+                                continue;
+                            }
+                            cursor += 4; // sequence
+                        }
+                        if flags & 0x02 != 0 {
+                            is_last = true;
+                        }
+                        if flags & 0x04 != 0 {
+                            if bin.len() < cursor + 4 {
+                                log::warn!(
+                                    "ASR binary shorter than event (len={}, cursor={})",
+                                    bin.len(),
+                                    cursor
+                                );
+                                continue;
+                            }
+                            cursor += 4; // event code
+                        }
+
+                        if bin.len() < cursor + 4 {
+                            log::warn!(
+                                "ASR binary shorter than payload size (len={}, cursor={})",
+                                bin.len(),
+                                cursor
+                            );
+                            continue;
+                        }
+                        let payload_size = u32::from_be_bytes([
+                            bin[cursor],
+                            bin[cursor + 1],
+                            bin[cursor + 2],
+                            bin[cursor + 3],
+                        ]) as usize;
+                        cursor += 4;
+                        let available = bin.len().saturating_sub(cursor);
+                        let effective_payload = if available < payload_size {
+                            log::warn!(
+                                "ASR payload truncated (len={}, payload_size={}, start={}, available={}); using available bytes",
+                                bin.len(),
+                                payload_size,
+                                cursor,
+                                available
+                            );
+                            available
+                        } else {
+                            payload_size
+                        };
+                        let payload_slice = &bin[cursor..cursor + effective_payload];
+
+                        let payload = match decode_server_payload(payload_slice, compression) {
+                            Ok(payload) => payload,
+                            Err(e) => {
+                                log::error!("ASR payload gzip decompress failed: {}", e);
+                                continue;
+                            }
+                        };
+
+                        match msg_type {
+                            0b1001 => {
+                                if let Some(mut evt) = decode_server_response(&payload) {
+                                    if evt.prefetch {
+                                        log::info!(
+                                            "ASR 1st-pass (prefetch): len={}",
+                                            evt.text.chars().count()
+                                        );
+                                    }
+                                    // Treat protocol is_last flag as final, even if payload omitted definite/prefetch.
+                                    if evt.prefetch && !is_last {
+                                        evt.is_final = false;
+                                    }
+                                    if is_last {
+                                        evt.is_final = true;
+                                        evt.definite = true;
+                                        evt.committed_len = evt.text.len();
+                                    }
+                                    if evt.definite {
+                                        log::info!(
+                                            "ASR 2nd-pass (definite): len={}",
+                                            evt.text.chars().count()
+                                        );
+                                    }
+                                    on_event(evt);
+                                    if is_last {
+                                        // The terminal packet ends this request even when the
+                                        // peer keeps the WebSocket open.
+                                        break;
+                                    }
+                                } else {
+                                    log::debug!(
+                                        "ASR response could not be decoded (serialization={})",
+                                        serialization
+                                    );
+                                }
+                            }
+                            other => {
+                                log::debug!("ASR message type {} ignored", other);
+                            }
+                        }
+                    }
+                    Ok(Message::Close(frame)) => {
+                        log::debug!("ASR WebSocket closed by server: {:?}", frame);
+                        break;
+                    }
+                    Ok(other) => {
+                        log::debug!("ASR received non-binary frame: {:?}", other);
+                    }
+                    Err(e) => {
+                        return Err(AsrError::ConnectionFailed(format!(
+                            "ASR WebSocket read failed: {e}"
+                        )));
+                    }
+                }
+            }
+            Ok::<(), AsrError>(())
+        };
+
+        let resample_needed = sample_rate != stream_rate;
+        if resample_needed {
+            log::debug!(
+                "ASR resampling input {} Hz -> {} Hz for streaming",
+                sample_rate,
+                stream_rate
+            );
+        }
+
+        // Writer: stream audio (gzip each chunk)
+        let write = async {
+            let mut audio_rx = audio_rx;
+            let mut seq: u32 = 2;
+            while let Some(chunk) = tokio::select! {
+                _ = cancel.cancelled() => None,
+                v = audio_rx.recv() => v,
+            } {
+                let pcm = if resample_needed {
+                    resample_to_16k(&chunk, sample_rate)
+                } else {
+                    chunk
+                };
+                let compressed = gzip_compress(&pcm)?;
+                let packet = encode_audio_packet(seq, &compressed, false);
+                if let Err(e) = ws_write.send(Message::Binary(packet.into())).await {
+                    return Err(AsrError::ConnectionFailed(format!(
+                        "Send audio failed: {e}"
+                    )));
+                }
+                seq += 1;
+            }
+            // Last flag, no sequence number.
+            let last_audio = gzip_compress(&[])?;
+            let last = encode_audio_packet(seq, &last_audio, true);
+            log::debug!(
+                "ASR last packet (flags last, payload_len={})",
+                last_audio.len()
+            );
+            ws_write
+                .send(Message::Binary(last.into()))
+                .await
+                .map_err(|e| AsrError::ConnectionFailed(format!("Send last packet failed: {e}")))?;
+
+            Ok::<(), AsrError>(())
+        };
+        tokio::pin!(read);
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Ok(()),
+            result = write => result?,
+            result = &mut read => {
+                result?;
+                return Err(AsrError::ConnectionFailed(
+                    "Volcengine ASR closed before the last audio packet".into(),
+                ));
+            }
+        }
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Ok(()),
+            result = tokio::time::timeout(Duration::from_secs(5), read) => {
+                result.map_err(|_| AsrError::FinalTranscriptTimeout(
+                    "Volcengine ASR timed out waiting for the last packet".into()
+                ))?
+            }
+        }
+    }
+}
+
+pub(super) fn build_full_request_payload(
+    config: &VolcengineConfig,
+    sample_rate: u32,
+    channels: u16,
+    history: Vec<String>,
+) -> Vec<u8> {
+    let mut request_obj = json!({
+        "model_name": config.model_name,
+        "enable_nonstream": config.enable_nonstream,
+        "show_utterances": config.show_utterances,
+        "enable_itn": config.enable_itn,
+        "enable_punc": config.enable_punc,
+        "enable_ddc": config.enable_ddc,
+        "enable_accelerate_text": config.enable_accelerate_text,
+        "accelerate_score": config.accelerate_score,
+        "end_window_size": config.end_window_size,
+        "force_to_speech_time": config.force_to_speech_time,
+    });
+
+    let context = build_corpus_context(&config.hotwords, history);
+    if !context.is_empty() {
+        request_obj["corpus"] = json!({ "context": context });
+    }
+
+    let req = json!({
+        "user": {
+            "uid": "voicex-desktop"
+        },
+        "audio": {
+            "format": "pcm",
+            "codec": "raw",
+            "rate": sample_rate,
+            "bits": 16,
+            "channel": channels
+        },
+        "request": request_obj
+    });
+
+    serde_json::to_vec(&req).unwrap_or_default()
+}
+
+pub(super) fn build_corpus_context(hotwords: &[String], history: Vec<String>) -> String {
+    if hotwords.is_empty() && history.is_empty() {
+        return "".to_string();
+    }
+
+    let mut context_obj = json!({});
+
+    // 1. Hotwords (Limit to 100 words to stay within 100 token limit for bigmodel_async)
+    if !hotwords.is_empty() {
+        let limit = 100;
+        if hotwords.len() > limit {
+            log::warn!(
+                "Hotwords truncated: {} -> {} (bigmodel_async 100-token limit)",
+                hotwords.len(),
+                limit
+            );
+        }
+        let words: Vec<_> = hotwords
+            .iter()
+            .take(limit)
+            .map(|w| json!({"word": w}))
+            .collect();
+        context_obj["hotwords"] = json!(words);
+    }
+
+    // 2. Dialog Context (Recent 3 rounds, max 800 tokens by API)
+    if !history.is_empty() {
+        let context_data: Vec<_> = history.iter().map(|text| json!({ "text": text })).collect();
+        context_obj["context_type"] = json!("dialog_ctx");
+        context_obj["context_data"] = json!(context_data);
+    }
+
+    serde_json::to_string(&context_obj).unwrap_or_default()
+}
+
+pub(super) fn gzip_compress(data: &[u8]) -> Result<Vec<u8>, AsrError> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder
+        .write_all(data)
+        .map_err(|e| AsrError::CompressionFailed(e.to_string()))?;
+    encoder
+        .finish()
+        .map_err(|e| AsrError::CompressionFailed(e.to_string()))
+}

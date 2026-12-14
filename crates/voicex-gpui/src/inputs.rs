@@ -109,7 +109,7 @@ pub enum Edit {
     DoubleTap(bool),
     Window(u32),
     Device(String),
-    Asr(Option<crate::asr::Qwen>),
+    Asr(crate::asr::Change),
     Polish(Box<crate::polish::Change>),
 }
 impl Edit {
@@ -133,7 +133,7 @@ impl Edit {
                 }
             }
             Self::Theme(theme) => settings.ui_theme = theme.key().into(),
-            Self::Asr(key) => crate::asr::select(settings, key)?,
+            Self::Asr(change) => change.apply(settings)?,
             Self::Provider(engine) => settings.tts_provider_type = engine.id().into(),
             Self::Preprocess(on) => settings.tts_preprocess_enabled = on,
             Self::Target(code) => settings.tts_translate_target_language = code,
@@ -560,7 +560,9 @@ mod tests {
     #[test]
     fn form_writes_allow_navigation_without_unlocking_other_controls() {
         let mut panel = Panel::default();
-        panel.writes.push_back(Edit::Asr(None).write(Page::Polish));
+        panel
+            .writes
+            .push_back(Edit::Asr(crate::asr::Change::Local).write(Page::Polish));
         assert!(!panel.saving());
         panel
             .writes

@@ -353,7 +353,7 @@ mod tests {
             let (tx, rx) = crossbeam_channel::unbounded();
             let (bus, events) = async_channel::unbounded();
             let (jobs, pending) = crossbeam_channel::unbounded();
-            let (_live, start) = asr::begin(jobs, false);
+            let (_live, start) = asr::begin(jobs, asr::Route::Qwen(asr::Mode::Realtime));
             tx.send(command).unwrap();
             record(
                 queued_input,

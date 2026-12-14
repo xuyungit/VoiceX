@@ -217,9 +217,10 @@ async fn run_streaming_asr(
     let pacing_ms = match client {
         // Tencent paces the stream after repacketizing, including file input.
         StreamClient::Google | StreamClient::Tencent => 0,
-        StreamClient::Volcengine | StreamClient::FunAsr => 30,
-        StreamClient::Qwen
-        | StreamClient::QwenInference => file_stream::QWEN_PACING_MS,
+        StreamClient::Volcengine
+        | StreamClient::FunAsr
+        | StreamClient::Qwen
+        | StreamClient::QwenInference => file_stream::DEFAULT_PACING_MS,
         StreamClient::Soniox | StreamClient::OpenAI => 50,
         StreamClient::GeminiLive | StreamClient::Baidu | StreamClient::ElevenLabs => 100,
         StreamClient::Coli => unreachable!("Coli files use refine_file"),

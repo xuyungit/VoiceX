@@ -1,13 +1,13 @@
 //! Test the current draft on the original fixed recording without starting a
 //! dictation session, capture device, history write, or text injection.
-use super::{Qwen, Realtime, file_stream, select};
+use super::{Change, Mode, Realtime, Route, file_stream};
 use std::{io::Cursor, time::Duration};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use voicex_core::{local_asr::Audio, settings::AppSettings};
 
 pub struct Sample {
-    pub online: Option<Qwen>,
+    pub change: Change,
     pub reply: oneshot::Sender<Result<String, String>>,
 }
 
@@ -25,11 +25,11 @@ impl Sample {
         settings: Option<&AppSettings>,
         local: impl FnOnce(Audio) -> Result<String, String>,
     ) {
-        let Self { online, mut reply } = self;
+        let Self { change, mut reply } = self;
         if reply.is_closed() {
             return;
         }
-        let Some(change) = online else {
+        if matches!(change, Change::Local) {
             let result = pcm().and_then(|bytes| {
                 let samples: Vec<_> = bytes
                     .as_chunks::<2>()
@@ -49,18 +49,16 @@ impl Sample {
             let _ = reply.send(Err("无法读取识别配置".into()));
             return;
         };
-        if let Err(reason) = select(&mut draft, Some(change)) {
+        if let Err(reason) = change.apply(&mut draft) {
             let _ = reply.send(Err(reason));
             return;
         }
-        let mode = super::Preferences::from(&draft).mode;
-        // The test never sends the user's words or history.
-        draft.dictionary_text.clear();
-        draft.qwen_asr_vocabulary_id.clear();
+        let route = super::Preferences::from(&draft).route;
+        strip_context(&mut draft);
         let probe = async move {
-            if mode != super::Mode::Batch {
+            if route != Route::Qwen(Mode::Batch) {
                 let result = stream(Realtime::new(&draft, None)).await?;
-                if mode == super::Mode::Realtime {
+                if !route.refine() {
                     return Ok(result);
                 }
             }
@@ -84,20 +82,29 @@ impl Sample {
     }
 }
 
+pub(super) fn strip_context(draft: &mut AppSettings) {
+    draft.enable_asr_context = false;
+    draft.dictionary_text.clear();
+    draft.qwen_asr_vocabulary_id.clear();
+}
+
 pub(super) async fn batch(config: super::qwen_batch::QwenBatchConfig) -> Result<String, String> {
     super::batch::transcribe(&config, "probe.ogg", "audio/ogg", file_stream::PROBE_AUDIO).await
 }
 
 pub(super) async fn stream(config: Realtime) -> Result<String, String> {
+    recognize_pcm(config, pcm()?).await
+}
+
+pub(super) async fn recognize_pcm(config: Realtime, pcm: Vec<u8>) -> Result<String, String> {
+    let provider = config.provider();
     let cancel = CancellationToken::new();
     let _guard = cancel.clone().drop_guard();
-    let rx = file_stream::feed(pcm()?, file_stream::QWEN_PACING_MS, cancel.clone());
+    let rx = file_stream::feed(pcm, file_stream::DEFAULT_PACING_MS, cancel.clone());
     let transcript = file_stream::FileTranscript::default();
     config
         .stream(16000, rx, cancel.clone(), |event| transcript.record(event))
         .await
-        .map_err(|err| {
-            super::AsrFailure::from_error(super::AsrProviderType::Qwen, &err).display_message
-        })?;
+        .map_err(|err| super::AsrFailure::from_error(provider, &err).display_message)?;
     transcript.finish(&cancel, Ok(()))
 }

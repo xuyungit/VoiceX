@@ -135,16 +135,7 @@ impl Shell {
                     .flex_wrap()
                     .gap(px(8.))
                     .child(pill(cx, "热键", self.inputs.label(), !self.hotkey))
-                    .child(pill(
-                        cx,
-                        "ASR 服务",
-                        if settings.asr.online {
-                            settings.asr.mode.title()
-                        } else {
-                            "Qwen3-ASR 本地"
-                        },
-                        false,
-                    ))
+                    .child(pill(cx, "ASR 服务", settings.asr.route.title(), false))
                     .child(pill(cx, "AI 纠错", llm, !correction))
                     .child(pill(cx, "同步", "关", true)),
             );

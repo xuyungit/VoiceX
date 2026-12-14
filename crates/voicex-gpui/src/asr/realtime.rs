@@ -1,18 +1,28 @@
 //! Both the settings probe and microphone use the same protocol dispatch.
 use super::{
-    AsrError, AsrEvent, QwenRealtimeClient, QwenRealtimeConfig,
+    AsrError, AsrEvent, AsrPipelineMode, AsrProviderType, QwenRealtimeClient, QwenRealtimeConfig,
     funasr_client::{FunAsrRealtimeClient, InferenceConfig},
+    volcengine_stream::{AsrClient, VolcengineConfig},
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use voicex_core::{settings::AppSettings, storage::Database};
 
 pub(super) enum Realtime {
+    Volcengine(VolcengineConfig, Vec<String>),
     Legacy(QwenRealtimeConfig),
     Inference(FunAsrRealtimeClient, Vec<String>),
 }
 impl Realtime {
     pub fn new(s: &AppSettings, db: Option<&Database>) -> Self {
+        let recent = || {
+            db.filter(|_| s.enable_asr_context)
+                .map(|db| voicex_core::llm::recent(db, 3))
+                .unwrap_or_default()
+        };
+        if s.asr_provider_type == "volcengine" {
+            return Self::Volcengine(super::volcengine::config(s), recent());
+        }
         let hotwords = super::words(s);
         if !super::inference(&s.qwen_asr_model) {
             return Self::Legacy(QwenRealtimeConfig {
@@ -24,10 +34,7 @@ impl Realtime {
                 enable_diagnostics: false,
             });
         }
-        let history = db
-            .filter(|_| s.enable_asr_context)
-            .map(|db| voicex_core::llm::recent(db, 3))
-            .unwrap_or_default();
+        let history = recent();
         Self::Inference(
             FunAsrRealtimeClient {
                 qwen: true,
@@ -53,8 +60,17 @@ impl Realtime {
             history,
         )
     }
+    pub fn provider(&self) -> AsrProviderType {
+        match self {
+            Self::Volcengine(..) => AsrProviderType::Volcengine,
+            Self::Legacy(_) | Self::Inference(..) => AsrProviderType::Qwen,
+        }
+    }
     pub fn model(&self) -> &str {
         match self {
+            Self::Volcengine(c, _) => {
+                AsrPipelineMode::volcengine(&c.ws_url, c.enable_nonstream).volcengine_model()
+            }
             Self::Legacy(c) => &c.qwen_model,
             Self::Inference(c, _) => &c.config.model,
         }
@@ -67,6 +83,13 @@ impl Realtime {
         on_event: impl FnMut(AsrEvent) + Send,
     ) -> Result<(), AsrError> {
         match self {
+            Self::Volcengine(config, history) => {
+                tokio::select! {
+                    biased;
+                    _=cancel.cancelled()=>Ok(()),
+                    r=async { AsrClient::new(config).stream_session(rate,1,rx,cancel.clone(),history,on_event).await }=>r,
+                }
+            }
             Self::Legacy(config) => {
                 QwenRealtimeClient::new(config)
                     .stream_session(rate, 1, rx, cancel, Vec::new(), on_event)

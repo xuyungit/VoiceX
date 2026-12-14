@@ -48,3 +48,34 @@ impl AsrProviderType {
         }
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AsrPipelineMode {
+    Realtime,
+    RealtimeWithFinalPass,
+    Batch,
+}
+
+impl AsrPipelineMode {
+    pub fn is_batch(self) -> bool {
+        matches!(self, Self::Batch)
+    }
+
+    pub fn volcengine(url: &str, two_pass: bool) -> Self {
+        if url.contains("bigmodel_nostream") {
+            Self::Batch
+        } else if two_pass {
+            Self::RealtimeWithFinalPass
+        } else {
+            Self::Realtime
+        }
+    }
+
+    pub fn volcengine_model(self) -> &'static str {
+        match self {
+            Self::Batch => "Volcengine / bigmodel_nostream",
+            Self::RealtimeWithFinalPass => "Volcengine / bigmodel_async + native two-pass",
+            Self::Realtime => "Volcengine / bigmodel_async",
+        }
+    }
+}

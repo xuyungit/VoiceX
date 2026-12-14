@@ -274,13 +274,7 @@ impl HistoryService {
         let snapshot = match config.provider_type {
             AsrProviderType::Google => Some("Google / chirp_3".to_string()),
             AsrProviderType::FunAsr => Self::format_provider_model("Fun-ASR", &config.funasr_model),
-            AsrProviderType::Volcengine => match mode {
-                AsrPipelineMode::Batch => Some("Volcengine / bigmodel_nostream".to_string()),
-                AsrPipelineMode::RealtimeWithFinalPass => {
-                    Some("Volcengine / bigmodel_async + native two-pass".to_string())
-                }
-                AsrPipelineMode::Realtime => Some("Volcengine / bigmodel_async".to_string()),
-            },
+            AsrProviderType::Volcengine => Some(mode.volcengine_model().to_string()),
             AsrProviderType::Qwen => match mode {
                 AsrPipelineMode::Batch => Self::qwen_batch_model_name(&config.qwen_batch_model),
                 AsrPipelineMode::RealtimeWithFinalPass => {

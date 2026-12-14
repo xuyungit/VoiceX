@@ -1,4 +1,4 @@
-//! Lab adapter for Qwen realtime and short-audio recognition. No app handle,
+//! Lab adapter for Volcengine and Qwen realtime and short-audio recognition. No app handle,
 //! audio device or database is held by the network task.
 use crate::{Bus, Event, dictation::Job, runtime, trace};
 use crossbeam_channel::Sender;
@@ -57,6 +57,10 @@ pub use funasr_client::qwen_uses_inference_protocol as inference;
 pub fn message(model: &str) -> bool {
     models::qwen_audio_protocol(model) == Some(models::QwenAudioProtocol::Message)
 }
+pub mod volcengine;
+#[path = "../../../src-tauri/src/asr/volcengine_stream.rs"]
+mod volcengine_stream;
+pub use provider::AsrPipelineMode;
 mod realtime;
 use realtime::Realtime;
 
@@ -128,17 +132,17 @@ pub struct Options {
     pub silence: u32,
     pub heartbeat: bool,
 }
-fn dictionary(s: &AppSettings) -> bool {
+fn dictionary_enabled(s: &AppSettings, provider: &str) -> bool {
     s.asr_dictionary_enabled
-        .get("qwen")
+        .get(provider)
         .copied()
-        .unwrap_or_else(|| dictionary_policy::default_dictionary_enabled("qwen"))
+        .unwrap_or_else(|| dictionary_policy::default_dictionary_enabled(provider))
 }
 fn words(s: &AppSettings) -> Vec<String> {
-    dictionary_policy::dictionary_words(&s.dictionary_text, dictionary(s))
+    dictionary_policy::dictionary_words(&s.dictionary_text, dictionary_enabled(s, "qwen"))
 }
 fn vocabulary(s: &AppSettings) -> String {
-    if dictionary(s) {
+    if dictionary_enabled(s, "qwen") {
         s.qwen_asr_vocabulary_id.clone()
     } else {
         String::new()
@@ -151,7 +155,7 @@ impl From<&AppSettings> for Options {
             endpoint: s.qwen_asr_ws_url.clone(),
             native_polish: s.qwen_asr_native_polish,
             context: s.enable_asr_context,
-            dictionary: dictionary(s),
+            dictionary: dictionary_enabled(s, "qwen"),
             weight: s.qwen_asr_hotword_weight,
             vocabulary: s.qwen_asr_vocabulary_id.clone(),
             punctuation: s.qwen_asr_semantic_punctuation_enabled,
@@ -168,13 +172,87 @@ impl Default for Options {
         }
     }
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Service {
+    #[default]
+    Local,
+    Qwen,
+    Volcengine,
+}
+impl Service {
+    pub const ALL: [Self; 3] = [Self::Local, Self::Qwen, Self::Volcengine];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Local => "Qwen3-ASR 本地",
+            Self::Qwen => "千问语音识别",
+            Self::Volcengine => "火山引擎 (Doubao)",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub enum Change {
+    Local,
+    Qwen(Qwen),
+    Volcengine(volcengine::Draft),
+}
+impl Change {
+    pub fn apply(self, s: &mut AppSettings) -> Result<(), String> {
+        match self {
+            Self::Local => select(s, None),
+            Self::Qwen(change) => select(s, Some(change)),
+            Self::Volcengine(change) => change.apply(s),
+        }
+    }
+}
+
+// Captured before the device opens. The worker checks this again before
+// sending audio, including when a batch waits for microphone release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Route {
+    #[default]
+    Local,
+    Qwen(Mode),
+    Volcengine(AsrPipelineMode),
+}
+impl Route {
+    pub fn service(self) -> Service {
+        match self {
+            Self::Local => Service::Local,
+            Self::Qwen(_) => Service::Qwen,
+            Self::Volcengine(_) => Service::Volcengine,
+        }
+    }
+    pub fn cloud_batch(self) -> bool {
+        matches!(
+            self,
+            Self::Qwen(Mode::Batch) | Self::Volcengine(AsrPipelineMode::Batch)
+        )
+    }
+    pub fn streaming(self) -> bool {
+        self != Self::Local && !self.cloud_batch()
+    }
+    pub fn refine(self) -> bool {
+        self == Self::Qwen(Mode::Refine)
+    }
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Local => Service::Local.label(),
+            Self::Qwen(mode) => mode.title(),
+            Self::Volcengine(AsrPipelineMode::Realtime) => "火山引擎实时",
+            Self::Volcengine(AsrPipelineMode::RealtimeWithFinalPass) => "火山引擎实时 + 原生双阶段",
+            Self::Volcengine(AsrPipelineMode::Batch) => "火山引擎整段识别",
+        }
+    }
+}
 pub struct Preferences {
     pub options: Options,
     pub has_words: bool,
     pub mode: Mode,
     pub batch_model: String,
     pub workspace: String,
-    pub online: bool,
+    pub route: Route,
+    pub volc: volcengine::Options,
     pub has_key: bool,
     pub region: Region,
     pub language: String,
@@ -184,23 +262,42 @@ impl From<&AppSettings> for Preferences {
         let region = Region::from_url(&s.qwen_asr_ws_url);
         let supported = region != Region::Custom || custom_endpoint(&s.qwen_asr_ws_url);
         let batch = s.qwen_asr_recognition_mode == "batch";
+        let mode = if batch {
+            Mode::Batch
+        } else if s.qwen_asr_post_recording_refine {
+            Mode::Refine
+        } else {
+            Mode::Realtime
+        };
+        let volc = volcengine::Options::from(s);
+        // The legacy defaults name Volcengine even in a fresh, credential-free Lab.
+        let route = match s.asr_provider_type.as_str() {
+            "volcengine"
+                if volc.has_app
+                    && volc.has_access
+                    && !volc.resource.trim().is_empty()
+                    && custom_endpoint(&volc.url) =>
+            {
+                Route::Volcengine(volc.mode)
+            }
+            "qwen"
+                if supported
+                    && (batch
+                        || (s.qwen_asr_recognition_mode == "realtime"
+                            && realtime_models().any(|m| m == s.qwen_asr_model))) =>
+            {
+                Route::Qwen(mode)
+            }
+            _ => Route::Local,
+        };
         Self {
             options: s.into(),
             has_words: !s.dictionary_text.trim().is_empty(),
-            mode: if batch {
-                Mode::Batch
-            } else if s.qwen_asr_post_recording_refine {
-                Mode::Refine
-            } else {
-                Mode::Realtime
-            },
+            mode,
             batch_model: s.qwen_asr_batch_model.clone(),
             workspace: s.qwen_asr_workspace_id.clone(),
-            online: s.asr_provider_type == "qwen"
-                && (batch
-                    || (s.qwen_asr_recognition_mode == "realtime"
-                        && realtime_models().any(|m| m == s.qwen_asr_model)))
-                && supported,
+            route,
+            volc,
             has_key: supported && !s.qwen_asr_api_key.trim().is_empty(),
             region,
             language: s.qwen_asr_language.clone(),
@@ -210,7 +307,7 @@ impl From<&AppSettings> for Preferences {
 
 impl Preferences {
     pub fn streaming(&self) -> bool {
-        self.online && self.mode != Mode::Batch
+        self.route.streaming()
     }
 }
 #[derive(Clone, Default)]
@@ -359,12 +456,12 @@ pub struct Live {
 }
 
 pub struct Start {
-    refine: bool,
+    route: Route,
     jobs: Sender<Job>,
     cancel: CancellationToken,
 }
 
-pub fn begin(jobs: Sender<Job>, refine: bool) -> (Live, Start) {
+pub fn begin(jobs: Sender<Job>, route: Route) -> (Live, Start) {
     let cancel = CancellationToken::new();
     (
         Live {
@@ -374,7 +471,7 @@ pub fn begin(jobs: Sender<Job>, refine: bool) -> (Live, Start) {
         Start {
             jobs,
             cancel,
-            refine,
+            route,
         },
     )
 }
@@ -391,9 +488,9 @@ impl Start {
     pub fn open(self, id: u64, rate: u32) -> anyhow::Result<Feed> {
         // At 100 ms per frame the queue bounds a slow connection to 5 s.
         let (tx, rx) = mpsc::channel(50);
-        let recording = self.refine.then(|| Audio::new(rate)).transpose()?;
+        let recording = self.route.refine().then(|| Audio::new(rate)).transpose()?;
         self.jobs.send(Job::Stream(Connection {
-            refine: self.refine,
+            route: self.route,
             id,
             rate,
             rx,
@@ -414,7 +511,7 @@ impl Feed {
         match self.tx.try_send(bytes) {
             Ok(()) => Ok(()),
             Err(mpsc::error::TrySendError::Full(_)) => {
-                anyhow::bail!("千问连接过慢，已停止录音，请重试")
+                anyhow::bail!("识别服务连接过慢，已停止录音，请重试")
             }
             // A server error is already on the way to the UI. Preserve its reason.
             Err(mpsc::error::TrySendError::Closed(_)) => Ok(()),
@@ -444,7 +541,7 @@ impl Feed {
 }
 
 pub struct Connection {
-    refine: bool,
+    route: Route,
     id: u64,
     rate: u32,
     rx: mpsc::Receiver<Vec<u8>>,
@@ -466,12 +563,11 @@ impl Connection {
     ) {
         let Some(s) = settings.filter(|s| {
             let prefs = Preferences::from(*s);
-            prefs.streaming() && prefs.has_key && self.refine == (prefs.mode == Mode::Refine)
+            prefs.streaming()
+                && self.route == prefs.route
+                && (self.route.service() != Service::Qwen || prefs.has_key)
         }) else {
-            let _ = bus.try_send(Event::Failed(
-                self.id,
-                "请检查千问实时识别配置和凭证".into(),
-            ));
+            let _ = bus.try_send(Event::Failed(self.id, "请检查实时识别配置和凭证".into()));
             return;
         };
         let config = Realtime::new(s, db);
@@ -483,7 +579,7 @@ impl Connection {
             id,
             rate,
             rx,
-            refine,
+            route,
             cancel,
         } = self;
         if cancel.is_cancelled() {
@@ -492,6 +588,7 @@ impl Connection {
         let mut first = true;
         let mut final_text = None;
         let model = config.model().to_owned();
+        let provider = config.provider();
         let result = config
             .stream(rate, rx, cancel.clone(), |event| {
                 if first {
@@ -507,10 +604,10 @@ impl Connection {
         }
         let event = match (result, final_text) {
             (Ok(()), Some(text)) if !text.trim().is_empty() => Event::StreamDone(id, text, model),
-            (Ok(()), _) if refine => Event::StreamDone(id, String::new(), model),
+            (Ok(()), _) if route.refine() => Event::StreamDone(id, String::new(), model),
             (Ok(()), _) => Event::Failed(id, "没有检测到语音，请重试".into()),
             (Err(err), _) => {
-                let failure = AsrFailure::from_error(AsrProviderType::Qwen, &err);
+                let failure = AsrFailure::from_error(provider, &err);
                 trace::mark(
                     id,
                     format!("stream_failure {:?} {:?}", failure.phase, failure.kind),
@@ -537,7 +634,7 @@ mod tests {
         };
         select(&mut s, Some(change.clone())).unwrap();
         let prefs = Preferences::from(&s);
-        assert!(prefs.online && !prefs.streaming());
+        assert!(prefs.route != Route::Local && !prefs.streaming());
         assert!(!s.qwen_asr_post_recording_refine);
         change.mode = Mode::Refine;
         change.batch_model = MODEL.into();
@@ -600,6 +697,7 @@ mod tests {
                     assert_eq!(c.config.qwen_max_sentence_silence_ms, 900);
                     assert!(c.config.qwen_native_polish);
                 }
+                Realtime::Volcengine(..) => panic!(),
                 Realtime::Legacy(c) => assert!(c.hotwords.is_empty() && model == MODEL),
             }
         }
@@ -650,12 +748,12 @@ mod tests {
             llm_qwen_api_key: "llm-only".into(),
             ..Default::default()
         };
-        assert!(!Preferences::from(&s).online);
+        assert!(Preferences::from(&s).route == Route::Local);
         assert!(select(&mut s, beijing("")).is_err());
         select(&mut s, beijing("asr-only")).unwrap();
-        assert!(Preferences::from(&s).online);
+        assert!(Preferences::from(&s).route != Route::Local);
         select(&mut s, None).unwrap();
-        assert!(!Preferences::from(&s).online);
+        assert!(Preferences::from(&s).route == Route::Local);
         select(&mut s, beijing("")).unwrap();
         assert_eq!(s.qwen_asr_api_key, "asr-only");
         assert_eq!(s.llm_qwen_api_key, "llm-only");
@@ -676,9 +774,9 @@ mod tests {
         assert_eq!(saved.region, Region::Singapore);
         assert_eq!(saved.language, "en");
         assert_eq!(s.qwen_asr_api_key, "sg");
-        assert!(saved.online && saved.has_key);
+        assert!(saved.route != Route::Local && saved.has_key);
         s.qwen_asr_ws_url = "wss://other.invalid".into();
-        assert!(!Preferences::from(&s).online);
+        assert!(Preferences::from(&s).route == Route::Local);
         assert!(select(&mut s, beijing("")).is_err());
     }
 }

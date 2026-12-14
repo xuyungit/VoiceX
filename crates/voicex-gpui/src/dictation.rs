@@ -293,7 +293,9 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                     };
                     send(Event::Delivered(id, row, result));
                 }
-                Job::Batch(request) => request.start(bus.clone(), prefs.as_ref().ok()),
+                Job::Batch(request) => {
+                    request.start(bus.clone(), prefs.as_ref().ok(), db.as_ref().ok())
+                }
                 Job::Stream(connection) => {
                     connection.start(bus.clone(), prefs.as_ref().ok(), db.as_ref().ok())
                 }
@@ -510,7 +512,7 @@ mod tests {
             Edit::ReadClipboard(false),
             Edit::Captions(false),
             Edit::Hotkey(Shortcut::Dictation, Some(chord.clone())),
-            Edit::Asr(Some(crate::asr::Qwen {
+            Edit::Asr(crate::asr::Change::Qwen(crate::asr::Qwen {
                 region: crate::asr::Region::Singapore,
                 language: "zh".into(),
                 key: "test-asr-only".into(),
@@ -518,8 +520,21 @@ mod tests {
                 batch_model: "qwen3-asr-flash".into(),
                 ..Default::default()
             })),
-            Edit::Asr(None),
-            Edit::Asr(Some(crate::asr::Qwen {
+            Edit::Asr(crate::asr::Change::Volcengine(
+                crate::asr::volcengine::Draft {
+                    app: "volc-app".into(),
+                    access: "volc-access".into(),
+                    resource: "resource".into(),
+                    url: crate::asr::volcengine::ASYNC.into(),
+                    two_pass: true,
+                    ddc: false,
+                    end: String::new(),
+                    force: "5200".into(),
+                    dictionary: false,
+                },
+            )),
+            Edit::Asr(crate::asr::Change::Local),
+            Edit::Asr(crate::asr::Change::Qwen(crate::asr::Qwen {
                 region: crate::asr::Region::Singapore,
                 language: "zh".into(),
                 key: String::new(),
@@ -562,7 +577,10 @@ mod tests {
         let db = open_lab(root.path()).unwrap();
         let saved = db.get_settings().unwrap();
         let input = inputs::Settings::try_from(&saved).unwrap();
-        assert!(input.asr.online && input.asr.has_key);
+        assert!(
+            input.asr.route == crate::asr::Route::Qwen(crate::asr::Mode::Refine)
+                && input.asr.has_key
+        );
         assert_eq!(input.asr.region, crate::asr::Region::Singapore);
         assert_eq!(input.asr.mode, crate::asr::Mode::Refine);
         assert_eq!(input.asr.batch_model, "qwen-audio-3.1-asr-flash");
@@ -570,6 +588,14 @@ mod tests {
         assert!(input.asr.options.native_polish && crate::asr::message(&input.asr.options.model));
         assert_eq!(input.asr.language, "zh");
         assert_eq!(saved.qwen_asr_api_key, "test-asr-only");
+        assert_eq!(saved.asr_app_key, "volc-app");
+        assert_eq!(saved.asr_access_key, "volc-access");
+        assert!(saved.enable_nonstream && !saved.enable_ddc);
+        assert_eq!(
+            (saved.end_window_size, saved.force_to_speech_time),
+            (None, Some(5200))
+        );
+        assert_eq!(saved.asr_dictionary_enabled.get("volcengine"), Some(&false));
         let config = voicex_core::llm::build_llm_config_from_settings(&saved);
         assert_eq!(config.api_key, "test-llm-only");
         assert_eq!(config.model_name, "manual-long-model-name".repeat(6));
@@ -642,7 +668,7 @@ mod tests {
         assert!(matches!(next(), Event::History(h) if h.rows.is_empty()));
         let (reply, rx) = tokio::sync::oneshot::channel();
         send(Job::AsrSample(crate::asr::Sample {
-            online: None,
+            change: crate::asr::Change::Local,
             reply,
         }));
         assert!(!rx.blocking_recv().unwrap().unwrap().is_empty());

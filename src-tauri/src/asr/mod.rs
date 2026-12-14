@@ -8,6 +8,8 @@ mod audio_upload;
 pub mod audio_utils;
 pub(crate) mod baidu_client;
 mod client;
+mod volcengine_stream;
+use crate::commands::settings::AppSettings;
 pub mod cohere_client;
 pub mod deepseek_client;
 pub mod coli_client;

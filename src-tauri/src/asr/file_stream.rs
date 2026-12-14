@@ -6,7 +6,7 @@ use tokio_util::sync::CancellationToken;
 
 pub(crate) const PROBE_AUDIO: &[u8] = include_bytes!("../../provider-probe.ogg");
 pub(crate) const PROBE_TIMEOUT_SECS: u64 = 90;
-pub(crate) const QWEN_PACING_MS: u64 = 30;
+pub(crate) const DEFAULT_PACING_MS: u64 = 30;
 
 /// 100ms of 16kHz mono i16 = 16000 * 2 * 0.1 = 3200 bytes
 const CHUNK_BYTES: usize = 3200;

@@ -395,25 +395,20 @@ impl Shell {
     }
 
     fn lab(&self, cx: &mut Context<Self>) -> Div {
-        let online = self.inputs.settings.as_ref().is_some_and(|s| s.asr.online);
-        let (name, model) = match self
-            .inputs
-            .settings
-            .as_ref()
-            .map(|s| &s.asr)
-            .filter(|p| p.online)
-        {
-            Some(p) => (
-                p.mode.title(),
-                match p.mode {
-                    crate::asr::Mode::Batch => p.batch_model.clone(),
-                    crate::asr::Mode::Refine => {
-                        format!("{} → {}", p.options.model, p.batch_model)
-                    }
-                    crate::asr::Mode::Realtime => p.options.model.clone(),
+        use crate::asr::{Mode, Route, Service};
+        let prefs = self.inputs.settings.as_ref().map(|s| &s.asr);
+        let route = prefs.map(|p| p.route).unwrap_or_default();
+        let (name, model) = match (route, prefs) {
+            (Route::Volcengine(m), _) => (route.title(), m.volcengine_model().to_string()),
+            (Route::Qwen(mode), Some(p)) => (
+                mode.title(),
+                match mode {
+                    Mode::Batch => p.batch_model.clone(),
+                    Mode::Refine => format!("{} → {}", p.options.model, p.batch_model),
+                    Mode::Realtime => p.options.model.clone(),
                 },
             ),
-            None => ("本地批处理", local_asr::model_label().to_owned()),
+            _ => ("本地批处理", local_asr::model_label().to_owned()),
         };
         let status = if self.hotkey {
             "已启用"
@@ -430,11 +425,13 @@ impl Shell {
             .child(hint(cx,"按住说话，或点按开始、再按结束。热键听写会输入到当前光标处，按钮听写只存历史。"))
             .child(div().h(px(1.)).bg(cx.theme().border))
             .child(line().child(title(name)).child(hint(cx,model)))
-            .child(hint(cx,match (online,self.inputs.model_configured()) {
-                (true,true) => "麦克风音频发送至百炼，润色和翻译发送文字至所选模型。",
-                (true,false) => "麦克风音频发送至百炼。",
-                (false,true) => "在本机识别。润色和翻译会将文字发送至所选模型。",
-                (false,false) => "音频在本机处理，不保存原始录音。",
+            .child(hint(cx,match (route.service(),self.inputs.model_configured()) {
+                (Service::Volcengine,true) => "麦克风音频发送至火山引擎，润色和翻译发送文字至所选模型。",
+                (Service::Volcengine,false) => "麦克风音频发送至火山引擎。",
+                (Service::Qwen,true) => "麦克风音频发送至百炼，润色和翻译发送文字至所选模型。",
+                (Service::Qwen,false) => "麦克风音频发送至百炼。",
+                (Service::Local,true) => "在本机识别。润色和翻译会将文字发送至所选模型。",
+                (Service::Local,false) => "音频在本机处理，不保存原始录音。",
             })))
             .child(self.hold_settings(cx))
             .child(self.preview_controls(cx))

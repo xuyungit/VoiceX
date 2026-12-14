@@ -24,7 +24,7 @@ fn dictionary_enabled(settings: &crate::commands::settings::AppSettings) -> bool
     })
 }
 
-pub use super::provider::AsrProviderType;
+pub use super::provider::{AsrPipelineMode, AsrProviderType};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ElevenLabsRecognitionMode {
@@ -100,19 +100,6 @@ impl PostRecordingBatchRefineMode {
             Self::Off => "off",
             Self::BatchRefine => "batch_refine",
         }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AsrPipelineMode {
-    Realtime,
-    RealtimeWithFinalPass,
-    Batch,
-}
-
-impl AsrPipelineMode {
-    pub fn is_batch(self) -> bool {
-        matches!(self, Self::Batch)
     }
 }
 
@@ -456,12 +443,16 @@ impl From<&crate::commands::settings::AppSettings> for AsrConfig {
             "transcribe-local" => AsrProviderType::TranscribeLocal,
             _ => AsrProviderType::Volcengine,
         };
+        let volc = super::volcengine_stream::VolcengineConfig::from_settings(
+            settings,
+            dictionary_words(&settings.dictionary_text, use_dictionary),
+        );
         let mut config = Self {
             provider_type,
-            ws_url: settings.asr_ws_url.clone(),
-            app_key: settings.asr_app_key.clone(),
-            access_key: settings.asr_access_key.clone(),
-            resource_id: settings.asr_resource_id.clone(),
+            ws_url: volc.ws_url,
+            app_key: volc.app_key,
+            access_key: volc.access_key,
+            resource_id: volc.resource_id,
             google_api_key: settings.google_stt_api_key.clone(),
             google_project_id: settings.google_stt_project_id.clone(),
             google_language_code: settings.google_stt_language_code.clone(),
@@ -558,19 +549,19 @@ impl From<&crate::commands::settings::AppSettings> for AsrConfig {
             ),
             coli_realtime: settings.coli_realtime,
             chunk_ms: 100,
-            enable_nonstream: settings.enable_nonstream,
+            enable_nonstream: volc.enable_nonstream,
             // Utterances say which sentences are definite, which the HUD shows
             // as confirmed while the rest may still change.
-            show_utterances: true,
-            enable_accelerate_text: true,
-            accelerate_score: Some(3),
-            enable_itn: true,
-            enable_punc: true,
-            model_name: "bigmodel".to_string(),
-            end_window_size: settings.end_window_size,
-            force_to_speech_time: settings.force_to_speech_time,
-            enable_ddc: settings.enable_ddc,
-            hotwords: dictionary_words(&settings.dictionary_text, use_dictionary),
+            show_utterances: volc.show_utterances,
+            enable_accelerate_text: volc.enable_accelerate_text,
+            accelerate_score: volc.accelerate_score,
+            enable_itn: volc.enable_itn,
+            enable_punc: volc.enable_punc,
+            model_name: volc.model_name,
+            end_window_size: volc.end_window_size,
+            force_to_speech_time: volc.force_to_speech_time,
+            enable_ddc: volc.enable_ddc,
+            hotwords: volc.hotwords,
             enable_context: settings.enable_asr_context,
             enable_diagnostics: settings.enable_diagnostics,
         };
@@ -701,13 +692,9 @@ impl AsrConfig {
 
     pub fn pipeline_mode(&self) -> AsrPipelineMode {
         match self.provider_type {
-            AsrProviderType::Volcengine if self.ws_url.contains("bigmodel_nostream") => {
-                AsrPipelineMode::Batch
+            AsrProviderType::Volcengine => {
+                AsrPipelineMode::volcengine(&self.ws_url, self.enable_nonstream)
             }
-            AsrProviderType::Volcengine if self.enable_nonstream => {
-                AsrPipelineMode::RealtimeWithFinalPass
-            }
-            AsrProviderType::Volcengine => AsrPipelineMode::Realtime,
             AsrProviderType::Google => AsrPipelineMode::Realtime,
             AsrProviderType::FunAsr => AsrPipelineMode::Realtime,
             AsrProviderType::Qwen if self.qwen_recognition_mode == QwenRecognitionMode::Batch => {
