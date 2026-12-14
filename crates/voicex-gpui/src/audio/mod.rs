@@ -40,8 +40,20 @@ impl Levels {
         *self.0.lock().unwrap() = Some((start, signal, silent))
     }
 }
+#[derive(Clone, Copy)]
+pub struct Recording {
+    pub seconds: u32,
+    pub ready_sound: bool,
+}
+
 pub enum Command {
-    Start(u64, Levels, Option<u32>, Option<String>, Option<asr::Start>),
+    Start(
+        u64,
+        Levels,
+        Option<Recording>,
+        Option<String>,
+        Option<asr::Start>,
+    ),
     Finish(u64),
     Stop(u64),
     Quit,
@@ -165,7 +177,7 @@ fn record<S>(
     open_input: impl FnOnce(Sender<Input>, u64) -> anyhow::Result<(S, u32)>,
     id: u64,
     levels: Levels,
-    limit_seconds: Option<u32>,
+    recording: Option<Recording>,
     online: Option<asr::Start>,
     commands: &Receiver<Command>,
     bus: &Bus,
@@ -173,6 +185,8 @@ fn record<S>(
     let (tx, rx) = crossbeam_channel::bounded(32);
     let start = Instant::now();
     let (stream, rate) = open_input(tx, id)?;
+    let limit_seconds = recording.map(|r| r.seconds);
+    let mut chime = None;
     let mut audio = match (limit_seconds, online) {
         (None, _) => None,
         (Some(_), Some(request)) => Some(Capture::Online(request.open(id, rate)?)),
@@ -225,6 +239,11 @@ fn record<S>(
                 }
                 if opening.frames == 0 {
                     trace::at(at, id, "first_pcm");
+                    if recording.is_some_and(|r| r.ready_sound) && chime.is_none() {
+                        let token = tokio_util::sync::CancellationToken::new();
+                        chime = Some(token.clone().drop_guard());
+                        std::thread::spawn(move || crate::cue::play_ready_chime(&token));
+                    }
                     bus.try_send(Event::Ready(id))
                         .map_err(|_| anyhow::anyhow!("会话已退出"))?;
                 }
@@ -239,6 +258,7 @@ fn record<S>(
     };
     // Release the microphone before handing PCM to the inference worker.
     // Cancellation and quit discard the buffer, including any queued callbacks.
+    drop(chime);
     drop(stream);
     if matches!(command, Command::Finish(_)) {
         let mut audio = audio.ok_or_else(|| anyhow::anyhow!("当前模式不采集听写数据"))?;
@@ -288,12 +308,12 @@ pub fn worker(bus: Bus) -> Sender<Command> {
         let mut next = None;
         while let Some(cmd) = next.take().or_else(|| rx.recv().ok()) {
             match cmd {
-                Command::Start(id, levels, limit_seconds, uid, online) => {
+                Command::Start(id, levels, recording, uid, online) => {
                     let result = record(
                         |tx, id| open(tx, id, uid.as_deref()),
                         id,
                         levels,
-                        limit_seconds,
+                        recording,
                         online,
                         &rx,
                         &bus,
@@ -348,7 +368,10 @@ mod tests {
                 queued_input,
                 1,
                 Levels::default(),
-                Some(60),
+                Some(Recording {
+                    seconds: 60,
+                    ready_sound: false,
+                }),
                 Some(start),
                 &rx,
                 &bus,
@@ -376,7 +399,10 @@ mod tests {
             queued_input,
             2,
             Levels::default(),
-            Some(300),
+            Some(Recording {
+                seconds: 300,
+                ready_sound: false,
+            }),
             None,
             &rx,
             &bus,
@@ -398,7 +424,10 @@ mod tests {
                 queued_input,
                 1,
                 Levels::default(),
-                Some(300),
+                Some(Recording {
+                    seconds: 300,
+                    ready_sound: false,
+                }),
                 None,
                 &rx,
                 &bus,
@@ -418,7 +447,10 @@ mod tests {
             },
             3,
             Levels::default(),
-            Some(1),
+            Some(Recording {
+                seconds: 1,
+                ready_sound: false,
+            }),
             None,
             &rx,
             &bus,
@@ -439,7 +471,19 @@ mod tests {
         let (_tx, rx) = crossbeam_channel::unbounded();
         let (bus, events) = async_channel::unbounded();
         let start = Instant::now();
-        let command = record(queued_input, 4, Levels::default(), Some(1), None, &rx, &bus).unwrap();
+        let command = record(
+            queued_input,
+            4,
+            Levels::default(),
+            Some(Recording {
+                seconds: 1,
+                ready_sound: false,
+            }),
+            None,
+            &rx,
+            &bus,
+        )
+        .unwrap();
         assert!(matches!(command, Command::Finish(4)));
         assert!(start.elapsed() >= Duration::from_secs(1));
         assert!(matches!(events.try_recv(), Ok(Event::Countdown(4, 1))));

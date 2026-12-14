@@ -25,12 +25,13 @@ pub struct Settings {
     overrides: Vec<TextInjectionAppOverride>,
 }
 
-impl From<AppSettings> for Settings {
-    fn from(settings: AppSettings) -> Self {
+impl From<&AppSettings> for Settings {
+    fn from(settings: &AppSettings) -> Self {
         let mode = TextInjectionMode::from_str(&settings.text_injection_mode);
         let overrides: Vec<_> = settings
             .text_injection_overrides
-            .into_iter()
+            .iter()
+            .cloned()
             .map(|item| TextInjectionAppOverride {
                 platform: item.platform,
                 app_name: item.app_name,
@@ -98,4 +99,20 @@ pub fn deliver(
         row.target_app_name = Some(app.app_name);
     }
     outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inputs::Edit;
+    #[test]
+    fn next_delivery_uses_the_saved_mode_without_restarting() {
+        let mut prefs = AppSettings::default();
+        for mode in [TextInjectionMode::Typing, TextInjectionMode::Pasteboard] {
+            Edit::Injection(mode).apply(&mut prefs).unwrap();
+            let settings = Settings::from(&prefs);
+            let (options, _) = InjectionOptions::for_app(None, settings.mode, &settings.overrides);
+            assert_eq!(options.mode, mode);
+        }
+    }
 }

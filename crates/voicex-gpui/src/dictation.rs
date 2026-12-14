@@ -196,7 +196,6 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                     inputs::Settings::try_from(settings).map(Box::new),
                 ))
             });
-        let output = prefs.as_ref().ok().cloned().map(output::Settings::from);
         let mut polisher = prefs.as_ref().ok().map(Polisher::new);
         if let Err(error) = &prefs {
             send(Event::StorageError(format!("无法加载 Lab 设置 · {error}")));
@@ -245,9 +244,9 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                     send(Event::InputSaved(result.map(Box::new)));
                 }
                 Job::Deliver(id, mut row, cancel) => {
-                    let result = match &output {
-                        Some(settings) => output::deliver(id, &mut row, cancel, settings),
-                        None => crate::injector::InjectionOutcome::Failed,
+                    let result = match &prefs {
+                        Ok(settings) => output::deliver(id, &mut row, cancel, &settings.into()),
+                        Err(_) => crate::injector::InjectionOutcome::Failed,
                     };
                     send(Event::Delivered(id, row, result));
                 }
@@ -432,6 +431,8 @@ mod tests {
             Edit::Asr(None),
             Edit::Asr(Some(String::new())),
             Edit::Device("Test mic".into()),
+            Edit::ReadySound(false),
+            Edit::Injection(crate::injector::TextInjectionMode::Typing),
             Edit::Hold(700),
             Edit::Window(320),
             Edit::DoubleTap(false),
@@ -480,6 +481,8 @@ mod tests {
         assert_eq!(input.read.plan.request.rate, Some(0.75));
         assert!(!input.read.plan.captions);
         assert!(!input.read.plan.clipboard);
+        assert!(!input.ready_sound);
+        assert_eq!(input.injection, crate::injector::TextInjectionMode::Typing);
         assert_eq!(input.appearance, crate::theme::Appearance::Dark);
         assert_eq!(saved.llm_openai_api_key, initial.llm_openai_api_key);
         let totals = snapshot(&db).unwrap().totals;

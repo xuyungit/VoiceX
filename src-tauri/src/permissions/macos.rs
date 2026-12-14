@@ -9,7 +9,7 @@ use super::{PermissionKind, PermissionState};
 use crate::hotkey::HotkeyPermissionStatus;
 
 #[link(name = "AVFoundation", kind = "framework")]
-extern "C" {
+unsafe extern "C" {
     static AVMediaTypeAudio: &'static NSString;
 }
 

@@ -25,12 +25,16 @@ pub(super) fn panel(cx: &App) -> Div {
     div()
         .flex()
         .flex_col()
-        .px(px(16.))
+        .px(px(14.))
         .rounded(px(10.))
         .bg(cx.theme().group_box)
 }
 
 pub(super) fn row(cx: &App, label: &'static str, divider: bool) -> Div {
+    row_base(cx, divider).child(div().flex_shrink_0().child(label))
+}
+
+pub(super) fn row_base(cx: &App, divider: bool) -> Div {
     line()
         .min_h(px(42.))
         .py(px(6.))
@@ -38,7 +42,6 @@ pub(super) fn row(cx: &App, label: &'static str, divider: bool) -> Div {
         .when(divider, |d| {
             d.border_t_1().border_color(cx.theme().sidebar_border)
         })
-        .child(div().flex_shrink_0().child(label))
 }
 
 pub(super) fn section(cx: &App) -> gpui_kit::Div {
@@ -77,39 +80,197 @@ impl Shell {
                 let _ = tx.try_send(Event::Inputs(Action::Save(edit.clone())));
             })
     }
+}
 
-    pub(super) fn hotkey_section(&self, locked: bool, cx: &App) -> Div {
+pub(super) fn help(cx: &App, id: &'static str, text: &'static str) -> impl IntoElement + use<> {
+    div()
+        .id(id)
+        .size(px(15.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(cx.theme().muted_foreground)
+        .text_size(px(10.))
+        .line_height(px(13.))
+        .rounded_full()
+        .border_1()
+        .border_color(cx.theme().foreground.opacity(0.30))
+        .child("?")
+        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(text).build(w, cx))
+}
+
+pub(super) fn label(cx: &App, name: &'static str, text: &'static str) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(name)
+        .child(help(cx, name, text))
+}
+
+fn field(cx: &App, width: f32) -> Div {
+    div()
+        .w(px(width))
+        .h(px(28.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .px(px(10.))
+        .text_size(px(13.))
+        .font_weight(FontWeight::NORMAL)
+        .border_1()
+        .border_color(cx.theme().input)
+        .rounded(px(5.))
+        .bg(cx.theme().background)
+}
+
+impl Shell {
+    fn picker(
+        &self,
+        id: &'static str,
+        width: f32,
+        anchor: gpui_kit::Anchor,
+        disabled: bool,
+        options: Vec<(String, bool, Edit)>,
+        cx: &App,
+    ) -> impl IntoElement + use<> {
+        let name = options
+            .iter()
+            .find(|(_, active, _)| *active)
+            .map(|(name, _, _)| name.clone())
+            .unwrap_or_else(|| "选择输入设备".into());
+        let bus = self.bus.clone();
+        Button::new(id)
+            .ghost()
+            .compact()
+            .p_0()
+            .disabled(disabled)
+            .child(
+                field(cx, width)
+                    .hover(|s| s.border_color(cx.theme().primary))
+                    .child(div().flex_1().truncate().child(name))
+                    .child(
+                        Icon::new(gpui_kit::component::IconName::ChevronDown)
+                            .small()
+                            .text_color(cx.theme().foreground.opacity(0.32)),
+                    ),
+            )
+            .dropdown_menu_with_anchor(anchor, move |mut menu, _, _| {
+                for (name, active, edit) in &options {
+                    let tx = bus.clone();
+                    let edit = edit.clone();
+                    menu = menu.item(PopupMenuItem::new(name.clone()).checked(*active).on_click(
+                        move |_, _, _| {
+                            let _ = tx.try_send(Event::Inputs(Action::Save(edit.clone())));
+                        },
+                    ));
+                }
+                menu.scrollable(true).max_h(px(280.)).min_w(px(width))
+            })
+    }
+
+    pub(super) fn hold_settings(&self, cx: &App) -> Div {
+        let Some(prefs) = &self.inputs.settings else {
+            return div();
+        };
+        let ms = prefs.timing.hold_ms as u32;
+        let locked = self.stage != Stage::Idle || self.inputs.blocked();
+        let adjust = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                self.edit("shorter", "−", Edit::Hold(ms.saturating_sub(100).max(100)))
+                    .disabled(locked || ms <= 100),
+            )
+            .child(div().w(px(76.)).text_center().child(format!("{ms} ms")))
+            .child(
+                self.edit("longer", "+", Edit::Hold(ms.saturating_add(100)))
+                    .disabled(locked),
+            )
+            .child(
+                self.button("reset-hold", "恢复默认", || {
+                    Event::Inputs(Action::Save(Edit::Hold(
+                        voicex_core::settings::AppSettings::default().hold_threshold_ms,
+                    )))
+                })
+                .ghost()
+                .disabled(locked),
+            );
+        panel(cx).child(row(cx, "长按阈值", false).child(adjust))
+    }
+
+    fn interval_field(&mut self, disabled: bool, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        use gpui_kit::component::input::InputEvent;
+        let current = self.inputs.settings.as_ref().unwrap().timing.window_ms;
+        let input = self.double_tap.get_or_insert_with(|| {
+            let input = cx.new(|cx| {
+                InputState::new(w, cx)
+                    .default_value(current.to_string())
+                    .validate(|s, _| s.len() <= 3 && s.bytes().all(|b| b.is_ascii_digit()))
+            });
+            cx.subscribe_in(&input, w, |s, input, event: &InputEvent, w, cx| {
+                if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    return;
+                }
+                let Some(prefs) = &s.inputs.settings else {
+                    return;
+                };
+                let previous = prefs.timing.window_ms;
+                let raw = input.read(cx).value().to_string();
+                let ms = crate::inputs::double_tap_ms(&raw, previous);
+                if raw != ms.to_string() {
+                    input.update(cx, |i, cx| i.set_value(ms.to_string(), w, cx));
+                }
+                if ms != previous {
+                    let _ = s
+                        .bus
+                        .try_send(Event::Inputs(Action::Save(Edit::Window(ms))));
+                }
+            })
+            .detach();
+            input
+        });
+        div()
+            .w(px(140.))
+            .child(Input::new(input).suffix("ms").disabled(disabled))
+    }
+
+    pub(super) fn hotkey_section(
+        &mut self,
+        locked: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let pane = &self.inputs;
         let prefs = pane.settings.as_ref().unwrap();
         let capturing = matches!(pane.capture, Some((_, Shortcut::Dictation)));
-        let label = if capturing {
+        let shortcut = if capturing {
             "请按下热键…".into()
         } else {
             pane.label()
         };
-        let capture = self
-            .button(
-                "capture",
-                if capturing { "取消" } else { "录制" },
-                || Event::Inputs(Action::Capture(Shortcut::Dictation)),
-            )
-            .disabled(locked && !capturing);
         let custom = prefs.binding != hotkey::default_binding();
         let controls = div()
+            .w(px(300.))
             .flex()
             .items_center()
             .gap(px(8.))
-            .flex_wrap()
-            .justify_end()
             .child(
-                div()
-                    .px(px(10.))
-                    .py(px(4.))
-                    .rounded(px(6.))
-                    .bg(cx.theme().muted)
-                    .child(label),
+                field(cx, 246.)
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().child(shortcut)),
             )
-            .child(capture)
+            .child(
+                self.button(
+                    "capture",
+                    if capturing { "取消" } else { "录制" },
+                    || Event::Inputs(Action::Capture(Shortcut::Dictation)),
+                )
+                .disabled(locked && !capturing),
+            )
             .when(custom, |d| {
                 d.child(
                     self.edit(
@@ -121,87 +282,72 @@ impl Shell {
                     .disabled(locked),
                 )
             });
-        let on = prefs.timing.trigger == crate::gesture::TranslationTriggerMode::DoubleTap;
-        let active = prefs.timing.translation && on;
         let timing = prefs.timing;
-        let window = timing.window_ms;
-        let ms = timing.hold_ms as u32;
+        let on = timing.trigger == crate::gesture::TranslationTriggerMode::DoubleTap;
+        let active = timing.translation && on;
         let legend = div()
             .flex()
-            .gap(px(8.))
+            .gap(px(6.))
             .child(super::overview::pill(cx, "单击", "免按说话", false))
             .child(super::overview::pill(cx, "长按", "按住说话", false))
             .when(active, |d| {
                 d.child(super::overview::pill(cx, "双击", "翻译", false))
             });
-        let reset_hold = self.button("reset-hold", "恢复默认", || {
-            Event::Inputs(Action::Save(Edit::Hold(
-                voicex_core::settings::AppSettings::default().hold_threshold_ms,
-            )))
-        });
-        let reset_window = self.button("reset-window", "恢复默认", || {
-            Event::Inputs(Action::Save(Edit::Window(
-                voicex_core::settings::AppSettings::default().double_tap_window_ms,
-            )))
-        });
-        let adjust = |value, down: Button, up: Button, reset: Button, disabled| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(down)
-                .child(div().w(px(76.)).text_center().child(format!("{value} ms")))
-                .child(up)
-                .child(reset.ghost().disabled(disabled))
+        let trigger = self.picker(
+            "double-tap",
+            300.,
+            gpui_kit::Anchor::TopRight,
+            locked || !timing.translation,
+            vec![
+                ("双击热键".into(), on, Edit::DoubleTap(true)),
+                ("关闭".into(), !on, Edit::DoubleTap(false)),
+            ],
+            cx,
+        );
+        let note = if !timing.translation {
+            Some("请先在 LLM 设置中开启翻译模式")
+        } else if active && !prefs.polish.configured() {
+            Some("请先配置模型和密钥")
+        } else {
+            None
         };
-        let blocked = locked || !active;
-        let double = adjust(
-            window,
-            self.edit("faster", "−", Edit::Window(window.saturating_sub(10)))
-                .disabled(blocked || window <= 250),
-            self.edit("slower", "+", Edit::Window(window.saturating_add(10)))
-                .disabled(blocked || window >= 700),
-            reset_window,
-            blocked,
-        );
-        let hold = adjust(
-            ms,
-            self.edit("shorter", "−", Edit::Hold(ms.saturating_sub(100).max(100)))
-                .disabled(locked || ms <= 100),
-            self.edit("longer", "+", Edit::Hold(ms.saturating_add(100)))
-                .disabled(locked),
-            reset_hold,
-            locked,
-        );
-        let trigger = self
-            .edit(
-                "double-tap",
-                if on { "双击热键" } else { "已关闭" },
-                Edit::DoubleTap(!on),
-            )
-            .disabled(locked || !timing.translation);
+        let double = self.interval_field(locked || !active, w, cx);
         let body = panel(cx)
-            .child(row(cx, "录音热键", false).child(controls))
             .child(
-                row(cx, "翻译触发方式", true).child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .when(!timing.translation, |d| {
-                            d.child(hint(cx, "请先在 LLM 设置中开启翻译模式"))
-                        })
-                        .when(active && !prefs.polish.configured(), |d| {
-                            d.child(hint(cx, "请先配置模型和密钥"))
-                        })
-                        .child(trigger),
-                ),
+                row_base(cx, false)
+                    .child(label(
+                        cx,
+                        "录音热键",
+                        "单击开始听写，再次单击结束。长按时松开结束。",
+                    ))
+                    .child(controls),
             )
-            .child(row(cx, "双击时间窗口", true).child(double))
-            .child(row(cx, "长按阈值", true).child(hold));
+            .child(
+                row_base(cx, true)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .flex_wrap()
+                            .child(label(cx, "翻译触发方式", "双击热键，说完直接翻译。"))
+                            .when_some(note, |d, n| d.child(hint(cx, n).text_size(px(11.)))),
+                    )
+                    .child(trigger),
+            )
+            .child(
+                row_base(cx, true)
+                    .child(label(
+                        cx,
+                        "双击时间窗口",
+                        "两次按键之间允许的最长间隔为 250 至 700 毫秒。双击常被漏判就调大。",
+                    ))
+                    .child(double),
+            );
         div()
             .flex()
             .flex_col()
+            .flex_shrink_0()
             .gap(px(6.))
             .child(
                 line()
@@ -210,6 +356,38 @@ impl Shell {
                     .child(legend),
             )
             .child(body)
+    }
+
+    pub(super) fn injection_section(&self, locked: bool, cx: &App) -> Div {
+        use crate::injector::TextInjectionMode::*;
+        let mode = self.inputs.settings.as_ref().unwrap().injection;
+        let picker = self.picker(
+            "injection-mode",
+            300.,
+            gpui_kit::Anchor::BottomRight,
+            locked,
+            vec![
+                (
+                    "剪贴板粘贴".into(),
+                    mode == Pasteboard,
+                    Edit::Injection(Pasteboard),
+                ),
+                ("模拟键入".into(), mode == Typing, Edit::Injection(Typing)),
+            ],
+            cx,
+        );
+        group(
+            "文字注入",
+            panel(cx).child(
+                row_base(cx, false)
+                    .child(label(
+                        cx,
+                        "注入方式",
+                        "剪贴板粘贴最快，但会临时覆盖你的剪贴板。模拟键入不会修改剪贴板。",
+                    ))
+                    .child(picker),
+            ),
+        )
     }
 
     pub(super) fn microphone_section(&self, locked: bool, cx: &App) -> gpui_kit::Div {
@@ -231,43 +409,29 @@ impl Shell {
                 } else {
                     device.name.replace(" (Current Default)", "（默认）")
                 };
-                (device.uid.clone(), name, device.uid == selected)
+                (
+                    name,
+                    device.uid == selected,
+                    Edit::Device(device.uid.clone()),
+                )
             })
             .collect::<Vec<_>>();
-        let name = options
-            .iter()
-            .find(|(_, _, active)| *active)
-            .map(|(_, name, _)| name.as_str())
-            .unwrap_or("选择输入设备")
-            .to_owned();
-        let tx = self.bus.clone();
-        let picker = Button::new("device-picker")
-            .disabled(locked || devices.len() <= 1)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .w(px(264.))
-                    .child(div().flex_1().truncate().child(name))
-                    .child("⌄"),
-            )
-            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |mut menu, _, _| {
-                for (uid, name, selected) in &options {
-                    let tx = tx.clone();
-                    let uid = uid.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(name.clone())
-                            .checked(*selected)
-                            .on_click(move |_, _, _| {
-                                let _ = tx.try_send(Event::Inputs(Action::Save(Edit::Device(
-                                    uid.clone(),
-                                ))));
-                            }),
-                    );
-                }
-                menu.scrollable(true).max_h(px(280.)).min_w(px(280.))
+        let picker = self.picker(
+            "device-picker",
+            264.,
+            gpui_kit::Anchor::TopRight,
+            locked || devices.len() <= 1,
+            options,
+            cx,
+        );
+        let prefs = p.settings.as_ref().unwrap();
+        let bus = self.bus.clone();
+        let sound = Switch::new("ready-sound")
+            .checked(prefs.ready_sound)
+            .accessibility_label("开始录音提示音")
+            .disabled(locked)
+            .on_change(move |on, _, _| {
+                let _ = bus.try_send(Event::Inputs(Action::Save(Edit::ReadySound(*on))));
             });
         let levels = div()
             .flex()
@@ -294,7 +458,9 @@ impl Shell {
             )
             .disabled(!testing && (locked || p.settings.is_none() || devices.len() <= 1));
         let refresh = self
-            .button("refresh", "刷新设备", || Event::Inputs(Action::Refresh))
+            .button("refresh", "", || Event::Inputs(Action::Refresh))
+            .icon(gpui_kit::component::IconName::RefreshCw)
+            .tooltip("刷新设备")
             .ghost()
             .disabled(locked || p.devices.is_none());
         let body = panel(cx)
@@ -320,7 +486,29 @@ impl Shell {
                     "指定设备当前不可用，将按原版规则使用系统默认设备。",
                 ))
             })
-            .child(row(cx, "音量电平", true).child(levels).child(test));
+            .child(row(cx, "音量电平", true).child(levels).child(test))
+            .child(
+                row_base(cx, true)
+                    .child(label(
+                        cx,
+                        "开始录音提示音",
+                        "麦克风就绪可开始说话时播放一声柔和提示音。",
+                    ))
+                    .child(sound),
+            )
+            .child(
+                row_base(cx, true)
+                    .child(label(
+                        cx,
+                        "最长录音时长",
+                        "测试阶段限制为 1 分钟，倒计时结束后自动停止录音。",
+                    ))
+                    .child(
+                        field(cx, 140.)
+                            .child(format!("{} 分钟", prefs.timing.seconds / 60))
+                            .child(hint(cx, "测试")),
+                    ),
+            );
         group("录音", body)
     }
 

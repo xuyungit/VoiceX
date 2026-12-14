@@ -1,3 +1,9 @@
+#[cfg(target_os = "macos")]
+#[path = "../../../src-tauri/src/hotkey/permissions.rs"]
+mod permissions;
+#[cfg(target_os = "macos")]
+pub use permissions::HotkeyPermissionStatus;
+
 use crate::tts::reading::ReadKind;
 use crate::{Bus, Event, trace};
 use rdev::{EventType, Key};

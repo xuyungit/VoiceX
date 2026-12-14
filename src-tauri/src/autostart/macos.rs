@@ -8,7 +8,7 @@ use objc2_foundation::NSError;
 use super::AutostartState;
 
 #[link(name = "ServiceManagement", kind = "framework")]
-extern "C" {}
+unsafe extern "C" {}
 
 // SMAppServiceStatus
 const STATUS_NOT_REGISTERED: isize = 0;

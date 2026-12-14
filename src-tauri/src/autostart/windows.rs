@@ -7,13 +7,13 @@ use windows_sys::Win32::System::Registry::{
 };
 
 use super::{AutostartState, AUTOSTART_ARG};
+use crate::AUTOSTART_VALUE_NAME as VALUE_NAME;
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Written by Task Manager / Settings → Startup apps. The value is 12 bytes;
 /// an odd first byte (0x03, 0x01) means switched off, even (0x02, 0x06) on.
 const APPROVED_KEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-const VALUE_NAME: &str = "VoiceX";
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()

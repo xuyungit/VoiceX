@@ -6,6 +6,8 @@ pub mod app_icons;
 pub mod asr;
 pub mod audio;
 pub mod autostart;
+#[cfg(windows)]
+const AUTOSTART_VALUE_NAME: &str = "VoiceX";
 pub mod commands;
 pub mod foreground_app;
 mod gemini;

@@ -226,24 +226,13 @@ pub fn phys_footprint_mib() -> f64 {
 // Ask before CPAL opens the device. A late answer never starts a recording.
 // The OS owns this dialog and can leave it open longer than the session.
 pub fn microphone_ready() -> bool {
-    use objc2::runtime::{AnyClass, Bool};
-    #[link(name = "AVFoundation", kind = "framework")]
-    unsafe extern "C" {
-        static AVMediaTypeAudio: &'static objc2_foundation::NSString;
+    use crate::permissions::{self, PermissionKind, PermissionState};
+    let status = permissions::state(PermissionKind::Microphone);
+    crate::trace::mark(0, format!("microphone_authorization {status:?}"));
+    if status == PermissionState::NotDetermined {
+        let _ = permissions::request_microphone();
     }
-    let class = AnyClass::get(c"AVCaptureDevice").unwrap();
-    let status: isize =
-        unsafe { objc2::msg_send![class,authorizationStatusForMediaType: AVMediaTypeAudio] };
-    crate::trace::mark(0, format!("microphone_authorization {status}"));
-    if status == 0 {
-        let answer = block2::RcBlock::new(|granted: Bool| {
-            crate::trace::mark(0, format!("microphone_granted {}", granted.as_bool()))
-        });
-        unsafe {
-            let _: () = objc2::msg_send![class,requestAccessForMediaType: AVMediaTypeAudio,completionHandler: &*answer];
-        }
-    }
-    status == 3
+    status == PermissionState::Granted
 }
 
 pub(crate) use crate::mac_ax::is_process_trusted as accessibility_allowed;
@@ -251,10 +240,9 @@ pub(crate) use crate::mac_ax::is_process_trusted as accessibility_allowed;
 pub fn can_listen(request: bool) -> bool {
     #[link(name = "ApplicationServices", kind = "framework")]
     unsafe extern "C" {
-        fn CGPreflightListenEventAccess() -> bool;
         fn CGRequestListenEventAccess() -> bool;
     }
-    let allowed = unsafe { CGPreflightListenEventAccess() };
+    let allowed = crate::hotkey::HotkeyPermissionStatus::detect().input_monitoring;
     crate::trace::mark(0, format!("input_monitoring {allowed}"));
     allowed || request && unsafe { CGRequestListenEventAccess() }
 }

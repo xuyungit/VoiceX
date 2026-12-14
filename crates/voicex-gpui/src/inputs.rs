@@ -8,6 +8,7 @@ use crate::{
     },
     dictation::Job,
     hotkey::{self, Binding},
+    injector::TextInjectionMode,
     reading::{Engine, Preferences},
     session::Timing,
     shell::Page,
@@ -22,10 +23,21 @@ use voicex_core::{
     settings::AppSettings,
 };
 
+/// Blank edits retain the saved interval. Use the production input range.
+pub fn double_tap_ms(raw: &str, saved: u32) -> u32 {
+    raw.trim().parse::<u32>().map(bound_window).unwrap_or(saved)
+}
+
+fn bound_window(ms: u32) -> u32 {
+    ms.clamp(250, 700)
+}
+
 pub struct Settings {
     pub appearance: Appearance,
     pub asr: crate::asr::Preferences,
     pub timing: Timing,
+    pub ready_sound: bool,
+    pub injection: TextInjectionMode,
     pub polish: crate::polish::Preferences,
     pub binding: Binding,
     pub read: Preferences,
@@ -45,6 +57,8 @@ impl TryFrom<&AppSettings> for Settings {
             read: Preferences::from_settings(value)?,
             asr: value.into(),
             timing: value.into(),
+            ready_sound: value.play_recording_ready_sound,
+            injection: TextInjectionMode::from_str(&value.text_injection_mode),
             polish: value.into(),
             binding,
             device: value.input_device_uid.clone(),
@@ -79,6 +93,8 @@ pub enum Edit {
     CopySelection(bool),
     ReadClipboard(bool),
     Hold(u32),
+    ReadySound(bool),
+    Injection(TextInjectionMode),
     DoubleTap(bool),
     Window(u32),
     Device(String),
@@ -134,11 +150,19 @@ impl Edit {
                 Engine::System => settings.system_tts_rate = rate,
                 Engine::Edge => settings.edge_tts_rate = rate,
             },
+            Self::ReadySound(on) => settings.play_recording_ready_sound = on,
+            Self::Injection(mode) => {
+                settings.text_injection_mode = match mode {
+                    TextInjectionMode::Pasteboard => "pasteboard",
+                    TextInjectionMode::Typing => "typing",
+                }
+                .into()
+            }
             Self::Hold(ms) => settings.hold_threshold_ms = ms,
             Self::DoubleTap(on) => {
                 settings.translation_trigger_mode = if on { "double_tap" } else { "off" }.into()
             }
-            Self::Window(ms) => settings.double_tap_window_ms = ms.clamp(250, 700),
+            Self::Window(ms) => settings.double_tap_window_ms = bound_window(ms),
             Self::Device(uid) => settings.input_device_uid = Some(uid),
             Self::Polish(change) => change.apply(settings)?,
         }
@@ -271,7 +295,10 @@ impl Lab {
         let settings = match result {
             Ok(settings) => settings,
             Err(error) => {
-                self.shell.update(cx, |s, _| s.inputs.saving = None);
+                self.shell.update(cx, |s, _| {
+                    s.inputs.saving = None;
+                    s.double_tap = None;
+                });
                 self.status(format!("设置未生效 · {error}"), cx);
                 return;
             }
@@ -321,8 +348,8 @@ impl Lab {
             self.status(
                 if page == Page::Polish {
                     format!("已保存 · {hint}")
-                } else if page == Page::General {
-                    "外观已保存".into()
+                } else if matches!(page, Page::General | Page::Input) {
+                    String::new()
                 } else {
                     "设置已保存".into()
                 },
@@ -404,10 +431,13 @@ impl Lab {
                     s.confirm_delete = None;
                     s.polish_form = None;
                     s.asr_key = None;
+                    s.double_tap = None;
                     cx.notify();
                 });
                 if page == Page::Input {
                     self.refresh_devices(cx);
+                } else if page == Page::General {
+                    self.general_action(crate::general::Action::Refresh, cx);
                 }
             }
             Refresh if idle && pane.page == Page::Input => self.refresh_devices(cx),
@@ -537,7 +567,9 @@ impl Lab {
                         s.inputs.saving = Some(page);
                         cx.notify();
                     });
-                    self.status("正在保存设置", cx);
+                    if !matches!(page, Page::General | Page::Input) {
+                        self.status("正在保存设置", cx);
+                    }
                 }
             }
             Test if pane.page == Page::Input && stage == Stage::Active(Source::Meter) => {
@@ -563,6 +595,14 @@ impl Lab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edited_double_tap_interval_accepts_milliseconds_and_preserves_blank_values() {
+        assert_eq!(super::double_tap_ms("", 420), 420);
+        assert_eq!(super::double_tap_ms("249", 400), 250);
+        assert_eq!(super::double_tap_ms("430", 400), 430);
+        assert_eq!(super::double_tap_ms("999", 400), 700);
+    }
 
     #[test]
     fn returning_to_settings_does_not_reopen_old_voice_or_device_results() {

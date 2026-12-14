@@ -1,13 +1,24 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod asr;
 mod audio;
+#[cfg(windows)]
+const AUTOSTART_VALUE_NAME: &str = "VoiceX Lab";
+#[path = "../../../src-tauri/src/autostart/mod.rs"]
+#[allow(dead_code)]
+mod autostart;
+#[path = "../../../src-tauri/src/audio/cue.rs"]
+mod cue;
 mod dictation;
+mod general;
 mod hotkey;
 mod hud;
 mod inputs;
 #[path = "../../../src-tauri/src/logging/preview.rs"]
 mod logging;
 mod output;
+#[path = "../../../src-tauri/src/permissions/access.rs"]
+#[allow(dead_code)]
+mod permissions;
 mod runtime;
 use output as input_host;
 #[path = "../../../src-tauri/src/foreground_app.rs"]
@@ -100,6 +111,7 @@ enum Event {
     CopyLatest,
     GlobalEscape,
     LoadedStyle(String),
+    General(general::Action),
     Inputs(inputs::Action),
     InputSaved(Result<Box<inputs::Settings>, String>),
     HotkeyRecorded(u64, Option<hotkey::Binding>),
@@ -208,9 +220,12 @@ impl Lab {
         let prefs = pane.settings.as_ref();
         let online = live && source.keeps_samples() && prefs.is_some_and(|p| p.asr.online);
         let device = prefs.and_then(|p| p.device.clone());
-        let limit = prefs
+        let recording = prefs
             .filter(|_| source.keeps_samples())
-            .map(|p| p.timing.seconds);
+            .map(|p| audio::Recording {
+                seconds: p.timing.seconds,
+                ready_sound: p.ready_sound,
+            });
         let hold = prefs.filter(|_| source == Source::Hold).map(|p| p.timing);
         if !matches!(
             self.session.stage(),
@@ -307,7 +322,7 @@ impl Lab {
             }
             self.status("正在打开输入设备", cx);
             self.worker
-                .send(Command::Start(id, levels, limit, device, stream))?;
+                .send(Command::Start(id, levels, recording, device, stream))?;
             if source.keeps_samples()
                 && let Some(jobs) = &self.jobs
             {
@@ -501,6 +516,7 @@ impl Lab {
                 });
                 w.refresh();
             })?,
+            Event::General(action) => self.general_action(action, cx),
             Event::Inputs(action) => self.input_action(action, cx)?,
             Event::InputSaved(result) => self.settings_saved(result.map(|settings| *settings), cx),
             Event::HotkeyRecorded(id, cfg) => self.captured(id, cfg, cx)?,
@@ -1107,6 +1123,7 @@ fn main() -> anyhow::Result<()> {
         gpui_kit::init(cx);
         gpui_kit::component::set_locale("zh-CN");
         cx.set_quit_mode(QuitMode::Explicit);
+        let hidden = hidden || (interactive && !testing && autostart::launched_at_login());
         platform::setup();
         let initial_theme = if interactive {
             cx.window_appearance().into()
@@ -1173,7 +1190,9 @@ fn main() -> anyhow::Result<()> {
                 });
                 cx.new(|cx| {
                     cx.observe_window_activation(w, |s: &mut Shell, w, _| {
-                        if s.inputs.page.has_shortcuts() && !w.is_window_active() {
+                        if s.inputs.page == shell::Page::General && w.is_window_active() {
+                            let _ = s.bus.try_send(Event::General(general::Action::Refresh));
+                        } else if s.inputs.page.has_shortcuts() && !w.is_window_active() {
                             let _ = s.bus.try_send(Event::Inputs(inputs::Action::Blur));
                         }
                     })

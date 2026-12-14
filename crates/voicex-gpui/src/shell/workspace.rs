@@ -283,33 +283,7 @@ impl Shell {
             )
     }
 
-    fn general(&self, cx: &App) -> Div {
-        #[cfg(target_os = "macos")]
-        let permissions = [
-            (
-                "麦克风",
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
-            ),
-            (
-                "辅助功能",
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
-            ),
-            (
-                "输入监控",
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
-            ),
-        ];
-        #[cfg(windows)]
-        let permissions = [("麦克风", "ms-settings:privacy-microphone")];
-        let links = inputs::panel(cx).children(permissions.into_iter().enumerate().map(
-            |(i, (label, url))| {
-                inputs::row(cx, label, i > 0).child(
-                    Button::new(label)
-                        .label("打开设置")
-                        .on_click(move |_, _, cx| cx.open_url(url)),
-                )
-            },
-        ));
+    fn preview_controls(&self, cx: &App) -> Div {
         let preview = self.stage == Stage::Active(Source::Preview);
         let styles = self.segments(
             "hud-style",
@@ -335,17 +309,12 @@ impl Shell {
                 },
             )
             .disabled(!preview && self.stage != Stage::Idle);
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(24.))
-            .child(inputs::group("系统权限", links))
-            .child(inputs::group(
-                "悬浮窗",
-                inputs::panel(cx)
-                    .child(inputs::row(cx, "视觉样式", false).child(styles))
-                    .child(inputs::row(cx, "听写和朗读预览", true).child(preview_button)),
-            ))
+        div().flex().flex_col().gap(px(24.)).child(inputs::group(
+            "悬浮窗",
+            inputs::panel(cx)
+                .child(inputs::row(cx, "视觉样式", false).child(styles))
+                .child(inputs::row(cx, "听写和朗读预览", true).child(preview_button)),
+        ))
     }
 
     fn about(&self, cx: &App) -> Div {
@@ -463,6 +432,8 @@ impl Shell {
                 (false,true) => "在本机识别。润色和翻译会将文字发送至所选模型。",
                 (false,false) => "音频在本机处理，不保存原始录音。",
             })))
+            .child(self.hold_settings(cx))
+            .child(self.preview_controls(cx))
             .child(line().mt_1().child(title("最近记录"))
                 .child(self.button("history","全部记录",|| Event::Inputs(Action::Navigate(Page::History))).ghost()))
             .child(self.records(true,cx))
@@ -517,8 +488,9 @@ impl Shell {
             _ if self.inputs.settings.is_none() => hint(cx, "正在读取设置…"),
             Page::Recognition => self.recognition_section(locked, w, cx),
             Page::Input => column
-                .child(self.hotkey_section(locked, cx))
-                .child(self.microphone_section(locked, cx)),
+                .child(self.hotkey_section(locked, w, cx))
+                .child(self.microphone_section(locked, cx))
+                .child(self.injection_section(locked, cx)),
             Page::Reading => {
                 self.read_section(locked, &self.inputs.settings.as_ref().unwrap().read, cx)
             }
@@ -554,6 +526,7 @@ impl Shell {
             .bg(theme.background)
             .text_color(theme.foreground)
             .text_size(px(13.))
+            .font_weight(FontWeight::NORMAL)
             .child(self.sidebar(cx))
             .child(
                 div()

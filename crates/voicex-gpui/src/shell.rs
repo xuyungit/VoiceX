@@ -17,6 +17,7 @@ use voicex_core::{
     local_asr,
     storage::HistoryRecord,
 };
+mod general;
 mod icons;
 mod inputs;
 mod overview;
@@ -26,7 +27,9 @@ mod workspace;
 pub use workspace::Page;
 pub struct Shell {
     pub polish_form: Option<polish::Form>,
+    pub double_tap: Option<gpui_kit::Entity<gpui_kit::component::input::InputState>>,
     pub asr_key: Option<gpui_kit::Entity<gpui_kit::component::input::InputState>>,
+    pub general: crate::general::Panel,
     pub inputs: crate::inputs::Panel,
     interactive: bool,
     pub stage: Stage,
@@ -45,9 +48,11 @@ pub struct Shell {
 impl Shell {
     pub fn new(bus: Bus, live: bool, interactive: bool) -> Self {
         Self {
+            general: Default::default(),
             inputs: Default::default(),
             polish_form: None,
             asr_key: None,
+            double_tap: None,
             interactive,
             stage: Stage::Idle,
             hotkey: live,

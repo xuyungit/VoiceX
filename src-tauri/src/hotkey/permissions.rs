@@ -19,7 +19,7 @@ mod platform {
 
     #[allow(non_snake_case)]
     #[link(name = "ApplicationServices", kind = "framework")]
-    extern "C" {
+    unsafe extern "C" {
         fn CGPreflightListenEventAccess() -> bool;
     }
 
