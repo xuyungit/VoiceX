@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 #[path = "../../../../src-tauri/src/audio/device.rs"]
 #[allow(dead_code)]
 pub mod device;
@@ -66,7 +67,7 @@ enum Input {
 
 fn open(tx: Sender<Input>, id: u64, uid: Option<&str>) -> anyhow::Result<(Stream, u32)> {
     let dev = device::AudioInputDeviceManager::resolve_device(uid).map_err(|err| match err {
-        device::AudioCaptureError::NoDevice => anyhow::anyhow!("未检测到输入设备"),
+        device::AudioCaptureError::NoDevice => anyhow::anyhow!("{}", tr("未检测到输入设备")),
         _ => anyhow::anyhow!("{err}"),
     })?;
     let (config, format) = input::select_config(&dev, 1)?;
@@ -168,7 +169,7 @@ fn record<S>(
     let command = loop {
         let mut remaining = Duration::from_secs(5)
             .checked_sub(last.elapsed())
-            .ok_or_else(|| anyhow::anyhow!("未收到音频数据"))?;
+            .ok_or_else(|| anyhow::anyhow!("{}", tr("未收到音频数据")))?;
         if let Some(seconds) = limit_seconds {
             let elapsed = start.elapsed();
             let left = seconds.saturating_sub(elapsed.as_secs() as u32);
@@ -178,7 +179,7 @@ fn record<S>(
             if left <= COUNTDOWN_THRESHOLD_SECS && last_tick != Some(left) {
                 last_tick = Some(left);
                 bus.try_send(Event::Countdown(id, left))
-                    .map_err(|_| anyhow::anyhow!("会话已退出"))?;
+                    .map_err(|_| anyhow::anyhow!("{}", tr("会话已退出")))?;
             }
             remaining = remaining.min(Duration::from_secs(elapsed.as_secs() + 1) - elapsed);
         }
@@ -204,7 +205,7 @@ fn record<S>(
                 if opening.frames == 0 {
                     trace::at(at, id, "first_pcm");
                     bus.try_send(Event::Ready(id, ready_sound.take()))
-                        .map_err(|_| anyhow::anyhow!("会话已退出"))?;
+                        .map_err(|_| anyhow::anyhow!("{}", tr("会话已退出")))?;
                 }
                 let silent = opening.observe(pcm.len(), nonzero, rate);
                 if let Some(frame) = fft.push(&pcm) {
@@ -220,7 +221,7 @@ fn record<S>(
     drop(chime);
     drop(stream);
     if matches!(command, Command::Finish(_)) {
-        let mut audio = audio.ok_or_else(|| anyhow::anyhow!("当前模式不采集听写数据"))?;
+        let mut audio = audio.ok_or_else(|| anyhow::anyhow!("{}", tr("当前模式不采集听写数据")))?;
         for pending in rx.try_iter() {
             match pending {
                 Input::Pcm(_, pcm, nonzero) => {
@@ -234,7 +235,7 @@ fn record<S>(
         match audio {
             Capture::Local(audio) => bus
                 .try_send(Event::Captured(id, audio))
-                .map_err(|_| anyhow::anyhow!("会话已退出"))?,
+                .map_err(|_| anyhow::anyhow!("{}", tr("会话已退出")))?,
             Capture::Online(feed) => feed.finish(id, bus)?,
         }
     }
@@ -260,7 +261,7 @@ impl input::InputSink for MicSink {
         }
         self.overflow = self
             .tx
-            .try_send(Input::Fault("音频队列已满".into()))
+            .try_send(Input::Fault(tr("音频队列已满").into()))
             .is_err();
         false
     }

@@ -1,5 +1,6 @@
 use super::*;
 use crate::asr::local::{self, Action};
+use crate::i18n::tr;
 use asr::providers::{Kind, Profile};
 use gpui_kit::component::input::{NumberInput, Textarea, TextareaState};
 use std::collections::BTreeMap;
@@ -89,17 +90,19 @@ impl Fields {
                             InputState::new(w, cx).default_value(profile.values[f.id].clone());
                         match f.id {
                             "soniox_max_endpoint_delay_ms" => state
-                                .placeholder("服务默认值")
+                                .placeholder(tr("服务默认值"))
                                 .min(500.)
                                 .max(3000.)
                                 .step(100.),
                             "google_stt_phrase_boost" => state.min(0.).max(20.).step(1.),
                             "coli_asr_interval_ms" => state.min(200.).max(5000.).step(100.),
                             "google_stt_language_code" => state.placeholder("cmn-Hans-CN, en-US"),
-                            "google_stt_project_id" => state.placeholder("例如 my-project-123456"),
-                            "elevenlabs_language" => state.placeholder("留空表示 auto"),
+                            "google_stt_project_id" => {
+                                state.placeholder(tr("例如 my-project-123456"))
+                            }
+                            "elevenlabs_language" => state.placeholder(tr("留空表示 auto")),
                             "cohere_language" => state.placeholder("zh"),
-                            "funasr_language" => state.placeholder("留空自动检测"),
+                            "funasr_language" => state.placeholder(tr("留空自动检测")),
                             "openai_asr_language" | "soniox_language" => {
                                 state.placeholder("zh, en")
                             }
@@ -235,7 +238,7 @@ impl Fields {
             .compact()
             .size(px(20.))
             .disabled(locked)
-            .accessibility_label("显示可选项")
+            .accessibility_label(tr("显示可选项"))
             .icon(Icon::new(gpui_kit::component::IconName::ChevronDown).small())
             .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |mut menu, _, _| {
                 for (label, value) in &options {
@@ -297,12 +300,12 @@ impl Fields {
                 continue;
             }
             let title = match id {
-                "openai_asr_model" if p.realtime() => "实时识别模型",
-                "gemini_model" if p.realtime() => "录音结束后的精修模型",
-                "openai_asr_model" | "gemini_model" => "Batch 转写模型",
-                _ => f.title,
+                "openai_asr_model" if p.realtime() => tr("实时识别模型"),
+                "gemini_model" if p.realtime() => tr("录音结束后的精修模型"),
+                "openai_asr_model" | "gemini_model" => tr("Batch 转写模型"),
+                _ => tr(f.title),
             };
-            let row = setting(cx, title, f.help, index > 0);
+            let row = setting(cx, title, tr(f.help), index > 0);
             let row =
                 match f.kind {
                     Kind::Prompt => row.flex_col().items_start().gap_2().child(
@@ -342,7 +345,7 @@ impl Fields {
                         Switch::new(id)
                             .checked(p.values[id] == "true")
                             .disabled(locked)
-                            .accessibility_label(f.title)
+                            .accessibility_label(tr(f.title))
                             .on_change(cx.listener(move |s, v: &bool, _, cx| {
                                 if let Some(form) = &mut s.asr_form {
                                     form.invalidate();
@@ -386,18 +389,18 @@ impl Fields {
             if id == "funasr_model"
                 && let Some((context, hotword)) = asr::models::funasr_capabilities(&p.values[id])
             {
-                let supported = |v| if v { "支持" } else { "不支持" };
+                let supported = |v| if v { tr("支持") } else { tr("不支持") };
                 body = body.child(
                     setting(
                         cx,
-                        "模型能力",
-                        "上下文用于传递用户词典。热词指服务端词表能力，当前未接入在线词表管理。",
+                        tr("模型能力"),
+                        tr("上下文用于传递用户词典。热词指服务端词表能力，当前未接入在线词表管理。"),
                         true,
                     )
                     .child(hint(
                         cx,
-                        format!(
-                            "上下文增强 {} · 热词 {}",
+                        tr_format!(
+                            "上下文增强 {} · 热词 {}", "Context {} · Hotwords {}",
                             supported(context),
                             supported(hotword)
                         ),
@@ -408,7 +411,7 @@ impl Fields {
                 body = body.child(
                     hint(
                         cx,
-                        "此模型在录音提交后出字；实时出字请选 gpt-live-transcribe。",
+                        tr("此模型在录音提交后出字；实时出字请选 gpt-live-transcribe。"),
                     )
                     .pb_2(),
                 );
@@ -416,7 +419,7 @@ impl Fields {
         }
         if p.engine == Engine::Baidu {
             body = body.child(
-                setting(cx, "模型", "当前使用的百度语音识别模型。", true)
+                setting(cx, tr("模型"), tr("当前使用的百度语音识别模型。"), true)
                     .child(hint(cx, asr::models::default_model("baidu"))),
             );
         }
@@ -424,17 +427,17 @@ impl Fields {
             return session.section(body, p.engine, cx);
         }
         let note = match p.engine {
-            Engine::DeepSeek => "与大语言模型中的 DeepSeek 共用 API Key。录音结束后整段识别。",
-            Engine::Baidu => "百度千帆实时识别。测试时只发送内置语音样例。",
-            Engine::Google => "使用 Chirp 3。请粘贴完整的服务账号 JSON，确认已开通所选地域。",
-            Engine::Coli => "使用本机已安装的 coli 和模型。请确认命令和模型路径可用。",
+            Engine::DeepSeek => tr("与大语言模型中的 DeepSeek 共用 API Key。录音结束后整段识别。"),
+            Engine::Baidu => tr("百度千帆实时识别。测试时只发送内置语音样例。"),
+            Engine::Google => tr("使用 Chirp 3。请粘贴完整的服务账号 JSON，确认已开通所选地域。"),
+            Engine::Coli => tr("使用本机已安装的 coli 和模型。请确认命令和模型路径可用。"),
             Engine::Step | Engine::Mimo | Engine::Cohere => {
-                "录音结束后，将整段音频发送至所选服务。"
+                tr("录音结束后，将整段音频发送至所选服务。")
             }
             Engine::Tencent | Engine::Soniox | Engine::Fun => {
-                "录音时实时发送音频，HUD 显示识别进度。"
+                tr("录音时实时发送音频，HUD 显示识别进度。")
             }
-            _ => "批处理与精修使用整段音频，精修完成后只回填一次。",
+            _ => tr("批处理与精修使用整段音频，精修完成后只回填一次。"),
         };
         group(p.engine.title(), body.child(hint(cx, note).py_2()))
     }

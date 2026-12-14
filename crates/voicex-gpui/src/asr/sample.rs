@@ -1,6 +1,7 @@
 //! Test the current draft on the original fixed recording without starting a
 //! dictation session, capture device, history write, or text injection.
 use super::{Change, Mode, Realtime, Route, file_stream};
+use crate::i18n::tr;
 use std::{io::Cursor, time::Duration};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -46,7 +47,7 @@ impl Sample {
             return;
         };
         let Some(mut draft) = settings.cloned() else {
-            let _ = reply.send(Err("无法读取识别配置".into()));
+            let _ = reply.send(Err(tr("无法读取识别配置").into()));
             return;
         };
         if let Err(reason) = change.apply(&mut draft) {
@@ -60,7 +61,7 @@ impl Sample {
                 let mut config = super::AsrConfig::from(&draft);
                 config
                     .validate_for_recognition(super::AsrPhase::Connect)
-                    .map_err(|e| e.display_message)?;
+                    .map_err(super::failure_text)?;
                 let sample = super::batch::file("ogg", file_stream::PROBE_AUDIO)?;
                 let cancel = CancellationToken::new();
                 let _guard = cancel.clone().drop_guard();
@@ -72,7 +73,7 @@ impl Sample {
                 .await
                 .map_err(|e| super::display_error(config.provider_type, &e))?;
                 if outcome.refinement_failed {
-                    return Err("实时识别已完成，录后精修失败。请检查批处理模型和权限。".into());
+                    return Err(tr("实时识别已完成，录后精修失败。请检查批处理模型和权限。").into());
                 }
                 return Ok(outcome.text);
             }
@@ -84,7 +85,7 @@ impl Sample {
             }
             let text = batch(super::batch::config(&draft)).await?;
             if text.is_empty() {
-                Err("未识别到示例音频中的语音".into())
+                Err(tr("未识别到示例音频中的语音").into())
             } else {
                 Ok(text)
             }
@@ -95,7 +96,7 @@ impl Sample {
                 biased;
                 _=reply.closed()=>{},
                 result=tokio::time::timeout(limit,probe)=>{
-                    let _=reply.send(result.unwrap_or_else(|_|Err("识别测试超时".into())));
+                    let _=reply.send(result.unwrap_or_else(|_|Err(tr("识别测试超时").into())));
                 }
             }
         });
@@ -127,6 +128,6 @@ pub(super) async fn recognize_pcm(config: Realtime, pcm: Vec<u8>) -> Result<Stri
     config
         .stream(16000, rx, cancel.clone(), move |event| output.record(event))
         .await
-        .map_err(|err| super::AsrFailure::from_error(provider, &err).display_message)?;
+        .map_err(|err| super::failure_text(super::AsrFailure::from_error(provider, &err)))?;
     transcript.finish(&cancel, Ok(()))
 }

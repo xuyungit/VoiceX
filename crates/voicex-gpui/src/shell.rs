@@ -1,4 +1,5 @@
 use crate::dictation::History;
+use crate::i18n::tr;
 use crate::{
     Bus, Event,
     hud::state::VisualStyleMode as Style,
@@ -18,6 +19,8 @@ use voicex_core::{
     storage::HistoryRecord,
 };
 mod autosave;
+mod targets;
+pub(crate) use targets::AppImages;
 mod detail;
 mod dictionary;
 mod general;
@@ -41,6 +44,7 @@ mod voices;
 mod workspace;
 pub use workspace::Page;
 pub struct Shell {
+    pub recent_apps: Vec<crate::foreground_app::RecentTargetApp>,
     dictionary: Option<dictionary::Form>,
     rules: Option<rules::Form>,
     pub polish_form: Option<polish::Form>,
@@ -68,6 +72,7 @@ pub struct Shell {
 impl Shell {
     pub fn new(bus: Bus, live: bool, interactive: bool) -> Self {
         Self {
+            recent_apps: vec![],
             general: Default::default(),
             inputs: Default::default(),
             dictionary: None,
@@ -88,12 +93,12 @@ impl Shell {
             bus,
             style: Style::Enhanced,
             status: if live {
-                "等待全局热键".into()
+                tr("等待全局热键").into()
             } else {
                 if interactive {
                     String::new()
                 } else {
-                    "就绪".into()
+                    tr("就绪").into()
                 }
             },
             scroll: ScrollHandle::new(),
@@ -160,16 +165,16 @@ impl Render for Shell {
                         div()
                             .text_xl()
                             .font_weight(gpui_kit::FontWeight::BOLD)
-                            .child("VoiceX  /  HUD 对照"),
+                            .child(tr("VoiceX  /  HUD 对照")),
                     )
                     .child(
                         div()
                             .text_sm()
                             .text_color(rgb(0xa4b4cb))
                             .child(if self.live {
-                                "实录模式　按住 F8 说话，Esc 取消"
+                                tr("实录模式　按住 F8 说话，Esc 取消")
                             } else {
-                                "离线回放　麦克风关闭"
+                                tr("离线回放　麦克风关闭")
                             }),
                     ),
             )
@@ -190,10 +195,10 @@ impl Render for Shell {
                         || Event::Style(Style::Enhanced),
                         self.style == Style::Enhanced,
                     ))
-                    .child(action("play", "回放 32 秒", || Event::Preview, false))
-                    .child(action("stop", "停止", || Event::Cancel, false))
-                    .child(action("hide", "藏入托盘", || Event::Hide, false))
-                    .child(action("quit", "退出", || Event::Quit, false)),
+                    .child(action("play", tr("回放 32 秒"), || Event::Preview, false))
+                    .child(action("stop", tr("停止"), || Event::Cancel, false))
+                    .child(action("hide", tr("藏入托盘"), || Event::Hide, false))
+                    .child(action("quit", tr("退出"), || Event::Quit, false)),
             )
             .child(
                 div()
@@ -205,7 +210,7 @@ impl Render for Shell {
                 div()
                     .text_sm()
                     .text_color(rgb(0xa6aab3))
-                    .child("合成时间线　·　循环列表用于滚动负载测试"),
+                    .child(tr("合成时间线　·　循环列表用于滚动负载测试")),
             )
             .child(
                 div()
@@ -293,43 +298,49 @@ impl Shell {
         let text = row.edited_text.as_ref().unwrap_or(&row.text).clone();
         let tx = self.bus.clone();
         let body = text.clone();
-        let controls =
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(
-                    Button::new(format!("copy-{key}"))
-                        .label("复制")
+        let controls = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                Button::new(format!("copy-{key}"))
+                    .label(tr("复制"))
+                    .ghost()
+                    .on_click(move |_, _, _| {
+                        let _ = tx.try_send(Event::Copy(text.clone()));
+                    }),
+            )
+            .when(deleting, |el| {
+                el.child(
+                    Button::new("cancel-delete")
+                        .label(tr("取消"))
                         .ghost()
-                        .on_click(move |_, _, _| {
-                            let _ = tx.try_send(Event::Copy(text.clone()));
-                        }),
-                )
-                .when(deleting, |el| {
-                    el.child(Button::new("cancel-delete").label("取消").ghost().on_click(
-                        cx.listener(|s, _, _, cx| {
+                        .on_click(cx.listener(|s, _, _, cx| {
                             s.confirm_delete = None;
                             cx.notify();
-                        }),
-                    ))
-                })
-                .when(!pending, |el| {
-                    el.child(
-                        Button::new(format!("delete-{key}"))
-                            .label(if deleting { "确认删除" } else { "删除" })
-                            .map(|b| if deleting { b.danger() } else { b.ghost() })
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                if s.confirm_delete.as_ref() == Some(&key) {
-                                    let _ = s.bus.try_send(Event::Delete(key.clone()));
-                                    s.confirm_delete = None;
-                                } else {
-                                    s.confirm_delete = Some(key.clone());
-                                }
-                                cx.notify();
-                            })),
-                    )
-                });
+                        })),
+                )
+            })
+            .when(!pending, |el| {
+                el.child(
+                    Button::new(format!("delete-{key}"))
+                        .label(if deleting {
+                            tr("确认删除")
+                        } else {
+                            tr("删除")
+                        })
+                        .map(|b| if deleting { b.danger() } else { b.ghost() })
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if s.confirm_delete.as_ref() == Some(&key) {
+                                let _ = s.bus.try_send(Event::Delete(key.clone()));
+                                s.confirm_delete = None;
+                            } else {
+                                s.confirm_delete = Some(key.clone());
+                            }
+                            cx.notify();
+                        })),
+                )
+            });
         div()
             .flex()
             .flex_col()
@@ -350,26 +361,30 @@ impl Shell {
                             .text_color(cx.theme().muted_foreground)
                             .child(
                                 if row.mode == voicex_core::storage::HISTORY_MODE_TRANSLATE_READ {
-                                    format!("{time}     ·     翻译朗读")
+                                    tr_format!(
+                                        "{time}     ·     翻译朗读",
+                                        "{time}     ·     Read translation"
+                                    )
                                 } else {
-                                    format!(
+                                    tr_format!(
                                         "{time}     ·     {:.1} 秒{}{}",
+                                        "{time}     ·     {:.1} sec{}{}",
                                         row.duration_ms as f64 / 1000.,
                                         if row.mode.starts_with(
                                             voicex_core::storage::HISTORY_MODE_TRANSLATE_PREFIX
                                         ) {
-                                            "     ·     英文翻译"
+                                            tr("     ·     英文翻译")
                                         } else if row.llm_invoked {
                                             if row.original_text.is_some() {
-                                                "     ·     已润色"
+                                                tr("     ·     已润色")
                                             } else {
-                                                "     ·     已调用润色"
+                                                tr("     ·     已调用润色")
                                             }
                                         } else {
                                             ""
                                         },
                                         if pending {
-                                            "     ·     尚未保存"
+                                            tr("     ·     尚未保存")
                                         } else {
                                             ""
                                         }

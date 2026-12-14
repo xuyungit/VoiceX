@@ -1,5 +1,6 @@
 use super::inputs::{hint, line};
 use super::*;
+use crate::i18n::tr;
 use crate::library::{Filter, PAGE, Reply, Request};
 use chrono::{DateTime, Datelike, Local};
 use gpui_kit::{
@@ -156,6 +157,13 @@ impl Shell {
         }
     }
 
+    pub(crate) fn localize_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = &self.browser.input {
+            input.update(cx, |state, cx| {
+                state.set_placeholder(tr("搜索历史，空格分隔多个关键词"), w, cx)
+            });
+        }
+    }
     pub fn library_navigation(&mut self) {
         if self.inputs.page != Page::History {
             self.stop_playback(None);
@@ -269,8 +277,9 @@ impl Shell {
         let input = b
             .input
             .get_or_insert_with(|| {
-                let input =
-                    cx.new(|cx| InputState::new(w, cx).placeholder("搜索历史，空格分隔多个关键词"));
+                let input = cx.new(|cx| {
+                    InputState::new(w, cx).placeholder(tr("搜索历史，空格分隔多个关键词"))
+                });
                 let owner = w.window_handle();
                 cx.observe_keystrokes(move |s, e, window, cx| {
                     let key = &e.keystroke;
@@ -316,9 +325,9 @@ impl Shell {
             .prefix(Icon::new(IconName::Search).small());
         if b.filter.active() {
             let count = match b.total {
-                Some(n) => format!("{n} 条结果"),
-                None if b.loading.is_some() => "正在搜索…".into(),
-                None => format!("已加载 {} 条结果", b.rows.len()),
+                Some(n) => tr_format!("{n} 条结果", "{n} results"),
+                None if b.loading.is_some() => tr("正在搜索…").into(),
+                None => tr_format!("已加载 {} 条结果", "Loaded {} results", b.rows.len()),
             };
             field = field.suffix(hint(cx, count));
         }
@@ -336,14 +345,14 @@ impl Shell {
                     saving,
                     TYPES
                         .into_iter()
-                        .map(|(label, k)| (label.into(), k == b.filter.kind, k))
+                        .map(|(label, k)| (tr(label).into(), k == b.filter.kind, k))
                         .collect(),
                     |k| Event::View(View::Kind(k)),
                     cx,
                 ),
             );
         if !b.apps.is_empty() {
-            let mut options = vec![("全部应用".into(), b.filter.app.is_none(), None)];
+            let mut options = vec![(tr("全部应用").into(), b.filter.app.is_none(), None)];
             options.extend(b.apps.iter().map(|a| {
                 (
                     a.app_name.clone(),
@@ -385,14 +394,19 @@ impl Shell {
             .child(tools);
         let mut body = div().flex().flex_col().flex_1().min_h_0();
         if let Some(message) = &b.player.error {
-            body = body
-                .child(hint(cx, format!("录音播放失败 · {message}")).text_color(cx.theme().danger));
+            body = body.child(
+                hint(
+                    cx,
+                    tr_format!("录音播放失败 · {message}", "Playback failed · {message}"),
+                )
+                .text_color(cx.theme().danger),
+            );
         }
         if let Some(message) = &b.error {
             body = body.child(
                 line()
                     .child(hint(cx, message.clone()).text_color(cx.theme().danger))
-                    .child(self.button("retry-list", "重试", || Event::Query(Request::Open))),
+                    .child(self.button("retry-list", tr("重试"), || Event::Query(Request::Open))),
             );
         } else if b.rows.is_empty() {
             let loading = b.readers.is_none() || b.loading.is_some();
@@ -408,17 +422,17 @@ impl Shell {
                 .child(hint(
                     cx,
                     if loading {
-                        "正在搜索…"
+                        tr("正在搜索…")
                     } else if b.filter.active() {
-                        "没有找到符合条件的记录"
+                        tr("没有找到符合条件的记录")
                     } else {
-                        "暂无历史记录"
+                        tr("暂无历史记录")
                     },
                 ));
             if !loading && b.filter.active() {
                 body = body.child(
                     Button::new("clear-history-search")
-                        .label("清除搜索条件")
+                        .label(tr("清除搜索条件"))
                         .on_click(cx.listener(|s, _, w, cx| {
                             s.browser.filter = Filter::default();
                             s.browser
@@ -453,7 +467,7 @@ impl Shell {
             if b.more && b.loading.is_none() {
                 let _ = self.bus.try_send(Event::View(View::More(b.generation)));
             }
-            return hint(cx, "正在加载…").py_2();
+            return hint(cx, tr("正在加载…")).py_2();
         };
         let id = r.id.clone();
         let when = |r: &HistoryRecord| {
@@ -468,10 +482,10 @@ impl Shell {
         let mut item = div().w_full().flex().flex_col();
         if group {
             let name = match day {
-                Some(day) if day == today => "今天".into(),
-                Some(day) if day.year() == today.year() => day.format("%-m月%-d日").to_string(),
-                Some(day) => day.format("%Y年%-m月%-d日").to_string(),
-                None => "日期未知".into(),
+                Some(day) if day == today => tr("今天").into(),
+                Some(day) if day.year() == today.year() => day.format(tr("%-m月%-d日")).to_string(),
+                Some(day) => day.format(tr("%Y年%-m月%-d日")).to_string(),
+                None => tr("日期未知").into(),
             };
             item = item.child(hint(cx, name).pt(px(8.)).pb(px(4.)));
         }
@@ -500,26 +514,26 @@ impl Shell {
                 .truncate()
         };
         if let Some(app) = &r.target_app_name {
-            meta = meta.child(
+            meta = meta.child(super::targets::history_icon(r, cx)).child(
                 tag(app.clone())
                     .max_w(px(122.))
                     .text_color(cx.theme().foreground),
             );
         }
         if failed {
-            meta = meta.child(tag("识别失败".into()).text_color(cx.theme().danger));
+            meta = meta.child(tag(tr("识别失败").into()).text_color(cx.theme().danger));
         } else if is_read {
-            meta = meta.child(tag("翻译朗读".into()));
+            meta = meta.child(tag(tr("翻译朗读").into()));
         } else if r.mode.starts_with(HISTORY_MODE_TRANSLATE_PREFIX) {
-            meta = meta.child(tag("翻译听写".into()));
+            meta = meta.child(tag(tr("翻译听写").into()));
         } else if r.ai_correction_applied {
-            meta = meta.child(tag("AI 纠错".into()));
+            meta = meta.child(tag(tr("AI 纠错").into()));
         }
         if r.edited_text.is_some() {
-            meta = meta.child(tag("已编辑".into()));
+            meta = meta.child(tag(tr("已编辑").into()));
         }
         if r.has_edit_conflict {
-            meta = meta.child(tag("另一版修改".into()).text_color(cx.theme().danger));
+            meta = meta.child(tag(tr("另一版修改").into()).text_color(cx.theme().danger));
         }
         let duration = detail::duration(r.duration_ms);
         let mut controls = div().flex().items_center().gap(px(3.)).flex_shrink_0();
@@ -527,7 +541,7 @@ impl Shell {
             controls = controls
                 .child(
                     Button::new("cancel-remove")
-                        .label("取消")
+                        .label(tr("取消"))
                         .small()
                         .ghost()
                         .on_click(cx.listener(|s, _, _, cx| {
@@ -536,7 +550,7 @@ impl Shell {
                         })),
                 )
                 .child(
-                    self.button("confirm-remove", "确认删除", move || {
+                    self.button("confirm-remove", tr("确认删除"), move || {
                         Event::Delete(id.clone())
                     })
                     .small()
@@ -559,9 +573,9 @@ impl Shell {
             let play_id = id.clone();
             let playing = b.player.owns(&play_id);
             let (symbol, label) = if playing {
-                (icons::STOP, "停止播放")
+                (icons::STOP, tr("停止播放"))
             } else {
-                (icons::PLAY, "播放录音")
+                (icons::PLAY, tr("播放录音"))
             };
             let content = text.to_owned();
             let key = id.clone();
@@ -576,12 +590,12 @@ impl Shell {
                         })),
                 )
                 .child(
-                    tool("copy", icons::COPY, "复制")
+                    tool("copy", icons::COPY, tr("复制"))
                         .disabled(text.is_empty())
                         .on_click(move |_, w, cx| detail::copy(&content, w, cx)),
                 )
                 .child(
-                    tool("edit", icons::EDIT, "编辑")
+                    tool("edit", icons::EDIT, tr("编辑"))
                         .disabled(failed || text.is_empty() || busy)
                         .on_click(cx.listener(move |s, _, w, cx| {
                             let Some(row) = s.browser.rows.iter().find(|r| r.id == key) else {
@@ -605,7 +619,7 @@ impl Shell {
                         })),
                 )
                 .child(
-                    tool("delete", icons::TRASH, "删除")
+                    tool("delete", icons::TRASH, tr("删除"))
                         .disabled(busy)
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.confirm_delete = Some(id.clone());
@@ -658,7 +672,7 @@ impl Shell {
                         .gap_2()
                         .child(
                             Button::new("cancel-edit")
-                                .label("取消")
+                                .label(tr("取消"))
                                 .disabled(draft.saving)
                                 .small()
                                 .ghost()
@@ -670,7 +684,7 @@ impl Shell {
                         )
                         .child(
                             Button::new("save-edit")
-                                .label("保存")
+                                .label(tr("保存"))
                                 .disabled(draft.saving)
                                 .small()
                                 .primary()
@@ -678,7 +692,7 @@ impl Shell {
                                     if let Some(draft) = &mut s.browser.draft {
                                         let text = draft.text.read(cx).value().to_string();
                                         if text.trim().is_empty() {
-                                            draft.error = Some("内容不能为空".into());
+                                            draft.error = Some(tr("内容不能为空").into());
                                         } else if !draft.saving {
                                             draft.saving = true;
                                             let _ = s.bus.try_send(Event::Query(Request::Edit {
@@ -721,9 +735,13 @@ impl Shell {
                     .filter(|q| !visible.contains(q))
                     .collect();
                 for (label, source) in [
-                    ("修改前", Some(r.text.as_str())),
+                    (tr("修改前"), Some(r.text.as_str())),
                     (
-                        if is_read { "原文" } else { "原始识别" },
+                        if is_read {
+                            tr("原文")
+                        } else {
+                            tr("原始识别")
+                        },
                         r.original_text.as_deref(),
                     ),
                 ] {
@@ -749,7 +767,7 @@ impl Shell {
                     body = body.child(
                         div().flex().child(
                             Button::new(format!("full-{key}"))
-                                .label("查看全文")
+                                .label(tr("查看全文"))
                                 .small()
                                 .ghost()
                                 .text_color(cx.theme().primary)
@@ -767,7 +785,7 @@ impl Shell {
                         cx,
                         r.error_message
                             .clone()
-                            .unwrap_or_else(|| "语音识别失败".into()),
+                            .unwrap_or_else(|| tr("语音识别失败").into()),
                     )
                     .text_color(cx.theme().danger),
                 );

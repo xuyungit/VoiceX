@@ -7,6 +7,7 @@ use super::{
     providers::Engine,
     transcribe_models::{TranscribeModels, TranscribeSource},
 };
+use crate::i18n::tr;
 use crate::{Bus, Event, runtime};
 use std::path::{Path, PathBuf};
 
@@ -41,7 +42,7 @@ pub struct Update {
 }
 fn report<S: Sources>(bus: &Bus, engine: Engine, status: Status<S>) {
     let result = if !status.supported {
-        Err("当前系统不支持此本地引擎".into())
+        Err(tr("当前系统不支持此本地引擎").into())
     } else {
         Ok(Catalog {
             models: status.models,

@@ -3,6 +3,7 @@ use super::{
     inputs::{hint, line},
     *,
 };
+use crate::i18n::tr;
 use crate::library::{Detail, Request, Resolution};
 use chrono::{DateTime, Local};
 use gpui_kit::{
@@ -38,7 +39,7 @@ impl Dialogs {
         panel.update(cx, |p, cx| p.request(None, cx));
         w.open_dialog(cx, move |dialog, _, _| {
             dialog
-                .title("查看详情")
+                .title(tr("查看详情"))
                 .entrance(DialogEntrance::None)
                 .width(px(720.))
                 .child(panel.clone())
@@ -109,9 +110,9 @@ pub(super) fn copy(text: &str, w: &mut Window, cx: &mut App) {
     let result = arboard::Clipboard::new().and_then(|mut board| board.set_text(text));
     w.push_notification(
         if result.is_ok() {
-            Notification::success("已复制到剪贴板")
+            Notification::success(tr("已复制到剪贴板"))
         } else {
-            Notification::error("复制失败，请重试")
+            Notification::error(tr("复制失败，请重试"))
         },
         cx,
     );
@@ -141,15 +142,15 @@ fn translation(r: &HistoryRecord) -> bool {
 
 fn mode(r: &HistoryRecord) -> &'static str {
     if r.error_code != 0 {
-        "转写失败"
+        tr("转写失败")
     } else if r.mode == HISTORY_MODE_TRANSLATE_READ {
-        "翻译朗读"
+        tr("翻译朗读")
     } else if translation(r) {
-        "英文翻译"
+        tr("英文翻译")
     } else if r.mode.starts_with("assistant") {
-        "Assistant 模式"
+        tr("Assistant 模式")
     } else {
-        "普通转写"
+        tr("普通转写")
     }
 }
 
@@ -179,7 +180,7 @@ fn unchanged(r: &HistoryRecord) -> bool {
 fn model(name: Option<&str>) -> &str {
     name.map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("未记录")
+        .unwrap_or(tr("未记录"))
 }
 
 fn summary(r: &HistoryRecord, cx: &App) -> Div {
@@ -201,16 +202,16 @@ fn summary(r: &HistoryRecord, cx: &App) -> Div {
         .source_device_name
         .as_deref()
         .filter(|t| !t.trim().is_empty())
-        .unwrap_or("本机");
+        .unwrap_or(tr("本机"));
     let asr = if r.mode == HISTORY_MODE_TRANSLATE_READ {
-        "无"
+        tr("无")
     } else {
         model(r.asr_model_name.as_deref())
     };
     let llm = if r.error_code == 0 && r.llm_invoked {
         model(r.llm_model_name.as_deref())
     } else {
-        "无"
+        tr("无")
     };
     let row = || {
         div()
@@ -233,7 +234,14 @@ fn summary(r: &HistoryRecord, cx: &App) -> Div {
                 .child(meta(icons::DATE, &date(&r.timestamp)))
                 .child(meta(icons::LAPTOP, device))
                 .when_some(r.target_app_name.as_deref(), |row, name| {
-                    row.child(meta(icons::APP_WINDOW, name))
+                    row.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(super::targets::history_icon(r, cx))
+                            .child(hint(cx, name.to_owned())),
+                    )
                 })
                 .child(meta(icons::MODE, mode(r)))
                 .child(meta(icons::TIME, &duration(r.duration_ms))),
@@ -276,11 +284,11 @@ enum Part {
 
 fn section(part: Part, text: &str, tag: Option<&'static str>, enabled: bool, cx: &App) -> Div {
     let title = match part {
-        Part::Final => "最终文本",
-        Part::Before => "修改前",
-        Part::Failure => "失败原因",
-        Part::Source => "原文",
-        Part::Recognition => "原始识别",
+        Part::Final => tr("最终文本"),
+        Part::Before => tr("修改前"),
+        Part::Failure => tr("失败原因"),
+        Part::Source => tr("原文"),
+        Part::Recognition => tr("原始识别"),
     };
     let mut heading = div()
         .flex()
@@ -290,8 +298,8 @@ fn section(part: Part, text: &str, tag: Option<&'static str>, enabled: bool, cx:
         .child(title);
     if let Some(tag) = tag {
         let color = match tag {
-            "AI 未修正" => cx.theme().success,
-            "转写失败" => cx.theme().danger,
+            v if v == tr("AI 未修正") => cx.theme().success,
+            v if v == tr("转写失败") => cx.theme().danger,
             _ => cx.theme().primary,
         };
         heading = heading.child(
@@ -306,7 +314,7 @@ fn section(part: Part, text: &str, tag: Option<&'static str>, enabled: bool, cx:
         let value = text.to_owned();
         line.child(
             Button::new(format!("copy-{title}"))
-                .label("复制")
+                .label(tr("复制"))
                 .ghost()
                 .small()
                 .disabled(!enabled)
@@ -328,7 +336,7 @@ impl Render for Panel {
                     .child(hint(cx, reason.clone()).text_color(cx.theme().danger))
                     .child(
                         Button::new("reload-history-detail")
-                            .label("重新加载")
+                            .label(tr("重新加载"))
                             .small()
                             .on_click(cx.listener(|p, _, _, cx| p.request(None, cx))),
                     ),
@@ -341,15 +349,15 @@ impl Render for Panel {
             let final_text = if has_text {
                 r.edited_text.as_deref().unwrap_or(&r.text)
             } else if failed {
-                "转写失败"
+                tr("转写失败")
             } else {
-                "未记录"
+                tr("未记录")
             };
-            let correction = unchanged(r).then_some("AI 未修正");
+            let correction = unchanged(r).then_some(tr("AI 未修正"));
             let tag = if failed {
-                Some("转写失败")
+                Some(tr("转写失败"))
             } else if r.edited_text.is_some() {
-                Some("已编辑")
+                Some(tr("已编辑"))
             } else {
                 correction
             };
@@ -361,7 +369,7 @@ impl Render for Panel {
                 cx,
             ));
             if self.saved {
-                body = body.child(hint(cx, "已确认最终版本").text_color(cx.theme().success));
+                body = body.child(hint(cx, tr("已确认最终版本")).text_color(cx.theme().success));
             }
             if !data.alternatives.is_empty() {
                 body = body.child(
@@ -369,9 +377,9 @@ impl Render for Panel {
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("并发修改的另一版本"),
+                                .child(tr("并发修改的另一版本")),
                         )
-                        .child(self.choice(None, "保留当前展示稿", cx)),
+                        .child(self.choice(None, tr("保留当前展示稿"), cx)),
                 );
                 for (i, alt) in data.alternatives.iter().enumerate() {
                     body = body.child(
@@ -387,14 +395,16 @@ impl Render for Panel {
                             .border_color(cx.theme().primary.opacity(0.35))
                             .child(block(
                                 format!("conflict-{i}"),
-                                alt.final_text.as_deref().unwrap_or("（恢复为听写原文）"),
+                                alt.final_text
+                                    .as_deref()
+                                    .unwrap_or(tr("（恢复为听写原文）")),
                                 true,
                                 cx,
                             ))
                             .child(
                                 line()
                                     .child(hint(cx, date(&alt.edited_at)))
-                                    .child(self.choice(Some(i), "采用此版本", cx)),
+                                    .child(self.choice(Some(i), tr("采用此版本"), cx)),
                             ),
                     );
                 }
@@ -408,7 +418,7 @@ impl Render for Panel {
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("未记录具体错误，请稍后重试或切换服务后重新转录。");
+                    .unwrap_or(tr("未记录具体错误，请稍后重试或切换服务后重新转录。"));
                 body = body.child(section(Part::Failure, reason, None, false, cx));
             }
             let source = original(r);
@@ -419,13 +429,13 @@ impl Render for Panel {
             };
             body = body.child(section(
                 title,
-                source.unwrap_or("无原始文本"),
+                source.unwrap_or(tr("无原始文本")),
                 None,
                 source.is_some(),
                 cx,
             ));
         } else if self.error.is_none() {
-            body = body.child(hint(cx, "正在加载…"));
+            body = body.child(hint(cx, tr("正在加载…")));
         }
         div()
             .max_h(w.viewport_size().height - px(144.))

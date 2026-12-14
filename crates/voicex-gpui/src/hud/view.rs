@@ -1,4 +1,5 @@
 //! The GPU-rendered HUD view (`HudView`).
+use crate::i18n::tr;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -264,7 +265,7 @@ impl Render for HudView {
             let mut silence_device_line = None;
             let mut silence_device_w = 0.0f32;
             if show_silence {
-                let label = "暂未录到声音";
+                let label = tr("暂未录到声音");
                 let lines = shape_styled_hud_lines(
                     label,
                     &font_regular,

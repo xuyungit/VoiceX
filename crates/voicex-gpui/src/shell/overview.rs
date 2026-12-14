@@ -2,6 +2,7 @@
 //! rounded seconds for short reads, and separate counts for all three read modes.
 use super::inputs::hint;
 use super::*;
+use crate::i18n::tr;
 
 pub(super) fn count(n: i64) -> String {
     let digits = n.to_string();
@@ -16,6 +17,9 @@ pub(super) fn count(n: i64) -> String {
 }
 
 pub(super) fn characters(n: i64) -> String {
+    if crate::i18n::english() {
+        return count(n);
+    }
     let (factor, unit) = match n {
         0..10_000 => return n.to_string(),
         10_000..100_000_000 => (10_000, "万"),
@@ -30,18 +34,18 @@ pub(super) fn characters(n: i64) -> String {
 pub(super) fn duration(ms: i64) -> String {
     let minutes = ms / 60_000;
     match (minutes / 60, minutes % 60) {
-        (0, m) => format!("{m} 分钟"),
-        (h, 0) => format!("{h} 小时"),
-        (h, m) => format!("{h} 小时 {m} 分钟"),
+        (0, m) => tr_format!("{m} 分钟", "{m} min"),
+        (h, 0) => tr_format!("{h} 小时", "{h} hr"),
+        (h, m) => tr_format!("{h} 小时 {m} 分钟", "{h} hr {m} min"),
     }
 }
 
 pub(super) fn short_duration(ms: f64) -> String {
     let seconds = (ms / 1_000.).round() as i64;
     if seconds < 60 {
-        format!("{seconds} 秒")
+        tr_format!("{seconds} 秒", "{seconds} sec")
     } else {
-        format!("{} 分 {} 秒", seconds / 60, seconds % 60)
+        tr_format!("{} 分 {} 秒", "{} min {} sec", seconds / 60, seconds % 60)
     }
 }
 
@@ -127,24 +131,24 @@ impl Shell {
                     .name
                     .clone()
             } else {
-                "关".to_owned()
+                tr("关").to_owned()
             };
             page = page.child(
                 div()
                     .flex()
                     .flex_wrap()
                     .gap(px(8.))
-                    .child(pill(cx, "热键", self.inputs.label(), !self.hotkey))
-                    .child(pill(cx, "ASR 服务", settings.asr.route.title(), false))
-                    .child(pill(cx, "AI 纠错", llm, !correction))
-                    .child(pill(cx, "同步", "关", true)),
+                    .child(pill(cx, tr("热键"), self.inputs.label(), !self.hotkey))
+                    .child(pill(cx, tr("ASR 服务"), settings.asr.route.title(), false))
+                    .child(pill(cx, tr("AI 纠错"), llm, !correction))
+                    .child(pill(cx, tr("同步"), tr("关"), true)),
             );
         }
         if self.overview_view.open {
             return page.child(self.insights(cx));
         }
         let Some(history) = &self.history else {
-            return page.child(hint(cx, "正在读取统计…"));
+            return page.child(hint(cx, tr("正在读取统计…")));
         };
         let s = &history.totals;
         let t = &s.tts;
@@ -177,29 +181,32 @@ impl Shell {
             )
         };
         page.child(panel(
-            "听写",
+            tr("听写"),
             [
-                ("总输入字符数", characters(s.total_characters)),
-                ("总听写时长", duration(s.total_duration_ms)),
+                (tr("总输入字符数"), characters(s.total_characters)),
+                (tr("总听写时长"), duration(s.total_duration_ms)),
             ],
             [
-                ("平均输入速度", format!("{} 字/分钟", count(speed))),
-                ("平均录音时长", avg),
-                ("录音启动次数", count(s.total_recording_count)),
-                ("AI 纠错次数", count(s.llm_correction_count)),
+                (
+                    tr("平均输入速度"),
+                    tr_format!("{} 字/分钟", "{} chars/min", count(speed)),
+                ),
+                (tr("平均录音时长"), avg),
+                (tr("录音启动次数"), count(s.total_recording_count)),
+                (tr("AI 纠错次数"), count(s.llm_correction_count)),
             ],
         ))
         .child(panel(
-            "朗读",
+            tr("朗读"),
             [
-                ("朗读字符数", characters(t.characters)),
-                ("朗读时长", reading_time),
+                (tr("朗读字符数"), characters(t.characters)),
+                (tr("朗读时长"), reading_time),
             ],
             [
-                ("普通朗读次数", count(t.read_count)),
-                ("翻译朗读次数", count(t.translate_count)),
-                ("概要朗读次数", count(t.summary_count)),
-                ("朗读 AI 调用次数", count(t.llm_count)),
+                (tr("普通朗读次数"), count(t.read_count)),
+                (tr("翻译朗读次数"), count(t.translate_count)),
+                (tr("概要朗读次数"), count(t.summary_count)),
+                (tr("朗读 AI 调用次数"), count(t.llm_count)),
             ],
         ))
         .when(!history.weekly.is_empty(), |page| {
@@ -211,6 +218,7 @@ impl Shell {
                     .items_center()
                     .gap_1()
                     .min_w_0()
+                    .child(super::targets::usage_icon(a, cx))
                     .child(div().truncate().max_w(px(86.)).child(a.app_name.clone()))
                     .child(hint(cx, format!("{pct}%")))
             });
@@ -227,11 +235,11 @@ impl Shell {
                             .flex()
                             .items_center()
                             .gap_3()
-                            .child(hint(cx, "本周最常注入应用"))
+                            .child(hint(cx, tr("本周最常注入应用")))
                             .children(top),
                     )
                     .child(
-                        self.button("weekly-apps", "查看完整分布与活动", || {
+                        self.button("weekly-apps", tr("查看完整分布与活动"), || {
                             Event::View(View::Overview(true))
                         })
                         .small()

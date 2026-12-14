@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use crate::{Bus, Event};
 use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder,
@@ -76,17 +77,36 @@ fn build_tray_icon() -> Icon {
     Icon::from_rgba(rgba, SIZE, SIZE).expect("valid 32x32 RGBA tray icon")
 }
 
-pub fn install(bus: Bus, dictation: bool) -> anyhow::Result<TrayIcon> {
+pub struct Tray {
+    _icon: TrayIcon,
+    items: [MenuItem; 4],
+}
+
+impl Tray {
+    pub fn localize(&self) {
+        for (item, label) in self.items.iter().zip(labels()) {
+            item.set_text(label);
+        }
+    }
+}
+
+fn labels() -> [&'static str; 4] {
+    [
+        tr("打开 VoiceX Lab"),
+        tr("隐藏主窗口"),
+        tr("复制上次听写"),
+        tr("退出 VoiceX Lab"),
+    ]
+}
+pub fn install(bus: Bus, dictation: bool) -> anyhow::Result<Tray> {
     let menu = Menu::new();
-    let open = MenuItem::new("打开 VoiceX Lab", true, None);
-    let hide = MenuItem::new("隐藏主窗口", true, None);
-    let copy = MenuItem::new("复制上次听写", true, None);
-    let quit = MenuItem::new("退出 VoiceX Lab", true, None);
+    let [open, hide, copy, quit] = labels().map(|label| MenuItem::new(label, true, None));
     menu.append_items(&[&open, &hide])?;
     if dictation {
         menu.append(&copy)?;
     }
     menu.append_items(&[&PredefinedMenuItem::separator(), &quit])?;
+    let items = [open.clone(), hide.clone(), copy.clone(), quit.clone()];
     let copy = copy.id().clone();
     let (open, hide, quit) = (open.id().clone(), hide.id().clone(), quit.id().clone());
     let tx = bus.clone();
@@ -124,7 +144,10 @@ pub fn install(bus: Bus, dictation: bool) -> anyhow::Result<TrayIcon> {
         }));
         builder
     };
-    Ok(builder.build()?)
+    Ok(Tray {
+        _icon: builder.build()?,
+        items,
+    })
 }
 
 #[cfg(target_os = "macos")]

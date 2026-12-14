@@ -1,5 +1,6 @@
 use super::inputs::{group, help, label, line, panel, row_base};
 use super::*;
+use crate::i18n::tr;
 use crate::{
     autostart::{self, AutostartState},
     general::{Action, can_change},
@@ -21,7 +22,7 @@ impl Shell {
         let state = startup.and_then(|r| r.as_ref().ok()).copied();
         let sender = self.bus.clone();
         let toggle = Switch::new("startup")
-            .accessibility_label("登录时自动启动")
+            .accessibility_label(tr("登录时自动启动"))
             .checked(state == Some(Enabled))
             .disabled(self.general.busy || !state.is_some_and(can_change))
             .on_change(move |on, _, _| {
@@ -31,18 +32,21 @@ impl Shell {
             row_base(cx, false)
                 .child(label(
                     cx,
-                    "登录时自动启动",
-                    "登录系统后在后台启动 VoiceX Lab，不打开主窗口。",
+                    tr("登录时自动启动"),
+                    tr("登录系统后在后台启动 VoiceX Lab，不打开主窗口。"),
                 ))
                 .child(toggle),
         );
         let message = match startup {
-            Some(Ok(RequiresApproval)) => "请在“登录项与扩展”中允许 VoiceX Lab。".to_owned(),
+            Some(Ok(RequiresApproval)) => tr("请在“登录项与扩展”中允许 VoiceX Lab。").to_owned(),
             Some(Ok(DisabledInSystem)) => {
-                "已在 Windows“启动应用”中关闭。在这里打开会重新启用。".into()
+                tr("已在 Windows“启动应用”中关闭。在这里打开会重新启用。").into()
             }
-            Some(Ok(Unsupported)) => "需要在 macOS 13 或更高版本中运行 VoiceX Lab.app。".into(),
-            Some(Err(e)) => format!("无法设置登录启动，请重新读取。{e}"),
+            Some(Ok(Unsupported)) => tr("需要在 macOS 13 或更高版本中运行 VoiceX Lab.app。").into(),
+            Some(Err(e)) => tr_format!(
+                "无法设置登录启动，请重新读取。{e}",
+                "Could not set launch at login. Refresh and retry. {e}"
+            ),
             _ => String::new(),
         };
         if !message.is_empty() {
@@ -55,19 +59,19 @@ impl Shell {
                             d.child(
                                 Button::new("login-items")
                                     .small()
-                                    .label("登录项设置")
+                                    .label(tr("登录项设置"))
                                     .on_click(move |_, _, cx| cx.open_url(url)),
                             )
                         })
                     })
                     .when(matches!(startup, Some(Err(_))), |d| {
-                        d.child(self.button("refresh-startup", "重试", || {
+                        d.child(self.button("refresh-startup", tr("重试"), || {
                             Event::General(Action::Refresh)
                         }))
                     }),
             );
         }
-        group("启动", panel)
+        group(tr("启动"), panel)
     }
 
     pub(super) fn general(&self, cx: &App) -> Div {
@@ -76,31 +80,36 @@ impl Shell {
         let mut permissions = panel(cx);
         if let Some(p) = &self.general.permissions {
             for (kind, name, description, state) in [
-                (Microphone, "麦克风", "录制你的语音用于识别。", p.microphone),
+                (
+                    Microphone,
+                    tr("麦克风"),
+                    tr("录制你的语音用于识别。"),
+                    p.microphone,
+                ),
                 (
                     Accessibility,
-                    "辅助功能",
-                    "让快捷键生效，并把文字输入到其他应用。",
+                    tr("辅助功能"),
+                    tr("让快捷键生效，并把文字输入到其他应用。"),
                     p.accessibility,
                 ),
                 (
                     InputMonitoring,
-                    "输入监控",
-                    "在其他应用中也能识别 VoiceX 的快捷键。",
+                    tr("输入监控"),
+                    tr("在其他应用中也能识别 VoiceX 的快捷键。"),
                     p.input_monitoring,
                 ),
             ] {
                 let (status, action) = match state {
-                    Granted => ("已开启", None),
+                    Granted => (tr("已开启"), None),
                     Denied => (
-                        "未开启",
+                        tr("未开启"),
                         Some(if kind == Microphone {
-                            "打开设置"
+                            tr("打开设置")
                         } else {
-                            "去授权"
+                            tr("去授权")
                         }),
                     ),
-                    NotDetermined => ("尚未询问", Some("允许")),
+                    NotDetermined => (tr("尚未询问"), Some(tr("允许"))),
                     NotApplicable => continue,
                 };
                 let info = div()
@@ -125,14 +134,15 @@ impl Shell {
                 );
             }
         } else {
-            permissions = permissions.child(row_base(cx, false).child(detail(cx, "正在读取权限…")));
+            permissions =
+                permissions.child(row_base(cx, false).child(detail(cx, tr("正在读取权限…"))));
         }
         div().flex().flex_col().gap(px(24.))
             .child(self.startup_section(cx))
             .child(div().flex().flex_col().gap(px(6.)).child(
                 div().flex().items_center().gap(px(6.)).px(px(2.))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("系统权限"))
-                    .child(help(cx, "系统权限", "这里显示系统当前的授权状态。在系统设置中做的更改会在回到 VoiceX 时更新。"))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(tr("系统权限")))
+                    .child(help(cx, tr("系统权限"), tr("这里显示系统当前的授权状态。在系统设置中做的更改会在回到 VoiceX 时更新。")))
             ).child(permissions))
     }
 }

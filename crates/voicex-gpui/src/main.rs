@@ -1,6 +1,13 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#[macro_use]
+mod i18n;
+use crate::i18n::tr;
+#[allow(dead_code)]
+#[path = "../../../src-tauri/src/app_icons.rs"]
+mod app_icons;
 mod asr;
 mod audio;
+mod storage;
 #[cfg(windows)]
 const AUTOSTART_VALUE_NAME: &str = "VoiceX Lab";
 #[path = "../../../src-tauri/src/autostart/mod.rs"]
@@ -109,6 +116,9 @@ use voicex_core::{
 type Bus = async_channel::Sender<Event>;
 
 enum Event {
+    AppCache(crossbeam_channel::Sender<app_icons::AppIconLookupRequest>),
+    RecentApps(Vec<foreground_app::RecentTargetApp>),
+    AppImages(std::collections::HashMap<String, Vec<u8>>),
     Toggle,
     TestSpeech(PathBuf),
     ReadSelection(tts::reading::ReadKind),
@@ -169,6 +179,7 @@ enum Event {
 }
 
 struct Lab {
+    tray: tray::Tray,
     main: AnyWindowHandle,
     shell: Entity<Shell>,
     hud: WindowHandle<HudView>,
@@ -274,11 +285,18 @@ impl Lab {
         }
         #[cfg(target_os = "macos")]
         if live && !platform::macos::microphone_ready() {
-            self.status("请在系统设置中允许麦克风访问后重新按键", cx);
+            self.status(tr("请在系统设置中允许麦克风访问后重新按键"), cx);
             return Ok(());
         }
         if !self.session.begin(source) {
             return Ok(());
+        }
+        // The initial app is only a recent target. Resolve the actual recipient again at delivery.
+        if live
+            && source == Source::Hold
+            && let Some(jobs) = &self.jobs
+        {
+            jobs.send(Job::CaptureTarget)?;
         }
         self.refine_notice = None;
         self.route = route;
@@ -319,7 +337,7 @@ impl Lab {
         if source == Source::Meter && self.jobs.is_none() && self.target.is_none() {
             self.session.end(id);
             self.clear_hud(id, cx)?;
-            self.status("无法读取前台目标，录音未启动", cx);
+            self.status(tr("无法读取前台目标，录音未启动"), cx);
             return Ok(());
         }
         let (levels, start) = self.hud.update(cx, |view, w, cx| {
@@ -361,7 +379,7 @@ impl Lab {
                     .update(cx, |s, _| s.inputs.meter = Some(levels.clone()));
                 self.later(50, Event::Inputs(inputs::Action::Tick(id)), cx);
             }
-            self.status("正在打开输入设备", cx);
+            self.status(tr("正在打开输入设备"), cx);
             self.worker
                 .send(Command::Start(id, levels, recording, device, stream))?;
             if source.keeps_samples()
@@ -379,13 +397,13 @@ impl Lab {
                 jobs.send(Job::Warm(id, tx))?;
             }
         } else if source == Source::Hold {
-            self.status("正在测试热键 · 合成音频", cx);
+            self.status(tr("正在测试热键 · 合成音频"), cx);
         } else if source == Source::Reading {
-            self.status("正在准备朗读 · Esc 停止", cx);
+            self.status(tr("正在准备朗读 · Esc 停止"), cx);
         } else if source == Source::File {
-            self.status("正在本机识别文件", cx);
+            self.status(tr("正在本机识别文件"), cx);
         } else {
-            self.status("回放中　合成电平、识别修订与朗读字幕", cx);
+            self.status(tr("回放中　合成电平、识别修订与朗读字幕"), cx);
             self.replay = Some(Replay::load().play(id, levels, start, self.bus.clone()));
         }
         Ok(())
@@ -419,7 +437,7 @@ impl Lab {
             cx.notify();
         })?;
         self.later(hud::EXIT_MS, Event::Dismiss(id), cx);
-        self.status("已停止", cx);
+        self.status(tr("已停止"), cx);
         Ok(())
     }
     fn finish_input(&mut self, source: Source, cx: &mut App) -> anyhow::Result<()> {
@@ -457,11 +475,11 @@ impl Lab {
         })?;
         self.status(
             if self.streaming.is_some() {
-                "正在等待最终识别结果 · Esc 取消"
+                tr("正在等待最终识别结果 · Esc 取消")
             } else if !self.route.service().local() {
-                "正在进行整段识别 · Esc 取消"
+                tr("正在进行整段识别 · Esc 取消")
             } else {
-                "正在本机识别 · Esc 取消"
+                tr("正在本机识别 · Esc 取消")
             },
             cx,
         );
@@ -547,8 +565,9 @@ impl Lab {
         };
         if let Some(failure) = self.correction_failure.take() {
             self.status(
-                format!(
+                tr_format!(
                     "{}，已使用原文 · {status}",
+                    "{} · Using original text · {status}",
                     polish::notice(failure, self.intent())
                 ),
                 cx,
@@ -565,7 +584,7 @@ impl Lab {
         }
         let event = match event {
             Event::StreamDeadline(seq) if self.session.accepts(seq) && self.streaming.is_some() => {
-                Event::Failed(seq, "等待识别结果超时，请重试".into())
+                Event::Failed(seq, tr("等待识别结果超时，请重试").into())
             }
             other => other,
         };
@@ -749,7 +768,7 @@ impl Lab {
                             }
                             cx.notify();
                         })?;
-                        self.status("正在进行录音后精修 · Esc 取消", cx);
+                        self.status(tr("正在进行录音后精修 · Esc 取消"), cx);
                         self.batch(seq, audio, Some(text))?;
                     } else {
                         self.recognize(
@@ -801,8 +820,8 @@ impl Lab {
                 }
                 self.status(
                     match self.intent() {
-                        ProcessingIntent::TranslateEn => "正在翻译为英文 · Esc 取消",
-                        ProcessingIntent::Assistant => "正在润色 · Esc 取消",
+                        ProcessingIntent::TranslateEn => tr("正在翻译为英文 · Esc 取消"),
+                        ProcessingIntent::Assistant => tr("正在润色 · Esc 取消"),
                     },
                     cx,
                 );
@@ -844,7 +863,7 @@ impl Lab {
                     && self.dictation_key.is_some()
                     && let Some(jobs) = &self.jobs
                 {
-                    self.status("正在输入文字 · Esc 取消", cx);
+                    self.status(tr("正在输入文字 · Esc 取消"), cx);
                     output::injection_stage(seq, "queue");
                     jobs.send(Job::Deliver(seq, row, cancel))?;
                 } else {
@@ -879,6 +898,16 @@ impl Lab {
                     jobs.send(Job::Library(request))?;
                 }
             }
+            Event::AppCache(tx) => cx.set_global(shell::AppImages::new(tx)),
+            Event::RecentApps(apps) => self.shell.update(cx, |s, cx| {
+                shell::AppImages::invalidate(cx);
+                s.recent_apps = apps;
+                cx.notify();
+            }),
+            Event::AppImages(images) => {
+                cx.global_mut::<shell::AppImages>().insert(images);
+                cx.refresh_windows();
+            }
             Event::Library(reply) => self.shell.update(cx, |s, cx| s.library_reply(reply, cx)),
             Event::View(view) => self.shell.update(cx, |s, cx| s.change_view(view, cx)),
             Event::History(history) => {
@@ -907,7 +936,7 @@ impl Lab {
             }
             Event::Copy(text) => {
                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
-                self.status("已复制到剪贴板", cx);
+                self.status(tr("已复制到剪贴板"), cx);
             }
             Event::CopyLatest => {
                 let s = self.shell.read(cx);
@@ -921,9 +950,9 @@ impl Lab {
                     Some(row) => {
                         let text = row.edited_text.as_ref().unwrap_or(&row.text).clone();
                         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
-                        self.status("已复制上次听写", cx);
+                        self.status(tr("已复制上次听写"), cx);
                     }
-                    None => self.status("还没有可以复制的听写", cx),
+                    None => self.status(tr("还没有可以复制的听写"), cx),
                 }
             }
             Event::StorageError(reason) => {
@@ -942,7 +971,7 @@ impl Lab {
             Event::Cancel | Event::GlobalEscape if self.session.stage() != Stage::Idle => {
                 trace::mark(id, "cancel");
                 self.stop(id, cx)?;
-                self.status("已取消", cx);
+                self.status(tr("已取消"), cx);
             }
             Event::End(seq) => self.stop(seq, cx)?,
             Event::Ready(seq, cue)
@@ -955,9 +984,9 @@ impl Lab {
                 }
                 let status = match (&self.dictation_key, self.session.stage()) {
                     (Some(key), _) => key.status(self.shell.read(cx).inputs.model_configured()),
-                    (_, Stage::Active(Source::Meter)) => "录音中　仅测电平，不保存音频",
-                    _ if self.streaming.is_some() => "实时听写 · 点击结束",
-                    _ => "正在录音 · 点击结束开始识别",
+                    (_, Stage::Active(Source::Meter)) => tr("录音中　仅测电平，不保存音频"),
+                    _ if self.streaming.is_some() => tr("实时听写 · 点击结束"),
+                    _ => tr("正在录音 · 点击结束开始识别"),
                 };
                 self.status(status, cx);
             }
@@ -975,9 +1004,9 @@ impl Lab {
                 }
                 self.status(
                     if recovered {
-                        "监听已恢复，请重新按热键"
+                        tr("监听已恢复，请重新按热键")
                     } else {
-                        "热键监听中断，请重启 Lab"
+                        tr("热键监听中断，请重启 Lab")
                     },
                     cx,
                 );
@@ -1280,7 +1309,7 @@ fn main() -> anyhow::Result<()> {
     });
     app.run(move |cx| {
         gpui_kit::init(cx);
-        gpui_kit::component::set_locale("zh-CN");
+        i18n::apply("system");
         cx.set_quit_mode(QuitMode::Explicit);
         let hidden = hidden || (interactive && !testing && autostart::launched_at_login());
         platform::setup();
@@ -1386,7 +1415,7 @@ fn main() -> anyhow::Result<()> {
                 if !manual && !hidden {
                     main.update(cx, |_, w, _| platform::macos::order_front_regardless(w))?;
                 }
-                let _tray = tray::install(bus.clone(), interactive)?;
+                let tray = tray::install(bus.clone(), interactive)?;
                 hud.update(cx, |v, w, _| {
                     platform::configure_hud_window(w);
                     v.state.screen_width = platform::locate(w, false);
@@ -1417,6 +1446,9 @@ fn main() -> anyhow::Result<()> {
                         .map_err(anyhow::Error::msg)?;
                 }
                 let jobs = interactive.then(|| dictation::worker(bus.clone(), root, resources));
+                if let Some(jobs) = &jobs {
+                    jobs.send(Job::AttachTargets)?;
+                }
                 let keys = bus.clone();
                 let _esc = cx.update(|cx| {
                     cx.observe_keystrokes(move |event, _, _| {
@@ -1426,6 +1458,7 @@ fn main() -> anyhow::Result<()> {
                     })
                 });
                 let mut lab = Lab {
+                    tray,
                     workers: 1 + usize::from(jobs.is_some()),
                     jobs,
                     testing,

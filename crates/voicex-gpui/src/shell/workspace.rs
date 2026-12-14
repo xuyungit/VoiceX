@@ -1,5 +1,6 @@
 use super::inputs::{hint, line, section};
 use super::*;
+use crate::i18n::tr;
 use crate::{
     inputs::{Action, Edit},
     theme::Appearance,
@@ -28,17 +29,17 @@ impl Page {
 
     fn title(self) -> &'static str {
         match self {
-            Self::Overview => "概览",
-            Self::Dictionary => "热词",
-            Self::Rules => "文本规则",
-            Self::History => "历史",
-            Self::General => "通用",
+            Self::Overview => tr("概览"),
+            Self::Dictionary => tr("热词"),
+            Self::Rules => tr("文本规则"),
+            Self::History => tr("历史"),
+            Self::General => tr("通用"),
             Self::Recognition => "ASR",
             Self::Polish => "LLM",
-            Self::Input => "输入",
-            Self::Reading => "朗读",
-            Self::About => "关于",
-            Self::Lab => "听写测试",
+            Self::Input => tr("输入"),
+            Self::Reading => tr("朗读"),
+            Self::About => tr("关于"),
+            Self::Lab => tr("听写测试"),
         }
     }
 }
@@ -180,8 +181,8 @@ impl Shell {
         Button::new("appearance")
             .ghost()
             .icon(glyph(symbol))
-            .accessibility_label("外观")
-            .tooltip(*label)
+            .accessibility_label(tr("外观"))
+            .tooltip(tr(label))
             .disabled(
                 self.stage != Stage::Idle
                     || self.inputs.blocked()
@@ -191,7 +192,7 @@ impl Shell {
                 for (value, label, symbol) in APPEARANCES {
                     let tx = tx.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(label)
+                        PopupMenuItem::new(tr(label))
                             .icon(glyph(symbol))
                             .checked(value == selected)
                             .on_click(move |_, _, _| {
@@ -204,6 +205,43 @@ impl Shell {
                 }
                 menu
             })
+    }
+
+    fn language_switch(&self, cx: &App) -> impl IntoElement + use<> {
+        use crate::i18n::LANGUAGES;
+        let active = self
+            .inputs
+            .settings
+            .as_ref()
+            .and_then(|p| LANGUAGES.iter().position(|l| *l == p.language))
+            .unwrap_or_default();
+        let auto = if crate::i18n::english() {
+            "Auto"
+        } else {
+            "自动"
+        };
+        self.segments(
+            "language",
+            [
+                Button::new("language-system")
+                    .label(auto)
+                    .compact()
+                    .px(px(6.)),
+                Button::new("language-zh")
+                    .label("中文")
+                    .compact()
+                    .px(px(6.)),
+                Button::new("language-en")
+                    .label("EN")
+                    .accessibility_label("English")
+                    .compact()
+                    .px(px(6.)),
+            ],
+            active,
+            self.stage != Stage::Idle || self.inputs.blocked() || self.inputs.settings.is_none(),
+            |i| Event::Inputs(Action::Save(Edit::Language(LANGUAGES[i]))),
+            cx,
+        )
     }
 
     fn sidebar(&self, cx: &App) -> Div {
@@ -245,7 +283,7 @@ impl Shell {
                     .child(item(Page::Dictionary, icons::BOOK))
                     .child(item(Page::History, icons::HISTORY))
                     .child(
-                        hint(cx, "设置")
+                        hint(cx, tr("设置"))
                             .text_color(theme.foreground.opacity(0.48))
                             .px(px(10.))
                             .pt(px(14.))
@@ -256,7 +294,7 @@ impl Shell {
                     .child(item(Page::Polish, icons::BRAIN))
                     .child(item(Page::Input, icons::KEYBOARD))
                     .child(item(Page::Reading, icons::SPEAKER))
-                    .child(self.nav_item("同步", None, icons::SYNC, cx))
+                    .child(self.nav_item(tr("同步"), None, icons::SYNC, cx))
                     .child(item(Page::Rules, icons::WAND))
                     .child(
                         div()
@@ -268,21 +306,24 @@ impl Shell {
                     .child(item(Page::About, icons::INFO)),
             )
             .child(
+                line().px(px(12.)).pb(px(4.)).child(
+                    self.button("lab", tr("听写测试"), || {
+                        Event::Inputs(Action::Navigate(Page::Lab))
+                    })
+                    .map(|b| {
+                        if self.inputs.page == Page::Lab {
+                            b.secondary()
+                        } else {
+                            b.ghost()
+                        }
+                    }),
+                ),
+            )
+            .child(
                 line()
-                    .px(px(12.))
+                    .px(px(10.))
                     .pb(px(12.))
-                    .child(
-                        self.button("lab", "听写测试", || {
-                            Event::Inputs(Action::Navigate(Page::Lab))
-                        })
-                        .map(|b| {
-                            if self.inputs.page == Page::Lab {
-                                b.secondary()
-                            } else {
-                                b.ghost()
-                            }
-                        }),
-                    )
+                    .child(self.language_switch(cx))
                     .child(self.theme_menu()),
             )
     }
@@ -292,8 +333,8 @@ impl Shell {
         let styles = self.segments(
             "hud-style",
             [
-                Button::new("classic").label("经典"),
-                Button::new("enhanced").label("增强"),
+                Button::new("classic").label(tr("经典")),
+                Button::new("enhanced").label(tr("增强")),
             ],
             usize::from(self.style == Style::Enhanced),
             false,
@@ -303,7 +344,11 @@ impl Shell {
         let preview_button = self
             .button(
                 "preview",
-                if preview { "停止预览" } else { "预览" },
+                if preview {
+                    tr("停止预览")
+                } else {
+                    tr("预览")
+                },
                 move || {
                     if preview {
                         Event::Cancel
@@ -314,17 +359,22 @@ impl Shell {
             )
             .disabled(!preview && self.stage != Stage::Idle);
         div().flex().flex_col().gap(px(24.)).child(inputs::group(
-            "悬浮窗",
+            tr("悬浮窗"),
             inputs::panel(cx)
                 .child(
-                    inputs::setting(cx, "视觉样式", "选择听写和朗读时 HUD 的显示样式。", false)
-                        .child(styles),
+                    inputs::setting(
+                        cx,
+                        tr("视觉样式"),
+                        tr("选择听写和朗读时 HUD 的显示样式。"),
+                        false,
+                    )
+                    .child(styles),
                 )
                 .child(
                     inputs::setting(
                         cx,
-                        "听写和朗读预览",
-                        "先查看 HUD 的显示效果，不会录音或向应用输入文字。",
+                        tr("听写和朗读预览"),
+                        tr("先查看 HUD 的显示效果，不会录音或向应用输入文字。"),
                         true,
                     )
                     .child(preview_button),
@@ -341,16 +391,16 @@ impl Shell {
             )
             .child(hint(
                 cx,
-                "设置和记录保存在独立的本机数据库中。Lab 不连接正式同步服务，不保存原始录音。",
+                tr("设置和记录保存在独立的本机数据库中。Lab 不连接正式同步服务，不保存原始录音。"),
             ))
             .child(hint(
                 cx,
-                "关闭主窗口后可通过菜单栏或托盘重新打开。灰色的侧栏页面尚未接入。",
+                tr("关闭主窗口后可通过菜单栏或托盘重新打开。灰色的侧栏页面尚未接入。"),
             ));
         div().flex().flex_col().gap(px(24.)).child(info).child(
             line()
                 .justify_end()
-                .child(self.button("quit", "退出 VoiceX Lab", || Event::Quit)),
+                .child(self.button("quit", tr("退出 VoiceX Lab"), || Event::Quit)),
         )
     }
 
@@ -364,12 +414,12 @@ impl Shell {
             .as_ref()
             .is_some_and(|s| s.asr.streaming());
         let primary = match self.stage {
-            Stage::Idle => "开始听写",
-            Stage::Active(Source::Button) if online => "结束听写",
-            Stage::Active(Source::Button) => "结束并识别",
-            Stage::Active(Source::Reading) => "停止朗读",
-            Stage::Active(Source::Preview) => "停止预览",
-            _ => "取消",
+            Stage::Idle => tr("开始听写"),
+            Stage::Active(Source::Button) if online => tr("结束听写"),
+            Stage::Active(Source::Button) => tr("结束并识别"),
+            Stage::Active(Source::Reading) => tr("停止朗读"),
+            Stage::Active(Source::Preview) => tr("停止预览"),
+            _ => tr("取消"),
         };
         line()
             .min_h(px(28.))
@@ -381,7 +431,7 @@ impl Shell {
                     .child(page.title())
                     .when(page == Page::Dictionary, |d| {
                         d.flex().items_baseline().gap_2().child(
-                            hint(cx, format!("{} 项", self.word_count()))
+                            hint(cx, tr_format!("{} 项", "{} items", self.word_count()))
                                 .font_weight(inputs::BODY_WEIGHT),
                         )
                     }),
@@ -419,37 +469,37 @@ impl Shell {
                     Mode::Realtime => p.options.model.clone(),
                 },
             ),
-            _ => ("本地批处理", local_asr::model_label().to_owned()),
+            _ => (tr("本地批处理"), local_asr::model_label().to_owned()),
         };
         let status = if self.hotkey {
-            "已启用"
+            tr("已启用")
         } else {
-            "未启用"
+            tr("未启用")
         };
         let body = div().flex().flex_col().gap(px(20.));
         body.child(section(cx)
             .child(line()
                 .child(div().flex().items_center().gap_2()
-                    .child(title("听写热键"))
+                    .child(title(tr("听写热键")))
                     .child(div().px_2().py_1().rounded_md().bg(cx.theme().muted).child(self.inputs.label()))
                     .child(hint(cx,status))))
-            .child(hint(cx,"按住说话，或点按开始、再按结束。热键听写会输入到当前光标处，按钮听写只存历史。"))
+            .child(hint(cx,tr("按住说话，或点按开始、再按结束。热键听写会输入到当前光标处，按钮听写只存历史。")))
             .child(div().h(px(1.)).bg(cx.theme().border))
             .child(line().child(title(name)).child(hint(cx,model)))
             .child(hint(cx,match (route.service(),self.inputs.model_configured()) {
-                (Service::Volcengine,true) => "麦克风音频发送至火山引擎，润色和翻译发送文字至所选模型。",
-                (Service::Volcengine,false) => "麦克风音频发送至火山引擎。",
-                (Service::Qwen,true) => "麦克风音频发送至百炼，润色和翻译发送文字至所选模型。",
-                (Service::Qwen,false) => "麦克风音频发送至百炼。",
-                (Service::Provider(e),true) if !e.local() => "麦克风音频发送至所选识别服务，润色和翻译发送文字至所选模型。",
-                (Service::Provider(e),false) if !e.local() => "麦克风音频发送至所选识别服务。",
-                (Service::Local|Service::Provider(_),true) => "在本机识别。润色和翻译会将文字发送至所选模型。",
-                (Service::Local|Service::Provider(_),false) => "音频在本机处理，不保存原始录音。",
+                (Service::Volcengine,true) => tr("麦克风音频发送至火山引擎，润色和翻译发送文字至所选模型。"),
+                (Service::Volcengine,false) => tr("麦克风音频发送至火山引擎。"),
+                (Service::Qwen,true) => tr("麦克风音频发送至百炼，润色和翻译发送文字至所选模型。"),
+                (Service::Qwen,false) => tr("麦克风音频发送至百炼。"),
+                (Service::Provider(e),true) if !e.local() => tr("麦克风音频发送至所选识别服务，润色和翻译发送文字至所选模型。"),
+                (Service::Provider(e),false) if !e.local() => tr("麦克风音频发送至所选识别服务。"),
+                (Service::Local|Service::Provider(_),true) => tr("在本机识别。润色和翻译会将文字发送至所选模型。"),
+                (Service::Local|Service::Provider(_),false) => tr("音频在本机处理，不保存原始录音。"),
             })))
             .child(self.hold_settings(cx))
             .child(self.preview_controls(cx))
-            .child(line().mt_1().child(title("最近记录"))
-                .child(self.button("history","全部记录",|| Event::Inputs(Action::Navigate(Page::History))).ghost()))
+            .child(line().mt_1().child(title(tr("最近记录")))
+                .child(self.button("history",tr("全部记录"),|| Event::Inputs(Action::Navigate(Page::History))).ghost()))
             .child(self.recent_records(cx))
     }
 
@@ -478,9 +528,9 @@ impl Shell {
                 .child(hint(
                     cx,
                     if self.history.is_none() {
-                        "正在读取历史…"
+                        tr("正在读取历史…")
                     } else {
-                        "听写和翻译朗读的记录会显示在这里"
+                        tr("听写和翻译朗读的记录会显示在这里")
                     },
                 ));
         }
@@ -497,7 +547,7 @@ impl Shell {
             Page::General => self.general(cx),
             Page::About => self.about(cx),
             Page::Lab => self.lab(cx),
-            _ if self.inputs.settings.is_none() => hint(cx, "正在读取设置…"),
+            _ if self.inputs.settings.is_none() => hint(cx, tr("正在读取设置…")),
             Page::Dictionary => self.dictionary_section(locked, w, cx),
             Page::Rules => self.rules_section(locked, w, cx),
             Page::Recognition => self.recognition_section(locked, w, cx),
@@ -603,13 +653,16 @@ impl Shell {
                                         .min_w_0()
                                         .text_size(px(12.))
                                         .text_color(theme.danger)
-                                        .child(format!("设置未生效 · {error}")),
+                                        .child(tr_format!(
+                                            "设置未生效 · {error}",
+                                            "Settings not applied · {error}"
+                                        )),
                                 )
                                 .child(
                                     Button::new("retry-settings")
                                         .ghost()
                                         .small()
-                                        .label("重试")
+                                        .label(tr("重试"))
                                         .disabled(self.stage != Stage::Idle)
                                         .on_click(cx.listener(|s, _, _, cx| s.commit_choice(cx))),
                                 ),

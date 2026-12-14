@@ -1,5 +1,6 @@
 //! Lab input settings. The worker commits one field at a time against the
 //! current database row. Activate a new binding only after a successful save.
+use crate::i18n::tr;
 use crate::{
     Event, Lab,
     audio::{
@@ -57,7 +58,7 @@ impl TextRules {
                 .parse::<u32>()
                 .ok()
                 .filter(|v| (1..=100).contains(v))
-                .ok_or("短句阈值应为 1 到 100 之间的整数")?
+                .ok_or(tr("短句阈值应为 1 到 100 之间的整数"))?
         } else {
             settings.short_sentence_threshold
         };
@@ -76,10 +77,18 @@ impl TextRules {
                 continue;
             }
             if rule.keyword.is_empty() {
-                return Err(format!("请填写第 {} 条规则的关键词，或删除此规则", n + 1));
+                return Err(tr_format!(
+                    "请填写第 {} 条规则的关键词，或删除此规则",
+                    "Enter a keyword for rule {} or delete it",
+                    n + 1
+                ));
             }
             if rule.match_mode == "regex" && regex::Regex::new(&rule.keyword).is_err() {
-                return Err(format!("第 {} 条规则的正则表达式无效", n + 1));
+                return Err(tr_format!(
+                    "第 {} 条规则的正则表达式无效",
+                    "Invalid regular expression in rule {}",
+                    n + 1
+                ));
             }
         }
         settings.remove_trailing_punctuation = self.trailing;
@@ -91,6 +100,8 @@ impl TextRules {
 }
 
 pub struct Settings {
+    pub language: String,
+    pub overrides: Vec<voicex_core::settings::TextInjectionAppOverride>,
     pub words: Vec<String>,
     pub text_rules: TextRules,
     pub appearance: Appearance,
@@ -121,9 +132,11 @@ impl TryFrom<&AppSettings> for Settings {
             None => hotkey::default_binding(),
             Some(raw) => Binding::from_storage(raw)
                 .filter(supported)
-                .ok_or("无法读取听写热键，请恢复 F8")?,
+                .ok_or(tr("无法读取听写热键，请恢复 F8"))?,
         };
         Ok(Self {
+            language: voicex_core::ui_locale::normalize_ui_language(&value.ui_language),
+            overrides: value.text_injection_overrides.clone(),
             words: crate::asr::dictionary_entries(&value.dictionary_text),
             text_rules: value.into(),
             appearance: Appearance::from_setting(&value.ui_theme),
@@ -171,11 +184,21 @@ impl SecretKey {
     }
 }
 
+pub fn same_target(
+    a: &voicex_core::settings::TextInjectionAppOverride,
+    b: &voicex_core::settings::TextInjectionAppOverride,
+) -> bool {
+    a.platform.eq_ignore_ascii_case(&b.platform)
+        && a.match_kind == b.match_kind
+        && a.match_value.eq_ignore_ascii_case(&b.match_value)
+}
+
 #[derive(Clone)]
 pub enum Edit {
     Dictionary(Vec<String>),
     Rules(TextRules),
     Theme(Appearance),
+    Language(&'static str),
     Hotkey(Shortcut, Option<Binding>),
     Provider(Engine),
     Voice(Engine, String),
@@ -192,6 +215,7 @@ pub enum Edit {
     Hold(u32),
     ReadySound(bool),
     Injection(TextInjectionMode),
+    Override(voicex_core::settings::TextInjectionAppOverride),
     DoubleTap(bool),
     Window(u32),
     Device(String),
@@ -216,11 +240,15 @@ impl Edit {
                 }
                 let updated = Settings::try_from(&*settings)?;
                 if updated.read.has_conflict(&updated.binding) {
-                    return Err("听写和各朗读模式请使用不同热键".into());
+                    return Err(tr("听写和各朗读模式请使用不同热键").into());
                 }
             }
             Self::Dictionary(words) => settings.dictionary_text = words.join("\n"),
             Self::Rules(text) => text.apply(settings)?,
+            Self::Language(language) => {
+                settings.ui_language = language.into();
+                settings.localize_default_prompts();
+            }
             Self::Theme(theme) => settings.ui_theme = theme.key().into(),
             Self::Asr(change) => change.apply(settings)?,
             Self::Provider(engine) => settings.tts_provider_type = engine.id().into(),
@@ -251,6 +279,13 @@ impl Edit {
                 Engine::Edge => settings.edge_tts_rate = rate,
             },
             Self::ReadySound(on) => settings.play_recording_ready_sound = on,
+            Self::Override(rule) => {
+                let rules = &mut settings.text_injection_overrides;
+                rules.retain(|other| !same_target(other, &rule));
+                if !rule.mode.is_empty() {
+                    rules.push(rule);
+                }
+            }
             Self::Injection(mode) => {
                 settings.text_injection_mode = match mode {
                     TextInjectionMode::Pasteboard => "pasteboard",
@@ -285,7 +320,7 @@ impl Edit {
             Self::Asr(_) => Write::Form(Page::Recognition),
             Self::Polish(_) => Write::Form(Page::Polish),
             Self::DeleteCustom(_) => Write::DeleteCustom,
-            Self::Theme(_) => Write::Control(Page::General),
+            Self::Theme(_) | Self::Language(_) => Write::Control(Page::General),
             _ => Write::Control(page),
         }
     }
@@ -336,7 +371,7 @@ impl Panel {
     pub fn label(&self) -> String {
         self.settings
             .as_ref()
-            .map_or_else(|| "热键".into(), |s| hotkey::label(&s.binding))
+            .map_or_else(|| tr("热键").into(), |s| hotkey::label(&s.binding))
     }
     pub fn model_configured(&self) -> bool {
         self.settings
@@ -369,7 +404,10 @@ impl Lab {
             #[cfg(target_os = "macos")]
             if !crate::platform::macos::accessibility_allowed() {
                 trace::mark(0, "hotkey_unavailable accessibility");
-                self.status("请在「通用」检查辅助功能权限，允许 VoiceX Lab 后重启", cx);
+                self.status(
+                    tr("请在「通用」检查辅助功能权限，允许 VoiceX Lab 后重启"),
+                    cx,
+                );
                 return false;
             }
             self.hook_installed = hotkey::install(self.bus.clone(), self.hotkey.clone(), true);
@@ -400,7 +438,10 @@ impl Lab {
                     s.voice_pickers = None;
                     s.double_tap = None;
                 });
-                self.status(format!("设置未生效 · {error}"), cx);
+                self.status(
+                    tr_format!("设置未生效 · {error}", "Settings not applied · {error}"),
+                    cx,
+                );
                 return;
             }
         };
@@ -412,6 +453,27 @@ impl Lab {
                 cx.notify();
             });
             return;
+        }
+        if self
+            .shell
+            .read(cx)
+            .inputs
+            .settings
+            .as_ref()
+            .is_none_or(|old| old.language != settings.language)
+            && crate::i18n::apply(&settings.language)
+        {
+            self.tray.localize();
+            let shell = self.shell.clone();
+            if let Err(err) = self.main.update(cx, |_, w, cx| {
+                shell.update(cx, |s, cx| {
+                    s.language_changed();
+                    s.localize_search(w, cx);
+                })
+            }) {
+                log::warn!("Cannot refresh UI language: {err}");
+            }
+            cx.refresh_windows();
         }
         if settings.appearance != self.shell.read(cx).inputs.appearance() {
             theme::apply_voicex_theme(
@@ -459,7 +521,7 @@ impl Lab {
                 if matches!(page, Page::General | Page::Input) {
                     String::new()
                 } else {
-                    "设置已保存".into()
+                    tr("设置已保存").into()
                 },
                 cx,
             );
@@ -472,7 +534,7 @@ impl Lab {
                 s.inputs.capture = None;
                 cx.notify();
             });
-            self.status("已取消热键录制", cx);
+            self.status(tr("已取消热键录制"), cx);
         }
     }
     pub fn captured(
@@ -492,7 +554,7 @@ impl Lab {
             if supported(&cfg) {
                 self.input_action(Action::Save(Edit::Hotkey(which, Some(cfg))), cx)?;
             } else {
-                self.status("这个按键无法单独识别，请重新录制", cx);
+                self.status(tr("这个按键无法单独识别，请重新录制"), cx);
             }
         }
         Ok(())
@@ -554,7 +616,7 @@ impl Lab {
             let result = engine
                 .backend(false)
                 .list_voices()
-                .map_err(|_| "无法加载音色列表，请刷新重试".to_owned());
+                .map_err(|_| tr("无法加载音色列表，请刷新重试").to_owned());
             let _ = bus.try_send(Event::Inputs(Action::Voices(request, engine, result)));
         });
     }
@@ -570,6 +632,7 @@ impl Lab {
                 self.leave_controls(cx)?;
                 self.shell.update(cx, |s, cx| {
                     s.leave_form(s.inputs.page);
+                    crate::shell::AppImages::invalidate(cx);
                     s.inputs.navigate(page);
                     s.voice_pickers = None;
                     s.library_navigation();
@@ -623,11 +686,11 @@ impl Lab {
                 });
                 self.hotkey.capture(Some(request));
                 self.later(15000, Event::Inputs(Timeout(request)), cx);
-                self.status("按下想使用的热键或组合键，松开保存 · Esc 取消", cx);
+                self.status(tr("按下想使用的热键或组合键，松开保存 · Esc 取消"), cx);
             }
             Timeout(request) if pane.capture.is_some_and(|(id, _)| id == request) => {
                 self.cancel_capture(cx);
-                self.status("热键录制超时，保留原设置", cx);
+                self.status(tr("热键录制超时，保留原设置"), cx);
             }
             Reveal(key, reply) => {
                 if let Some(jobs) = &self.jobs {
@@ -638,15 +701,18 @@ impl Lab {
                 if pane.settings.is_some()
                     && (idle || matches!(edit.write(pane.page), Write::Form(_))) =>
             {
+                let write = edit.write(pane.page);
+                if matches!(edit, Edit::Language(_)) {
+                    self.flush_settings(cx)?;
+                }
                 if let Some(jobs) = &self.jobs {
-                    let write = edit.write(pane.page);
                     jobs.send(Job::SetInput(edit))?;
                     self.shell.update(cx, |s, cx| {
                         s.inputs.writes.push_back(write);
                         cx.notify();
                     });
                     if matches!(write, Write::Control(Page::Reading)) {
-                        self.status("正在保存设置", cx);
+                        self.status(tr("正在保存设置"), cx);
                     }
                 }
             }

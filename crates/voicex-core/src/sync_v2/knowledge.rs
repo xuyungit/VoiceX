@@ -1,6 +1,6 @@
 //! Encrypted per-item edits. Parents identify exactly the values a writer saw.
 //! Keep the parent edges even when a child arrives before its parent.
-use crate::settings::DEFAULT_PROMPTS;
+use crate::settings::{is_builtin_prompt as is_default, DEFAULT_PROMPTS};
 use crate::settings::{AppSettings, ReplacementRule};
 use crate::storage::{self, StorageError};
 use crate::sync_v2::store::active_space_in;
@@ -89,12 +89,6 @@ impl KnowledgeFields {
         }
         entries
     }
-}
-fn is_default(key: &str, value: &str) -> bool {
-    value.trim().is_empty()
-        || DEFAULT_PROMPTS
-            .get(key)
-            .is_some_and(|langs| langs.values().any(|v| v.trim() == value.trim()))
 }
 fn rule_key(rule: &ReplacementRule) -> String {
     rule.keyword.clone()

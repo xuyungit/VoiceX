@@ -1,6 +1,7 @@
 //! A saved credential is fetched only on an explicit eye click. It is never
 //! part of a settings snapshot, and viewing it is not a form edit.
 use super::*;
+use crate::i18n::tr;
 use crate::inputs::{Action, SecretKey};
 use gpui_kit::{
     Entity, Task,
@@ -25,7 +26,7 @@ fn hint(saved: bool) -> &'static str {
     if saved {
         "••••••••••••••••"
     } else {
-        "输入 API Key"
+        tr("输入 API Key")
     }
 }
 impl Secret {
@@ -93,9 +94,9 @@ impl Secret {
                 IconName::EyeOff
             })
             .accessibility_label(if masked {
-                "显示密钥"
+                tr("显示密钥")
             } else {
-                "隐藏密钥"
+                tr("隐藏密钥")
             })
             .xsmall()
             .text()
@@ -139,7 +140,7 @@ impl Secret {
                     });
                 } else {
                     w.push_notification(
-                        Notification::error("无法读取已保存的密钥，请重新打开设置。"),
+                        Notification::error(tr("无法读取已保存的密钥，请重新打开设置。")),
                         cx,
                     );
                 }

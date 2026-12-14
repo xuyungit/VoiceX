@@ -1,4 +1,5 @@
 //! One playback owner from the database lookup through the final device buffer.
+use crate::i18n::tr;
 use crate::{
     Bus, Event,
     library::{Reply, Request},
@@ -84,7 +85,7 @@ impl Drop for Player {
 }
 
 fn play(path: &Path, token: &CancelToken, gain: f32) -> anyhow::Result<()> {
-    let file = File::open(path).map_err(|_| anyhow::anyhow!("无法读取录音文件"))?;
+    let file = File::open(path).map_err(|_| anyhow::anyhow!("{}", tr("无法读取录音文件")))?;
     play_ogg(file, token, gain)
 }
 pub(crate) fn play_ogg(
@@ -97,11 +98,11 @@ pub(crate) fn play_ogg(
     let rate = negotiate_sample_rate_among(&rates.map(|r| r as u32))?;
     let opus_rate = rates.into_iter().find(|r| *r as u32 == rate).unwrap();
     let bytes = ogg_decoder::decode_ogg_opus(file, opus_rate, || token.is_cancelled())
-        .map_err(|_| anyhow::anyhow!("无法解码录音文件"))?;
+        .map_err(|_| anyhow::anyhow!("{}", tr("无法解码录音文件")))?;
     if token.is_cancelled() {
         return Ok(());
     }
-    anyhow::ensure!(!bytes.is_empty(), "录音文件为空");
+    anyhow::ensure!(!bytes.is_empty(), tr("录音文件为空"));
     let output = Playback::open(rate, gain, 0)?;
     let mut samples = Vec::with_capacity(4096);
     for chunk in bytes.as_chunks::<2>().0.chunks(4096) {

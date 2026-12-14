@@ -1,5 +1,6 @@
 //! Settings snapshots never carry saved credentials. An explicit reveal request
 //! reads one key, and only user edits contribute a credential to a draft.
+use crate::i18n::tr;
 use tokio::sync::oneshot;
 use voicex_core::{
     gesture::ProcessingIntent,
@@ -108,7 +109,7 @@ pub fn delete_custom(s: &mut AppSettings, id: &str) -> Result<(), String> {
         .llm_custom_endpoints
         .iter()
         .position(|e| e.id == id)
-        .ok_or("此自定义节点已不存在")?;
+        .ok_or(tr("此自定义节点已不存在"))?;
     s.llm_custom_endpoints.remove(index);
     if let Some(next) = s.llm_custom_endpoints.get(index.saturating_sub(1)) {
         s.llm_active_custom_endpoint_id.clone_from(&next.id);
@@ -161,7 +162,7 @@ impl Endpoint {
                 if self.id.is_none() {
                     return Ok(self.config.clone());
                 }
-                return Err("此服务已被删除，请重新打开设置".into());
+                return Err(tr("此服务已被删除，请重新打开设置").into());
             }
             Ok(llm::build_llm_config_for_key(s, &format!("custom:{id}")))
         } else {
@@ -192,10 +193,10 @@ impl Endpoint {
         // An address blur must not silently delete a saved credential, even
         // while correction and translation are disabled.
         if !self.forget_key && c.api_key.is_empty() && !self.stored_config(s)?.api_key.is_empty() {
-            return Err("服务地址已更改，请重新填写密钥或明确清除原密钥。".into());
+            return Err(tr("服务地址已更改，请重新填写密钥或明确清除原密钥。").into());
         }
         if required && (c.model_name.is_empty() || !c.is_valid()) {
-            return Err("请填写模型 ID 和 API Key。修改服务地址后需要重新填写密钥。".into());
+            return Err(tr("请填写模型 ID 和 API Key。修改服务地址后需要重新填写密钥。").into());
         }
         let effort = match c.reasoning {
             ReasoningChoice::Lowest => None,
@@ -257,7 +258,7 @@ impl Endpoint {
         } else {
             let name = self.name.trim();
             if name.is_empty() {
-                return Err("请填写自定义服务名称".into());
+                return Err(tr("请填写自定义服务名称").into());
             }
             llm::validate_extra_body(c.extra_body.as_deref())?;
             let existing = self.id.is_some();
@@ -278,7 +279,7 @@ impl Endpoint {
             if let Some(target) = s.llm_custom_endpoints.iter_mut().find(|e| e.id == id) {
                 *target = endpoint;
             } else if existing {
-                return Err("此节点已被删除，请重新选择服务".into());
+                return Err(tr("此节点已被删除，请重新选择服务").into());
             } else {
                 s.llm_custom_endpoints.push(endpoint);
             }
@@ -292,10 +293,10 @@ impl Endpoint {
 impl Change {
     pub fn apply(self, s: &mut AppSettings) -> Result<(), String> {
         if self.enabled && self.prompt.trim().is_empty() {
-            return Err("请填写润色提示词，或恢复默认提示词。".into());
+            return Err(tr("请填写润色提示词，或恢复默认提示词。").into());
         }
         if self.translation && self.translation_prompt.trim().is_empty() {
-            return Err("请填写翻译提示词，或恢复默认提示词。".into());
+            return Err(tr("请填写翻译提示词，或恢复默认提示词。").into());
         }
         self.endpoint.apply(s, self.enabled || self.translation)?;
         s.translation_enabled = self.translation;
@@ -335,7 +336,7 @@ impl Request {
             return;
         }
         let config = settings
-            .ok_or_else(|| "无法读取模型配置".to_string())
+            .ok_or_else(|| tr("无法读取模型配置").to_string())
             .and_then(|s| endpoint.resolve(s));
         crate::runtime::spawn(async move {
             tokio::select! {
@@ -351,7 +352,7 @@ fn describe_probe_error(issue: llm::ProbeError) -> String {
     let failure = match issue {
         llm::ProbeError::Timeout => Failure::Timeout,
         llm::ProbeError::Empty => {
-            return "模型返回了空内容，请检查模型和推理设置".into();
+            return tr("模型返回了空内容，请检查模型和推理设置").into();
         }
         llm::ProbeError::Provider(llm::LLMError::HttpStatus {
             status: 400,
@@ -361,22 +362,28 @@ fn describe_probe_error(issue: llm::ProbeError) -> String {
             .to_ascii_lowercase()
             .contains("credit balance is too low") =>
         {
-            return "账户余额不足，请检查服务商的账单与额度。".into();
+            return tr("账户余额不足，请检查服务商的账单与额度。").into();
         }
         llm::ProbeError::Provider(err) => Failure::from(err),
     };
     match failure {
-        Failure::Timeout => "模型响应超时，请重试".into(),
-        Failure::Connection => "无法连接模型服务，请检查服务地址和网络".into(),
+        Failure::Timeout => tr("模型响应超时，请重试").into(),
+        Failure::Connection => tr("无法连接模型服务，请检查服务地址和网络").into(),
         Failure::Http(code @ (401 | 403)) => {
-            format!("HTTP {code}，请检查密钥和模型访问权限")
+            tr_format!(
+                "HTTP {code}，请检查密钥和模型访问权限",
+                "HTTP {code} · Check your API key and model access"
+            )
         }
-        Failure::Http(429) => "HTTP 429，请求过于频繁或额度不足".into(),
+        Failure::Http(429) => tr("HTTP 429，请求过于频繁或额度不足").into(),
         Failure::Http(code) => {
-            format!("模型服务返回 HTTP {code}，请检查服务地址、模型 ID 和请求参数")
+            tr_format!(
+                "模型服务返回 HTTP {code}，请检查服务地址、模型 ID 和请求参数",
+                "HTTP {code} · Check endpoint, model ID and parameters"
+            )
         }
-        Failure::Configuration => "请求配置无效，请检查模型和额外参数".into(),
-        Failure::InvalidReply => "无法解析模型回复，请检查接口协议".into(),
+        Failure::Configuration => tr("请求配置无效，请检查模型和额外参数").into(),
+        Failure::InvalidReply => tr("无法解析模型回复，请检查接口协议").into(),
     }
 }
 
@@ -384,7 +391,7 @@ async fn run(operation: Operation, config: LLMConfig) -> Result<Answer, String> 
     match operation {
         Operation::Models => {
             if !config.is_valid() && config.provider_type != LLMProviderType::Custom {
-                return Err("请填写当前服务的 API Key".into());
+                return Err(tr("请填写当前服务的 API Key").into());
             }
             let list = llm::list_llm_models(
                 config.provider_type,
@@ -393,17 +400,25 @@ async fn run(operation: Operation, config: LLMConfig) -> Result<Answer, String> 
                 config.api_key,
             )
             .await
-            .map_err(|reason| format!("模型列表加载失败，可手动输入模型 ID · {reason}"))?;
+            .map_err(|reason| {
+                tr_format!(
+                    "模型列表加载失败，可手动输入模型 ID · {reason}",
+                    "Could not load models. Enter an ID manually. {reason}"
+                )
+            })?;
             Ok(Answer::Models(list))
         }
         Operation::Probe => {
             if !config.missing_request_fields().is_empty() {
-                return Err("请填写服务地址、API Key 和模型 ID".into());
+                return Err(tr("请填写服务地址、API Key 和模型 ID").into());
             }
             llm::validate_extra_body(config.extra_body.as_deref())?;
             let result = llm::probe_provider_with_error(config, describe_probe_error).await?;
             if !result.ok {
-                let reason = result.error_message.as_deref().unwrap_or("模型测试失败");
+                let reason = result
+                    .error_message
+                    .as_deref()
+                    .unwrap_or(tr("模型测试失败"));
                 return Err(match result.response_time_ms {
                     Some(ms) => format!("{reason} · {ms} ms"),
                     None => reason.to_owned(),
@@ -416,15 +431,24 @@ async fn run(operation: Operation, config: LLMConfig) -> Result<Answer, String> 
 
 pub fn notice(reason: Failure, intent: ProcessingIntent) -> String {
     let action = match intent {
-        ProcessingIntent::Assistant => "润色",
-        ProcessingIntent::TranslateEn => "翻译",
+        ProcessingIntent::Assistant => tr("润色"),
+        ProcessingIntent::TranslateEn => tr("翻译"),
     };
     match reason {
-        Failure::Timeout => format!("{action}超时"),
-        Failure::Configuration => format!("{action}配置不完整，请检查模型和密钥"),
-        Failure::InvalidReply => format!("{action}回复无效"),
-        Failure::Connection => format!("无法连接{action}服务"),
-        Failure::Http(code) => format!("{action}服务返回 HTTP {code}"),
+        Failure::Timeout => tr_format!("{action}超时", "{action} timed out"),
+        Failure::Configuration => tr_format!(
+            "{action}配置不完整，请检查模型和密钥",
+            "Check the model and key for {action}"
+        ),
+        Failure::InvalidReply => tr_format!("{action}回复无效", "Invalid response from {action}"),
+        Failure::Connection => tr_format!(
+            "无法连接{action}服务",
+            "Could not connect to the {action} service"
+        ),
+        Failure::Http(code) => tr_format!(
+            "{action}服务返回 HTTP {code}",
+            "{action} returned HTTP {code}"
+        ),
     }
 }
 

@@ -47,6 +47,21 @@ impl Draft {
 }
 
 impl Shell {
+    pub(crate) fn language_changed(&mut self) {
+        // Rebuild localized placeholders only when no draft could be lost.
+        for page in [
+            Page::Dictionary,
+            Page::Rules,
+            Page::Recognition,
+            Page::Polish,
+        ] {
+            if self.draft_mut(page).is_some_and(|draft| draft.clean()) {
+                self.leave_form(page);
+            }
+        }
+        self.voice_pickers = None;
+        self.status.clear();
+    }
     fn draft_mut(&mut self, page: Page) -> Option<&mut Draft> {
         match page {
             Page::Dictionary => self.dictionary.as_mut().map(|f| &mut f.save),

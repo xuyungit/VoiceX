@@ -3,6 +3,7 @@ use crate::asr::{
     AsrPipelineMode as Mode,
     volcengine::{ASYNC, Draft, NOSTREAM, Options, same_destination},
 };
+use crate::i18n::tr;
 
 pub(super) struct Fields {
     app: Secret,
@@ -26,10 +27,10 @@ impl Fields {
         };
         let ms = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
         let fields = Self {
-            resource: text(p.resource.clone(), "输入资源 ID"),
+            resource: text(p.resource.clone(), tr("输入资源 ID")),
             url: text(p.url.clone(), "wss://openspeech.bytedance.com/api/v3/…"),
-            end: text(ms(p.end), "服务默认值"),
-            force: text(ms(p.force), "服务默认值"),
+            end: text(ms(p.end), tr("服务默认值")),
+            force: text(ms(p.force), tr("服务默认值")),
             app: Secret::new(p.has_app, w, cx),
             access: Secret::new(p.has_access, w, cx),
             two_pass: p.mode == Mode::RealtimeWithFinalPass,
@@ -100,8 +101,8 @@ impl Fields {
     pub(super) fn words(&self, locked: bool, cx: &Context<Shell>) -> Div {
         toggle(
             cx,
-            "此服务使用热词 / 词典",
-            "识别时将 Lab 用户词典作为即时热词发送给火山引擎。测试识别不发送用户词典。",
+            tr("此服务使用热词 / 词典"),
+            tr("识别时将 Lab 用户词典作为即时热词发送给火山引擎。测试识别不发送用户词典。"),
             self.dictionary,
             locked,
             |f, v| f.volc.dictionary = v,
@@ -112,9 +113,9 @@ impl Fields {
             "volc-mode",
             locked,
             [
-                ("实时流式 (bigmodel_async)".into(), Mode::Realtime),
-                ("实时 + 原生双阶段".into(), Mode::RealtimeWithFinalPass),
-                ("离线整段模式 (bigmodel_nostream)".into(), Mode::Batch),
+                (tr("实时流式 (bigmodel_async)").into(), Mode::Realtime),
+                (tr("实时 + 原生双阶段").into(), Mode::RealtimeWithFinalPass),
+                (tr("离线整段模式 (bigmodel_nostream)").into(), Mode::Batch),
             ],
             self.mode(cx),
             |s, m, w, cx| {
@@ -142,7 +143,7 @@ impl Fields {
                 setting(
                     cx,
                     "App key",
-                    "火山引擎语音应用的 App key。已保存的凭证留空不更改。",
+                    tr("火山引擎语音应用的 App key。已保存的凭证留空不更改。"),
                     false,
                 )
                 .child(div().w(px(FIELD_WIDTH)).child(self.app.input(
@@ -156,7 +157,7 @@ impl Fields {
                 setting(
                     cx,
                     "Access key",
-                    "对应应用的 Access key。仅保存在 Lab 本机库中。",
+                    tr("对应应用的 Access key。仅保存在 Lab 本机库中。"),
                     true,
                 )
                 .child(div().w(px(FIELD_WIDTH)).child(self.access.input(
@@ -170,7 +171,7 @@ impl Fields {
                 setting(
                     cx,
                     "Resource ID",
-                    "所开通的语音识别服务对应的资源 ID。",
+                    tr("所开通的语音识别服务对应的资源 ID。"),
                     true,
                 )
                 .child(field(&self.resource)),
@@ -180,23 +181,23 @@ impl Fields {
             gpui_kit::component::tooltip::Tooltip::new(address.clone()).build(w, cx)
         });
         let recognition = panel(cx)
-            .child(setting(cx, "识别模式",
-                "实时模式边说边出字。原生双阶段在同一连接修订最终稿。整段模式在录音结束后将音频发往火山引擎。",
+            .child(setting(cx, tr("识别模式"),
+                tr("实时模式边说边出字。原生双阶段在同一连接修订最终稿。整段模式在录音结束后将音频发往火山引擎。"),
                 false).child(mode))
-            .child(toggle(cx, "启用语义顺滑（DDC）",
-                "去除停顿词、语气词和重复词。", self.ddc, locked, |f,v| f.volc.ddc=v))
-            .child(setting(cx, "WebSocket 地址",
-                "选择模式时自动填入官方地址。改用自定义 wss 地址时需要重新填写凭证。",
+            .child(toggle(cx, tr("启用语义顺滑（DDC）"),
+                tr("去除停顿词、语气词和重复词。"), self.ddc, locked, |f,v| f.volc.ddc=v))
+            .child(setting(cx, tr("WebSocket 地址"),
+                tr("选择模式时自动填入官方地址。改用自定义 wss 地址时需要重新填写凭证。"),
                 true).child(url))
             .when(self.mode(cx).is_batch(), |d| {
-                d.child(hint(cx, "录音结束后会将整段音频发送至火山引擎，需要网络连接。").py_2())
+                d.child(hint(cx, tr("录音结束后会将整段音频发送至火山引擎，需要网络连接。")).py_2())
             });
         let vad = panel(cx)
             .child(
                 setting(
                     cx,
-                    "判停静音时长 (ms)",
-                    "连续静音多久后判定一句结束。范围 0 到 5000 毫秒。",
+                    tr("判停静音时长 (ms)"),
+                    tr("连续静音多久后判定一句结束。范围 0 到 5000 毫秒。"),
                     false,
                 )
                 .child(field(&self.end)),
@@ -204,8 +205,8 @@ impl Fields {
             .child(
                 setting(
                     cx,
-                    "最短判停语音时长 (ms)",
-                    "触发判停所需的最短语音时长。范围 0 到 60000 毫秒。",
+                    tr("最短判停语音时长 (ms)"),
+                    tr("触发判停所需的最短语音时长。范围 0 到 60000 毫秒。"),
                     true,
                 )
                 .child(field(&self.force)),
@@ -215,8 +216,8 @@ impl Fields {
             .flex_col()
             .gap(px(24.))
             .flex_shrink_0()
-            .child(group("API 凭证", credentials))
-            .child(group("语音识别", recognition))
-            .child(group("端点设置", vad))
+            .child(group(tr("API 凭证"), credentials))
+            .child(group(tr("语音识别"), recognition))
+            .child(group(tr("端点设置"), vad))
     }
 }

@@ -2,6 +2,7 @@ use super::{
     inputs::{hint, panel, selection, setting},
     probe, *,
 };
+use crate::i18n::tr;
 use crate::inputs::{Action, Edit};
 use crate::polish::{Answer, Change, Endpoint, Operation, Preferences, Profile, Request};
 use gpui_kit::component::{WindowExt, button::ButtonVariant};
@@ -41,10 +42,13 @@ impl Fields {
                     .default_value(value.to_string())
             })
         };
-        let name = input("自定义服务名称", if adding { "" } else { &endpoint.name });
+        let name = input(
+            tr("自定义服务名称"),
+            if adding { "" } else { &endpoint.name },
+        );
         let url = input("https://example.com/v1", &config.base_url);
-        let model = input("选择或输入模型 ID", &config.model_name);
-        let search = input("筛选可用模型", "");
+        let model = input(tr("选择或输入模型 ID"), &config.model_name);
+        let search = input(tr("筛选可用模型"), "");
         let extra = cx.new(|cx| {
             TextareaState::new(w, cx)
                 .auto_grow(3, 6)
@@ -156,7 +160,9 @@ impl Fields {
         };
         let _ = bus.try_send(Event::Provider(Box::new(request)));
         let task = cx.spawn(async move |shell, cx| {
-            let result = rx.await.unwrap_or_else(|_| Err("模型服务暂不可用".into()));
+            let result = rx
+                .await
+                .unwrap_or_else(|_| Err(tr("模型服务暂不可用").into()));
             let _ = shell.update(cx, |s, cx| {
                 if let Some(form) = &mut s.polish_form {
                     let f = &mut form.fields;
@@ -165,12 +171,13 @@ impl Fields {
                         Ok(Answer::Models(models)) => {
                             f.expanded = !models.is_empty();
                             f.feedback = Some(Ok(if f.expanded {
-                                format!(
+                                tr_format!(
                                     "已获取 {} 个模型，可搜索选择，也可手动填写模型 ID。",
+                                    "{} models found. Search or enter a model ID manually.",
                                     models.len()
                                 )
                             } else {
-                                "没有可选模型，请手动填写模型 ID".into()
+                                tr("没有可选模型，请手动填写模型 ID").into()
                             }));
                             f.models = models;
                         }
@@ -314,7 +321,7 @@ impl Shell {
             );
         }
         if count == 0 {
-            items = items.child(hint(cx, "无匹配项，也可以直接填写模型 ID"));
+            items = items.child(hint(cx, tr("无匹配项，也可以直接填写模型 ID")));
         }
         div()
             .flex()
@@ -334,17 +341,20 @@ impl Shell {
         self.flush_form(cx);
         let shell = cx.entity().downgrade();
         let id = id.to_owned();
-        let message = format!("删除节点「{name}」？此操作不可撤销。");
+        let message = tr_format!(
+            "删除节点「{name}」？此操作不可撤销。",
+            "Delete “{name}”? This cannot be undone."
+        );
         w.open_alert_dialog(cx, move |dialog, _, _| {
             let id = id.clone();
             let shell = shell.clone();
             dialog
                 .confirm()
-                .title("删除此节点")
+                .title(tr("删除此节点"))
                 .description(message.clone())
                 .ok_variant(ButtonVariant::Danger)
-                .ok_text("删除")
-                .cancel_text("取消")
+                .ok_text(tr("删除"))
+                .cancel_text(tr("取消"))
                 .on_ok(move |_, _, cx| {
                     let _ =
                         shell.update(cx, |s, cx| {
@@ -383,7 +393,7 @@ impl Shell {
             } else {
                 Button::new(id).small().ghost().child(
                     div().text_size(px(inputs::FONT)).child(if active {
-                        "取消刷新"
+                        tr("取消刷新")
                     } else {
                         title
                     }),
@@ -405,7 +415,11 @@ impl Shell {
         };
         let header = super::inputs::line()
             .flex_wrap()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("服务提供方"))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr("服务提供方")),
+            )
             .child(
                 div()
                     .flex()
@@ -415,10 +429,10 @@ impl Shell {
                     .when_some(f.report.as_ref(), |d, result| {
                         d.child(probe::status(result, cx))
                     })
-                    .child(action("refresh-models", "刷新模型", Operation::Models))
+                    .child(action("refresh-models", tr("刷新模型"), Operation::Models))
                     .child(
-                        action("probe-model", "测试连接", Operation::Probe)
-                            .tooltip("使用当前表单发送内置纠错样句，不发送听写记录"),
+                        action("probe-model", tr("测试连接"), Operation::Probe)
+                            .tooltip(tr("使用当前表单发送内置纠错样句，不发送听写记录")),
                     ),
             );
         let delete = f.endpoint.id.as_ref().filter(|_| custom);
@@ -433,7 +447,16 @@ impl Shell {
             p.profiles
                 .iter()
                 .enumerate()
-                .map(|(i, profile)| (profile.endpoint.name.clone(), i))
+                .map(|(i, profile)| {
+                    (
+                        if profile.endpoint.provider == "custom" && profile.endpoint.id.is_some() {
+                            profile.endpoint.name.clone()
+                        } else {
+                            tr(&profile.endpoint.name).to_owned()
+                        },
+                        i,
+                    )
+                })
                 .collect::<Vec<_>>(),
             form.selected,
             |s, index, w, cx| {
@@ -463,8 +486,8 @@ impl Shell {
             .child(
                 setting(
                     cx,
-                    "服务提供方",
-                    "选择用于纠错、翻译和朗读文本处理的模型服务。设置会自动保存。",
+                    tr("服务提供方"),
+                    tr("选择用于纠错、翻译和朗读文本处理的模型服务。设置会自动保存。"),
                     false,
                 )
                 .child(
@@ -482,8 +505,8 @@ impl Shell {
                                     .compact()
                                     .size(px(28.))
                                     .icon(Icon::default().data(icons::TRASH).small())
-                                    .accessibility_label("删除此节点")
-                                    .tooltip("删除此节点")
+                                    .accessibility_label(tr("删除此节点"))
+                                    .tooltip(tr("删除此节点"))
                                     .disabled(busy)
                                     .on_click(cx.listener(move |s, _, w, cx| {
                                         s.confirm_delete_node(&id, &name, w, cx)
@@ -505,28 +528,32 @@ impl Shell {
                 .child(
                     setting(
                         cx,
-                        "节点名称",
-                        "在服务列表中区分多个自定义服务，仅保存在本机。",
+                        tr("节点名称"),
+                        tr("在服务列表中区分多个自定义服务，仅保存在本机。"),
                         true,
                     )
                     .child(field(&f.name)),
                 )
                 .child(
-                    setting(cx, "API 类型", "选择与当前服务地址兼容的请求协议。", true).child(
-                        selection(
-                            "llm-mode",
-                            busy,
-                            modes,
-                            c.api_mode.clone(),
-                            |s, mode, _, _| {
-                                if let Some(form) = &mut s.polish_form {
-                                    form.fields.endpoint.config.api_mode = mode;
-                                    form.fields.invalidate(true);
-                                }
-                            },
-                            cx,
-                        ),
-                    ),
+                    setting(
+                        cx,
+                        tr("API 类型"),
+                        tr("选择与当前服务地址兼容的请求协议。"),
+                        true,
+                    )
+                    .child(selection(
+                        "llm-mode",
+                        busy,
+                        modes,
+                        c.api_mode.clone(),
+                        |s, mode, _, _| {
+                            if let Some(form) = &mut s.polish_form {
+                                form.fields.endpoint.config.api_mode = mode;
+                                form.fields.invalidate(true);
+                            }
+                        },
+                        cx,
+                    )),
                 );
         }
         if f.endpoint.provider != "gemini" {
@@ -534,7 +561,7 @@ impl Shell {
                 setting(
                     cx,
                     "Base URL",
-                    "模型服务的 API 根地址。改到其他地址后需要重新输入密钥。",
+                    tr("模型服务的 API 根地址。改到其他地址后需要重新输入密钥。"),
                     true,
                 )
                 .child(field(&f.url)),
@@ -545,7 +572,7 @@ impl Shell {
             setting(
                 cx,
                 "API Key",
-                "服务商提供的访问凭证。已保存时留空保留原值。",
+                tr("服务商提供的访问凭证。已保存时留空保留原值。"),
                 true,
             )
             .child(
@@ -566,9 +593,9 @@ impl Shell {
                                 .small()
                                 .ghost()
                                 .label(if form.confirm_forget {
-                                    "确认清除"
+                                    tr("确认清除")
                                 } else {
-                                    "清除密钥"
+                                    tr("清除密钥")
                                 })
                                 .disabled(busy || forget)
                                 .on_click(cx.listener(|s, _, _, cx| {
@@ -593,12 +620,12 @@ impl Shell {
         if form.confirm_forget {
             group = group.child(
                 super::inputs::line()
-                    .child(hint(cx, "清除密钥会同时关闭 AI 纠错和翻译模式。"))
+                    .child(hint(cx, tr("清除密钥会同时关闭 AI 纠错和翻译模式。")))
                     .child(
                         Button::new("cancel-forget")
                             .ghost()
                             .small()
-                            .label("取消")
+                            .label(tr("取消"))
                             .on_click(cx.listener(|s, _, _, cx| {
                                 if let Some(f) = &mut s.polish_form {
                                     f.confirm_forget = false;
@@ -611,16 +638,16 @@ impl Shell {
         } else if selected.has_key
             && c.base_url.trim_end_matches('/') != f.endpoint.config.base_url.trim_end_matches('/')
         {
-            group = group.child(hint(cx, "地址已更改，原密钥不会沿用。请重新填写。").pb_2());
+            group = group.child(hint(cx, tr("地址已更改，原密钥不会沿用。请重新填写。")).pb_2());
         }
         let models = Button::new("show-models")
             .ghost()
             .compact()
             .size(px(20.))
             .accessibility_label(if f.expanded {
-                "收起模型列表"
+                tr("收起模型列表")
             } else {
-                "选择模型"
+                tr("选择模型")
             })
             .icon(Icon::new(gpui_kit::component::IconName::ChevronDown).small())
             .disabled(busy || pending.is_some() || f.endpoint.forget_key)
@@ -639,8 +666,8 @@ impl Shell {
         group = group.child(
             setting(
                 cx,
-                "模型名称",
-                "点击箭头获取或选择模型，也可以直接填写服务商提供的模型 ID。",
+                tr("模型名称"),
+                tr("点击箭头获取或选择模型，也可以直接填写服务商提供的模型 ID。"),
                 true,
             )
             .child(
@@ -670,16 +697,16 @@ impl Shell {
             group = group.child(
                 setting(
                     cx,
-                    "服务档位",
-                    "选择服务端的处理优先级。不同等级可能影响响应时间和费用。",
+                    tr("服务档位"),
+                    tr("选择服务端的处理优先级。不同等级可能影响响应时间和费用。"),
                     true,
                 )
                 .child(selection(
                     "llm-tier",
                     busy,
                     [
-                        ("标准".into(), OpenAiServiceTier::Default),
-                        ("快速".into(), OpenAiServiceTier::Fast),
+                        (tr("标准").into(), OpenAiServiceTier::Default),
+                        (tr("快速").into(), OpenAiServiceTier::Fast),
                     ],
                     tier,
                     |s, tier, _, _| {
@@ -693,8 +720,8 @@ impl Shell {
             );
         }
         let mut choices = vec![
-            ("自动（最低）".into(), ReasoningChoice::Lowest),
-            ("服务端默认".into(), ReasoningChoice::ServerDefault),
+            (tr("自动（最低）").into(), ReasoningChoice::Lowest),
+            (tr("服务端默认").into(), ReasoningChoice::ServerDefault),
         ];
         for effort in llm::supported_efforts(&c) {
             choices.push((effort.to_string(), ReasoningChoice::Effort(effort.into())));
@@ -707,8 +734,8 @@ impl Shell {
         group = group.child(
             setting(
                 cx,
-                "推理强度",
-                "控制模型用于思考的计算量。具体选项取决于模型和服务商。",
+                tr("推理强度"),
+                tr("控制模型用于思考的计算量。具体选项取决于模型和服务商。"),
                 true,
             )
             .child(selection(
@@ -727,19 +754,23 @@ impl Shell {
         );
         let plan = llm::reasoning_plan(&c);
         let preview = if !plan.fields.is_empty() {
-            format!("推理参数  {}", serde_json::Value::Object(plan.fields))
+            tr_format!(
+                "推理参数  {}",
+                "Reasoning parameters  {}",
+                serde_json::Value::Object(plan.fields)
+            )
         } else if plan.source == llm::ReasoningSource::Unknown {
-            "未识别此模型的推理参数，使用服务端默认值".into()
+            tr("未识别此模型的推理参数，使用服务端默认值").into()
         } else {
-            "不添加推理参数".into()
+            tr("不添加推理参数").into()
         };
         group = group.child(hint(cx, preview).pb_2());
         if custom {
             group = group.child(
                 setting(
                     cx,
-                    "额外请求参数",
-                    "填写 JSON 对象。参数会合并到模型请求中，可能覆盖默认字段。",
+                    tr("额外请求参数"),
+                    tr("填写 JSON 对象。参数会合并到模型请求中，可能覆盖默认字段。"),
                     true,
                 )
                 .flex_col()
@@ -753,7 +784,13 @@ impl Shell {
                 ),
             );
         }
-        group = group.child(hint(cx, "密钥明文保存在 Lab 本机库中。离开输入框时自动保存。").py_2());
+        group = group.child(
+            hint(
+                cx,
+                tr("密钥明文保存在 Lab 本机库中。离开输入框时自动保存。"),
+            )
+            .py_2(),
+        );
         div()
             .flex()
             .flex_col()
@@ -794,30 +831,30 @@ impl Shell {
         let controls = super::inputs::panel(cx)
             .child(toggle(
                 "enable-polish",
-                "启用 AI 纠错",
-                "对识别结果整理标点并修正错字。关闭后仍可单独使用翻译。",
+                tr("启用 AI 纠错"),
+                tr("对识别结果整理标点并修正错字。关闭后仍可单独使用翻译。"),
                 form.enabled,
                 |f, v| f.enabled = v,
             ))
             .child(toggle(
                 "context",
-                "包含最近输入历史",
-                "开启后会把近期 Lab 听写记录作为纠错上下文发送给模型。",
+                tr("包含最近输入历史"),
+                tr("开启后会把近期 Lab 听写记录作为纠错上下文发送给模型。"),
                 form.context,
                 |f, v| f.context = v,
             ))
             .child(toggle(
                 "enable-translation",
-                "启用翻译模式",
-                "开启后可双击听写热键将语音翻译为英文。",
+                tr("启用翻译模式"),
+                tr("开启后可双击听写热键将语音翻译为英文。"),
                 form.translation,
                 |f, v| f.translation = v,
             ))
             .child(
                 super::inputs::hint(
                     cx,
-                    format!(
-                        "{}超过 {} 个字符才纠错。开启历史后，最多附带 {} 条 Lab 记录。",
+                    tr_format!(
+                        "{}超过 {} 个字符才纠错。开启历史后，最多附带 {} 条 Lab 记录。", "{} Only correct text over {} characters. Include up to {} recent Lab entries if history is enabled.",
                         prefs.timing.translation_hint(form.translation),
                         voicex_core::llm::MIN_CORRECTION_CHARS,
                         voicex_core::llm::LLM_HISTORY_LIMIT
@@ -833,8 +870,8 @@ impl Shell {
                     .child(
                         div().flex().items_center().gap_2().children(
                             [
-                                ("assistant-prompt", "Assistant 提示词", false),
-                                ("translate-prompt", "翻译提示词", true),
+                                ("assistant-prompt", tr("Assistant 提示词"), false),
+                                ("translate-prompt", tr("翻译提示词"), true),
                             ]
                             .into_iter()
                             .map(|(id, title, translation)| {
@@ -870,12 +907,16 @@ impl Shell {
                     )
                     .child(
                         Button::new("reset-prompt")
-                            .label("重置当前标签")
+                            .label(tr("重置当前标签"))
                             .ghost()
                             .disabled(busy)
                             .on_click(cx.listener(|s, _, w, cx| {
                                 if let Some(f) = &s.polish_form {
-                                    let default = AppSettings::default();
+                                    let mut default = AppSettings {
+                                        ui_language: crate::i18n::locale().into(),
+                                        ..Default::default()
+                                    };
+                                    default.localize_default_prompts();
                                     let (field, value) = if f.editing_translation {
                                         (&f.translation_prompt, default.translation_prompt_template)
                                     } else {
@@ -901,8 +942,8 @@ impl Shell {
             .flex()
             .flex_col()
             .gap(px(24.))
-            .child(super::inputs::group("AI 纠错", controls))
+            .child(super::inputs::group(tr("AI 纠错"), controls))
             .child(content)
-            .child(super::inputs::group("提示词", prompts))
+            .child(super::inputs::group(tr("提示词"), prompts))
     }
 }

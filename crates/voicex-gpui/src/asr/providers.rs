@@ -1,6 +1,7 @@
 //! The settings snapshot holds only values and credential presence. The database
 //! worker overlays edits onto its current settings before validating a route.
 use super::{AppSettings, AsrConfig, AsrPhase, managed_models, models, transcribe_models};
+use crate::i18n::tr;
 use std::collections::BTreeMap;
 
 macro_rules! engines {
@@ -10,8 +11,8 @@ macro_rules! engines {
         impl Engine {
             pub const ALL: &'static [Self] = &[$(Self::$variant),+];
             pub fn id(self)-> &'static str { match self { $(Self::$variant => $key),+ } }
-            pub fn label(self)-> &'static str { match self { $(Self::$variant => $label),+ } }
-            pub fn title(self)-> &'static str { match self { $(Self::$variant => $title),+ } }
+            pub fn label(self)-> &'static str { match self { $(Self::$variant => tr($label)),+ } }
+            pub fn title(self)-> &'static str { match self { $(Self::$variant => tr($title)),+ } }
             pub fn from_id(id:&str)->Option<Self> { match id { $($key => Some(Self::$variant),)+ _=>None } }
         }
     };
@@ -77,7 +78,9 @@ macro_rules! field {
             kind: $kind,
             read: |s| s.$key.to_string(),
             write: |s, v| {
-                s.$key = v.parse().map_err(|_| concat!("请检查", $title, "的格式"))?;
+                s.$key = v.parse().map_err(|_| {
+                    tr_format!("请检查{}的格式", "Check the format of {}", tr($title))
+                })?;
                 Ok(())
             },
         }
@@ -147,17 +150,17 @@ macro_rules! refine {
 fn model_label(provider: &str, id: &str) -> String {
     let (note, legacy) = models::option_details(provider, id);
     let detail = match note {
-        Some("modelLive") => "边说边出字",
-        Some("modelCommitted") => "录音提交后转写",
-        Some("modelAliasV5") => "自动指向 v5",
-        Some("modelGemini31EarliestShutdown") => "最早 2027-05-07 停用",
-        Some("modelGemini4LiveCandidate") => "实验，通常停录后出字",
-        Some("modelTencentHunyuan") => "混元 ASR",
-        Some("modelTencentChineseEnglish") => "中英大模型 2.0",
-        Some("modelArabic") => "阿拉伯语／英语",
+        Some("modelLive") => tr("边说边出字"),
+        Some("modelCommitted") => tr("录音提交后转写"),
+        Some("modelAliasV5") => tr("自动指向 v5"),
+        Some("modelGemini31EarliestShutdown") => tr("最早 2027-05-07 停用"),
+        Some("modelGemini4LiveCandidate") => tr("实验，通常停录后出字"),
+        Some("modelTencentHunyuan") => tr("混元 ASR"),
+        Some("modelTencentChineseEnglish") => tr("中英大模型 2.0"),
+        Some("modelArabic") => tr("阿拉伯语／英语"),
         _ => "",
     };
-    [id, detail, if legacy { "旧版本" } else { "" }]
+    [id, detail, if legacy { tr("旧版本") } else { "" }]
         .into_iter()
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
@@ -177,14 +180,14 @@ impl Engine {
 
     pub fn dictionary_hint(self) -> &'static str {
         match super::config::dictionary_channel(self.id()) {
-            Some("native") => "使用服务原生的热词 / 短语提示。",
-            Some("context") => "通过上下文传递词典，是否生效取决于所选模型。",
+            Some("native") => tr("使用服务原生的热词 / 短语提示。"),
+            Some("context") => tr("通过上下文传递词典，是否生效取决于所选模型。"),
             Some("mixed") => {
-                "按所选模型使用原生热词参数或提示词。实时、批处理与录音后精修共用此开关。"
+                tr("按所选模型使用原生热词参数或提示词。实时、批处理与录音后精修共用此开关。")
             }
-            Some("batch") => "仅在批处理和录音后精修时发送 keyterms，实时阶段不发送。",
-            Some("prompt") => "通过提示词传递词典，可能出现过度匹配。最多使用前 60 条。",
-            _ => "当前接入没有传递 ASR 词典。",
+            Some("batch") => tr("仅在批处理和录音后精修时发送 keyterms，实时阶段不发送。"),
+            Some("prompt") => tr("通过提示词传递词典，可能出现过度匹配。最多使用前 60 条。"),
+            _ => tr("当前接入没有传递 ASR 词典。"),
         }
     }
     pub fn fields(self) -> &'static [Field] {
@@ -569,7 +572,7 @@ impl Profile {
         };
         choices
             .iter()
-            .map(|(id, label)| (label.to_string(), id.to_string()))
+            .map(|(id, label)| (tr(label).to_string(), id.to_string()))
             .collect()
     }
     pub fn choose(&mut self, id: &'static str, value: String) {
@@ -621,7 +624,7 @@ impl Profile {
             }
             if f.kind == Kind::Address {
                 if !valid_address(self.engine, value) {
-                    return Err("请填写不含凭证、查询参数或片段的完整服务地址".into());
+                    return Err(tr("请填写不含凭证、查询参数或片段的完整服务地址").into());
                 }
                 changed_address = (f.read)(s).trim_end_matches('/') != value.trim_end_matches('/');
             }
@@ -633,24 +636,24 @@ impl Profile {
                 .filter(|f| f.kind == Kind::Secret)
                 .any(|f| self.values.get(f.id).is_none_or(|s| s.trim().is_empty()))
         {
-            return Err("服务地址已更改，请重新输入对应的密钥。".into());
+            return Err(tr("服务地址已更改，请重新输入对应的密钥。").into());
         }
         match self.engine {
             Engine::Google if !(0.0..=20.0).contains(&next.google_stt_phrase_boost) => {
-                return Err("热词权重需在 0 到 20 之间".into());
+                return Err(tr("热词权重需在 0 到 20 之间").into());
             }
             Engine::Google if !next.google_stt_api_key.is_empty() => {
                 let json: serde_json::Value = serde_json::from_str(&next.google_stt_api_key)
-                    .map_err(|_| "请粘贴完整的 Google 服务账号 JSON")?;
+                    .map_err(|_| tr("请粘贴完整的 Google 服务账号 JSON"))?;
                 if !["private_key", "client_email"]
                     .iter()
                     .all(|k| json[k].as_str().is_some_and(|v| !v.is_empty()))
                 {
-                    return Err("Google 服务账号缺少私钥或邮箱".into());
+                    return Err(tr("Google 服务账号缺少私钥或邮箱").into());
                 }
             }
             Engine::Coli if !(200..=5000).contains(&next.coli_asr_interval_ms) => {
-                return Err("识别间隔需在 200 到 5000 毫秒之间".into());
+                return Err(tr("识别间隔需在 200 到 5000 毫秒之间").into());
             }
             _ => {}
         }
@@ -659,7 +662,7 @@ impl Profile {
         if !self.engine.local() {
             config
                 .validate_for_recognition(AsrPhase::Connect)
-                .map_err(|e| e.display_message)?;
+                .map_err(super::failure_text)?;
         }
         *s = next;
         Ok(())
@@ -673,7 +676,7 @@ pub(super) fn validate_shared_key(s: &AppSettings) -> Result<(), String> {
         if !reqwest::Url::parse(s.llm_deepseek_base_url.trim())
             .is_ok_and(|u| u.origin() == api.origin())
         {
-            return Err("DeepSeek 识别需使用官方服务的密钥。请在 LLM 中将 DeepSeek 服务地址改回官方地址，自定义代理请单独配置。".into());
+            return Err(tr("DeepSeek 识别需使用官方服务的密钥。请在 LLM 中将 DeepSeek 服务地址改回官方地址，自定义代理请单独配置。").into());
         }
     }
     Ok(())

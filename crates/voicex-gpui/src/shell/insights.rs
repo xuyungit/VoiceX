@@ -3,6 +3,7 @@ use super::{
     inputs::{hint, line},
     overview::{characters, count, duration, short_duration},
 };
+use crate::i18n::tr;
 use crate::library::Insights;
 use chrono::{Datelike, Duration, NaiveDate};
 use voicex_core::storage::{AppUsageRange, DailyActivityResponse};
@@ -124,7 +125,7 @@ fn chart(cx: &App, data: &DailyActivityResponse, metric: usize, mode: usize) -> 
         theme.primary.opacity(0.75),
         theme.primary,
     ];
-    let unit = ["字", "次"][metric];
+    let unit = [tr("字"), tr("次")][metric];
     let mut columns = div().flex().gap(px(3.));
     for week in 0..52 {
         let mut column = div().flex_1().flex().flex_col().gap(px(3.));
@@ -135,16 +136,18 @@ fn chart(cx: &App, data: &DailyActivityResponse, metric: usize, mode: usize) -> 
                 let date = grid.start + Duration::weeks(week as i64);
                 let label = if mode == 0 {
                     let [chars, n] = grid.daily[i];
-                    format!(
+                    tr_format!(
                         "{} · {} 字 · {} 次",
+                        "{} · {} chars · {} uses",
                         date + Duration::days(row as i64),
                         count(chars),
                         count(n)
                     )
                 } else {
-                    let prefix = if mode == 1 { "" } else { "累计至 " };
-                    format!(
+                    let prefix = if mode == 1 { "" } else { tr("累计至 ") };
+                    tr_format!(
                         "{prefix}{date} 起的一周 · {} {unit}",
+                        "{prefix}week of {date} · {} {unit}",
                         count(grid.weeks[week])
                     )
                 };
@@ -165,7 +168,7 @@ fn chart(cx: &App, data: &DailyActivityResponse, metric: usize, mode: usize) -> 
     let mut labels = div().relative().h(px(17.));
     for (week, month) in grid.months {
         labels = labels.child(
-            hint(cx, format!("{month}月"))
+            hint(cx, tr_format!("{month}月", "{month}"))
                 .text_size(px(11.))
                 .absolute()
                 .left(gpui_kit::relative((week as f32 / 52.).min(0.945))),
@@ -176,7 +179,11 @@ fn chart(cx: &App, data: &DailyActivityResponse, metric: usize, mode: usize) -> 
         .child(div().flex_1().when(unknown > 0, |d| {
             d.child(hint(
                 cx,
-                format!("另有 {} {unit}日期未知，未计入图表", count(unknown)),
+                tr_format!(
+                    "另有 {} {unit}日期未知，未计入图表",
+                    "{} {unit} without a date excluded",
+                    count(unknown)
+                ),
             ))
         }))
         .when(mode == 0, |d| {
@@ -185,9 +192,9 @@ fn chart(cx: &App, data: &DailyActivityResponse, metric: usize, mode: usize) -> 
                     .flex()
                     .items_center()
                     .gap(px(3.))
-                    .child(hint(cx, "少"))
+                    .child(hint(cx, tr("少")))
                     .children(colors.map(|color| div().size(px(9.)).rounded(px(2.)).bg(color)))
-                    .child(hint(cx, "多")),
+                    .child(hint(cx, tr("多"))),
             )
         });
     div()
@@ -206,8 +213,8 @@ fn chart(cx: &App, data: &DailyActivityResponse, metric: usize, mode: usize) -> 
 fn metrics(values: [i64; 3]) -> [String; 3] {
     let [n, chars, ms] = values;
     [
-        format!("{} 次", count(n)),
-        format!("{} 字", characters(chars)),
+        tr_format!("{} 次", "{} uses", count(n)),
+        tr_format!("{} 字", "{} chars", characters(chars)),
         if ms >= 60000 {
             duration(ms)
         } else {
@@ -216,36 +223,39 @@ fn metrics(values: [i64; 3]) -> [String; 3] {
     ]
 }
 
-fn breakdown(cx: &App, mut rows: Vec<(&str, [i64; 3])>, sort: Option<usize>) -> Div {
+fn breakdown(cx: &App, mut rows: Vec<(&str, [i64; 3], Option<Div>)>, sort: Option<usize>) -> Div {
     let mut panel = inputs::panel(cx);
     if rows.is_empty() {
         return panel.items_center().py(px(28.)).child(hint(
             cx,
             if sort.is_some() {
-                "该时间段内暂无应用注入记录"
+                tr("该时间段内暂无应用注入记录")
             } else {
-                "该时间段内暂无模型用量记录"
+                tr("该时间段内暂无模型用量记录")
             },
         ));
     }
     if let Some(key) = sort {
-        rows.sort_by_key(|(_, v)| std::cmp::Reverse(v[key]));
+        rows.sort_by_key(|(_, v, _)| std::cmp::Reverse(v[key]));
     }
     let key = sort.unwrap_or(0);
-    let max = rows.iter().map(|(_, v)| v[key]).max().unwrap_or(0);
-    let totals = std::array::from_fn(|i| rows.iter().map(|(_, v)| v[i]).sum());
+    let max = rows.iter().map(|(_, v, _)| v[key]).max().unwrap_or(0);
+    let totals = std::array::from_fn(|i| rows.iter().map(|(_, v, _)| v[i]).sum());
     if sort.is_some() {
         panel = panel.child(
             line()
                 .py_3()
-                .child(hint(cx, format!("活跃应用  {} 个", rows.len())))
                 .child(hint(
                     cx,
-                    format!("时间段合计   {}", metrics(totals).join(" · ")),
+                    tr_format!("活跃应用  {} 个", "Active apps  {}", rows.len()),
+                ))
+                .child(hint(
+                    cx,
+                    tr_format!("时间段合计   {}", "Total   {}", metrics(totals).join(" · ")),
                 )),
         );
     }
-    for (i, (name, values)) in rows.into_iter().enumerate() {
+    for (i, (name, values, icon)) in rows.into_iter().enumerate() {
         let width = if max > 0 {
             (values[key] as f32 / max as f32).max(0.04)
         } else {
@@ -272,7 +282,14 @@ fn breakdown(cx: &App, mut rows: Vec<(&str, [i64; 3])>, sort: Option<usize>) -> 
                         .flex_1()
                         .min_w_0()
                         .gap(px(6.))
-                        .child(div().truncate().child(format!("{}.  {name}", i + 1)))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .children(icon)
+                                .child(div().truncate().child(format!("{}.  {name}", i + 1))),
+                        )
                         .child(
                             div()
                                 .h(px(4.))
@@ -325,9 +342,9 @@ impl Shell {
         )
     }
     pub(super) fn overview_tabs(&self, cx: &App) -> Div {
-        line().child(hint(cx, "仅本机")).child(self.compact(
+        line().child(hint(cx, tr("仅本机"))).child(self.compact(
             "overview-tab",
-            ["核心概览", "活动与应用"],
+            [tr("核心概览"), tr("活动与应用")],
             self.overview_view.open as usize,
             |i| Event::View(View::Overview(i == 1)),
             cx,
@@ -337,14 +354,14 @@ impl Shell {
     pub(super) fn insights(&self, cx: &App) -> Div {
         let v = &self.overview_view;
         let Some(result) = &v.data else {
-            return hint(cx, "正在读取活动…");
+            return hint(cx, tr("正在读取活动…"));
         };
         let data = match result {
             Ok(data) => data,
             Err(message) => {
                 return line()
                     .child(hint(cx, message.clone()).text_color(cx.theme().danger))
-                    .child(self.button("retry-stats", "重试", || {
+                    .child(self.button("retry-stats", tr("重试"), || {
                         Event::View(View::Overview(true))
                     }));
             }
@@ -353,18 +370,18 @@ impl Shell {
         let section = || div().flex().flex_col().gap(px(8.)).flex_shrink_0();
         let daily = section()
             .child(
-                line().child(title("语音输入活动")).child(
+                line().child(title(tr("语音输入活动"))).child(
                     line()
                         .child(self.compact(
                             "metric",
-                            ["字数", "次数"],
+                            [tr("字数"), tr("次数")],
                             v.metric,
                             |i| Event::View(View::Metric(i)),
                             cx,
                         ))
                         .child(self.compact(
                             "mode",
-                            ["每天", "每周", "累计总量"],
+                            [tr("每天"), tr("每周"), tr("累计总量")],
                             v.mode,
                             |i| Event::View(View::Mode(i)),
                             cx,
@@ -375,18 +392,18 @@ impl Shell {
         let range = RANGES.iter().position(|r| *r == v.range).unwrap();
         let apps = section()
             .child(
-                line().child(title("应用使用分布")).child(
+                line().child(title(tr("应用使用分布"))).child(
                     line()
                         .child(self.compact(
                             "range",
-                            ["今天", "本周", "本月", "全部"],
+                            [tr("今天"), tr("本周"), tr("本月"), tr("全部")],
                             range,
                             |i| Event::View(View::Range(RANGES[i])),
                             cx,
                         ))
                         .child(self.compact(
                             "sort",
-                            ["按次数", "按字数", "按时长"],
+                            [tr("按次数"), tr("按字数"), tr("按时长")],
                             v.sort,
                             |i| Event::View(View::Sort(i)),
                             cx,
@@ -401,6 +418,7 @@ impl Shell {
                         (
                             a.app_name.as_str(),
                             [a.usage_count, a.total_characters, a.total_duration_ms],
+                            Some(super::targets::usage_icon(a, cx)),
                         )
                     })
                     .collect(),
@@ -413,9 +431,9 @@ impl Shell {
             &m.llm_models
         };
         let mut models = section()
-            .child(line().child(title("模型用量")).child(self.compact(
+            .child(line().child(title(tr("模型用量"))).child(self.compact(
                 "model",
-                ["ASR 模型", "LLM 模型"],
+                [tr("ASR 模型"), tr("LLM 模型")],
                 v.model,
                 |i| Event::View(View::Model(i)),
                 cx,
@@ -428,6 +446,7 @@ impl Shell {
                         (
                             a.model_name.as_str(),
                             [a.usage_count, a.total_characters, a.total_duration_ms],
+                            None,
                         )
                     })
                     .collect(),
@@ -435,25 +454,32 @@ impl Shell {
             ));
         let mut notes = vec![];
         if v.model == 0 && m.unattributed_asr_count > 0 {
-            notes.push(format!(
+            notes.push(tr_format!(
                 "另有 {} 次听写未记录 ASR 模型",
+                "{} other dictations without an ASR model",
                 m.unattributed_asr_count
             ));
         }
         if v.model == 1 {
             if m.unattributed_llm_count > 0 {
-                notes.push(format!(
+                notes.push(tr_format!(
                     "另有 {} 次调用过 LLM 但模型名未知",
+                    "{} other LLM calls without a model name",
                     m.unattributed_llm_count
                 ));
             }
             if m.no_llm_count > 0 {
-                notes.push(format!("{} 次未调用 LLM", m.no_llm_count));
+                notes.push(tr_format!(
+                    "{} 次未调用 LLM",
+                    "{} without an LLM call",
+                    m.no_llm_count
+                ));
             }
         }
         if m.undated_count > 0 {
-            notes.push(format!(
+            notes.push(tr_format!(
                 "另有 {} 次早期听写无日期与模型明细",
+                "{} earlier dictations without date or model details",
                 m.undated_count
             ));
         }

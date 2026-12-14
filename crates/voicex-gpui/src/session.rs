@@ -2,6 +2,7 @@ use crate::gesture::{
     self, HotkeySessionState as Phase, PressState, ProcessingIntent, RecordingStyle, Release,
     TranslationTriggerMode,
 };
+use crate::i18n::tr;
 use std::time::{Duration, Instant};
 use voicex_core::{local_asr::MAX_SECONDS, settings::AppSettings};
 
@@ -36,15 +37,15 @@ impl From<&AppSettings> for Timing {
 impl Timing {
     pub fn translation_hint(self, enabled: bool) -> &'static str {
         if !enabled {
-            "翻译已关闭，快速点按两次会结束听写。"
+            tr("翻译已关闭，快速点按两次会结束听写。")
         } else if self
             .trigger
             .window(enabled, self.window_ms.into())
             .is_none()
         {
-            "双击翻译已关闭，可在「输入设置」中开启。"
+            tr("双击翻译已关闭，可在「输入设置」中开启。")
         } else {
-            "双击热键进入英文翻译，再按一次结束。"
+            tr("双击热键进入英文翻译，再按一次结束。")
         }
     }
     pub fn translation_window(self) -> Option<Duration> {
@@ -118,14 +119,14 @@ impl DictationKey {
         match self.phase {
             Phase::HandsFree if self.intent == ProcessingIntent::TranslateEn => {
                 if configured {
-                    "英文翻译录音中 · 再按一次热键结束 · Esc 取消"
+                    tr("英文翻译录音中 · 再按一次热键结束 · Esc 取消")
                 } else {
-                    "翻译未配置，将输入原文 · 请在「LLM」中填写模型和密钥 · Esc 取消"
+                    tr("翻译未配置，将输入原文 · 请在「LLM」中填写模型和密钥 · Esc 取消")
                 }
             }
-            Phase::HandsFree => "免按录音中 · 再按一次热键 结束 · Esc 取消",
-            Phase::PushToTalk => "正在录音 · 松开热键结束 · Esc 取消",
-            _ => "正在录音 · 点按免按，按住说话 · Esc 取消",
+            Phase::HandsFree => tr("免按录音中 · 再按一次热键 结束 · Esc 取消"),
+            Phase::PushToTalk => tr("正在录音 · 松开热键结束 · Esc 取消"),
+            _ => tr("正在录音 · 点按免按，按住说话 · Esc 取消"),
         }
     }
 }

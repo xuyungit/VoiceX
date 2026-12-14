@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 pub mod effects;
 pub mod icons;
 pub mod physics;
@@ -62,7 +63,7 @@ pub fn finish_dictation(
             // As in the original HUD, fade the current frame. Dispatch never
             // opens a transcript preview or restarts an existing one.
             state.start_exit();
-            return ("文字已发送 · 请在目标应用确认", EXIT_MS);
+            return (tr("文字已发送 · 请在目标应用确认"), EXIT_MS);
         }
         NotAttempted => {
             // Button and file recognition have no external destination.
@@ -73,10 +74,10 @@ pub fn finish_dictation(
             } else {
                 preview_text(state, text);
             }
-            return ("识别完成 · 可在历史中复制文字", 1800);
+            return (tr("识别完成 · 可在历史中复制文字"), 1800);
         }
-        ClipboardSnapshotRefused => "无法备份剪贴板，听写已存入历史记录",
-        Failed => "文字未能完整输入，已保存到历史记录",
+        ClipboardSnapshotRefused => tr("无法备份剪贴板，听写已存入历史记录"),
+        Failed => tr("文字未能完整输入，已保存到历史记录"),
     };
     state.mode = HudMode::Error;
     state.error_message = message.into();

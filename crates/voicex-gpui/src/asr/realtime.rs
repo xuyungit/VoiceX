@@ -4,6 +4,7 @@ use super::{
     funasr_client::FunAsrRealtimeClient,
     volcengine_stream::{AsrClient, VolcengineConfig},
 };
+use crate::i18n::tr;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use voicex_core::{settings::AppSettings, storage::Database};
@@ -61,8 +62,9 @@ impl Realtime {
     ) -> Result<(), AsrError> {
         match self {
             Self::Shared(config, history, _) => {
-                let client = super::streaming::StreamClient::select(&config)
-                    .ok_or_else(|| AsrError::ConnectionFailed("当前模型不支持实时识别".into()))?;
+                let client = super::streaming::StreamClient::select(&config).ok_or_else(|| {
+                    AsrError::ConnectionFailed(tr("当前模型不支持实时识别").into())
+                })?;
                 let callback = std::sync::Mutex::new(on_event);
                 let child = cancel.child_token();
                 let _guard = child.clone().drop_guard();

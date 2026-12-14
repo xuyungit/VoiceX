@@ -3,6 +3,7 @@ use super::{
     probe, *,
 };
 use crate::asr::{self, Mode, Preferences, Region, Service};
+use crate::i18n::tr;
 mod local_models;
 mod providers;
 mod volcengine;
@@ -87,7 +88,7 @@ impl Form {
                 .new(|cx| InputState::new(w, cx).default_value(p.options.silence.to_string())),
             vocabulary: cx.new(|cx| {
                 InputState::new(w, cx)
-                    .placeholder("留空使用 VoiceX 用户词典即时热词")
+                    .placeholder(tr("留空使用 VoiceX 用户词典即时热词"))
                     .default_value(p.options.vocabulary.clone())
             }),
             endpoint: cx.new(|cx| {
@@ -105,13 +106,13 @@ impl Form {
             batch_model: p.batch_model.clone(),
             workspace: cx.new(|cx| {
                 InputState::new(w, cx)
-                    .placeholder("百炼业务空间 ID")
+                    .placeholder(tr("百炼业务空间 ID"))
                     .default_value(p.workspace.clone())
             }),
             key: Secret::new(p.has_key, w, cx),
             language: cx.new(|cx| {
                 InputState::new(w, cx)
-                    .placeholder("留空为自动检测，多个语种用逗号分隔")
+                    .placeholder(tr("留空为自动检测，多个语种用逗号分隔"))
                     .default_value(p.language.clone())
             }),
         };
@@ -228,10 +229,10 @@ impl Form {
         self.pending = Some(cx.spawn(async move |shell, cx| {
             let result = rx
                 .await
-                .unwrap_or_else(|_| Err("识别服务暂不可用".into()))
+                .unwrap_or_else(|_| Err(tr("识别服务暂不可用").into()))
                 .and_then(|text| {
                     if text.trim().is_empty() {
-                        Err("未收到识别文本".into())
+                        Err(tr("未收到识别文本").into())
                     } else {
                         Ok(probe::Report::speech(
                             text.trim().into(),
@@ -270,7 +271,7 @@ fn dictionary(
     locked: bool,
     set: fn(&mut Form, bool),
 ) -> Div {
-    let name = "此服务使用热词 / 词典";
+    let name = tr("此服务使用热词 / 词典");
     inputs::setting_status(cx, name, help, inputs::status(cx).child(hint))
         .child(switch(cx, name, value, locked, set))
 }
@@ -310,8 +311,8 @@ impl Form {
             "asr-mode",
             locked,
             [
-                ("Realtime 实时流式".into(), false),
-                ("Batch 整段上传".into(), true),
+                (tr("Realtime 实时流式").into(), false),
+                (tr("Batch 整段上传").into(), true),
             ],
             self.mode == Mode::Batch,
             |s, batch, _, _| {
@@ -324,11 +325,11 @@ impl Form {
             },
             cx,
         );
-        let mut body = panel(cx).child(section(cx, "识别方式", false)).child(
+        let mut body = panel(cx).child(section(cx, tr("识别方式"), false)).child(
             setting(
                 cx,
-                "识别模式",
-                "实时模式边录音边出字。批处理在录音结束后发送整段音频转写。",
+                tr("识别模式"),
+                tr("实时模式边录音边出字。批处理在录音结束后发送整段音频转写。"),
                 false,
             )
             .child(mode),
@@ -351,8 +352,8 @@ impl Form {
             body = body.child(
                 setting(
                     cx,
-                    "实时识别模型",
-                    "选择边说边识别的模型。Qwen-Audio 3.x 需要百炼业务空间。",
+                    tr("实时识别模型"),
+                    tr("选择边说边识别的模型。Qwen-Audio 3.x 需要百炼业务空间。"),
                     true,
                 )
                 .child(realtime),
@@ -360,8 +361,8 @@ impl Form {
             if asr::message(&self.options.model) {
                 body = body.child(toggle(
                     cx,
-                    "Message 原生润色",
-                    "整理语气词、重复和改口。若只想使用原生润色，请关闭 AI 纠错和录后精修。",
+                    tr("Message 原生润色"),
+                    tr("整理语气词、重复和改口。若只想使用原生润色，请关闭 AI 纠错和录后精修。"),
                     self.options.native_polish,
                     locked,
                     |o, v| o.options.native_polish = v,
@@ -370,7 +371,7 @@ impl Form {
             let refine = selection(
                 "asr-refine",
                 locked,
-                [("关闭".into(), false), ("批量精修".into(), true)],
+                [(tr("关闭").into(), false), (tr("批量精修").into(), true)],
                 self.mode == Mode::Refine,
                 |s, on, _, _| {
                     if let Some(f) = &mut s.asr_form {
@@ -383,8 +384,8 @@ impl Form {
             body = body.child(
                 setting(
                     cx,
-                    "录后精修",
-                    "录音结束后再提交整段音频转写一次，会增加等待时间。精修失败时保留已有实时稿。",
+                    tr("录后精修"),
+                    tr("录音结束后再提交整段音频转写一次，会增加等待时间。精修失败时保留已有实时稿。"),
                     true,
                 )
                 .child(refine),
@@ -407,8 +408,8 @@ impl Form {
             body = body.child(
                 setting(
                     cx,
-                    "Batch 模型",
-                    "用于整段录音识别或录后精修。列表只显示支持批量转写的模型。",
+                    tr("Batch 模型"),
+                    tr("用于整段录音识别或录后精修。列表只显示支持批量转写的模型。"),
                     true,
                 )
                 .child(batch),
@@ -445,12 +446,12 @@ impl Form {
         };
         let mut body = self
             .models(locked, cx)
-            .child(section(cx, "服务与凭证", true))
+            .child(section(cx, tr("服务与凭证"), true))
             .child(
                 setting(
                     cx,
-                    "服务地域",
-                    "选择 API Key 所属地域。地址根据模型自动生成，切换地域需重新填写凭证。",
+                    tr("服务地域"),
+                    tr("选择 API Key 所属地域。地址根据模型自动生成，切换地域需重新填写凭证。"),
                     false,
                 )
                 .child(region),
@@ -459,8 +460,8 @@ impl Form {
             body = body.child(
                 setting(
                     cx,
-                    "服务地址",
-                    "填写完整的 wss:// 地址及路径。请单独填写凭证，地址变更后需重新输入。",
+                    tr("服务地址"),
+                    tr("填写完整的 wss:// 地址及路径。请单独填写凭证，地址变更后需重新输入。"),
                     true,
                 )
                 .child(field(&self.endpoint)),
@@ -470,8 +471,8 @@ impl Form {
             body = body.child(
                 setting(
                     cx,
-                    "百炼业务空间 ID",
-                    "从百炼控制台复制当前地域的业务空间 ID，用于生成服务地址。",
+                    tr("百炼业务空间 ID"),
+                    tr("从百炼控制台复制当前地域的业务空间 ID，用于生成服务地址。"),
                     true,
                 )
                 .child(field(&self.workspace)),
@@ -480,8 +481,8 @@ impl Form {
         body = body.child(
             setting(
                 cx,
-                "API 凭证",
-                "填写对应地域与业务空间的 DashScope API Key。已保存时留空保留原值。",
+                tr("API 凭证"),
+                tr("填写对应地域与业务空间的 DashScope API Key。已保存时留空保留原值。"),
                 true,
             )
             .child(div().w(px(FIELD_WIDTH)).child(self.key.input(
@@ -493,14 +494,14 @@ impl Form {
         );
         match q.endpoints() {
             Ok(list) => {
-                body = body.child(hint(cx, "当前请求地址").pb_1());
+                body = body.child(hint(cx, tr("当前请求地址")).pb_1());
                 for (label, url) in list {
                     body = body.child(hint(cx, format!("{label}    {url}")).pb_1());
                 }
             }
             Err(e) => body = body.child(hint(cx, e).text_color(cx.theme().warning).pb_1()),
         }
-        body = body.child(section(cx, "识别选项", true));
+        body = body.child(section(cx, tr("识别选项"), true));
         if q.needs_space() {
             let badge = |title: &'static str| {
                 div()
@@ -515,22 +516,22 @@ impl Form {
             body = body.child(
                 setting(
                     cx,
-                    "Qwen-Audio 3.x 能力",
-                    "用户词典可作为即时热词发送。实时识别还可使用最近的听写记录。",
+                    tr("Qwen-Audio 3.x 能力"),
+                    tr("用户词典可作为即时热词发送。实时识别还可使用最近的听写记录。"),
                     false,
                 )
                 .child(
                     line()
-                        .child(badge("即时热词"))
-                        .when(q.audio_realtime(), |d| d.child(badge("上下文增强"))),
+                        .child(badge(tr("即时热词")))
+                        .when(q.audio_realtime(), |d| d.child(badge(tr("上下文增强")))),
                 ),
             );
         }
         body = body.child(
             setting(
                 cx,
-                "语言提示",
-                "留空自动检测。可填写语言代码，例如 zh、en，多种语言用英文逗号分隔。",
+                tr("语言提示"),
+                tr("留空自动检测。可填写语言代码，例如 zh、en，多种语言用英文逗号分隔。"),
                 q.needs_space(),
             )
             .child(field(&self.language)),
@@ -538,8 +539,8 @@ impl Form {
         if q.audio_realtime() {
             body = body.child(toggle(
                 cx,
-                "识别历史上下文",
-                "开启后，实时听写会向服务发送最多 3 条近期听写记录作为上下文。测试仅使用示例音频。",
+                tr("识别历史上下文"),
+                tr("开启后，实时听写会向服务发送最多 3 条近期听写记录作为上下文。测试仅使用示例音频。"),
                 o.context,
                 locked,
                 |o, v| o.options.context = v,
@@ -552,7 +553,7 @@ impl Form {
                 [1, 2, 3, 4, 5, 50].map(|n: u32| {
                     (
                         if n == 50 {
-                            "50 - 超级热词".into()
+                            tr("50 - 超级热词").into()
                         } else {
                             n.to_string()
                         },
@@ -568,16 +569,16 @@ impl Form {
                 },
                 cx,
             );
-            body=body.child(setting(cx,"即时热词权重","建议从 4 开始。50 为超级热词，召回更强，也更容易误插入，最多发送 50 个。",true).child(weight))
-                .child(setting(cx,"预编译热词表 ID","可选，填写阿里云 Vocabulary API 创建的列表 ID。用户词典非空时优先使用即时热词。",true).child(field(&self.vocabulary)))
-                .when(o.dictionary&&has_words&&!o.vocabulary.trim().is_empty(),|d|d.child(hint(cx,"用户词典非空，将使用即时热词，预编译热词表 ID 不生效。").text_color(cx.theme().warning).pb_1()));
+            body=body.child(setting(cx,tr("即时热词权重"),tr("建议从 4 开始。50 为超级热词，召回更强，也更容易误插入，最多发送 50 个。"),true).child(weight))
+                .child(setting(cx,tr("预编译热词表 ID"),tr("可选，填写阿里云 Vocabulary API 创建的列表 ID。用户词典非空时优先使用即时热词。"),true).child(field(&self.vocabulary)))
+                .when(o.dictionary&&has_words&&!o.vocabulary.trim().is_empty(),|d|d.child(hint(cx,tr("用户词典非空，将使用即时热词，预编译热词表 ID 不生效。")).text_color(cx.theme().warning).pb_1()));
         }
         if q.audio_realtime() {
             if !asr::message(&o.model) {
                 body = body.child(toggle(
                     cx,
-                    "语义断句",
-                    "由语义判断句尾，可能增加延迟。关闭时使用静音时长断句。",
+                    tr("语义断句"),
+                    tr("由语义判断句尾，可能增加延迟。关闭时使用静音时长断句。"),
                     o.punctuation,
                     locked,
                     |o, v| o.options.punctuation = v,
@@ -587,22 +588,22 @@ impl Form {
                 .child(
                     setting(
                         cx,
-                        "VAD 断句静音阈值（ms）",
-                        "范围 200 到 6000 毫秒，默认 1300。调小出句更快，长停顿也更容易被切开。",
+                        tr("VAD 断句静音阈值（ms）"),
+                        tr("范围 200 到 6000 毫秒，默认 1300。调小出句更快，长停顿也更容易被切开。"),
                         true,
                     )
                     .child(field(&self.silence)),
                 )
                 .child(toggle(
                     cx,
-                    "静音心跳",
-                    "在长时间静音时保持连接。短时热键听写通常无需开启。",
+                    tr("静音心跳"),
+                    tr("在长时间静音时保持连接。短时热键听写通常无需开启。"),
                     o.heartbeat,
                     locked,
                     |o, v| o.options.heartbeat = v,
                 ));
         }
-        group("千问语音识别配置", body)
+        group(tr("千问语音识别配置"), body)
     }
 }
 
@@ -637,8 +638,8 @@ impl Shell {
             .child(
                 setting(
                     cx,
-                    "识别服务",
-                    "选择本地或云端识别服务。测试使用当前配置，输入框在离开时自动保存。",
+                    tr("识别服务"),
+                    tr("选择本地或云端识别服务。测试使用当前配置，输入框在离开时自动保存。"),
                     false,
                 )
                 .child(provider),
@@ -647,7 +648,7 @@ impl Shell {
                 let enabled = other.profile.dictionary;
                 d.child(dictionary(
                     cx,
-                    "按模型能力使用 Lab 用户词典。测试识别不会附带词典。",
+                    tr("按模型能力使用 Lab 用户词典。测试识别不会附带词典。"),
                     other.profile.engine.dictionary_hint(),
                     enabled.unwrap_or(false),
                     locked || enabled.is_none(),
@@ -660,19 +661,19 @@ impl Shell {
             .when(form.service == Service::Qwen, |d| {
                 d.child(dictionary(
                     cx,
-                    "将 Lab 用户词典用于当前识别服务。关闭时也不发送预编译词表 ID。",
-                    "按所选模型使用原生热词参数或提示词。实时、批处理与录音后精修共用此开关。",
+                    tr("将 Lab 用户词典用于当前识别服务。关闭时也不发送预编译词表 ID。"),
+                    tr("按所选模型使用原生热词参数或提示词。实时、批处理与录音后精修共用此开关。"),
                     form.options.dictionary,
                     locked,
                     |o, v| o.options.dictionary = v,
                 ))
             });
-        let test = probe::action("test-asr", "测试识别", form.pending.is_some(), cx)
+        let test = probe::action("test-asr", tr("测试识别"), form.pending.is_some(), cx)
             .disabled(locked)
             .tooltip(if !form.service.local() {
-                "仅向所选服务发送内置示例音频，不打开麦克风"
+                tr("仅向所选服务发送内置示例音频，不打开麦克风")
             } else {
-                "使用内置示例音频测试本地识别，不打开麦克风"
+                tr("使用内置示例音频测试本地识别，不打开麦克风")
             })
             .on_click(cx.listener(|s, _, _, cx| {
                 s.flush_form(cx);
@@ -694,9 +695,9 @@ impl Shell {
                 div()
                     .text_size(px(FONT))
                     .child(if form.playback.is_active() {
-                        "停止播放"
+                        tr("停止播放")
                     } else {
-                        "播放测试语音"
+                        tr("播放测试语音")
                     }),
             )
             .on_click(cx.listener(|s, _, _, cx| {
@@ -707,7 +708,11 @@ impl Shell {
         let header = line()
             .px(px(2.))
             .flex_wrap()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("服务提供方"))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr("服务提供方")),
+            )
             .child(
                 line()
                     .flex_wrap()

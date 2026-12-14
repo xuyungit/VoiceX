@@ -9284,7 +9284,7 @@ dependencies = [
 
 [[package]]
 name = "voicex-gpui"
-version = "0.24.0"
+version = "0.25.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -9316,6 +9316,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "ogg",
  "opusic-c",
+ "png",
  "prost",
  "prost-types",
  "protoc-bin-vendored",

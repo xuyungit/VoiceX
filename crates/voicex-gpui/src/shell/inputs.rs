@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::tr;
 use crate::{
     audio::device::SYSTEM_DEFAULT_UID,
     hotkey,
@@ -177,7 +178,7 @@ fn field(cx: &App, width: f32) -> Div {
 }
 
 impl Shell {
-    fn picker(
+    pub(super) fn picker(
         &self,
         id: &'static str,
         width: f32,
@@ -211,7 +212,7 @@ impl Shell {
             .iter()
             .find(|(_, active, _)| *active)
             .map(|(name, _, _)| name.clone())
-            .unwrap_or_else(|| "选择输入设备".into());
+            .unwrap_or_else(|| tr("选择输入设备").into());
         let bus = self.bus.clone();
         dropdown_frame(cx, width, disabled).child(
             dropdown(cx, id, width, name, disabled).dropdown_menu_with_anchor(
@@ -252,7 +253,7 @@ impl Shell {
                     .disabled(locked),
             )
             .child(
-                self.button("reset-hold", "恢复默认", || {
+                self.button("reset-hold", tr("恢复默认"), || {
                     Event::Inputs(Action::Save(Edit::Hold(
                         voicex_core::settings::AppSettings::default().hold_threshold_ms,
                     )))
@@ -261,7 +262,13 @@ impl Shell {
                 .disabled(locked),
             );
         panel(cx).child(
-            setting(cx, "长按阈值", "按住超过该时长后，松键即结束听写。", false).child(adjust),
+            setting(
+                cx,
+                tr("长按阈值"),
+                tr("按住超过该时长后，松键即结束听写。"),
+                false,
+            )
+            .child(adjust),
         )
     }
 
@@ -311,7 +318,7 @@ impl Shell {
         let prefs = pane.settings.as_ref().unwrap();
         let capturing = matches!(pane.capture, Some((_, Shortcut::Dictation)));
         let shortcut = if capturing {
-            "请按下热键…".into()
+            tr("请按下热键…").into()
         } else {
             pane.label()
         };
@@ -330,7 +337,11 @@ impl Shell {
             .child(
                 self.button(
                     "capture",
-                    if capturing { "取消" } else { "录制" },
+                    if capturing {
+                        tr("取消")
+                    } else {
+                        tr("录制")
+                    },
                     || Event::Inputs(Action::Capture(Shortcut::Dictation)),
                 )
                 .disabled(locked && !capturing),
@@ -339,7 +350,7 @@ impl Shell {
                 d.child(
                     self.edit(
                         "reset-key",
-                        "恢复默认",
+                        tr("恢复默认"),
                         Edit::Hotkey(Shortcut::Dictation, None),
                     )
                     .ghost()
@@ -352,10 +363,10 @@ impl Shell {
         let legend = div()
             .flex()
             .gap(px(6.))
-            .child(super::overview::pill(cx, "单击", "免按说话", false))
-            .child(super::overview::pill(cx, "长按", "按住说话", false))
+            .child(super::overview::pill(cx, tr("单击"), tr("免按说话"), false))
+            .child(super::overview::pill(cx, tr("长按"), tr("按住说话"), false))
             .when(active, |d| {
-                d.child(super::overview::pill(cx, "双击", "翻译", false))
+                d.child(super::overview::pill(cx, tr("双击"), tr("翻译"), false))
             });
         let trigger = self.picker(
             "double-tap",
@@ -363,15 +374,15 @@ impl Shell {
             gpui_kit::Anchor::TopRight,
             locked || !timing.translation,
             vec![
-                ("双击热键".into(), on, Edit::DoubleTap(true)),
-                ("关闭".into(), !on, Edit::DoubleTap(false)),
+                (tr("双击热键").into(), on, Edit::DoubleTap(true)),
+                (tr("关闭").into(), !on, Edit::DoubleTap(false)),
             ],
             cx,
         );
         let note = if !timing.translation {
-            Some("请先在 LLM 设置中开启翻译模式")
+            Some(tr("请先在 LLM 设置中开启翻译模式"))
         } else if active && !prefs.polish.configured() {
-            Some("请先配置模型和密钥")
+            Some(tr("请先配置模型和密钥"))
         } else {
             None
         };
@@ -381,8 +392,8 @@ impl Shell {
                 row_base(cx, false)
                     .child(label(
                         cx,
-                        "录音热键",
-                        "单击开始听写，再次单击结束。长按时松开结束。",
+                        tr("录音热键"),
+                        tr("单击开始听写，再次单击结束。长按时松开结束。"),
                     ))
                     .child(controls),
             )
@@ -394,7 +405,11 @@ impl Shell {
                             .items_center()
                             .gap(px(6.))
                             .flex_wrap()
-                            .child(label(cx, "翻译触发方式", "双击热键，说完直接翻译。"))
+                            .child(label(
+                                cx,
+                                tr("翻译触发方式"),
+                                tr("双击热键，说完直接翻译。"),
+                            ))
                             .when_some(note, |d, n| d.child(hint(cx, n).text_size(px(11.)))),
                     )
                     .child(trigger),
@@ -403,8 +418,8 @@ impl Shell {
                 row_base(cx, true)
                     .child(label(
                         cx,
-                        "双击时间窗口",
-                        "两次按键之间允许的最长间隔为 250 至 700 毫秒。双击常被漏判就调大。",
+                        tr("双击时间窗口"),
+                        tr("两次按键之间允许的最长间隔为 250 至 700 毫秒。双击常被漏判就调大。"),
                     ))
                     .child(double),
             );
@@ -416,7 +431,7 @@ impl Shell {
             .child(
                 line()
                     .px(px(2.))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("热键"))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(tr("热键")))
                     .child(legend),
             )
             .child(body)
@@ -432,25 +447,31 @@ impl Shell {
             locked,
             vec![
                 (
-                    "剪贴板粘贴".into(),
+                    tr("剪贴板粘贴").into(),
                     mode == Pasteboard,
                     Edit::Injection(Pasteboard),
                 ),
-                ("模拟键入".into(), mode == Typing, Edit::Injection(Typing)),
+                (
+                    tr("模拟键入").into(),
+                    mode == Typing,
+                    Edit::Injection(Typing),
+                ),
             ],
             cx,
         );
         group(
-            "文字注入",
-            panel(cx).child(
-                row_base(cx, false)
-                    .child(label(
-                        cx,
-                        "注入方式",
-                        "剪贴板粘贴最快，但会临时覆盖你的剪贴板。模拟键入不会修改剪贴板。",
-                    ))
-                    .child(picker),
-            ),
+            tr("文字注入"),
+            panel(cx)
+                .child(
+                    row_base(cx, false)
+                        .child(label(
+                            cx,
+                            tr("注入方式"),
+                            tr("剪贴板粘贴最快，但会临时覆盖你的剪贴板。模拟键入不会修改剪贴板。"),
+                        ))
+                        .child(picker),
+                )
+                .child(self.app_overrides(locked, cx)),
         )
     }
 
@@ -469,9 +490,9 @@ impl Shell {
             .iter()
             .map(|device| {
                 let name = if device.is_default {
-                    "跟随系统".into()
+                    tr("跟随系统").into()
                 } else {
-                    device.name.replace(" (Current Default)", "（默认）")
+                    device.name.replace(" (Current Default)", tr("（默认）"))
                 };
                 (
                     name,
@@ -492,7 +513,7 @@ impl Shell {
         let bus = self.bus.clone();
         let sound = Switch::new("ready-sound")
             .checked(prefs.ready_sound)
-            .accessibility_label("开始录音提示音")
+            .accessibility_label(tr("开始录音提示音"))
             .disabled(locked)
             .on_change(move |on, _, _| {
                 let _ = bus.try_send(Event::Inputs(Action::Save(Edit::ReadySound(*on))));
@@ -514,9 +535,9 @@ impl Shell {
             .button(
                 "test-input",
                 if testing {
-                    "停止测试"
+                    tr("停止测试")
                 } else {
-                    "测试电平"
+                    tr("测试电平")
                 },
                 || Event::Inputs(Action::Test),
             )
@@ -524,15 +545,15 @@ impl Shell {
         let refresh = self
             .button("refresh", "", || Event::Inputs(Action::Refresh))
             .icon(gpui_kit::component::IconName::RefreshCw)
-            .tooltip("刷新设备")
+            .tooltip(tr("刷新设备"))
             .ghost()
             .disabled(locked || p.devices.is_none());
         let body = panel(cx)
             .child(
                 setting(
                     cx,
-                    "输入设备",
-                    "选择听写使用的麦克风，系统默认会跟随系统输入。",
+                    tr("输入设备"),
+                    tr("选择听写使用的麦克风，系统默认会跟随系统输入。"),
                     false,
                 )
                 .child(
@@ -545,22 +566,22 @@ impl Shell {
                 ),
             )
             .when(p.devices.is_none(), |d| {
-                d.child(hint(cx, "正在获取输入设备…"))
+                d.child(hint(cx, tr("正在获取输入设备…")))
             })
             .when(p.devices.is_some() && devices.len() <= 1, |d| {
-                d.child(hint(cx, "未检测到麦克风，请连接设备后刷新。"))
+                d.child(hint(cx, tr("未检测到麦克风，请连接设备后刷新。")))
             })
             .when(devices.len() > 1 && missing, |d| {
                 d.child(hint(
                     cx,
-                    "指定设备当前不可用，将按原版规则使用系统默认设备。",
+                    tr("指定设备当前不可用，将按原版规则使用系统默认设备。"),
                 ))
             })
             .child(
                 setting(
                     cx,
-                    "音量电平",
-                    "测试当前输入设备的信号，不保存录音或发送给识别服务。",
+                    tr("音量电平"),
+                    tr("测试当前输入设备的信号，不保存录音或发送给识别服务。"),
                     true,
                 )
                 .child(levels)
@@ -570,8 +591,8 @@ impl Shell {
                 row_base(cx, true)
                     .child(label(
                         cx,
-                        "开始录音提示音",
-                        "麦克风就绪可开始说话时播放一声柔和提示音。",
+                        tr("开始录音提示音"),
+                        tr("麦克风就绪可开始说话时播放一声柔和提示音。"),
                     ))
                     .child(sound),
             )
@@ -579,16 +600,16 @@ impl Shell {
                 row_base(cx, true)
                     .child(label(
                         cx,
-                        "最长录音时长",
-                        "测试阶段限制为 1 分钟，倒计时结束后自动停止录音。",
+                        tr("最长录音时长"),
+                        tr("测试阶段限制为 1 分钟，倒计时结束后自动停止录音。"),
                     ))
                     .child(
                         field(cx, 140.)
-                            .child(format!("{} 分钟", prefs.timing.seconds / 60))
-                            .child(hint(cx, "测试")),
+                            .child(tr_format!("{} 分钟", "{} min", prefs.timing.seconds / 60))
+                            .child(hint(cx, tr("测试"))),
                     ),
             );
-        group("录音", body)
+        group(tr("录音"), body)
     }
 }
 

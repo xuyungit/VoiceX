@@ -1,5 +1,6 @@
 //! Lab adapter for the shared recognition clients. No app handle,
 //! audio device or database is held by the network task.
+use crate::i18n::tr;
 use crate::{Bus, Event, dictation::Job, runtime, trace};
 use crossbeam_channel::Sender;
 use tokio::sync::mpsc;
@@ -7,7 +8,56 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 use voicex_core::{local_asr::Audio, settings::AppSettings};
 pub mod batch;
 fn display_error(provider: AsrProviderType, reason: &str) -> String {
-    AsrFailure::from_raw_reason(provider, AsrPhase::Finalizing, reason).display_message
+    failure_text(AsrFailure::from_raw_reason(
+        provider,
+        AsrPhase::Finalizing,
+        reason,
+    ))
+}
+// Keep the shared classifier and expose only the safe failure category.
+fn failure_text(failure: AsrFailure) -> String {
+    if !crate::i18n::english() {
+        return failure.display_message;
+    }
+    let provider = match failure.provider {
+        AsrProviderType::Baidu => "Baidu ASR",
+        AsrProviderType::Tencent => "Tencent Cloud ASR",
+        provider => provider.display_name(),
+    };
+    let connecting = matches!(failure.phase, AsrPhase::Connect | AsrPhase::Handshake);
+    let detail = if failure.display_message.starts_with("系统代理") {
+        "Check your system proxy settings and authentication."
+    } else {
+        match failure.kind {
+            AsrFailureKind::Auth => {
+                "Authentication failed. Check your API key and account settings."
+            }
+            AsrFailureKind::Config => "Invalid configuration. Check your settings.",
+            AsrFailureKind::RateLimited => "Too many requests. Try again later.",
+            AsrFailureKind::AudioLimitExceeded => "Recording exceeds the size or duration limit.",
+            AsrFailureKind::AudioFile => {
+                "Cannot process the recording. Check file access and format."
+            }
+            AsrFailureKind::EmptyResult => {
+                "No speech detected. Check the recording or try another model."
+            }
+            AsrFailureKind::FinalTranscriptTimeout => {
+                "No final transcript received. Retry or switch models."
+            }
+            AsrFailureKind::ProviderUnavailable if connecting => {
+                "Service unavailable. Recognition could not start."
+            }
+            AsrFailureKind::ProviderUnavailable => "Service unavailable. Recognition stopped.",
+            AsrFailureKind::NetworkTransient if connecting => {
+                "Connection failed. Recognition could not start."
+            }
+            AsrFailureKind::NetworkTransient => "Connection lost. Recognition stopped.",
+            AsrFailureKind::Protocol => "Invalid response. Try again later.",
+            AsrFailureKind::Unsupported => "Recognition mode unavailable.",
+            AsrFailureKind::Unknown => "Recognition failed. Try again later.",
+        }
+    };
+    format!("{provider} · {detail}")
 }
 pub mod local;
 pub mod providers;
@@ -20,7 +70,6 @@ mod chunker;
 include!("../../../src-tauri/src/asr/shared.rs");
 #[cfg(test)]
 use config::{ElevenLabsRecognitionMode, PostRecordingBatchRefineMode, QwenRecognitionMode};
-#[cfg(test)]
 use protocol::AsrFailureKind;
 const RESOURCE_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../src-tauri");
 use crate::runtime::spawn;
@@ -66,9 +115,9 @@ impl Region {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Beijing => "北京 - 中国内地",
-            Self::Singapore => "新加坡 - 国际",
-            Self::Custom => "自定义地址",
+            Self::Beijing => tr("北京 - 中国内地"),
+            Self::Singapore => tr("新加坡 - 国际"),
+            Self::Custom => tr("自定义地址"),
         }
     }
     pub fn url(self) -> &'static str {
@@ -90,9 +139,9 @@ pub enum Mode {
 impl Mode {
     pub fn title(self) -> &'static str {
         match self {
-            Self::Realtime => "千问实时",
-            Self::Refine => "千问实时 + 精修",
-            Self::Batch => "千问批处理",
+            Self::Realtime => tr("千问实时"),
+            Self::Refine => tr("千问实时 + 精修"),
+            Self::Batch => tr("千问批处理"),
         }
     }
 }
@@ -168,8 +217,8 @@ impl Service {
         match self {
             Self::Local => Engine::Transcribe.label(),
             Self::Provider(e) => e.label(),
-            Self::Qwen => "Qwen Realtime ASR (通义千问)",
-            Self::Volcengine => "Volcengine Doubao (豆包)",
+            Self::Qwen => tr("Qwen Realtime ASR (通义千问)"),
+            Self::Volcengine => tr("Volcengine Doubao (豆包)"),
         }
     }
 }
@@ -277,9 +326,11 @@ impl Route {
             Self::Local => Service::Local.label(),
             Self::Provider(e, _) => e.label(),
             Self::Qwen(mode) => mode.title(),
-            Self::Volcengine(AsrPipelineMode::Realtime) => "火山引擎实时",
-            Self::Volcengine(AsrPipelineMode::RealtimeWithFinalPass) => "火山引擎实时 + 原生双阶段",
-            Self::Volcengine(AsrPipelineMode::Batch) => "火山引擎整段识别",
+            Self::Volcengine(AsrPipelineMode::Realtime) => tr("火山引擎实时"),
+            Self::Volcengine(AsrPipelineMode::RealtimeWithFinalPass) => {
+                tr("火山引擎实时 + 原生双阶段")
+            }
+            Self::Volcengine(AsrPipelineMode::Batch) => tr("火山引擎整段识别"),
         }
     }
 }
@@ -378,32 +429,32 @@ impl Qwen {
     pub fn endpoints(&self) -> Result<Vec<(&'static str, String)>, String> {
         let base = self.endpoint();
         if self.region == Region::Custom && !custom_endpoint(&base) {
-            return Err("请填写完整的 wss:// 服务地址和路径，凭证请单独填写。".into());
+            return Err(tr("请填写完整的 wss:// 服务地址和路径，凭证请单独填写。").into());
         }
         let mut list = Vec::new();
         let workspace = self.workspace.trim();
         let invalid =
-            |_: AsrError| "请填写百炼业务空间 ID，只能包含英文、数字和连字符。".to_owned();
+            |_: AsrError| tr("请填写百炼业务空间 ID，只能包含英文、数字和连字符。").to_owned();
         if self.mode != Mode::Batch {
             if !realtime_models().any(|m| m == self.options.model) {
-                return Err("请选择千问实时识别模型".into());
+                return Err(tr("请选择千问实时识别模型").into());
             }
             let url = if self.audio_realtime() {
                 funasr_client::qwen_inference_ws_url(&base, workspace).map_err(invalid)?
             } else {
                 qwen_client::build_ws_url(&base, &self.options.model)
             };
-            list.push(("实时识别", url));
+            list.push((tr("实时识别"), url));
         }
         if self.mode != Mode::Realtime {
             if !batch_models().any(|m| m == self.batch_model) {
-                return Err("请选择千问批处理模型".into());
+                return Err(tr("请选择千问批处理模型").into());
             }
             list.push((
                 if self.mode == Mode::Batch {
-                    "批量识别"
+                    tr("批量识别")
                 } else {
-                    "录后精修"
+                    tr("录后精修")
                 },
                 qwen_batch::qwen_batch_endpoint(&base, self.audio_batch().then_some(workspace))
                     .map_err(invalid)?,
@@ -420,7 +471,7 @@ pub fn select(s: &mut AppSettings, change: Option<Qwen>) -> Result<(), String> {
     change.endpoints()?;
     let endpoint = change.endpoint();
     if change.audio_realtime() && !(200..=6000).contains(&change.options.silence) {
-        return Err("断句静音时长需在 200 到 6000 毫秒之间".into());
+        return Err(tr("断句静音时长需在 200 到 6000 毫秒之间").into());
     }
     let same_origin = if change.region == Region::Custom {
         s.qwen_asr_ws_url == endpoint
@@ -430,11 +481,15 @@ pub fn select(s: &mut AppSettings, change: Option<Qwen>) -> Result<(), String> {
     let key = change.key.trim();
     if key.is_empty() {
         if !same_origin || s.qwen_asr_api_key.trim().is_empty() {
-            return Err(format!("请填写百炼{}的 ASR API Key", change.region.title()));
+            return Err(tr_format!(
+                "请填写百炼{}的 ASR API Key",
+                "Enter the ASR API key for Model Studio {}",
+                change.region.title()
+            ));
         }
     } else {
         if !key.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err("识别 Key 中含有空格或非英文字符".into());
+            return Err(tr("识别 Key 中含有空格或非英文字符").into());
         }
         s.qwen_asr_api_key = key.into();
     }
@@ -528,7 +583,7 @@ impl Feed {
         match self.tx.try_send(bytes) {
             Ok(()) => Ok(()),
             Err(mpsc::error::TrySendError::Full(_)) => {
-                anyhow::bail!("识别服务连接过慢，已停止录音，请重试")
+                anyhow::bail!("{}", tr("识别服务连接过慢，已停止录音，请重试"))
             }
             // A server error is already on the way to the UI. Preserve its reason.
             Err(mpsc::error::TrySendError::Closed(_)) => Ok(()),
@@ -553,7 +608,7 @@ impl Feed {
         // writer send session.finish and the reader publish StreamDone.
         let ms = self.frames * 1000 / i64::from(self.rate);
         bus.try_send(Event::StreamClosed(id, ms, self.recording))
-            .map_err(|_| anyhow::anyhow!("会话已退出"))
+            .map_err(|_| anyhow::anyhow!("{}", tr("会话已退出")))
     }
 }
 
@@ -582,13 +637,16 @@ impl Connection {
                 && self.route == route
                 && (route.service() != Service::Qwen || has_key)
         }) else {
-            let _ = bus.try_send(Event::Failed(self.id, "请检查实时识别配置和凭证".into()));
+            let _ = bus.try_send(Event::Failed(
+                self.id,
+                tr("请检查实时识别配置和凭证").into(),
+            ));
             return;
         };
         if matches!(self.route, Route::Provider(..))
             && let Err(failure) = AsrConfig::from(s).validate_for_recognition(AsrPhase::Connect)
         {
-            let _ = bus.try_send(Event::Failed(self.id, failure.display_message));
+            let _ = bus.try_send(Event::Failed(self.id, failure_text(failure)));
             return;
         }
         let config = Realtime::new(s, db);
@@ -629,14 +687,14 @@ impl Connection {
         let event = match (result, final_text) {
             (Ok(()), Some(text)) if !text.trim().is_empty() => Event::StreamDone(id, text, model),
             (Ok(()), _) if route.refine() => Event::StreamDone(id, String::new(), model),
-            (Ok(()), _) => Event::Failed(id, "没有检测到语音，请重试".into()),
+            (Ok(()), _) => Event::Failed(id, tr("没有检测到语音，请重试").into()),
             (Err(err), _) => {
                 let failure = AsrFailure::from_error(provider, &err);
                 trace::mark(
                     id,
                     format!("stream_failure {:?} {:?}", failure.phase, failure.kind),
                 );
-                Event::Failed(id, failure.display_message)
+                Event::Failed(id, failure_text(failure))
             }
         };
         let _ = bus.try_send(event);

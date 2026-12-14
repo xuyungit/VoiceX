@@ -1473,7 +1473,7 @@ fn decode_settings(mut raw: serde_json::Value) -> serde_json::Result<AppSettings
 }
 
 /// A sync write must never replace unreadable settings (including local credentials) with defaults.
-pub(crate) fn read_settings_for_update(conn: &Connection) -> Result<AppSettings, StorageError> {
+pub fn read_settings_for_update(conn: &Connection) -> Result<AppSettings, StorageError> {
     let Some(json) = get_user_config_value_in(conn, "app_settings")? else {
         return Ok(AppSettings::default());
     };
@@ -1491,7 +1491,7 @@ pub(crate) fn write_settings_in(
     set_user_config_value_in(conn, "app_settings", &payload)
 }
 
-pub(crate) fn get_user_config_value_in(
+pub fn get_user_config_value_in(
     conn: &Connection,
     key: &str,
 ) -> Result<Option<String>, StorageError> {
@@ -1504,7 +1504,7 @@ pub(crate) fn get_user_config_value_in(
     .map_err(StorageError::from)
 }
 
-pub(crate) fn set_user_config_value_in(
+pub fn set_user_config_value_in(
     conn: &Connection,
     key: &str,
     value: &str,
@@ -1519,7 +1519,7 @@ pub(crate) fn set_user_config_value_in(
 
 /// Table, column and definition are schema constants, never user data.
 /// Match SQLite's case-insensitive identifiers without hiding inspection errors.
-pub(crate) fn ensure_column(
+pub fn ensure_column(
     conn: &Connection,
     table: &str,
     column: &str,

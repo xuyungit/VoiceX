@@ -3,6 +3,7 @@ use super::{
     inputs::{self, group, hint, input, line, panel, selection_sized, setting},
     *,
 };
+use crate::i18n::tr;
 use crate::inputs::TextRules;
 use gpui_kit::{
     Entity,
@@ -64,8 +65,8 @@ impl Row {
     fn new(rule: ReplacementRule, w: &mut Window, cx: &mut Context<Shell>) -> Self {
         Self {
             id: rule.id,
-            keyword: editor(&rule.keyword, w, cx, |i| i.placeholder("关键词")),
-            replacement: editor(&rule.replacement, w, cx, |i| i.placeholder("替换内容")),
+            keyword: editor(&rule.keyword, w, cx, |i| i.placeholder(tr("关键词"))),
+            replacement: editor(&rule.replacement, w, cx, |i| i.placeholder(tr("替换内容"))),
             mode: rule.match_mode,
             enabled: rule.enabled,
         }
@@ -127,13 +128,13 @@ impl Form {
         let mut body = panel(cx).child(
             setting(
                 cx,
-                "去掉句尾标点",
-                "去掉短句结尾的句号、问号等标点。",
+                tr("去掉句尾标点"),
+                tr("去掉短句结尾的句号、问号等标点。"),
                 false,
             )
             .child(toggle(
                 "trailing-punctuation",
-                "去掉句尾标点",
+                tr("去掉句尾标点"),
                 self.trailing,
                 |f, v| f.trailing = v,
             )),
@@ -142,15 +143,15 @@ impl Form {
             body = body.child(
                 setting(
                     cx,
-                    "短句阈值（字符数）",
-                    "不计句尾标点，字符数不超过此值时去除标点。",
+                    tr("短句阈值（字符数）"),
+                    tr("不计句尾标点，字符数不超过此值时去除标点。"),
                     true,
                 )
                 .child(
                     div().w(px(120.)).child(
                         NumberInput::new(&self.threshold)
                             .disabled(locked)
-                            .accessibility_label("短句阈值")
+                            .accessibility_label(tr("短句阈值"))
                             .text_size(px(inputs::FONT))
                             .h(px(28.)),
                     ),
@@ -158,17 +159,17 @@ impl Form {
             );
         }
         group(
-            "文本格式",
+            tr("文本格式"),
             body.child(
                 setting(
                     cx,
-                    "删除多余空行",
-                    "删除语音录入结果中的空白行，保留段落和列表的换行。",
+                    tr("删除多余空行"),
+                    tr("删除语音录入结果中的空白行，保留段落和列表的换行。"),
                     true,
                 )
                 .child(toggle(
                     "blank-lines",
-                    "删除多余空行",
+                    tr("删除多余空行"),
                     self.blank_lines,
                     |f, v| f.blank_lines = v,
                 )),
@@ -184,7 +185,7 @@ impl Form {
             .text_color(cx.theme().primary)
             .bg(cx.theme().primary.opacity(0.12))
             .icon(Icon::new(IconName::Plus).small())
-            .label("新增规则")
+            .label(tr("新增规则"))
             .on_click(cx.listener(|s, _, w, cx| {
                 if let Some(f) = &mut s.rules {
                     let row = Row::new(
@@ -205,7 +206,7 @@ impl Form {
             }));
         let header = line()
             .child(
-                inputs::label(cx, "关键词替换", "根据预设规则自动替换文本内容")
+                inputs::label(cx, tr("关键词替换"), tr("根据预设规则自动替换文本内容"))
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .child(
@@ -214,7 +215,7 @@ impl Form {
                     .items_center()
                     .gap_2()
                     .child(
-                        hint(cx, format!("{active} 条生效"))
+                        hint(cx, tr_format!("{active} 条生效", "{active} enabled"))
                             .px_2()
                             .py(px(2.))
                             .rounded_full()
@@ -229,14 +230,14 @@ impl Form {
         let columns = || div().flex().items_center().gap(px(8.));
         let field = || div().flex_1().min_w_0();
         if self.rows.is_empty() {
-            body = body.child(hint(cx, "尚未定义替换规则。").py_6().text_center());
+            body = body.child(hint(cx, tr("尚未定义替换规则。")).py_6().text_center());
         } else {
             body = body.child(
                 columns()
                     .pt_2()
-                    .child(field().child(hint(cx, "如果输出是")))
+                    .child(field().child(hint(cx, tr("如果输出是"))))
                     .child(div().w(px(16.)))
-                    .child(field().child(hint(cx, "替换为")))
+                    .child(field().child(hint(cx, tr("替换为"))))
                     .child(div().w(px(MODE_WIDTH + SWITCH_WIDTH + TRASH_WIDTH + 16.))),
             );
         }
@@ -247,7 +248,7 @@ impl Form {
                 locked,
                 MODES
                     .into_iter()
-                    .map(|(v, label)| (label.to_owned(), (row.id.clone(), v.to_string()))),
+                    .map(|(v, label)| (tr(label).to_owned(), (row.id.clone(), v.to_string()))),
                 (row.id.clone(), row.mode.clone()),
                 |s, (id, value), _, _| {
                     if let Some(row) = s
@@ -264,7 +265,7 @@ impl Form {
                 .small()
                 .checked(row.enabled)
                 .disabled(locked)
-                .accessibility_label(format!("启用第 {} 条规则", i + 1))
+                .accessibility_label(tr_format!("启用第 {} 条规则", "Enable rule {}", i + 1))
                 .on_change(cx.listener(move |s, v: &bool, _, cx| {
                     if let Some(f) = &mut s.rules {
                         f.rows[i].enabled = *v;
@@ -276,7 +277,7 @@ impl Form {
                 .ghost()
                 .size(px(TRASH_WIDTH))
                 .icon(Icon::default().data(icons::TRASH).small())
-                .accessibility_label(format!("删除第 {} 条规则", i + 1))
+                .accessibility_label(tr_format!("删除第 {} 条规则", "Delete rule {}", i + 1))
                 .disabled(locked)
                 .text_color(cx.theme().muted_foreground)
                 .on_click(cx.listener(move |s, _, _, cx| {

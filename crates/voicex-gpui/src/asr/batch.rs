@@ -1,6 +1,7 @@
 //! The device is already closed here. Only the originating dictation session
 //! can accept the result and proceed to correction or delivery.
 use super::{AsrFailure, AsrProviderType, Mode, file_request, qwen_batch::QwenBatchConfig};
+use crate::i18n::tr;
 use crate::{Bus, Event, runtime, trace};
 use voicex_core::{
     local_asr::{Audio, Cancel},
@@ -60,7 +61,7 @@ pub(super) async fn transcribe(
     config
         .transcribe(&reqwest::Client::new(), filename, mime, bytes)
         .await
-        .map_err(|err| AsrFailure::from_error(AsrProviderType::Qwen, &err).display_message)
+        .map_err(|err| super::failure_text(AsrFailure::from_error(AsrProviderType::Qwen, &err)))
 }
 impl Request {
     pub fn start(
@@ -71,7 +72,7 @@ impl Request {
     ) {
         use super::Route;
         let Some(s) = settings else {
-            let _ = bus.try_send(Event::Failed(self.id, "无法读取识别配置".into()));
+            let _ = bus.try_send(Event::Failed(self.id, tr("无法读取识别配置").into()));
             return;
         };
         if let Err(e) = super::providers::validate_shared_key(s) {
@@ -80,7 +81,10 @@ impl Request {
         }
         let (route, _, _, _, has_key) = Route::resolve(s);
         if route != self.route || self.route.refine() != self.realtime.is_some() {
-            let _ = bus.try_send(Event::Failed(self.id, "识别设置已改变，请重新听写".into()));
+            let _ = bus.try_send(Event::Failed(
+                self.id,
+                tr("识别设置已改变，请重新听写").into(),
+            ));
             return;
         }
         match self.route {
@@ -111,7 +115,7 @@ impl Request {
             }
             Route::Qwen(Mode::Batch | Mode::Refine) if has_key => {}
             _ => {
-                let _ = bus.try_send(Event::Failed(self.id, "请检查批处理配置和凭证".into()));
+                let _ = bus.try_send(Event::Failed(self.id, tr("请检查批处理配置和凭证").into()));
                 return;
             }
         }
@@ -135,7 +139,7 @@ impl Request {
         let first = ModelName::initial_asr_model(&config).unwrap_or_default();
         let provider = config.provider_type;
         if let Err(e) = config.validate_for_recognition(super::AsrPhase::Finalizing) {
-            return Some(Event::Failed(id, e.display_message));
+            return Some(Event::Failed(id, super::failure_text(e)));
         }
 
         let task = async {
@@ -158,12 +162,12 @@ impl Request {
             failure => {
                 if let Some(text) = self.realtime.filter(|t| !t.trim().is_empty()) {
                     trace::mark(id, "refine_failed");
-                    (text, first, Some("精修失败，已使用实时识别结果"))
+                    (text, first, Some(tr("精修失败，已使用实时识别结果")))
                 } else {
                     let message = failure
                         .err()
                         .map(|e| super::display_error(provider, &e))
-                        .unwrap_or_else(|| "没有检测到语音，请重试".into());
+                        .unwrap_or_else(|| tr("没有检测到语音，请重试").into());
                     return Some(Event::Failed(id, message));
                 }
             }
@@ -210,7 +214,7 @@ impl Request {
                     notice: None,
                 },
             ),
-            Ok(_) => Event::Failed(id, "没有检测到语音，请重试".into()),
+            Ok(_) => Event::Failed(id, tr("没有检测到语音，请重试").into()),
             Err(e) => Event::Failed(id, e),
         })
     }
@@ -256,13 +260,13 @@ impl Request {
                 let Some(text) = realtime.filter(|text| !text.trim().is_empty()) else {
                     let message = failure
                         .err()
-                        .unwrap_or_else(|| "没有检测到语音，请重试".into());
+                        .unwrap_or_else(|| tr("没有检测到语音，请重试").into());
                     return Some(Event::Failed(id, message));
                 };
                 let notice = if failure.is_ok() {
-                    "Qwen 精修未识别到有效语音，已保留实时结果。"
+                    tr("Qwen 精修未识别到有效语音，已保留实时结果。")
                 } else {
-                    "Qwen 精修失败，已保留实时结果"
+                    tr("Qwen 精修失败，已保留实时结果")
                 };
                 trace::mark(id, "refine_kept_realtime");
                 (text, realtime_model, Some(notice))

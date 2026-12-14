@@ -1,6 +1,7 @@
 //! Searchable voice choices. Only voice IDs are persisted. The ordinary
 //! language filter is local to the page and never changes the translation.
 use super::*;
+use crate::i18n::tr;
 use crate::{
     inputs::{Action, Edit},
     reading::{Engine, Preferences},
@@ -52,7 +53,7 @@ pub(super) fn language(code: &str) -> (&str, &str, usize) {
         .languages
         .get(code)
         .copied()
-        .unwrap_or((code, "", usize::MAX))
+        .unwrap_or((code, code, usize::MAX))
 }
 
 #[derive(Clone)]
@@ -87,7 +88,13 @@ impl Choice {
         let label = if edge {
             let name = v.name.strip_prefix("Microsoft ").unwrap_or(&v.name);
             let name = name.split(" Online (Natural)").next().unwrap_or(name);
-            let locale = if area.is_empty() {
+            let locale = if crate::i18n::english() {
+                if english.is_empty() {
+                    en.to_owned()
+                } else {
+                    format!("{en} ({english})")
+                }
+            } else if area.is_empty() {
                 zh.to_owned()
             } else {
                 format!("{zh}（{area}）")
@@ -157,9 +164,11 @@ fn options(
         if code == target {
             translated.push(choice.clone());
         } else if v.id == effective {
-            warning = Some(format!(
+            warning = Some(tr_format!(
                 "当前音色「{}」的语言为 {}，与目标语言不一致，读外语可能效果不佳。",
-                v.name, v.language
+                "The current voice “{}” uses {}. Choose a voice matching the target language for better pronunciation.",
+                v.name,
+                v.language
             ));
         }
         if filter.is_empty() || code == filter {
@@ -170,19 +179,23 @@ fn options(
     codes.sort_unstable();
     codes.dedup();
     codes.sort_by_key(|c| language(c).2);
-    let mut languages = vec![Choice::new("", "全部语言", "")];
+    let mut languages = vec![Choice::new("", tr("全部语言"), "")];
     languages.extend(codes.iter().map(|c| {
         let (zh, en, _) = language(c);
-        Choice::new(c, zh, en)
+        if crate::i18n::english() {
+            Choice::new(c, en, zh)
+        } else {
+            Choice::new(c, zh, en)
+        }
     }));
     if edge {
         let key = |v: &Choice| (v.order, v.label.clone());
         normal.sort_by_key(key);
         translated.sort_by_key(key);
     } else {
-        normal.insert(0, Choice::new("", "系统默认（Siri）", ""));
+        normal.insert(0, Choice::new("", tr("系统默认（Siri）"), ""));
         if effective.is_empty() {
-            warning=Some("系统默认音色跟随 macOS「朗读内容」的语言设置，建议为翻译朗读单独选择目标语言音色。".into());
+            warning=Some(tr("系统默认音色跟随 macOS「朗读内容」的语言设置，建议为翻译朗读单独选择目标语言音色。").into());
         }
     }
     if !ordinary.is_empty() && !has_current && filter.is_empty() {
@@ -194,7 +207,7 @@ fn options(
             explicit.unwrap_or_else(|| Choice::new(override_id, override_id, "")),
         );
     }
-    translated.insert(0, Choice::new("", "沿用朗读音色", ""));
+    translated.insert(0, Choice::new("", tr("沿用朗读音色"), ""));
     Options {
         languages,
         normal,
@@ -292,15 +305,15 @@ impl Pickers {
                 .text_size(px(inputs::FONT))
                 .id("voice-language")
                 .disabled(locked)
-                .search_placeholder("搜索语言")
-                .accessibility_label("音色语言"),
+                .search_placeholder(tr("搜索语言"))
+                .accessibility_label(tr("音色语言")),
         )
     }
     pub fn voice(&self, translate: bool, locked: bool) -> impl IntoElement + use<> {
         let (state, id, label) = if translate {
-            (&self.translated, "translated-voice", "翻译朗读音色")
+            (&self.translated, "translated-voice", tr("翻译朗读音色"))
         } else {
-            (&self.normal, "reading-voice", "音色")
+            (&self.normal, "reading-voice", tr("音色"))
         };
         div()
             .w(px(if translate {
@@ -314,7 +327,7 @@ impl Pickers {
                     .text_size(px(inputs::FONT))
                     .id(id)
                     .disabled(locked)
-                    .search_placeholder("搜索语言、音色名称或 ID")
+                    .search_placeholder(tr("搜索语言、音色名称或 ID"))
                     .placeholder(self.current.clone())
                     .accessibility_label(label)
                     .menu_width(px(314.)),

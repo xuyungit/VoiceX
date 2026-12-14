@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use std::time::Instant;
 
 use crate::audio::meter::MeterSnapshot;
@@ -190,7 +191,7 @@ impl HudSharedState {
     pub fn raw_display_text(&self) -> String {
         if self.mode == HudMode::Error {
             return if self.error_message.is_empty() {
-                "连接失败".into()
+                tr("连接失败").into()
             } else {
                 self.error_message.clone()
             };
@@ -221,14 +222,14 @@ impl HudSharedState {
         }
         match self.mode {
             HudMode::ReadingPrepare => match (self.reading_kind, self.reading_source) {
-                (ReadingKind::Translate, ReadingSource::Clipboard) => "翻译剪贴板".into(),
-                (ReadingKind::Translate, ReadingSource::Selection) => "翻译朗读".into(),
-                (_, ReadingSource::Clipboard) => "朗读剪贴板".into(),
-                _ => "正在准备朗读…".into(),
+                (ReadingKind::Translate, ReadingSource::Clipboard) => tr("翻译剪贴板").into(),
+                (ReadingKind::Translate, ReadingSource::Selection) => tr("翻译朗读").into(),
+                (_, ReadingSource::Clipboard) => tr("朗读剪贴板").into(),
+                _ => tr("正在准备朗读…").into(),
             },
             HudMode::ReadingTranslate => match self.reading_kind {
-                ReadingKind::Translate => "正在翻译…".into(),
-                _ => "正在整理文本…".into(),
+                ReadingKind::Translate => tr("正在翻译…").into(),
+                _ => tr("正在整理文本…").into(),
             },
             _ => String::new(),
         }
@@ -236,14 +237,18 @@ impl HudSharedState {
 
     pub fn summary_label(&self) -> String {
         let base = match self.summary_phase.as_str() {
-            "short" => "短文直接读".to_string(),
-            "summarizing" => "正在生成概要…".to_string(),
-            "extracting" => format!("正在提取要点{}", self.summary_progress),
-            "merging" => "正在合并概要…".to_string(),
-            _ => "概要朗读".to_string(),
+            "short" => tr("短文直接读").to_string(),
+            "summarizing" => tr("正在生成概要…").to_string(),
+            "extracting" => tr_format!(
+                "正在提取要点{}",
+                "Extracting key points{}",
+                self.summary_progress
+            ),
+            "merging" => tr("正在合并概要…").to_string(),
+            _ => tr("概要朗读").to_string(),
         };
         if self.reading_source == ReadingSource::Clipboard {
-            format!("{base} · 剪贴板")
+            tr_format!("{base} · 剪贴板", "{base} · Clipboard")
         } else {
             base
         }
@@ -257,17 +262,17 @@ impl HudSharedState {
             ReadingKind::Summary => Some((self.summary_label(), false)),
             ReadingKind::Translate => {
                 let text = if self.reading_source == ReadingSource::Clipboard {
-                    "翻译剪贴板"
+                    tr("翻译剪贴板")
                 } else {
-                    "翻译朗读"
+                    tr("翻译朗读")
                 };
                 Some((text.into(), true))
             }
             ReadingKind::Read => {
                 let text = if self.reading_source == ReadingSource::Clipboard {
-                    "朗读剪贴板"
+                    tr("朗读剪贴板")
                 } else {
-                    "朗读"
+                    tr("朗读")
                 };
                 Some((text.into(), false))
             }

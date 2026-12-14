@@ -1,5 +1,6 @@
 //! Map Lab edits into the legacy settings fields. Saved keys never enter the UI.
 use super::{custom_endpoint, provider::AsrPipelineMode};
+use crate::i18n::tr;
 use voicex_core::settings::AppSettings;
 
 pub const ASYNC: &str = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async";
@@ -59,14 +60,19 @@ fn duration(raw: &str, name: &str, max: u32) -> Result<Option<u32>, String> {
         .ok()
         .filter(|n| *n <= max)
         .map(Some)
-        .ok_or_else(|| format!("{name}须为 0 到 {max} 之间的整数，留空使用服务默认值"))
+        .ok_or_else(|| {
+            tr_format!(
+                "{name}须为 0 到 {max} 之间的整数，留空使用服务默认值",
+                "Enter a whole number from 0 to {max} for {name}, or leave blank for the default"
+            )
+        })
 }
 
 impl Draft {
     pub fn apply(self, s: &mut AppSettings) -> Result<(), String> {
         let url = self.url.trim();
         if !custom_endpoint(url) {
-            return Err("请填写完整的火山引擎 wss 地址，不含凭证、查询参数或片段".into());
+            return Err(tr("请填写完整的火山引擎 wss 地址，不含凭证、查询参数或片段").into());
         }
         let same = same_destination(&s.asr_ws_url, url);
         let credentials = |raw: &str, stored: &str, label: &str| {
@@ -76,15 +82,18 @@ impl Draft {
                 raw.trim()
             };
             if value.is_empty() || !value.bytes().all(|b| b.is_ascii_graphic()) {
-                return Err(format!("请填写有效的火山引擎 {label}"));
+                return Err(tr_format!(
+                    "请填写有效的火山引擎 {label}",
+                    "Enter a valid Volcengine {label}"
+                ));
             }
             Ok(value.to_string())
         };
         let app = credentials(&self.app, &s.asr_app_key, "App key")?;
         let access = credentials(&self.access, &s.asr_access_key, "Access key")?;
         let resource = credentials(&self.resource, "", "Resource ID")?;
-        let end = duration(&self.end, "判停静音时长", 5000)?;
-        let force = duration(&self.force, "最短判停语音时长", 60000)?;
+        let end = duration(&self.end, tr("判停静音时长"), 5000)?;
+        let force = duration(&self.force, tr("最短判停语音时长"), 60000)?;
         s.asr_provider_type = "volcengine".into();
         s.asr_ws_url = url.into();
         s.asr_app_key = app;

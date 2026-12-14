@@ -75,6 +75,9 @@ pub fn deliver(
                 None
             }
         };
+        if let Some(app) = &app {
+            crate::app_icons::record_foreground_app_async(app);
+        }
         let options = settings.options(app.as_ref());
         crate::trace::mark(
             epoch,
@@ -182,6 +185,53 @@ mod tests {
         app.bundle_id = Some("example.editor".into());
         assert_eq!(settings.options(Some(&app)).focus_roundtrip_pid, None);
         assert_eq!(settings.options(None).focus_roundtrip_pid, None);
+    }
+
+    #[test]
+    fn per_app_mode_round_trip_only_changes_the_matching_target() {
+        use crate::foreground_app::ForegroundAppInfo;
+        use voicex_core::settings::TextInjectionAppOverride as Rule;
+        let mut prefs = AppSettings::default();
+        let app = ForegroundAppInfo {
+            platform: "Windows".into(),
+            display_name: Some("Editor".into()),
+            process_name: Some("editor.exe".into()),
+            executable_path: None,
+            bundle_id: None,
+            app_user_model_id: None,
+            is_self: false,
+            process_id: 1,
+        };
+        let mut rule = Rule {
+            platform: "windows".into(),
+            app_name: "Editor".into(),
+            match_kind: "process_name".into(),
+            match_value: "EDITOR.EXE".into(),
+            mode: "typing".into(),
+            skip_clipboard_restore: true,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let db = voicex_core::storage::Database::open(root.path()).unwrap();
+        Edit::Injection(TextInjectionMode::Pasteboard)
+            .apply(&mut prefs)
+            .unwrap();
+        for mode in ["typing", "pasteboard", ""] {
+            rule.mode = mode.into();
+            Edit::Override(rule.clone()).apply(&mut prefs).unwrap();
+            db.save_settings(&prefs).unwrap();
+            prefs = db.get_settings().unwrap();
+            let settings = Settings::from(&prefs);
+            let options = settings.options(Some(&app));
+            assert_eq!(options.mode == TextInjectionMode::Typing, mode == "typing");
+            assert_eq!(settings.options(None).mode, TextInjectionMode::Pasteboard);
+            assert_eq!(
+                prefs.text_injection_overrides.len(),
+                usize::from(!mode.is_empty())
+            );
+            if mode != "typing" {
+                assert_eq!(options.skip_clipboard_restore, mode == "pasteboard");
+            }
+        }
     }
 
     #[test]

@@ -285,3 +285,111 @@ async fn inspecting_a_model_only_commits_when_activated(cx: &mut TestAppContext)
     assert_eq!(profile.values["transcribe_local_model"], specs[1].id);
     assert_eq!(saves().count(), 0);
 }
+
+#[gpui_kit::test]
+async fn sidebar_language_click_only_queues_a_preference_change(cx: &mut TestAppContext) {
+    let settings = fixture();
+    let (handle, _, rx) = mount(cx, Page::Input, &settings);
+    click(cx, handle, "language-en");
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Event::Inputs(Action::Save(Edit::Language("en-US"))))
+    ));
+}
+
+#[gpui_kit::test]
+async fn only_explicit_paste_offers_the_clipboard_preference(cx: &mut TestAppContext) {
+    use voicex_core::settings::TextInjectionAppOverride;
+    let mut prefs = fixture();
+    prefs
+        .text_injection_overrides
+        .push(TextInjectionAppOverride {
+            platform: "macos".into(),
+            app_name: "Fixture".into(),
+            match_kind: "bundle_id".into(),
+            match_value: "example.editor".into(),
+            mode: "pasteboard".into(),
+            skip_clipboard_restore: false,
+        });
+    let (handle, _shell, rx) = mount(cx, Page::Input, &prefs);
+    click(cx, handle, "retain");
+    let Event::Inputs(Action::Save(Edit::Override(rule))) = rx.try_recv().unwrap() else {
+        panic!("expected app preference");
+    };
+    assert!(rule.skip_clipboard_restore);
+    assert_eq!(rule.match_value, "example.editor");
+    assert_eq!(rule.mode, "pasteboard");
+}
+
+#[gpui_kit::test]
+#[ignore = "Changes the process-wide GPUI locale. Run separately."]
+async fn english_override_menu_saves_and_clears_the_target(cx: &mut TestAppContext) {
+    use crate::foreground_app::ForegroundAppInfo;
+    use crate::injector::TextInjectionMode;
+    use voicex_core::storage::Database;
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Database::open(root.path()).unwrap();
+    let mut prefs = fixture();
+    Edit::Injection(TextInjectionMode::Pasteboard)
+        .apply(&mut prefs)
+        .unwrap();
+    let (handle, shell, rx) = mount(cx, Page::Input, &prefs);
+    let app = ForegroundAppInfo {
+        platform: "macos".into(),
+        bundle_id: Some("org.example.Editor".into()),
+        display_name: Some("Editor".into()),
+        process_id: 1,
+        is_self: false,
+        app_user_model_id: None,
+        executable_path: None,
+        process_name: None,
+    }
+    .to_recent_target_app()
+    .unwrap();
+    cx.update(|cx| {
+        shell.update(cx, |s, cx| {
+            s.recent_apps.push(app);
+            cx.notify()
+        })
+    });
+    click(cx, handle, "language-en");
+    let Event::Inputs(Action::Save(language)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    language.apply(&mut prefs).unwrap();
+    crate::i18n::apply(&prefs.ui_language);
+    for (label, key, mode) in [
+        ("Default (Clipboard paste)", "up", "typing"),
+        ("Simulated typing", "down", ""),
+    ] {
+        cx.update(|cx| {
+            shell.update(cx, |s, cx| {
+                s.inputs.settings = Some(Settings::try_from(&prefs).unwrap());
+                s.language_changed();
+                cx.notify();
+            })
+        });
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.find("override").label(), Some(label));
+            w.click("override", cx);
+            w.render_frame(cx);
+            w.press(key, cx);
+            w.render_frame(cx);
+            w.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let Event::Inputs(Action::Save(Edit::Override(rule))) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(rule.mode, mode);
+        assert_eq!(rule.match_value, "org.example.editor");
+        Edit::Override(rule).apply(&mut prefs).unwrap();
+        db.save_settings(&prefs).unwrap();
+        prefs = db.get_settings().unwrap();
+        assert_eq!(prefs.text_injection_overrides.is_empty(), mode.is_empty());
+    }
+    crate::i18n::apply("zh-CN");
+}

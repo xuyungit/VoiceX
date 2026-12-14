@@ -383,6 +383,20 @@ pub fn resolve_app_icons_in_dir(
     dir: &Path,
     requests: &[AppIconLookupRequest],
 ) -> Result<HashMap<String, String>, String> {
+    Ok(resolve_pngs_in_dir(dir, requests)?
+        .into_iter()
+        .map(|(key, bytes)| {
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            (key, format!("data:image/png;base64,{b64}"))
+        })
+        .collect())
+}
+
+/// Native clients can use PNG data directly without the WebView data URI.
+pub fn resolve_pngs_in_dir(
+    dir: &Path,
+    requests: &[AppIconLookupRequest],
+) -> Result<HashMap<String, Vec<u8>>, String> {
     let mut checked_packages = CACHE_IO
         .lock()
         .map_err(|e| format!("Failed to lock app icon cache: {e}"))?;
@@ -394,11 +408,7 @@ pub fn resolve_app_icons_in_dir(
         }
         match resolve_single_request_in_dir(dir, &mut checked_packages, req) {
             Ok(Some(bytes)) => {
-                let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                results.insert(
-                    req.request_key.clone(),
-                    format!("data:image/png;base64,{b64}"),
-                );
+                results.insert(req.request_key.clone(), bytes);
             }
             Ok(None) => {}
             Err(err) => log::warn!("Failed to resolve app icon {}: {err}", req.request_key),
@@ -1373,12 +1383,14 @@ mod windows {
     struct ThreadErrorModeGuard(THREAD_ERROR_MODE);
 
     impl ThreadErrorModeGuard {
-        unsafe fn suppress_dialogs() -> Self {
+        fn suppress_dialogs() -> Self {
             let mut old_mode: THREAD_ERROR_MODE = 0;
-            SetThreadErrorMode(
-                SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX,
-                &mut old_mode,
-            );
+            unsafe {
+                SetThreadErrorMode(
+                    SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX,
+                    &mut old_mode,
+                );
+            }
             Self(old_mode)
         }
     }
@@ -1456,14 +1468,17 @@ mod windows {
     }
 
     unsafe fn shell_icon(path_or_pidl: *const u16, flags: u32) -> HICON {
-        let mut info: SHFILEINFOW = zeroed();
-        let success = SHGetFileInfoW(
-            path_or_pidl,
-            0,
-            &mut info,
-            size_of::<SHFILEINFOW>() as u32,
-            flags | SHGFI_ICON | SHGFI_LARGEICON,
-        );
+        // The caller keeps the UTF-16 path or PIDL alive for this call.
+        let mut info: SHFILEINFOW = unsafe { zeroed() };
+        let success = unsafe {
+            SHGetFileInfoW(
+                path_or_pidl,
+                0,
+                &mut info,
+                size_of::<SHFILEINFOW>() as u32,
+                flags | SHGFI_ICON | SHGFI_LARGEICON,
+            )
+        };
         if success != 0 {
             info.hIcon
         } else {
@@ -1472,14 +1487,15 @@ mod windows {
     }
 
     unsafe fn hicon_to_png(hicon: HICON) -> Result<Vec<u8>, String> {
-        let mut icon_info: ICONINFO = zeroed();
-        if GetIconInfo(hicon, &mut icon_info) == 0 {
+        let mut icon_info: ICONINFO = unsafe { zeroed() };
+        if unsafe { GetIconInfo(hicon, &mut icon_info) } == 0 {
             return Err("GetIconInfo failed".to_string());
         }
 
         let color_bmp = icon_info.hbmColor;
         let mask_bmp = icon_info.hbmMask;
-        let cleanup = || {
+        // GetIconInfo gives us ownership of both bitmap copies.
+        let cleanup = || unsafe {
             if !color_bmp.is_null() {
                 DeleteObject(color_bmp as _);
             }
@@ -1498,12 +1514,14 @@ mod windows {
             return Err("Icon has neither color nor mask bitmap".to_string());
         }
 
-        let mut bmp: BITMAP = zeroed();
-        if GetObjectW(
-            target_bmp as _,
-            size_of::<BITMAP>() as i32,
-            &mut bmp as *mut _ as *mut _,
-        ) == 0
+        let mut bmp: BITMAP = unsafe { zeroed() };
+        if unsafe {
+            GetObjectW(
+                target_bmp as _,
+                size_of::<BITMAP>() as i32,
+                &mut bmp as *mut _ as *mut _,
+            )
+        } == 0
         {
             cleanup();
             return Err("GetObjectW failed on icon bitmap".to_string());
@@ -1517,9 +1535,9 @@ mod windows {
         })
         .max(1) as u32;
 
-        let color_bytes = read_bitmap_bgra(target_bmp, width, height);
+        let color_bytes = unsafe { read_bitmap_bgra(target_bmp, width, height) };
         let mask_bytes = if !mask_bmp.is_null() && !color_bmp.is_null() {
-            read_bitmap_bgra(mask_bmp, width, height).ok()
+            unsafe { read_bitmap_bgra(mask_bmp, width, height) }.ok()
         } else {
             None
         };
@@ -1535,12 +1553,12 @@ mod windows {
         width: u32,
         height: u32,
     ) -> Result<Vec<u8>, String> {
-        let hdc = GetDC(null_mut());
+        let hdc = unsafe { GetDC(null_mut()) };
         if hdc.is_null() {
             return Err("GetDC failed".to_string());
         }
 
-        let mut bmi: BITMAPINFO = zeroed();
+        let mut bmi: BITMAPINFO = unsafe { zeroed() };
         bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
         bmi.bmiHeader.biWidth = width as i32;
         bmi.bmiHeader.biHeight = -(height as i32); // top-down DIB
@@ -1549,16 +1567,18 @@ mod windows {
         bmi.bmiHeader.biCompression = BI_RGB;
 
         let mut buf = vec![0u8; (width * height * 4) as usize];
-        let lines = GetDIBits(
-            hdc,
-            hbitmap,
-            0,
-            height,
-            buf.as_mut_ptr() as *mut _,
-            &mut bmi,
-            DIB_RGB_COLORS,
-        );
-        ReleaseDC(null_mut(), hdc);
+        let lines = unsafe {
+            GetDIBits(
+                hdc,
+                hbitmap,
+                0,
+                height,
+                buf.as_mut_ptr() as *mut _,
+                &mut bmi,
+                DIB_RGB_COLORS,
+            )
+        };
+        unsafe { ReleaseDC(null_mut(), hdc) };
 
         if lines == 0 {
             return Err("GetDIBits failed".to_string());

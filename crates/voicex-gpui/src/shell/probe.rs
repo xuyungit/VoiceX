@@ -1,6 +1,7 @@
 //! Mirrors the original ProbeStatus. Keep the verdict next to its action,
 //! and only expand the potentially long transcript or model reply on demand.
 use super::*;
+use crate::i18n::tr;
 use gpui_kit::component::{IconName, popover::Popover};
 use voicex_core::llm::LlmProviderProbeResult;
 
@@ -15,17 +16,17 @@ impl Report {
         Self {
             matched: true,
             elapsed: Some(elapsed),
-            details: vec![("识别结果", text)],
+            details: vec![(tr("识别结果"), text)],
         }
     }
     pub fn model(r: LlmProviderProbeResult) -> Self {
         let mut details = vec![
-            ("测试输入", r.request_text),
-            ("模型输出", r.response_text),
+            (tr("测试输入"), r.request_text),
+            (tr("模型输出"), r.response_text),
             (
-                "推理参数",
+                tr("推理参数"),
                 if r.reasoning_applied.is_empty() {
-                    "未发送推理参数".into()
+                    tr("未发送推理参数").into()
                 } else {
                     r.reasoning_applied
                 },
@@ -33,9 +34,9 @@ impl Report {
         ];
         let mut usage = Vec::new();
         for (label, count) in [
-            ("输入", r.input_tokens),
-            ("推理", r.reasoning_tokens),
-            ("正文", r.output_tokens),
+            (tr("输入"), r.input_tokens),
+            (tr("推理"), r.reasoning_tokens),
+            (tr("正文"), r.output_tokens),
         ] {
             if let Some(n) = count {
                 usage.push(format!("{label} {n}"))
@@ -45,7 +46,7 @@ impl Report {
             usage.push(format!("{rate:.1} tokens/s"));
         }
         if !usage.is_empty() {
-            details.push(("用量", usage.join(" · ")))
+            details.push((tr("用量"), usage.join(" · ")))
         }
         Self {
             matched: r.expected_match,
@@ -55,9 +56,9 @@ impl Report {
     }
     fn label(&self) -> String {
         let verdict = if self.matched {
-            "可用"
+            tr("可用")
         } else {
-            "已返回结果"
+            tr("已返回结果")
         };
         self.elapsed
             .map_or_else(|| verdict.into(), |ms| format!("{verdict} · {ms} ms"))
@@ -72,7 +73,7 @@ pub(super) fn status(result: &ResultView, cx: &App) -> Div {
             view = view
                 .child(dot(cx.theme().danger))
                 .text_color(cx.theme().danger)
-                .child("失败")
+                .child(tr("失败"))
         }
         Ok(r) => {
             let color = if r.matched {
@@ -143,7 +144,7 @@ pub(super) fn action(id: &'static str, title: &'static str, testing: bool, cx: &
                 .text_size(px(inputs::FONT))
                 .text_color(cx.theme().primary)
                 .child(if testing {
-                    "测试中 · 取消"
+                    tr("测试中 · 取消")
                 } else {
                     title
                 }),

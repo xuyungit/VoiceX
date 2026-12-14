@@ -1,6 +1,6 @@
 [package]
 name = "voicex-gpui"
-version = "0.24.0"
+version = "0.25.0"
 edition = "2024"
 
 [build-dependencies]
@@ -8,7 +8,6 @@ tonic-prost-build = "0.14"
 protoc-bin-vendored = "3"
 
 [dev-dependencies]
-rusqlite = { version = "0.43", features = ["bundled"] }
 voicex-sync-protocol = { path = "../../sync-protocol" }
 tokio = { version = "1", features = ["test-util"] }
 
@@ -31,6 +30,8 @@ harness = false
 required-features = ["reading-integration"]
 
 [dependencies]
+rusqlite = { version = "0.43", features = ["bundled"] }
+png = "0.18"
 tonic = { version = "0.14", features = ["tls-aws-lc", "tls-native-roots", "transport"] }
 tonic-prost = "0.14"
 prost = "0.14"
@@ -94,7 +95,7 @@ libc = "0.2"
 objc2 = "0.6"
 block2 = "0.6"
 objc2-app-kit = { version = "0.3", features = [
-    "NSApplication",
+    "NSApplication", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphics", "NSGraphicsContext",
     "NSColor",
     "NSWorkspace",
     "NSRunningApplication",
@@ -107,7 +108,7 @@ objc2-app-kit = { version = "0.3", features = [
     "NSWindow",
 ] }
 objc2-foundation = { version = "0.3", features = [
-    "NSBundle", "NSArray", "NSURL", "NSData", "NSString", "NSProcessInfo",
+    "NSBundle", "NSDictionary", "NSArray", "NSURL", "NSData", "NSString", "NSProcessInfo",
     "NSGeometry",
     "NSObject",
 ] }
@@ -116,11 +117,11 @@ objc2-foundation = { version = "0.3", features = [
 windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_Networking_WinHttp", "Win32_Security", "Win32_System_RemoteDesktop", "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging", "Win32_UI_Accessibility", "Win32_Foundation",
     "Win32_System_Threading", "Win32_System_DataExchange", "Win32_System_Memory",
-    "Win32_Graphics_Gdi", "Win32_Storage_Packaging_Appx"] }
+    "Win32_Graphics_Gdi", "Win32_Storage_Packaging_Appx", "Win32_UI_Shell", "Win32_System_Diagnostics_Debug"] }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_System_Com", "Win32_UI_Accessibility",
-    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dwm", "Win32_UI_Shell", "Win32_UI_Shell_Common",
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
     "Win32_System_LibraryLoader",

@@ -1,5 +1,6 @@
 //! The UI owns the HUD generation. Native selection and backend startup may
 //! dispatch to the main thread, so neither can run on the event loop.
+use crate::i18n::tr;
 pub(crate) use crate::tts::read_session::Started;
 use crate::{
     Event, Lab,
@@ -55,9 +56,9 @@ impl Engine {
 impl ReadKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Read => "普通朗读",
-            Self::Translate => "翻译朗读",
-            Self::Summary => "概要朗读",
+            Self::Read => tr("普通朗读"),
+            Self::Translate => tr("翻译朗读"),
+            Self::Summary => tr("概要朗读"),
         }
     }
 }
@@ -85,7 +86,7 @@ impl Preferences {
                 .map(|v| {
                     Binding::from_storage(v)
                         .filter(crate::inputs::supported)
-                        .ok_or("无法读取朗读热键")
+                        .ok_or(tr("无法读取朗读热键"))
                 })
                 .transpose()
         };
@@ -155,13 +156,13 @@ impl Preferences {
     }
 }
 
-/// The Vue HUD and GPUI resolve the same stable codes. Lab currently uses Chinese.
+/// The Vue HUD and GPUI resolve the same stable codes.
 fn error_message(kind: ReadKind, err: &ReadError) -> String {
     static MESSAGES: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
         serde_json::from_str(include_str!("../../../src/shared/readingErrors.json"))
             .expect("bundled reading messages")
     });
-    let messages = &MESSAGES["zh-CN"];
+    let messages = &MESSAGES[crate::i18n::locale()];
     if kind == ReadKind::Summary {
         if let ReadError::Stage(LlmStageError::TooLong { chars, limit }) = err {
             return messages["summaryLimit"]
@@ -285,7 +286,7 @@ impl Request {
     pub fn start(self, bus: crate::Bus, settings: Option<AppSettings>) {
         let id = self.id;
         let Some(mut settings) = settings else {
-            let _ = bus.try_send(Event::Failed(id, "无法读取朗读设置".into()));
+            let _ = bus.try_send(Event::Failed(id, tr("无法读取朗读设置").into()));
             return;
         };
         std::thread::spawn(move || {
@@ -397,7 +398,7 @@ impl Lab {
             return Ok(());
         }
         let Some(engine) = prefs.engine else {
-            self.status("请先选择朗读引擎", cx);
+            self.status(tr("请先选择朗读引擎"), cx);
             return Ok(());
         };
         let default_voice = prefs.plan.request.voice.is_none()
@@ -456,8 +457,8 @@ impl Lab {
             }
             self.status(
                 match started.source {
-                    ReadingSource::Selection => "朗读选中文字 · Esc 停止",
-                    ReadingSource::Clipboard => "朗读剪贴板 · Esc 停止",
+                    ReadingSource::Selection => tr("朗读选中文字 · Esc 停止"),
+                    ReadingSource::Clipboard => tr("朗读剪贴板 · Esc 停止"),
                 },
                 cx,
             );
@@ -488,7 +489,7 @@ impl Lab {
             let linger = lingers_after_read(reader.captions, reader.caption.as_ref());
             self.finish_reading()?;
             self.session.end(id);
-            self.status("朗读结束", cx);
+            self.status(tr("朗读结束"), cx);
             self.later(
                 if linger { HUD_LINGER_MS } else { 0 },
                 Event::Dismiss(id),

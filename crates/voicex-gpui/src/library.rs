@@ -1,5 +1,6 @@
 //! Requests for the Lab database worker. Full-text scans run separately on
 //! the same read-only, cancellable connections used by the original shell.
+use crate::i18n::tr;
 use crate::tts::CancelToken;
 use chrono::Local;
 use std::path::{Path, PathBuf};
@@ -88,7 +89,7 @@ fn open(db: &Database) -> anyhow::Result<(SearchReaders, Vec<AppUsageStat>)> {
     let conn = db.connection();
     let path = conn
         .path()
-        .ok_or_else(|| anyhow::anyhow!("找不到历史数据库"))?;
+        .ok_or_else(|| anyhow::anyhow!("{}", tr("找不到历史数据库")))?;
     let apps = store::get_app_usage_stats_scoped_in(
         conn,
         &db.get_or_create_device_id()?,
@@ -123,7 +124,7 @@ impl Request {
                 token,
                 db.and_then(|db| {
                     db.history_recording(&id)
-                        .map_err(|_| "找不到这条记录的录音".into())
+                        .map_err(|_| tr("找不到这条记录的录音").into())
                 }),
             ),
             Self::Detail(key, id, choice) => Reply::Detail(

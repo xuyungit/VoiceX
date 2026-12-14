@@ -3,6 +3,7 @@ use super::{
     inputs::{hint, input},
     *,
 };
+use crate::i18n::tr;
 use gpui_kit::{
     Entity,
     component::input::{InputEvent, InputState},
@@ -25,7 +26,7 @@ fn add(words: &mut Vec<String>, value: &str) -> bool {
 
 impl Form {
     fn new(words: Vec<String>, w: &mut Window, cx: &mut Context<Shell>) -> Self {
-        let editor = cx.new(|cx| InputState::new(w, cx).placeholder("添加热词..."));
+        let editor = cx.new(|cx| InputState::new(w, cx).placeholder(tr("添加热词...")));
         cx.subscribe_in(&editor, w, |s, i, event: &InputEvent, w, cx| {
             if !matches!(event, InputEvent::PressEnter { .. })
                 || i.read(cx).is_composing()
@@ -106,7 +107,7 @@ impl Shell {
                             .size(px(18.))
                             .p_0()
                             .rounded_full()
-                            .accessibility_label(format!("移除 {word}"))
+                            .accessibility_label(tr_format!("移除 {word}", "Remove {word}"))
                             .child(
                                 div()
                                     .text_size(px(15.))
@@ -136,12 +137,12 @@ impl Shell {
             .child(
                 hint(
                     cx,
-                    "添加容易被误识别的专有名词作为拼写参考。可在 ASR 设置中为每个服务单独启用。",
+                    tr("添加容易被误识别的专有名词作为拼写参考。可在 ASR 设置中为每个服务单独启用。"),
                 )
                 .mb_3(),
             )
             .child(tags)
-            .child(hint(cx, "回车添加，点 × 移除"))
+            .child(hint(cx, tr("回车添加，点 × 移除")))
     }
 }
 

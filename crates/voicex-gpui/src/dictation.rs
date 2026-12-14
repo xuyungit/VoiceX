@@ -1,5 +1,6 @@
 //! No UI or audio callbacks on this thread. Recognition returns a candidate;
 //! only the UI session owner may accept it and enqueue the database commit.
+use crate::i18n::tr;
 use crate::{Bus, Event, inputs, output, trace};
 use crossbeam_channel::{RecvTimeoutError, Sender};
 use std::{
@@ -21,6 +22,8 @@ pub enum Input {
     File(PathBuf),
 }
 pub enum Job {
+    AttachTargets,
+    CaptureTarget,
     Deliver(u64, Box<HistoryRecord>, Cancel),
     Stream(crate::asr::Connection),
     Batch(crate::asr::batch::Request),
@@ -58,7 +61,7 @@ pub fn resources() -> anyhow::Result<PathBuf> {
     let exe = std::env::current_exe()?;
     let parent = exe
         .parent()
-        .ok_or_else(|| anyhow::anyhow!("无法定位识别引擎"))?;
+        .ok_or_else(|| anyhow::anyhow!("{}", tr("无法定位识别引擎")))?;
     #[cfg(target_os = "macos")]
     if parent.ends_with("Contents/MacOS") {
         return Ok(parent.parent().unwrap().join("Resources/transcribe-cpp"));
@@ -73,16 +76,19 @@ fn open_lab(root: &Path) -> anyhow::Result<Database> {
     std::fs::create_dir_all(&dir)?;
     anyhow::ensure!(
         dir.canonicalize()? == root.canonicalize()?.join("dictation"),
-        "无效的听写目录"
+        tr("无效的听写目录")
     );
     for entry in std::fs::read_dir(&dir)? {
         let entry = entry?;
-        anyhow::ensure!(!entry.file_type()?.is_symlink(), "听写目录含有链接");
+        anyhow::ensure!(!entry.file_type()?.is_symlink(), tr("听写目录含有链接"));
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
             let meta = entry.metadata()?;
-            anyhow::ensure!(!meta.is_file() || meta.nlink() == 1, "听写目录含有硬链接");
+            anyhow::ensure!(
+                !meta.is_file() || meta.nlink() == 1,
+                tr("听写目录含有硬链接")
+            );
         }
         #[cfg(windows)]
         {
@@ -97,7 +103,7 @@ fn open_lab(root: &Path) -> anyhow::Result<Database> {
             let meta = entry.metadata()?;
             anyhow::ensure!(
                 meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0,
-                "听写目录含有链接"
+                tr("听写目录含有链接")
             );
             if meta.is_file() {
                 let file = std::fs::File::open(entry.path())?;
@@ -105,7 +111,7 @@ fn open_lab(root: &Path) -> anyhow::Result<Database> {
                 unsafe {
                     GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info)?;
                 }
-                anyhow::ensure!(info.nNumberOfLinks == 1, "听写目录含有硬链接");
+                anyhow::ensure!(info.nNumberOfLinks == 1, tr("听写目录含有硬链接"));
             }
         }
     }
@@ -212,7 +218,7 @@ fn recognize(
         Input::File(path) => Audio::read_wav(&path)?,
     };
     if cancel.is_cancelled() {
-        anyhow::bail!("听写已取消");
+        anyhow::bail!("{}", tr("听写已取消"));
     }
     if engine.is_none() {
         *engine = Some(Recognizer::load(resources)?);
@@ -230,6 +236,10 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
             .as_ref()
             .map_err(|e| e.to_string())
             .and_then(|db| db.get_settings().map_err(|e| e.to_string()))
+            .map(|mut settings| {
+                settings.localize_default_prompts();
+                settings
+            })
             .inspect(|settings| {
                 send(Event::InputSaved(
                     inputs::Settings::try_from(settings).map(Box::new),
@@ -237,7 +247,10 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
             });
         let mut polisher = prefs.as_ref().ok().map(Polisher::new);
         if let Err(error) = &prefs {
-            send(Event::StorageError(format!("无法加载 Lab 设置 · {error}")));
+            send(Event::StorageError(tr_format!(
+                "无法加载 Lab 设置 · {error}",
+                "Could not load Lab settings · {error}"
+            )));
         }
         let refresh = || match db
             .as_ref()
@@ -269,6 +282,25 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
             };
             match job {
                 Job::Quit => break,
+                Job::AttachTargets => {
+                    if db.is_ok()
+                        && let Err(err) = crate::storage::attach(&root.join("dictation"), &bus)
+                    {
+                        send(Event::StorageError(tr_format!(
+                            "无法加载应用列表 · {err}",
+                            "Could not load apps · {err}"
+                        )));
+                    }
+                }
+                Job::CaptureTarget => {
+                    if let Ok(db) = &db {
+                        match crate::storage::capture(db) {
+                            Ok(Some(recent)) => send(Event::RecentApps(recent)),
+                            Ok(None) => (),
+                            Err(e) => log::warn!("Failed to capture recent application: {e}"),
+                        }
+                    }
+                }
                 Job::AsrSample(request) => request.start(prefs.as_ref().ok(), |audio| {
                     recognize(
                         &mut engine,
@@ -286,6 +318,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                 Job::SetInput(change) => {
                     let result = db.as_ref().map_err(|e| e.to_string()).and_then(|db| {
                         let mut current = db.get_settings().map_err(|e| e.to_string())?;
+                        current.localize_default_prompts();
                         change.apply(&mut current)?;
                         let saved = db
                             .save_settings_from_base(&current, None)
@@ -340,7 +373,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                     }
                     let (Ok(db), Ok(settings), Some(polisher)) = (&db, &prefs, &mut polisher)
                     else {
-                        send(Event::Failed(id, "无法读取听写设置".into()));
+                        send(Event::Failed(id, tr("无法读取听写设置").into()));
                         continue;
                     };
                     if !matches!(&input, Input::File(_)) {
@@ -378,7 +411,10 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                             .and_then(|id| db.record_tts_usage(&id, &delta))
                         {
                             Ok(()) => refresh(),
-                            Err(e) => send(Event::StorageError(format!("朗读统计未保存 · {e}"))),
+                            Err(e) => send(Event::StorageError(tr_format!(
+                                "朗读统计未保存 · {e}",
+                                "Could not save reading statistics · {e}"
+                            ))),
                         }
                     }
                 }
@@ -389,8 +425,9 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                         .and_then(|db| db.persist_record(*row).map_err(|e| e.to_string()))
                     {
                         Ok(_) => refresh(),
-                        Err(e) => send(Event::StorageError(format!(
-                            "记录未保存，请先复制结果 · {e}"
+                        Err(e) => send(Event::StorageError(tr_format!(
+                            "记录未保存，请先复制结果 · {e}",
+                            "Could not save record. Copy the result first. {e}"
                         ))),
                     }
                 }

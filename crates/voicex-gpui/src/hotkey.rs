@@ -1,4 +1,6 @@
 #[cfg(target_os = "macos")]
+use crate::i18n::tr;
+#[cfg(target_os = "macos")]
 #[path = "../../../src-tauri/src/hotkey/permissions.rs"]
 mod permissions;
 #[cfg(target_os = "macos")]
@@ -291,7 +293,7 @@ pub fn install(tx: Bus, gate: Hotkey, exclusive: bool) -> bool {
     #[cfg(target_os = "macos")]
     if !crate::platform::macos::can_listen(true) {
         let _ = tx.try_send(Event::HookError(
-            "请允许 VoiceX Lab 输入监控后重新启动".into(),
+            tr("请允许 VoiceX Lab 输入监控后重新启动").into(),
         ));
         return false;
     }
@@ -393,7 +395,10 @@ pub fn install(tx: Bus, gate: Hotkey, exclusive: bool) -> bool {
             .map_err(|e| format!("{e:?}"))
         };
         trace::mark(0, format!("hook_exit {result:?}"));
-        let _ = tx.try_send(Event::HookError(format!("全局热键已停止 {result:?}")));
+        let _ = tx.try_send(Event::HookError(tr_format!(
+            "全局热键已停止 {result:?}",
+            "Global hotkeys stopped · {result:?}"
+        )));
     });
     true
 }

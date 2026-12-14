@@ -20,6 +20,33 @@ pub(crate) static DEFAULT_PROMPTS: LazyLock<BTreeMap<String, BTreeMap<String, St
             .expect("bundled prompts")
     });
 
+pub(crate) fn is_builtin_prompt(key: &str, value: &str) -> bool {
+    value.trim().is_empty()
+        || DEFAULT_PROMPTS
+            .get(key)
+            .is_some_and(|langs| langs.values().any(|v| v.trim() == value.trim()))
+}
+
+impl AppSettings {
+    /// Follow the original sidebar. Never translate user-edited prompts.
+    pub fn localize_default_prompts(&mut self) {
+        let language = if crate::ui_locale::resolve_ui_locale(&self.ui_language)
+            == crate::ui_locale::LOCALE_ZH_CN
+        {
+            "zh"
+        } else {
+            "en"
+        };
+        for (key, value) in [
+            ("assistant", &mut self.llm_prompt_template),
+            ("translation", &mut self.translation_prompt_template),
+        ] {
+            if is_builtin_prompt(key, value) {
+                value.clone_from(&DEFAULT_PROMPTS[key][language]);
+            }
+        }
+    }
+}
 const PROVIDER_VOLCENGINE: &str = "volcengine";
 const APP_USER_MODEL_ID_MATCH: &str = "app_user_model_id";
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
