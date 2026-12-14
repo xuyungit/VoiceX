@@ -152,7 +152,6 @@ fn selection_error(err: SelectionError) -> &'static str {
         SelectionError::SecureInput => "安全输入中，无法取词",
         SelectionError::TargetElevated => "目标应用以管理员身份运行，无法取词",
         SelectionError::FocusIsSelf | SelectionError::NoForegroundApp => "请先切到目标应用",
-        SelectionError::ModifiersHeld => "请松开组合键后重试",
         SelectionError::ForegroundChanged => "前台窗口已变化，请重新选择",
         SelectionError::ClipboardSnapshotRefused(_) => "无法安全恢复剪贴板，已取消复制",
         _ => "这个位置读不到选中文字",
@@ -179,7 +178,8 @@ fn error_message(err: ReadError) -> String {
             "summary_header" => "表格缺少表头，请连同表头一起选择",
             "summary_context" | "summary_truncated" => "文本超出模型容量，请缩小选区",
             "summary_template" => "概要提示词无效",
-            "summary_insufficient" => "没有足够的内容生成概要",
+            "summary_empty" => "模型未返回概要，请重试",
+            "summary_insufficient" => "模型未提取到要点，请多选一段",
             "llm_failed" => "翻译失败，请检查模型设置",
             _ => "生成概要失败，请检查模型设置",
         },
@@ -273,6 +273,15 @@ impl Request {
         text: String,
     ) -> Result<tts::read_session::StagedText, LlmStageError> {
         let _ = self.progress.source.set(source);
+        crate::trace::mark(
+            self.id,
+            format_args!(
+                "reading_input kind={} source={} chars={}",
+                self.progress.kind.as_str(),
+                source.as_str(),
+                text.chars().count()
+            ),
+        );
         prepare_text(
             self.progress.kind,
             Some(settings),
@@ -305,8 +314,17 @@ impl Request {
                 });
             let event = match result {
                 Ok(started) => Event::ReadStarted(id, started),
-                Err(ReadError::Cancelled) => return,
-                Err(err) => Event::Failed(id, error_message(err)),
+                Err(err) => {
+                    let code = match &err {
+                        ReadError::Selection(e) => e.code(),
+                        ReadError::Clipboard(e) => e.code(),
+                        ReadError::Stage(e) => e.code(),
+                        ReadError::Engine(_) => "tts_engine",
+                        ReadError::Cancelled => return,
+                    };
+                    crate::trace::mark(id, format_args!("reading_error code={code}"));
+                    Event::Failed(id, error_message(err))
+                }
             };
             let _ = bus.try_send(event);
         });

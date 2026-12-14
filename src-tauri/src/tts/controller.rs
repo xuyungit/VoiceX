@@ -1260,7 +1260,7 @@ mod tests {
             SelectionError::FocusIsSelf,
             SelectionError::ClipboardSnapshotRefused("promised type".to_string()),
             SelectionError::ForegroundChanged,
-            SelectionError::ModifiersHeld,
+            SelectionError::Internal("copy dispatch failed".into()),
             SelectionError::Cancelled,
         ] {
             assert!(!falls_back_to_clipboard(&err), "{}", err.code());

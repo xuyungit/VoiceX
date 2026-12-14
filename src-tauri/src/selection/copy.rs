@@ -9,33 +9,10 @@ use super::{normalize_text, SelectionError};
 pub(super) const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
 const COPY_TIMEOUT: Duration = Duration::from_millis(300);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
-// People often keep holding the reading hotkey until the HUD responds.
-// A held modifier changes Cmd+C or Ctrl+C into a different shortcut.
-const MODIFIER_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(super) struct CopyReadOutcome {
     pub text: String,
     pub restored: bool,
-}
-
-pub(super) fn wait_for_modifier_release(
-    cancelled: impl Fn() -> bool,
-    held: impl Fn() -> bool,
-) -> Result<(), SelectionError> {
-    let deadline = Instant::now() + MODIFIER_TIMEOUT;
-    loop {
-        let down = held();
-        if cancelled() {
-            return Err(SelectionError::Cancelled);
-        }
-        if !down {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(SelectionError::ModifiersHeld);
-        }
-        thread::sleep(POLL_INTERVAL);
-    }
 }
 
 /// Return the first observed revision so the caller can recheck exactly
@@ -164,9 +141,9 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_as_the_hotkey_is_released_still_prevents_copy() {
+    fn cancellation_stops_waiting_without_reading_the_clipboard() {
         assert!(matches!(
-            wait_for_modifier_release(|| true, || false),
+            wait_for_copy(7, || panic!("cancelled"), || true, || Ok(())),
             Err(SelectionError::Cancelled)
         ));
     }

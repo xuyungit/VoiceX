@@ -159,6 +159,42 @@ fn only_ordinary_reading_can_continue_after_a_model_error() {
 }
 
 #[test]
+fn terminal_summary_distinguishes_empty_reply_from_no_facts_and_speaks_only_a_script() {
+    let (server, settings) = server::setup();
+    let input = crate::selection::normalize_text("\x1b[31mERROR\x1b[0m  构建失败\r\n缺少配置文件");
+    let worker = thread::spawn(move || {
+        for response in ["", "[[NO_SUMMARY]]", "构建因缺少配置文件而失败。"] {
+            let (_, raw) = respond(&server, 200, response);
+            assert_eq!(raw, "ERROR  构建失败\n缺少配置文件");
+        }
+    });
+    let (jobs, _rx) = crossbeam_channel::unbounded();
+    let backend = Arc::new(Speech::default());
+    let run = || {
+        speak(
+            ReadKind::Summary,
+            settings.clone(),
+            &input,
+            Progress::new(ReadKind::Summary),
+            &SessionSlot::default(),
+            &backend,
+            jobs.clone(),
+        )
+    };
+    for expected in ["summary_empty", "summary_insufficient"] {
+        assert!(
+            matches!(run(), Err(ReadError::Stage(LlmStageError::Summary(code))) if code == expected)
+        );
+        assert!(backend.requests.lock().unwrap().is_empty());
+    }
+    assert_eq!(run().unwrap().llm_count, 1);
+    worker.join().unwrap();
+    let requests = backend.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].text, "构建因缺少配置文件而失败。");
+}
+
+#[test]
 fn summary_bypasses_prose_and_merges_all_parts_after_a_context_rejection() {
     let (server, mut s) = server::setup();
     s.tts_summary_max_chars = 0;

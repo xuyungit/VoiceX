@@ -242,7 +242,21 @@ fn record<S>(
                     if recording.is_some_and(|r| r.ready_sound) && chime.is_none() {
                         let token = tokio_util::sync::CancellationToken::new();
                         chime = Some(token.clone().drop_guard());
-                        std::thread::spawn(move || crate::cue::play_ready_chime(&token));
+                        std::thread::spawn(move || {
+                            let started = Instant::now();
+                            let status = match crate::cue::play_ready_chime(&token) {
+                                Ok(Some(wait)) => format!("drained wait_ms={}", wait.as_millis()),
+                                Ok(None) => "cancelled".into(),
+                                Err(reason) => format!("failed {reason}"),
+                            };
+                            trace::mark(
+                                id,
+                                format!(
+                                    "ready_sound {status} elapsed_ms={}",
+                                    started.elapsed().as_millis()
+                                ),
+                            );
+                        });
                     }
                     bus.try_send(Event::Ready(id))
                         .map_err(|_| anyhow::anyhow!("会话已退出"))?;

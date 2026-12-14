@@ -1,5 +1,5 @@
-//! Copy compatibility mode on Windows: snapshot the clipboard, synthesize
-//! Ctrl+C, read the result, restore.
+//! Copy compatibility mode on Windows: snapshot the clipboard, request
+//! Copy, read the result, restore.
 //!
 //! Capture and restore use the same snapshot as dictation. Unlike an
 //! injected paste, the copy is written by the foreground application. Only
@@ -11,9 +11,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 
-use crate::selection::copy::{
-    wait_for_copy, wait_for_modifier_release, CopyReadOutcome, MAX_SNAPSHOT_BYTES,
-};
+use crate::selection::copy::{wait_for_copy, CopyReadOutcome, MAX_SNAPSHOT_BYTES};
 use crate::selection::windows_rules::{check_copy_result, check_copy_target};
 use crate::selection::{SelectionError, SelectionRequest};
 use crate::win_clipboard::{
@@ -49,7 +47,6 @@ pub fn read_via_copy(
 ) -> Result<CopyReadOutcome, SelectionError> {
     let check_target =
         || check_copy_target(target, ClipboardTarget::current(), request.is_cancelled());
-    wait_for_modifier_release(|| request.is_cancelled(), modifiers_held)?;
     check_target()?;
 
     let (snapshot, before) = {
@@ -62,17 +59,40 @@ pub fn read_via_copy(
         (snapshot, sequence_number())
     };
 
-    let shortcut = ClipboardShortcut::new(VK_C);
     check_target()?;
-    if modifiers_held() {
-        return Err(SelectionError::ModifiersHeld);
-    }
     if !same_revision(before, sequence_number()) {
         return Err(SelectionError::ClipboardSnapshotRefused(
             "clipboard changed before copy".into(),
         ));
     }
-    shortcut.post().map_err(SelectionError::Internal)?;
+    if modifiers_held() {
+        // SendInput would combine Ctrl+C with the physical hotkey. WM_COPY
+        // goes straight to this verified control without disturbing its keys.
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SendMessageTimeoutW, SMTO_ABORTIFHUNG, SMTO_ERRORONEXIT, WM_COPY,
+        };
+        if target.focus == 0 {
+            return Err(SelectionError::UnsupportedControl);
+        }
+        let sent = unsafe {
+            SendMessageTimeoutW(
+                target.focus as _,
+                WM_COPY,
+                0,
+                0,
+                SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+                300,
+                std::ptr::null_mut(),
+            )
+        };
+        if sent == 0 {
+            return Err(SelectionError::Internal("WM_COPY failed".into()));
+        }
+    } else {
+        ClipboardShortcut::new(VK_C)
+            .post()
+            .map_err(SelectionError::Internal)?;
+    }
 
     let observed = wait_for_copy(
         before,

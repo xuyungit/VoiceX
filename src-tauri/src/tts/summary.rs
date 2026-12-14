@@ -89,10 +89,9 @@ pub(super) fn direct(text: &str) -> bool {
             '\t', '|', '<', '>', '#', '{', '}', '[', ']', '*', '\\', '\u{60}', '/',
         ])
         || text.contains("www.")
-        || text.contains("  ")
         || text
             .lines()
-            .any(|line| table_row(line) || label_value_pairs(line))
+            .any(|line| line.trim().contains("  ") || table_row(line) || label_value_pairs(line))
         || text.contains("ERROR")
         || text.contains("Exception:")
         || text.contains("::")
@@ -136,7 +135,7 @@ fn classify(error: LlmAttemptError) -> LlmStageError {
         Stage(LlmStageError::Cancelled) => return LlmStageError::Cancelled,
         Stage(LlmStageError::Timeout(_)) => "summary_timeout",
         Request(LLMError::HttpError(ref e)) if e.is_timeout() => "summary_timeout",
-        Request(LLMError::EmptyResponse) => "summary_insufficient",
+        Request(LLMError::EmptyResponse) => "summary_empty",
         Request(LLMError::Truncated) => "summary_truncated",
         Request(LLMError::HttpStatus { status: 413, .. }) => "summary_context",
         Request(LLMError::HttpStatus {
@@ -308,7 +307,10 @@ fn check(text: &str) -> Result<(), LlmStageError> {
     if text.contains("[[NEED_HEADER]]") {
         return Err(LlmStageError::Summary("summary_header"));
     }
-    if text.trim().is_empty() || text.contains("[[NO_SUMMARY]]") || text.contains("[[NO_FACTS]]") {
+    if text.trim().is_empty() {
+        return Err(LlmStageError::Summary("summary_empty"));
+    }
+    if text.contains("[[NO_SUMMARY]]") || text.contains("[[NO_FACTS]]") {
         return Err(LlmStageError::Summary("summary_insufficient"));
     }
     Ok(())
@@ -396,6 +398,8 @@ mod tests {
     #[test]
     fn only_short_natural_text_bypasses_summary() {
         assert!(direct("会议改在线上，时间不变。"));
+        assert!(direct("会议改在线上。    \n    时间不变。"));
+        assert!(!direct("时间  地点"));
         assert!(direct(&"文".repeat(120)));
         assert!(!direct(&"文".repeat(121)));
         assert!(direct(&"word ".repeat(45)));

@@ -117,7 +117,7 @@ pub fn read_selection(
             );
             match marker {
                 AttributeRead::Text(raw) => {
-                    let text = normalize_text(&strip_object_replacements(&raw));
+                    let text = normalize_text(&raw);
                     if !text.is_empty() {
                         return finish(text, SelectionSource::AxMarkerRange, None);
                     }
@@ -152,16 +152,6 @@ pub fn read_selection(
         SelectionSource::ClipboardCopy,
         Some(copied.restored),
     )
-}
-
-/// Drop the U+FFFC placeholders WebKit emits for replaced elements.
-///
-/// `AXStringForTextMarkerRange` stands in an object replacement character for
-/// every image, attachment or embedded frame inside the range. Those are not
-/// text the user selected, and a speech backend either reads them as garbage
-/// or rejects the request; nothing else in the pipeline expects them.
-fn strip_object_replacements(raw: &str) -> String {
-    raw.replace('\u{FFFC}', "")
 }
 
 /// Only enable Electron's accessibility tree for a known app with no
@@ -294,10 +284,10 @@ mod tests {
         // A Safari selection spanning an inline image comes back as
         // "… image \u{FFFC} inline …"; the placeholder is layout, not text.
         assert_eq!(
-            strip_object_replacements("an image \u{FFFC} inline"),
+            normalize_text("an image \u{FFFC} inline"),
             "an image  inline"
         );
-        assert_eq!(strip_object_replacements("\u{FFFC}"), "");
-        assert_eq!(strip_object_replacements("plain"), "plain");
+        assert_eq!(normalize_text("\u{FFFC}"), "");
+        assert_eq!(normalize_text("plain"), "plain");
     }
 }

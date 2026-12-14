@@ -13,9 +13,7 @@ use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
 
 use crate::mac_pasteboard::{PasteboardSnapshot, Unrestorable};
-use crate::selection::copy::{
-    wait_for_copy, wait_for_modifier_release, CopyReadOutcome, MAX_SNAPSHOT_BYTES,
-};
+use crate::selection::copy::{wait_for_copy, CopyReadOutcome, MAX_SNAPSHOT_BYTES};
 use crate::selection::{SelectionError, SelectionRequest};
 
 /// Physical keycodes for a layout-independent Command+C.
@@ -57,7 +55,7 @@ fn ensure_revision(board: &NSPasteboard, expected: isize) -> Result<(), Selectio
 }
 
 /// Secure keyboard entry drops synthetic Cmd+C. It does not prevent an
-/// ordinary AX selection read. Recheck after waiting for modifiers and focus.
+/// ordinary AX selection read. Recheck after resolving focus.
 pub(super) fn check_copy_access() -> Result<(), SelectionError> {
     if !crate::mac_ax::is_process_trusted() {
         return Err(SelectionError::PermissionDenied);
@@ -72,7 +70,6 @@ pub fn read_via_copy(
     request: &SelectionRequest,
     expected_pid: u32,
 ) -> Result<CopyReadOutcome, SelectionError> {
-    wait_for_modifier_release(|| request.is_cancelled(), modifiers_held)?;
     let check_target = || {
         let current = crate::foreground_app::detect_foreground_pid(&request.app)
             .map_err(|_| SelectionError::NoForegroundApp)?;
@@ -91,12 +88,7 @@ pub fn read_via_copy(
             &NSPasteboard::generalPasteboard(),
             || request.is_cancelled(),
             check_target,
-            || {
-                if modifiers_held() {
-                    return Err(SelectionError::ModifiersHeld);
-                }
-                post_copy_shortcut()
-            },
+            || post_copy_shortcut(expected_pid),
         )
     })
 }
@@ -143,7 +135,13 @@ fn copy_on(
 /// Post Command+C as a raw CGEvent sourced from `HIDSystemState`, the same
 /// source real hardware uses. Applications that gate on the event source (for
 /// example remote-desktop clients) otherwise ignore the shortcut.
-fn post_copy_shortcut() -> Result<(), SelectionError> {
+fn post_copy_shortcut(expected_pid: u32) -> Result<(), SelectionError> {
+    if modifiers_held() {
+        // Only the C events go to the already verified foreground process. This
+        // neither releases the user's keys nor mixes them into a global chord.
+        return copy_with_command_flag(|event| event.post_to_pid(expected_pid as i32));
+    }
+
     const NX_DEVICELCMDKEYMASK: CGEventFlags = CGEventFlags::from_bits_retain(0x0000_0008);
 
     let base_flags = {
@@ -175,6 +173,22 @@ fn post_copy_shortcut() -> Result<(), SelectionError> {
     Ok(())
 }
 
+fn copy_with_command_flag(post: impl Fn(&CGEvent)) -> Result<(), SelectionError> {
+    let source = CGEventSource::new(CGEventSourceStateID::Private)
+        .map_err(|_| SelectionError::Internal("no private event source".into()))?;
+    let make = |down| {
+        let event = CGEvent::new_keyboard_event(source.clone(), MACOS_C_KEYCODE, down)
+            .map_err(|_| SelectionError::Internal("could not create copy event".into()))?;
+        event.set_flags(CGEventFlags::CGEventFlagCommand);
+        Ok::<_, SelectionError>(event)
+    };
+    let down = make(true)?;
+    let up = make(false)?;
+    post(&down);
+    post(&up);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,6 +196,26 @@ mod tests {
     use objc2_foundation::NSString;
     use std::cell::Cell;
     use std::{thread, time::Duration};
+
+    #[test]
+    fn held_chord_sends_only_a_local_command_c_pair() {
+        use core_graphics::event::{CGEventType, EventField};
+        let seen = Cell::new(0);
+        copy_with_command_flag(|event| {
+            assert_eq!(event.get_flags(), CGEventFlags::CGEventFlagCommand);
+            assert_eq!(
+                event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE),
+                MACOS_C_KEYCODE as i64
+            );
+            assert!(matches!(
+                (seen.get(), event.get_type()),
+                (0, CGEventType::KeyDown) | (1, CGEventType::KeyUp)
+            ));
+            seen.set(seen.get() + 1);
+        })
+        .unwrap();
+        assert_eq!(seen.get(), 2);
+    }
 
     fn write(board: &NSPasteboard, text: &str) {
         board.clearContents();

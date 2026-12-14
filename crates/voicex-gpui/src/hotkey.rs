@@ -462,6 +462,13 @@ mod tests {
             keys.route(KeyPress(KeyR), &mods, true, false),
             Read(ReadKind::Read)
         );
+        assert_eq!(keys.route(KeyPress(KeyR), &mods, true, true), Swallow);
+        assert_eq!(keys.route(KeyRelease(KeyR), &mods, true, true), Swallow);
+        // A second physical press can stop reading even with the chord held.
+        assert_eq!(
+            keys.route(KeyPress(KeyR), &mods, true, true),
+            Read(ReadKind::Read)
+        );
         assert_eq!(keys.route(KeyRelease(KeyR), &none, true, true), Swallow);
         assert_eq!(keys.route(KeyPress(F8), &none, true, true), Start);
         assert_eq!(keys.route(KeyRelease(F8), &none, true, true), Finish);

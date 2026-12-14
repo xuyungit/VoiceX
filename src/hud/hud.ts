@@ -340,6 +340,7 @@ const errorCodeMessages: Record<string, HudMessageKey> = {
   summary_not_configured: "summaryNotConfigured",
   summary_timeout: "summaryTimeout",
   summary_failed: "summaryFailed",
+  summary_empty: "summaryEmpty",
   summary_insufficient: "summaryInsufficient",
   summary_header: "summaryHeader",
   summary_template: "summaryTemplate",

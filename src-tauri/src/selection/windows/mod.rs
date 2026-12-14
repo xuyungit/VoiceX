@@ -6,9 +6,8 @@
 //!    nearest ancestor with the pattern. No side effects. Covers the classic
 //!    edit controls, Notepad, WordPad, Word, WPF and WinUI text, Windows
 //!    Terminal and the console, and Chromium/Edge pages.
-//! 2. Copy compatibility mode (when allowed): wait for the hotkey modifiers to
-//!    clear, re-verify the foreground app, snapshot every clipboard format,
-//!    Ctrl+C, wait for the clipboard sequence number to move, read, restore.
+//! 2. Copy compatibility mode (when allowed): verify the foreground app,
+//!    snapshot the clipboard, request Copy, read and restore.
 //!
 //! Two Windows-only refusals come first. A password field ends the read as
 //! `secure_input` — the counterpart of macOS secure keyboard entry. An

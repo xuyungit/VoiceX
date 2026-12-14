@@ -1259,7 +1259,9 @@ impl SessionController {
             let controller = self.clone();
             let cancellation = feedback.cancellation.clone();
             tauri::async_runtime::spawn_blocking(move || {
-                crate::audio::cue::play_ready_chime(&cancellation);
+                if let Err(err) = crate::audio::cue::play_ready_chime(&cancellation) {
+                    log::warn!("Ready audio cue skipped: {err}");
+                }
                 if !cancellation.is_cancelled() {
                     controller.send_message(SessionMessage::AudioReadyCueFinished { audio_epoch });
                 }

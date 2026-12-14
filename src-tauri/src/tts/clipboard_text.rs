@@ -92,8 +92,17 @@ fn classify(
         return Err(ClipboardTextError::Concealed);
     }
     match text {
-        Some(text) if !text.trim().is_empty() => Ok(text),
-        Some(_) => Err(ClipboardTextError::Empty),
+        Some(text) => {
+            use crate::selection::{readable_text, trim_text};
+            let content = readable_text(&text);
+            if trim_text(&content).is_empty() {
+                return Err(ClipboardTextError::Empty);
+            }
+            Ok(match content {
+                std::borrow::Cow::Owned(cleaned) => cleaned,
+                std::borrow::Cow::Borrowed(_) => text,
+            })
+        }
         None if has_any_content => Err(ClipboardTextError::NotText),
         None => Err(ClipboardTextError::Empty),
     }
@@ -145,8 +154,8 @@ fn read_platform() -> Result<String, ClipboardTextError> {
 /// Elsewhere: plain text through `arboard`, with no concealed marker to honour.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn read_platform() -> Result<String, ClipboardTextError> {
-    let mut clipboard =
-        arboard::Clipboard::new().map_err(|err| ClipboardTextError::Unavailable(err.to_string()))?;
+    let mut clipboard = arboard::Clipboard::new()
+        .map_err(|err| ClipboardTextError::Unavailable(err.to_string()))?;
     match clipboard.get_text() {
         Ok(text) => classify(true, false, Some(text)),
         Err(arboard::Error::ContentNotAvailable) => {
@@ -182,6 +191,10 @@ mod tests {
     #[test]
     fn whitespace_counts_as_empty() {
         assert_eq!(
+            classify(true, false, Some("\x1b[31m\u{fffc}\u{200b}\x1b[0m".into())),
+            Err(ClipboardTextError::Empty)
+        );
+        assert_eq!(
             classify(true, false, Some(" \n\t".to_string())),
             Err(ClipboardTextError::Empty)
         );
@@ -189,7 +202,10 @@ mod tests {
 
     #[test]
     fn content_without_text_is_not_empty_but_not_text() {
-        assert_eq!(classify(true, false, None), Err(ClipboardTextError::NotText));
+        assert_eq!(
+            classify(true, false, None),
+            Err(ClipboardTextError::NotText)
+        );
         assert_eq!(classify(false, false, None), Err(ClipboardTextError::Empty));
     }
 

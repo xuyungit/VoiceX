@@ -156,9 +156,6 @@ pub enum SelectionError {
     #[error("Refusing the clipboard fallback: {0}")]
     ClipboardSnapshotRefused(String),
 
-    #[error("Hotkey modifiers are still held; cannot synthesize a copy")]
-    ModifiersHeld,
-
     /// The session was cancelled while the read was in progress (stop hotkey,
     /// Escape, a superseding read). Never surfaced to the user: the caller
     /// discards the whole result of a cancelled read before looking at it.
@@ -191,7 +188,6 @@ impl SelectionError {
             SelectionError::TargetElevated => "target_elevated",
             SelectionError::CopyTimeout => "copy_timeout",
             SelectionError::ClipboardSnapshotRefused(_) => "clipboard_snapshot_refused",
-            SelectionError::ModifiersHeld => "modifiers_held",
             SelectionError::Cancelled => "cancelled",
             SelectionError::ForegroundChanged => "foreground_changed",
             SelectionError::FocusIsSelf => "focus_is_self",
@@ -244,8 +240,7 @@ pub struct SelectionRequest {
     /// accessibility path comes up empty. Subject to the fail-closed clipboard
     /// rules regardless.
     pub allow_clipboard_fallback: bool,
-    /// Session cancellation, polled during the slow parts of a read — waiting
-    /// for the hotkey modifiers to clear, waiting for the copy to land. A
+    /// Session cancellation, polled before dispatch and while waiting for a copy. A
     /// closure rather than the TTS session token, so this module keeps not
     /// knowing about the TTS subsystem. `None` (diagnostics) never cancels.
     pub cancelled: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
@@ -335,15 +330,22 @@ pub fn read_selection_reporting(request: SelectionRequest) -> SelectionReport {
         .unwrap_or_else(|_| gone("selection worker dropped the request"))
 }
 
-/// Minimal normalization: CRLF/CR to LF, then trim.
-///
-/// Table-text and whitespace normalization proper lands in phase 1 together
-/// with the fixtures that pin down the expected output.
+// Terminal colours and accessibility object placeholders are display data.
+// Do not let a selection consisting solely of them mask the next text source.
+pub(crate) fn readable_text(raw: &str) -> std::borrow::Cow<'_, str> {
+    static DECORATIONS: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\x1b\[[0-9;:]*m|\x{fffc}").unwrap());
+    DECORATIONS.replace_all(raw, "")
+}
+
+pub(crate) fn trim_text(text: &str) -> &str {
+    text.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{200b}' | '\u{feff}'))
+}
+
 pub fn normalize_text(raw: &str) -> String {
-    raw.replace("\r\n", "\n")
+    trim_text(&readable_text(raw))
+        .replace("\r\n", "\n")
         .replace('\r', "\n")
-        .trim()
-        .to_string()
 }
 
 #[cfg(test)]
@@ -353,6 +355,16 @@ mod tests {
     #[test]
     fn normalization_folds_line_endings_and_trims() {
         assert_eq!(normalize_text("  hello\r\nworld\r  "), "hello\nworld");
+    }
+
+    #[test]
+    fn terminal_selection_preserves_columns_and_drops_only_display_codes() {
+        assert_eq!(
+            normalize_text("\u{feff}\x1b[31m错误\x1b[0m  42\r\nA\tB"),
+            "错误  42\nA\tB"
+        );
+        assert!(normalize_text("\x1b[1;32m\u{fffc} \u{200b}\x1b[0m").is_empty());
+        assert_eq!(normalize_text("[31m 原文"), "[31m 原文");
     }
 
     #[test]
