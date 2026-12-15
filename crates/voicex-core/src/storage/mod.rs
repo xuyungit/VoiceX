@@ -470,6 +470,26 @@ fn migrate_to_v1(conn: &Connection) -> Result<(), StorageError> {
     Ok(())
 }
 
+/// The text of this device's most recent successful dictation, as last
+/// edited. Translate-and-read rows are reads, not dictations.
+pub fn latest_dictation_text_in(
+    conn: &Connection,
+    device_id: &str,
+) -> Result<Option<String>, StorageError> {
+    conn.query_row(
+        "SELECT COALESCE(NULLIF(edited_text, ''), text)
+             FROM history_record
+             WHERE error_code = ?1 AND mode != ?2 AND TRIM(text) != ''
+               AND (source_device_id = ?3 OR source_device_id IS NULL OR source_device_id = '')
+             ORDER BY timestamp DESC
+             LIMIT 1",
+        params![HISTORY_ERROR_NONE, HISTORY_MODE_TRANSLATE_READ, device_id],
+        |row| row.get::<_, String>(0),
+    )
+    .optional()
+    .map_err(StorageError::from)
+}
+
 /// Keep counted IDs after text deletion so a repeated ID cannot increase lifetime counts.
 fn migrate_recording_counts(conn: &Connection) -> Result<(), StorageError> {
     let tx = conn.unchecked_transaction()?;

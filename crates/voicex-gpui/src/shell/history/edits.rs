@@ -164,7 +164,7 @@ impl Shell {
                 let _ = tx.try_send(Event::View(View::Tracking(*on)));
             });
         let mut labels=div().flex().flex_col().flex_1().gap(px(4.))
-            .child(inputs::label(cx,title,tr("听写后短时读取目标输入框里你对这段文字的修改，在「历史 → 修改记录」中查看。仅保存在本机，随听写记录的保留期清理，不参与同步。")));
+            .child(inputs::label(cx,title,tr("听写后短时读取目标输入框里你对这段文字的修改，在「历史 → 修改记录」中查看。修改随听写记录一同清理，默认只保存在本机，可在同步设置中手动导入。")));
         if let Some(err) = &e.tracking_error {
             labels = labels.child(hint(cx, err.clone()).text_color(cx.theme().danger));
         } else if e.enabled == Some(true) {

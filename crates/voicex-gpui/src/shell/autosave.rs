@@ -1,7 +1,7 @@
 //! Text editors keep the draft until blur. Complete choices can go straight
 //! to the same FIFO worker. A reply never replaces an editor being typed in.
 use super::*;
-use crate::inputs::{Action, Edit, FormBase, Settings};
+use crate::inputs::{Action, Edit, FormBase, FormWrites, Settings};
 use gpui_kit::component::input::InputEvent;
 
 #[derive(Default)]
@@ -9,7 +9,8 @@ pub(super) struct Draft {
     generation: u64,
     dirty: bool,
     pending: usize,
-    before_sync: Option<FormBase>,
+    writes: Option<FormWrites>,
+    refresh_after_save: bool,
     error: Option<String>,
 }
 impl Draft {
@@ -46,6 +47,9 @@ impl Draft {
             return false;
         }
         self.error = error;
+        if self.error.is_none() {
+            self.writes = None;
+        }
         self.error.is_none()
     }
     pub(super) fn clean(&self) -> bool {
@@ -70,10 +74,15 @@ impl Shell {
         self.voice_pickers = None;
         self.status.clear();
     }
-    pub(crate) fn form_base(&mut self, page: Page) -> Option<FormBase> {
-        self.draft_mut(page)
-            .and_then(|d| d.before_sync.clone())
-            .or_else(|| FormBase::shown(page, self.inputs.settings.as_ref()?))
+    fn form_writes(&mut self, page: Page) -> Option<FormWrites> {
+        let draft = self.draft_mut(page)?;
+        if let Some(writes) = &draft.writes {
+            return Some(writes.clone());
+        }
+        let initial = FormBase::shown(page, self.inputs.settings.as_ref()?)?;
+        let writes = FormWrites::new(initial);
+        self.draft_mut(page)?.writes = Some(writes.clone());
+        Some(writes)
     }
 
     pub(crate) fn synced_settings(&mut self, settings: Settings) {
@@ -91,8 +100,9 @@ impl Shell {
             }
             let draft = self.draft_mut(page).unwrap();
             if !draft.clean() {
-                if draft.before_sync.is_none() {
-                    draft.before_sync = old;
+                draft.refresh_after_save = true;
+                if draft.writes.is_none() {
+                    draft.writes = old.map(FormWrites::new);
                 }
             } else if let Some(form) = self
                 .dictionary
@@ -168,7 +178,7 @@ impl Shell {
             ))),
             _ => unreachable!(),
         }?;
-        Some(Action::SaveForm(edit, generation, self.form_base(page)))
+        Some(Action::SaveForm(edit, generation, self.form_writes(page)))
     }
     pub(super) fn flush_form(&mut self, cx: &App) {
         if let Some(edit) = self.take_form_edit(cx) {
@@ -239,10 +249,7 @@ impl Shell {
             .draft_mut(page)
             .is_some_and(|state| state.finish(error));
         if self.inputs.page != page
-            || (settled
-                && self
-                    .draft_mut(page)
-                    .is_some_and(|d| d.before_sync.is_some()))
+            || (settled && self.draft_mut(page).is_some_and(|d| d.refresh_after_save))
         {
             self.leave_form(page);
         } else if settled {

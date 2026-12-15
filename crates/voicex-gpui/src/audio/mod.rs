@@ -187,9 +187,8 @@ fn record<S>(
     let mut strongest = 0f32;
     let mut last = Instant::now();
     let command = loop {
-        let mut remaining = Duration::from_secs(5)
-            .checked_sub(last.elapsed())
-            .ok_or_else(|| anyhow::anyhow!("{}", tr("未收到音频数据")))?;
+        let timeout = Duration::from_secs(5).saturating_sub(last.elapsed());
+        let mut remaining = timeout;
         if let Some(seconds) = limit_seconds {
             let elapsed = start.elapsed();
             let left = seconds.saturating_sub(elapsed.as_secs() as u32);
@@ -214,8 +213,17 @@ fn record<S>(
                 }
                 cmd => break cmd,
             },
-            recv(rx) -> sample => sample?,
-            default(remaining) => continue,
+            recv(rx) -> sample => match sample {
+                Ok(Input::Xrun) if timeout.is_zero() => Input::Fault(tr("未收到音频数据").into()),
+                Ok(input) => input,
+                Err(_) => Input::Fault(tr("音频输入已断开").into()),
+            },
+            default(remaining) => {
+                if remaining < timeout {
+                    continue;
+                }
+                Input::Fault(tr("未收到音频数据").into())
+            },
         };
         match input {
             Input::Fault(message) => {
@@ -441,6 +449,67 @@ mod tests {
                 ));
             }
             assert!(events.is_empty());
+        }
+    }
+
+    #[test]
+    fn lost_microphone_keeps_decodable_audio_but_no_empty_file() {
+        use voicex_core::storage::{Database, HistoryRecord};
+        let root = tempfile::tempdir().unwrap();
+        for (frames, stalled) in [(0, false), (16000, true), (16000, false)] {
+            let db = Database::open(root.path()).unwrap();
+            let dir = archive::set_enabled(&db, true).unwrap().unwrap();
+            let (request, pending) = archive::pair(dir);
+            let (_tx, rx) = crossbeam_channel::unbounded();
+            let (bus, _events) = async_channel::unbounded();
+            let result = record(
+                |tx, _| {
+                    if frames > 0 {
+                        // An old packet exercises the real timeout without sleeping.
+                        let at = if stalled {
+                            Instant::now() - Duration::from_secs(6)
+                        } else {
+                            Instant::now()
+                        };
+                        tx.send(Input::Pcm(at, vec![10; frames], true))?;
+                    }
+                    Ok((stalled.then_some(tx), 16000))
+                },
+                1,
+                Levels::default(),
+                Some(Recording {
+                    archive: Some(request),
+                    seconds: 60,
+                    ready_sound: false,
+                    mute: RecordingMute::new(false),
+                }),
+                None,
+                &rx,
+                &bus,
+            );
+            let mut row = HistoryRecord::failed_asr(
+                String::new(),
+                "assistant_raw",
+                None,
+                result.err().unwrap().to_string(),
+            );
+            pending.attach(&mut row).unwrap();
+            if frames == 0 {
+                assert!(row.audio_path.is_none());
+                continue;
+            }
+            let id = row.id.clone();
+            db.persist_record(row).unwrap();
+            db.close().unwrap();
+            let db = Database::open(root.path()).unwrap();
+            assert_eq!(db.history_record(&id).unwrap().duration_ms, 1000);
+            let audio = db.history_recording(&id).unwrap();
+            assert_eq!(
+                crate::ogg_decoder::decode_ogg_opus_to_pcm16k(&audio)
+                    .unwrap()
+                    .len(),
+                32000
+            );
         }
     }
 

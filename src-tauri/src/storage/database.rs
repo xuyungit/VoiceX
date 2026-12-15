@@ -12,8 +12,7 @@ use uuid::Uuid;
 pub(crate) use voicex_core::storage::write_settings_in;
 use voicex_core::storage::{
     self as core_db, get_local_usage_stats_conn, insert_local_history_record_in,
-    record_tts_usage_in, retention_candidates, search_history_in, HISTORY_ERROR_NONE,
-    HISTORY_MODE_TRANSLATE_READ,
+    record_tts_usage_in, retention_candidates, search_history_in,
 };
 pub(crate) use voicex_core::storage::{
     get_or_create_device_id_conn, get_user_config_value_in, read_settings_for_update,
@@ -113,23 +112,8 @@ pub fn insert_local_history_record(record: &HistoryRecord) -> Result<bool, Stora
     with_db(|conn| insert_local_history_record_in(conn, record))
 }
 
-/// The text of this device's most recent successful dictation, as last
-/// edited. Translate-and-read rows are reads, not dictations.
 pub fn latest_dictation_text(device_id: &str) -> Result<Option<String>, StorageError> {
-    with_db(|conn| {
-        conn.query_row(
-            "SELECT COALESCE(NULLIF(edited_text, ''), text)
-             FROM history_record
-             WHERE error_code = ?1 AND mode != ?2 AND TRIM(text) != ''
-               AND (source_device_id = ?3 OR source_device_id IS NULL OR source_device_id = '')
-             ORDER BY timestamp DESC
-             LIMIT 1",
-            params![HISTORY_ERROR_NONE, HISTORY_MODE_TRANSLATE_READ, device_id],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()
-        .map_err(StorageError::from)
-    })
+    with_db(|conn| core_db::latest_dictation_text_in(conn, device_id))
 }
 
 /// The recording kept for a history record, if it has one.

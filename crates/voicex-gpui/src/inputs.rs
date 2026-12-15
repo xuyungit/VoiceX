@@ -124,7 +124,24 @@ impl FormBase {
         })
     }
 
-    pub fn before(self, current: &AppSettings) -> voicex_core::sync_v2::knowledge::KnowledgeFields {
+    // Advance only to values this editor wrote. Projected remote changes in
+    // the returned database row have not yet been shown to the user.
+    fn submitted(&self, s: &AppSettings) -> Self {
+        match self {
+            Self::Words(_) => Self::Words(s.dictionary_text.clone()),
+            Self::Rules(_) => Self::Rules(s.replacement_rules.clone()),
+            Self::Polish(..) => Self::Polish(
+                s.llm_prompt_template.clone(),
+                s.translation_prompt_template.clone(),
+            ),
+            Self::Reading(..) => Self::Reading(
+                s.tts_translate_prompt_template.clone(),
+                s.tts_preprocess_prompt_template.clone(),
+            ),
+        }
+    }
+
+    fn before(self, current: &AppSettings) -> voicex_core::sync_v2::knowledge::KnowledgeFields {
         let mut old = voicex_core::sync_v2::knowledge::KnowledgeFields::from(current);
         match self {
             Self::Words(v) => old.dictionary_text = v,
@@ -139,6 +156,18 @@ impl FormBase {
             }
         }
         old
+    }
+}
+
+/// One editor can enqueue several changes before the first acknowledgement.
+/// Only the FIFO database worker accesses the value. The UI just clones the
+/// handle, including when flushing the last change ahead of Job::Quit.
+#[derive(Clone)]
+pub struct FormWrites(std::sync::Arc<std::sync::Mutex<FormBase>>);
+
+impl FormWrites {
+    pub fn new(base: FormBase) -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new(base)))
     }
 }
 
@@ -158,7 +187,7 @@ pub struct Settings {
     pub hud_transparent: bool,
     pub injection: TextInjectionMode,
     pub polish: crate::polish::Preferences,
-    pub binding: Binding,
+    pub binding: Option<Binding>,
     pub read: Preferences,
     pub device: Option<String>,
 }
@@ -170,7 +199,7 @@ impl Settings {
     }
     pub fn bind_hotkeys(&self, hotkey: &hotkey::Hotkey, include_reading: bool) {
         let reading = if include_reading {
-            self.read.keys(&self.binding)
+            self.read.keys(self.binding.as_ref())
         } else {
             Vec::new()
         };
@@ -181,12 +210,7 @@ impl Settings {
 impl TryFrom<&AppSettings> for Settings {
     type Error = String;
     fn try_from(value: &AppSettings) -> Result<Self, String> {
-        let binding = match &value.hotkey_config {
-            None => hotkey::default_binding(),
-            Some(raw) => Binding::from_storage(raw)
-                .filter(supported)
-                .ok_or(tr("无法读取听写热键，请恢复 F8"))?,
-        };
+        let binding = stored_binding(&value.hotkey_config, Some(hotkey::default_binding()));
         Ok(Self {
             recordings: None,
             text_days: value.text_retention_days,
@@ -207,6 +231,14 @@ impl TryFrom<&AppSettings> for Settings {
             binding,
             device: value.input_device_uid.clone(),
         })
+    }
+}
+// Only an absent setting gets a default. Keep an unreadable legacy value
+// in the database and leave that one shortcut inactive until re-recorded.
+pub(crate) fn stored_binding(raw: &Option<String>, default: Option<Binding>) -> Option<Binding> {
+    match raw {
+        Some(value) => Binding::from_storage(value).filter(supported),
+        None => default,
     }
 }
 pub(crate) fn supported(cfg: &Binding) -> bool {
@@ -301,6 +333,28 @@ pub enum Edit {
     DeleteCustom(String),
 }
 impl Edit {
+    pub fn persist(
+        self,
+        db: &voicex_core::storage::Database,
+        writes: Option<FormWrites>,
+    ) -> Result<AppSettings, String> {
+        let mut current = db.get_settings().map_err(|e| e.to_string())?;
+        current.localize_default_prompts();
+        let mut base = writes.as_ref().map(|w| w.0.lock().unwrap());
+        let before = match base.as_deref() {
+            Some(v) => v.clone().before(&current),
+            None => voicex_core::sync_v2::knowledge::KnowledgeFields::from(&current),
+        };
+        self.apply(&mut current)?;
+        let saved = db
+            .save_settings_from_base(&current, Some(before))
+            .map_err(|e| e.to_string())?;
+        if let Some(ref mut v) = base {
+            **v = v.submitted(&current);
+        }
+        Ok(saved)
+    }
+
     pub fn apply(self, settings: &mut AppSettings) -> Result<(), String> {
         match self {
             Self::TextDays(n) => settings.text_retention_days = n,
@@ -311,6 +365,9 @@ impl Edit {
                 ReadKind::Summary => settings.tts_summary_enabled = on,
             },
             Self::Hotkey(which, value) => {
+                if value.as_ref().is_some_and(|k| !supported(k)) {
+                    return Err(tr("这个按键无法单独识别，请重新录制").into());
+                }
                 let stored = value.map(|k| k.to_storage());
                 match which {
                     Shortcut::Dictation => settings.hotkey_config = stored,
@@ -323,7 +380,7 @@ impl Edit {
                     }
                 }
                 let updated = Settings::try_from(&*settings)?;
-                if updated.read.has_conflict(&updated.binding) {
+                if updated.read.has_conflict(updated.binding.as_ref()) {
                     return Err(tr("听写和各朗读模式请使用不同热键").into());
                 }
             }
@@ -504,9 +561,15 @@ impl Panel {
     }
 
     pub fn label(&self) -> String {
-        self.settings
-            .as_ref()
-            .map_or_else(|| tr("热键").into(), |s| hotkey::label(&s.binding))
+        self.settings.as_ref().map_or_else(
+            || tr("热键").into(),
+            |s| {
+                s.binding
+                    .as_ref()
+                    .map(hotkey::label)
+                    .unwrap_or_else(|| tr("请重新录制").into())
+            },
+        )
     }
     pub fn model_configured(&self) -> bool {
         self.settings
@@ -529,7 +592,7 @@ pub enum Action {
     Voices(u64, Engine, Result<Vec<TtsVoice>, String>),
     Timeout(u64),
     Save(Edit),
-    SaveForm(Edit, u64, Option<FormBase>),
+    SaveForm(Edit, u64, Option<FormWrites>),
     SaveAudio(bool),
     Reveal(SecretKey, tokio::sync::oneshot::Sender<Option<String>>),
     Test,
@@ -789,7 +852,7 @@ impl Lab {
         &mut self,
         edit: Edit,
         generation: u64,
-        base: Option<FormBase>,
+        base: Option<FormWrites>,
         cx: &mut App,
     ) -> anyhow::Result<()> {
         if let Some(jobs) = &self.jobs {

@@ -12,6 +12,26 @@ use voicex_core::{
     settings::{AppSettings, CustomLlmEndpoint},
 };
 
+// The built-in DeepSeek credential follows its configured LLM origin.
+// ASR and TTS always connect to the official service.
+pub(crate) fn validate_deepseek_speech(s: &AppSettings) -> Result<(), &'static str> {
+    let official = reqwest::Url::parse(voicex_core::settings::llm::default_deepseek_base_url())
+        .expect("DeepSeek endpoint");
+    if reqwest::Url::parse(s.llm_deepseek_base_url.trim()).is_ok_and(|url| {
+        url.origin() == official.origin() && url.username().is_empty() && url.password().is_none()
+    }) {
+        Ok(())
+    } else {
+        Err(deepseek_speech_hint())
+    }
+}
+
+pub(crate) fn deepseek_speech_hint() -> &'static str {
+    tr(
+        "DeepSeek 识别和朗读需要官方密钥。请在 LLM 中将 DeepSeek 地址改回官方地址，并为代理单独添加自定义服务。",
+    )
+}
+
 const BUILTINS: [(&str, &str); 6] = [
     ("volcengine", "火山引擎 (Doubao)"),
     ("openai", "OpenAI"),
@@ -556,6 +576,57 @@ mod tests {
             prompt: "测试".into(),
         }
     }
+    #[test]
+    fn successive_prompts_keep_local_lineage_and_surface_a_concurrent_edit() {
+        use crate::inputs::{Edit, FormBase, FormWrites};
+        use voicex_core::{
+            storage::Database,
+            sync_v2::{knowledge, store},
+        };
+        use voicex_sync_protocol::SyncDomain;
+        let root = tempfile::tempdir().unwrap();
+        let db = Database::open(root.path()).unwrap();
+        let conn = db.connection();
+        let device = db.get_or_create_device_id().unwrap();
+        store::upsert_sync_space_tx(
+            conn,
+            "lab",
+            "selfhost",
+            "https://sync.invalid",
+            "test",
+            "test",
+            &device,
+            true,
+            true,
+            Some("fixture"),
+            true,
+        )
+        .unwrap();
+        knowledge::set_enabled(conn, "lab", SyncDomain::Prompts, true).unwrap();
+        let cfg = db.get_settings().unwrap();
+        let writes = FormWrites::new(FormBase::Polish(
+            cfg.llm_prompt_template,
+            cfg.translation_prompt_template,
+        ));
+        let save = |prompt: &str| {
+            let mut form = change("openai", "fixture");
+            form.prompt = prompt.to_owned();
+            Edit::Polish(Box::new(form)).persist(&db, Some(writes.clone()))
+        };
+        save("draft one").unwrap();
+        assert!(save("").is_err());
+        save("draft two").unwrap();
+        assert_eq!(db.get_settings().unwrap().llm_prompt_template, "draft two");
+        assert!(knowledge::status(conn).unwrap().conflicts.is_empty());
+
+        // A second writer saw draft two. The local editor still has not seen its change.
+        let mut other = db.get_settings().unwrap();
+        other.llm_prompt_template = "other writer".into();
+        db.save_settings(&other).unwrap();
+        save("draft three").unwrap();
+        assert_eq!(knowledge::status(conn).unwrap().conflicts.len(), 1);
+    }
+
     #[test]
     fn translation_has_its_own_switch_and_prompt_but_shares_the_model() {
         let mut settings = AppSettings::default();

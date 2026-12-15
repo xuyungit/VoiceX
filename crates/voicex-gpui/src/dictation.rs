@@ -29,6 +29,7 @@ pub enum Job {
     Scope(OverviewScope),
     SetRecording(bool),
     AttachTargets,
+    CopyLatest,
     Refresh,
     CaptureTarget,
     Deliver(u64, Box<HistoryRecord>, Cancel),
@@ -47,7 +48,7 @@ pub enum Job {
     Read(crate::reading::Request),
     ReadUsage(voicex_core::storage::TtsCounters),
     Style(&'static str),
-    SetInput(inputs::Edit, Option<inputs::FormBase>),
+    SetInput(inputs::Edit, Option<inputs::FormWrites>),
     Reveal(
         inputs::SecretKey,
         tokio::sync::oneshot::Sender<Option<String>>,
@@ -61,6 +62,7 @@ pub enum Job {
     Quit,
 }
 pub struct History {
+    pub committed: Option<String>,
     pub scope: OverviewScope,
     pub synced: bool,
     pub rows: Vec<HistoryRecord>,
@@ -165,6 +167,7 @@ fn snapshot(db: &Database, scope: OverviewScope) -> anyhow::Result<History> {
         chrono::Local::now().date_naive(),
     )?;
     Ok(History {
+        committed: None,
         scope,
         synced,
         rows,
@@ -382,12 +385,15 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
             )));
         }
         let mut scope = OverviewScope::All;
-        let refresh = |scope| match db
+        let refresh = |scope, committed| match db
             .as_ref()
             .map_err(|e| e.to_string())
             .and_then(|db| snapshot(db, scope).map_err(|e| e.to_string()))
         {
-            Ok(history) => send(Event::History(history)),
+            Ok(history) => send(Event::History(History {
+                committed,
+                ..history
+            })),
             Err(err) => send(Event::StorageError(err)),
         };
         if let Ok(db) = &db {
@@ -422,13 +428,13 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                 _ => {}
             }
         }
-        refresh(scope);
+        refresh(scope, None);
         while let Ok(job) = rx.recv() {
-            let changed = || {
+            let changed = |committed| {
                 if let Some(worker) = &sync {
                     worker.changed();
                 }
-                refresh(scope);
+                refresh(scope, committed);
             };
             match job {
                 Job::Quit => break,
@@ -458,13 +464,26 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                         Ok(Box::new(view))
                     });
                     send(Event::SyncSettings(result));
-                    refresh(scope);
+                    refresh(scope, None);
                 }
                 Job::Scope(next) => {
                     scope = next;
-                    refresh(scope);
+                    refresh(scope, None);
                 }
-                Job::Refresh => changed(),
+                Job::CopyLatest => {
+                    let latest = db.as_ref().map_err(|e| e.to_string()).and_then(|db| {
+                        db.get_or_create_device_id()
+                            .and_then(|device| {
+                                voicex_core::storage::latest_dictation_text_in(
+                                    db.connection(),
+                                    &device,
+                                )
+                            })
+                            .map_err(|e| e.to_string())
+                    });
+                    send(Event::LatestDictation(latest));
+                }
+                Job::Refresh => changed(None),
                 Job::AttachTargets => {
                     if db.is_ok() {
                         match crate::storage::attach(&root.join("dictation"), &bus) {
@@ -531,18 +550,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                         inputs::Edit::TextDays(_) | inputs::Edit::AudioDays(_)
                     );
                     let result = db.as_ref().map_err(|e| e.to_string()).and_then(|db| {
-                        let mut current = db.get_settings().map_err(|e| e.to_string())?;
-                        current.localize_default_prompts();
-                        let before = match base {
-                            Some(base) => base.before(&current),
-                            None => {
-                                voicex_core::sync_v2::knowledge::KnowledgeFields::from(&current)
-                            }
-                        };
-                        change.apply(&mut current)?;
-                        let saved = db
-                            .save_settings_from_base(&current, Some(before))
-                            .map_err(|e| e.to_string())?;
+                        let saved = change.persist(db, base)?;
                         let inputs = inputs::Settings::load(&saved, db)?;
                         let _ = pipeline.send(Process::Settings(Box::new(saved.clone())));
                         prefs = Ok(saved);
@@ -557,7 +565,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                     }
                     send(Event::InputSaved(result.map(Box::new)));
                     if cleanup {
-                        refresh(scope);
+                        refresh(scope, None);
                     }
                 }
                 Job::Deliver(id, row, cancel) => {
@@ -622,7 +630,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                             .get_or_create_device_id()
                             .and_then(|id| db.record_tts_usage(&id, &delta))
                         {
-                            Ok(()) => changed(),
+                            Ok(()) => changed(None),
                             Err(e) => send(Event::StorageError(tr_format!(
                                 "朗读统计未保存 · {e}",
                                 "Could not save reading statistics · {e}"
@@ -643,12 +651,13 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                     {
                         continue;
                     }
+                    let committed = row.id.clone();
                     match db
                         .as_ref()
                         .map_err(|e| e.to_string())
                         .and_then(|db| db.persist_record(*row).map_err(|e| e.to_string()))
                     {
-                        Ok(_) => changed(),
+                        Ok(_) => changed(Some(committed)),
                         Err(e) => send(Event::StorageError(tr_format!(
                             "记录未保存，请先复制结果 · {e}",
                             "Could not save record. Copy the result first. {e}"
@@ -664,13 +673,13 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                         resolving || matches!(result, crate::library::Reply::Edited(_, Ok(())));
                     send(Event::Library(result));
                     if edited {
-                        changed();
+                        changed(None);
                     }
                 }
                 Job::Delete(id) => {
                     if let Ok(db) = &db {
                         match db.delete_history_record(&id) {
-                            Ok(()) => changed(),
+                            Ok(()) => changed(None),
                             Err(e) => send(Event::StorageError(e.to_string())),
                         }
                     }
@@ -1230,10 +1239,10 @@ mod tests {
             input.polish.profiles[input.polish.selected].endpoint.name,
             "隔离测试"
         );
-        assert_eq!(input.binding, chord);
-        assert_eq!(input.read.binding, read);
+        assert_eq!(input.binding, Some(chord));
+        assert_eq!(input.read.binding, Some(read));
         assert_eq!(input.read.key(ReadKind::Summary), Some(&summary));
-        assert_eq!(input.read.keys(&input.binding).len(), 3);
+        assert_eq!(input.read.keys(input.binding.as_ref()).len(), 3);
         assert_eq!(input.read.llm_key, "openai");
         assert!(input.read.llm_resolved);
         assert_eq!(input.read.detail, Detail::Detailed);

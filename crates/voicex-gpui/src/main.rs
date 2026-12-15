@@ -125,6 +125,7 @@ enum Event {
     Delete(String),
     Copy(String),
     CopyLatest,
+    LatestDictation(Result<Option<String>, String>),
     GlobalEscape,
     LoadedStyle(String),
     General(general::Action),
@@ -1069,9 +1070,10 @@ impl Lab {
             Event::History(history) => {
                 let saved = !history.rows.is_empty();
                 self.shell.update(cx, |s, cx| {
+                    // A sync burst can put the newly saved row outside the first page.
                     if s.pending
                         .as_ref()
-                        .is_some_and(|r| history.rows.iter().any(|item| item.id == r.id))
+                        .is_some_and(|r| history.committed.as_ref() == Some(&r.id))
                     {
                         s.pending = None;
                     }
@@ -1096,20 +1098,27 @@ impl Lab {
             }
             Event::CopyLatest => {
                 let s = self.shell.read(cx);
-                match s.pending.as_ref().or_else(|| {
-                    s.history.as_ref()?.rows.iter().find(|r| {
-                        r.error_code == 0
-                            && r.mode != voicex_core::storage::HISTORY_MODE_TRANSLATE_READ
-                    })
-                }) {
-                    Some(row) => {
-                        let text = row.edited_text.as_ref().unwrap_or(&row.text).clone();
-                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
-                        self.status(tr("已复制上次听写"), cx);
-                    }
-                    None => self.status(tr("还没有可以复制的听写"), cx),
+                // Only a just-accepted local dictation can be ahead of the database.
+                if let Some(row) = &s.pending {
+                    let text = row
+                        .edited_text
+                        .as_ref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&row.text);
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.clone()));
+                    self.status(tr("已复制上次听写"), cx);
+                } else if let Some(jobs) = &self.jobs {
+                    jobs.send(Job::CopyLatest)?;
                 }
             }
+            Event::LatestDictation(result) => match result {
+                Ok(Some(text)) => {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+                    self.status(tr("已复制上次听写"), cx);
+                }
+                Ok(None) => self.status(tr("还没有可以复制的听写"), cx),
+                Err(message) => self.status(message, cx),
+            },
             Event::StorageError(reason) => {
                 if self.testing {
                     self.later(200, Event::Quit, cx);

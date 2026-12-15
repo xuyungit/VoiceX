@@ -329,7 +329,7 @@ impl Shell {
         } else {
             pane.label()
         };
-        let custom = prefs.binding != hotkey::default_binding();
+        let custom = prefs.binding != Some(hotkey::default_binding());
         let controls = div()
             .w(px(300.))
             .flex()

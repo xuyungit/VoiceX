@@ -85,7 +85,9 @@ impl Engine {
             Self::Volcengine => Some(&s.volc_tts_api_key),
             Self::Aliyun => Some(&s.aliyun_tts_api_key),
             Self::Mimo => Some(&s.mimo_tts_api_key),
-            Self::DeepSeek => Some(&s.llm_deepseek_api_key),
+            Self::DeepSeek => crate::polish::validate_deepseek_speech(s)
+                .ok()
+                .map(|_| s.llm_deepseek_api_key.as_str()),
             Self::Azure => Some(&s.azure_tts_api_key),
             _ => None,
         }
@@ -168,6 +170,9 @@ impl SpeechFields {
                 return Err(message.into());
             }
         }
+        if Engine::from_settings(s) == Some(Engine::DeepSeek) && !self.key.trim().is_empty() {
+            crate::polish::validate_deepseek_speech(s)?;
+        }
         // Prompts are common to all engines, including ones without an API key.
         s.tts_summary_prompt_template = (self.prompts.summary
             != tts::summary::default_template(&s.ui_language))
@@ -236,8 +241,9 @@ pub fn kind_label(kind: ReadKind) -> &'static str {
 #[derive(Clone)]
 pub struct Preferences {
     pub modes: crate::tray_menu::ReadingModes,
-    pub binding: Binding,
-    translate: Binding,
+    pub binding: Option<Binding>,
+    translate: Option<Binding>,
+    pub summary_unassigned: bool,
     summary: Option<Binding>,
     pub engine: Option<Engine>,
     pub voice_key: String,
@@ -275,15 +281,8 @@ impl Preferences {
         )
     }
     pub fn from_settings(s: &AppSettings) -> Result<Self, String> {
-        let key = |raw: &Option<String>| {
-            raw.as_deref()
-                .map(|v| {
-                    Binding::from_storage(v)
-                        .filter(crate::inputs::supported)
-                        .ok_or(tr("无法读取朗读热键"))
-                })
-                .transpose()
-        };
+        use crate::inputs::stored_binding;
+        let summary = stored_binding(&s.tts_summary_hotkey_config, None);
         let llm_key = match s.tts_llm_provider_key.trim() {
             "" => llm::LLM_PROVIDER_FOLLOW,
             key => key,
@@ -292,10 +291,16 @@ impl Preferences {
         let voice_key = tts::voice::translate_voice_key(s);
         Ok(Self {
             modes: s.into(),
-            binding: key(&s.tts_hotkey_config)?.unwrap_or_else(Binding::default_read_selection),
-            translate: key(&s.tts_translate_hotkey_config)?
-                .unwrap_or_else(Binding::default_translate_selection),
-            summary: key(&s.tts_summary_hotkey_config)?,
+            binding: stored_binding(
+                &s.tts_hotkey_config,
+                Some(Binding::default_read_selection()),
+            ),
+            translate: stored_binding(
+                &s.tts_translate_hotkey_config,
+                Some(Binding::default_translate_selection()),
+            ),
+            summary_unassigned: s.tts_summary_hotkey_config.is_none(),
+            summary,
             engine,
             region: s.azure_tts_region.clone(),
             seed: s.volc_tts_model,
@@ -341,19 +346,24 @@ impl Preferences {
 
     pub fn key(&self, kind: ReadKind) -> Option<&Binding> {
         match kind {
-            ReadKind::Read => Some(&self.binding),
-            ReadKind::Translate => Some(&self.translate),
+            ReadKind::Read => self.binding.as_ref(),
+            ReadKind::Translate => self.translate.as_ref(),
             ReadKind::Summary => self.summary.as_ref(),
         }
     }
 
-    fn accepts(&self, kind: ReadKind, target: SelectionTarget, dictation: &Binding) -> bool {
+    fn accepts(
+        &self,
+        kind: ReadKind,
+        target: SelectionTarget,
+        dictation: Option<&Binding>,
+    ) -> bool {
         self.modes.enabled(kind)
             && (target == SelectionTarget::BeforeTrayMenu
                 || (self.key(kind).is_some() && !self.conflicts(kind, dictation)))
     }
 
-    pub fn keys(&self, dictation: &Binding) -> Vec<(ReadKind, Binding)> {
+    pub fn keys(&self, dictation: Option<&Binding>) -> Vec<(ReadKind, Binding)> {
         ReadKind::ALL
             .into_iter()
             .filter(|kind| {
@@ -364,11 +374,11 @@ impl Preferences {
     }
 
     // A conflicting saved shortcut disables only the lower-priority action.
-    pub fn conflicts(&self, kind: ReadKind, dictation: &Binding) -> bool {
+    pub fn conflicts(&self, kind: ReadKind, dictation: Option<&Binding>) -> bool {
         let Some(key) = self.key(kind).filter(|_| self.modes.enabled(kind)) else {
             return false;
         };
-        bindings_overlap(key, dictation)
+        dictation.is_some_and(|d| bindings_overlap(key, d))
             || ReadKind::ALL
                 .into_iter()
                 .take_while(|k| *k != kind)
@@ -377,7 +387,7 @@ impl Preferences {
                 .any(|prior| bindings_overlap(key, prior))
     }
 
-    pub fn has_conflict(&self, dictation: &Binding) -> bool {
+    pub fn has_conflict(&self, dictation: Option<&Binding>) -> bool {
         ReadKind::ALL
             .into_iter()
             .any(|kind| self.conflicts(kind, dictation))
@@ -512,6 +522,13 @@ impl Request {
             let _ = bus.try_send(Event::Failed(id, tr("无法读取朗读设置").into()));
             return;
         };
+        // Recheck the worker's current settings for both preview and live playback.
+        if Engine::from_settings(&settings) == Some(Engine::DeepSeek)
+            && let Err(message) = crate::polish::validate_deepseek_speech(&settings)
+        {
+            let _ = bus.try_send(Event::Failed(id, message.into()));
+            return;
+        }
         std::thread::spawn(move || {
             let kind = self.progress.kind;
             let result = (|| {
@@ -669,7 +686,7 @@ impl Lab {
             return Ok(());
         };
         let prefs = &settings.read;
-        if target.is_some_and(|target| !prefs.accepts(kind, target, &settings.binding)) {
+        if target.is_some_and(|target| !prefs.accepts(kind, target, settings.binding.as_ref())) {
             return Ok(());
         }
         let Some(engine) = prefs.engine else {
@@ -815,25 +832,25 @@ mod tests {
         use crate::inputs::Edit;
         use SelectionTarget::{BeforeTrayMenu, Foreground};
         let mut s = AppSettings::default();
-        let dictation = crate::hotkey::default_binding();
+        let dictation = Some(&crate::hotkey::default_binding());
         Edit::ReadingEnabled(ReadKind::Summary, true)
             .apply(&mut s)
             .unwrap();
         let prefs = Preferences::from_settings(&s).unwrap();
-        assert!(prefs.accepts(ReadKind::Summary, BeforeTrayMenu, &dictation));
-        assert!(!prefs.accepts(ReadKind::Summary, Foreground, &dictation));
+        assert!(prefs.accepts(ReadKind::Summary, BeforeTrayMenu, dictation));
+        assert!(!prefs.accepts(ReadKind::Summary, Foreground, dictation));
 
-        s.tts_summary_hotkey_config = Some(prefs.binding.to_storage());
+        s.tts_summary_hotkey_config = Some(prefs.binding.as_ref().unwrap().to_storage());
         let prefs = Preferences::from_settings(&s).unwrap();
-        assert!(prefs.accepts(ReadKind::Summary, BeforeTrayMenu, &dictation));
-        assert!(!prefs.accepts(ReadKind::Summary, Foreground, &dictation));
+        assert!(prefs.accepts(ReadKind::Summary, BeforeTrayMenu, dictation));
+        assert!(!prefs.accepts(ReadKind::Summary, Foreground, dictation));
         Edit::ReadingEnabled(ReadKind::Read, false)
             .apply(&mut s)
             .unwrap();
         let prefs = Preferences::from_settings(&s).unwrap();
-        assert!(!prefs.accepts(ReadKind::Read, BeforeTrayMenu, &dictation));
-        assert!(!prefs.accepts(ReadKind::Read, Foreground, &dictation));
-        assert!(prefs.accepts(ReadKind::Summary, Foreground, &dictation));
+        assert!(!prefs.accepts(ReadKind::Read, BeforeTrayMenu, dictation));
+        assert!(!prefs.accepts(ReadKind::Read, Foreground, dictation));
+        assert!(prefs.accepts(ReadKind::Summary, Foreground, dictation));
     }
 
     #[test]
@@ -861,17 +878,17 @@ mod tests {
         })
         .unwrap();
         prefs.engine = Some(Engine::Edge);
-        prefs.summary = Some(prefs.translate.clone());
-        let dictation = crate::hotkey::default_binding();
-        assert!(prefs.conflicts(ReadKind::Summary, &dictation));
-        assert!(!prefs.conflicts(ReadKind::Read, &dictation));
-        assert!(!prefs.conflicts(ReadKind::Translate, &dictation));
-        assert!(prefs.conflicts(ReadKind::Read, &prefs.binding));
+        prefs.summary = prefs.translate.clone();
+        let dictation = Some(&crate::hotkey::default_binding());
+        assert!(prefs.conflicts(ReadKind::Summary, dictation));
+        assert!(!prefs.conflicts(ReadKind::Read, dictation));
+        assert!(!prefs.conflicts(ReadKind::Translate, dictation));
+        assert!(prefs.conflicts(ReadKind::Read, prefs.binding.as_ref()));
         assert_eq!(
-            prefs.keys(&dictation),
+            prefs.keys(dictation),
             [
-                (ReadKind::Read, prefs.binding),
-                (ReadKind::Translate, prefs.translate)
+                (ReadKind::Read, prefs.binding.unwrap()),
+                (ReadKind::Translate, prefs.translate.unwrap())
             ]
         );
     }
@@ -1009,6 +1026,42 @@ mod tests {
             let request = plan_for(ReadKind::Translate, &mut settings.clone()).request;
             assert_eq!(request.voice.as_deref(), Some("translated"));
             assert_ne!(read.plan.request.voice, request.voice);
+        }
+    }
+
+    #[test]
+    fn deepseek_speech_keys_follow_only_the_official_llm_origin() {
+        let mut s = AppSettings {
+            tts_provider_type: "deepseek".into(),
+            llm_provider_type: "deepseek".into(),
+            llm_deepseek_base_url: "https://api.deepseek.com:443/v1".into(),
+            ..Default::default()
+        };
+        let edit = SpeechFields {
+            prompts: Prompts::from_settings(&s),
+            voice_key: tts::voice::translate_voice_key(&s),
+            key: "speech-fixture".into(),
+            instruction: None,
+            region: None,
+            seed_resource: None,
+            custom: None,
+        };
+        edit.clone().apply(&mut s).unwrap();
+        assert_eq!(Engine::DeepSeek.credential(&s), Some("speech-fixture"));
+        s.llm_deepseek_api_key = "proxy-fixture".into();
+        for url in [
+            "https://proxy.invalid/v1",
+            "https://api.deepseek.com:444",
+            "http://api.deepseek.com",
+            "https://api.deepseek.com@proxy.invalid",
+        ] {
+            s.llm_deepseek_base_url = url.into();
+            assert!(edit.clone().apply(&mut s).is_err());
+            assert!(Engine::DeepSeek.credential(&s).is_none());
+            assert_eq!(
+                llm::build_llm_config_from_settings(&s).api_key,
+                "proxy-fixture"
+            );
         }
     }
 

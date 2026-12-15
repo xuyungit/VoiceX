@@ -172,6 +172,9 @@ impl Engine {
         matches!(self, Self::QwenLocal | Self::Transcribe | Self::Coli)
     }
     pub fn saved_key(self, s: &AppSettings, id: &str) -> Option<String> {
+        if self == Self::DeepSeek {
+            crate::polish::validate_deepseek_speech(s).ok()?;
+        }
         self.fields()
             .iter()
             .find(|f| f.id == id && f.kind == Kind::Secret)
@@ -485,13 +488,15 @@ impl Profile {
         let mut values = BTreeMap::new();
         let mut saved = Vec::new();
         for field in engine.fields() {
-            let v = (field.read)(s);
             if field.kind == Kind::Secret {
-                if !v.trim().is_empty() {
+                if engine
+                    .saved_key(s, field.id)
+                    .is_some_and(|v| !v.trim().is_empty())
+                {
                     saved.push(field.id);
                 }
             } else {
-                values.insert(field.id, v);
+                values.insert(field.id, (field.read)(s));
             }
         }
         Self {
@@ -671,13 +676,7 @@ impl Profile {
 // ASR has a fixed origin. A proxy key saved on the LLM page belongs to that proxy.
 pub(crate) fn validate_shared_key(s: &AppSettings) -> Result<(), String> {
     if s.asr_provider_type == "deepseek" {
-        let api =
-            reqwest::Url::parse(super::deepseek_client::ENDPOINT).expect("DeepSeek ASR endpoint");
-        if !reqwest::Url::parse(s.llm_deepseek_base_url.trim())
-            .is_ok_and(|u| u.origin() == api.origin())
-        {
-            return Err(tr("DeepSeek 识别需使用官方服务的密钥。请在 LLM 中将 DeepSeek 服务地址改回官方地址，自定义代理请单独配置。").into());
-        }
+        crate::polish::validate_deepseek_speech(s)?;
     }
     Ok(())
 }
@@ -730,6 +729,7 @@ mod tests {
             .unwrap();
         settings.llm_deepseek_base_url = "https://proxy.example.invalid/v1".into();
         assert!(validate_shared_key(&settings).is_err());
+        assert!(Profile::read(Engine::DeepSeek, &settings).saved.is_empty());
         assert!(
             configured(Engine::DeepSeek, &settings)
                 .apply(&mut settings)

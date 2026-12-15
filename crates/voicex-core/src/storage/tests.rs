@@ -141,6 +141,36 @@ fn history_search_filters_types_and_paginates_with_stable_ties() {
     );
 }
 
+#[test]
+fn last_dictation_uses_local_edits_beyond_the_first_history_page() {
+    let conn = recording_conn();
+    conn.execute_batch(
+        "ALTER TABLE history_record ADD COLUMN edited_text TEXT;
+         WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM n WHERE i < 51)
+         INSERT INTO history_record(id,timestamp,text,source_device_id)
+         SELECT CAST(i AS TEXT),'2026-12-15','peer','other' FROM n;
+         INSERT INTO history_record(id,timestamp,text,mode,error_code) VALUES
+         ('read','2026-12-14','translation','translate_read',0),
+         ('failed','2026-12-13','draft','assistant_raw',1);",
+    )
+    .unwrap();
+    let latest = || latest_dictation_text_in(&conn, "local").unwrap();
+    assert_eq!(latest(), None);
+    conn.execute_batch(
+        "INSERT INTO history_record(id,timestamp,text,edited_text,source_device_id) VALUES
+         ('legacy','2026-12-11','legacy','',NULL),
+         ('local','2026-12-12','original','edited','local');",
+    )
+    .unwrap();
+    assert_eq!(latest().as_deref(), Some("edited"));
+    assert_eq!(
+        latest_dictation_text_in(&conn, "different")
+            .unwrap()
+            .as_deref(),
+        Some("legacy")
+    );
+}
+
 fn recording_conn() -> Connection {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(

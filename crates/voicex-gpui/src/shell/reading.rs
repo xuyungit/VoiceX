@@ -324,8 +324,11 @@ impl Shell {
         let which = Shortcut::Reading(kind);
         let capturing = pane.capture.is_some_and(|(_, key)| key == which);
         let binding = read.key(kind);
+        let invalid = binding.is_none() && !(kind == ReadKind::Summary && read.summary_unassigned);
         let label = if capturing {
             tr("请按下热键…").into()
+        } else if invalid {
+            tr("请重新录制").into()
         } else {
             binding
                 .map(hotkey::label)
@@ -334,11 +337,11 @@ impl Shell {
         let conflict = pane
             .settings
             .as_ref()
-            .is_some_and(|s| read.conflicts(kind, &s.binding));
+            .is_some_and(|s| read.conflicts(kind, s.binding.as_ref()));
         let reset = match kind {
             ReadKind::Read => binding == Some(&hotkey::Binding::default_read_selection()),
             ReadKind::Translate => binding == Some(&hotkey::Binding::default_translate_selection()),
-            ReadKind::Summary => binding.is_none(),
+            ReadKind::Summary => read.summary_unassigned,
         };
         setting(
             cx,
@@ -386,7 +389,7 @@ impl Shell {
                         Edit::Hotkey(which, None),
                     )
                     .ghost()
-                    .disabled(!enabled || locked || reset),
+                    .disabled((!enabled && !invalid) || locked || reset),
                 )
                 .when(conflict, |row| row.child(hint(cx, tr("热键冲突"))))
                 .child(
@@ -594,6 +597,8 @@ impl Shell {
         };
         if let Some(form) = self.speech_form.as_ref().filter(|_| read.has_key.is_some()) {
             body = form.controls(body, engine, read, locked, cx);
+        } else if engine == Engine::DeepSeek {
+            body = body.child(hint(cx, crate::polish::deepseek_speech_hint()));
         }
         let custom = self.speech_form.as_ref().and_then(|f| f.custom.as_ref());
         let edge = engine == Engine::Edge;

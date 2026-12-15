@@ -904,3 +904,30 @@ async fn reading_language_and_seed_resource_follow_the_selected_model(cx: &mut T
     .unwrap();
     assert!(rx.is_empty());
 }
+
+#[gpui_kit::test]
+async fn undo_before_dictionary_save_reply_is_persisted(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let db = voicex_core::storage::Database::open(root.path()).unwrap();
+    let mut cfg = db.get_settings().unwrap();
+    cfg.dictionary_text = "first".into();
+    db.save_settings(&cfg).unwrap();
+    let (handle, shell, rx) = mount(cx, Page::Dictionary, &cfg);
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        shell.update(cx, |s, cx| {
+            s.dictionary.as_mut().unwrap().words.push("second".into());
+            s.commit_choice(cx);
+            s.dictionary.as_mut().unwrap().words.pop();
+            s.commit_choice(cx);
+        });
+    })
+    .unwrap();
+    for words in ["first\nsecond", "first"] {
+        let Event::Inputs(Action::SaveForm(edit, _, base)) = rx.try_recv().unwrap() else {
+            panic!("missing save")
+        };
+        edit.persist(&db, base).unwrap();
+        assert_eq!(db.get_settings().unwrap().dictionary_text, words);
+    }
+}
