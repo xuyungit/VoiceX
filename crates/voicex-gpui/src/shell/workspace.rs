@@ -87,6 +87,7 @@ impl Shell {
         let bus = self.bus.clone();
         div()
             .id(id)
+            .role(gpui_kit::Role::Group)
             .flex()
             .items_center()
             .gap(px(2.))
@@ -153,7 +154,9 @@ impl Shell {
             .when(!selected, |d| d.text_color(theme.muted_foreground))
             .when(page.is_none(), |d| d.opacity(0.5))
             .when_some(page, |d, page| {
-                d.tab_index(0)
+                d.role(gpui_kit::Role::Button)
+                    .aria_label(label)
+                    .tab_index(0)
                     .focus_visible(|s| s.border_color(theme.ring))
                     .when(!selected, |d| {
                         d.hover(|s| s.bg(theme.accent).text_color(theme.foreground))

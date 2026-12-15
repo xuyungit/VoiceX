@@ -187,6 +187,9 @@ impl Shell {
             row = row.child(
                 div()
                     .id(if open { "tab-edits" } else { "tab-dictations" })
+                    .role(gpui_kit::Role::Tab)
+                    .aria_label(title)
+                    .aria_selected(active)
                     .tab_index(0)
                     .py(px(8.))
                     .border_b_2()

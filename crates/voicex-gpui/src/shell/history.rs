@@ -1060,6 +1060,7 @@ impl Shell {
         let by_key = key.clone();
         item.child(
             body.id(format!("history-{key}"))
+                .role(gpui_kit::Role::ListItem)
                 .group("history-row")
                 .hover(|d| d.bg(cx.theme().group_box))
                 .tab_index(0)

@@ -169,17 +169,28 @@ pub fn all_frames() -> bool {
 pub fn mark(id: u64, what: impl std::fmt::Display) {
     at(Instant::now(), id, what)
 }
+// Keep short internal steps available in explicit traces and debug logs.
+pub fn detail(id: u64, what: impl std::fmt::Display) {
+    if TX.get().is_some() || log::log_enabled!(target:"voicex_gpui::stage", log::Level::Debug) {
+        record(
+            Instant::now(),
+            id,
+            what.to_string(),
+            Some(log::Level::Debug),
+        );
+    }
+}
 // Per-frame diagnostics belong only to the opt-in TSV. Do not even query
 // window geometry or format a line during ordinary redraws.
 pub fn frame(id: u64, describe: impl FnOnce() -> String) {
     if TX.get().is_some() {
-        record(Instant::now(), id, describe(), true);
+        record(Instant::now(), id, describe(), None);
     }
 }
 pub fn at(time: Instant, id: u64, what: impl std::fmt::Display) {
-    record(time, id, what.to_string(), false);
+    record(time, id, what.to_string(), Some(log::Level::Info));
 }
-fn record(time: Instant, id: u64, mut event: String, frame: bool) {
+fn record(time: Instant, id: u64, mut event: String, level: Option<log::Level>) {
     let Some(start) = START.get() else { return };
     let micros = time.saturating_duration_since(*start).as_micros();
     if event.contains(['\n', '\r', '\t']) {
@@ -188,11 +199,11 @@ fn record(time: Instant, id: u64, mut event: String, frame: bool) {
             .replace('\r', "\\r")
             .replace('\t', "\\t");
     }
-    if !frame {
-        log::info!(target: "voicex_gpui::stage", "session={id} +{micros}us {event}");
+    if let Some(level) = level {
+        log::log!(target: "voicex_gpui::stage", level, "session={id} +{micros}us {event}");
     }
     if let Some(tx) = TX.get() {
-        let _ = tx.send((format!("{micros}\t{id}\t{event}"), !frame));
+        let _ = tx.send((format!("{micros}\t{id}\t{event}"), level.is_some()));
     }
 }
 // A user-requested relaunch starts the same executable after workers shut
@@ -233,6 +244,7 @@ fn isolated_diagnostics_record_worker_panics_and_escape_tsv() {
     let (logger, dir) = init(false, true, &paths).unwrap();
     log::warn!("synthetic warning");
     frame(0, || "shell visible=true".into());
+    detail(7, "internal_step");
     mark(7, "stage\twith\nbreak");
     assert!(
         std::thread::spawn(|| panic!("synthetic worker failure"))
@@ -255,5 +267,10 @@ fn isolated_diagnostics_record_worker_panics_and_escape_tsv() {
     let lines = fs::read_to_string(trace).unwrap();
     assert!(lines.lines().all(|s| s.split('\t').count() == 3));
     assert!(lines.contains(r"stage\twith\nbreak"));
+    assert!(lines.contains("internal_step"));
+    assert_eq!(
+        log.contains("internal_step"),
+        log::log_enabled!(target: "voicex_gpui::stage", log::Level::Debug)
+    );
     assert!(lines.contains("shell visible=true") && !log.contains("shell visible=true"));
 }

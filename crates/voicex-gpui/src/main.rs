@@ -341,7 +341,7 @@ impl Lab {
             ),
         );
         self.target = platform::target();
-        trace::mark(id, format!("target {:?}", self.target));
+        trace::detail(id, format_args!("target {:?}", self.target));
         self.dictation_key = hold.map(|timing| {
             let delay = timing
                 .hold_ms
@@ -375,7 +375,7 @@ impl Lab {
             platform::windows::configure_hud_window(w);
             st.screen_width = platform::locate(w, true, cx);
             st.start_enter();
-            trace::mark(id, "ui_submit");
+            trace::detail(id, "ui_submit");
             platform::show_hud_non_activating(w);
             trace::mark(
                 id,

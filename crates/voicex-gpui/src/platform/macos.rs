@@ -286,7 +286,11 @@ pub fn phys_footprint_mib() -> f64 {
 pub fn microphone_ready() -> bool {
     use crate::permissions::{self, PermissionKind, PermissionState};
     let status = permissions::state(PermissionKind::Microphone);
-    crate::trace::mark(0, format!("microphone_authorization {status:?}"));
+    if status == PermissionState::Granted {
+        crate::trace::detail(0, format_args!("microphone_authorization {status:?}"));
+    } else {
+        crate::trace::mark(0, format_args!("microphone_authorization {status:?}"));
+    }
     if status == PermissionState::NotDetermined {
         let _ = permissions::request_microphone();
     }

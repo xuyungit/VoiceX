@@ -159,7 +159,7 @@ impl Render for HudView {
             // hide from this empty frame, after GPUI has presented it. Registering
             // the callback at dismissal would run it *before* the empty draw.
             if let Some(bus) = self.hide_after_clear.take() {
-                trace::mark(epoch, "hud_clear");
+                trace::detail(epoch, "hud_clear");
                 window.on_next_frame(move |_, _| {
                     let _ = bus.try_send(Event::HudCleared(epoch));
                 });
