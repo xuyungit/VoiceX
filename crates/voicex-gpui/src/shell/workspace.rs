@@ -5,6 +5,7 @@ use crate::{
     inputs::{Action, Edit},
     theme::Appearance,
 };
+use gpui_kit::TestSupportExt;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Page {
@@ -186,6 +187,7 @@ impl Shell {
                     )
                 },
             )
+            .test_support()
     }
 
     fn theme_menu(&self) -> impl IntoElement + use<> {

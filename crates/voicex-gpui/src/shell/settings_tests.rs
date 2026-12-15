@@ -137,6 +137,25 @@ fn click(cx: &mut TestAppContext, handle: gpui::WindowHandle<Root>, id: &'static
 }
 
 #[gpui_kit::test]
+async fn short_work_area_keeps_the_last_page_reachable(cx: &mut TestAppContext) {
+    let (handle, _, rx) = mount(cx, Page::Input, &fixture());
+    cx.simulate_window_resize(handle.into(), size(px(800.), px(480.)));
+    cx.update_window(handle.into(), |_, w, cx| {
+        let down = gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-500.)));
+        w.render_frame(cx);
+        assert!(!w.find(crate::i18n::tr("关于")).visible());
+        w.scroll("ASR", down, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    click(cx, handle, crate::i18n::tr("关于"));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Event::Inputs(Action::Navigate(Page::About)))
+    ));
+}
+
+#[gpui_kit::test]
 async fn reveal_copy_hide_and_confirm_delete(cx: &mut TestAppContext) {
     let settings = fixture();
     let (handle, shell, rx) = mount(cx, Page::Polish, &settings);
