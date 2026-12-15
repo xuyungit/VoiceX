@@ -6,7 +6,7 @@ license = "MIT"
 publish = false
 
 [features]
-sync-v2 = ["dep:urlencoding", "dep:reqwest", "dep:hkdf", "dep:chacha20poly1305", "dep:base64"]
+sync-v2 = ["dep:tokio", "dep:urlencoding", "dep:reqwest", "dep:hkdf", "dep:chacha20poly1305", "dep:base64"]
 history-search = ["dep:tokio", "rusqlite/hooks"]
 polish = ["dep:reqwest", "dep:tokio", "dep:regex"]
 

@@ -46,7 +46,7 @@ pub enum Job {
     Read(crate::reading::Request),
     ReadUsage(voicex_core::storage::TtsCounters),
     Style(&'static str),
-    SetInput(inputs::Edit),
+    SetInput(inputs::Edit, Option<inputs::FormBase>),
     Reveal(
         inputs::SecretKey,
         tokio::sync::oneshot::Sender<Option<String>>,
@@ -304,11 +304,29 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                 Err(e) => send(Event::StorageError(e.to_string())),
             }
         }
+        let start_sync = || -> anyhow::Result<_> {
+            let notify = bus.clone();
+            crate::sync::Worker::start(
+                open_lab(&root)?,
+                &crate::machine::current_machine_fingerprint(),
+                move |automatic, reply| {
+                    let result = reply.map(Box::new).map_err(|e| e.to_string());
+                    let _ = notify.try_send(Event::SyncDone { automatic, result });
+                },
+            )
+        };
+        let mut sync = None;
+        if let Ok(db) = &db {
+            match store::active_space_in(db.connection()) {
+                Ok(Some(space)) if space.scope_config().enabled => match start_sync() {
+                    Ok(worker) => sync = Some(worker),
+                    Err(e) => send(Event::StorageError(e.to_string())),
+                },
+                Err(e) => send(Event::StorageError(e.to_string())),
+                _ => {}
+            }
+        }
         refresh(scope);
-        let mut sync_task: Option<(
-            tokio::sync::oneshot::Sender<()>,
-            std::thread::JoinHandle<()>,
-        )> = None;
         let mut engine: Option<Recognizer> = None;
         loop {
             let job = match rx.recv_timeout(Duration::from_secs(60)) {
@@ -321,41 +339,27 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                 }
                 Err(RecvTimeoutError::Disconnected) => break,
             };
-            match job {
-                Job::Quit => {
-                    if let Some((cancel, task)) = sync_task {
-                        let _ = cancel.send(());
-                        let _ = task.join();
-                    }
-                    break;
+            let changed = || {
+                if let Some(worker) = &sync {
+                    worker.changed();
                 }
+                refresh(scope);
+            };
+            match job {
+                Job::Quit => break,
                 Job::Sync(request) => {
-                    let root = root.clone();
-                    let notify = bus.clone();
-                    let (cancel, cancelled) = tokio::sync::oneshot::channel();
-                    // Only one action is in flight. Its connection is independent of recognition.
-                    match std::thread::Builder::new()
-                        .name("lab-sync".into())
-                        .spawn(move || {
-                            let result = (|| -> anyhow::Result<_> {
-                                let db = open_lab(&root)?;
-                                let runtime = tokio::runtime::Builder::new_current_thread()
-                                    .enable_all()
-                                    .build()?;
-                                let host = crate::machine::current_machine_fingerprint();
-                                runtime.block_on(async {
-                                    tokio::select! {
-                                        reply=crate::sync::execute(&db,&host,request)=>reply,
-                                        _=cancelled=>anyhow::bail!("Lab closing"),
-                                    }
-                                })
-                            })();
-                            let _ = notify.try_send(Event::SyncDone(
-                                result.map(Box::new).map_err(|e| e.to_string()),
-                            ));
-                        }) {
-                        Ok(task) => sync_task = Some((cancel, task)),
-                        Err(e) => send(Event::SyncDone(Err(e.to_string()))),
+                    let result = (|| -> anyhow::Result<()> {
+                        let worker = match &sync {
+                            Some(worker) => worker,
+                            None => sync.insert(start_sync()?),
+                        };
+                        worker.send(request)
+                    })();
+                    if let Err(e) = result {
+                        send(Event::SyncDone {
+                            automatic: false,
+                            result: Err(e.to_string()),
+                        });
                     }
                 }
                 Job::ReloadSync => {
@@ -377,7 +381,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                     scope = next;
                     refresh(scope);
                 }
-                Job::Refresh => refresh(scope),
+                Job::Refresh => changed(),
                 Job::AttachTargets => {
                     if db.is_ok() {
                         match crate::storage::attach(&root.join("dictation"), &bus) {
@@ -440,7 +444,14 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                     });
                     send(Event::InputSaved(result));
                 }
-                Job::SetInput(change) => {
+                Job::SetInput(change, base) => {
+                    let knowledge_edit = matches!(
+                        change,
+                        inputs::Edit::Dictionary(_)
+                            | inputs::Edit::Rules(_)
+                            | inputs::Edit::Speech(_)
+                            | inputs::Edit::Polish(_)
+                    );
                     let retention = matches!(
                         change,
                         inputs::Edit::TextDays(_) | inputs::Edit::AudioDays(_)
@@ -448,9 +459,15 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                     let result = db.as_ref().map_err(|e| e.to_string()).and_then(|db| {
                         let mut current = db.get_settings().map_err(|e| e.to_string())?;
                         current.localize_default_prompts();
+                        let before = match base {
+                            Some(base) => base.before(&current),
+                            None => {
+                                voicex_core::sync_v2::knowledge::KnowledgeFields::from(&current)
+                            }
+                        };
                         change.apply(&mut current)?;
                         let saved = db
-                            .save_settings_from_base(&current, None)
+                            .save_settings_from_base(&current, Some(before))
                             .map_err(|e| e.to_string())?;
                         let inputs = inputs::Settings::load(&saved, db)?;
                         if let (Ok(previous), Some(engine)) = (&prefs, &mut polisher)
@@ -462,6 +479,12 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                         Ok(inputs)
                     });
                     let cleanup = retention && result.is_ok();
+                    if result.is_ok()
+                        && let Some(worker) = &sync
+                        && knowledge_edit
+                    {
+                        worker.changed();
+                    }
                     send(Event::InputSaved(result.map(Box::new)));
                     if cleanup {
                         refresh(scope);
@@ -543,7 +566,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                             .get_or_create_device_id()
                             .and_then(|id| db.record_tts_usage(&id, &delta))
                         {
-                            Ok(()) => refresh(scope),
+                            Ok(()) => changed(),
                             Err(e) => send(Event::StorageError(tr_format!(
                                 "朗读统计未保存 · {e}",
                                 "Could not save reading statistics · {e}"
@@ -569,7 +592,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                         .map_err(|e| e.to_string())
                         .and_then(|db| db.persist_record(*row).map_err(|e| e.to_string()))
                     {
-                        Ok(_) => refresh(scope),
+                        Ok(_) => changed(),
                         Err(e) => send(Event::StorageError(tr_format!(
                             "记录未保存，请先复制结果 · {e}",
                             "Could not save record. Copy the result first. {e}"
@@ -581,17 +604,17 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                     let resolving =
                         matches!(request, crate::library::Request::Detail(_, _, Some(_)));
                     let result = request.run(db.as_ref().map_err(|e| e.to_string()));
-                    let changed =
+                    let edited =
                         resolving || matches!(result, crate::library::Reply::Edited(_, Ok(())));
                     send(Event::Library(result));
-                    if changed {
-                        refresh(scope);
+                    if edited {
+                        changed();
                     }
                 }
                 Job::Delete(id) => {
                     if let Ok(db) = &db {
                         match db.delete_history_record(&id) {
-                            Ok(()) => refresh(scope),
+                            Ok(()) => changed(),
                             Err(e) => send(Event::StorageError(e.to_string())),
                         }
                     }
@@ -605,6 +628,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                 }
             }
         }
+        drop(sync);
         drop(engine);
         #[cfg(target_os = "macos")]
         crate::injector::TextInjector::finish_pending_restore();
@@ -662,7 +686,10 @@ mod tests {
                 enabled: true,
             },
         ];
-        let submit = |settings| jobs.send(Job::SetInput(Edit::Rules(settings))).unwrap();
+        let submit = |settings| {
+            jobs.send(Job::SetInput(Edit::Rules(settings), None))
+                .unwrap()
+        };
         let recognize = |id| {
             jobs.send(Job::Recognize(
                 Turn {
@@ -716,6 +743,12 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let db = open_lab(root.path()).unwrap();
         let c = db.connection();
+        let identity = voicex_core::sync_v2::device::reconcile_startup_device_identity_in(
+            c,
+            &root.path().join("dictation"),
+            &crate::machine::current_machine_fingerprint(),
+        )
+        .unwrap();
         store::upsert_sync_space_tx(
             c,
             "lab",
@@ -723,7 +756,7 @@ mod tests {
             "https://sync.invalid",
             "test",
             "test",
-            "test",
+            &identity.device_id,
             true,
             true,
             Some("fixture"),
@@ -740,7 +773,21 @@ mod tests {
         let Event::InputSaved(Ok(initial)) = next() else {
             panic!()
         };
-        assert!(matches!(next(), Event::History(_)));
+        // This fixture deliberately has a non-loopback URL. Local edits must
+        // remain usable and queued while the background connection is rejected.
+        let mut history = false;
+        let mut rejected = false;
+        for _ in 0..2 {
+            match next() {
+                Event::History(_) => history = true,
+                Event::SyncDone {
+                    automatic: true,
+                    result: Err(e),
+                } if e == crate::sync::LOOPBACK_ONLY => rejected = true,
+                _ => panic!("unexpected startup event"),
+            }
+        }
+        assert!(history && rejected);
         let mut rules = initial.text_rules;
         rules.rules.push(ReplacementRule {
             id: "stable".into(),
@@ -754,7 +801,7 @@ mod tests {
             Edit::Rules(rules.clone()),
             Edit::Dictionary(vec!["VoiceX".into()]),
         ] {
-            jobs.send(Job::SetInput(edit)).unwrap();
+            jobs.send(Job::SetInput(edit, None)).unwrap();
         }
         for _ in 0..3 {
             assert!(matches!(next(), Event::InputSaved(Ok(_))));
@@ -841,7 +888,7 @@ mod tests {
                 .unwrap()
                 .join("dictation/recordings")
         );
-        send(Job::SetInput(Edit::AudioDays(0)));
+        send(Job::SetInput(Edit::AudioDays(0), None));
         assert!(
             matches!(next(), Event::InputSaved(Ok(p)) if p.audio_days == 0 && p.recordings.is_some())
         );
@@ -863,13 +910,13 @@ mod tests {
         send(Job::SetRecording(false));
         assert!(matches!(next(), Event::InputSaved(Ok(p)) if p.recordings.is_none()));
         assert!(path.exists());
-        send(Job::SetInput(Edit::AudioDays(7)));
+        send(Job::SetInput(Edit::AudioDays(7), None));
         assert!(matches!(next(), Event::InputSaved(Ok(_))));
         assert!(
             matches!(next(), Event::History(h) if h.rows[0].audio_path.is_none() && h.rows[0].text == "test")
         );
         assert!(!path.exists());
-        send(Job::SetInput(Edit::TextDays(7)));
+        send(Job::SetInput(Edit::TextDays(7), None));
         assert!(matches!(next(), Event::InputSaved(Ok(_))));
         assert!(
             matches!(next(), Event::History(h) if h.rows.is_empty() && h.totals.total_recording_count == 1)
@@ -949,7 +996,7 @@ mod tests {
             rx.blocking_recv().unwrap()
         };
         assert_eq!(reveal().as_deref(), Some("test-only"));
-        jobs.send(Job::SetInput(Edit::DeleteCustom("fixture".into())))
+        jobs.send(Job::SetInput(Edit::DeleteCustom("fixture".into()), None))
             .unwrap();
         assert!(matches!(next(), Event::InputSaved(Ok(_))));
         assert!(reveal().is_none());
@@ -1073,13 +1120,13 @@ mod tests {
             Edit::DoubleTap(false),
             Edit::Theme(crate::theme::Appearance::Dark),
         ] {
-            jobs.send(Job::SetInput(edit)).unwrap();
+            jobs.send(Job::SetInput(edit, None)).unwrap();
             assert!(matches!(next(), Event::InputSaved(Ok(_))));
         }
-        jobs.send(Job::SetInput(Edit::Hotkey(
-            Shortcut::Reading(ReadKind::Read),
-            Some(chord.clone()),
-        )))
+        jobs.send(Job::SetInput(
+            Edit::Hotkey(Shortcut::Reading(ReadKind::Read), Some(chord.clone())),
+            None,
+        ))
         .unwrap();
         assert!(matches!(next(), Event::InputSaved(Err(_))));
         jobs.send(Job::ReadUsage(voicex_core::storage::TtsCounters {

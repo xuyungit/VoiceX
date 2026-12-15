@@ -1,7 +1,9 @@
 //! Settings actions for the isolated Lab. This module has no GPUI dependency so
 //! the loopback suite can drive the same commands against a real server.
 use anyhow::{Result, bail, ensure};
-use std::net::SocketAddrV4;
+use std::{net::SocketAddrV4, sync::Arc};
+use tokio::sync::{Notify, mpsc, oneshot};
+use voicex_core::sync_v2::background::Schedule;
 use voicex_core::{
     storage::{Database, StorageError},
     sync_v2::{
@@ -86,70 +88,224 @@ fn transport(url: &str) -> Result<SelfHostTransport> {
     )?)
 }
 
-pub async fn execute(db: &Database, fingerprint: &str, request: Request) -> Result<Reply> {
-    let dir = db
-        .recordings_dir()
-        .parent()
-        .expect("database owns recordings directory");
-    let identity = device::reconcile_startup_device_identity_in(db.connection(), dir, fingerprint)?;
-    let creds = CredentialStore::in_data_dir(dir);
-    let client = Client {
-        db,
-        creds,
-        id: identity.device_id,
-    };
-    let reload = !matches!(
-        request.action,
-        Action::Status | Action::Reveal | Action::Invite
-    );
-    let result = client.apply(request).await;
-    // A committed pairing (including a new recovery key) or scope must remain
-    // visible when the following transfer fails.
-    let sync_error = if matches!(
-        result,
-        Ok(Outcome::Paired(_) | Outcome::Synced | Outcome::Imported(_))
-    ) {
-        client.sync().await.err().map(|e| e.to_string())
-    } else {
-        None
-    };
-    Ok(Reply {
-        status: engine::get_status_snapshot_in(db.connection(), &client.creds, &client.id)?,
-        knowledge: knowledge::status(db.connection())?,
-        result: result.map_err(|e| e.to_string()),
-        sync_error,
-        reload,
-    })
+// One worker owns the client, HTTP session and SQLite connection. Manual commands
+// and automatic cycles must never race an in-progress scope change or disconnect.
+pub struct Worker {
+    wake: Arc<Notify>,
+    requests: mpsc::UnboundedSender<Request>,
+    cancel: Option<oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
-struct Client<'a> {
-    db: &'a Database,
+impl Worker {
+    pub fn start(
+        db: Database,
+        fingerprint: &str,
+        mut emit: impl FnMut(bool, Result<Reply>) + Send + 'static,
+    ) -> Result<Self> {
+        let client = Client::new(db, fingerprint)?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let wake = client.wake.clone();
+        let (requests, rx) = mpsc::unbounded_channel();
+        let (cancel, quit) = oneshot::channel();
+        let thread = std::thread::Builder::new()
+            .name("lab-sync".into())
+            .spawn(move || {
+                runtime.block_on(async move {
+                    tokio::select! {
+                        biased;
+                        _ = quit => {},
+                        _ = client.serve(rx,&mut emit) => {},
+                    }
+                })
+            })?;
+        Ok(Self {
+            wake,
+            requests,
+            cancel: Some(cancel),
+            thread: Some(thread),
+        })
+    }
+
+    pub fn send(&self, request: Request) -> Result<()> {
+        self.requests
+            .send(request)
+            .map_err(|_| anyhow::anyhow!("Sync worker stopped"))
+    }
+
+    pub fn changed(&self) {
+        self.wake.notify_one();
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            let _ = cancel.send(());
+        }
+        if let Some(thread) = self.thread.take() {
+            if thread.join().is_err() {
+                log::error!("Sync worker panicked");
+            }
+        }
+    }
+}
+
+struct Link {
+    space: String,
+    http: SelfHostTransport,
+    schedule: Schedule,
+}
+
+struct Client<D> {
+    db: D,
     creds: CredentialStore,
     id: String,
+    wake: Arc<Notify>,
+    link: Option<Link>,
 }
 
-impl Client<'_> {
+impl<D: std::borrow::Borrow<Database>> Client<D> {
+    fn new(db: D, fingerprint: &str) -> Result<Self> {
+        let store = db.borrow();
+        let dir = store
+            .recordings_dir()
+            .parent()
+            .expect("database owns recordings directory");
+        let identity =
+            device::reconcile_startup_device_identity_in(store.connection(), dir, fingerprint)?;
+        let creds = CredentialStore::in_data_dir(dir);
+        Ok(Self {
+            db,
+            creds,
+            id: identity.device_id,
+            wake: Arc::new(Notify::new()),
+            link: None,
+        })
+    }
+
+    fn connect(&mut self) -> Result<()> {
+        self.link = None;
+        let Some(space) = store::active_space_in(self.db.borrow().connection())?
+            .filter(|s| s.scope_config().enabled)
+        else {
+            return Ok(());
+        };
+        ensure!(space.device_id == self.id, "Active sync device changed");
+        let http = transport(&space.server_url)?;
+        let creds = self
+            .creds
+            .get(&space.space_id)?
+            .ok_or_else(|| anyhow::anyhow!("Missing local sync credentials"))?;
+        let schedule = Schedule::start(http.clone(), creds.device_token, self.wake.clone());
+        self.link = Some(Link {
+            space: space.space_id,
+            http,
+            schedule,
+        });
+        Ok(())
+    }
+
+    async fn serve(
+        mut self,
+        mut rx: mpsc::UnboundedReceiver<Request>,
+        emit: &mut impl FnMut(bool, Result<Reply>),
+    ) {
+        if let Err(e) = self.connect() {
+            emit(true, Err(e));
+        }
+        loop {
+            let (automatic, req) = tokio::select! {
+                biased;
+                request=rx.recv()=>match request {Some(r)=>(false,r),None=>break},
+                space=async{
+                    let Some(link)=&self.link else {return std::future::pending().await};
+                    link.schedule.wait().await;
+                    link.space.clone()
+                }=>(true,Request{space:Some(space),action:Action::Sync}),
+            };
+            let result = self.execute(req, automatic).await;
+            if let Ok(r) = &result {
+                if !r.status.configured
+                    || matches!(r.status.status.as_str(), "revoked" | "disabled")
+                {
+                    self.link = None;
+                }
+            } else if automatic {
+                // A broken store cannot supply a cursor. Do not spin on an expired deadline.
+                self.link = None;
+            }
+            emit(automatic, result);
+        }
+    }
+
+    async fn execute(&mut self, request: Request, automatic: bool) -> Result<Reply> {
+        let mut reload = !automatic
+            && !matches!(
+                request.action,
+                Action::Status | Action::Reveal | Action::Invite
+            );
+        let result = self.apply(request).await;
+        let mut sync_error = None;
+        if matches!(
+            result,
+            Ok(Outcome::Paired(_) | Outcome::Synced | Outcome::Imported(_))
+        ) {
+            if self.link.is_none() || matches!(result, Ok(Outcome::Paired(_))) {
+                if let Err(e) = self.connect() {
+                    sync_error = Some(e.to_string());
+                }
+            }
+            if let Some(link) = &mut self.link {
+                let db = self.db.borrow();
+                let generation = engine::knowledge_generation();
+                let before = store::active_space_in(db.connection())?;
+                let cycle = engine::sync_once(
+                    |op| op(db.connection()),
+                    &self.creds,
+                    &link.http,
+                    db.get_settings()?.text_retention_days,
+                    db.recordings_dir(),
+                )
+                .await;
+                link.schedule.finished(&cycle);
+                reload |= engine::knowledge_generation() != generation;
+                match cycle {
+                    Ok(s) => {
+                        reload |=
+                            s.stats_pulled + s.history_pulled + s.edits_pulled + s.knowledge_pulled
+                                > 0
+                    }
+                    Err(e) => {
+                        // A later page can fail after earlier pages were committed.
+                        let after = store::active_space_in(db.connection())?;
+                        if let (Some(a), Some(b)) = (before, after) {
+                            reload |= a.history_cursor != b.history_cursor
+                                || a.edits_cursor != b.edits_cursor
+                                || a.stats_cursor != b.stats_cursor
+                                || a.scope_config().enabled != b.scope_config().enabled;
+                        }
+                        sync_error = Some(e.to_string());
+                    }
+                }
+            }
+        }
+        let conn = self.db.borrow().connection();
+        Ok(Reply {
+            status: engine::get_status_snapshot_in(conn, &self.creds, &self.id)?,
+            knowledge: knowledge::status(conn)?,
+            result: result.map_err(|e| e.to_string()),
+            sync_error,
+            reload,
+        })
+    }
     fn with_db(
         &self,
         op: &dyn Fn(&rusqlite::Connection) -> Result<(), StorageError>,
     ) -> Result<(), StorageError> {
-        op(self.db.connection())
-    }
-
-    async fn sync(&self) -> Result<()> {
-        let space = store::active_space_in(self.db.connection())?
-            .ok_or_else(|| anyhow::anyhow!("No active sync space"))?;
-        let http = transport(&space.server_url)?;
-        let retention = self.db.get_settings()?.text_retention_days;
-        engine::sync_once(
-            |f| self.with_db(f),
-            &self.creds,
-            &http,
-            retention,
-            self.db.recordings_dir(),
-        )
-        .await?;
-        Ok(())
+        op(self.db.borrow().connection())
     }
 
     async fn apply(&self, request: Request) -> Result<Outcome> {
@@ -157,7 +313,7 @@ impl Client<'_> {
         if matches!(request.action, Status) {
             return Ok(Outcome::Loaded);
         }
-        let conn = self.db.connection();
+        let conn = self.db.borrow().connection();
         let active = store::active_space_in(conn)?.filter(|s| s.scope_config().enabled);
         if let Pair {
             setup,
@@ -262,6 +418,11 @@ impl Client<'_> {
         }
         Ok(Outcome::Synced)
     }
+}
+
+#[cfg(test)]
+pub async fn execute(db: &Database, fingerprint: &str, request: Request) -> Result<Reply> {
+    Client::new(db, fingerprint)?.execute(request, false).await
 }
 
 #[cfg(test)]

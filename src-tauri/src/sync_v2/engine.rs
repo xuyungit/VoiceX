@@ -1,19 +1,20 @@
 //! Tauri background service and host-specific hooks for the shared Sync V2 engine.
-pub use super::cycle::*;
+use super::background::Schedule;
 use super::credentials::{
     current_machine_fingerprint, CredentialStore, DeviceIdentityStore, ResolvedDeviceIdentity,
 };
+pub use super::cycle::*;
 use super::store::{active_space_in, flush_pending_audio_deletes_in};
 use super::transport::{SelfHostTransport, SyncTransport, TransportError};
 use crate::storage::{self, StorageError};
 use chrono::Utc;
-use futures_util::StreamExt;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+#[cfg(test)]
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
-use tokio::sync::mpsc;
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) static KNOWLEDGE_GENERATION: std::sync::atomic::AtomicU64 =
@@ -67,7 +68,7 @@ struct SyncV2ServiceInner {
     app_handle: Option<AppHandle>,
     data_dir: Option<PathBuf>,
     cancel: Option<CancellationToken>,
-    flush_tx: Option<mpsc::UnboundedSender<()>>,
+    wake: Option<Arc<Notify>>,
 }
 
 /// Reconcile this installation's external device identity (`device-identity.json`)
@@ -248,16 +249,16 @@ impl SyncV2Service {
             return;
         };
         let cancel = CancellationToken::new();
-        let (tx, rx) = mpsc::unbounded_channel();
+        let wake = Arc::new(Notify::new());
         inner.cancel = Some(cancel.clone());
-        inner.flush_tx = Some(tx);
+        inner.wake = Some(wake.clone());
         drop(inner);
 
         tauri::async_runtime::spawn(run_background_loop(
             app,
             data_dir,
             cancel,
-            rx,
+            wake,
             Arc::clone(&self.sync_lock),
         ));
     }
@@ -267,13 +268,13 @@ impl SyncV2Service {
         if let Some(cancel) = inner.cancel.take() {
             cancel.cancel();
         }
-        inner.flush_tx = None;
+        inner.wake = None;
     }
 
     pub fn notify_local_change(&self) {
         let inner = self.inner.lock().expect("sync_v2 lock");
-        if let Some(tx) = inner.flush_tx.as_ref() {
-            let _ = tx.send(());
+        if let Some(wake) = inner.wake.as_ref() {
+            wake.notify_one();
         }
     }
 
@@ -291,7 +292,8 @@ impl SyncV2Service {
 fn emit_v2_status(app: &AppHandle, data_dir: &PathBuf) {
     let creds = CredentialStore::in_data_dir(data_dir);
     let device_id = storage::get_or_create_device_id().unwrap_or_default();
-    if let Ok(snapshot) = storage::with_db(|conn| get_status_snapshot_in(conn, &creds, &device_id)) {
+    if let Ok(snapshot) = storage::with_db(|conn| get_status_snapshot_in(conn, &creds, &device_id))
+    {
         let _ = app.emit("sync_v2:state", snapshot);
     }
 }
@@ -300,151 +302,83 @@ async fn run_background_loop(
     app: AppHandle,
     data_dir: PathBuf,
     cancel: CancellationToken,
-    mut flush_rx: mpsc::UnboundedReceiver<()>,
+    wake: Arc<Notify>,
     sync_lock: Arc<tokio::sync::Mutex<()>>,
 ) {
     let creds = CredentialStore::in_data_dir(&data_dir);
 
-    // Spawn SSE watcher that pokes `sse_notify_tx` whenever the server broadcasts a change.
-    let (sse_tx, mut sse_rx) = mpsc::unbounded_channel::<()>();
-    let sse_cancel = cancel.clone();
-    let sse_creds = creds.clone();
-    tauri::async_runtime::spawn(async move {
-        let mut backoff_secs = 2u64;
-        while !sse_cancel.is_cancelled() {
-            let space = storage::with_db(active_space_in).ok().flatten();
-            let Some(space) = space else {
-                break;
-            };
-            if space.status == "disabled" || space.status == "revoked" {
-                break;
-            }
-            let token = match sse_creds.get(&space.space_id) {
-                Ok(Some(c)) => c.device_token,
-                _ => {
-                    tokio::select! {
-                        _ = sse_cancel.cancelled() => break,
-                        _ = tokio::time::sleep(Duration::from_secs(10)) => continue,
-                    }
-                }
-            };
-            let transport = match SelfHostTransport::new(&space.server_url) {
-                Ok(t) => t,
-                Err(_) => break,
-            };
-
-            match transport.subscribe_sse(&token).await {
-                Ok(resp) => {
-                    backoff_secs = 2;
-                    let _ = sse_tx.send(()); // Catch up on reconnect
-                    let mut stream = resp.bytes_stream();
-                    loop {
-                        tokio::select! {
-                            _ = sse_cancel.cancelled() => return,
-                            item = stream.next() => match item {
-                                Some(Ok(bytes)) => {
-                                    if bytes.windows(6).any(|w| w == b"notify") {
-                                        let _ = sse_tx.send(());
-                                    }
-                                }
-                                Some(Err(_)) | None => break,
-                            }
-                        }
-                    }
-                }
-                Err(TransportError::DeviceRevoked(_)) => break,
-                Err(_) => {}
-            }
-
+    let Some(initial) = storage::with_db(active_space_in).ok().flatten() else {
+        return;
+    };
+    let Ok(transport) = SelfHostTransport::new(&initial.server_url) else {
+        return;
+    };
+    let mut schedule = None;
+    loop {
+        if let Some(timer) = &schedule {
             tokio::select! {
-                _ = sse_cancel.cancelled() => break,
-                _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {
-                    backoff_secs = (backoff_secs * 2).min(60);
-                }
+                _ = cancel.cancelled() => break,
+                _ = Schedule::wait(timer) => {}
             }
         }
-    });
-
-    // Trigger immediate initial cycle + react to local changes / SSE notify / periodic poll.
-    let mut periodic = tokio::time::interval(Duration::from_secs(60));
-    periodic.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut sse_alive = true;
-
-    loop {
-        let guard = sync_lock.lock().await;
+        let _guard = sync_lock.lock().await;
         if cancel.is_cancelled() {
             break;
         }
-        let space = storage::with_db(active_space_in).ok().flatten();
-        let Some(space) = space else {
-            cancel.cancel();
+        let Some(space) = storage::with_db(active_space_in).ok().flatten() else {
             break;
         };
-        if space.status == "disabled" || space.status == "revoked" {
-            cancel.cancel();
+        if !space.scope_config().enabled || space.space_id != initial.space_id {
             break;
         }
-
-        if let Ok(transport) = SelfHostTransport::new(&space.server_url) {
-            let retention_days = storage::get_settings_cached()
-                .map(|s| s.text_retention_days)
-                .unwrap_or(0);
-            let generation = KNOWLEDGE_GENERATION.load(std::sync::atomic::Ordering::Relaxed);
-            let res = sync_once(|f| storage::with_db(f), &creds, &transport, retention_days).await;
-            if generation != KNOWLEDGE_GENERATION.load(std::sync::atomic::Ordering::Relaxed) {
-                crate::commands::settings::knowledge_changed(&app);
+        if schedule.is_none() {
+            if let Ok(Some(c)) = creds.get(&space.space_id) {
+                schedule = Some(Schedule::start(
+                    transport.clone(),
+                    c.device_token,
+                    wake.clone(),
+                ));
             }
-            emit_v2_status(&app, &data_dir);
-            match res {
-                Ok(summary) => {
-                    if summary.stats_pulled > 0
-                        || summary.history_pulled > 0
-                        || summary.edits_pulled > 0
-                    {
-                        let _ = app.emit(
-                            "history:updated",
-                            serde_json::json!({ "source": "sync_v2" }),
-                        );
-                    }
-                }
-                Err(SyncEngineError::Transport(TransportError::RateLimited { retry_after })) => {
-                    drop(guard);
+        }
+        let retention_days = storage::get_settings_cached()
+            .map(|s| s.text_retention_days)
+            .unwrap_or(0);
+        let generation = KNOWLEDGE_GENERATION.load(std::sync::atomic::Ordering::Relaxed);
+        let res = sync_once(|f| storage::with_db(f), &creds, &transport, retention_days).await;
+        if generation != KNOWLEDGE_GENERATION.load(std::sync::atomic::Ordering::Relaxed) {
+            crate::commands::settings::knowledge_changed(&app);
+        }
+        emit_v2_status(&app, &data_dir);
+        if let Some(timer) = &mut schedule {
+            timer.finished(&res);
+        }
+        match res {
+            Ok(summary) => {
+                if summary.stats_pulled > 0
+                    || summary.history_pulled > 0
+                    || summary.edits_pulled > 0
+                {
                     let _ = app.emit(
                         "history:updated",
                         serde_json::json!({ "source": "sync_v2" }),
                     );
-                    tokio::select! {
-                        _ = cancel.cancelled() => break,
-                        _ = tokio::time::sleep(retry_after) => continue,
-                    }
                 }
-                Err(SyncEngineError::Transport(TransportError::DeviceRevoked(_))) => {
-                    cancel.cancel();
-                    break;
-                }
-                Err(_) => {}
             }
+            Err(SyncEngineError::Transport(TransportError::RateLimited { .. })) => {
+                let _ = app.emit(
+                    "history:updated",
+                    serde_json::json!({ "source": "sync_v2" }),
+                );
+            }
+            Err(SyncEngineError::Transport(TransportError::DeviceRevoked(_))) => break,
+            Err(_) => {}
         }
-
-        drop(guard);
-
-        // S7: Explicitly handle closed channels so an exited SSE task never busy-loops.
-        tokio::select! {
-            _ = cancel.cancelled() => break,
-            msg = flush_rx.recv() => {
-                if msg.is_none() {
-                    break;
-                }
-                while flush_rx.try_recv().is_ok() {}
+        drop(_guard);
+        if schedule.is_none() {
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => {}
             }
-            msg = sse_rx.recv(), if sse_alive => {
-                if msg.is_none() {
-                    sse_alive = false;
-                } else {
-                    while sse_rx.try_recv().is_ok() {}
-                }
-            }
-            _ = periodic.tick() => {}
         }
     }
 }

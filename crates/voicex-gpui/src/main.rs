@@ -134,7 +134,10 @@ enum Event {
     Sync(sync::Action),
     SyncMode(usize),
     Scope(voicex_core::sync_v2::store::OverviewScope),
-    SyncDone(Result<Box<sync::Reply>, String>),
+    SyncDone {
+        automatic: bool,
+        result: Result<Box<sync::Reply>, String>,
+    },
     SyncSettings(Result<Box<inputs::Settings>, String>),
     RefreshHistory,
     HistoryTask(history_task::Request),
@@ -207,7 +210,7 @@ enum Event {
 }
 
 struct Lab {
-    tray: Option<tray::Tray>,
+    tray: tray::Tray,
     main: AnyWindowHandle,
     shell: Entity<Shell>,
     hud: WindowHandle<HudView>,
@@ -709,19 +712,24 @@ impl Lab {
                     jobs.send(Job::Sync(request))?;
                 }
             }
-            Event::SyncDone(result) => {
+            Event::SyncDone { automatic, result } => {
                 if result.as_ref().is_ok_and(|r| r.reload)
                     && let Some(jobs) = &self.jobs
                 {
                     jobs.send(Job::ReloadSync)?;
                 }
-                self.shell.update(cx, |s, cx| s.sync_done(result, cx));
+                if automatic {
+                    if let Err(error) = &result {
+                        log::warn!("Background sync stopped: {error}");
+                    }
+                    self.shell.update(cx, |s, cx| s.sync_update(result, cx));
+                } else {
+                    self.shell.update(cx, |s, cx| s.sync_done(result, cx));
+                }
             }
             Event::SyncSettings(result) => match result {
                 Ok(settings) => self.shell.update(cx, |s, cx| {
-                    s.leave_form(shell::Page::Dictionary);
-                    s.leave_form(shell::Page::Rules);
-                    s.inputs.settings = Some(*settings);
+                    s.synced_settings(*settings);
                     s.refresh_detail(cx);
                     cx.notify();
                 }),
@@ -774,11 +782,7 @@ impl Lab {
             Event::ReadSelection(kind, target) => self.toggle_reading(kind, target, cx)?,
             Event::StopReading if self.reader.is_some() => self.stop(id, cx)?,
             #[cfg(windows)]
-            Event::TaskbarTheme(light) => {
-                if let Some(tray) = &mut self.tray {
-                    tray.refresh_icon(light)
-                }
-            }
+            Event::TaskbarTheme(light) => self.tray.refresh_icon(light),
             Event::ReadStarted(seq, started) => self.read_tick(seq, Some(started), cx)?,
             Event::ReadTick(seq) if self.session.accepts(seq) => self.read_tick(seq, None, cx)?,
             Event::Press(at)
@@ -1572,10 +1576,6 @@ fn main() -> anyhow::Result<()> {
                 platform::window::fit_to_work_area(w, cx);
                 let closing = tx.clone();
                 w.on_window_should_close(cx, move |w, _| {
-                    if sync_lab {
-                        let _ = closing.try_send(Event::Quit);
-                        return false;
-                    }
                     let _ = closing.try_send(Event::Inputs(inputs::Action::Blur));
                     platform::window::hide_window_to_tray(w);
                     false
@@ -1628,12 +1628,13 @@ fn main() -> anyhow::Result<()> {
                 if !manual && !hidden {
                     main.update(cx, |_, w, _| platform::macos::order_front_regardless(w))?;
                 }
-                let tray = (!sync_lab)
-                    .then(|| tray::install(bus.clone(), interactive && !testing))
-                    .transpose()?;
+                let tray =
+                    tray::install(bus.clone(), interactive && !testing && !sync_lab, sync_lab)?;
                 #[cfg(windows)]
-                if interactive && !testing && !sync_lab {
-                    foreground_app::track_user_foreground();
+                if interactive && !testing {
+                    if !sync_lab {
+                        foreground_app::track_user_foreground();
+                    }
                     tray::watch_taskbar_theme(bus.clone());
                 }
                 hud.update(cx, |v, w, cx| {

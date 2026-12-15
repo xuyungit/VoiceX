@@ -337,3 +337,204 @@ async fn round_trip() {
     );
     pool.close().await;
 }
+
+// Run an actual server on its own runtime. Dropping that runtime tears down
+// established HTTP and SSE connections as well as the TCP listener.
+struct TestServer {
+    address: SocketAddr,
+    stop: tokio::sync::oneshot::Sender<()>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl TestServer {
+    async fn start(app: api::AppState, addr: SocketAddr) -> Self {
+        let listener = TcpListener::bind(addr).await.unwrap().into_std().unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop, stop_rx) = tokio::sync::oneshot::channel();
+        let thread = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let http = axum::serve(
+                        TcpListener::from_std(listener).unwrap(),
+                        api::build_app(app).into_make_service_with_connect_info::<SocketAddr>(),
+                    );
+                    tokio::select! {
+                        _=stop_rx=>{},
+                        result=http=>result.unwrap(),
+                    }
+                });
+        });
+        Self {
+            address,
+            stop,
+            thread,
+        }
+    }
+    fn stop(self) {
+        let _ = self.stop.send(());
+        self.thread.join().unwrap();
+    }
+}
+
+struct Running {
+    worker: settings::Worker,
+    events: tokio::sync::mpsc::UnboundedReceiver<(bool, anyhow::Result<settings::Reply>)>,
+}
+impl Running {
+    fn start(path: &Path) -> Self {
+        let (tx, events) = tokio::sync::mpsc::unbounded_channel();
+        let worker = settings::Worker::start(
+            Database::open(path).unwrap(),
+            "synthetic-host",
+            move |automatic, reply| {
+                let _ = tx.send((automatic, reply));
+            },
+        )
+        .unwrap();
+        Self { worker, events }
+    }
+    async fn command(&mut self, space: Option<String>, action: Action) -> Outcome {
+        self.worker
+            .send(settings::Request { space, action })
+            .unwrap();
+        while let Some((auto, result)) = self.events.recv().await {
+            let r = result.unwrap();
+            if !auto {
+                assert_eq!(r.sync_error, None);
+                return r.result.unwrap();
+            }
+        }
+        panic!("worker exited")
+    }
+    async fn until(&mut self, check: impl Fn(&settings::Reply) -> bool) {
+        while let Some((auto, result)) = self.events.recv().await {
+            let r = result.unwrap();
+            if auto && check(&r) {
+                return;
+            }
+        }
+        panic!("worker exited")
+    }
+}
+
+#[tokio::test]
+async fn automatic_sync_survives_network_loss_and_process_restart() {
+    tokio::time::timeout(Duration::from_secs(24), async {
+        let root = tempfile::tempdir().unwrap();
+        let pool = db::open_pool(root.path().join("server.db").to_str().unwrap())
+            .await
+            .unwrap();
+        let acct = db::create_account(&pool, "auto", 8 << 20).await.unwrap();
+        let state = api::AppState::new(pool.clone(), db::ensure_server_id(&pool).await.unwrap());
+        let server = TestServer::start(state.clone(), "127.0.0.1:0".parse().unwrap()).await;
+        let address = server.address;
+        let code = db::create_pairing_code(&pool, &acct.account_id, 5)
+            .await
+            .unwrap();
+        let a_dir = tempfile::tempdir_in(root.path()).unwrap();
+        let b_dir = tempfile::tempdir_in(root.path()).unwrap();
+        let a = Device::open(a_dir.path());
+        let b = Device::open(b_dir.path());
+        let insert = |text: &str| {
+            let row = dictation_record(text.to_owned(), 700, "fixture".into());
+            let id = row.id.clone();
+            assert!(a.db.persist_record(row).unwrap());
+            id
+        };
+        let private = insert("private");
+        let mut first = Running::start(a_dir.path());
+        first
+            .command(
+                None,
+                Action::Pair {
+                    setup: Some((format!("http://{address}"), String::new())),
+                    code: code.pairing_code,
+                    name: "A".into(),
+                    history: true,
+                    edits: true,
+                },
+            )
+            .await;
+        let space = a.status().space_id;
+        let Outcome::Invite(invite) = first.command(space.clone(), Action::Invite).await else {
+            panic!()
+        };
+        let mut second = Running::start(b_dir.path());
+        second
+            .command(
+                None,
+                Action::Pair {
+                    setup: None,
+                    code: invite.invite_code,
+                    name: "B".into(),
+                    history: true,
+                    edits: true,
+                },
+            )
+            .await;
+        // No manual sync from here on. Both server subscriptions must be live.
+        while !state
+            .buses
+            .get(&acct.account_id)
+            .is_some_and(|b| b.receiver_count() == 2)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let id = insert("auto");
+        first.worker.changed();
+        second
+            .until(|r| r.reload && b.db.history_record(&id).is_ok())
+            .await;
+        assert!(matches!(
+            b.db.history_record(&private),
+            Err(StorageError::NotFound(_))
+        ));
+        edits::set_final_text_with_parents(b.db.connection(), &id, "edited", None).unwrap();
+        second.worker.changed();
+        first
+            .until(|r| {
+                r.reload
+                    && a.db.history_record(&id).unwrap().edited_text.as_deref() == Some("edited")
+            })
+            .await;
+        server.stop();
+        let pending = insert("offline");
+        first.worker.changed();
+        first
+            .until(|r| r.sync_error.is_some() && r.status.pending_ops_count > 0)
+            .await;
+        let server = TestServer::start(state.clone(), address).await;
+        second
+            .until(|r| r.reload && b.db.history_record(&pending).is_ok())
+            .await;
+        first
+            .until(|r| r.status.pending_ops_count == 0 && r.sync_error.is_none())
+            .await;
+        assert_eq!(a.status().pending_ops_count, 0);
+        drop(first);
+        drop(second);
+        a.db.delete_history_record(&id).unwrap();
+        assert!(a.status().pending_ops_count > 0);
+        let mut first = Running::start(a_dir.path());
+        first
+            .until(|r| r.status.pending_ops_count == 0 && r.sync_error.is_none())
+            .await;
+        let mut second = Running::start(b_dir.path());
+        second
+            .until(|r| {
+                r.reload && matches!(b.db.history_record(&id), Err(StorageError::NotFound(_)))
+            })
+            .await;
+        second.command(space, Action::Disconnect).await;
+        assert!(!b.status().configured);
+        drop(second);
+        drop(first);
+        server.stop();
+        pool.close().await;
+    })
+    .await
+    .expect("timed out waiting for automatic propagation");
+}

@@ -1,13 +1,14 @@
 //! Text editors keep the draft until blur. Complete choices can go straight
 //! to the same FIFO worker. A reply never replaces an editor being typed in.
 use super::*;
-use crate::inputs::{Action, Edit, Settings};
+use crate::inputs::{Action, Edit, FormBase, Settings};
 use gpui_kit::component::input::InputEvent;
 
 #[derive(Default)]
 pub(super) struct Draft {
     dirty: bool,
     pending: usize,
+    before_sync: Option<FormBase>,
     error: Option<String>,
 }
 impl Draft {
@@ -63,6 +64,44 @@ impl Shell {
         self.voice_pickers = None;
         self.status.clear();
     }
+    pub(crate) fn form_base(&mut self, page: Page) -> Option<FormBase> {
+        self.draft_mut(page)
+            .and_then(|d| d.before_sync.clone())
+            .or_else(|| FormBase::shown(page, self.inputs.settings.as_ref()?))
+    }
+
+    pub(crate) fn synced_settings(&mut self, settings: Settings) {
+        for page in [Page::Dictionary, Page::Rules, Page::Polish, Page::Reading] {
+            if self.draft_mut(page).is_none() {
+                continue;
+            }
+            let old = self
+                .inputs
+                .settings
+                .as_ref()
+                .and_then(|s| FormBase::shown(page, s));
+            if old == FormBase::shown(page, &settings) {
+                continue;
+            }
+            let draft = self.draft_mut(page).unwrap();
+            if !draft.clean() {
+                if draft.before_sync.is_none() {
+                    draft.before_sync = old;
+                }
+            } else if let Some(form) = self
+                .dictionary
+                .as_mut()
+                .filter(|_| page == Page::Dictionary)
+            {
+                // Keep the in-progress "add word" text and keyboard focus.
+                form.words.clone_from(&settings.words);
+            } else {
+                self.leave_form(page);
+            }
+        }
+        self.inputs.settings = Some(settings);
+    }
+
     fn draft_mut(&mut self, page: Page) -> Option<&mut Draft> {
         match page {
             Page::Dictionary => self.dictionary.as_mut().map(|f| &mut f.save),
@@ -176,7 +215,12 @@ impl Shell {
         let settled = self
             .draft_mut(page)
             .is_some_and(|state| state.finish(error));
-        if self.inputs.page != page {
+        if self.inputs.page != page
+            || (settled
+                && self
+                    .draft_mut(page)
+                    .is_some_and(|d| d.before_sync.is_some()))
+        {
             self.leave_form(page);
         } else if settled {
             let settings = self.inputs.settings.as_ref().unwrap();

@@ -99,6 +99,49 @@ impl TextRules {
     }
 }
 
+/// Only the values the editor actually displayed can be parents of a local change.
+#[derive(Clone, PartialEq)]
+pub enum FormBase {
+    Words(String),
+    Rules(Vec<ReplacementRule>),
+    Polish(String, String),
+    Reading(String, String),
+}
+
+impl FormBase {
+    pub fn shown(page: Page, s: &Settings) -> Option<Self> {
+        Some(match page {
+            Page::Dictionary => Self::Words(s.words.join("\n")),
+            Page::Rules => Self::Rules(s.text_rules.rules.clone()),
+            Page::Polish => {
+                Self::Polish(s.polish.prompt.clone(), s.polish.translation_prompt.clone())
+            }
+            Page::Reading => Self::Reading(
+                s.read.prompts.translate.clone(),
+                s.read.prompts.preprocess.clone(),
+            ),
+            _ => return None,
+        })
+    }
+
+    pub fn before(self, current: &AppSettings) -> voicex_core::sync_v2::knowledge::KnowledgeFields {
+        let mut old = voicex_core::sync_v2::knowledge::KnowledgeFields::from(current);
+        match self {
+            Self::Words(v) => old.dictionary_text = v,
+            Self::Rules(v) => old.replacement_rules = v,
+            Self::Polish(a, b) => {
+                old.llm_prompt_template = a;
+                old.translation_prompt_template = b;
+            }
+            Self::Reading(a, b) => {
+                old.tts_translate_prompt_template = a;
+                old.tts_preprocess_prompt_template = b;
+            }
+        }
+        old
+    }
+}
+
 pub struct Settings {
     pub recordings: Option<std::path::PathBuf>,
     pub text_days: u32,
@@ -563,9 +606,7 @@ impl Lab {
             }
             cx.refresh_windows();
         }
-        if let Some(tray) = &mut self.tray {
-            tray.settings_changed(settings.read.modes);
-        }
+        self.tray.settings_changed(settings.read.modes);
         if settings.appearance != self.shell.read(cx).inputs.appearance() {
             theme::apply_voicex_theme(
                 settings.appearance.resolve(cx.window_appearance()),
@@ -833,7 +874,12 @@ impl Lab {
                     self.flush_settings(cx)?;
                 }
                 if let Some(jobs) = &self.jobs {
-                    jobs.send(Job::SetInput(edit))?;
+                    let base = if let Write::Form(page) = write {
+                        self.shell.update(cx, |s, _| s.form_base(page))
+                    } else {
+                        None
+                    };
+                    jobs.send(Job::SetInput(edit, base))?;
                     self.shell.update(cx, |s, cx| {
                         s.inputs.writes.push_back(write);
                         cx.notify();

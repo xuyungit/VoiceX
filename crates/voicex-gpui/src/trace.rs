@@ -72,7 +72,7 @@ pub fn init(
             std::env::consts::ARCH
         ),
     );
-    mark(0, "sync=manual-loopback db=lab-only");
+    mark(0, "sync=auto-loopback db=lab-only");
     Ok((join, dir))
 }
 pub fn mark(id: u64, what: impl std::fmt::Display) {

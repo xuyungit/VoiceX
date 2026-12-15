@@ -2760,6 +2760,7 @@ dependencies = [
  "sys-locale",
  "tempfile",
  "thiserror 1.0.69",
+ "tokio",
  "unicode-segmentation",
  "urlencoding",
  "uuid",
@@ -2772,6 +2773,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "log",
  "reqwest",
  "rusqlite",
  "tempfile",

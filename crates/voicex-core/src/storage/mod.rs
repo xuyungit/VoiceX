@@ -99,8 +99,12 @@ impl Database {
             .canonicalize()
             .map_err(|e| StorageError::ConnectionFailed(e.to_string()))?;
         let path = dir.join("voicex.db");
-        let conn =
+        let mut conn =
             Connection::open(path).map_err(|e| StorageError::ConnectionFailed(e.to_string()))?;
+        // Explicit transactions on this connection read before writing. In WAL mode
+        // a concurrent sync commit would make that snapshot impossible to upgrade.
+        // Reserve the writer at BEGIN, while normal history readers stay concurrent.
+        conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
         // Keep the journal mode used by the old application's history readers.
         let current_journal: String = conn
             .query_row("PRAGMA journal_mode", [], |row| row.get(0))

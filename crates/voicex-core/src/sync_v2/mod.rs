@@ -27,3 +27,6 @@ pub mod transport;
 
 #[cfg(feature = "sync-v2")]
 pub mod controls;
+
+#[cfg(feature = "sync-v2")]
+pub mod background;

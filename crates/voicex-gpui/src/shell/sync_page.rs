@@ -163,6 +163,34 @@ impl Shell {
         })
     }
 
+    pub(crate) fn sync_update(
+        &mut self,
+        reply: Result<Box<sync::Reply>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.inputs.page != Page::Sync || self.sync.busy {
+            return;
+        }
+        match reply {
+            Ok(r) => {
+                let p = &mut self.sync;
+                p.status = Some(r.status);
+                p.knowledge = Some(r.knowledge);
+                p.error = r.sync_error.map(|s| problem(&s));
+                if !p.connected() {
+                    p.invite = None;
+                    p.key = None;
+                    p.removing = None;
+                }
+                if p.error.is_some() {
+                    p.note = None;
+                }
+            }
+            Err(e) => self.sync.error = Some(problem(&e)),
+        }
+        cx.notify();
+    }
+
     pub(crate) fn sync_done(
         &mut self,
         reply: Result<Box<sync::Reply>, String>,
@@ -727,12 +755,15 @@ impl Shell {
             .text_size(px(inputs::FONT));
         let mut intro = div().flex().flex_col().gap(px(5.)).child(hint(
             cx,
-            tr("Lab 只连接本机测试服务。更改同步范围后立即同步，其他更改请点击「立即同步」。"),
+            tr("Lab 仅连接本机测试服务。配对后自动同步新增内容，配对前的本机历史不会上传。"),
         ));
         if self.sync_sandbox {
             intro = intro.child(
-                hint(cx, tr("临时测试窗口，退出此进程后删除本窗口的数据。"))
-                    .text_color(cx.theme().warning),
+                hint(
+                    cx,
+                    tr("临时测试模式。关窗后继续同步，从托盘退出时删除临时数据。"),
+                )
+                .text_color(cx.theme().warning),
             );
         }
         if self.sync.key.is_some() {
