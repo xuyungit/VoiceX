@@ -111,6 +111,7 @@ pub struct Settings {
     pub asr: crate::asr::Preferences,
     pub timing: Timing,
     pub ready_sound: bool,
+    pub mute_output: bool,
     pub injection: TextInjectionMode,
     pub polish: crate::polish::Preferences,
     pub binding: Binding,
@@ -155,6 +156,7 @@ impl TryFrom<&AppSettings> for Settings {
             asr: value.into(),
             timing: value.into(),
             ready_sound: value.play_recording_ready_sound,
+            mute_output: value.mute_output_while_recording,
             injection: TextInjectionMode::from_str(&value.text_injection_mode),
             polish: value.into(),
             binding,
@@ -237,6 +239,8 @@ pub enum Edit {
     ReadClipboard(bool),
     Hold(u32),
     ReadySound(bool),
+    MuteOutput(bool),
+    RecordingMinutes(u32),
     Injection(TextInjectionMode),
     Override(voicex_core::settings::TextInjectionAppOverride),
     DoubleTap(bool),
@@ -326,6 +330,8 @@ impl Edit {
                 Engine::Mimo | Engine::DeepSeek => return Err(tr("该引擎不支持设置语速").into()),
             },
             Self::ReadySound(on) => settings.play_recording_ready_sound = on,
+            Self::MuteOutput(on) => settings.mute_output_while_recording = on,
+            Self::RecordingMinutes(minutes) => settings.max_recording_minutes = minutes,
             Self::Override(rule) => {
                 let rules = &mut settings.text_injection_overrides;
                 rules.retain(|other| !same_target(other, &rule));
@@ -383,6 +389,7 @@ pub struct Panel {
     pub settings: Option<Settings>,
     pub devices: Option<Vec<AudioDevice>>,
     pub meter: Option<Levels>,
+    pub mute_status: Option<crate::audio::output_mute::OutputMuteStatus>,
     pub capture: Option<(u64, Shortcut)>,
     pub voices: Option<Vec<TtsVoice>>,
     pub voice_language: String,
@@ -695,6 +702,7 @@ impl Lab {
                 });
                 if page == Page::Input {
                     self.refresh_devices(cx);
+                    crate::audio::output_mute::refresh();
                 } else if page == Page::Reading {
                     self.load_voices(cx);
                 } else if page == Page::General {
@@ -762,6 +770,9 @@ impl Lab {
                     && (idle || matches!(edit.write(pane.page), Write::Form(_))) =>
             {
                 let write = edit.write(pane.page);
+                if matches!(edit, Edit::MuteOutput(_)) {
+                    crate::audio::output_mute::refresh();
+                }
                 if matches!(edit, Edit::Language(_)) {
                     self.flush_settings(cx)?;
                 }

@@ -496,3 +496,26 @@ async fn history_policy_and_folder_are_reachable(cx: &mut TestAppContext) {
         Ok(Event::Inputs(Action::SaveAudio(true)))
     ));
 }
+
+#[gpui_kit::test]
+async fn recording_settings_dispatch_immediate_edits(cx: &mut TestAppContext) {
+    let (handle, _, rx) = mount(cx, Page::Input, &fixture());
+    click(cx, handle, "mute-output");
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Event::Inputs(Action::Save(Edit::MuteOutput(true))))
+    ));
+    click(cx, handle, "recording-minutes");
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.press("up", cx);
+        w.render_frame(cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Event::Inputs(Action::Save(Edit::RecordingMinutes(30))))
+    ));
+}

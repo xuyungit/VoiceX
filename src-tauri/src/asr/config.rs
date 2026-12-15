@@ -782,6 +782,18 @@ impl AsrConfig {
         }
     }
 
+    /// Leave enough time for capture to stop at a hard service deadline.
+    pub fn recording_timeout_seconds(&self, minutes: u32, elapsed: u64) -> u64 {
+        let seconds = u64::from(minutes) * 60;
+        if matches!(self.provider_type, AsrProviderType::DeepSeek | AsrProviderType::Tencent)
+            && self.max_recording_minutes_limit() == Some(minutes)
+        {
+            seconds.saturating_sub(2 + elapsed).max(1)
+        } else {
+            seconds
+        }
+    }
+
     pub fn post_recording_batch_refine_enabled(&self) -> bool {
         self.capabilities().supports_post_recording_batch_refine
             && self.pipeline_mode() == AsrPipelineMode::RealtimeWithFinalPass

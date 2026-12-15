@@ -476,6 +476,95 @@ impl Shell {
         )
     }
 
+    fn recording_duration_row(
+        &self,
+        timing: crate::session::Timing,
+        locked: bool,
+        cx: &App,
+    ) -> Div {
+        let name = tr("最长录音时长");
+        let help = tr("达到时长后自动结束录音。选择「不限制」仍需遵守当前识别服务的时长上限。");
+        let row = match timing.provider_limit {
+            Some(minutes) if timing.minutes == 0 || timing.minutes > minutes => setting_status(
+                cx,
+                name,
+                help,
+                status(cx).text_color(cx.theme().warning).child(tr_format!(
+                    "当前模式单次录音最长 {minutes} 分钟，接近上限时会自动停止。",
+                    "This mode stops automatically near its {minutes}-minute limit."
+                )),
+            ),
+            _ => setting(cx, name, help, true),
+        };
+        let mut minutes = vec![0, 1, 5, 10, 30];
+        // Keep a previously saved custom duration visible until the user changes it.
+        if !minutes.contains(&timing.minutes) {
+            minutes.push(timing.minutes);
+            minutes.sort_unstable();
+        }
+        let options = minutes
+            .into_iter()
+            .map(|n| {
+                let title = match n {
+                    0 => tr("不限制").into(),
+                    1 => tr("1 分钟").into(),
+                    _ => tr_format!("{n} 分钟", "{n} minutes"),
+                };
+                (title, n == timing.minutes, Edit::RecordingMinutes(n))
+            })
+            .collect();
+        row.child(self.picker(
+            "recording-minutes",
+            140.,
+            gpui_kit::Anchor::TopRight,
+            locked,
+            options,
+            cx,
+        ))
+    }
+
+    fn output_mute_row(&self, enabled: bool, locked: bool, cx: &App) -> Div {
+        use crate::audio::output_mute::OutputMuteSupport;
+        let name = tr("录音时静音");
+        let help = tr(
+            "录音期间静音系统默认输出，结束后恢复原状态。只切换静音，不改音量，音乐会继续播放。",
+        );
+        let details = self.inputs.mute_status.as_ref().and_then(|state| {
+            let device = match &state.output {
+                OutputMuteSupport::Supported { device }
+                | OutputMuteSupport::Unsupported { device }
+                    if enabled =>
+                {
+                    Some(tr_format!(
+                        "当前输出设备 · {device}",
+                        "Output device · {device}"
+                    ))
+                }
+                _ => None,
+            };
+            let warning = mute_warning(state, enabled);
+            (device.is_some() || warning.is_some()).then(|| {
+                status(cx).children(device).when_some(warning, |d, text| {
+                    d.child(div().text_color(cx.theme().warning).child(text))
+                })
+            })
+        });
+        let row = match details {
+            Some(details) => setting_status(cx, name, help, details),
+            None => setting(cx, name, help, true),
+        };
+        let bus = self.bus.clone();
+        row.child(
+            Switch::new("mute-output")
+                .checked(enabled)
+                .disabled(locked)
+                .accessibility_label(name)
+                .on_change(move |on, _, _| {
+                    let _ = bus.try_send(Event::Inputs(Action::Save(Edit::MuteOutput(*on))));
+                }),
+        )
+    }
+
     pub(super) fn microphone_section(&self, locked: bool, cx: &App) -> gpui_kit::Div {
         let p = &self.inputs;
         let selected = p
@@ -597,20 +686,52 @@ impl Shell {
                     ))
                     .child(sound),
             )
-            .child(
-                row_base(cx, true)
-                    .child(label(
-                        cx,
-                        tr("最长录音时长"),
-                        tr("测试阶段限制为 1 分钟，倒计时结束后自动停止录音。"),
-                    ))
-                    .child(
-                        field(cx, 140.)
-                            .child(tr_format!("{} 分钟", "{} min", prefs.timing.seconds / 60))
-                            .child(hint(cx, tr("测试"))),
-                    ),
-            );
+            .child(self.output_mute_row(prefs.mute_output, locked, cx))
+            .child(self.recording_duration_row(prefs.timing, locked, cx));
         group(tr("录音"), body)
+    }
+}
+
+fn mute_warning(
+    state: &crate::audio::output_mute::OutputMuteStatus,
+    enabled: bool,
+) -> Option<String> {
+    use crate::audio::output_mute::OutputMuteSupport;
+    if let Some(message) = &state.recovery_error {
+        return Some(tr_format!(
+            "无法读写声音恢复记录，正在重试 · {message}",
+            "Retrying audio recovery storage · {message}"
+        ));
+    }
+    let devices = state
+        .pending_restores
+        .iter()
+        .filter(|d| !d.disconnected)
+        .map(|d| match &d.error {
+            Some(reason) => format!("{} ({reason})", d.device),
+            None => d.device.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    if !devices.is_empty() {
+        return Some(tr_format!(
+            "正在自动恢复设备声音 · {devices}",
+            "Restoring output audio · {devices}"
+        ));
+    }
+    if !enabled && !state.recording {
+        return None;
+    }
+    match &state.output {
+        OutputMuteSupport::Unsupported { .. } => {
+            Some(tr("此设备不支持软件静音，录音时声音不会被静音。").into())
+        }
+        OutputMuteSupport::NoDevice => Some(tr("当前没有可用的默认输出设备。").into()),
+        OutputMuteSupport::Error { message } => Some(tr_format!(
+            "输出设备静音失败 · {message}",
+            "Output mute error · {message}"
+        )),
+        OutputMuteSupport::Supported { .. } => None,
     }
 }
 

@@ -91,7 +91,7 @@ pub fn model_label() -> &'static str {
     &MODEL.label
 }
 
-pub const MAX_SECONDS: usize = 300;
+const MAX_IMPORT_SECONDS: usize = 300;
 pub struct Audio {
     rate: u32,
     samples: Vec<i16>,
@@ -114,9 +114,10 @@ impl Audio {
         self.samples.len() as i64 * 1000 / i64::from(self.rate)
     }
     pub fn append(&mut self, samples: &[i16]) -> Result<(), Error> {
-        if samples.len() + self.samples.len() > self.rate as usize * MAX_SECONDS {
-            return Err(Error::TooLong);
-        }
+        // Live capture enforces the selected duration and service limit before appending.
+        self.samples
+            .try_reserve(samples.len())
+            .map_err(|e| Error::Engine(e.to_string()))?;
         self.samples.extend_from_slice(samples);
         Ok(())
     }
@@ -137,7 +138,7 @@ impl Audio {
         let data = wav::parse_pcm16(bytes).map_err(|_| Error::Unsupported)?;
         let mut audio = Self::new(data.sample_rate)?;
         let width = usize::from(data.channels) * 2;
-        if data.data.len() / width > MAX_SECONDS * audio.rate as usize {
+        if data.data.len() / width > MAX_IMPORT_SECONDS * audio.rate as usize {
             return Err(Error::TooLong);
         }
         audio.samples = data
@@ -214,15 +215,16 @@ pub fn dictation_record(text: String, duration_ms: i64, model: String) -> Histor
 mod tests {
     use super::*;
     #[test]
-    fn continuous_rate_conversion_and_duration_bound() {
+    fn live_capture_can_exceed_the_fixture_import_limit() {
         let mut audio = Audio::new(44100).unwrap();
         for _ in 0..100 {
             audio.append(&[16384; 441]).unwrap();
         }
         assert_eq!(audio.mono_16k(), vec![0.5; 16000]);
         let mut short = Audio::new(8000).unwrap();
-        short.append(&vec![1; 8000 * MAX_SECONDS]).unwrap();
-        assert!(matches!(short.append(&[1]), Err(Error::TooLong)));
+        short.append(&vec![1; 8000 * MAX_IMPORT_SECONDS]).unwrap();
+        short.append(&[1; 8000]).unwrap();
+        assert_eq!(short.duration_ms(), 301_000);
     }
 
     #[test]

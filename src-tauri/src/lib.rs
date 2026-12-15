@@ -203,7 +203,13 @@ pub fn init_app(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         log::warn!("Application icons are unavailable: {err}");
     }
     post_edit::records::init(app.handle())?;
-    audio::output_mute::init(app.handle());
+    let handle = app.handle().clone();
+    audio::output_mute::init(move |status| {
+        use tauri::Emitter;
+        if let Err(err) = handle.emit("audio:output-mute-status", status) {
+            log::warn!("Cannot publish output mute status: {err}");
+        }
+    });
 
     // Initialize audio recordings directory
     let recordings_dir = app_data_dir.join("recordings");

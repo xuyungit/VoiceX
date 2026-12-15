@@ -159,6 +159,7 @@ enum Event {
     General(general::Action),
     Inputs(inputs::Action),
     InputSaved(Result<Box<inputs::Settings>, String>),
+    OutputMute(audio::output_mute::OutputMuteStatus),
     HotkeyRecorded(u64, Option<hotkey::Binding>),
     StorageError(String),
     DictationReleased,
@@ -288,6 +289,7 @@ impl Lab {
                 archive: None,
                 seconds: p.timing.seconds,
                 ready_sound: p.ready_sound,
+                mute: audio::output_mute::RecordingMute::new(p.mute_output),
             });
         let hold = prefs.filter(|_| source == Source::Hold).map(|p| p.timing);
         if !matches!(
@@ -655,6 +657,12 @@ impl Lab {
             })?,
             Event::General(action) => self.general_action(action, cx),
             Event::Inputs(action) => self.input_action(action, cx)?,
+            Event::OutputMute(status) => self.shell.update(cx, |s, cx| {
+                s.inputs.mute_status = Some(status);
+                if s.inputs.page == shell::Page::Input {
+                    cx.notify();
+                }
+            }),
             Event::InputSaved(result) => self.settings_saved(result.map(|settings| *settings), cx),
             Event::HotkeyRecorded(id, cfg) => self.captured(id, cfg, cx)?,
             Event::LoadedStyle(value) if !self.style_changed => {
@@ -1021,7 +1029,7 @@ impl Lab {
             {
                 trace::mark(seq, "ready");
                 if let Some(token) = cue {
-                    audio::play_ready_sound(seq, token);
+                    audio::play_ready_sound(seq, token, self.worker.clone());
                 }
                 let status = match (&self.dictation_key, self.session.stage()) {
                     (Some(key), _) => key.status(self.shell.read(cx).inputs.model_configured()),
@@ -1443,6 +1451,9 @@ fn main() -> anyhow::Result<()> {
                     cx.observe_window_activation(w, |s: &mut Shell, w, _| {
                         if w.is_window_active() {
                             post_edit::coordinator::host_activated();
+                            if s.inputs.page == shell::Page::Input {
+                                audio::output_mute::refresh();
+                            }
                         }
                         if s.inputs.page == shell::Page::General && w.is_window_active() {
                             let _ = s.bus.try_send(Event::General(general::Action::Refresh));
@@ -1590,6 +1601,11 @@ fn main() -> anyhow::Result<()> {
                 trace::mark(0, format!("fatal {err:#}"));
                 eprintln!("{err:#}");
             }
+            cx.background_executor()
+                .spawn(async {
+                    audio::output_mute::release_before_exit(Duration::from_secs(2));
+                })
+                .await;
             // NSApplication termination may exit the process without unwinding main.
             // Check the committed record and release the fixture before cx.quit().
             if let Some(dir) = test_dir {

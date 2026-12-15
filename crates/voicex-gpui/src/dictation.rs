@@ -290,13 +290,19 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                 Job::Quit => break,
                 Job::Refresh => refresh(),
                 Job::AttachTargets => {
-                    if db.is_ok()
-                        && let Err(err) = crate::storage::attach(&root.join("dictation"), &bus)
-                    {
-                        send(Event::StorageError(tr_format!(
-                            "无法加载应用列表 · {err}",
-                            "Could not load apps · {err}"
-                        )));
+                    if db.is_ok() {
+                        match crate::storage::attach(&root.join("dictation"), &bus) {
+                            Ok(()) => {
+                                let events = bus.clone();
+                                crate::audio::output_mute::init(move |status| {
+                                    let _ = events.try_send(Event::OutputMute(status.clone()));
+                                });
+                            }
+                            Err(err) => send(Event::StorageError(tr_format!(
+                                "无法加载应用列表 · {err}",
+                                "Could not load apps · {err}"
+                            ))),
+                        }
                     }
                     let enabled = crate::post_edit::records::init(&bus)
                         .map(|_| crate::post_edit::diagnostics::enabled())
@@ -957,6 +963,8 @@ mod tests {
             })),
             Edit::Device("Test mic".into()),
             Edit::ReadySound(false),
+            Edit::MuteOutput(true),
+            Edit::RecordingMinutes(30),
             Edit::Injection(crate::injector::TextInjectionMode::Typing),
             Edit::Hold(700),
             Edit::Window(320),
@@ -1032,7 +1040,7 @@ mod tests {
         assert_eq!(input.read.plan.request.rate, Some(0.75));
         assert!(!input.read.plan.captions);
         assert!(!input.read.plan.clipboard);
-        assert!(!input.ready_sound);
+        assert!(!input.ready_sound && input.mute_output);
         assert_eq!(input.injection, crate::injector::TextInjectionMode::Typing);
         assert_eq!(input.appearance, crate::theme::Appearance::Dark);
         assert_eq!(saved.llm_openai_api_key, initial.llm_openai_api_key);
@@ -1048,14 +1056,15 @@ mod tests {
         );
         assert_eq!(input.device.as_deref(), Some("Test mic"));
         assert_eq!(input.timing.hold_ms, 700);
-        assert_eq!(input.timing.seconds, 60);
+        // Qwen final pass caps this session without rewriting the user preference.
+        assert_eq!(input.timing.seconds, 300);
         assert_eq!(input.timing.window_ms, 320);
         assert_eq!(
             input.timing.trigger,
             crate::gesture::TranslationTriggerMode::Off
         );
         assert_eq!(saved.translation_enabled, initial.translation_enabled);
-        assert_eq!(saved.max_recording_minutes, 4);
+        assert_eq!(saved.max_recording_minutes, 30);
         assert_eq!(saved.dictionary_text, initial.dictionary_text);
         assert!(snapshot(&db).unwrap().rows.is_empty());
     }

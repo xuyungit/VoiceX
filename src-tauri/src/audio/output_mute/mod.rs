@@ -18,7 +18,6 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::Emitter;
 
 const FOLLOW_INTERVAL: Duration = Duration::from_millis(250);
 const RECONNECT_INTERVAL: Duration = Duration::from_secs(2);
@@ -61,7 +60,9 @@ struct OutputDevice {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DeviceMute {
-    Settable { muted: bool },
+    Settable {
+        muted: bool,
+    },
     #[cfg(any(target_os = "macos", test))]
     Unsupported,
     Absent,
@@ -417,19 +418,12 @@ enum Command {
         deadline: Instant,
         reply: SyncSender<OutputMuteStatus>,
     },
-    Status(SyncSender<OutputMuteStatus>),
+    Status(Option<SyncSender<OutputMuteStatus>>),
 }
 static WORKER: OnceLock<Sender<Command>> = OnceLock::new();
-static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 
-/// Called after the local database is initialized. Restore unfinished work
-/// before any new recording can acquire an output device.
-pub fn init(app: &tauri::AppHandle) {
-    let _ = APP.set(app.clone());
-    worker();
-}
-
-fn worker() -> &'static Sender<Command> {
+/// Called by either shell after its local recovery store is ready.
+pub fn init(publish: impl FnMut(&OutputMuteStatus) + Send + 'static) {
     WORKER.get_or_init(|| {
         let (tx, rx) = mpsc::channel();
         thread::Builder::new()
@@ -437,17 +431,21 @@ fn worker() -> &'static Sender<Command> {
             .spawn(move || {
                 let mut muter = Muter::with_store(PlatformBackend::new(), LocalRecoveryStore);
                 muter.unmute_pending();
-                run(muter, rx, |status| {
-                    if let Some(app) = APP.get() {
-                        if let Err(err) = app.emit("audio:output-mute-status", status) {
-                            log::warn!("Cannot publish output mute status: {err}");
-                        }
-                    }
-                });
+                run(muter, rx, publish);
             })
             .expect("failed to spawn the output mute worker thread");
         tx
-    })
+    });
+    refresh();
+}
+
+/// Recheck the default device without blocking the UI on a platform call.
+pub fn refresh() {
+    if let Some(worker) = WORKER.get() {
+        if worker.send(Command::Status(None)).is_err() {
+            log::error!("Output mute worker is gone");
+        }
+    }
 }
 
 /// When the worker next wakes to tick. `None` while idle: nothing is muted,
@@ -490,7 +488,8 @@ fn run<B: Backend>(
             }
             Some(Command::Engage) => muter.engage(),
             Some(Command::Release) => muter.release(),
-            Some(Command::Status(reply)) => {
+            Some(Command::Status(None)) => {}
+            Some(Command::Status(Some(reply))) => {
                 let _ = reply.send(muter.status());
             }
             Some(Command::Shutdown { deadline, reply }) => {
@@ -525,15 +524,48 @@ fn run<B: Backend>(
     }
 }
 
-pub fn engage() {
-    if worker().send(Command::Engage).is_err() {
-        log::error!("Output mute worker is gone");
+/// Owned by a single microphone session. Engage on first PCM, after any
+/// ready cue, and release on every path that tears down the capture.
+pub(crate) struct RecordingMute {
+    enabled: bool,
+    engaged: bool,
+    switch: fn(bool),
+}
+
+impl RecordingMute {
+    pub(crate) fn new(enabled: bool) -> Self {
+        Self::with_switch(enabled, |on| {
+            let command = if on {
+                Command::Engage
+            } else {
+                Command::Release
+            };
+            if !WORKER.get().is_some_and(|tx| tx.send(command).is_ok()) {
+                log::error!("Output mute worker is unavailable");
+            }
+        })
+    }
+
+    pub(crate) fn with_switch(enabled: bool, switch: fn(bool)) -> Self {
+        Self {
+            enabled,
+            engaged: false,
+            switch,
+        }
+    }
+
+    pub(crate) fn engage(&mut self) {
+        if self.enabled && !self.engaged {
+            (self.switch)(true);
+            self.engaged = true;
+        }
     }
 }
-pub fn release() {
-    if let Some(worker) = WORKER.get() {
-        if worker.send(Command::Release).is_err() {
-            log::error!("Output mute worker is gone");
+
+impl Drop for RecordingMute {
+    fn drop(&mut self) {
+        if self.engaged {
+            (self.switch)(false);
         }
     }
 }
@@ -564,8 +596,10 @@ pub fn release_before_exit(timeout: Duration) {
 
 pub fn status() -> Result<OutputMuteStatus, String> {
     let (reply, rx) = mpsc::sync_channel(1);
-    worker()
-        .send(Command::Status(reply))
+    WORKER
+        .get()
+        .ok_or("output mute is not initialized")?
+        .send(Command::Status(Some(reply)))
         .map_err(|_| "output mute worker is gone")?;
     rx.recv_timeout(Duration::from_secs(3))
         .map_err(|e| e.to_string())

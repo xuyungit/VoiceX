@@ -32,6 +32,14 @@ pub fn with_db<T>(
     f(db.connection())
 }
 
+pub(crate) fn get_output_mute_recovery() -> Result<Option<String>, StorageError> {
+    with_db(|conn| get_user_config_value_in(conn, "output_mute_recovery"))
+}
+
+pub(crate) fn save_output_mute_recovery(json: &str) -> Result<(), StorageError> {
+    with_db(|conn| set_user_config_value_in(conn, "output_mute_recovery", json))
+}
+
 pub fn attach(dir: &Path, bus: &Bus) -> anyhow::Result<()> {
     let db = Database::open(dir)?;
     let recent = get_recent_target_apps_in(db.connection())?;

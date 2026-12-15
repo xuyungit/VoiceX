@@ -62,7 +62,7 @@ pub fn init() -> anyhow::Result<(std::thread::JoinHandle<()>, std::path::PathBuf
     );
     mark(
         0,
-        "root <appdata>/com.voicex.gpui-lab sync=off db=lab-only mute=off",
+        "root <appdata>/com.voicex.gpui-lab sync=off db=lab-only",
     );
     Ok((join, dir))
 }

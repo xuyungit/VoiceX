@@ -187,14 +187,14 @@ pub(crate) fn should_emit_recognition_stopped(state: &AppState, is_batch: bool) 
         && !state.is_correcting
 }
 
+use crate::audio::output_mute::RecordingMute;
+
 /// Owned by the session coordinator for the duration of one recording.
 pub(crate) struct AudioFeedback {
     startup_timer: Option<JoinHandle<()>>,
     cancellation: CancellationToken,
     play_ready_sound: bool,
-    mute_output: bool,
-    muted: bool,
-    set_output_muted: fn(bool),
+    output_mute: RecordingMute,
 }
 
 impl Drop for AudioFeedback {
@@ -203,17 +203,6 @@ impl Drop for AudioFeedback {
             timer.abort();
         }
         self.cancellation.cancel();
-        if self.muted {
-            (self.set_output_muted)(false);
-        }
-    }
-}
-
-fn set_recording_output_muted(muted: bool) {
-    if muted {
-        crate::audio::output_mute::engage();
-    } else {
-        crate::audio::output_mute::release();
     }
 }
 
@@ -458,7 +447,7 @@ impl SessionController {
             SessionMessage::AudioReadyCueFinished { audio_epoch } => {
                 if self.is_current_audio_epoch(audio_epoch) && state.is_recording {
                     if let Some(feedback) = state.audio_feedback.as_mut() {
-                        Self::engage_output_mute(feedback);
+                        feedback.output_mute.engage();
                     }
                 }
             }
@@ -724,21 +713,10 @@ impl SessionController {
         self.cancel_asr_final_timeout();
 
         let controller = self.clone();
-        let mut total_secs = (minutes as u64) * 60;
-        // Leave time for the capture thread to stop before hard provider limits.
-        if state.session_asr().is_some_and(|config| {
-            matches!(
-                config.provider_type,
-                crate::asr::AsrProviderType::DeepSeek | crate::asr::AsrProviderType::Tencent
-            ) && config.max_recording_minutes_limit() == Some(minutes)
-        }) {
-            let elapsed = state
-                .session_start
-                .map(|start| start.elapsed().as_secs())
-                .unwrap_or(0);
-            total_secs = total_secs.saturating_sub(2 + elapsed).max(1);
-        }
-
+        let total_secs = state.session_asr().map_or(u64::from(minutes) * 60, |config| {
+            let elapsed = state.session_start.map_or(0, |start| start.elapsed().as_secs());
+            config.recording_timeout_seconds(minutes, elapsed)
+        });
         if total_secs == 0 {
             log::debug!("Recording timeout disabled (minutes=0)");
             return;
@@ -1179,9 +1157,7 @@ impl SessionController {
             startup_timer: Some(startup_timer),
             cancellation: CancellationToken::new(),
             play_ready_sound,
-            mute_output,
-            muted: false,
-            set_output_muted: set_recording_output_muted,
+            output_mute: RecordingMute::new(mute_output),
         });
 
         let controller = self.clone();
@@ -1267,14 +1243,7 @@ impl SessionController {
                 }
             });
         } else {
-            Self::engage_output_mute(feedback);
-        }
-    }
-
-    fn engage_output_mute(feedback: &mut AudioFeedback) {
-        if feedback.mute_output && !feedback.muted {
-            (feedback.set_output_muted)(true);
-            feedback.muted = true;
+            feedback.output_mute.engage();
         }
     }
 
@@ -1752,9 +1721,7 @@ mod tests {
                 startup_timer: None,
                 cancellation: CancellationToken::new(),
                 play_ready_sound: true,
-                mute_output: true,
-                muted: false,
-                set_output_muted: record_mute,
+                output_mute: RecordingMute::with_switch(true, record_mute),
             }
         }
 
@@ -1779,7 +1746,7 @@ mod tests {
             &mut state,
             SessionMessage::AudioReadyCueFinished { audio_epoch: current },
         );
-        assert!(state.audio_feedback.as_ref().unwrap().muted);
+        MUTE_COMMANDS.with(|commands| assert_eq!(*commands.borrow(), [true]));
 
         controller.handle_message(
             &mut state,
@@ -1855,9 +1822,7 @@ mod tests {
             startup_timer: Some(tauri::async_runtime::spawn(std::future::pending())),
             cancellation: cancellation.clone(),
             play_ready_sound: true,
-            mute_output: true,
-            muted: false,
-            set_output_muted: |_| panic!("timed-out recording touched the output mute switch"),
+            output_mute: RecordingMute::with_switch(true, |_| panic!("timed-out recording touched the output mute switch")),
         });
         controller.handle_message(&mut state, SessionMessage::AudioInputTimedOut { audio_epoch });
         controller.handle_message(&mut state, SessionMessage::AudioInputReady { audio_epoch });

@@ -4,10 +4,7 @@ use crate::gesture::{
 };
 use crate::i18n::tr;
 use std::time::{Duration, Instant};
-use voicex_core::{local_asr::MAX_SECONDS, settings::AppSettings};
-
-// Shorten live countdown trials without changing saved settings or synthetic audio fixtures.
-const LAB_RECORDING_LIMIT_SECONDS: u32 = 60;
+use voicex_core::settings::AppSettings;
 
 #[derive(Clone, Copy)]
 pub struct Timing {
@@ -15,21 +12,27 @@ pub struct Timing {
     pub window_ms: u32,
     pub translation: bool,
     pub hold_ms: u64,
+    pub minutes: u32,
+    pub provider_limit: Option<u32>,
     pub seconds: u32,
 }
 
 impl From<&AppSettings> for Timing {
     fn from(settings: &AppSettings) -> Self {
-        let minutes = gesture::recording_minutes(
-            settings.max_recording_minutes,
-            Some((MAX_SECONDS / 60) as u32),
-        );
+        let asr = crate::asr::AsrConfig::from(settings);
+        let minutes = settings.max_recording_minutes;
+        let provider_limit = asr.max_recording_minutes_limit();
+        let effective = gesture::recording_minutes(minutes, provider_limit);
         Self {
             trigger: TranslationTriggerMode::from_str(&settings.translation_trigger_mode),
             window_ms: settings.double_tap_window_ms,
             translation: settings.translation_enabled,
             hold_ms: settings.hold_threshold_ms.into(),
-            seconds: (minutes * 60).min(LAB_RECORDING_LIMIT_SECONDS),
+            minutes,
+            provider_limit,
+            seconds: asr
+                .recording_timeout_seconds(effective, 0)
+                .min(u32::MAX.into()) as u32,
         }
     }
 }
@@ -225,12 +228,43 @@ mod tests {
     }
 
     #[test]
-    fn lab_recording_stops_at_one_minute_even_with_an_unlimited_setting() {
-        let mut settings = AppSettings::default();
-        assert_eq!(Timing::from(&settings).seconds, 60);
-        for minutes in [0, 1, 2, 7] {
-            settings.max_recording_minutes = minutes;
-            assert_eq!(Timing::from(&settings).seconds, 60);
+    fn recording_duration_matches_the_original_input_settings() {
+        #[derive(serde::Deserialize)]
+        struct Cases {
+            limit: Option<u32>,
+            durations: Vec<(u32, u32)>,
+            settings: Vec<AppSettings>,
+        }
+        let cases: Vec<Cases> = serde_json::from_str(include_str!(
+            "../../../src/shared/recordingLimits.spec.json"
+        ))
+        .unwrap();
+        assert_eq!(Timing::from(&AppSettings::default()).seconds, 300);
+        for group in cases {
+            for mut settings in group.settings {
+                for &(configured, effective) in &group.durations {
+                    settings.max_recording_minutes = configured;
+                    let timing = Timing::from(&settings);
+                    let reserve =
+                        if matches!(settings.asr_provider_type.as_str(), "deepseek" | "tencent")
+                            && group.limit == Some(effective)
+                        {
+                            2
+                        } else {
+                            0
+                        };
+                    assert_eq!(
+                        (timing.minutes, timing.provider_limit),
+                        (configured, group.limit)
+                    );
+                    assert_eq!(
+                        timing.seconds,
+                        effective * 60 - reserve,
+                        "{}",
+                        settings.asr_provider_type
+                    );
+                }
+            }
         }
     }
 }

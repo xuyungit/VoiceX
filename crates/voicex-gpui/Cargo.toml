@@ -1,6 +1,6 @@
 [package]
 name = "voicex-gpui"
-version = "0.28.0"
+version = "0.29.0"
 edition = "2024"
 
 [build-dependencies]
@@ -124,6 +124,8 @@ windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32
     "Win32_Graphics_Gdi", "Win32_Storage_Packaging_Appx", "Win32_UI_Shell", "Win32_System_Diagnostics_Debug"] }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Devices_FunctionDiscovery",
+    "Win32_UI_Shell_PropertiesSystem", "Win32_System_Com_StructuredStorage",
     "Win32_System_Com", "Win32_UI_Accessibility", "Win32_System_Variant", "Win32_System_Ole",
     "Win32_Graphics_Dwm", "Win32_UI_Shell", "Win32_UI_Shell_Common",
     "Win32_Graphics_Gdi",

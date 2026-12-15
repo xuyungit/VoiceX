@@ -863,8 +863,15 @@ impl Shell {
             let tool = |name: &'static str, svg: &'static [u8], label: &'static str| {
                 Button::new(format!("{name}-{}", r.id))
                     .ghost()
-                    .small()
-                    .icon(Icon::default().data(svg).with_size(px(16.)))
+                    .map(|b| {
+                        if name == "play" {
+                            b.with_size(px(30.))
+                        } else {
+                            b.small()
+                        }
+                    })
+                    .icon(Icon::default().data(svg))
+                    .accessibility_label(label)
                     .tooltip(label)
                     .when(name != "play" || !b.player.owns(&r.id), |button| {
                         button

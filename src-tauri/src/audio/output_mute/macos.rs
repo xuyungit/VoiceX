@@ -55,7 +55,7 @@ const MUTE: AudioObjectPropertyAddress = AudioObjectPropertyAddress {
 
 #[allow(non_snake_case)]
 #[link(name = "CoreAudio", kind = "framework")]
-extern "C" {
+unsafe extern "C" {
     fn AudioObjectHasProperty(
         object: AudioObjectID,
         address: *const AudioObjectPropertyAddress,
