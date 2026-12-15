@@ -1318,6 +1318,33 @@ fn exercise(bus: Bus, mode: String, scroll: bool) {
     });
 }
 
+fn main_options(interactive: bool, cx: &App) -> WindowOptions {
+    let initial = Bounds::centered(
+        None,
+        if interactive {
+            size(px(900.), px(650.))
+        } else {
+            size(px(810.), px(560.))
+        },
+        cx,
+    );
+    // GPUI limits the initial frame to the visible work area. A larger
+    // fixed minimum would undo that on high-DPI displays.
+    let minimum = if interactive {
+        size(px(800.), px(600.))
+    } else {
+        size(px(740.), px(380.))
+    };
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(initial)),
+        window_min_size: Some(minimum.min(&initial.size)),
+        titlebar: Some(gpui_kit::TitlebarOptions {
+            title: Some("VoiceX Lab".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
 fn main() -> anyhow::Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     #[cfg(target_os = "macos")]
@@ -1480,30 +1507,18 @@ fn main() -> anyhow::Result<()> {
         let tx = bus.clone();
         let main = gpui_kit::open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    if interactive {
-                        size(px(900.), px(650.))
-                    } else {
-                        size(px(810.), px(560.))
-                    },
-                    cx,
-                ))),
-                window_min_size: Some(if interactive {
-                    size(px(800.), px(600.))
-                } else {
-                    size(px(740.), px(380.))
-                }),
-                titlebar: Some(gpui_kit::TitlebarOptions {
-                    title: Some("VoiceX Lab".into()),
-                    ..Default::default()
-                }),
                 show: !hidden,
                 focus: !hidden && manual,
-                ..Default::default()
+                ..main_options(interactive, cx)
             },
             cx,
             move |w, cx| {
+                #[cfg(target_os = "macos")]
+                if let Some(native) = platform::macos::extract_ns_window(w) {
+                    crate::tray_menu::prepare_main_window_for_active_space(&native);
+                }
+                #[cfg(windows)]
+                platform::window::fit_to_work_area(w, cx);
                 let closing = tx.clone();
                 w.on_window_should_close(cx, move |w, _| {
                     let _ = closing.try_send(Event::Inputs(inputs::Action::Blur));
@@ -1576,6 +1591,12 @@ fn main() -> anyhow::Result<()> {
                 })?;
                 let _display = cx.update(|cx| {
                     cx.observe_displays(move |_, cx| {
+                        #[cfg(windows)]
+                        if let Err(e) =
+                            main.update(cx, |_, w, cx| platform::window::fit_to_work_area(w, cx))
+                        {
+                            trace::mark(0, format!("main_display_error {e}"));
+                        }
                         if let Err(e) = hud.update(cx, |v, w, cx| {
                             if v.state.visible {
                                 v.state.screen_width = platform::locate(w, false, cx);

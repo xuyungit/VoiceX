@@ -156,3 +156,63 @@ pub(crate) fn windows_taskbar_uses_light_theme() -> Option<bool> {
     }
     Some(data != 0)
 }
+
+#[cfg(target_os = "macos")]
+pub(crate) fn macos_default_activation_policy() -> objc2_app_kit::NSApplicationActivationPolicy {
+    objc2_app_kit::NSApplicationActivationPolicy::Accessory
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn restore_macos_activation_policy(ns_app: &objc2_app_kit::NSApplication) {
+    let policy = macos_default_activation_policy();
+    if ns_app.activationPolicy() != policy && !ns_app.setActivationPolicy(policy) {
+        log::warn!("Failed to set macOS activation policy to {:?}", policy);
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn macos_main_window_collection_behavior(
+    current: objc2_app_kit::NSWindowCollectionBehavior,
+) -> objc2_app_kit::NSWindowCollectionBehavior {
+    use objc2_app_kit::NSWindowCollectionBehavior;
+    // `MoveToActiveSpace` only relocates an NSWindow between normal desktop
+    // Spaces — when invoked from a native full-screen Space, WindowServer
+    // still schedules a Space switch back to whichever Space first hosted the
+    // window. `CanJoinAllSpaces | FullScreenAuxiliary` lets the main window
+    // open in place on both desktop and full-screen Spaces without forcing a
+    // Space switch. Strip mutually exclusive bits to avoid AppKit exceptions.
+    let mut behavior = current
+        & !(NSWindowCollectionBehavior::MoveToActiveSpace
+            | NSWindowCollectionBehavior::FullScreenPrimary
+            | NSWindowCollectionBehavior::FullScreenNone);
+    behavior |= NSWindowCollectionBehavior::CanJoinAllSpaces
+        | NSWindowCollectionBehavior::FullScreenAuxiliary;
+    behavior
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn prepare_main_window_for_active_space(ns_win: &objc2_app_kit::NSWindow) {
+    let desired = macos_main_window_collection_behavior(ns_win.collectionBehavior());
+    if !ns_win.isVisible() {
+        // Clear cached bitmask before re-applying so AppKit re-registers the
+        // window's Space membership cleanly if Spaces changed while hidden.
+        ns_win.setCollectionBehavior(objc2_app_kit::NSWindowCollectionBehavior::Default);
+    }
+    ns_win.setCollectionBehavior(desired);
+    if ns_win.isVisible() && !ns_win.isOnActiveSpace() {
+        ns_win.orderOut(None);
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn activate_macos_app(ns_app: &objc2_app_kit::NSApplication) {
+    #[allow(deprecated)]
+    ns_app.activateIgnoringOtherApps(true);
+    if objc2_foundation::NSProcessInfo::processInfo()
+        .operatingSystemVersion()
+        .majorVersion
+        >= 14
+    {
+        ns_app.activate();
+    }
+}

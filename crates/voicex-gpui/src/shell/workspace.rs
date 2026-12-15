@@ -143,6 +143,7 @@ impl Shell {
             .items_center()
             .gap(px(10.))
             .h(px(32.))
+            .flex_shrink_0()
             .px(px(9.))
             .rounded(px(6.))
             .border_1()
@@ -319,7 +320,10 @@ impl Shell {
                             .h(px(1.))
                             .bg(theme.sidebar_border),
                     )
-                    .child(item(Page::About, icons::INFO)),
+                    .child(item(Page::About, icons::INFO))
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .id("sidebar-pages"),
             )
             .child(
                 line().px(px(12.)).pb(px(4.)).child(

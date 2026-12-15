@@ -9,8 +9,6 @@ use tray_icon::{
 #[path = "../../../src-tauri/src/i18n.rs"]
 mod labels;
 
-const HIDE: &str = "hide_lab";
-
 fn decode(bytes: &[u8]) -> anyhow::Result<image::RgbaImage> {
     Ok(image::load_from_memory_with_format(bytes, image::ImageFormat::Png)?.into_rgba8())
 }
@@ -48,7 +46,6 @@ impl MenuSpec {
         let append = |id: &'static str| -> anyhow::Result<()> {
             let label = match id {
                 SHOW_MAIN_WINDOW => i18n::tr("打开 VoiceX Lab"),
-                HIDE => i18n::tr("隐藏主窗口"),
                 QUIT_APP => i18n::tr("退出 VoiceX Lab"),
                 _ => labels::tray_label(self.locale, id),
             };
@@ -77,7 +74,6 @@ impl MenuSpec {
             menu.append(&PredefinedMenuItem::separator())?;
         }
         append(SHOW_MAIN_WINDOW)?;
-        append(HIDE)?;
         append(QUIT_APP)?;
         Ok(menu)
     }
@@ -94,7 +90,6 @@ fn command(id: &str) -> Option<Event> {
         STOP_READING => Event::StopReading,
         COPY_LAST_DICTATION => Event::CopyLatest,
         SHOW_MAIN_WINDOW => Event::Show,
-        HIDE => Event::Hide,
         QUIT_APP => Event::Quit,
         _ => return None,
     })
@@ -190,12 +185,7 @@ pub fn install(bus: Bus, interactive: bool) -> anyhow::Result<Tray> {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn restore_macos_activation_policy(app: &objc2_app_kit::NSApplication) {
-    let policy = objc2_app_kit::NSApplicationActivationPolicy::Accessory;
-    if app.activationPolicy() != policy && !app.setActivationPolicy(policy) {
-        crate::trace::mark(0, "failed to restore accessory policy");
-    }
-}
+pub(crate) use crate::tray_menu::restore_macos_activation_policy;
 
 // Windows can switch the taskbar independently of the app/window theme.
 // Sleep on registry notifications instead of polling on the UI thread.

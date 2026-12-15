@@ -842,7 +842,6 @@ fn english_text(text: &str) -> &str {
         "听写和翻译朗读的记录会显示在这里" => "Dictations and translated readings appear here",
         "正在读取设置…" => "Loading settings…",
         "打开 VoiceX Lab" => "Open VoiceX Lab",
-        "隐藏主窗口" => "Hide window",
         "复制上次听写" => "Copy last dictation",
         "更多操作" => "More actions",
         "重新转录" => "Re-transcribe",

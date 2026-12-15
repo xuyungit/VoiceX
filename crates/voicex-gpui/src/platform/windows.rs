@@ -75,7 +75,7 @@ fn disable_dwm_accent_backdrop(hwnd: HWND) {
     }
 }
 
-fn extract_hwnd(window: &Window) -> Option<HWND> {
+pub(super) fn extract_hwnd(window: &Window) -> Option<HWND> {
     let handle = HasWindowHandle::window_handle(window).ok()?;
     let RawWindowHandle::Win32(win32) = handle.as_raw() else {
         return None;
