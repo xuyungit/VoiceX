@@ -67,6 +67,11 @@ fn position(w: &Window, target: Option<Rect>) {
 
 impl Lab {
     pub fn open_guide(&mut self, kind: PermissionKind, cx: &mut App) {
+        self.guide_request += 1;
+        let request = self.guide_request;
+        if let Some(handle) = self.guide.take() {
+            let _ = handle.update(cx, |_, w, _| w.remove_window());
+        }
         let tx = self.bus.clone();
         let close = tx.clone();
         let _ = self.main.update(cx, |_, w, _| hide_window_to_tray(w));
@@ -98,6 +103,7 @@ impl Lab {
                             | NSWindowCollectionBehavior::FullScreenAuxiliary
                             | NSWindowCollectionBehavior::IgnoresCycle,
                     );
+                    panel.setHasShadow(false);
                     panel.setLevel(3);
                 }
                 let bus = close.clone();
@@ -111,7 +117,7 @@ impl Lab {
         cx.spawn(async move |cx| {
             let result = opening.await.map_err(|e| e.to_string());
             let handle = result.as_ref().ok().copied();
-            let _ = tx.try_send(Event::General(Action::GuideOpened(result)));
+            let _ = tx.try_send(Event::General(Action::GuideOpened(request, result)));
             let Some(handle) = handle else { return };
             let start = Instant::now();
             let mut shown = false;
@@ -125,7 +131,7 @@ impl Lab {
                     .spawn(async move {
                         (
                             permissions::state(kind) == PermissionState::Granted,
-                            native::system_settings_frame(),
+                            objc2::rc::autoreleasepool(|_| native::system_settings_frame()),
                         )
                     })
                     .await;

@@ -75,13 +75,7 @@ impl Shell {
         let expanded = self.expanded_prompt.as_ref().filter(|p| p.kind == kind);
         let value = field.read(cx).value();
         let summary = kind == Prompt::Summary;
-        let problem = if value.trim().is_empty() {
-            Some(tr("提示词不能为空，请填写或恢复默认。"))
-        } else if summary && value.matches(summary::DETAIL).count() > 1 {
-            Some(tr("详略变量只能插入一次。"))
-        } else {
-            None
-        };
+        let problem = crate::reading::prompt_error(&value, summary);
         let is_default = if summary {
             value.as_ref() == summary::default_template(locale())
         } else {

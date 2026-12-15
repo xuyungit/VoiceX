@@ -261,17 +261,23 @@ impl Form {
                 },
                 cx,
             );
+            let id = row.id.clone();
             let toggle = Switch::new(("rule-enabled", i))
                 .small()
                 .checked(row.enabled)
                 .disabled(locked)
                 .accessibility_label(tr_format!("启用第 {} 条规则", "Enable rule {}", i + 1))
                 .on_change(cx.listener(move |s, v: &bool, _, cx| {
-                    if let Some(f) = &mut s.rules {
-                        f.rows[i].enabled = *v;
+                    if let Some(row) = s
+                        .rules
+                        .as_mut()
+                        .and_then(|f| f.rows.iter_mut().find(|r| r.id == id))
+                    {
+                        row.enabled = *v;
                         s.commit_choice(cx);
                     }
                 }));
+            let id = row.id.clone();
             let remove = Button::new(("delete-rule", i))
                 .compact()
                 .ghost()
@@ -281,8 +287,10 @@ impl Form {
                 .disabled(locked)
                 .text_color(cx.theme().muted_foreground)
                 .on_click(cx.listener(move |s, _, _, cx| {
-                    if let Some(f) = &mut s.rules {
-                        f.rows.remove(i);
+                    if let Some(f) = &mut s.rules
+                        && let Some(index) = f.rows.iter().position(|r| r.id == id)
+                    {
+                        f.rows.remove(index);
                         s.commit_choice(cx);
                     }
                 }));

@@ -92,7 +92,7 @@ async fn sample_uses_ogg_without_private_context_and_rejected_capture_can_retry(
             change: Change::Provider(Profile::read(Engine::OpenAI, &s)),
             reply: tx,
         }
-        .start(Some(&s), |_| panic!());
+        .start(Some(&s));
         let (peer, _, body) = request(&listener).await;
         assert!(body.windows(4).any(|w| w == b"OggS"));
         assert!(!String::from_utf8_lossy(&body).contains("fixture-private"));

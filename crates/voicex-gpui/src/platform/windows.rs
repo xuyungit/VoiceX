@@ -204,7 +204,7 @@ pub fn position_hud_window(
 ) -> f32 {
     let Some(hwnd) = extract_hwnd(window) else {
         crate::trace::mark(0, "monitor_error");
-        return 0.;
+        return super::previous_screen_width(window);
     };
 
     unsafe {
@@ -212,9 +212,10 @@ pub fn position_hud_window(
             let mut cursor = POINT::default();
             if GetCursorPos(&mut cursor).is_err() {
                 crate::trace::mark(0, "cursor_error");
-                return 0.;
+                MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+            } else {
+                MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST)
             }
-            MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST)
         } else {
             MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
         };
@@ -225,14 +226,18 @@ pub fn position_hud_window(
         };
         if !GetMonitorInfoW(hmon, &mut info).as_bool() {
             crate::trace::mark(0, "monitor_error");
-            return 0.;
+            return super::previous_screen_width(window);
         }
 
         use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
         let (mut dx, mut dy) = (0, 0);
         if let Err(e) = GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) {
             crate::trace::mark(0, format!("dpi_error {hwnd:?} {e}"));
-            return 0.;
+            return super::previous_screen_width(window);
+        }
+        if dx == 0 {
+            crate::trace::mark(0, "invalid_monitor_dpi");
+            return super::previous_screen_width(window);
         }
         let scale = dx as f64 / 96.;
 
@@ -258,7 +263,7 @@ pub fn position_hud_window(
             rc_mon.top + (mon_h_px as i32 - target_h_px).max(0),
         );
 
-        if let Err(err) = SetWindowPos(
+        if let Err(err) = super::window::place_window(
             hwnd,
             Some(HWND_TOPMOST),
             x,

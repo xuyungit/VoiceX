@@ -170,14 +170,28 @@ fn build_ssml(text: &str, voice: &str, speed: f32) -> String {
     )
 }
 
-fn synthesis_url(region: &str) -> String {
+pub(crate) fn checked_region(region: &str) -> Result<&str, &'static str> {
     let region = region.trim();
-    let region = if region.is_empty() {
-        DEFAULT_REGION
-    } else {
-        region
-    };
-    format!("https://{region}.tts.speech.microsoft.com/cognitiveservices/v1")
+    if region.is_empty() {
+        return Ok(DEFAULT_REGION);
+    }
+    if region.len() > 63
+        || region.starts_with('-')
+        || region.ends_with('-')
+        || !region
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+    {
+        return Err("Invalid Azure speech region");
+    }
+    Ok(region)
+}
+
+fn synthesis_url(region: &str) -> Result<String, &'static str> {
+    let region = checked_region(region)?;
+    Ok(format!(
+        "https://{region}.tts.speech.microsoft.com/cognitiveservices/v1"
+    ))
 }
 
 pub struct AzureBackend {
@@ -338,9 +352,10 @@ async fn stream_audio(
     tx: &Sender<Vec<u8>>,
     token: &CancelToken,
 ) -> Result<bool, String> {
+    let url = synthesis_url(&config.region)?;
     retry_cloud_stream("azure", token, || {
         let request = client
-            .post(synthesis_url(&config.region))
+            .post(url.as_str())
             .header("Ocp-Apim-Subscription-Key", config.api_key.trim())
             .header("Content-Type", "application/ssml+xml")
             .header(
@@ -477,16 +492,19 @@ mod tests {
     #[test]
     fn the_region_shapes_the_endpoint_and_an_empty_one_falls_back() {
         assert_eq!(
-            synthesis_url("eastasia"),
+            synthesis_url("eastasia").unwrap(),
             "https://eastasia.tts.speech.microsoft.com/cognitiveservices/v1"
         );
         // Settings are user-editable; an accidentally cleared region must not
         // produce `https://.tts…`, which fails DNS with a baffling error.
         assert_eq!(
-            synthesis_url(""),
+            synthesis_url("").unwrap(),
             "https://eastus.tts.speech.microsoft.com/cognitiveservices/v1"
         );
         assert_eq!(synthesis_url("  "), synthesis_url(DEFAULT_REGION));
+        for invalid in ["a.b", "a@b", "a/b", "a#b", "a:b", "a?b", "-"] {
+            assert!(synthesis_url(invalid).is_err());
+        }
     }
 
     #[test]

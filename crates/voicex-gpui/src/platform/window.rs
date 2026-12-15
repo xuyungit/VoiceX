@@ -41,6 +41,7 @@ pub fn show_window_from_tray(window: &mut Window, cx: &mut App) {
             IsIconic, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
         };
         unsafe {
+            fit_to_work_area(window, cx);
             let _ = ShowWindow(
                 hwnd,
                 if IsIconic(hwnd).as_bool() {
@@ -51,6 +52,8 @@ pub fn show_window_from_tray(window: &mut Window, cx: &mut App) {
             );
             fit_to_work_area(window, cx);
             let _ = SetForegroundWindow(hwnd);
+            // GPUI activate_window can replay the original hidden placement.
+            return;
         }
     }
     window.activate_window();
@@ -67,7 +70,7 @@ pub fn fit_to_work_area(window: &mut Window, cx: &mut App) {
             GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
         },
         UI::WindowsAndMessaging::{
-            GetWindowRect, IsIconic, IsZoomed, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+            GetWindowRect, IsIconic, IsZoomed, SWP_NOACTIVATE, SWP_NOZORDER,
         },
     };
     let Some(hwnd) = super::windows::extract_hwnd(window) else {
@@ -99,7 +102,7 @@ pub fn fit_to_work_area(window: &mut Window, cx: &mut App) {
         if (x, y, x + width, y + height) == (frame.left, frame.top, frame.right, frame.bottom) {
             return;
         }
-        if let Err(e) = SetWindowPos(
+        if let Err(e) = place_window(
             hwnd,
             None,
             x,
@@ -113,4 +116,39 @@ pub fn fit_to_work_area(window: &mut Window, cx: &mut App) {
             window.bounds_changed(cx);
         }
     }
+}
+
+// WM_DPICHANGED may synchronously apply its suggested rectangle during
+// SetWindowPos. Only correct a displaced frame after that DPI change.
+#[cfg(windows)]
+pub(super) fn place_window(
+    hwnd: windows::Win32::Foundation::HWND,
+    after: Option<windows::Win32::Foundation::HWND>,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    flags: windows::Win32::UI::WindowsAndMessaging::SET_WINDOW_POS_FLAGS,
+) -> windows::core::Result<()> {
+    use windows::Win32::{
+        Foundation::RECT,
+        UI::{
+            HiDpi::GetDpiForWindow,
+            WindowsAndMessaging::{GetWindowRect, SetWindowPos},
+        },
+    };
+    unsafe {
+        let before = GetDpiForWindow(hwnd);
+        SetWindowPos(hwnd, after, x, y, width, height, flags)?;
+        if before != GetDpiForWindow(hwnd) {
+            let mut actual = RECT::default();
+            GetWindowRect(hwnd, &mut actual)?;
+            if (actual.left, actual.top, actual.right, actual.bottom)
+                != (x, y, x + width, y + height)
+            {
+                SetWindowPos(hwnd, after, x, y, width, height, flags)?;
+            }
+        }
+    }
+    Ok(())
 }

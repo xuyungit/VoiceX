@@ -95,7 +95,8 @@ use qwen_client::QwenRealtimeConfig;
 
 // The original realtime client handles this model. The Qwen Audio family
 // uses DashScope's run-task protocol.
-pub const MODEL: &str = "qwen3-asr-flash-realtime";
+#[cfg(test)]
+pub(crate) const MODEL: &str = "qwen3-asr-flash-realtime";
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Region {
     #[default]
@@ -183,10 +184,7 @@ impl From<&AppSettings> for Options {
 }
 impl Default for Options {
     fn default() -> Self {
-        Self {
-            model: MODEL.into(),
-            ..Self::from(&AppSettings::default())
-        }
+        Self::from(&AppSettings::default())
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -267,21 +265,17 @@ impl Route {
         // The legacy defaults name Volcengine even in a fresh, credential-free Lab.
         let route = match s.asr_provider_type.as_str() {
             "volcengine"
-                if volc.has_app
-                    && volc.has_access
-                    && !volc.resource.trim().is_empty()
-                    && custom_endpoint(&volc.url) =>
+                if !volc.has_app && !volc.has_access && {
+                    let fresh = AppSettings::default();
+                    volc.url == fresh.asr_ws_url
+                        && volc.resource == fresh.asr_resource_id
+                        && s.enable_nonstream == fresh.enable_nonstream
+                } =>
             {
-                Route::Volcengine(volc.mode)
+                Route::Local
             }
-            "qwen"
-                if supported
-                    && (batch
-                        || (s.qwen_asr_recognition_mode == "realtime"
-                            && realtime_models().any(|m| m == s.qwen_asr_model))) =>
-            {
-                Route::Qwen(mode)
-            }
+            "volcengine" => Route::Volcengine(volc.mode),
+            "qwen" => Route::Qwen(mode),
             id => match Engine::from_id(id) {
                 Some(engine) => Route::Provider(engine, AsrConfig::from(s).pipeline_mode()),
                 None => Route::Local,
@@ -294,6 +288,45 @@ impl Route {
             volc,
             supported && !s.qwen_asr_api_key.trim().is_empty(),
         )
+    }
+
+    fn validate(self, s: &AppSettings) -> Result<(), String> {
+        let invalid = || tr("请检查实时识别配置和凭证").to_owned();
+        match self {
+            Route::Local if s.asr_provider_type != "volcengine" => {
+                Err(tr("无法读取识别配置").into())
+            }
+            Route::Volcengine(_) => {
+                if !custom_endpoint(&s.asr_ws_url)
+                    || [&s.asr_app_key, &s.asr_access_key, &s.asr_resource_id]
+                        .iter()
+                        .any(|v| {
+                            v.trim().is_empty() || !v.trim().bytes().all(|b| b.is_ascii_graphic())
+                        })
+                {
+                    return Err(invalid());
+                }
+                Ok(())
+            }
+            Route::Qwen(mode) => {
+                if !matches!(s.qwen_asr_recognition_mode.as_str(), "realtime" | "batch")
+                    || s.qwen_asr_api_key.trim().is_empty()
+                {
+                    return Err(invalid());
+                }
+                Qwen {
+                    options: s.into(),
+                    mode,
+                    batch_model: s.qwen_asr_batch_model.clone(),
+                    workspace: s.qwen_asr_workspace_id.clone(),
+                    region: Region::from_url(&s.qwen_asr_ws_url),
+                    ..Default::default()
+                }
+                .endpoints()
+                .map(|_| ())
+            }
+            _ => Ok(()),
+        }
     }
 
     pub fn service(self) -> Service {
@@ -337,6 +370,7 @@ impl Route {
 pub struct Preferences {
     pub profiles: Vec<Profile>,
     pub active_model: String,
+    pub config_error: Option<String>,
     pub options: Options,
     pub has_words: bool,
     pub mode: Mode,
@@ -353,6 +387,7 @@ impl From<&AppSettings> for Preferences {
         let (route, mode, region, volc, has_key) = Route::resolve(s);
         Self {
             profiles: Engine::ALL.iter().map(|e| Profile::read(*e, s)).collect(),
+            config_error: route.validate(s).err(),
             active_model: if route == Route::Local {
                 voicex_core::local_asr::model_label().to_owned()
             } else {
@@ -525,6 +560,18 @@ pub fn select(s: &mut AppSettings, change: Option<Qwen>) -> Result<(), String> {
 pub struct Live {
     _cancel: DropGuard,
     pub closed: Option<(i64, Option<Audio>)>,
+    pub done: Option<(String, String)>,
+}
+
+impl Live {
+    // Either the microphone or the server can finish first. Neither alone
+    // owns the final handoff to history / refinement.
+    pub fn completed(&mut self) -> Option<(i64, Option<Audio>, String, String)> {
+        self.closed.as_ref()?;
+        let (text, model) = self.done.take()?;
+        let (ms, audio) = self.closed.take()?;
+        Some((ms, audio, text, model))
+    }
 }
 
 pub struct Start {
@@ -539,6 +586,7 @@ pub fn begin(jobs: Sender<Job>, route: Route) -> (Live, Start) {
         Live {
             _cancel: cancel.clone().drop_guard(),
             closed: None,
+            done: None,
         },
         Start {
             jobs,
@@ -579,6 +627,10 @@ impl Start {
 }
 
 impl Feed {
+    pub fn disconnected(&self) -> bool {
+        self.tx.is_closed()
+    }
+
     fn send(&self, bytes: Vec<u8>) -> anyhow::Result<()> {
         match self.tx.try_send(bytes) {
             Ok(()) => Ok(()),
@@ -635,6 +687,7 @@ impl Connection {
             let (route, _, _, _, has_key) = Route::resolve(s);
             route.streaming()
                 && self.route == route
+                && route.validate(s).is_ok()
                 && (route.service() != Service::Qwen || has_key)
         }) else {
             let _ = bus.try_send(Event::Failed(
@@ -665,7 +718,7 @@ impl Connection {
             return;
         }
         let mut first = true;
-        let last = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let last = std::sync::Arc::new(file_stream::FileTranscript::default());
         let final_text = last.clone();
         let output = bus.clone();
         let model = config.model().to_owned();
@@ -676,14 +729,16 @@ impl Connection {
                     trace::mark(id, "first_transcript");
                     first = false;
                 }
-                *final_text.lock().unwrap() = event.is_final.then(|| event.text.clone());
+                if event.is_final || event.definite {
+                    final_text.record(event.clone());
+                }
                 let _ = output.try_send(Event::Transcript(id, event));
             })
             .await;
         if cancel.is_cancelled() {
             return;
         }
-        let final_text = last.lock().unwrap().take();
+        let final_text = last.finish(&cancel, Ok(())).ok();
         let event = match (result, final_text) {
             (Ok(()), Some(text)) if !text.trim().is_empty() => Event::StreamDone(id, text, model),
             (Ok(()), _) if route.refine() => Event::StreamDone(id, String::new(), model),
@@ -747,6 +802,10 @@ mod tests {
             ..Default::default()
         };
         let mut q = Qwen {
+            options: Options {
+                model: MODEL.into(),
+                ..Default::default()
+            },
             key: "fixture".into(),
             ..Default::default()
         };
@@ -795,6 +854,10 @@ mod tests {
             ..Default::default()
         };
         let mut q = Qwen {
+            options: Options {
+                model: MODEL.into(),
+                ..Default::default()
+            },
             region: Region::Custom,
             ..Default::default()
         };
@@ -820,6 +883,10 @@ mod tests {
     fn sending_audio_requires_explicit_selection_and_a_dedicated_key() {
         let beijing = |key: &str| {
             Some(Qwen {
+                options: Options {
+                    model: MODEL.into(),
+                    ..Default::default()
+                },
                 region: Region::Beijing,
                 language: String::new(),
                 key: key.into(),
@@ -844,6 +911,10 @@ mod tests {
         assert_eq!(s.llm_qwen_api_key, "llm-only");
         let singapore = |key: &str| {
             Some(Qwen {
+                options: Options {
+                    model: MODEL.into(),
+                    ..Default::default()
+                },
                 region: Region::Singapore,
                 language: " en ".into(),
                 key: key.into(),
@@ -861,10 +932,43 @@ mod tests {
         assert_eq!(s.qwen_asr_api_key, "sg");
         assert!(saved.route != Route::Local && saved.has_key);
         s.qwen_asr_ws_url = "wss://other.invalid".into();
-        assert!(Preferences::from(&s).route == Route::Local);
+        let invalid = Preferences::from(&s);
+        assert!(matches!(invalid.route, Route::Qwen(_)) && invalid.config_error.is_some());
+        let incomplete = Preferences::from(&AppSettings {
+            asr_app_key: "partial".into(),
+            ..Default::default()
+        });
+        assert!(
+            matches!(incomplete.route, Route::Volcengine(_)) && incomplete.config_error.is_some()
+        );
         assert!(select(&mut s, beijing("")).is_err());
     }
 }
 
 #[cfg(all(test, feature = "stream-integration"))]
 mod loopback;
+
+#[test]
+fn final_result_and_microphone_release_can_arrive_in_either_order() {
+    for early in [false, true] {
+        let (mut live, _) = begin(
+            crossbeam_channel::unbounded().0,
+            Route::Qwen(Mode::Realtime),
+        );
+        let done = || Some(("hello".to_owned(), "asr".to_owned()));
+        if early {
+            live.done = done();
+        } else {
+            live.closed = Some((123, None));
+        }
+        assert!(live.completed().is_none());
+        if early {
+            live.closed = Some((123, None));
+        } else {
+            live.done = done();
+        }
+        let (ms, _, text, _) = live.completed().unwrap();
+        assert_eq!((ms, text.as_str()), (123, "hello"));
+        assert!(live.completed().is_none());
+    }
+}

@@ -33,6 +33,7 @@ pub struct Panel {
     pub startup: Option<Result<AutostartState, String>>,
     pub busy: bool,
     checking: bool,
+    check_again: bool,
     pub poll_pending: bool,
     down_since: Option<Instant>,
     pub restart: bool,
@@ -71,7 +72,10 @@ pub enum Action {
     Poll,
     Checked(PermissionsSnapshot),
     #[cfg(target_os = "macos")]
-    GuideOpened(Result<gpui_kit::WindowHandle<crate::permission_guide::Guide>, String>),
+    GuideOpened(
+        u64,
+        Result<gpui_kit::WindowHandle<crate::permission_guide::Guide>, String>,
+    ),
 }
 
 pub fn can_change(state: AutostartState) -> bool {
@@ -172,6 +176,12 @@ impl Lab {
                 if retry && have_settings && !self.hook_installed {
                     self.ensure_hook(cx);
                 }
+                if self
+                    .shell
+                    .update(cx, |s, _| std::mem::take(&mut s.general.check_again))
+                {
+                    return self.check_permissions(cx);
+                }
                 let panel = &self.shell.read(cx).general;
                 if (panel.attention() || retry) && !panel.poll_pending {
                     self.shell.update(cx, |s, _| s.general.poll_pending = true);
@@ -180,7 +190,13 @@ impl Lab {
                 return;
             }
             #[cfg(target_os = "macos")]
-            Action::GuideOpened(result) => {
+            Action::GuideOpened(request, result) => {
+                if request != self.guide_request {
+                    if let Ok(handle) = result {
+                        let _ = handle.update(cx, |_, w, _| w.remove_window());
+                    }
+                    return;
+                }
                 match result {
                     Ok(handle) => self.guide = Some(handle),
                     Err(e) => {
@@ -209,6 +225,7 @@ impl Lab {
 
     fn check_permissions(&self, cx: &mut App) {
         if self.shell.read(cx).general.checking {
+            self.shell.update(cx, |s, _| s.general.check_again = true);
             return;
         }
         self.shell.update(cx, |s, _| s.general.checking = true);

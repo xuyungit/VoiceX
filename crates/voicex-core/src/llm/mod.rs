@@ -32,8 +32,8 @@ mod timeout;
 mod provider_test;
 pub use catalog::list_llm_models;
 use client::{anthropic_api_url, gemini_models_url, PromptBuildOptions, ANTHROPIC_VERSION};
-pub use config::{is_official_gemini_base_url, is_official_openai_base_url};
 pub use config::{default_gemini_base_url, LLMApiMode, LLMConfig, LLMProviderType};
+pub use config::{is_official_gemini_base_url, is_official_openai_base_url};
 pub use dictation::{
     active_custom_endpoint, build_llm_config_for_key, build_llm_config_from_settings,
     settings_for_llm_key, validate_llm_provider_key, LLM_PROVIDER_FOLLOW,
@@ -185,7 +185,7 @@ fn finish(
     row.text = processed;
 }
 
-/// Owned by the database worker. The runtime is lazy, and only HEAD probes
+/// Owned by the dictation processor. The runtime is lazy, and only HEAD probes
 /// run concurrently with capture/ASR. A new generation gets a fresh pool.
 pub struct Polisher {
     rules: Arc<[CompiledReplacementRule]>,
@@ -256,6 +256,19 @@ impl Polisher {
         row: &mut HistoryRecord,
         started: impl FnOnce(&str),
     ) -> Result<Option<Failure>, crate::local_asr::Error> {
+        self.process_with_context(turn, |limit| recent(db, limit), settings, row, started)
+    }
+
+    // UI hosts can snapshot history on the DB thread before moving the
+    // cancellable HTTP request onto the processing thread.
+    pub fn process_with_context(
+        &mut self,
+        turn: &Turn,
+        context: impl FnOnce(u32) -> Vec<String>,
+        settings: &AppSettings,
+        row: &mut HistoryRecord,
+        started: impl FnOnce(&str),
+    ) -> Result<Option<Failure>, crate::local_asr::Error> {
         use crate::local_asr::Error::Cancelled;
         let cancel = &turn.cancel;
         if cancel.is_cancelled() {
@@ -272,9 +285,7 @@ impl Polisher {
                 Ok((runtime, http)) => {
                     let client = LLMClient::with_http(config, http).without_content_logging();
                     let request =
-                        CorrectionRequest::with_history(settings, &row.text, turn.intent, |n| {
-                            recent(db, n)
-                        });
+                        CorrectionRequest::with_history(settings, &row.text, turn.intent, context);
                     let result = runtime
                         .block_on(async {
                             tokio::select! {

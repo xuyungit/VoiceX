@@ -87,6 +87,7 @@ impl Shell {
                 })
             });
         for (i, word) in form.words.iter().enumerate() {
+            let word = word.clone();
             tags = tags.child(
                 div()
                     .flex()
@@ -116,7 +117,9 @@ impl Shell {
                             )
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 cx.stop_propagation();
-                                if let Some(f) = &mut s.dictionary {
+                                if let Some(f) = &mut s.dictionary
+                                    && f.words.get(i) == Some(&word)
+                                {
                                     f.words.remove(i);
                                     s.commit_choice(cx);
                                 }

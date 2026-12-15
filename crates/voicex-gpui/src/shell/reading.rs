@@ -569,8 +569,9 @@ impl Shell {
             locked,
             choices,
             read.engine,
-            |s, engine, _, cx| {
+            |s, engine, w, cx| {
                 if let Some(engine) = engine {
+                    s.hide_keys(w, cx);
                     s.speech_change(Edit::Provider(engine), cx);
                 }
             },

@@ -46,6 +46,20 @@ impl Secret {
                 pending: None,
             }
         });
+        let visibility = state.downgrade();
+        cx.subscribe_in(&field, w, move |_, field, e: &InputEvent, w, cx| {
+            if matches!(e, InputEvent::Blur)
+                && let Some(state) = visibility.upgrade()
+            {
+                Self {
+                    field: field.clone(),
+                    state,
+                }
+                .hide(w, cx);
+                cx.notify();
+            }
+        })
+        .detach();
         Self { field, state }
     }
     pub fn draft(&self, cx: &App) -> String {
@@ -107,7 +121,10 @@ impl Secret {
                     secret.hide(w, cx);
                 } else if !secret.state.read(cx).saved || !secret.field.read(cx).value().is_empty()
                 {
-                    secret.field.update(cx, |f, cx| f.set_masked(false, w, cx));
+                    secret.field.update(cx, |f, cx| {
+                        f.set_masked(false, w, cx);
+                        f.focus(w, cx);
+                    });
                 } else {
                     secret.reveal(key.clone(), &shell.bus, w, cx);
                 }

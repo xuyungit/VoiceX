@@ -339,6 +339,8 @@ impl CloudStreamError {
 /// pieces and retries. Authentication and request IDs belong to each attempt.
 fn cloud_http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
+        // Requests carry provider-specific credential headers. Never forward them.
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CLOUD_CONNECT_TIMEOUT)
         .build()
         .map_err(|err| format!("failed to build HTTP client: {err}"))

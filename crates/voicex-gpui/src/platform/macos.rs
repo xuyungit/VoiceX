@@ -107,7 +107,10 @@ pub fn position_hud_panel(
         picked
     };
 
-    let screen = best_screen.expect("HUD requires a screen and main thread");
+    let Some(screen) = best_screen else {
+        crate::trace::mark(0, "no_screen");
+        return super::previous_screen_width(window);
+    };
 
     let frame = screen.frame();
     let work_area = screen.visibleFrame();

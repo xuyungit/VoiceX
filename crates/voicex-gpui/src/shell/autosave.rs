@@ -6,6 +6,7 @@ use gpui_kit::component::input::InputEvent;
 
 #[derive(Default)]
 pub(super) struct Draft {
+    generation: u64,
     dirty: bool,
     pending: usize,
     before_sync: Option<FormBase>,
@@ -30,6 +31,11 @@ impl Draft {
     fn submit(&mut self) -> bool {
         if !std::mem::take(&mut self.dirty) {
             return false;
+        }
+        if self.generation == 0 {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            self.generation = NEXT.fetch_add(1, Ordering::Relaxed);
         }
         self.pending += 1;
         true
@@ -143,12 +149,14 @@ impl Shell {
             cx.notify();
         }
     }
-    pub(crate) fn take_form_edit(&mut self, cx: &App) -> Option<Edit> {
+    pub(crate) fn take_form_edit(&mut self, cx: &App) -> Option<Action> {
         let page = self.inputs.page;
-        if !self.draft_mut(page)?.submit() {
+        let state = self.draft_mut(page)?;
+        if !state.submit() {
             return None;
         }
-        match page {
+        let generation = state.generation;
+        let edit = match page {
             Page::Dictionary => Some(Edit::Dictionary(self.dictionary.as_ref()?.words.clone())),
             Page::Rules => Some(Edit::Rules(self.rules.as_ref()?.change(cx))),
             Page::Recognition => Some(Edit::Asr(self.asr_form.as_ref()?.change(cx))),
@@ -159,11 +167,12 @@ impl Shell {
                 self.polish_form.as_ref()?.change(cx),
             ))),
             _ => unreachable!(),
-        }
+        }?;
+        Some(Action::SaveForm(edit, generation, self.form_base(page)))
     }
     pub(super) fn flush_form(&mut self, cx: &App) {
         if let Some(edit) = self.take_form_edit(cx) {
-            let _ = self.bus.try_send(Event::Inputs(Action::Save(edit)));
+            let _ = self.bus.try_send(Event::Inputs(edit));
         }
     }
     pub(crate) fn leave_form(&mut self, page: Page) {
@@ -201,6 +210,7 @@ impl Shell {
     pub(crate) fn form_saved(
         &mut self,
         page: Page,
+        generation: u64,
         result: Result<Settings, String>,
         w: &mut Window,
         cx: &mut Context<Self>,
@@ -212,6 +222,19 @@ impl Shell {
             }
             Err(error) => Some(error),
         };
+        if !self
+            .draft_mut(page)
+            .is_some_and(|d| d.generation == generation && d.pending > 0)
+        {
+            cx.notify();
+            return;
+        }
+        if error.is_some()
+            && page == Page::Polish
+            && let Some(form) = &mut self.polish_form
+        {
+            form.cancel_forget();
+        }
         let settled = self
             .draft_mut(page)
             .is_some_and(|state| state.finish(error));

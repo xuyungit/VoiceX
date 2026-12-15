@@ -79,12 +79,17 @@ pub use macos::{setup, target, visible};
 #[cfg(windows)]
 pub use windows::{setup, target, visible};
 
+// Preserve the last usable layout while display enumeration is unavailable.
+fn previous_screen_width(window: &Window) -> f32 {
+    let HudWidth::ScreenShare(share) = MAX_HUD_WINDOW_WIDTH;
+    ((f64::from(f32::from(window.viewport_size().width)) - 2. * HUD_SHADOW_PAD) / share).max(160.)
+        as f32
+}
+
 pub fn locate(window: &mut Window, follow: bool, _cx: &mut gpui_kit::App) -> f32 {
     let width = position_hud_window(window, MAX_HUD_WINDOW_WIDTH, MAX_HUD_WINDOW_HEIGHT, follow);
-    // SetWindowPos sends WM_SIZE synchronously. GPUI's resize callback cannot
-    // re-enter this window update. Read the new size and DPI before laying
-    // out the capsule against the bottom of the viewport.
-    #[cfg(windows)]
+    // Both setFrame and SetWindowPos can send a resize while the GPUI
+    // window is borrowed. Refresh its viewport before laying out the HUD.
     window.bounds_changed(_cx);
     let viewport = window.viewport_size();
     let client = window.bounds().size;

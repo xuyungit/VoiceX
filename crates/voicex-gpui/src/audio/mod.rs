@@ -74,7 +74,7 @@ enum Input {
     Fault(String),
 }
 
-fn open(tx: Sender<Input>, id: u64, uid: Option<&str>) -> anyhow::Result<(Stream, u32)> {
+fn open(tx: Sender<Input>, id: u64, uid: Option<&str>, bus: Bus) -> anyhow::Result<(Stream, u32)> {
     let dev = device::AudioInputDeviceManager::resolve_device(uid).map_err(|err| match err {
         device::AudioCaptureError::NoDevice => anyhow::anyhow!("{}", tr("未检测到输入设备")),
         _ => anyhow::anyhow!("{err}"),
@@ -108,7 +108,12 @@ fn open(tx: Sender<Input>, id: u64, uid: Option<&str>) -> anyhow::Result<(Stream
         } else {
             Input::Fault(e.to_string())
         };
-        let _ = fault.try_send(message);
+        if let Err(crossbeam_channel::TrySendError::Full(Input::Fault(reason))) =
+            fault.try_send(message)
+        {
+            // A full PCM queue must not swallow a fatal device error.
+            let _ = bus.try_send(Event::Failed(id, reason));
+        }
     };
     let sink = MicSink {
         tx,
@@ -227,7 +232,12 @@ fn record<S>(
             default(remaining) => continue,
         };
         match input {
-            Input::Fault(message) => anyhow::bail!("{message}"),
+            Input::Fault(message) => {
+                if let Some(clip) = archive.take() {
+                    clip.finish();
+                }
+                anyhow::bail!("{message}");
+            }
             Input::Xrun => {
                 notices += 1;
                 trace::mark(id, format!("xrun {notices} at_frame={}", opening.frames));
@@ -236,6 +246,9 @@ fn record<S>(
                 last = at;
                 if let Some(audio) = audio.as_mut() {
                     append_capture(audio, &mut frames_left, &pcm, &mut archive)?;
+                    if matches!(audio, Capture::Online(feed) if feed.disconnected()) {
+                        break Command::Finish(id);
+                    }
                 }
                 if opening.frames == 0 {
                     trace::at(at, id, "first_pcm");
@@ -261,13 +274,14 @@ fn record<S>(
     drop(mute);
     if matches!(command, Command::Finish(_) | Command::SaveFailed(_)) {
         let mut audio = audio.ok_or_else(|| anyhow::anyhow!("{}", tr("当前模式不采集听写数据")))?;
+        let mut fault = None;
         for pending in rx.try_iter() {
             match pending {
                 Input::Pcm(_, pcm, nonzero) => {
                     opening.observe(pcm.len(), nonzero, rate);
                     append_capture(&mut audio, &mut frames_left, &pcm, &mut archive)?;
                 }
-                Input::Fault(message) => anyhow::bail!("{message}"),
+                Input::Fault(message) => fault = Some(message),
                 Input::Xrun => notices += 1,
             }
         }
@@ -276,6 +290,9 @@ fn record<S>(
         }
         if matches!(command, Command::SaveFailed(_)) {
             return Ok(command);
+        }
+        if let Some(message) = fault {
+            anyhow::bail!("{message}");
         }
         match audio {
             Capture::Local(audio) => bus
@@ -354,7 +371,7 @@ pub fn worker(bus: Bus) -> Sender<Command> {
             match cmd {
                 Command::Start(id, levels, recording, uid, online) => {
                     let result = record(
-                        |tx, id| open(tx, id, uid.as_deref()),
+                        |tx, id| open(tx, id, uid.as_deref(), bus.clone()),
                         id,
                         levels,
                         recording,

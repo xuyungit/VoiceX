@@ -5,7 +5,7 @@ use crate::i18n::tr;
 use std::{io::Cursor, time::Duration};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
-use voicex_core::{local_asr::Audio, settings::AppSettings};
+use voicex_core::settings::AppSettings;
 
 pub struct Sample {
     pub change: Change,
@@ -21,31 +21,11 @@ fn pcm() -> Result<Vec<u8>, String> {
 }
 
 impl Sample {
-    pub fn start(
-        self,
-        settings: Option<&AppSettings>,
-        local: impl FnOnce(Audio) -> Result<String, String>,
-    ) {
+    pub fn start(self, settings: Option<&AppSettings>) {
         let Self { change, mut reply } = self;
         if reply.is_closed() {
             return;
         }
-        if matches!(change, Change::Local) {
-            let result = pcm().and_then(|bytes| {
-                let samples: Vec<_> = bytes
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .copied()
-                    .map(i16::from_le_bytes)
-                    .collect();
-                let mut audio = Audio::new(16000).map_err(|e| e.to_string())?;
-                audio.append(&samples).map_err(|e| e.to_string())?;
-                local(audio)
-            });
-            let _ = reply.send(result);
-            return;
-        };
         let Some(mut draft) = settings.cloned() else {
             let _ = reply.send(Err(tr("无法读取识别配置").into()));
             return;
@@ -62,7 +42,10 @@ impl Sample {
                 config
                     .validate_for_recognition(super::AsrPhase::Connect)
                     .map_err(super::failure_text)?;
-                let sample = super::batch::file("ogg", file_stream::PROBE_AUDIO)?;
+                let sample = crate::runtime::blocking(|| {
+                    super::batch::file("ogg", file_stream::PROBE_AUDIO)
+                })
+                .await?;
                 let cancel = CancellationToken::new();
                 let _guard = cancel.clone().drop_guard();
                 let outcome = super::transcribe_audio_path_detailed(
@@ -115,7 +98,7 @@ pub(super) async fn batch(config: super::qwen_batch::QwenBatchConfig) -> Result<
 }
 
 pub(super) async fn stream(config: Realtime) -> Result<String, String> {
-    recognize_pcm(config, pcm()?).await
+    recognize_pcm(config, crate::runtime::blocking(pcm).await?).await
 }
 
 pub(super) async fn recognize_pcm(config: Realtime, pcm: Vec<u8>) -> Result<String, String> {

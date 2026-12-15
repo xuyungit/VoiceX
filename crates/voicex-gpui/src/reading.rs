@@ -145,10 +145,29 @@ pub struct SpeechFields {
     pub custom: Option<(String, String)>,
 }
 
+pub(crate) fn prompt_error(value: &str, summary: bool) -> Option<&'static str> {
+    if value.trim().is_empty() {
+        Some(tr("提示词不能为空，请填写或恢复默认。"))
+    } else if summary && value.matches(tts::summary::DETAIL).count() > 1 {
+        Some(tr("详略变量只能插入一次。"))
+    } else {
+        None
+    }
+}
+
 impl SpeechFields {
     pub fn apply(self, s: &mut AppSettings) -> Result<(), String> {
         if tts::controller::translate_voice_key(s) != self.voice_key {
             return Err(tr("朗读模型已切换，请重新编辑").into());
+        }
+        for (text, summary) in [
+            (&self.prompts.summary, true),
+            (&self.prompts.translate, false),
+            (&self.prompts.preprocess, false),
+        ] {
+            if let Some(message) = prompt_error(text, summary) {
+                return Err(message.into());
+            }
         }
         // Prompts are common to all engines, including ones without an API key.
         s.tts_summary_prompt_template = (self.prompts.summary
@@ -187,7 +206,9 @@ impl SpeechFields {
             }
             Some(Engine::Azure) => {
                 if let Some(region) = self.region {
-                    s.azure_tts_region = region;
+                    tts::azure::checked_region(&region)
+                        .map_err(|_| tr("请输入有效的 Azure 区域，例如 eastus"))?;
+                    s.azure_tts_region = region.trim().to_owned();
                 }
                 &mut s.azure_tts_api_key
             }
@@ -574,11 +595,14 @@ impl Reader {
         };
     }
 
-    fn update(&mut self, hud: &mut HudSharedState) {
+    fn update(&mut self, hud: &mut HudSharedState) -> bool {
+        let previous = hud.mode;
         self.progress.update(hud);
-        let Some(started) = &self.started else { return };
+        let Some(started) = &self.started else {
+            return true;
+        };
         let Some(backend) = self.backend.get() else {
-            return;
+            return true;
         };
         if let Started::Read(read) = started {
             hud.reading_source = read.source;
@@ -590,10 +614,13 @@ impl Reader {
             if let Some(next) = next_caption(self.caption.as_ref(), backend.progress()) {
                 hud.caption_text.clone_from(&next.text);
                 self.caption = Some(next);
+                return true;
             }
+            return previous != hud.mode || hud.mode != HudMode::ReadingSpeak;
         } else if let Some(level) = backend.audio_level() {
             hud.set_reading_level(level);
         }
+        true
     }
 
     fn finish(self) -> Option<TtsCounters> {
@@ -738,8 +765,9 @@ impl Lab {
         };
         if reader.started.is_none() || reader.slot.is_active() {
             self.hud.update(cx, |view, _, cx| {
-                reader.update(&mut view.state);
-                cx.notify();
+                if reader.update(&mut view.state) {
+                    cx.notify();
+                }
             })?;
             self.later(HUD_POLL.as_millis() as u64, Event::ReadTick(id), cx);
         } else if let Some(reason) = reader.backend.get().and_then(|b| b.failure()) {

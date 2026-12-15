@@ -195,7 +195,7 @@ impl Endpoint {
     fn resolve(&self, s: &AppSettings) -> Result<LLMConfig, String> {
         let mut c = self.config.clone();
         c.base_url = address(&c.base_url).into();
-        llm::validate_endpoint(&c.base_url)?;
+        llm::validate_endpoint(&c.base_url).map_err(tr)?;
         c.model_name = c.model_name.trim().into();
         c.api_key = c.api_key.trim().into();
         if self.forget_key {
@@ -281,7 +281,7 @@ impl Endpoint {
             if name.is_empty() {
                 return Err(tr("请填写自定义服务名称").into());
             }
-            llm::validate_extra_body(c.extra_body.as_deref())?;
+            llm::validate_extra_body(c.extra_body.as_deref()).map_err(tr)?;
             let existing = self.id.is_some();
             let id = self
                 .id
@@ -474,7 +474,7 @@ async fn run(operation: Operation, config: LLMConfig) -> Result<Answer, String> 
             if !config.missing_request_fields().is_empty() {
                 return Err(tr("请填写服务地址、API Key 和模型 ID").into());
             }
-            llm::validate_extra_body(config.extra_body.as_deref())?;
+            llm::validate_extra_body(config.extra_body.as_deref()).map_err(tr)?;
             let result = llm::probe_provider_with_error(config, describe_probe_error).await?;
             if !result.ok {
                 let reason = result

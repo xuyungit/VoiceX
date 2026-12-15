@@ -14,6 +14,7 @@ use voicex_core::{
     storage::{Database, HistoryRecord, HistoryRecordType, UsageStats},
 };
 pub enum Input {
+    #[cfg(all(test, feature = "local-asr-integration"))]
     Mic(Audio),
     Cloud {
         text: String,
@@ -236,6 +237,7 @@ fn recognize(
     cancel: &Cancel,
 ) -> anyhow::Result<HistoryRecord> {
     let audio = match input {
+        #[cfg(all(test, feature = "local-asr-integration"))]
         Input::Mic(audio) => audio,
         Input::Cloud {
             text,
@@ -258,6 +260,92 @@ fn recognize(
     }
     Ok(engine.as_mut().unwrap().recognize(audio, cancel)?)
 }
+use voicex_core::settings::AppSettings;
+
+// Keep one ordered processor for model generations, correction and injection.
+// It never owns a DB connection. A slow provider cannot hold up preference,
+// history, or secret requests on the database worker.
+enum Process {
+    Settings(Box<AppSettings>),
+    Warm(u64),
+    Recognize(Turn, Input, Vec<String>),
+    Deliver(u64, Box<HistoryRecord>, Cancel),
+}
+
+fn process(
+    tasks: crossbeam_channel::Receiver<Process>,
+    mut settings: AppSettings,
+    resources: PathBuf,
+    bus: Bus,
+) {
+    let send = |event| {
+        let _ = bus.try_send(event);
+    };
+    let mut polisher = Polisher::new(&settings);
+    let mut engine: Option<Recognizer> = None;
+    loop {
+        match tasks.recv_timeout(Duration::from_secs(60)) {
+            Err(RecvTimeoutError::Timeout) => {
+                if let Some(engine) = &mut engine {
+                    engine.unload();
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+            Ok(Process::Settings(next)) => {
+                if next.replacement_rules != settings.replacement_rules {
+                    polisher.update_rules(&next.replacement_rules);
+                }
+                settings = *next;
+            }
+            Ok(Process::Warm(id)) => polisher.warm(id, &settings, "recording_started"),
+            Ok(Process::Deliver(id, mut row, cancel)) => {
+                output::injection_stage(id, "worker");
+                let result = output::deliver(id, &mut row, cancel, &(&settings).into());
+                send(Event::Delivered(id, row, result));
+            }
+            Ok(Process::Recognize(turn, input, context)) => {
+                let id = turn.id;
+                let cancel = &turn.cancel;
+                if cancel.is_cancelled() {
+                    continue;
+                }
+                if !matches!(&input, Input::File(_)) {
+                    polisher.warm(id, &settings, "recording_stopped");
+                }
+                trace::mark(id, "asr_begin");
+                let result = recognize(&mut engine, &resources, input, cancel);
+                if cancel.is_cancelled() {
+                    continue;
+                }
+                match result {
+                    Ok(mut row) => {
+                        trace::mark(id, "asr_result");
+                        let result = polisher.process_with_context(
+                            &turn,
+                            |_| context,
+                            &settings,
+                            &mut row,
+                            |text| {
+                                send(Event::Correcting(id, text.to_owned()));
+                            },
+                        );
+                        if let Ok(failure) = result
+                            && !cancel.is_cancelled()
+                        {
+                            trace::mark(id, "text_ready");
+                            send(Event::Recognized(id, Box::new(row), failure));
+                        }
+                    }
+                    Err(e) => {
+                        trace::mark(id, "asr_failed");
+                        send(Event::Failed(id, e.to_string()));
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
     let (tx, rx) = crossbeam_channel::unbounded();
     std::thread::spawn(move || {
@@ -281,7 +369,12 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                         .map(Box::new),
                 ))
             });
-        let mut polisher = prefs.as_ref().ok().map(Polisher::new);
+        let (pipeline, tasks) = crossbeam_channel::unbounded();
+        let processor = prefs.as_ref().ok().map(|settings| {
+            let settings = settings.clone();
+            let bus = bus.clone();
+            std::thread::spawn(move || process(tasks, settings, resources, bus))
+        });
         if let Err(error) = &prefs {
             send(Event::StorageError(tr_format!(
                 "无法加载 Lab 设置 · {error}",
@@ -298,6 +391,9 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
             Err(err) => send(Event::StorageError(err)),
         };
         if let Ok(db) = &db {
+            if let Err(e) = db.flush_pending_audio_deletes() {
+                send(Event::StorageError(e.to_string()));
+            }
             match db.hud_visual_style() {
                 Ok(Some(style)) => send(Event::LoadedStyle(style)),
                 Ok(None) => (),
@@ -327,18 +423,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
             }
         }
         refresh(scope);
-        let mut engine: Option<Recognizer> = None;
-        loop {
-            let job = match rx.recv_timeout(Duration::from_secs(60)) {
-                Ok(job) => job,
-                Err(RecvTimeoutError::Timeout) => {
-                    if let Some(engine) = &mut engine {
-                        engine.unload();
-                    }
-                    continue;
-                }
-                Err(RecvTimeoutError::Disconnected) => break,
-            };
+        while let Ok(job) = rx.recv() {
             let changed = || {
                 if let Some(worker) = &sync {
                     worker.changed();
@@ -368,9 +453,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                         let mut current = db.get_settings().map_err(|e| e.to_string())?;
                         current.localize_default_prompts();
                         let view = inputs::Settings::load(&current, db)?;
-                        if let Some(engine) = &mut polisher {
-                            engine.update_rules(&current.replacement_rules);
-                        }
+                        let _ = pipeline.send(Process::Settings(Box::new(current.clone())));
                         prefs = Ok(current);
                         Ok(Box::new(view))
                     });
@@ -411,16 +494,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                         }
                     }
                 }
-                Job::AsrSample(request) => request.start(prefs.as_ref().ok(), |audio| {
-                    recognize(
-                        &mut engine,
-                        &resources,
-                        Input::Mic(audio),
-                        &Cancel::default(),
-                    )
-                    .map(|r| r.text)
-                    .map_err(|e| e.to_string())
-                }),
+                Job::AsrSample(request) => request.start(prefs.as_ref().ok()),
                 Job::Provider(request, jobs) => {
                     request.start(prefs.as_ref().ok(), db.as_ref().ok().map(|db| (db, jobs)))
                 }
@@ -470,11 +544,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                             .save_settings_from_base(&current, Some(before))
                             .map_err(|e| e.to_string())?;
                         let inputs = inputs::Settings::load(&saved, db)?;
-                        if let (Ok(previous), Some(engine)) = (&prefs, &mut polisher)
-                            && previous.replacement_rules != saved.replacement_rules
-                        {
-                            engine.update_rules(&saved.replacement_rules);
-                        }
+                        let _ = pipeline.send(Process::Settings(Box::new(saved.clone())));
                         prefs = Ok(saved);
                         Ok(inputs)
                     });
@@ -490,16 +560,16 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                         refresh(scope);
                     }
                 }
-                Job::Deliver(id, mut row, cancel) => {
-                    output::injection_stage(id, "worker");
-                    let result = match &prefs {
-                        Ok(settings) => output::deliver(id, &mut row, cancel, &settings.into()),
-                        Err(_) => {
-                            trace::mark(id, "input_result settings_unavailable");
-                            crate::injector::InjectionOutcome::Failed
-                        }
-                    };
-                    send(Event::Delivered(id, row, result));
+                Job::Deliver(id, row, cancel) => {
+                    if let Err(crossbeam_channel::SendError(Process::Deliver(_, row, _))) =
+                        pipeline.send(Process::Deliver(id, row, cancel))
+                    {
+                        send(Event::Delivered(
+                            id,
+                            row,
+                            crate::injector::InjectionOutcome::Failed,
+                        ));
+                    }
                 }
                 Job::Batch(request) => {
                     request.start(bus.clone(), prefs.as_ref().ok(), db.as_ref().ok())
@@ -508,8 +578,8 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                     connection.start(bus.clone(), prefs.as_ref().ok(), db.as_ref().ok())
                 }
                 Job::Warm(id, prewarm) => {
-                    if let (Some(engine), Ok(settings)) = (&mut polisher, &prefs) {
-                        engine.warm(id, settings, "recording_started");
+                    if let Ok(settings) = &prefs {
+                        let _ = pipeline.send(Process::Warm(id));
                         if let Some(tx) = prewarm
                             && !tx.is_closed()
                         {
@@ -522,41 +592,27 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                     }
                 }
                 Job::Recognize(turn, input) => {
-                    let id = turn.id;
-                    let cancel = &turn.cancel;
-                    if cancel.is_cancelled() {
+                    if turn.cancel.is_cancelled() {
                         continue;
                     }
-                    let (Ok(db), Ok(settings), Some(polisher)) = (&db, &prefs, &mut polisher)
-                    else {
+                    let id = turn.id;
+                    let (Ok(db), Ok(settings)) = (&db, &prefs) else {
                         send(Event::Failed(id, tr("无法读取听写设置").into()));
                         continue;
                     };
-                    if !matches!(&input, Input::File(_)) {
-                        polisher.warm(id, settings, "recording_stopped");
-                    }
-                    trace::mark(id, "asr_begin");
-                    let result = recognize(&mut engine, &resources, input, cancel);
-                    if cancel.is_cancelled() {
-                        continue;
-                    }
-                    match result {
-                        Ok(mut row) => {
-                            trace::mark(id, "asr_result");
-                            let result = polisher.process(&turn, db, settings, &mut row, |text| {
-                                send(Event::Correcting(id, text.to_owned()));
-                            });
-                            if let Ok(failure) = result
-                                && !cancel.is_cancelled()
-                            {
-                                trace::mark(id, "text_ready");
-                                send(Event::Recognized(id, Box::new(row), failure));
-                            }
-                        }
-                        Err(e) => {
-                            trace::mark(id, "asr_failed");
-                            send(Event::Failed(id, e.to_string()));
-                        }
+                    let context = if turn.intent == crate::ProcessingIntent::Assistant
+                        && settings.enable_llm_correction
+                        && settings.enable_llm_history_context
+                    {
+                        voicex_core::llm::recent(db, voicex_core::llm::LLM_HISTORY_LIMIT)
+                    } else {
+                        vec![]
+                    };
+                    if pipeline
+                        .send(Process::Recognize(turn, input, context))
+                        .is_err()
+                    {
+                        send(Event::Failed(id, tr("无法读取听写设置").into()));
                     }
                 }
                 Job::Read(request) => request.start(bus.clone(), prefs.as_ref().ok().cloned()),
@@ -629,7 +685,12 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
             }
         }
         drop(sync);
-        drop(engine);
+        drop(pipeline);
+        if let Some(processor) = processor
+            && processor.join().is_err()
+        {
+            trace::mark(0, "processor_failed");
+        }
         #[cfg(target_os = "macos")]
         crate::injector::TextInjector::finish_pending_restore();
         if let Ok(db) = db
@@ -1230,6 +1291,8 @@ mod tests {
         let engine = PathBuf::from(std::env::var_os("LAB_ENGINE").expect("set LAB_ENGINE"));
         let speech = PathBuf::from(std::env::var_os("LAB_SPEECH").expect("set LAB_SPEECH"));
         let (bus, events) = async_channel::unbounded();
+        let (models, updates) = async_channel::unbounded();
+        crate::asr::local::init(root.path(), engine.clone(), models).unwrap();
         let jobs = worker(bus, root.path().into(), engine);
         let send = |job| jobs.send(job).unwrap();
         let next = || events.recv_blocking().unwrap();
@@ -1240,7 +1303,12 @@ mod tests {
             change: crate::asr::Change::Local,
             reply,
         }));
-        assert!(!rx.blocking_recv().unwrap().unwrap().is_empty());
+        let sample = rx.blocking_recv().unwrap();
+        crate::asr::transcribe_local_client::shutdown_before_exit();
+        assert!(!sample.unwrap().is_empty());
+        while let Ok(update) = updates.try_recv() {
+            assert!(matches!(update, Event::Models(_)));
+        }
         assert!(events.is_empty());
         let cancelled = Cancel::default();
         cancelled.cancel();

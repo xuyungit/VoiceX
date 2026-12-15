@@ -801,7 +801,7 @@ pub fn default_tts_provider_type() -> &'static str {
 pub fn migrate_legacy_volc_tts_model(value: &mut serde_json::Value) -> bool {
     use crate::tts::{controller::PROVIDER_VOLCENGINE, volcengine::DEFAULT_RESOURCE_ID};
 
-    if value.get("volcTtsModel").is_some() {
+    if !value.is_object() || value.get("volcTtsModel").is_some() {
         return false;
     }
     let configured = |field: &serde_json::Value, default: &str| {
@@ -1396,6 +1396,9 @@ pub fn save_settings(
     debug: State<'_, AsrDebugService>,
 ) -> Result<crate::sync_v2::knowledge::KnowledgeFields, String> {
     let current_settings = crate::storage::get_settings().map_err(|e| e.to_string())?;
+    if settings.azure_tts_region != current_settings.azure_tts_region {
+        crate::tts::azure::checked_region(&settings.azure_tts_region)?;
+    }
     let limits = llm_stage::reading_limits();
     if !limits.accepts(settings.tts_read_max_chars)
         || !limits.accepts(settings.tts_translate_max_chars)

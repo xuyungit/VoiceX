@@ -334,7 +334,7 @@ impl Engine {
                                 v.parse()
                                     .ok()
                                     .filter(|n| (500..=3000).contains(n))
-                                    .ok_or("端点检测延迟需在 500 到 3000 毫秒之间")?,
+                                    .ok_or_else(|| tr("端点检测延迟需在 500 到 3000 毫秒之间"))?,
                             )
                         };
                         Ok(())

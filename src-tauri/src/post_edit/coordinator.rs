@@ -19,27 +19,35 @@ struct Coordinator {
     worker: Arc<ObserverWorker>,
     active: Mutex<Option<(u64, Stop)>>,
 }
-static COORDINATOR: OnceLock<Option<Arc<Coordinator>>> = OnceLock::new();
+static COORDINATOR: OnceLock<Arc<Coordinator>> = OnceLock::new();
 static ATTEMPT: AtomicU64 = AtomicU64::new(0);
 fn coordinator() -> Option<Arc<Coordinator>> {
     if !diagnostics::enabled() {
         return None;
     }
-    COORDINATOR
-        .get_or_init(|| match ObserverWorker::start() {
-            Ok(worker) => Some(Arc::new(Coordinator {
-                worker: Arc::new(worker),
-                active: Mutex::new(None),
-            })),
-            Err(error) => {
-                log::warn!("Post-edit worker could not start: {error}");
-                None
-            }
+    if let Some(c) = existing() {
+        return Some(c.clone());
+    }
+    // Permission may be granted while the application is running. Cache
+    // only a successfully started observer.
+    let worker = ObserverWorker::start()
+        .map_err(|error| {
+            log::warn!("Post-edit worker could not start: {error}");
         })
-        .clone()
+        .ok()?;
+    Some(
+        COORDINATOR
+            .get_or_init(|| {
+                Arc::new(Coordinator {
+                    worker: Arc::new(worker),
+                    active: Mutex::new(None),
+                })
+            })
+            .clone(),
+    )
 }
 fn existing() -> Option<&'static Arc<Coordinator>> {
-    COORDINATOR.get().and_then(Option::as_ref)
+    COORDINATOR.get()
 }
 /// Explicit session cancellation discards in-flight results and text pairs.
 pub fn cancel() {

@@ -434,7 +434,14 @@ impl Form {
                     && f.region != region
                 {
                     let p = &s.inputs.settings.as_ref().unwrap().asr;
-                    f.key = Secret::new(p.has_key && region == p.region, w, cx);
+                    f.key = Secret::new(
+                        p.has_key
+                            && region == p.region
+                            && (region != Region::Custom
+                                || p.options.endpoint == f.endpoint.read(cx).value().as_str()),
+                        w,
+                        cx,
+                    );
                     Self::watch(&f.key.field, w, cx);
                     f.invalidate();
                     f.region = region;
@@ -629,7 +636,14 @@ impl Shell {
                 s.flush_form(cx);
                 if let Some(f) = &mut s.asr_form {
                     let p = &s.inputs.settings.as_ref().unwrap().asr;
-                    f.key.reset(p.has_key && f.region == p.region, w, cx);
+                    f.key.reset(
+                        p.has_key
+                            && f.region == p.region
+                            && (f.region != Region::Custom
+                                || p.options.endpoint == f.endpoint.read(cx).value().as_str()),
+                        w,
+                        cx,
+                    );
                     f.volc.clear_keys(&p.volc, w, cx);
                     f.invalidate();
                     f.other = providers::Fields::new(service, p, w, cx);

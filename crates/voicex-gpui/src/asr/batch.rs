@@ -87,6 +87,10 @@ impl Request {
             ));
             return;
         }
+        if let Err(e) = route.validate(s) {
+            let _ = bus.try_send(Event::Failed(self.id, e));
+            return;
+        }
         match self.route {
             Route::Provider(..) | Route::Local => {
                 let config = if route == Route::Local {
@@ -143,7 +147,7 @@ impl Request {
         }
 
         let task = async {
-            let audio = file("wav", &encode(self.audio)?)?;
+            let audio = runtime::blocking(move || file("wav", &encode(self.audio)?)).await?;
             let path = audio.to_path_buf();
             if let Some(provider) = PostRecordingRefineProvider::from_config(&config) {
                 let model = provider.target_model_name(&config);
@@ -191,16 +195,20 @@ impl Request {
         let limit = file_request::file_asr_timeout(config.provider(), Some(duration_ms as u64));
         let model = config.model().to_owned();
         let task = async {
-            let (rate, samples) = self.audio.pcm16();
-            let pcm = samples
-                .iter()
-                .flat_map(|n| n.to_le_bytes())
-                .collect::<Vec<_>>();
-            let pcm = if rate == 16000 {
-                pcm
-            } else {
-                super::pcm::resample_to_16k(&pcm, rate)
-            };
+            let pcm = runtime::blocking(move || {
+                let (rate, samples) = self.audio.pcm16();
+                let pcm = samples
+                    .iter()
+                    .flat_map(|n| n.to_le_bytes())
+                    .collect::<Vec<_>>();
+                let pcm = if rate == 16000 {
+                    pcm
+                } else {
+                    super::pcm::resample_to_16k(&pcm, rate)
+                };
+                Ok(pcm)
+            })
+            .await?;
             super::sample::recognize_pcm(config, pcm).await
         };
         let result = file_request::wait_for_file_asr(self.cancel.cancelled(), limit, task).await?;
@@ -235,7 +243,7 @@ impl Request {
         let timeout =
             file_request::file_asr_timeout(AsrProviderType::Qwen, Some(duration_ms as u64));
         let task = async {
-            let data = encode(audio)?;
+            let data = runtime::blocking(move || encode(audio)).await?;
             transcribe(&config, "recording.wav", "audio/wav", &data).await
         };
         let result = file_request::wait_for_file_asr(cancel.cancelled(), timeout, task).await?;

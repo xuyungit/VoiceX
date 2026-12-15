@@ -389,6 +389,9 @@ impl HudSharedState {
         if self.enter_at.elapsed().as_secs_f32() < 0.5 {
             return true;
         }
+        if self.mode == HudMode::ReadingSpeak && self.is_caption() {
+            return false;
+        }
         matches!(
             self.mode,
             HudMode::PushToTalk

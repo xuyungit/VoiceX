@@ -444,7 +444,7 @@ fn more(
                         let prompt = prompt.clone();
                         w.open_alert_dialog(cx, move |d, _, _| {
                             let run = run.clone();
-                            d.confirm()
+                            d.entrance(gpui_kit::component::dialog::DialogEntrance::None).confirm()
                                 .title(tr("删除模型"))
                                 .description(prompt.clone())
                                 .ok_variant(ButtonVariant::Danger)

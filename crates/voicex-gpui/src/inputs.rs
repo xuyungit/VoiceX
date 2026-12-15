@@ -441,16 +441,18 @@ impl Edit {
 enum Write {
     Control(Page),
     DeleteCustom,
-    Form(Page),
+    Form(Page, u64),
+    Interval(u32),
 }
 impl Edit {
-    fn write(&self, page: Page) -> Write {
+    fn write(&self, page: Page, generation: u64) -> Write {
         match self {
-            Self::Dictionary(_) => Write::Form(Page::Dictionary),
-            Self::Rules(_) => Write::Form(Page::Rules),
-            Self::Asr(_) => Write::Form(Page::Recognition),
-            Self::Polish(_) => Write::Form(Page::Polish),
-            Self::Speech(_) => Write::Form(Page::Reading),
+            Self::Dictionary(_) => Write::Form(Page::Dictionary, generation),
+            Self::Rules(_) => Write::Form(Page::Rules, generation),
+            Self::Asr(_) => Write::Form(Page::Recognition, generation),
+            Self::Polish(_) => Write::Form(Page::Polish, generation),
+            Self::Speech(_) => Write::Form(Page::Reading, generation),
+            Self::Window(ms) => Write::Interval(*ms),
             Self::DeleteCustom(_) => Write::DeleteCustom,
             Self::Theme(_) | Self::Language(_) => Write::Control(Page::General),
             _ => Write::Control(page),
@@ -486,7 +488,7 @@ impl Panel {
     pub fn saving(&self) -> bool {
         self.writes
             .iter()
-            .any(|write| !matches!(write, Write::Form(_)))
+            .any(|write| !matches!(write, Write::Form(..)))
     }
     fn navigate(&mut self, page: Page) {
         self.page = page;
@@ -527,6 +529,7 @@ pub enum Action {
     Voices(u64, Engine, Result<Vec<TtsVoice>, String>),
     Timeout(u64),
     Save(Edit),
+    SaveForm(Edit, u64, Option<FormBase>),
     SaveAudio(bool),
     Reveal(SecretKey, tokio::sync::oneshot::Sender<Option<String>>),
     Test,
@@ -554,10 +557,10 @@ impl Lab {
 
     pub fn settings_saved(&mut self, result: Result<Settings, String>, cx: &mut App) {
         let saving = self.shell.update(cx, |s, _| s.inputs.writes.pop_front());
-        if let Some(Write::Form(page)) = saving {
+        if let Some(Write::Form(page, generation)) = saving {
             let shell = self.shell.clone();
             if let Err(e) = self.main.update(cx, |_, w, cx| {
-                shell.update(cx, |s, cx| s.form_saved(page, result, w, cx))
+                shell.update(cx, |s, cx| s.form_saved(page, generation, result, w, cx))
             }) {
                 log::warn!("Settings window closed during save: {e}");
             }
@@ -711,7 +714,18 @@ impl Lab {
     }
     pub(crate) fn flush_settings(&mut self, cx: &mut App) -> anyhow::Result<()> {
         if let Some(edit) = self.shell.update(cx, |s, cx| s.take_form_edit(cx)) {
-            self.input_action(Action::Save(edit), cx)?;
+            self.input_action(edit, cx)?;
+        }
+        let s = self.shell.read(cx);
+        if s.inputs.page == Page::Input
+            && let Some(input) = &s.double_tap
+            && let Some(settings) = &s.inputs.settings
+        {
+            let previous = settings.timing.window_ms;
+            let ms = double_tap_ms(&input.read(cx).value(), previous);
+            if ms != previous {
+                self.save_input(Edit::Window(ms), 0, None, cx)?;
+            }
         }
         Ok(())
     }
@@ -769,6 +783,32 @@ impl Lab {
                 .map_err(|_| tr("无法加载音色列表，请刷新重试").to_owned());
             let _ = bus.try_send(Event::Inputs(Action::Voices(request, engine, result)));
         });
+    }
+
+    fn save_input(
+        &mut self,
+        edit: Edit,
+        generation: u64,
+        base: Option<FormBase>,
+        cx: &mut App,
+    ) -> anyhow::Result<()> {
+        if let Some(jobs) = &self.jobs {
+            let write = edit.write(self.shell.read(cx).inputs.page, generation);
+            if matches!(write, Write::Interval(_))
+                && self.shell.read(cx).inputs.writes.contains(&write)
+            {
+                return Ok(());
+            }
+            jobs.send(Job::SetInput(edit, base))?;
+            self.shell.update(cx, |s, cx| {
+                s.inputs.writes.push_back(write);
+                cx.notify();
+            });
+            if matches!(write, Write::Control(Page::Reading)) {
+                self.status(tr("正在保存设置"), cx);
+            }
+        }
+        Ok(())
     }
 
     pub fn input_action(&mut self, action: Action, cx: &mut App) -> anyhow::Result<()> {
@@ -860,34 +900,20 @@ impl Lab {
                     });
                 }
             }
+            SaveForm(edit, generation, base) if pane.settings.is_some() => {
+                self.save_input(edit, generation, base, cx)?;
+            }
             Save(edit)
                 if pane.settings.is_some()
-                    && (idle
-                        || matches!(edit.write(pane.page), Write::Form(_))
-                        || (!pane.blocked() && matches!(edit, Edit::HudTransparent(_)))) =>
+                    && (idle || (!pane.blocked() && matches!(edit, Edit::HudTransparent(_)))) =>
             {
-                let write = edit.write(pane.page);
                 if matches!(edit, Edit::MuteOutput(_)) {
                     crate::audio::output_mute::refresh();
                 }
                 if matches!(edit, Edit::Language(_)) {
                     self.flush_settings(cx)?;
                 }
-                if let Some(jobs) = &self.jobs {
-                    let base = if let Write::Form(page) = write {
-                        self.shell.update(cx, |s, _| s.form_base(page))
-                    } else {
-                        None
-                    };
-                    jobs.send(Job::SetInput(edit, base))?;
-                    self.shell.update(cx, |s, cx| {
-                        s.inputs.writes.push_back(write);
-                        cx.notify();
-                    });
-                    if matches!(write, Write::Control(Page::Reading)) {
-                        self.status(tr("正在保存设置"), cx);
-                    }
-                }
+                self.save_input(edit, 0, None, cx)?;
             }
             Test if pane.page == Page::Input && stage == Stage::Active(Source::Meter) => {
                 self.stop(id, cx)?
@@ -1015,14 +1041,14 @@ mod tests {
         let mut panel = Panel::default();
         panel
             .writes
-            .push_back(Edit::Asr(crate::asr::Change::Local).write(Page::Polish));
+            .push_back(Edit::Asr(crate::asr::Change::Local).write(Page::Polish, 1));
         assert!(!panel.saving());
         panel
             .writes
-            .push_back(Edit::Theme(Appearance::default()).write(Page::Polish));
+            .push_back(Edit::Theme(Appearance::default()).write(Page::Polish, 1));
         assert_eq!(
             panel.writes.pop_front(),
-            Some(Write::Form(Page::Recognition))
+            Some(Write::Form(Page::Recognition, 1))
         );
         assert!(panel.saving());
         assert_eq!(

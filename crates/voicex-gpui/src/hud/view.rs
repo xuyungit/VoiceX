@@ -32,6 +32,7 @@ pub struct HudView {
     hide_after_clear: Option<Bus>,
     pub frame: u64,
     last_frame_at: Instant,
+    caption_lines: Option<Arc<[WrappedLine]>>,
     cache: Option<(
         String,
         HudPresentation,
@@ -59,6 +60,7 @@ impl HudView {
             frame: 0,
             last_frame_at: Instant::now(),
             cache: None,
+            caption_lines: None,
             spring_w: Spring1D::new(40.0, 320.0, 28.0),
             spring_h: Spring1D::new(40.0, 320.0, 28.0),
             ease_w: TimedEase1D::new(40.0, 0.22),
@@ -70,6 +72,7 @@ impl HudView {
         self.epoch = epoch;
         self.state = HudSharedState::new();
         self.cache = None;
+        self.caption_lines = None;
         self.levels = Levels::default();
         self.hide_after_clear = Some(bus);
     }
@@ -103,7 +106,6 @@ struct PreparedHudFrame {
     gap: f32,
 
     style: VisualStyleMode,
-    presentation: HudPresentation,
     mode: HudMode,
     translate: bool,
     translucent: bool,
@@ -123,12 +125,11 @@ struct PreparedHudFrame {
     ripple_phase: f32,
     waveform_history: [f32; WAVEFORM_BAR_COUNT],
 
-    text_lines: Vec<WrappedLine>,
+    text_lines: Arc<[WrappedLine]>,
     text_width: f32,
     text_height: f32,
     text_line_height: f32,
     text_centered: bool,
-    text_opacity: f32,
 
     silence_label_line: Option<WrappedLine>,
     silence_label_w: f32,
@@ -167,10 +168,13 @@ impl Render for HudView {
         let t_sec = st.enter_at.elapsed().as_secs_f32();
         self.frame += 1;
         let seq = self.frame;
-        trace::mark(
-            epoch,
-            format!("render {seq} {:?} {:?}", st.visual_style, st.mode),
-        );
+        let trace_frame = seq <= 3 || seq.is_multiple_of(120) || trace::all_frames();
+        if trace_frame {
+            trace::mark(
+                epoch,
+                format!("render {seq} {:?} {:?}", st.visual_style, st.mode),
+            );
+        }
         let prepared = {
             let (mic_snap, silent) = self.levels.read();
             st.mic_snapshot = mic_snap;
@@ -233,6 +237,16 @@ impl Render for HudView {
             let is_icon_only = st.is_icon_only();
             let is_text_only = st.is_dictation_text_only();
             let show_silence = st.show_silence_notice();
+            let text_opacity = if st.mode == HudMode::Recognizing && is_text_only {
+                let p = 0.5 * (1.0 - (t_sec * std::f32::consts::PI / 1.4).cos());
+                opacity * (1.0 - 0.22 * p)
+            } else {
+                opacity
+            };
+            let fade = |mut color: Hsla| {
+                color.a *= text_opacity;
+                color
+            };
 
             let (pad_l, pad_r, pad_y, min_h, gap, radius) = if is_caption {
                 (20.0, 20.0, 10.0, 0.0, 0.0, 14.0)
@@ -271,8 +285,8 @@ impl Render for HudView {
                     &font_regular,
                     px(14.0),
                     px(220.0),
-                    rgba(0xffffffef).into(),
-                    rgba(0xffffffef).into(),
+                    fade(rgba(0xffffffef).into()),
+                    fade(rgba(0xffffffef).into()),
                     0,
                     None,
                     window,
@@ -301,8 +315,8 @@ impl Render for HudView {
                         &font_regular,
                         px(12.0),
                         px(120.0),
-                        rgba(0xffffff9e).into(),
-                        rgba(0xffffff9e).into(),
+                        fade(rgba(0xffffff9e).into()),
+                        fade(rgba(0xffffff9e).into()),
                         0,
                         None,
                         window,
@@ -327,8 +341,8 @@ impl Render for HudView {
                     &font_semi,
                     px(12.0),
                     px(64.0),
-                    col,
-                    col,
+                    fade(col),
+                    fade(col),
                     0,
                     None,
                     window,
@@ -354,8 +368,8 @@ impl Render for HudView {
                     &font_semi,
                     px(10.5),
                     px(160.0),
-                    col,
-                    col,
+                    fade(col),
+                    fade(col),
                     0,
                     None,
                     window,
@@ -425,7 +439,7 @@ impl Render for HudView {
                 (15.0f32, 22.0f32)
             };
 
-            let mut text_lines = Vec::new();
+            let mut text_lines = Arc::default();
             let mut text_width = 0.0f32;
             let mut text_height = 0.0f32;
 
@@ -447,6 +461,7 @@ impl Render for HudView {
                 {
                     fit.clone()
                 } else {
+                    self.caption_lines = None;
                     let fit = fit_hud_text(
                         &raw,
                         st.presentation,
@@ -501,26 +516,36 @@ impl Render for HudView {
                     } else {
                         (rgba(0xdce2ffd0).into(), rgba(0xffffffff).into())
                     };
-                    Some((wave_pos, tint, peak))
+                    Some((wave_pos, fade(tint), fade(peak)))
                 } else {
                     None
                 };
 
-                text_lines = shape_styled_hud_lines(
-                    &fitted.display,
-                    &font_regular,
-                    px(font_size_f),
-                    px(text_max_w + 1.0),
-                    base_color,
-                    pending_color,
-                    if is_placeholder || is_shimmer {
-                        0
-                    } else {
-                        fitted.pending_chars
-                    },
-                    shimmer,
-                    window,
-                );
+                let reusable = is_caption && st.mode == HudMode::ReadingSpeak && text_opacity == 1.;
+                text_lines = if reusable && let Some(lines) = &self.caption_lines {
+                    lines.clone()
+                } else {
+                    let lines: Arc<[WrappedLine]> = shape_styled_hud_lines(
+                        &fitted.display,
+                        &font_regular,
+                        px(font_size_f),
+                        px(text_max_w + 1.0),
+                        fade(base_color),
+                        fade(pending_color),
+                        if is_placeholder || is_shimmer {
+                            0
+                        } else {
+                            fitted.pending_chars
+                        },
+                        shimmer,
+                        window,
+                    )
+                    .into();
+                    if reusable {
+                        self.caption_lines = Some(lines.clone());
+                    }
+                    lines
+                };
                 text_width = fitted.width;
                 text_height = fitted.height;
                 if items > 0 {
@@ -597,13 +622,6 @@ impl Render for HudView {
                 window.request_animation_frame();
             }
 
-            let text_opacity = if st.mode == HudMode::Recognizing && is_text_only {
-                let p = 0.5 * (1.0 - (t_sec * std::f32::consts::PI / 1.4).cos());
-                1.0 - 0.22 * p
-            } else {
-                1.0
-            };
-
             let icon_breathe = matches!(
                 st.mode,
                 HudMode::ReadingPrepare | HudMode::ReadingTranslate | HudMode::ReadingSpeak
@@ -621,7 +639,6 @@ impl Render for HudView {
                 pad_r,
                 gap,
                 style: st.visual_style,
-                presentation: st.presentation,
                 mode: st.mode,
                 translate: st.is_translate_optical(),
                 translucent: st.translucent,
@@ -643,7 +660,6 @@ impl Render for HudView {
                 text_height,
                 text_line_height: line_height_f,
                 text_centered: is_caption,
-                text_opacity,
                 silence_label_line,
                 silence_label_w,
                 silence_device_line,
@@ -748,13 +764,15 @@ impl Render for HudView {
                             return;
                         }
                         paint_hud_frame(bounds, &frame, window, cx);
-                        trace::mark(
-                            epoch,
-                            format!(
-                                "paint {seq} {:.3} {:.2} {:.1} {:.1}",
-                                frame.opacity, frame.activity, frame.capsule_w, frame.capsule_h
-                            ),
-                        );
+                        if trace_frame {
+                            trace::mark(
+                                epoch,
+                                format!(
+                                    "paint {seq} {:.3} {:.2} {:.1} {:.1}",
+                                    frame.opacity, frame.activity, frame.capsule_w, frame.capsule_h
+                                ),
+                            );
+                        }
                     },
                 )
                 .size_full(),
@@ -920,6 +938,10 @@ fn paint_hud_frame(
                         f.signal_present,
                         f.band_energy,
                         f.ripple_phase,
+                        (scaled_h * 0.5)
+                            .min(halo_cx - cap_x)
+                            .min(cap_x + scaled_w - halo_cx)
+                            - 1.,
                         f.translate,
                         f.t_sec,
                         f.opacity,
@@ -963,7 +985,7 @@ fn paint_hud_frame(
                 } else {
                     TextAlign::Left
                 };
-                for line in &f.text_lines {
+                for line in f.text_lines.iter() {
                     let wrapped_cnt = line.wrap_boundaries.len() + 1;
                     let h = wrapped_cnt as f32 * f.text_line_height;
                     let _ = line.paint(
@@ -1053,8 +1075,6 @@ fn paint_hud_frame(
                     cx,
                 );
             }
-
-            let _ = (f.presentation, f.text_opacity);
         },
     );
 }

@@ -777,7 +777,7 @@ pub fn default_tts_provider_type() -> &'static str {
 /// Before the model picker, all configured Volcengine voices used Seed 2.0.
 /// Even unused providers were serialized with their default speaker and resource.
 pub fn migrate_legacy_volc_tts_model(value: &mut serde_json::Value) -> bool {
-    if value.get("volcTtsModel").is_some() {
+    if !value.is_object() || value.get("volcTtsModel").is_some() {
         return false;
     }
     let configured = |field: &serde_json::Value, default: &str| {

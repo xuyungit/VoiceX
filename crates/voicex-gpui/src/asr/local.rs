@@ -60,11 +60,12 @@ fn report<S: Sources>(bus: &Bus, engine: Engine, status: Status<S>) {
 
 pub fn init(root: &Path, resources: PathBuf, bus: Bus) -> Result<(), String> {
     let models = root.join("models");
+    let gate = crate::work_gate::WorkGate::default();
     let tx = bus.clone();
     TranscribeModels::with_events(
         models.join("transcribe-cpp"),
         resources,
-        Default::default(),
+        gate.clone(),
         super::transcribe_models::catalog().models.first(),
         move |status| report(&tx, Engine::Transcribe, status),
     )
@@ -73,13 +74,9 @@ pub fn init(root: &Path, resources: PathBuf, bus: Bus) -> Result<(), String> {
         let path = std::env::current_exe()
             .map_err(|e| e.to_string())?
             .with_file_name("qwen-asr");
-        ManagedModels::with_events(
-            models.join("qwen3-asr"),
-            path,
-            Default::default(),
-            None,
-            move |status| report(&bus, Engine::QwenLocal, status),
-        )
+        ManagedModels::with_events(models.join("qwen3-asr"), path, gate, None, move |status| {
+            report(&bus, Engine::QwenLocal, status)
+        })
         .install_global()?;
     }
     Ok(())
@@ -99,7 +96,7 @@ pub enum Action {
 async fn apply<M: LocalModel>(
     bus: &Bus,
     engine: Engine,
-    service: &ModelManager<M>,
+    service: &'static ModelManager<M>,
     id: &str,
     action: Action,
 ) -> Result<(), String>
@@ -107,7 +104,11 @@ where
     M::Source: Sources,
 {
     match action {
-        Action::Refresh => report(bus, engine, service.status()?),
+        Action::Refresh => report(
+            bus,
+            engine,
+            runtime::blocking(move || service.status()).await?,
+        ),
         Action::Download { source, restart } => {
             let source = match source {
                 DownloadSource::Mirror => M::Source::default(),
@@ -116,7 +117,10 @@ where
             service.start(id, source, restart).await?
         }
         Action::Pause => service.pause(id).await?,
-        Action::Remove(partial) => service.remove(id, partial)?,
+        Action::Remove(partial) => {
+            let id = id.to_owned();
+            runtime::blocking(move || service.remove(&id, partial)).await?;
+        }
     }
     Ok(())
 }
@@ -251,7 +255,7 @@ mod tests {
             change: asr::Change::Provider(profile.clone()),
             reply: tx,
         }
-        .start(Some(&settings), |_| panic!());
+        .start(Some(&settings));
         let sample = rx.await.unwrap().unwrap();
         assert!(!sample.trim().is_empty());
 

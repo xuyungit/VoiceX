@@ -218,11 +218,13 @@ struct Lab {
     worker: crossbeam_channel::Sender<Command>,
     session: Session,
     jobs: Option<crossbeam_channel::Sender<Job>>,
-    workers: usize,
+    shutdown: Option<async_channel::Receiver<()>>,
     hook_installed: bool,
     restart: bool,
     #[cfg(target_os = "macos")]
     guide: Option<WindowHandle<permission_guide::Guide>>,
+    #[cfg(target_os = "macos")]
+    guide_request: u64,
     hotkey: hotkey::Hotkey,
     style_changed: bool,
     testing: bool,
@@ -303,6 +305,9 @@ impl Lab {
             .filter(|_| live && source.keeps_samples())
             .map(|p| p.asr.route)
             .unwrap_or_default();
+        let config_error = prefs
+            .filter(|_| live && source.keeps_samples())
+            .and_then(|p| p.asr.config_error.clone());
         let streaming = route.streaming();
         let device = prefs.and_then(|p| p.device.clone());
         let translucent = prefs.is_some_and(|p| p.hud_transparent);
@@ -332,6 +337,7 @@ impl Lab {
         }
         self.pending_recording = None;
         if live
+            && config_error.is_none()
             && let Some(r) = &mut recording
             && let Some(dir) = directory
         {
@@ -425,6 +431,9 @@ impl Lab {
             cx.notify();
             (view.levels.clone(), st.enter_at)
         })?;
+        if let Some(reason) = config_error {
+            return self.handle(Event::Failed(id, reason), cx).map(|_| ());
+        }
         if live {
             if source == Source::Meter && self.jobs.is_some() {
                 self.shell
@@ -520,6 +529,33 @@ impl Lab {
         }
         self.prewarm = None;
         Ok(self.session.input_closed(id))
+    }
+    fn finish_stream(&mut self, seq: u64, cx: &mut App) -> anyhow::Result<()> {
+        if let Some((duration_ms, audio, text, model)) =
+            self.streaming.as_mut().and_then(asr::Live::completed)
+        {
+            self.streaming = None;
+            if let Some(audio) = audio {
+                self.hud.update(cx, |v, _, cx| {
+                    if !text.trim().is_empty() {
+                        v.state.mode = HudMode::Refining;
+                    }
+                    cx.notify();
+                })?;
+                self.status(tr("正在进行录音后精修 · Esc 取消"), cx);
+                self.batch(seq, audio, Some(text))?;
+            } else {
+                self.recognize(
+                    seq,
+                    Input::Cloud {
+                        text,
+                        duration_ms,
+                        model,
+                    },
+                )?;
+            }
+        }
+        Ok(())
     }
     fn show_recognizing(&self, cx: &mut App) -> anyhow::Result<()> {
         self.hud.update(cx, |v, _, cx| {
@@ -633,11 +669,70 @@ impl Lab {
         }
         Ok(())
     }
+    // The observer runs before GPUI tears down the windows. Start exactly
+    // once even when a native quit races a tray quit or a fatal handler error.
+    fn shutdown(
+        &mut self,
+        cx: &mut App,
+        events: &async_channel::Receiver<Event>,
+    ) -> async_channel::Receiver<()> {
+        if let Some(done) = &self.shutdown {
+            return done.clone();
+        }
+        let id = self.session.epoch();
+        trace::mark(id, "shutdown_requested");
+        self.hotkey.enable(false);
+        if let Err(e) = self.flush_settings(cx) {
+            trace::mark(id, format!("shutdown_save_failed {e}"));
+        }
+        self.shell.update(cx, |s, _| s.stop_playback(None));
+        if let Err(e) = self.stop(id, cx) {
+            trace::mark(id, format!("shutdown_stop_failed {e}"));
+        }
+        post_edit::coordinator::cancel();
+        self.session.quit();
+        let mut workers = usize::from(self.worker.send(Command::Quit).is_ok());
+        if let Some(jobs) = &self.jobs {
+            workers += usize::from(jobs.send(Job::Quit).is_ok());
+        }
+        let (signal, done) = async_channel::bounded::<()>(1);
+        self.shutdown = Some(done.clone());
+        let events = events.clone();
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            // Neither a stuck driver nor the native inference mutex may
+            // prevent the independent output-mute worker from restoring sound.
+            let mute = std::thread::spawn(|| {
+                audio::output_mute::release_before_exit(Duration::from_secs(2))
+            });
+            let model = std::thread::spawn(asr::transcribe_local_client::shutdown_before_exit);
+            while workers > 0 || !model.is_finished() || !mute.is_finished() {
+                if Instant::now() >= deadline {
+                    trace::mark(
+                        id,
+                        format!(
+                            "shutdown_timeout workers={workers} model={} mute={}",
+                            model.is_finished(),
+                            mute.is_finished()
+                        ),
+                    );
+                    break;
+                }
+                match events.try_recv() {
+                    Ok(Event::Released | Event::DictationReleased) if workers > 0 => workers -= 1,
+                    Ok(_) => (),
+                    Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                }
+            }
+            if workers == 0 {
+                trace::mark(id, "worker_released");
+            }
+            drop(signal);
+        });
+        done
+    }
     fn handle(&mut self, event: Event, cx: &mut App) -> anyhow::Result<bool> {
         let id = self.session.epoch();
-        if self.session.quitting() && !matches!(event, Event::Released | Event::DictationReleased) {
-            return Ok(false);
-        }
         let event = match event {
             Event::StreamDeadline(seq) if self.session.accepts(seq) && self.streaming.is_some() => {
                 Event::Failed(seq, tr("等待识别结果超时，请重试").into())
@@ -658,26 +753,13 @@ impl Lab {
                     }
                     self.restart = true;
                 }
-                self.flush_settings(cx)?;
-                self.shell.update(cx, |s, _| s.stop_playback(None));
-                self.hotkey.enable(false);
-                self.stop(id, cx)?;
-                post_edit::coordinator::cancel();
-                self.session.quit();
-                if let Some(jobs) = &self.jobs {
-                    jobs.send(Job::Quit)?;
-                }
-                self.worker.send(Command::Quit)?;
-                trace::mark(id, "shutdown_requested");
-            }
-            Event::Released | Event::DictationReleased => {
-                self.workers -= 1;
-                if self.workers == 0 {
-                    trace::mark(id, "worker_released");
-                    return Ok(true);
-                }
+                return Ok(true);
             }
             Event::Show => {
+                #[cfg(target_os = "macos")]
+                {
+                    self.guide_request += 1;
+                }
                 #[cfg(target_os = "macos")]
                 if let Some(guide) = self.guide.take() {
                     let _ = guide.update(cx, |_, w, _| w.remove_window());
@@ -873,35 +955,24 @@ impl Lab {
                     && let Some(live) = &mut self.streaming
                 {
                     live.closed = Some((ms, audio));
-                    // Also bound time spent in a stalled write before session.finish.
-                    self.later(15_000, Event::StreamDeadline(seq), cx);
+                    if live.done.is_some() {
+                        self.finish_stream(seq, cx)?;
+                    } else {
+                        self.later(15_000, Event::StreamDeadline(seq), cx);
+                    }
                 }
             }
             Event::StreamDone(seq, text, model)
-                if self.session.accepts(seq) && self.session.stage() == Stage::Recognizing =>
+                if self.session.accepts(seq) && self.streaming.is_some() =>
             {
                 trace::mark(seq, "stream_final");
-                if let Some((duration_ms, audio)) = self.streaming.take().and_then(|s| s.closed) {
-                    if let Some(audio) = audio {
-                        self.hud.update(cx, |v, _, cx| {
-                            if !text.trim().is_empty() {
-                                v.state.mode = HudMode::Refining;
-                            }
-                            cx.notify();
-                        })?;
-                        self.status(tr("正在进行录音后精修 · Esc 取消"), cx);
-                        self.batch(seq, audio, Some(text))?;
-                    } else {
-                        self.recognize(
-                            seq,
-                            Input::Cloud {
-                                text,
-                                duration_ms,
-                                model,
-                            },
-                        )?;
-                    }
+                if let Some(live) = self.streaming.as_mut() {
+                    live.done = Some((text, model));
                 }
+                if let Stage::Active(source) = self.session.stage() {
+                    self.finish_input(source, cx)?;
+                }
+                self.finish_stream(seq, cx)?;
             }
             Event::Captured(seq, audio) if self.session.accepts(seq) => {
                 if self.input_closed(seq, cx)? {
@@ -1129,7 +1200,7 @@ impl Lab {
                 self.general_action(general::Action::Check, cx);
                 if matches!(
                     self.session.stage(),
-                    Stage::Active(Source::Hold | Source::Reading)
+                    Stage::Active(Source::Hold | Source::Meter | Source::Reading)
                 ) {
                     self.stop(id, cx)?;
                 }
@@ -1422,8 +1493,7 @@ fn main() -> anyhow::Result<()> {
                 ),
             );
         }
-        trace::finish();
-        log.join().unwrap();
+        log.finish();
         return result;
     }
     let has = |v: &str| args.iter().any(|a| a == v);
@@ -1431,14 +1501,12 @@ fn main() -> anyhow::Result<()> {
     if has("--check-input") {
         platform::macos::can_listen();
         println!("accessibility={}", platform::macos::accessibility_allowed());
-        trace::finish();
-        log.join().unwrap();
+        log.finish();
         return Ok(());
     }
     if has("--cycles") && !has("--allow-visible-cycles") {
         trace::mark(0, "refused --cycles requires --allow-visible-cycles");
-        trace::finish();
-        log.join().unwrap();
+        log.finish();
         anyhow::bail!("Repeated visible HUD changes require --allow-visible-cycles");
     }
     let live = has("--live") || has("--live-test");
@@ -1535,7 +1603,11 @@ fn main() -> anyhow::Result<()> {
             ThemeMode::Dark
         };
         theme::apply_voicex_theme(initial_theme, None, cx);
-        let width = f32::from(cx.primary_display().unwrap().bounds().size.width);
+        // During RDP disconnect there may be no display. This is only the
+        // hidden initial size; locate() recomputes it when the HUD is shown.
+        let width = cx
+            .primary_display()
+            .map_or(900., |d| f32::from(d.bounds().size.width));
         let hud = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -1687,9 +1759,9 @@ fn main() -> anyhow::Result<()> {
                         }
                     })
                 });
-                let mut lab = Lab {
+                let lab = Lab {
                     tray,
-                    workers: 1 + usize::from(jobs.is_some()),
+                    shutdown: None,
                     jobs,
                     testing,
                     test_audio,
@@ -1698,6 +1770,8 @@ fn main() -> anyhow::Result<()> {
                     restart: false,
                     #[cfg(target_os = "macos")]
                     guide: None,
+                    #[cfg(target_os = "macos")]
+                    guide_request: 0,
                     hotkey: hotkey::Hotkey::default(),
                     style_changed: false,
                     main,
@@ -1735,33 +1809,49 @@ fn main() -> anyhow::Result<()> {
                 if !manual {
                     exercise(bus.clone(), mode, scroll);
                 }
+                let lab = std::rc::Rc::new(std::cell::RefCell::new(lab));
+                let on_quit = lab.clone();
+                let events = rx.clone();
+                let _quit = cx.update(|cx| {
+                    cx.on_app_quit(move |cx| {
+                        // GPUI only awaits asynchronous observers for 200 ms.
+                        // Native termination cannot be deferred beyond this callback.
+                        let done = on_quit.borrow_mut().shutdown(cx, &events);
+                        let _ = done.recv_blocking();
+                        std::future::ready(())
+                    })
+                });
+                let mut result = Ok(());
                 while let Ok(event) = rx.recv().await {
                     if double_tap_test && matches!(event, Event::InputSaved(Ok(_))) {
                         double_tap_test = false;
                         // Only local events. Never subscribe to or synthesize global hotkeys.
-                        lab.hotkey.enable(true);
+                        lab.borrow().hotkey.enable(true);
                         exercise_double_tap(bus.clone());
                     }
                     if scroll_on_release && matches!(event, Event::Up(_)) {
                         scroll_on_release = false;
                         scroll_list(bus.clone());
                     }
-                    if cx.update(|cx| lab.handle(event, cx))? {
-                        break;
+                    match cx.update(|cx| lab.borrow_mut().handle(event, cx)) {
+                        Ok(true) => break,
+                        Ok(false) => (),
+                        Err(e) => {
+                            result = Err(e);
+                            break;
+                        }
                     }
                 }
-                Ok(lab.restart)
+                let done = cx.update(|cx| lab.borrow_mut().shutdown(cx, &rx));
+                let _ = done.recv().await;
+                result?;
+                Ok(lab.borrow().restart)
             }
             .await;
             if let Err(err) = &result {
                 trace::mark(0, format!("fatal {err:#}"));
                 eprintln!("{err:#}");
             }
-            cx.background_executor()
-                .spawn(async {
-                    audio::output_mute::release_before_exit(Duration::from_secs(2));
-                })
-                .await;
             // NSApplication termination may exit the process without unwinding main.
             // Check the committed record and release the fixture before cx.quit().
             if let Some(dir) = test_dir {
@@ -1781,7 +1871,6 @@ fn main() -> anyhow::Result<()> {
                     }
                 }
             }
-            asr::transcribe_local_client::shutdown_before_exit();
             if !sync_lab && matches!(result, Ok(true)) {
                 if let Err(e) = std::env::current_exe().and_then(|path| {
                     std::process::Command::new(path)
@@ -1794,8 +1883,7 @@ fn main() -> anyhow::Result<()> {
             }
             trace::mark(0, "exit");
             if let (Some(log), Some(dir)) = (sandbox_log, sandbox) {
-                trace::finish();
-                log.join().unwrap();
+                log.finish();
                 if let Err(e) = dir.close() {
                     eprintln!("Temporary sync profile cleanup failed: {e}");
                 }
@@ -1805,8 +1893,7 @@ fn main() -> anyhow::Result<()> {
         .detach();
     });
     if let Some(log) = log {
-        trace::finish();
-        log.join().unwrap();
+        log.finish();
     }
     Ok(())
 }

@@ -365,7 +365,7 @@ async fn inspecting_a_model_only_commits_when_activated(cx: &mut TestAppContext)
     click(cx, handle, "cancel");
     let saves = || {
         std::iter::from_fn(|| rx.try_recv().ok()).filter_map(|event| match event {
-            Event::Inputs(Action::Save(e)) => Some(e),
+            Event::Inputs(Action::SaveForm(e, _, _) | Action::Save(e)) => Some(e),
             _ => None,
         })
     };
@@ -556,7 +556,11 @@ async fn reading_key_and_preview_use_the_selected_engine(cx: &mut TestAppContext
         aliyun_tts_model: crate::tts::aliyun::MODEL_COSYVOICE_V35.into(),
         ..Default::default()
     };
-    let (handle, _, rx) = mount(cx, Page::Reading, &settings);
+    let (handle, shell, rx) = mount(cx, Page::Reading, &settings);
+    // GPUI only dispatches focus transitions for an active window.
+    cx.update_window(handle.into(), |_, w, _| w.activate_window())
+        .unwrap();
+    cx.run_until_parked();
     click(cx, handle, "read-key");
     let Event::Inputs(Action::Reveal(key, reply)) = rx.try_recv().unwrap() else {
         panic!("expected key request")
@@ -564,7 +568,22 @@ async fn reading_key_and_preview_use_the_selected_engine(cx: &mut TestAppContext
     assert_eq!(key.read(&settings).as_deref(), Some("test-aliyun"));
     assert!(reply.send(key.read(&settings)).is_ok());
     cx.run_until_parked();
-    click(cx, handle, "read-key");
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        let key = &shell.read(cx).speech_form.as_ref().unwrap().key.field;
+        assert!(w.is_window_active());
+        assert!(!key.read(cx).presentation().is_masked());
+        assert_eq!(key.read(cx).value().as_str(), "test-aliyun");
+        w.blur(cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    shell.read_with(cx, |s, cx| {
+        let key = &s.speech_form.as_ref().unwrap().key.field;
+        assert!(key.read(cx).presentation().is_masked());
+        assert!(key.read(cx).value().is_empty());
+    });
     click(cx, handle, "read-preview");
     assert!(matches!(
         rx.try_recv(),
@@ -749,7 +768,7 @@ async fn summary_editor_previews_without_rewriting_the_template(cx: &mut TestApp
     click(cx, handle, "summary-insert-detail");
     assert!(rx.is_empty());
     click(cx, handle, "summary-preview");
-    let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
+    let Event::Inputs(Action::SaveForm(edit, _, _)) = rx.try_recv().unwrap() else {
         panic!("expected template edit")
     };
     edit.apply(&mut settings).unwrap();
@@ -770,13 +789,13 @@ async fn summary_editor_previews_without_rewriting_the_template(cx: &mut TestApp
         ))))
     ));
     click(cx, handle, "prompt-reset");
-    let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
+    let Event::Inputs(Action::SaveForm(edit, _, _)) = rx.try_recv().unwrap() else {
         panic!("expected reset")
     };
     edit.apply(&mut settings).unwrap();
     assert_eq!(settings.tts_summary_prompt_template, None);
     click(cx, handle, "prompt-reset");
-    let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
+    let Event::Inputs(Action::SaveForm(edit, _, _)) = rx.try_recv().unwrap() else {
         panic!("expected undo")
     };
     edit.apply(&mut settings).unwrap();
@@ -827,7 +846,7 @@ async fn reading_language_and_seed_resource_follow_the_selected_model(cx: &mut T
     let mut settings = fixture();
     settings.tts_provider_type = crate::reading::Engine::Volcengine.id().into();
     settings.volc_tts_model = voicex_core::settings::SeedTtsModel::V2;
-    let (handle, _, rx) = mount(cx, Page::Reading, &settings);
+    let (handle, shell, rx) = mount(cx, Page::Reading, &settings);
     cx.simulate_window_resize(handle.into(), size(px(940.), px(3100.)));
     cx.update_window(handle.into(), |_, w, cx| {
         w.render_frame(cx);
@@ -846,7 +865,9 @@ async fn reading_language_and_seed_resource_follow_the_selected_model(cx: &mut T
     cx.run_until_parked();
     assert!(rx.is_empty());
     click(cx, handle, "read-advanced");
-    let Event::Inputs(Action::Save(Edit::Speech(mut draft))) = rx.try_recv().unwrap() else {
+    let Event::Inputs(Action::SaveForm(Edit::Speech(mut draft), generation, _)) =
+        rx.try_recv().unwrap()
+    else {
         panic!("expected one speech edit")
     };
     cx.update_window(handle.into(), |_, w, cx| {
@@ -854,6 +875,17 @@ async fn reading_language_and_seed_resource_follow_the_selected_model(cx: &mut T
         assert!(w.try_find("seed-resource").is_none());
         draft.clone().apply(&mut settings).unwrap();
         assert_eq!(settings.volc_tts_resource_id, "private-pool");
+        // A control write can replace the entire editor before its older
+        // automatic save fails. That receipt belongs to the old form.
+        shell.update(cx, |s, cx| {
+            s.speech_form = None;
+            cx.notify();
+        });
+        w.render_frame(cx);
+        shell.update(cx, |s, cx| {
+            s.form_saved(Page::Reading, generation, Err("stale".into()), w, cx);
+            assert!(s.speech_form.as_ref().unwrap().save.clean());
+        });
         draft.seed_resource = Some(String::new());
         draft.apply(&mut settings).unwrap();
         assert_eq!(

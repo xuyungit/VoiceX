@@ -15,10 +15,51 @@ pub fn current_file() -> Option<&'static std::path::Path> {
 static START: OnceLock<Instant> = OnceLock::new();
 static TX: OnceLock<mpsc::Sender<String>> = OnceLock::new();
 
+pub struct Logger {
+    _instance: File,
+    writer: std::thread::JoinHandle<std::io::Result<()>>,
+}
+
+impl Logger {
+    pub fn finish(self) {
+        if let Some(tx) = TX.get() {
+            let _ = tx.send(String::new());
+        }
+        if self.writer.join().is_err() {
+            eprintln!("Trace writer panicked");
+        }
+    }
+}
+
+fn prune_traces(dir: &std::path::Path) -> std::io::Result<()> {
+    let mut files = vec![];
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some((ms, pid)) = name.to_str().and_then(|n| {
+            n.strip_prefix("trace-")?
+                .strip_suffix(".tsv")?
+                .split_once('-')
+        }) else {
+            continue;
+        };
+        if let (Ok(time), Ok(_)) = (ms.parse::<u64>(), pid.parse::<u32>())
+            && entry.file_type()?.is_file()
+        {
+            files.push((time, entry.path()));
+        }
+    }
+    files.sort_unstable();
+    for (_, path) in files.iter().rev().skip(9) {
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
 pub fn init(
     restarting: bool,
     temporary_base: Option<&std::path::Path>,
-) -> anyhow::Result<(std::thread::JoinHandle<()>, std::path::PathBuf)> {
+) -> anyhow::Result<(Logger, std::path::PathBuf)> {
     START.set(Instant::now()).unwrap();
     #[cfg(target_os = "macos")]
     let base = std::path::PathBuf::from(std::env::var("HOME")?).join("Library/Application Support");
@@ -38,6 +79,9 @@ pub fn init(
         .write(true)
         .open(dir.join("instance.lock"))?;
     acquire_instance(&lock, restarting)?;
+    if let Err(e) = prune_traces(&dir) {
+        eprintln!("Trace cleanup failed: {e}");
+    }
     let path = dir.join(format!(
         "trace-{}-{}.tsv",
         std::time::SystemTime::now()
@@ -49,19 +93,21 @@ pub fn init(
     CURRENT_FILE.set(path).expect("trace initialized once");
     let (tx, rx) = mpsc::channel::<String>();
     TX.set(tx).unwrap();
-    let join = std::thread::spawn(move || {
-        let _lock = lock;
-        let mut out = BufWriter::new(file);
-        for line in rx {
-            if line.is_empty() {
-                break;
+    let writer = std::thread::spawn(move || {
+        (|| -> std::io::Result<()> {
+            let mut out = BufWriter::new(file);
+            for line in rx {
+                if line.is_empty() {
+                    break;
+                }
+                writeln!(out, "{line}")?;
+                if !line.contains("\tpaint ") && !line.contains("\trender ") {
+                    out.flush()?;
+                }
             }
-            writeln!(out, "{line}").expect("write trace");
-            if !line.contains("\tpaint ") && !line.contains("\trender ") {
-                out.flush().expect("flush trace");
-            }
-        }
-        out.flush().unwrap();
+            out.flush()
+        })()
+        .inspect_err(|e| eprintln!("Trace writing stopped: {e}"))
     });
     mark(
         0,
@@ -73,7 +119,17 @@ pub fn init(
         ),
     );
     mark(0, "sync=auto-loopback db=lab-only");
-    Ok((join, dir))
+    Ok((
+        Logger {
+            _instance: lock,
+            writer,
+        },
+        dir,
+    ))
+}
+pub fn all_frames() -> bool {
+    static ALL: OnceLock<bool> = OnceLock::new();
+    *ALL.get_or_init(|| std::env::var_os("VOICEX_TRACE_FRAMES").is_some())
 }
 pub fn mark(id: u64, what: impl std::fmt::Display) {
     at(Instant::now(), id, what)
@@ -86,10 +142,6 @@ pub fn at(time: Instant, id: u64, what: impl std::fmt::Display) {
         ));
     }
 }
-pub fn finish() {
-    TX.get().unwrap().send(String::new()).unwrap();
-}
-
 // A user-requested relaunch starts the same executable after workers shut
 // down. The old logger keeps the Lab lock until the process actually exits.
 fn acquire_instance(lock: &File, restarting: bool) -> anyhow::Result<()> {

@@ -158,6 +158,9 @@ async fn interim_revisions_continue_after_one_sentence_and_release_flushes_the_t
         assert_eq!(read(&mut ws).await["type"], "session.finish");
         send(&mut ws, json!({"type":done,"transcript":"晴天！"})).await;
         display(&events, &mut state, "今天。晴天！", 6).await;
+        // A trailing hypothesis must not erase or extend confirmed speech.
+        send(&mut ws, json!({"type":partial,"text":"噪声"})).await;
+        display(&events, &mut state, "今天。晴天！噪声", 6).await;
         send(
             &mut ws,
             json!({"type":"session.finished","transcript":"今天。晴天！"}),

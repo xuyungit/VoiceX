@@ -240,7 +240,7 @@ async fn speech() {
         }
         let now = Instant::now();
         let (reply, rx) = oneshot::channel();
-        asr::Sample { change, reply }.start(Some(&s), |_| panic!("unexpected local path"));
+        asr::Sample { change, reply }.start(Some(&s));
         let result = tokio::time::timeout(Duration::from_secs(100), rx).await;
         let verdict = match result {
             Ok(Ok(Ok(text))) if text.trim().is_empty() => "empty",

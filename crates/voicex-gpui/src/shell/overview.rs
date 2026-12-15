@@ -133,8 +133,8 @@ impl Shell {
             let llm = if correction {
                 settings.polish.profiles[settings.polish.selected]
                     .endpoint
-                    .name
-                    .clone()
+                    .label()
+                    .to_owned()
             } else {
                 tr("关").to_owned()
             };

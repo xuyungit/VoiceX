@@ -272,6 +272,9 @@ impl Form {
             }
         }
     }
+    pub(super) fn cancel_forget(&mut self) {
+        self.fields.endpoint.forget_key = false;
+    }
     pub(super) fn hide_keys(&self, w: &mut Window, cx: &mut App) {
         self.fields.key.hide(w, cx);
     }
@@ -372,6 +375,7 @@ impl Shell {
             let id = id.clone();
             let shell = shell.clone();
             dialog
+                .entrance(gpui_kit::component::dialog::DialogEntrance::None)
                 .confirm()
                 .title(tr("删除此节点"))
                 .description(message.clone())
@@ -459,7 +463,7 @@ impl Shell {
                     ),
             );
         let delete = f.endpoint.id.as_ref().filter(|_| custom);
-        let provider = inputs::selection_sized(
+        let provider = inputs::picker(
             "llm-provider".into(),
             if delete.is_some() {
                 inputs::FIELD_WIDTH - 32.
@@ -479,13 +483,22 @@ impl Shell {
                     && index != form.selected
                 {
                     form.hide_keys(w, cx);
-                    form.fields = Fields::new(
-                        &s.inputs.settings.as_ref().unwrap().polish.profiles[index],
-                        w,
-                        cx,
-                    );
+                    let Some(profile) = s
+                        .inputs
+                        .settings
+                        .as_ref()
+                        .and_then(|prefs| prefs.polish.profiles.get(index))
+                    else {
+                        return;
+                    };
+                    form.fields = Fields::new(profile, w, cx);
+                    form.save = Default::default();
                     form.selected = index;
                     form.confirm_forget = false;
+                    if form.fields.endpoint.creation_id.is_none() {
+                        s.commit_choice(cx);
+                    }
+                    cx.notify();
                 }
             },
             cx,
@@ -612,14 +625,13 @@ impl Shell {
                                     tr("清除密钥")
                                 })
                                 .disabled(busy || forget)
-                                .on_click(cx.listener(|s, _, _, cx| {
+                                .on_click(cx.listener(|s, _, w, cx| {
                                     if let Some(form) = &mut s.polish_form {
                                         if form.confirm_forget {
+                                            form.hide_keys(w, cx);
                                             form.confirm_forget = false;
                                             form.fields.endpoint.forget_key = true;
                                             form.fields.invalidate(true);
-                                            form.enabled = false;
-                                            form.translation = false;
                                             s.commit_choice(cx);
                                         } else {
                                             form.confirm_forget = true;

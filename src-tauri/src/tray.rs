@@ -286,11 +286,17 @@ pub(crate) fn show_main_window(app: &AppHandle) {
             // across full-screen Spaces. Users who pin VoiceX to the Dock still
             // reopen and focus the main window via `RunEvent::Reopen`.
             restore_macos_activation_policy(&ns_app);
-            if let Ok(ptr) = main_for_thread.ns_window() {
-                // Tauri retains this window for the duration of the main-thread call.
-                #[allow(clippy::undocumented_unsafe_blocks)]
-                prepare_main_window_for_active_space(unsafe { &*ptr.cast() });
-            }
+            let Some(window) = main_for_thread
+                .ns_window()
+                .ok()
+                .and_then(|ptr| std::ptr::NonNull::new(ptr.cast::<objc2_app_kit::NSWindow>()))
+            else {
+                log::warn!("Main window unavailable on the main thread");
+                return;
+            };
+            // SAFETY: obtained on the main thread from the live Tauri window,
+            // borrowed only during this synchronous call.
+            prepare_main_window_for_active_space(unsafe { window.as_ref() });
             let _ = main_for_thread.unminimize();
             if let Err(err) = main_for_thread.show() {
                 log::warn!("Failed to show main window: {err}");

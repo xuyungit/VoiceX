@@ -256,7 +256,12 @@ pub fn paint_capsule_surface(
                 let p = super::physics::ease_in_out_sine(cycle / 0.82);
                 let w = f32::from(capsule_bounds.size.width);
                 let beam_w = (w * 0.28).clamp(36.0, 120.0);
-                let bx = f32::from(capsule_bounds.origin.x) - beam_w + (w + beam_w) * p;
+                let span = w - 2. * radius;
+                if span <= 0. {
+                    return;
+                }
+                let beam_w = beam_w.min(span);
+                let bx = f32::from(capsule_bounds.origin.x) + radius + (span - beam_w) * p;
                 let by = f32::from(capsule_bounds.origin.y) + 0.5;
                 let pal = palette_for_dictation(translate);
                 paint_center_faded_bar(
@@ -415,6 +420,7 @@ pub fn paint_enhanced_halo_meter(
     signal_present: bool,
     band_energy: [f32; 5],
     ripple_phase: f32,
+    max_radius: f32,
     translate: bool,
     t_sec: f32,
     opacity: f32,
@@ -507,9 +513,9 @@ pub fn paint_enhanced_halo_meter(
             window.paint_path(path, col);
         }
 
-        if ripple_phase < 1.0 {
+        if ripple_phase < 1.0 && max_radius > ring_r + 2. {
             let ease = 1.0 - (1.0 - ripple_phase).powi(3);
-            let rip_r = ring_r + 2.0 + ease * 13.0;
+            let rip_r = ring_r + 2.0 + ease * (max_radius - ring_r - 2.).min(13.);
             let rip_alpha = (1.0 - ripple_phase).powi(2) * 0.42 * opacity;
             let mut rip_col = pal.core;
             rip_col.a = rip_alpha;
