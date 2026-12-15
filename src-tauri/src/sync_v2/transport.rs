@@ -102,16 +102,23 @@ pub struct SelfHostTransport {
 
 impl SelfHostTransport {
     pub fn new(server_url: &str) -> Result<Self, TransportError> {
+        Self::with_client_builder(server_url, reqwest::Client::builder)
+    }
+
+    pub fn with_client_builder(
+        server_url: &str,
+        build_client: impl Fn() -> reqwest::ClientBuilder,
+    ) -> Result<Self, TransportError> {
         let base_url = server_url.trim().trim_end_matches('/').to_string();
         if base_url.is_empty() {
             return Err(TransportError::BadRequest("server URL is empty".into()));
         }
-        let client = reqwest::Client::builder()
+        let client = build_client()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
             .build()
             .map_err(|e| TransportError::Network(e.to_string()))?;
-        let sse_client = reqwest::Client::builder()
+        let sse_client = build_client()
             .connect_timeout(Duration::from_secs(10))
             .build()
             .map_err(|e| TransportError::Network(e.to_string()))?;

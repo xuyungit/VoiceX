@@ -6,10 +6,15 @@ license = "MIT"
 publish = false
 
 [features]
+sync-v2 = ["dep:urlencoding", "dep:reqwest", "dep:hkdf", "dep:chacha20poly1305", "dep:base64"]
 history-search = ["dep:tokio", "rusqlite/hooks"]
 polish = ["dep:reqwest", "dep:tokio", "dep:regex"]
 
 [dependencies]
+urlencoding = { version = "2", optional = true }
+hkdf = { version = "0.12", optional = true }
+chacha20poly1305 = { version = "0.10", optional = true }
+base64 = { version = "0.22", optional = true }
 regex = { version = "1", optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "system-proxy", "http2", "charset", "json", "query"], optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"], optional = true }

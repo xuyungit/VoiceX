@@ -985,6 +985,12 @@ pub fn ensure_legacy_edit_seeded_tx(
     Ok(true)
 }
 
+#[cfg(feature = "sync-v2")]
+#[path = "legacy_edits.rs"]
+mod legacy_edits;
+#[cfg(feature = "sync-v2")]
+pub use legacy_edits::{import_existing_edits_tx, seed_all_legacy_local_edits_tx};
+
 fn project_resolved_edits_to_history_tx(
     conn: &Connection,
     record_id: &str,

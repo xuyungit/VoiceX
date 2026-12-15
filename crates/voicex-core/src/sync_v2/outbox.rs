@@ -3,7 +3,7 @@ use rusqlite::{params, Connection};
 use std::collections::HashSet;
 use voicex_sync_protocol::{EnvelopeStatus, EnvelopeSubmission, PushEnvelopesResponse};
 
-fn record_outbox_attempt<'a>(
+pub(super) fn record_outbox_attempt<'a>(
     conn: &Connection,
     space_id: &str,
     outcomes: impl IntoIterator<Item = (&'a str, Result<(), &'a str>)>,

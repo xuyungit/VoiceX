@@ -3,6 +3,12 @@
 
 pub mod credentials;
 pub mod crypto;
+#[path = "../../../crates/voicex-core/src/sync_v2/cycle.rs"]
+mod cycle;
+#[path = "../../../crates/voicex-core/src/sync_v2/edit_resolution.rs"]
+mod edit_resolution;
+#[path = "../../../crates/voicex-core/src/sync_v2/outbox.rs"]
+mod outbox;
 pub mod engine;
 pub mod hlc;
 pub mod knowledge;
