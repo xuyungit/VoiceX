@@ -171,10 +171,9 @@ impl Render for HudView {
         let seq = self.frame;
         let trace_frame = seq <= 3 || seq.is_multiple_of(120) || trace::all_frames();
         if trace_frame {
-            trace::mark(
-                epoch,
-                format!("render {seq} {:?} {:?}", st.visual_style, st.mode),
-            );
+            trace::frame(epoch, || {
+                format!("render {seq} {:?} {:?}", st.visual_style, st.mode)
+            });
         }
         let prepared = {
             let (mut mic_snap, silent) = self.levels.read();
@@ -775,13 +774,12 @@ impl Render for HudView {
                         }
                         paint_hud_frame(bounds, &frame, window, cx);
                         if trace_frame {
-                            trace::mark(
-                                epoch,
+                            trace::frame(epoch, || {
                                 format!(
                                     "paint {seq} {:.3} {:.2} {:.1} {:.1}",
                                     frame.opacity, frame.activity, frame.capsule_w, frame.capsule_h
-                                ),
-                            );
+                                )
+                            });
                         }
                     },
                 )

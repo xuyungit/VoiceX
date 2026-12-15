@@ -9459,7 +9459,7 @@ dependencies = [
 
 [[package]]
 name = "voicex-gpui"
-version = "0.37.3"
+version = "0.37.4"
 dependencies = [
  "anyhow",
  "arboard",

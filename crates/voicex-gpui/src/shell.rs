@@ -126,15 +126,14 @@ impl Shell {
 }
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::trace::mark(
-            0,
+        crate::trace::frame(0, || {
             format!(
                 "shell visible={} offset={:.0} style={:?}",
                 window.is_visible(),
                 f32::from(self.scroll.offset().y),
                 self.style
-            ),
-        );
+            )
+        });
         if self.interactive {
             return self.workspace(window, cx).into_any_element();
         }

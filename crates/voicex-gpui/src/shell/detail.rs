@@ -334,8 +334,8 @@ fn section(part: Part, text: &str, tag: Option<&'static str>, enabled: bool, cx:
 }
 
 impl Render for Panel {
-    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut body = div().flex().flex_col().gap(px(16.)).pr_1();
+    fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut body = div().flex().flex_col().flex_shrink_0().gap(px(16.));
         if let Some(reason) = &self.error {
             body = body.child(
                 line()
@@ -443,10 +443,7 @@ impl Render for Panel {
         } else if self.error.is_none() {
             body = body.child(hint(cx, tr("正在加载…")));
         }
-        div()
-            .max_h(w.viewport_size().height - px(144.))
-            .overflow_y_scrollbar()
-            .child(body)
+        body
     }
 }
 

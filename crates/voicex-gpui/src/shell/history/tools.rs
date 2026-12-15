@@ -181,9 +181,10 @@ impl Panel {
     }
 }
 impl Render for Panel {
-    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.task.is_some();
-        let mut body = div().flex().flex_col().gap(px(14.));
+        // Dialog already scrolls its body with a gutter outside the controls.
+        let mut body = div().flex().flex_col().flex_shrink_0().gap(px(14.));
         let block = |id: &'static str, title: String, text: &str, copy: bool, cx: &App| {
             let value = text.to_owned();
             div()
@@ -375,9 +376,6 @@ impl Render for Panel {
                         })),
                 ),
         )
-        .max_h(w.viewport_size().height - px(144.))
-        .overflow_y_scrollbar()
-        .id("history-action")
     }
 }
 #[cfg(test)]

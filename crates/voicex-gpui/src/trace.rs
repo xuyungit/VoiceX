@@ -13,7 +13,7 @@ pub fn current_file() -> Option<&'static std::path::Path> {
 }
 
 static START: OnceLock<Instant> = OnceLock::new();
-static TX: OnceLock<mpsc::Sender<String>> = OnceLock::new();
+static TX: OnceLock<mpsc::Sender<(String, bool)>> = OnceLock::new();
 
 pub struct Logger {
     _instance: File,
@@ -24,7 +24,7 @@ impl Logger {
     pub fn finish(self) {
         log::logger().flush();
         if let Some(tx) = TX.get() {
-            let _ = tx.send(String::new());
+            let _ = tx.send((String::new(), true));
         }
         if self.writer.is_some_and(|writer| writer.join().is_err()) {
             eprintln!("Trace writer panicked");
@@ -123,7 +123,7 @@ fn start_trace(
         std::process::id()
     ));
     let file = File::create_new(&path)?;
-    let (tx, rx) = mpsc::channel::<String>();
+    let (tx, rx) = mpsc::channel();
     TX.set(tx).unwrap();
     Ok(std::thread::Builder::new()
         .name("event-trace".into())
@@ -131,7 +131,7 @@ fn start_trace(
             (|| -> std::io::Result<()> {
                 let mut out = BufWriter::new(file);
                 let mut remaining = 8 * 1024 * 1024usize;
-                for line in rx {
+                for (line, flush) in rx {
                     if line.is_empty() {
                         break;
                     }
@@ -141,7 +141,7 @@ fn start_trace(
                     };
                     remaining = left;
                     writeln!(out, "{line}")?;
-                    if !line.contains("\tpaint ") && !line.contains("\trender ") {
+                    if flush {
                         out.flush()?;
                     }
                 }
@@ -158,21 +158,30 @@ pub fn all_frames() -> bool {
 pub fn mark(id: u64, what: impl std::fmt::Display) {
     at(Instant::now(), id, what)
 }
+// Per-frame diagnostics belong only to the opt-in TSV. Do not even query
+// window geometry or format a line during ordinary redraws.
+pub fn frame(id: u64, describe: impl FnOnce() -> String) {
+    if TX.get().is_some() {
+        record(Instant::now(), id, describe(), true);
+    }
+}
 pub fn at(time: Instant, id: u64, what: impl std::fmt::Display) {
+    record(time, id, what.to_string(), false);
+}
+fn record(time: Instant, id: u64, mut event: String, frame: bool) {
     let Some(start) = START.get() else { return };
     let micros = time.saturating_duration_since(*start).as_micros();
-    let mut event = what.to_string();
     if event.contains(['\n', '\r', '\t']) {
         event = event
             .replace('\n', "\\n")
             .replace('\r', "\\r")
             .replace('\t', "\\t");
     }
-    if !event.starts_with("paint ") && !event.starts_with("render ") {
+    if !frame {
         log::info!(target: "voicex_gpui::stage", "session={id} +{micros}us {event}");
     }
     if let Some(tx) = TX.get() {
-        let _ = tx.send(format!("{micros}\t{id}\t{event}"));
+        let _ = tx.send((format!("{micros}\t{id}\t{event}"), !frame));
     }
 }
 // A user-requested relaunch starts the same executable after workers shut
@@ -211,6 +220,7 @@ fn isolated_diagnostics_record_worker_panics_and_escape_tsv() {
     let root = tempfile::tempdir().unwrap();
     let (logger, dir) = init(false, true, Some(root.path())).unwrap();
     log::warn!("synthetic warning");
+    frame(0, || "shell visible=true".into());
     mark(7, "stage\twith\nbreak");
     assert!(
         std::thread::spawn(|| panic!("synthetic worker failure"))
@@ -233,4 +243,5 @@ fn isolated_diagnostics_record_worker_panics_and_escape_tsv() {
     let lines = fs::read_to_string(trace).unwrap();
     assert!(lines.lines().all(|s| s.split('\t').count() == 3));
     assert!(lines.contains(r"stage\twith\nbreak"));
+    assert!(lines.contains("shell visible=true") && !log.contains("shell visible=true"));
 }
