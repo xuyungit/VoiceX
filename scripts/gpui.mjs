@@ -6,9 +6,12 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const [mode, ...args] = process.argv.slice(2)
+// The updater switch is for packaging only. An ordinary release run is local.
+const updater = mode === 'release' && args.includes('--build-only') && args.includes('--with-updater')
+if (updater) args.splice(args.indexOf('--with-updater'), 1)
 if (!['dev', 'release', 'lab'].includes(mode) ||
     (args.length && (args.length !== 1 || args[0] !== '--build-only'))) {
-  throw Error('Usage: pnpm gpui dev|release|lab [--build-only]')
+  throw Error('Usage: pnpm gpui dev|release|lab [--build-only] or pnpm gpui release --build-only --with-updater')
 }
 const cwd = fileURLToPath(new URL('../crates/voicex-gpui/', import.meta.url))
 const target = resolve(cwd, process.env.CARGO_TARGET_DIR || 'target')
@@ -21,13 +24,13 @@ const output = daily ? join(target, build) : target
 
 let exe
 if (process.platform === 'darwin') {
-  run('/bin/bash', ['scripts/package-mac.sh', ...(daily ? ['--' + mode] : [])])
+  run('/bin/bash', ['scripts/package-mac.sh', ...(daily ? [updater ? '--with-updater' : '--' + mode] : [])])
   exe = join(output, name + '.app', 'Contents/MacOS', daily ? 'VoiceX' : 'voicex-gpui')
 } else if (process.platform === 'win32') {
   const { prepareRuntime } = await import('../crates/voicex-gpui/scripts/prepare-local.mjs')
   const { stageWindowsVcRuntime } = await import('./prepare-windows-vc-runtime.mjs')
   run('cargo', ['build', '--locked', '--bin', 'voicex-gpui',
-    ...(daily ? ['--features', 'daily'] : []), ...(build === 'release' ? ['--release'] : [])])
+    ...(daily ? ['--features', updater ? 'daily,official-updater' : 'daily'] : []), ...(build === 'release' ? ['--release'] : [])])
   const dir = join(output, name)
   mkdirSync(dir, { recursive: true })
   exe = join(dir, daily ? 'VoiceX.exe' : 'voicex-gpui.exe')

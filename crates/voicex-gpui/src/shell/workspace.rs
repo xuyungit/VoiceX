@@ -171,6 +171,19 @@ impl Shell {
                     .child(glyph(symbol).when(selected, |i| i.text_color(theme.primary))),
             )
             .child(label)
+            .when(page == Some(Page::About) && self.updates.available(), |d| {
+                d.child(
+                    div()
+                        .size(px(7.))
+                        .rounded_full()
+                        .bg(theme.primary)
+                        .id("update-available")
+                        .tooltip(|w, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tr("发现新版本"))
+                                .build(w, cx)
+                        }),
+                )
+            })
             .when(
                 page == Some(Page::Overview) && self.general.attention(),
                 |d| {

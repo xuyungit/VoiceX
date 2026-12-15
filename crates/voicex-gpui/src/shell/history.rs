@@ -75,6 +75,9 @@ pub(super) struct Browser {
 }
 
 impl Browser {
+    pub(super) fn active(&self) -> bool {
+        self.player.active() || self.draft.is_some()
+    }
     pub fn new() -> Self {
         Self {
             edits: edits::State::new(),

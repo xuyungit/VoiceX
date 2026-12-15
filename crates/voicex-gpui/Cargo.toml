@@ -17,6 +17,8 @@ tokio = { version = "1", features = ["test-util"] }
 [features]
 # Only signed/staged daily builds opt into the installed profile.
 daily = []
+# Enable only when producing the installable release, never in local daily builds.
+official-updater = []
 settings-ui-tests = ["gpui-kit/test-support"]
 provider-audit = ["voicex-desktop/provider-audit"]
 download-integration-tests = ["voicex-desktop/download-integration-tests"]
@@ -54,6 +56,9 @@ tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "rustls-no-provider", "system-proxy", "json", "multipart", "form", "http2", "query", "stream"] }
 futures-util = "0.3"
 base64 = "0.22"
+minisign-verify = "0.3"
+semver = "1"
+sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 async-channel = "2"
@@ -70,6 +75,7 @@ raw-window-handle = "0.6"
 smallvec = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+tar = { version = "0.4", default-features = false }
 drag = { git = "https://github.com/crabnebula-dev/drag-rs", rev = "27a96ebe53cc60e1717c0e5f1e4c8f73133f30c9" }
 core-foundation = "0.10"
 system-configuration = "0.5"

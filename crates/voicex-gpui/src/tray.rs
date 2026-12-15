@@ -36,6 +36,7 @@ struct MenuSpec {
     locale: &'static str,
     modes: ReadingModes,
     active: bool,
+    update: bool,
     interactive: bool,
     sync_lab: bool,
 }
@@ -75,6 +76,9 @@ impl MenuSpec {
             append(COPY_LAST_DICTATION)?;
             menu.append(&PredefinedMenuItem::separator())?;
         }
+        if self.update {
+            append(UPDATE_AVAILABLE)?;
+        }
         append(SHOW_MAIN_WINDOW)?;
         append(QUIT_APP)?;
         Ok(menu)
@@ -91,6 +95,7 @@ fn command(id: &str) -> Option<Event> {
     Some(match id {
         STOP_READING => Event::StopReading,
         COPY_LAST_DICTATION => Event::CopyLatest,
+        UPDATE_AVAILABLE => Event::Update(crate::updates::Action::Open),
         SHOW_MAIN_WINDOW => Event::Show,
         QUIT_APP => Event::Quit,
         _ => return None,
@@ -106,17 +111,22 @@ pub struct Tray {
 
 impl Tray {
     pub fn settings_changed(&mut self, modes: ReadingModes) {
-        self.refresh(modes, self.spec.active);
+        self.refresh(modes, self.spec.active, self.spec.update);
     }
 
     pub fn reading_changed(&mut self, active: bool) {
-        self.refresh(self.spec.modes, active);
+        self.refresh(self.spec.modes, active, self.spec.update);
     }
 
-    fn refresh(&mut self, modes: ReadingModes, active: bool) {
+    pub fn update_available(&mut self, update: bool) {
+        self.refresh(self.spec.modes, self.spec.active, update);
+    }
+
+    fn refresh(&mut self, modes: ReadingModes, active: bool, update: bool) {
         let next = MenuSpec {
             modes,
             active,
+            update,
             locale: i18n::locale(),
             ..self.spec
         };
@@ -148,6 +158,7 @@ pub fn install(bus: Bus, interactive: bool, sync_lab: bool) -> anyhow::Result<Tr
         locale: i18n::locale(),
         modes: ReadingModes::default(),
         active: false,
+        update: false,
         interactive,
         sync_lab,
     };

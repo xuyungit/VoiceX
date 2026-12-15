@@ -28,7 +28,7 @@ fn fixture() -> AppSettings {
     }
 }
 
-pub(super) fn mount(
+pub(crate) fn mount(
     cx: &mut TestAppContext,
     page: Page,
     settings: &AppSettings,
@@ -127,7 +127,7 @@ async fn a_failed_background_refresh_keeps_the_last_list_and_manual_model(cx: &m
     );
 }
 
-fn click(cx: &mut TestAppContext, handle: gpui::WindowHandle<Root>, id: &'static str) {
+pub(crate) fn click(cx: &mut TestAppContext, handle: gpui::WindowHandle<Root>, id: &'static str) {
     cx.update_window(handle.into(), |_, w, cx| {
         w.render_frame(cx);
         w.click(id, cx);

@@ -26,6 +26,9 @@ pub struct Player {
 }
 
 impl Player {
+    pub fn active(&self) -> bool {
+        self.current.is_some()
+    }
     pub fn owns(&self, id: &str) -> bool {
         self.current.as_deref() == Some(id)
     }

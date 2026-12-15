@@ -184,6 +184,9 @@ impl Database {
     pub fn set_hud_visual_style(&self, id: &str) -> Result<(), StorageError> {
         set_user_config_value_in(&self.conn, "hud_visual_style", id)
     }
+    pub fn get_or_create_updater_client_id(&self) -> Result<String, StorageError> {
+        get_or_create_updater_client_id_in(&self.conn)
+    }
     pub fn get_or_create_device_id(&self) -> Result<String, StorageError> {
         get_or_create_device_id_conn(&self.conn)
     }
@@ -1573,6 +1576,19 @@ pub fn write_settings_in(conn: &Connection, settings: &AppSettings) -> Result<()
     let payload = serde_json::to_string(settings)
         .map_err(|e| StorageError::SerializeFailed(e.to_string()))?;
     set_user_config_value_in(conn, "app_settings", &payload)
+}
+
+/// Local anonymous update identity. Never reuse the sync device ID or sync this value.
+pub fn get_or_create_updater_client_id_in(conn: &Connection) -> Result<String, StorageError> {
+    const UPDATER_CLIENT_ID_KEY: &str = "updater_client_id";
+    if let Some(value) = get_user_config_value_in(conn, UPDATER_CLIENT_ID_KEY)? {
+        if let Ok(parsed) = Uuid::parse_str(value.trim()) {
+            return Ok(parsed.to_string());
+        }
+    }
+    let new_id = Uuid::new_v4().to_string();
+    set_user_config_value_in(conn, UPDATER_CLIENT_ID_KEY, &new_id)?;
+    Ok(new_id)
 }
 
 pub fn get_user_config_value_in(

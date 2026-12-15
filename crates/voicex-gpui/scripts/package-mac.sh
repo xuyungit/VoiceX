@@ -8,11 +8,13 @@ exe=voicex-gpui
 target="${CARGO_TARGET_DIR:-target}"
 options=(--release)
 case "${1:-}" in
-    --dev|--release)
+    --dev|--release|--with-updater)
         name="VoiceX"
         identifier=com.voicex.app
         exe=VoiceX
-        options=(--features daily)
+        features=daily
+        if [[ $1 == --with-updater ]]; then features+=,official-updater; fi
+        options=(--features "$features")
         if [[ $1 == --dev ]]; then build=debug; else options+=(--release); fi
         shift
         output="$target/$build/VoiceX.app"

@@ -172,6 +172,7 @@ impl FormWrites {
 }
 
 pub struct Settings {
+    pub auto_check_updates: bool,
     pub recordings: Option<std::path::PathBuf>,
     pub text_days: u32,
     pub audio_days: u32,
@@ -212,6 +213,7 @@ impl TryFrom<&AppSettings> for Settings {
     fn try_from(value: &AppSettings) -> Result<Self, String> {
         let binding = stored_binding(&value.hotkey_config, Some(hotkey::default_binding()));
         Ok(Self {
+            auto_check_updates: value.auto_check_updates,
             recordings: None,
             text_days: value.text_retention_days,
             audio_days: value.audio_retention_days,
@@ -318,6 +320,7 @@ pub fn same_target(
 
 #[derive(Clone)]
 pub enum Edit {
+    AutoCheckUpdates(bool),
     ForgetSpeechKey(SecretKey),
     TextDays(u32),
     AudioDays(u32),
@@ -391,6 +394,7 @@ impl Edit {
         match self {
             Self::ForgetSpeechKey(key) => key.clear(settings)?,
             Self::TextDays(n) => settings.text_retention_days = n,
+            Self::AutoCheckUpdates(on) => settings.auto_check_updates = on,
             Self::AudioDays(n) => settings.audio_retention_days = n,
             Self::ReadingEnabled(kind, on) => match kind {
                 ReadKind::Read => settings.tts_enabled = on,
@@ -930,7 +934,9 @@ impl Lab {
                     s.double_tap = None;
                     cx.notify();
                 });
-                if page == Page::Sync {
+                if page == Page::About && crate::updates::ENABLED {
+                    let _ = self.bus.try_send(Event::Update(crate::updates::Action::Visit));
+                } else if page == Page::Sync {
                     let _ = self.bus.try_send(Event::Sync(crate::sync::Action::Status));
                 } else if page == Page::Input {
                     self.refresh_devices(cx);

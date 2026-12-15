@@ -60,7 +60,7 @@ fn report<S: Sources>(bus: &Bus, engine: Engine, status: Status<S>) {
 
 pub fn init(root: &Path, resources: PathBuf, bus: Bus) -> Result<(), String> {
     let models = crate::storage::private_dir(root, "models").map_err(|e| e.to_string())?;
-    let gate = crate::work_gate::WorkGate::default();
+    let gate = crate::updates::GATE.clone();
     let tx = bus.clone();
     TranscribeModels::with_events(
         models.join("transcribe-cpp"),

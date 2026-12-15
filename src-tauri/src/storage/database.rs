@@ -7,12 +7,13 @@ use chrono::{Duration, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 use std::sync::{Arc, RwLock};
+#[cfg(test)]
 use uuid::Uuid;
 #[cfg(test)]
 pub(crate) use voicex_core::storage::write_settings_in;
 use voicex_core::storage::{
-    self as core_db, get_local_usage_stats_conn, insert_local_history_record_in,
-    record_tts_usage_in, retention_candidates, search_history_in,
+    self as core_db, get_local_usage_stats_conn, get_or_create_updater_client_id_in,
+    insert_local_history_record_in, record_tts_usage_in, retention_candidates, search_history_in,
 };
 pub(crate) use voicex_core::storage::{
     get_or_create_device_id_conn, get_user_config_value_in, read_settings_for_update,
@@ -30,7 +31,6 @@ pub(crate) use voicex_core::storage::recent_apps::{
 
 pub(crate) use voicex_desktop::storage::with_db;
 static SETTINGS_CACHE: SettingsCache = SettingsCache::new();
-const UPDATER_CLIENT_ID_KEY: &str = "updater_client_id";
 
 /// Write-through in-memory cache for [`AppSettings`].
 ///
@@ -273,17 +273,6 @@ pub fn get_or_create_device_id() -> Result<String, StorageError> {
 /// the first-party mirror. Kept separate from `sync_device_id` and never synced.
 pub fn get_or_create_updater_client_id() -> Result<String, StorageError> {
     with_db(get_or_create_updater_client_id_in)
-}
-
-fn get_or_create_updater_client_id_in(conn: &Connection) -> Result<String, StorageError> {
-    if let Some(value) = get_user_config_value_in(conn, UPDATER_CLIENT_ID_KEY)? {
-        if let Ok(parsed) = Uuid::parse_str(value.trim()) {
-            return Ok(parsed.to_string());
-        }
-    }
-    let new_id = Uuid::new_v4().to_string();
-    set_user_config_value_in(conn, UPDATER_CLIENT_ID_KEY, &new_id)?;
-    Ok(new_id)
 }
 
 /// Local device recovery obligations. These are intentionally outside

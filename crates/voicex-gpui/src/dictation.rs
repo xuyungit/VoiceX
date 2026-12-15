@@ -24,6 +24,7 @@ pub enum Input {
     File(PathBuf),
 }
 pub enum Job {
+    Update(crate::updates::Request),
     Sync(crate::sync::Request),
     ReloadSync,
     Scope(OverviewScope),
@@ -328,6 +329,9 @@ pub fn worker(
         let send = |event| {
             let _ = bus.try_send(event);
         };
+        if crate::updates::ENABLED {
+            crate::updates::cleanup(&root);
+        }
         let db = open_profile(&root);
         let mut prefs = db
             .as_ref()
@@ -445,6 +449,16 @@ pub fn worker(
                 Job::Quit => {
                     incoming = crossbeam_channel::never();
                     deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
+                }
+                Job::Update(request) => {
+                    let id = db
+                        .as_ref()
+                        .ok()
+                        .and_then(|db| db.get_or_create_updater_client_id().ok());
+                    if id.is_none() {
+                        log::warn!("Update identity unavailable, checking anonymously");
+                    }
+                    request.start(bus.clone(), id, root.clone());
                 }
                 Job::Sync(request) => {
                     let result = (|| -> anyhow::Result<()> {

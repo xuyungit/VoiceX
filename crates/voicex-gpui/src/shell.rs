@@ -33,7 +33,7 @@ mod icons;
 mod inputs;
 mod secret;
 #[cfg(all(test, feature = "settings-ui-tests"))]
-mod settings_tests;
+pub(crate) mod settings_tests;
 use crate::inputs::SecretKey;
 use secret::Secret;
 mod overview;
@@ -47,6 +47,7 @@ mod voices;
 mod workspace;
 pub use workspace::Page;
 pub struct Shell {
+    pub updates: crate::updates::State,
     pub(crate) sync_sandbox: bool,
     sync: sync_page::Panel,
     pub recent_apps: Vec<crate::foreground_app::RecentTargetApp>,
@@ -79,6 +80,7 @@ pub struct Shell {
 impl Shell {
     pub fn new(bus: Bus, live: bool, interactive: bool) -> Self {
         Self {
+            updates: crate::updates::State::new(crate::updates::ENABLED && interactive),
             recent_apps: vec![],
             sync_sandbox: false,
             sync: Default::default(),

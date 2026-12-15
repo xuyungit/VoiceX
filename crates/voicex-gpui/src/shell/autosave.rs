@@ -218,6 +218,7 @@ impl Shell {
             self.expanded_prompt = None;
         }
         match page {
+            Page::About => self.updates.confirming = false,
             Page::Sync => self.sync.leave(),
             Page::Dictionary if self.dictionary.as_ref().is_some_and(|f| f.save.clean()) => {
                 self.dictionary = None

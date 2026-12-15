@@ -90,6 +90,9 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    pub(super) fn active(&self) -> bool {
+        self.busy || self.syncing
+    }
     pub(super) fn hide(&mut self, w: &mut Window, cx: &mut Context<Shell>) {
         self.hide_reply = self.busy;
         self.key = None;

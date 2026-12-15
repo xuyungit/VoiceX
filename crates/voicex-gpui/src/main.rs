@@ -52,6 +52,7 @@ mod sync;
 mod theme;
 mod trace;
 mod tray;
+mod updates;
 use voicex_desktop::input_host;
 use voicex_desktop::tray_menu;
 use voicex_desktop::tts;
@@ -84,6 +85,7 @@ use voicex_core::{
 type Bus = async_channel::Sender<Event>;
 
 enum Event {
+    Update(updates::Action),
     Sync(sync::Action),
     SyncStarted,
     SyncMode(usize),
@@ -176,6 +178,7 @@ struct Lab {
     shutdown: Option<async_channel::Receiver<()>>,
     hook_installed: bool,
     restart: bool,
+    installation: Option<work_gate::InstallPermit>,
     #[cfg(target_os = "macos")]
     guide: Option<WindowHandle<permission_guide::Guide>>,
     #[cfg(target_os = "macos")]
@@ -693,6 +696,7 @@ impl Lab {
             other => other,
         };
         match event {
+            Event::Update(action) => return self.update_action(action, cx),
             Event::Quit | Event::Restart => {
                 if matches!(event, Event::Restart) {
                     let s = self.shell.read(cx);
@@ -1800,6 +1804,7 @@ fn main() -> anyhow::Result<()> {
                     allow_injection: !testing || input_test,
                     hook_installed: live,
                     restart: false,
+                    installation: None,
                     #[cfg(target_os = "macos")]
                     guide: None,
                     #[cfg(target_os = "macos")]
@@ -1826,6 +1831,9 @@ fn main() -> anyhow::Result<()> {
                     refine_notice: None,
                     route: Default::default(),
                 };
+                if updates::ENABLED && interactive && !testing {
+                    cx.update(|cx| lab.later(15_000, Event::Update(updates::Action::Tick), cx));
+                }
                 if live {
                     lab.hotkey.enable(true);
                     hotkey::install(bus.clone(), lab.hotkey.clone(), false);
