@@ -397,7 +397,7 @@ fn save_translation(
     let selected = llm::settings_for_llm_key(s, &s.tts_llm_provider_key);
     let name = llm::model_label(&selected, &llm::build_llm_config_from_settings(&selected));
     let row = HistoryRecord::translated_reading(original, text.into(), name);
-    let _ = jobs.send(Job::Save(Box::new(row)));
+    let _ = jobs.send(Job::Save(Box::new(row), None));
 }
 
 impl Request {

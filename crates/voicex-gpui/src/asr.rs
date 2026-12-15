@@ -353,11 +353,11 @@ impl From<&AppSettings> for Preferences {
         let (route, mode, region, volc, has_key) = Route::resolve(s);
         Self {
             profiles: Engine::ALL.iter().map(|e| Profile::read(*e, s)).collect(),
-            active_model: if matches!(route, Route::Provider(..)) {
+            active_model: if route == Route::Local {
+                voicex_core::local_asr::model_label().to_owned()
+            } else {
                 model_name::ModelName::asr_model_from_config(&AsrConfig::from(s))
                     .unwrap_or_default()
-            } else {
-                String::new()
             },
             options: s.into(),
             has_words: !s.dictionary_text.trim().is_empty(),

@@ -8,6 +8,7 @@ mod chunker;
 pub mod cue;
 mod device;
 mod input;
+mod opus;
 pub mod output_mute;
 mod recording_meter;
 pub(crate) mod resample;

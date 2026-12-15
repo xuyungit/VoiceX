@@ -67,6 +67,7 @@ pub enum Request {
     Comparisons(u64, usize, usize),
     DiscardEdit(String, String),
     Open,
+    OpenFolder,
     Recording(String, CancelToken),
     Detail(u64, String, Option<Resolution>),
     Stats(AppUsageRange),
@@ -78,6 +79,7 @@ pub enum Request {
 }
 
 pub enum Reply {
+    Folder(Result<PathBuf, String>),
     Tracking(Result<bool, String>),
     Comparisons(u64, usize, Result<crate::changes::Page, String>),
     Discarded(Result<(), String>),
@@ -92,6 +94,8 @@ pub enum Reply {
 }
 
 fn open(db: &Database) -> anyhow::Result<(SearchReaders, Vec<AppUsageStat>)> {
+    let settings = db.get_settings()?;
+    db.cleanup_history_retention(settings.text_retention_days, settings.audio_retention_days)?;
     let conn = db.connection();
     let path = conn
         .path()
@@ -126,6 +130,11 @@ fn stats(db: &Database, range: AppUsageRange) -> anyhow::Result<Box<Insights>> {
 impl Request {
     pub fn run(self, db: Result<&Database, String>) -> Reply {
         match self {
+            Self::OpenFolder => Reply::Folder(db.and_then(|db| {
+                let path = db.recordings_dir();
+                crate::audio::archive::directory(path).map_err(|e| e.to_string())?;
+                Ok(path.to_owned())
+            })),
             Self::Comparisons(key, offset, count) => Reply::Comparisons(
                 key,
                 offset,

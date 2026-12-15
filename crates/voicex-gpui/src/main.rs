@@ -214,6 +214,7 @@ struct Lab {
     target: Option<(u32, usize)>,
     auto_hotkeys: bool,
     dictation_key: Option<session::DictationKey>,
+    pending_recording: Option<audio::archive::Pending>,
     correction_failure: Option<voicex_core::llm::Failure>,
     refine_notice: Option<&'static str>,
     route: asr::Route,
@@ -280,9 +281,11 @@ impl Lab {
             .unwrap_or_default();
         let streaming = route.streaming();
         let device = prefs.and_then(|p| p.device.clone());
-        let recording = prefs
+        let directory = prefs.and_then(|p| p.recordings.clone());
+        let mut recording = prefs
             .filter(|_| source.keeps_samples())
             .map(|p| audio::Recording {
+                archive: None,
                 seconds: p.timing.seconds,
                 ready_sound: p.ready_sound,
             });
@@ -300,6 +303,15 @@ impl Lab {
         }
         if !self.session.begin(source) {
             return Ok(());
+        }
+        self.pending_recording = None;
+        if live
+            && let Some(r) = &mut recording
+            && let Some(dir) = directory
+        {
+            let (request, pending) = audio::archive::pair(dir);
+            r.archive = Some(request);
+            self.pending_recording = Some(pending);
         }
         if live && source.keeps_samples() {
             post_edit::coordinator::next_recording();
@@ -437,6 +449,7 @@ impl Lab {
         if stage == Stage::Delivering {
             post_edit::coordinator::cancel();
         }
+        self.pending_recording = None;
         self.cancel_replay();
         self.streaming = None;
         self.prewarm = None;
@@ -573,7 +586,7 @@ impl Lab {
             cx.notify();
         });
         if let Some(jobs) = &self.jobs {
-            jobs.send(Job::Save(row))?;
+            jobs.send(Job::Save(row, self.pending_recording.take()))?;
         }
         let status = match notice {
             Some(message) if message != status => format!("{message} · {status}"),
@@ -970,11 +983,10 @@ impl Lab {
             Event::CopyLatest => {
                 let s = self.shell.read(cx);
                 match s.pending.as_ref().or_else(|| {
-                    s.history
-                        .as_ref()?
-                        .rows
-                        .iter()
-                        .find(|r| r.mode != voicex_core::storage::HISTORY_MODE_TRANSLATE_READ)
+                    s.history.as_ref()?.rows.iter().find(|r| {
+                        r.error_code == 0
+                            && r.mode != voicex_core::storage::HISTORY_MODE_TRANSLATE_READ
+                    })
                 }) {
                     Some(row) => {
                         let text = row.edited_text.as_ref().unwrap_or(&row.text).clone();
@@ -1066,7 +1078,29 @@ impl Lab {
                     self.finish_reading()?;
                     tts::reading::HUD_ERROR_LINGER_MS
                 } else {
-                    self.worker.send(Command::Stop(seq))?;
+                    if let (Some(pending), Some(jobs)) = (self.pending_recording.take(), &self.jobs)
+                    {
+                        self.worker.send(Command::SaveFailed(seq))?;
+                        let draft = self
+                            .hud
+                            .update(cx, |v, _, _| v.state.partial_text.clone())?;
+                        let mode = self
+                            .dictation_key
+                            .as_ref()
+                            .map_or("assistant_raw", |key| key.history_mode());
+                        let model = self
+                            .shell
+                            .read(cx)
+                            .inputs
+                            .settings
+                            .as_ref()
+                            .map(|p| p.asr.active_model.clone())
+                            .filter(|name| !name.is_empty());
+                        let row = HistoryRecord::failed_asr(draft, mode, model, reason.clone());
+                        jobs.send(Job::Save(Box::new(row), Some(pending)))?;
+                    } else {
+                        self.worker.send(Command::Stop(seq))?;
+                    }
                     2300
                 };
                 self.hud.update(cx, |v, _, cx| {
@@ -1513,6 +1547,7 @@ fn main() -> anyhow::Result<()> {
                     target: None,
                     auto_hotkeys,
                     dictation_key: None,
+                    pending_recording: None,
                     correction_failure: None,
                     refine_notice: None,
                     route: Default::default(),

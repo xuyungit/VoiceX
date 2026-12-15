@@ -282,10 +282,37 @@ mod tests {
         }
         .start(bus, Some(&settings), None);
         let event = events.recv().await.unwrap();
+        let Event::BatchDone(21, t) = event else {
+            panic!("missing batch result")
+        };
+        assert!(!t.model.is_empty() && !t.text.trim().is_empty() && t.duration_ms > 0);
+
+        // Exercise the same stored Opus file and read-only retry request as History.
+        let db = voicex_core::storage::Database::open(temp.path()).unwrap();
+        db.save_settings(&settings).unwrap();
+        let (request, pending) = crate::audio::archive::pair(db.recordings_dir().to_owned());
+        let mut writer = request.start(16000);
+        writer.append(&samples);
+        writer.finish();
+        let mut row = voicex_core::local_asr::dictation_record(t.text, t.duration_ms, t.model);
+        pending.attach(&mut row).unwrap();
+        let row_id = row.id.clone();
+        db.persist_record(row).unwrap();
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        crate::history_task::Request {
+            action: crate::history_task::Action::Retry {
+                id: row_id,
+                service: asr::Service::Provider(Engine::Transcribe),
+                llm: None,
+            },
+            reply,
+        }
+        .start(Some(&db));
+        let retry = rx.await.unwrap();
         asr::transcribe_local_client::shutdown_before_exit();
-        assert!(
-            matches!(event,Event::BatchDone(21,t) if !t.model.is_empty() && !t.text.trim().is_empty() && t.duration_ms>0)
-        );
+        let result = retry.unwrap();
+        assert!(!result.text.trim().is_empty() && result.transcript.is_some());
+        assert_eq!(db.get_history(2, 0).unwrap().len(), 1);
         assert_eq!(manager.directory(&id).exists(), packaged.is_some());
     }
 }

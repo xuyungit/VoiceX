@@ -1,4 +1,5 @@
 mod edits;
+mod retention;
 mod tools;
 use super::inputs::{hint, line};
 use super::*;
@@ -222,6 +223,10 @@ impl Shell {
     pub fn library_reply(&mut self, reply: Reply, cx: &mut Context<Self>) {
         let b = &mut self.browser;
         match reply {
+            Reply::Folder(result) => match result {
+                Ok(path) => cx.open_with_system(&path),
+                Err(error) => b.error = Some(error),
+            },
             Reply::Tracking(result) => {
                 if matches!(result, Ok(false)) && b.edits.open {
                     b.draft = None;

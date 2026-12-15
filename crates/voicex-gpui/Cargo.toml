@@ -1,6 +1,6 @@
 [package]
 name = "voicex-gpui"
-version = "0.27.0"
+version = "0.28.0"
 edition = "2024"
 
 [build-dependencies]
@@ -82,6 +82,7 @@ enigo = "0.6"
 
 cpal = "0.18"
 ogg = "0.9"
+bytemuck = "1.24"
 opusic-c = "1.6.1"
 crossbeam-channel = "0.5"
 image = { version = "0.25", default-features = false }

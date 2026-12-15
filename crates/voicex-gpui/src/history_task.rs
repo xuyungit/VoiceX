@@ -208,4 +208,44 @@ mod tests {
         assert!(runtime::block_on(task.run(CancellationToken::new())).is_err());
         assert!(db.get_history(10, 0).unwrap().is_empty());
     }
+
+    #[test]
+    fn a_failed_dictation_can_be_retried_until_its_recording_is_deleted() {
+        use crate::audio::archive;
+        use voicex_core::storage::HistoryRecord;
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(dir.path()).unwrap();
+        let (request, pending) = archive::pair(db.recordings_dir().to_owned());
+        let mut writer = request.start(16000);
+        writer.append(&[5; 1600]);
+        writer.finish();
+        let mut row =
+            HistoryRecord::failed_asr("draft".into(), "assistant_raw", None, "offline".into());
+        pending.attach(&mut row).unwrap();
+        let id = row.id.clone();
+        db.persist_record(row).unwrap();
+        let retry = || {
+            prepare(
+                &db,
+                Action::Retry {
+                    id: id.clone(),
+                    service: Service::Local,
+                    llm: None,
+                },
+            )
+        };
+        let path = retry().unwrap().recording.unwrap();
+        assert!(path.exists());
+        assert_eq!(db.history_record(&id).unwrap().text, "draft");
+        let device = db.get_or_create_device_id().unwrap();
+        assert_eq!(
+            db.get_local_usage_stats(&device)
+                .unwrap()
+                .total_recording_count,
+            0
+        );
+        db.delete_history_record(&id).unwrap();
+        assert!(!path.exists());
+        assert!(retry().is_err());
+    }
 }

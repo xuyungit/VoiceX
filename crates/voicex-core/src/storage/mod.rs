@@ -124,6 +124,11 @@ impl Database {
         })
     }
 
+    /// The sibling of this database, never a directory supplied by a recording row.
+    pub fn recordings_dir(&self) -> &Path {
+        &self.recordings
+    }
+
     pub fn connection(&self) -> &Connection {
         &self.conn
     }
@@ -635,6 +640,15 @@ impl HistoryRecord {
             target_app_name: None,
             has_edit_conflict: false,
             active_edit_id: None,
+        }
+    }
+
+    pub fn failed_asr(draft: String, mode: &str, model: Option<String>, reason: String) -> Self {
+        Self {
+            error_code: HISTORY_ERROR_ASR_FAILED,
+            error_message: Some(reason),
+            asr_model_name: model,
+            ..Self::text_result(draft, mode)
         }
     }
 

@@ -100,6 +100,9 @@ impl TextRules {
 }
 
 pub struct Settings {
+    pub recordings: Option<std::path::PathBuf>,
+    pub text_days: u32,
+    pub audio_days: u32,
     pub language: String,
     pub overrides: Vec<voicex_core::settings::TextInjectionAppOverride>,
     pub words: Vec<String>,
@@ -115,6 +118,11 @@ pub struct Settings {
     pub device: Option<String>,
 }
 impl Settings {
+    pub fn load(value: &AppSettings, db: &voicex_core::storage::Database) -> Result<Self, String> {
+        let mut settings = Self::try_from(value)?;
+        settings.recordings = crate::audio::archive::selected(db).map_err(|e| e.to_string())?;
+        Ok(settings)
+    }
     pub fn bind_hotkeys(&self, hotkey: &hotkey::Hotkey, include_reading: bool) {
         let reading = if include_reading {
             self.read.keys(&self.binding)
@@ -135,6 +143,9 @@ impl TryFrom<&AppSettings> for Settings {
                 .ok_or(tr("无法读取听写热键，请恢复 F8"))?,
         };
         Ok(Self {
+            recordings: None,
+            text_days: value.text_retention_days,
+            audio_days: value.audio_retention_days,
             language: voicex_core::ui_locale::normalize_ui_language(&value.ui_language),
             overrides: value.text_injection_overrides.clone(),
             words: crate::asr::dictionary_entries(&value.dictionary_text),
@@ -197,6 +208,8 @@ pub fn same_target(
 
 #[derive(Clone)]
 pub enum Edit {
+    TextDays(u32),
+    AudioDays(u32),
     Dictionary(Vec<String>),
     Rules(TextRules),
     Theme(Appearance),
@@ -236,6 +249,8 @@ pub enum Edit {
 impl Edit {
     pub fn apply(self, settings: &mut AppSettings) -> Result<(), String> {
         match self {
+            Self::TextDays(n) => settings.text_retention_days = n,
+            Self::AudioDays(n) => settings.audio_retention_days = n,
             Self::Hotkey(which, value) => {
                 let stored = value.map(|k| k.to_storage());
                 match which {
@@ -427,6 +442,7 @@ pub enum Action {
     Voices(u64, Engine, Result<Vec<TtsVoice>, String>),
     Timeout(u64),
     Save(Edit),
+    SaveAudio(bool),
     Reveal(SecretKey, tokio::sync::oneshot::Sender<Option<String>>),
     Test,
     Tick(u64),
@@ -730,6 +746,15 @@ impl Lab {
             Reveal(key, reply) => {
                 if let Some(jobs) = &self.jobs {
                     jobs.send(Job::Reveal(key, reply))?;
+                }
+            }
+            SaveAudio(enabled) if idle && pane.settings.is_some() => {
+                if let Some(jobs) = &self.jobs {
+                    jobs.send(Job::SetRecording(enabled))?;
+                    self.shell.update(cx, |s, cx| {
+                        s.inputs.writes.push_back(Write::Control(Page::History));
+                        cx.notify();
+                    });
                 }
             }
             Save(edit)

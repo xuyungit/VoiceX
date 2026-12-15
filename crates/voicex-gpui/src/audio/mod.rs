@@ -1,10 +1,13 @@
 use crate::i18n::tr;
+pub mod archive;
 #[path = "../../../../src-tauri/src/audio/device.rs"]
 #[allow(dead_code)]
 pub mod device;
 #[path = "../../../../src-tauri/src/audio/input.rs"]
 mod input;
 pub mod meter;
+#[path = "../../../../src-tauri/src/audio/opus.rs"]
+mod opus;
 #[path = "../../../../src-tauri/src/audio/resample.rs"]
 #[allow(dead_code)]
 pub mod resample;
@@ -41,8 +44,8 @@ impl Levels {
         *self.0.lock().unwrap() = Some((start, signal, silent))
     }
 }
-#[derive(Clone, Copy)]
 pub struct Recording {
+    pub archive: Option<archive::Request>,
     pub seconds: u32,
     pub ready_sound: bool,
 }
@@ -57,6 +60,7 @@ pub enum Command {
     ),
     Finish(u64),
     Stop(u64),
+    SaveFailed(u64),
     Quit,
 }
 enum Input {
@@ -121,12 +125,22 @@ fn append_capture(
     audio: &mut Capture,
     frames_left: &mut usize,
     samples: &[i16],
+    archive: &mut Option<archive::Writer>,
 ) -> anyhow::Result<()> {
     let n = samples.len().min(*frames_left);
-    match audio {
-        Capture::Local(audio) => audio.append(&samples[..n])?,
-        Capture::Online(feed) => feed.append(&samples[..n])?,
+    if let Some(clip) = archive.as_mut() {
+        clip.append(&samples[..n]);
     }
+    let result = match audio {
+        Capture::Local(audio) => audio.append(&samples[..n]).map_err(Into::into),
+        Capture::Online(feed) => feed.append(&samples[..n]),
+    };
+    if result.is_err()
+        && let Some(clip) = archive.take()
+    {
+        clip.finish();
+    }
+    result?;
     *frames_left -= n;
     Ok(())
 }
@@ -145,10 +159,11 @@ fn record<S>(
     let (tx, rx) = crossbeam_channel::bounded(32);
     let start = Instant::now();
     let (stream, rate) = open_input(tx, id)?;
-    let limit_seconds = recording.map(|r| r.seconds);
+    let limit_seconds = recording.as_ref().map(|r| r.seconds);
     // The capture worker owns cancellation. A queued Ready must not play
     // after stop, device failure, or a newer stream taking over.
     let mut ready_sound = recording
+        .as_ref()
         .filter(|r| r.ready_sound)
         .map(|_| tokio_util::sync::CancellationToken::new());
     let chime = ready_sound.clone().map(|token| token.drop_guard());
@@ -157,6 +172,9 @@ fn record<S>(
         (Some(_), Some(request)) => Some(Capture::Online(request.open(id, rate)?)),
         (Some(_), None) => Some(Capture::Local(Audio::new(rate)?)),
     };
+    let mut archive = recording
+        .and_then(|r| r.archive)
+        .map(|request| request.start(rate));
     let mut frames_left = limit_seconds.unwrap_or_default() as usize * rate as usize;
     let mut last_tick = None;
     trace::mark(id, "stream_started");
@@ -185,7 +203,7 @@ fn record<S>(
         }
         let input = select_biased! {
             recv(commands) -> msg => match msg? {
-                Command::Stop(session) | Command::Finish(session) if session != id => continue,
+                Command::Stop(session) | Command::Finish(session) | Command::SaveFailed(session) if session != id => continue,
                 cmd => break cmd,
             },
             recv(rx) -> sample => sample?,
@@ -200,7 +218,7 @@ fn record<S>(
             Input::Pcm(at, pcm, nonzero) => {
                 last = at;
                 if let Some(audio) = audio.as_mut() {
-                    append_capture(audio, &mut frames_left, &pcm)?;
+                    append_capture(audio, &mut frames_left, &pcm, &mut archive)?;
                 }
                 if opening.frames == 0 {
                     trace::at(at, id, "first_pcm");
@@ -220,17 +238,23 @@ fn record<S>(
     // Cancellation and quit discard the buffer, including any queued callbacks.
     drop(chime);
     drop(stream);
-    if matches!(command, Command::Finish(_)) {
+    if matches!(command, Command::Finish(_) | Command::SaveFailed(_)) {
         let mut audio = audio.ok_or_else(|| anyhow::anyhow!("{}", tr("当前模式不采集听写数据")))?;
         for pending in rx.try_iter() {
             match pending {
                 Input::Pcm(_, pcm, nonzero) => {
                     opening.observe(pcm.len(), nonzero, rate);
-                    append_capture(&mut audio, &mut frames_left, &pcm)?;
+                    append_capture(&mut audio, &mut frames_left, &pcm, &mut archive)?;
                 }
                 Input::Fault(message) => anyhow::bail!("{message}"),
                 Input::Xrun => notices += 1,
             }
+        }
+        if let Some(clip) = archive {
+            clip.finish();
+        }
+        if matches!(command, Command::SaveFailed(_)) {
+            return Ok(command);
         }
         match audio {
             Capture::Local(audio) => bus
@@ -319,7 +343,7 @@ pub fn worker(bus: Bus) -> Sender<Command> {
                         }
                     }
                 }
-                Command::Stop(_) | Command::Finish(_) => (),
+                Command::Stop(_) | Command::Finish(_) | Command::SaveFailed(_) => (),
                 Command::Quit => break,
             }
         }
@@ -363,6 +387,7 @@ mod tests {
                 Some(Recording {
                     seconds: 60,
                     ready_sound: false,
+                    archive: None,
                 }),
                 Some(start),
                 &rx,
@@ -385,6 +410,61 @@ mod tests {
     }
 
     #[test]
+    fn recording_follows_the_session_and_keeps_the_last_callback() {
+        use voicex_core::storage::HistoryRecord;
+        for command in [
+            Command::Finish(2),
+            Command::SaveFailed(2),
+            Command::Stop(2),
+            Command::Quit,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (request, pending) = archive::pair(dir.path().canonicalize().unwrap());
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let (bus, events) = async_channel::unbounded();
+            tx.send(Command::SaveFailed(1)).unwrap();
+            tx.send(command).unwrap();
+            let result = record(
+                queued_input,
+                2,
+                Levels::default(),
+                Some(Recording {
+                    archive: Some(request),
+                    seconds: 60,
+                    ready_sound: false,
+                }),
+                None,
+                &rx,
+                &bus,
+            )
+            .unwrap();
+            if matches!(result, Command::Finish(_)) {
+                assert!(matches!(events.try_recv(), Ok(Event::Captured(2, _))));
+                drop(pending); // cancelled while waiting for recognition
+            } else if matches!(result, Command::SaveFailed(_)) {
+                let mut row = HistoryRecord::failed_asr(
+                    String::new(),
+                    "assistant_raw",
+                    None,
+                    "offline".into(),
+                );
+                pending.attach(&mut row).unwrap();
+                assert_eq!(row.duration_ms, 30);
+                let path = std::path::PathBuf::from(row.audio_path.unwrap());
+                assert_eq!(
+                    crate::ogg_decoder::decode_ogg_opus_to_pcm16k(&path)
+                        .unwrap()
+                        .len(),
+                    480 * 2
+                );
+                std::fs::remove_file(path).unwrap();
+            }
+            assert!(events.is_empty());
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
     fn key_up_drains_the_tail_and_ignores_old_stop() {
         let (tx, rx) = crossbeam_channel::unbounded();
         let (bus, events) = async_channel::unbounded();
@@ -397,6 +477,7 @@ mod tests {
             Some(Recording {
                 seconds: 300,
                 ready_sound: false,
+                archive: None,
             }),
             None,
             &rx,
@@ -422,6 +503,7 @@ mod tests {
                 Some(Recording {
                     seconds: 300,
                     ready_sound: false,
+                    archive: None,
                 }),
                 None,
                 &rx,
@@ -447,6 +529,7 @@ mod tests {
             Some(Recording {
                 seconds: 1,
                 ready_sound: true,
+                archive: None,
             }),
             None,
             &rx,
@@ -476,6 +559,7 @@ mod tests {
             Some(Recording {
                 seconds: 1,
                 ready_sound: false,
+                archive: None,
             }),
             None,
             &rx,
@@ -504,6 +588,7 @@ mod tests {
             Some(Recording {
                 seconds: 1,
                 ready_sound: false,
+                archive: None,
             }),
             None,
             &rx,

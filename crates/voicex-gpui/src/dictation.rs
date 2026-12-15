@@ -22,6 +22,7 @@ pub enum Input {
     File(PathBuf),
 }
 pub enum Job {
+    SetRecording(bool),
     AttachTargets,
     Refresh,
     CaptureTarget,
@@ -37,7 +38,7 @@ pub enum Job {
         >,
     ),
     Recognize(Turn, Input),
-    Save(Box<HistoryRecord>),
+    Save(Box<HistoryRecord>, Option<crate::audio::archive::Pending>),
     Read(crate::reading::Request),
     ReadUsage(voicex_core::storage::TtsCounters),
     Style(&'static str),
@@ -244,7 +245,10 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
             })
             .inspect(|settings| {
                 send(Event::InputSaved(
-                    inputs::Settings::try_from(settings).map(Box::new),
+                    db.as_ref()
+                        .map_err(|e| e.to_string())
+                        .and_then(|db| inputs::Settings::load(settings, db))
+                        .map(Box::new),
                 ))
             });
         let mut polisher = prefs.as_ref().ok().map(Polisher::new);
@@ -322,7 +326,21 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                 Job::Reveal(key, reply) => {
                     let _ = reply.send(prefs.as_ref().ok().and_then(|s| key.read(s)));
                 }
+                Job::SetRecording(enabled) => {
+                    let result = db.as_ref().map_err(|e| e.to_string()).and_then(|db| {
+                        let mut view =
+                            inputs::Settings::try_from(prefs.as_ref().map_err(Clone::clone)?)?;
+                        view.recordings = crate::audio::archive::set_enabled(db, enabled)
+                            .map_err(|e| e.to_string())?;
+                        Ok(Box::new(view))
+                    });
+                    send(Event::InputSaved(result));
+                }
                 Job::SetInput(change) => {
+                    let retention = matches!(
+                        change,
+                        inputs::Edit::TextDays(_) | inputs::Edit::AudioDays(_)
+                    );
                     let result = db.as_ref().map_err(|e| e.to_string()).and_then(|db| {
                         let mut current = db.get_settings().map_err(|e| e.to_string())?;
                         current.localize_default_prompts();
@@ -330,7 +348,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                         let saved = db
                             .save_settings_from_base(&current, None)
                             .map_err(|e| e.to_string())?;
-                        let inputs = inputs::Settings::try_from(&saved)?;
+                        let inputs = inputs::Settings::load(&saved, db)?;
                         if let (Ok(previous), Some(engine)) = (&prefs, &mut polisher)
                             && previous.replacement_rules != saved.replacement_rules
                         {
@@ -339,7 +357,11 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                         prefs = Ok(saved);
                         Ok(inputs)
                     });
+                    let cleanup = retention && result.is_ok();
                     send(Event::InputSaved(result.map(Box::new)));
+                    if cleanup {
+                        refresh();
+                    }
                 }
                 Job::Deliver(id, mut row, cancel) => {
                     output::injection_stage(id, "worker");
@@ -425,7 +447,19 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                         }
                     }
                 }
-                Job::Save(row) => {
+                Job::Save(mut row, recording) => {
+                    if let Some(pending) = recording
+                        && let Err(e) = pending.attach(&mut row)
+                    {
+                        send(Event::StorageError(tr_format!(
+                            "录音未保存 · {e}",
+                            "Could not save audio · {e}"
+                        )));
+                    }
+                    if row.error_code != 0 && row.audio_path.is_none() && row.text.trim().is_empty()
+                    {
+                        continue;
+                    }
                     match db
                         .as_ref()
                         .map_err(|e| e.to_string())
@@ -673,12 +707,105 @@ mod tests {
         assert_eq!(row.asr_model_name.as_deref(), Some(crate::asr::MODEL));
         assert_eq!(row.duration_ms, 1234);
         assert!(row.audio_path.is_none());
-        jobs.send(Job::Save(row)).unwrap();
+        jobs.send(Job::Save(row, None)).unwrap();
         jobs.send(Job::Quit).unwrap();
         assert!(
             matches!(next(), Event::History(h) if h.rows.len() == 1 && h.totals.total_recording_count == 1)
         );
         assert!(matches!(next(), Event::DictationReleased));
+    }
+
+    #[test]
+    fn audio_policy_survives_restart_and_prunes_without_changing_usage() {
+        use crate::{audio::archive, inputs::Edit};
+        let root = tempfile::tempdir().unwrap();
+        let (bus, events) = async_channel::unbounded();
+        let jobs = worker(bus, root.path().into(), PathBuf::new());
+        let send = |job| jobs.send(job).unwrap();
+        let next = || events.recv_blocking().unwrap();
+        assert!(matches!(next(), Event::InputSaved(Ok(p)) if p.recordings.is_none()));
+        assert!(matches!(next(), Event::History(_)));
+        send(Job::SetRecording(true));
+        let Event::InputSaved(Ok(p)) = next() else {
+            panic!()
+        };
+        let dir = p.recordings.unwrap();
+        assert_eq!(
+            dir,
+            root.path()
+                .canonicalize()
+                .unwrap()
+                .join("dictation/recordings")
+        );
+        send(Job::SetInput(Edit::AudioDays(0)));
+        assert!(
+            matches!(next(), Event::InputSaved(Ok(p)) if p.audio_days == 0 && p.recordings.is_some())
+        );
+        assert!(matches!(next(), Event::History(_)));
+        let capture = |dir| {
+            let (request, pending) = archive::pair(dir);
+            let mut writer = request.start(44100);
+            writer.append(&[5; 4410]);
+            writer.finish();
+            pending
+        };
+        let mut row = voicex_core::local_asr::dictation_record("test".into(), 100, "local".into());
+        row.timestamp = (chrono::Utc::now() - chrono::Duration::days(9)).to_rfc3339();
+        send(Job::Save(Box::new(row), Some(capture(dir.clone()))));
+        let Event::History(h) = next() else { panic!() };
+        let path = PathBuf::from(h.rows[0].audio_path.as_ref().unwrap());
+        assert_eq!(path.parent(), Some(dir.as_path()));
+        assert!(path.is_file());
+        send(Job::SetRecording(false));
+        assert!(matches!(next(), Event::InputSaved(Ok(p)) if p.recordings.is_none()));
+        assert!(path.exists());
+        send(Job::SetInput(Edit::AudioDays(7)));
+        assert!(matches!(next(), Event::InputSaved(Ok(_))));
+        assert!(
+            matches!(next(), Event::History(h) if h.rows[0].audio_path.is_none() && h.rows[0].text == "test")
+        );
+        assert!(!path.exists());
+        send(Job::SetInput(Edit::TextDays(7)));
+        assert!(matches!(next(), Event::InputSaved(Ok(_))));
+        assert!(
+            matches!(next(), Event::History(h) if h.rows.is_empty() && h.totals.total_recording_count == 1)
+        );
+        send(Job::SetRecording(true));
+        assert!(matches!(next(), Event::InputSaved(Ok(_))));
+        send(Job::Quit);
+        assert!(matches!(next(), Event::DictationReleased));
+        let db = open_lab(root.path()).unwrap();
+        assert_eq!(archive::selected(&db).unwrap(), Some(dir));
+        let saved = db.get_settings().unwrap();
+        assert_eq!(
+            (saved.text_retention_days, saved.audio_retention_days),
+            (7, 7)
+        );
+    }
+
+    #[test]
+    fn audio_write_failure_still_commits_recognition() {
+        let root = tempfile::tempdir().unwrap();
+        let (bus, events) = async_channel::unbounded();
+        let jobs = worker(bus, root.path().into(), PathBuf::new());
+        let next = || events.recv_blocking().unwrap();
+        assert!(matches!(next(), Event::InputSaved(Ok(_))));
+        assert!(matches!(next(), Event::History(_)));
+        let blocked = root.path().join("blocked");
+        std::fs::write(&blocked, b"untouched").unwrap();
+        let (request, pending) = crate::audio::archive::pair(blocked.clone());
+        let mut writer = request.start(16000);
+        writer.append(&[1; 480]);
+        writer.finish();
+        let row = voicex_core::local_asr::dictation_record("test".into(), 30, "local".into());
+        jobs.send(Job::Save(Box::new(row), Some(pending))).unwrap();
+        jobs.send(Job::Quit).unwrap();
+        assert!(matches!(next(), Event::StorageError(_)));
+        assert!(
+            matches!(next(), Event::History(h) if h.rows[0].audio_path.is_none() && h.rows[0].text == "test")
+        );
+        assert!(matches!(next(), Event::DictationReleased));
+        assert_eq!(std::fs::read(blocked).unwrap(), b"untouched");
     }
 
     #[test]
@@ -980,7 +1107,7 @@ mod tests {
             panic!("expected a transcript after retry");
         };
         let id = row.id.clone();
-        send(Job::Save(row));
+        send(Job::Save(row, None));
         send(Job::Quit);
         assert!(matches!(next(), Event::History(h) if h.rows.len() == 1 && h.rows[0].id == id));
         assert!(matches!(next(), Event::DictationReleased));

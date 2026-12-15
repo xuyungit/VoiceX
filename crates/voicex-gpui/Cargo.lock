@@ -9303,13 +9303,14 @@ dependencies = [
 
 [[package]]
 name = "voicex-gpui"
-version = "0.27.0"
+version = "0.28.0"
 dependencies = [
  "anyhow",
  "arboard",
  "async-channel",
  "base64 0.22.1",
  "block2 0.6.2",
+ "bytemuck",
  "chrono",
  "core-foundation 0.10.1",
  "core-graphics 0.25.0",

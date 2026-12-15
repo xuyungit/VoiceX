@@ -480,3 +480,19 @@ async fn reading_key_and_preview_use_the_selected_engine(cx: &mut TestAppContext
     ));
     assert!(rx.is_empty());
 }
+
+#[gpui_kit::test]
+async fn history_policy_and_folder_are_reachable(cx: &mut TestAppContext) {
+    let (handle, _, rx) = mount(cx, Page::History, &fixture());
+    click(cx, handle, "open-recordings");
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Event::Query(crate::library::Request::OpenFolder))
+    ));
+    click(cx, handle, "history-policy");
+    click(cx, handle, "save-audio");
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Event::Inputs(Action::SaveAudio(true)))
+    ));
+}

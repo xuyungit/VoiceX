@@ -437,6 +437,7 @@ impl Shell {
                     }),
             )
             .when(page == Page::Overview, |d| d.child(self.overview_tabs(cx)))
+            .when(page == Page::History, |d| d.child(self.retention_controls(cx)))
             .when(page == Page::Lab, |d| {
                 d.child(
                     div().flex().gap_2().child(
