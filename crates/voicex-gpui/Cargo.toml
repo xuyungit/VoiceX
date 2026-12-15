@@ -1,6 +1,6 @@
 [package]
 name = "voicex-gpui"
-version = "0.29.0"
+version = "0.30.0"
 edition = "2024"
 
 [build-dependencies]
@@ -90,6 +90,7 @@ raw-window-handle = "0.6"
 smallvec = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+drag = { git = "https://github.com/crabnebula-dev/drag-rs", rev = "27a96ebe53cc60e1717c0e5f1e4c8f73133f30c9" }
 core-foundation = "0.10"
 system-configuration = "0.5"
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVSpeechSynthesis"] }

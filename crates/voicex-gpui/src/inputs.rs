@@ -112,6 +112,7 @@ pub struct Settings {
     pub timing: Timing,
     pub ready_sound: bool,
     pub mute_output: bool,
+    pub hud_transparent: bool,
     pub injection: TextInjectionMode,
     pub polish: crate::polish::Preferences,
     pub binding: Binding,
@@ -157,6 +158,7 @@ impl TryFrom<&AppSettings> for Settings {
             timing: value.into(),
             ready_sound: value.play_recording_ready_sound,
             mute_output: value.mute_output_while_recording,
+            hud_transparent: value.hud_transparent,
             injection: TextInjectionMode::from_str(&value.text_injection_mode),
             polish: value.into(),
             binding,
@@ -240,6 +242,7 @@ pub enum Edit {
     Hold(u32),
     ReadySound(bool),
     MuteOutput(bool),
+    HudTransparent(bool),
     RecordingMinutes(u32),
     Injection(TextInjectionMode),
     Override(voicex_core::settings::TextInjectionAppOverride),
@@ -330,6 +333,7 @@ impl Edit {
                 Engine::Mimo | Engine::DeepSeek => return Err(tr("该引擎不支持设置语速").into()),
             },
             Self::ReadySound(on) => settings.play_recording_ready_sound = on,
+            Self::HudTransparent(on) => settings.hud_transparent = on,
             Self::MuteOutput(on) => settings.mute_output_while_recording = on,
             Self::RecordingMinutes(minutes) => settings.max_recording_minutes = minutes,
             Self::Override(rule) => {
@@ -456,15 +460,12 @@ pub enum Action {
 }
 
 impl Lab {
-    fn ensure_hook(&mut self, cx: &mut App) -> bool {
+    pub(crate) fn ensure_hook(&mut self, cx: &mut App) -> bool {
         if !self.hook_installed {
             #[cfg(target_os = "macos")]
             if !crate::platform::macos::accessibility_allowed() {
                 trace::mark(0, "hotkey_unavailable accessibility");
-                self.status(
-                    tr("请在「通用」检查辅助功能权限，允许 VoiceX Lab 后重启"),
-                    cx,
-                );
+                self.status(tr("请在「通用」为 VoiceX Lab 开启辅助功能"), cx);
                 return false;
             }
             self.hook_installed = hotkey::install(self.bus.clone(), self.hotkey.clone(), true);
@@ -539,6 +540,14 @@ impl Lab {
                 cx,
             );
         }
+        if self.session.stage() == Stage::Active(Source::Preview)
+            && let Err(err) = self.hud.update(cx, |v, _, cx| {
+                v.state.translucent = settings.hud_transparent;
+                cx.notify();
+            })
+        {
+            log::warn!("Cannot refresh HUD preview: {err}");
+        }
         // Install only after loading the stored bindings. Test editors may
         // request dictation, but must never intercept reading shortcuts.
         if self.auto_hotkeys {
@@ -567,6 +576,9 @@ impl Lab {
         });
         if engine_changed {
             self.load_voices(cx);
+        }
+        if saving.is_none() {
+            self.general_action(crate::general::Action::Check, cx);
         }
         if self.auto_hotkeys && !self.ensure_hook(cx) {
             return;
@@ -767,7 +779,10 @@ impl Lab {
             }
             Save(edit)
                 if pane.settings.is_some()
-                    && (idle || matches!(edit.write(pane.page), Write::Form(_))) =>
+                    && (idle
+                        || matches!(edit.write(pane.page), Write::Form(_))
+                        || (stage == Stage::Active(Source::Preview)
+                            && matches!(edit, Edit::HudTransparent(_)))) =>
             {
                 let write = edit.write(pane.page);
                 if matches!(edit, Edit::MuteOutput(_)) {

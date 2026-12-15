@@ -169,6 +169,22 @@ impl Shell {
                     .child(glyph(symbol).when(selected, |i| i.text_color(theme.primary))),
             )
             .child(label)
+            .when(
+                page == Some(Page::Overview) && self.general.attention(),
+                |d| {
+                    d.child(
+                        div()
+                            .size(px(7.))
+                            .rounded_full()
+                            .bg(theme.warning)
+                            .id("permissions-attention")
+                            .tooltip(|w, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(tr("权限设置未完成"))
+                                    .build(w, cx)
+                            }),
+                    )
+                },
+            )
     }
 
     fn theme_menu(&self) -> impl IntoElement + use<> {
@@ -328,8 +344,21 @@ impl Shell {
             )
     }
 
-    fn preview_controls(&self, cx: &App) -> Div {
+    fn overlay_section(&self, locked: bool, cx: &App) -> Div {
         let preview = self.stage == Stage::Active(Source::Preview);
+        let transparent = self.inputs.settings.as_ref().unwrap().hud_transparent;
+        let sender = self.bus.clone();
+        let translucency = Switch::new("hud-transparent")
+            .checked(transparent)
+            .disabled(if preview {
+                self.inputs.blocked()
+            } else {
+                locked
+            })
+            .accessibility_label(tr("半透明"))
+            .on_change(move |on, _, _| {
+                let _ = sender.try_send(Event::Inputs(Action::Save(Edit::HudTransparent(*on))));
+            });
         let styles = self.segments(
             "hud-style",
             [
@@ -357,16 +386,25 @@ impl Shell {
                     }
                 },
             )
-            .disabled(!preview && self.stage != Stage::Idle);
+            .disabled(!preview && locked);
         div().flex().flex_col().gap(px(24.)).child(inputs::group(
             tr("悬浮窗"),
             inputs::panel(cx)
                 .child(
                     inputs::setting(
                         cx,
+                        tr("半透明"),
+                        tr("开启后能看到被挡住的内容，文字保持清晰。"),
+                        false,
+                    )
+                    .child(translucency),
+                )
+                .child(
+                    inputs::setting(
+                        cx,
                         tr("视觉样式"),
                         tr("选择听写和朗读时 HUD 的显示样式。"),
-                        false,
+                        true,
                     )
                     .child(styles),
                 )
@@ -391,7 +429,7 @@ impl Shell {
             )
             .child(hint(
                 cx,
-                tr("设置和记录保存在独立的本机数据库中。Lab 不连接正式同步服务，不保存原始录音。"),
+                tr("设置和历史保存在独立的本机数据库中。可在「历史」设置录音保存，Lab 不连接正式同步服务。"),
             ))
             .child(hint(
                 cx,
@@ -437,7 +475,9 @@ impl Shell {
                     }),
             )
             .when(page == Page::Overview, |d| d.child(self.overview_tabs(cx)))
-            .when(page == Page::History, |d| d.child(self.retention_controls(cx)))
+            .when(page == Page::History, |d| {
+                d.child(self.retention_controls(cx))
+            })
             .when(page == Page::Lab, |d| {
                 d.child(
                     div().flex().gap_2().child(
@@ -495,10 +535,9 @@ impl Shell {
                 (Service::Provider(e),true) if !e.local() => tr("麦克风音频发送至所选识别服务，润色和翻译发送文字至所选模型。"),
                 (Service::Provider(e),false) if !e.local() => tr("麦克风音频发送至所选识别服务。"),
                 (Service::Local|Service::Provider(_),true) => tr("在本机识别。润色和翻译会将文字发送至所选模型。"),
-                (Service::Local|Service::Provider(_),false) => tr("音频在本机处理，不保存原始录音。"),
+                (Service::Local|Service::Provider(_),false) => tr("音频在本机处理。"),
             })))
             .child(self.hold_settings(cx))
-            .child(self.preview_controls(cx))
             .child(line().mt_1().child(title(tr("最近记录")))
                 .child(self.button("history",tr("全部记录"),|| Event::Inputs(Action::Navigate(Page::History))).ghost()))
             .child(self.recent_records(cx))
@@ -555,7 +594,8 @@ impl Shell {
             Page::Input => column
                 .child(self.hotkey_section(locked, w, cx))
                 .child(self.microphone_section(locked, cx))
-                .child(self.injection_section(locked, cx)),
+                .child(self.injection_section(locked, cx))
+                .child(self.overlay_section(locked, cx)),
             Page::Reading => {
                 let read = &self.inputs.settings.as_ref().unwrap().read;
                 if let Some(engine) = read.engine {

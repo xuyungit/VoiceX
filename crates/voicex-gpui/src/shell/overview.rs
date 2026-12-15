@@ -122,7 +122,11 @@ pub(super) fn pill(
 
 impl Shell {
     pub(super) fn overview(&self, cx: &App) -> Div {
-        let mut page = div().flex().flex_col().gap(px(20.));
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .gap(px(20.))
+            .children(self.onboarding(cx));
         if let Some(settings) = &self.inputs.settings {
             let correction = settings.polish.enabled;
             let llm = if correction {

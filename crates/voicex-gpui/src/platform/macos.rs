@@ -11,7 +11,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::{HUD_CAPSULE_GAP, HUD_SHADOW_PAD, HudWidth};
 
-fn extract_ns_window(window: &Window) -> Option<Retained<NSWindow>> {
+pub(crate) fn extract_ns_window(window: &Window) -> Option<Retained<NSWindow>> {
     let handle = HasWindowHandle::window_handle(window).ok()?;
     let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
         return None;
@@ -237,12 +237,8 @@ pub fn microphone_ready() -> bool {
 
 pub(crate) use crate::mac_ax::is_process_trusted as accessibility_allowed;
 
-pub fn can_listen(request: bool) -> bool {
-    #[link(name = "ApplicationServices", kind = "framework")]
-    unsafe extern "C" {
-        fn CGRequestListenEventAccess() -> bool;
-    }
+pub fn can_listen() -> bool {
     let allowed = crate::hotkey::HotkeyPermissionStatus::detect().input_monitoring;
     crate::trace::mark(0, format!("input_monitoring {allowed}"));
-    allowed || request && unsafe { CGRequestListenEventAccess() }
+    allowed
 }

@@ -102,7 +102,7 @@ impl HudSharedState {
     pub fn new() -> Self {
         Self {
             visual_style: VisualStyleMode::Enhanced,
-            translucent: true,
+            translucent: false,
             presentation: HudPresentation::Stream,
             mode: HudMode::Idle,
             intent: HudIntent::Assistant,

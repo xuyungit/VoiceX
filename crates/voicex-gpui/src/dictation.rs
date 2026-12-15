@@ -964,6 +964,7 @@ mod tests {
             Edit::Device("Test mic".into()),
             Edit::ReadySound(false),
             Edit::MuteOutput(true),
+            Edit::HudTransparent(true),
             Edit::RecordingMinutes(30),
             Edit::Injection(crate::injector::TextInjectionMode::Typing),
             Edit::Hold(700),
@@ -1040,7 +1041,7 @@ mod tests {
         assert_eq!(input.read.plan.request.rate, Some(0.75));
         assert!(!input.read.plan.captions);
         assert!(!input.read.plan.clipboard);
-        assert!(!input.ready_sound && input.mute_output);
+        assert!(!input.ready_sound && input.mute_output && input.hud_transparent);
         assert_eq!(input.injection, crate::injector::TextInjectionMode::Typing);
         assert_eq!(input.appearance, crate::theme::Appearance::Dark);
         assert_eq!(saved.llm_openai_api_key, initial.llm_openai_api_key);

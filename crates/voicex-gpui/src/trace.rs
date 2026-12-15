@@ -9,7 +9,7 @@ use std::{
 static START: OnceLock<Instant> = OnceLock::new();
 static TX: OnceLock<mpsc::Sender<String>> = OnceLock::new();
 
-pub fn init() -> anyhow::Result<(std::thread::JoinHandle<()>, std::path::PathBuf)> {
+pub fn init(restarting: bool) -> anyhow::Result<(std::thread::JoinHandle<()>, std::path::PathBuf)> {
     START.set(Instant::now()).unwrap();
     #[cfg(target_os = "macos")]
     let base = std::path::PathBuf::from(std::env::var("HOME")?).join("Library/Application Support");
@@ -27,7 +27,7 @@ pub fn init() -> anyhow::Result<(std::thread::JoinHandle<()>, std::path::PathBuf
         .read(true)
         .write(true)
         .open(dir.join("instance.lock"))?;
-    lock.try_lock()?;
+    acquire_instance(&lock, restarting)?;
     let file = File::create_new(dir.join(format!(
             "trace-{}-{}.tsv",
             std::time::SystemTime::now()
@@ -60,10 +60,7 @@ pub fn init() -> anyhow::Result<(std::thread::JoinHandle<()>, std::path::PathBuf
             std::env::consts::ARCH
         ),
     );
-    mark(
-        0,
-        "root <appdata>/com.voicex.gpui-lab sync=off db=lab-only",
-    );
+    mark(0, "root <appdata>/com.voicex.gpui-lab sync=off db=lab-only");
     Ok((join, dir))
 }
 pub fn mark(id: u64, what: impl std::fmt::Display) {
@@ -79,4 +76,34 @@ pub fn at(time: Instant, id: u64, what: impl std::fmt::Display) {
 }
 pub fn finish() {
     TX.get().unwrap().send(String::new()).unwrap();
+}
+
+// A user-requested relaunch starts the same executable after workers shut
+// down. The old logger keeps the Lab lock until the process actually exits.
+fn acquire_instance(lock: &File, restarting: bool) -> anyhow::Result<()> {
+    use std::{fs::TryLockError, time::Duration};
+    let start = Instant::now();
+    loop {
+        match lock.try_lock() {
+            Err(TryLockError::WouldBlock)
+                if restarting && start.elapsed() < Duration::from_secs(10) =>
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            result => return Ok(result?),
+        }
+    }
+}
+
+#[test]
+fn only_a_requested_restart_waits_for_the_previous_instance() {
+    let first = tempfile::NamedTempFile::new().unwrap();
+    let second = first.reopen().unwrap();
+    acquire_instance(first.as_file(), false).unwrap();
+    assert!(acquire_instance(&second, false).is_err());
+    let join = std::thread::spawn(move || acquire_instance(&second, true));
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    assert!(!join.is_finished());
+    first.as_file().unlock().unwrap();
+    join.join().unwrap().unwrap();
 }

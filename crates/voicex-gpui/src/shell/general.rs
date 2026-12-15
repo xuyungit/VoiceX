@@ -3,7 +3,7 @@ use super::*;
 use crate::i18n::tr;
 use crate::{
     autostart::{self, AutostartState},
-    general::{Action, can_change},
+    general::{Action, can_change, missing, rows},
     permissions::{PermissionKind, PermissionState},
 };
 
@@ -74,31 +74,51 @@ impl Shell {
         group(tr("启动"), panel)
     }
 
-    pub(super) fn general(&self, cx: &App) -> Div {
+    pub(super) fn onboarding(&self, cx: &App) -> Option<Div> {
+        if !self.general.attention() {
+            return None;
+        }
+        let title = if self.general.restart {
+            tr("重启以完成设置")
+        } else if cfg!(windows) {
+            tr("Windows 阻止了 VoiceX Lab 使用麦克风。")
+        } else {
+            tr("完成 VoiceX Lab 的权限设置")
+        };
+        Some(group(title, self.permission_rows(true, cx)))
+    }
+
+    fn permission_rows(&self, overview: bool, cx: &App) -> Div {
         use PermissionKind::*;
         use PermissionState::*;
         let mut permissions = panel(cx);
         if let Some(p) = &self.general.permissions {
-            for (kind, name, description, state) in [
-                (
-                    Microphone,
-                    tr("麦克风"),
-                    tr("录制你的语音用于识别。"),
-                    p.microphone,
-                ),
-                (
-                    Accessibility,
-                    tr("辅助功能"),
-                    tr("让快捷键生效，并把文字输入到其他应用。"),
-                    p.accessibility,
-                ),
-                (
-                    InputMonitoring,
-                    tr("输入监控"),
-                    tr("在其他应用中也能识别 VoiceX 的快捷键。"),
-                    p.input_monitoring,
-                ),
-            ] {
+            let mut divider = false;
+            for (kind, state) in rows(p) {
+                if overview && !missing(state) {
+                    continue;
+                }
+                let (id, name, description) = match kind {
+                    Microphone => (
+                        "grant-microphone",
+                        tr("麦克风"),
+                        if cfg!(windows) && missing(state) {
+                            tr("请打开“麦克风访问权限”和“允许桌面应用访问你的麦克风”。")
+                        } else {
+                            tr("录制你的语音用于识别。")
+                        },
+                    ),
+                    Accessibility => (
+                        "grant-accessibility",
+                        tr("辅助功能"),
+                        tr("让快捷键生效，并把文字输入到其他应用。"),
+                    ),
+                    InputMonitoring => (
+                        "grant-monitoring",
+                        tr("输入监控"),
+                        tr("在其他应用中也能识别 VoiceX 的快捷键。"),
+                    ),
+                };
                 let (status, action) = match state {
                     Granted => (tr("已开启"), None),
                     Denied => (
@@ -119,24 +139,43 @@ impl Shell {
                     .line_height(px(19.))
                     .child(name)
                     .child(detail(cx, format!("{description} · {status}")));
-                permissions = permissions.child(
-                    row_base(cx, kind != Microphone)
-                        .min_h(px(53.))
-                        .child(info)
-                        .when_some(action, |d, action| {
+                permissions =
+                    permissions.child(row_base(cx, divider).min_h(px(53.)).child(info).when_some(
+                        action,
+                        |d, action| {
                             d.child(
-                                self.button(name, action, move || {
+                                self.button(id, action, move || {
                                     Event::General(Action::Permission(kind))
                                 })
                                 .disabled(self.general.busy),
                             )
-                        }),
+                        },
+                    ));
+                divider = true;
+            }
+            if self.general.restart {
+                permissions = permissions.child(
+                    row_base(cx, divider)
+                        .min_h(px(53.))
+                        .child(detail(
+                            cx,
+                            tr("权限已开启，但快捷键监听尚未启动。请重启 VoiceX Lab。"),
+                        ))
+                        .child(
+                            self.button("restart-lab", tr("重启 VoiceX Lab"), || Event::Restart)
+                                .disabled(self.stage != Stage::Idle || self.inputs.blocked()),
+                        ),
                 );
             }
         } else {
             permissions =
                 permissions.child(row_base(cx, false).child(detail(cx, tr("正在读取权限…"))));
         }
+        permissions
+    }
+
+    pub(super) fn general(&self, cx: &App) -> Div {
+        let permissions = self.permission_rows(false, cx);
         div().flex().flex_col().gap(px(24.))
             .child(self.startup_section(cx))
             .child(div().flex().flex_col().gap(px(6.)).child(

@@ -23,6 +23,8 @@ mod inputs;
 #[path = "../../../src-tauri/src/logging/preview.rs"]
 mod logging;
 mod output;
+#[cfg(target_os = "macos")]
+mod permission_guide;
 #[path = "../../../src-tauri/src/permissions/access.rs"]
 #[allow(dead_code)]
 mod permissions;
@@ -166,6 +168,7 @@ enum Event {
     Show,
     Hide,
     Quit,
+    Restart,
     Released,
     Preview,
     Cancel,
@@ -200,6 +203,9 @@ struct Lab {
     jobs: Option<crossbeam_channel::Sender<Job>>,
     workers: usize,
     hook_installed: bool,
+    restart: bool,
+    #[cfg(target_os = "macos")]
+    guide: Option<WindowHandle<permission_guide::Guide>>,
     hotkey: hotkey::Hotkey,
     style_changed: bool,
     testing: bool,
@@ -282,6 +288,7 @@ impl Lab {
             .unwrap_or_default();
         let streaming = route.streaming();
         let device = prefs.and_then(|p| p.device.clone());
+        let translucent = prefs.is_some_and(|p| p.hud_transparent);
         let directory = prefs.and_then(|p| p.recordings.clone());
         let mut recording = prefs
             .filter(|_| source.keeps_samples())
@@ -382,6 +389,7 @@ impl Lab {
                 self.reader.as_ref().unwrap().prepare(st);
             }
             st.visual_style = self.style;
+            st.translucent = translucent;
             platform::configure_hud_window(w);
             st.screen_width = platform::locate(w, true);
             st.start_enter();
@@ -620,7 +628,19 @@ impl Lab {
             other => other,
         };
         match event {
-            Event::Quit => {
+            Event::Quit | Event::Restart => {
+                if matches!(event, Event::Restart) {
+                    let s = self.shell.read(cx);
+                    if self.testing
+                        || !s.general.restart
+                        || s.inputs.blocked()
+                        || self.session.stage() != Stage::Idle
+                        || self.hotkey.enabled()
+                    {
+                        return Ok(false);
+                    }
+                    self.restart = true;
+                }
                 self.flush_settings(cx)?;
                 self.shell.update(cx, |s, _| s.stop_playback(None));
                 self.hotkey.enable(false);
@@ -640,9 +660,16 @@ impl Lab {
                     return Ok(true);
                 }
             }
-            Event::Show => self.main.update(cx, |_, w, cx| {
-                platform::window::show_window_from_tray(w, cx)
-            })?,
+            Event::Show => {
+                #[cfg(target_os = "macos")]
+                if let Some(guide) = self.guide.take() {
+                    let _ = guide.update(cx, |_, w, _| w.remove_window());
+                }
+                self.main.update(cx, |_, w, cx| {
+                    platform::window::show_window_from_tray(w, cx)
+                })?;
+                self.general_action(general::Action::Check, cx);
+            }
             Event::Hide => {
                 self.input_action(inputs::Action::Blur, cx)?;
                 self.main
@@ -1042,9 +1069,8 @@ impl Lab {
             #[cfg(target_os = "macos")]
             Event::HookInterrupted(recovered) => {
                 self.cancel_capture(cx);
-                if !recovered {
-                    self.hotkey.enable(false);
-                }
+                self.hotkey.enable(recovered);
+                self.general_action(general::Action::Check, cx);
                 if matches!(
                     self.session.stage(),
                     Stage::Active(Source::Hold | Source::Reading)
@@ -1055,7 +1081,7 @@ impl Lab {
                     if recovered {
                         tr("监听已恢复，请重新按热键")
                     } else {
-                        tr("热键监听中断，请重启 Lab")
+                        tr("热键监听中断，请在「通用」检查权限")
                     },
                     cx,
                 );
@@ -1065,6 +1091,9 @@ impl Lab {
                 trace::mark(id, "hook_failed");
                 self.hotkey.enable(false);
                 self.hook_installed = false;
+                if !self.shell.read(cx).general.poll_pending {
+                    self.general_action(general::Action::Check, cx);
+                }
                 if matches!(
                     self.session.stage(),
                     Stage::Active(Source::Hold | Source::Meter | Source::Reading)
@@ -1281,12 +1310,12 @@ fn exercise(bus: Bus, mode: String, scroll: bool) {
 }
 
 fn main() -> anyhow::Result<()> {
-    let (log, lab_dir) = trace::init()?;
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let (log, lab_dir) = trace::init(args == ["--restart-lab"])?;
     let has = |v: &str| args.iter().any(|a| a == v);
     #[cfg(target_os = "macos")]
     if has("--check-input") {
-        platform::macos::can_listen(false);
+        platform::macos::can_listen();
         println!("accessibility={}", platform::macos::accessibility_allowed());
         trace::finish();
         log.join().unwrap();
@@ -1455,7 +1484,7 @@ fn main() -> anyhow::Result<()> {
                                 audio::output_mute::refresh();
                             }
                         }
-                        if s.inputs.page == shell::Page::General && w.is_window_active() {
+                        if w.is_window_active() {
                             let _ = s.bus.try_send(Event::General(general::Action::Refresh));
                         } else if !w.is_window_active()
                             && (s.inputs.page.has_shortcuts()
@@ -1483,7 +1512,7 @@ fn main() -> anyhow::Result<()> {
             },
         );
         cx.spawn(async move |cx| {
-            let result: anyhow::Result<()> = async {
+            let result: anyhow::Result<bool> = async {
                 let hud = hud.await?;
                 let (main, shell) = main.await?;
                 // A fully occluded test window does not redraw on macOS. Bring only
@@ -1542,6 +1571,9 @@ fn main() -> anyhow::Result<()> {
                     test_audio,
                     allow_injection: !testing || input_test,
                     hook_installed: live,
+                    restart: false,
+                    #[cfg(target_os = "macos")]
+                    guide: None,
                     hotkey: hotkey::Hotkey::default(),
                     style_changed: false,
                     main,
@@ -1594,10 +1626,10 @@ fn main() -> anyhow::Result<()> {
                         break;
                     }
                 }
-                Ok(())
+                Ok(lab.restart)
             }
             .await;
-            if let Err(err) = result {
+            if let Err(err) = &result {
                 trace::mark(0, format!("fatal {err:#}"));
                 eprintln!("{err:#}");
             }
@@ -1626,6 +1658,16 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             asr::transcribe_local_client::shutdown_before_exit();
+            if matches!(result, Ok(true)) {
+                if let Err(e) = std::env::current_exe().and_then(|path| {
+                    std::process::Command::new(path)
+                        .arg("--restart-lab")
+                        .spawn()
+                }) {
+                    trace::mark(0, format!("restart_error {e}"));
+                    eprintln!("VoiceX Lab restart failed: {e}");
+                }
+            }
             trace::mark(0, "exit");
             cx.update(|cx| cx.quit());
         })

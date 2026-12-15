@@ -291,9 +291,9 @@ impl Keys {
 
 pub fn install(tx: Bus, gate: Hotkey, exclusive: bool) -> bool {
     #[cfg(target_os = "macos")]
-    if !crate::platform::macos::can_listen(true) {
+    if !crate::platform::macos::can_listen() {
         let _ = tx.try_send(Event::HookError(
-            tr("请允许 VoiceX Lab 输入监控后重新启动").into(),
+            tr("请在「通用」为 VoiceX Lab 开启输入监控").into(),
         ));
         return false;
     }

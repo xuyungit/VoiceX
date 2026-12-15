@@ -863,13 +863,9 @@ impl Shell {
             let tool = |name: &'static str, svg: &'static [u8], label: &'static str| {
                 Button::new(format!("{name}-{}", r.id))
                     .ghost()
-                    .map(|b| {
-                        if name == "play" {
-                            b.with_size(px(30.))
-                        } else {
-                            b.small()
-                        }
-                    })
+                    .small()
+                    // Keep the larger hit target without scaling the glyph with it.
+                    .when(name == "play", |b| b.size(px(30.)))
                     .icon(Icon::default().data(svg))
                     .accessibility_label(label)
                     .tooltip(label)
@@ -1161,5 +1157,43 @@ mod tests {
             spans.into_iter().map(|r| &text[r]).collect::<Vec<_>>(),
             ["GPui_", "%", "中文"]
         );
+    }
+}
+
+#[cfg(all(test, feature = "settings-ui-tests"))]
+mod ui_tests {
+    use super::*;
+    use gpui_kit::{TestAppContext, test::TestWindowExt};
+
+    #[gpui_kit::test]
+    async fn play_and_stop_keep_the_same_hit_target(cx: &mut TestAppContext) {
+        let (handle, shell, rx) =
+            super::super::settings_tests::mount(cx, Page::History, &Default::default());
+        shell.update(cx, |s, cx| {
+            let mut row =
+                HistoryRecord::translated_reading("sample".into(), "样本".into(), "fixture".into());
+            row.id = "test".into();
+            row.duration_ms = 29_000;
+            row.audio_path = Some("fixture.ogg".into());
+            s.browser.loading = Some(0);
+            s.browser.accept(PAGE, Ok(vec![row]));
+            cx.notify();
+        });
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            w.simulate_mouse_move(w.find("play-test").bounds().center(), cx);
+            w.render_frame(cx);
+            let before = w.find("play-test").bounds();
+            assert_eq!(before.size, gpui_kit::size(px(30.), px(30.)));
+            w.click("play-test", cx);
+            w.render_frame(cx);
+            assert_eq!(w.find("play-test").bounds(), before);
+            w.click("play-test", cx);
+        })
+        .unwrap();
+        let Ok(Event::Query(Request::Recording(_, token))) = rx.try_recv() else {
+            panic!("expected recording lookup")
+        };
+        assert!(token.is_cancelled());
     }
 }

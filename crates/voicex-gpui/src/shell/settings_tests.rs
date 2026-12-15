@@ -28,7 +28,7 @@ fn fixture() -> AppSettings {
     }
 }
 
-fn mount(
+pub(super) fn mount(
     cx: &mut TestAppContext,
     page: Page,
     settings: &AppSettings,
@@ -518,4 +518,58 @@ async fn recording_settings_dispatch_immediate_edits(cx: &mut TestAppContext) {
         rx.try_recv(),
         Ok(Event::Inputs(Action::Save(Edit::RecordingMinutes(30))))
     ));
+}
+
+#[gpui_kit::test]
+async fn overview_offers_only_missing_grants_then_a_manual_restart(cx: &mut TestAppContext) {
+    use crate::{
+        general::Action as General,
+        permissions::{PermissionKind, PermissionState::*, PermissionsSnapshot},
+    };
+    let (handle, shell, rx) = mount(cx, Page::Overview, &fixture());
+    let now = std::time::Instant::now();
+    let mut snapshot = PermissionsSnapshot {
+        platform: "windows",
+        microphone: Denied,
+        accessibility: NotApplicable,
+        input_monitoring: NotApplicable,
+        hotkey_listener_active: false,
+    };
+    shell.update(cx, |s, cx| {
+        s.general.observe(snapshot.clone(), now);
+        cx.notify();
+    });
+    click(cx, handle, "grant-microphone");
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Event::General(General::Permission(
+            PermissionKind::Microphone
+        )))
+    ));
+    snapshot.microphone = Granted;
+    shell.update(cx, |s, cx| {
+        s.general
+            .observe(snapshot, now + std::time::Duration::from_secs(5));
+        cx.notify();
+    });
+    click(cx, handle, "restart-lab");
+    assert!(matches!(rx.try_recv(), Ok(Event::Restart)));
+    assert!(rx.is_empty());
+}
+
+#[gpui_kit::test]
+async fn overlay_controls_live_under_input(cx: &mut TestAppContext) {
+    let (handle, _, rx) = mount(cx, Page::Input, &fixture());
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.resize(size(px(940.), px(2200.)));
+        w.render_frame(cx);
+    })
+    .unwrap();
+    click(cx, handle, "hud-transparent");
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Event::Inputs(Action::Save(Edit::HudTransparent(true))))
+    ));
+    click(cx, handle, "preview");
+    assert!(matches!(rx.try_recv(), Ok(Event::Preview)));
 }
