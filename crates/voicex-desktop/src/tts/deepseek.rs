@@ -217,6 +217,7 @@ mod tests {
         assert!(!slot.is_active());
     }
 
+    #[cfg(feature = "integration-tests")]
     async fn serve(events: Vec<Message>) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/", listener.local_addr().unwrap());
@@ -234,6 +235,7 @@ mod tests {
         url
     }
 
+    #[cfg(feature = "integration-tests")]
     #[tokio::test]
     async fn websocket_requires_successful_finish() {
         for (events, success) in [
@@ -276,6 +278,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "integration-tests")]
     #[tokio::test]
     async fn cancellation_interrupts_a_waiting_stream() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

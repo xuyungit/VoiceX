@@ -295,7 +295,7 @@ impl Transcript {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "integration-tests"))]
 mod tests {
     use super::*;
     use crate::asr::{AsrFailure, AsrFailureKind, AsrProviderType};

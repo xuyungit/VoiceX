@@ -176,7 +176,7 @@ async fn http_connect(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "integration-tests"))]
 mod tests {
     use super::*;
     use futures_util::{SinkExt, StreamExt};

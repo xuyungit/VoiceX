@@ -586,7 +586,9 @@ mod tests {
     use crate::asr::config::AsrConfig;
     use crate::asr::protocol::{AsrFailure, AsrFailureKind};
     use crate::asr::AsrProviderType;
+    #[cfg(feature = "integration-tests")]
     use tokio::net::TcpListener;
+    #[cfg(feature = "integration-tests")]
     use tokio_tungstenite::{accept_hdr_async, tungstenite::handshake::server::Response};
 
     #[test]
@@ -643,6 +645,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "integration-tests")]
     #[tokio::test]
     async fn soniox_local_mock_receives_fresh_auth_on_each_connection_and_no_key_in_start_frame() {
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -696,6 +699,7 @@ mod tests {
         .expect("local Soniox mock timed out");
     }
 
+    #[cfg(feature = "integration-tests")]
     #[tokio::test]
     async fn soniox_http_401_remains_a_non_retryable_connect_auth_failure() {
         tokio::time::timeout(Duration::from_secs(5), async {

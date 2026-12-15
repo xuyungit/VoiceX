@@ -35,7 +35,7 @@ unsafe extern "C" {
         callback: Callback,
         context: *mut Context,
     ) -> CFRunLoopSourceRef;
-    #[cfg(test)]
+    #[cfg(all(test, feature = "integration-tests"))]
     fn CFNetworkExecuteProxyAutoConfigurationScript(
         script: CFStringRef,
         target: CFURLRef,
@@ -188,7 +188,7 @@ unsafe fn parse_result(raw: CFArrayRef) -> Result<Settings, String> {
     Ok(settings)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "integration-tests"))]
 mod tests {
     use super::*;
     #[test]

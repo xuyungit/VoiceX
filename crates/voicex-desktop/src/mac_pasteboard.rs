@@ -189,7 +189,7 @@ pub(crate) fn write_if_unchanged(
     Ok((pasteboard.changeCount() == revision).then_some(revision))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "integration-tests"))]
 pub(crate) fn with_test_pasteboard(test: fn(&NSPasteboard)) {
     // AppKit can crash while updating its type cache during concurrent reads,
     // even when each test uses a separately named pasteboard.
@@ -208,6 +208,7 @@ mod tests {
 
     const BUDGET: usize = 32 * 1024 * 1024;
 
+    #[cfg(feature = "integration-tests")]
     #[test]
     fn empty_and_multi_item_snapshots_round_trip_in_order() {
         with_test_pasteboard(|board| {

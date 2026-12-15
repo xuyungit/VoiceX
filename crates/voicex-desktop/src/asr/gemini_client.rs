@@ -609,6 +609,7 @@ fn http_error(stage: &str, status: u16, body: &[u8]) -> AsrError {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "integration-tests")]
     #[tokio::test]
     async fn cancelling_after_upload_still_deletes_the_remote_file() {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};

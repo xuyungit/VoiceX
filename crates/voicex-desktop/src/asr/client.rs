@@ -24,11 +24,9 @@ impl From<AsrConfig> for VolcengineConfig {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::super::volcengine_stream::{
-        build_corpus_context, build_full_request_payload, gzip_compress,
-    };
+#[cfg(all(test, feature = "integration-tests"))]
+mod loopback {
+    use super::super::volcengine_stream::gzip_compress;
     use super::*;
     use crate::asr::AsrError;
     use futures_util::{SinkExt, StreamExt};
@@ -120,6 +118,12 @@ mod tests {
         .await
         .expect("ASR waited for the server to close")
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::volcengine_stream::{build_corpus_context, build_full_request_payload};
+    use super::*;
 
     #[test]
     fn test_build_corpus_context_merged() {

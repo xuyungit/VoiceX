@@ -1738,10 +1738,10 @@ mod tests {
         assert!(!typing_needs_pasteboard("单行文字，没有换行。"));
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "integration-tests"))]
     use crate::mac_pasteboard::with_test_pasteboard;
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "integration-tests"))]
     #[test]
     fn pasteboard_write_retains_its_own_revision_for_both_write_modes() {
         with_test_pasteboard(|pasteboard| {
@@ -1756,7 +1756,7 @@ mod tests {
         });
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "integration-tests"))]
     #[test]
     fn a_later_copy_of_identical_text_does_not_pass_write_verification() {
         with_test_pasteboard(|pasteboard| {
@@ -1777,7 +1777,7 @@ mod tests {
         });
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "integration-tests"))]
     #[test]
     fn a_copy_during_backup_prevents_a_stale_pasteboard_write() {
         with_test_pasteboard(|board| {
@@ -1791,7 +1791,7 @@ mod tests {
         });
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "integration-tests"))]
     #[test]
     fn aborted_paste_cleanup_restores_formats_but_preserves_a_newer_copy() {
         with_test_pasteboard(|pasteboard| {
@@ -1902,6 +1902,7 @@ mod tests {
             }
         }
 
+        #[cfg(feature = "integration-tests")]
         #[test]
         fn paste_rechecks_cancellation_and_new_copies_after_the_foreground_lookup() {
             with_test_pasteboard(|board| {

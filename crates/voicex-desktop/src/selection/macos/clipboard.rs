@@ -189,7 +189,7 @@ fn copy_with_command_flag(post: impl Fn(&CGEvent)) -> Result<(), SelectionError>
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "integration-tests"))]
 mod tests {
     use super::*;
     use crate::mac_pasteboard::with_test_pasteboard;
