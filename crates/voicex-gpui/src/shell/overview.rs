@@ -128,6 +128,7 @@ impl Shell {
             .gap(px(20.))
             .children(self.onboarding(cx));
         if let Some(settings) = &self.inputs.settings {
+            let synced = self.history.as_ref().is_some_and(|h| h.synced);
             let correction = settings.polish.enabled;
             let llm = if correction {
                 settings.polish.profiles[settings.polish.selected]
@@ -145,7 +146,12 @@ impl Shell {
                     .child(pill(cx, tr("热键"), self.inputs.label(), !self.hotkey))
                     .child(pill(cx, tr("ASR 服务"), settings.asr.route.title(), false))
                     .child(pill(cx, tr("AI 纠错"), llm, !correction))
-                    .child(pill(cx, tr("同步"), tr("关"), true)),
+                    .child(pill(
+                        cx,
+                        tr("同步"),
+                        tr(if synced { "开" } else { "关" }),
+                        !synced,
+                    )),
             );
         }
         if self.overview_view.open {

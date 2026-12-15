@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+use voicex_core::sync_v2::store::{self, OverviewScope};
 use voicex_core::{
     llm::{Polisher, Turn},
     local_asr::{Audio, Cancel, Recognizer},
@@ -22,6 +23,9 @@ pub enum Input {
     File(PathBuf),
 }
 pub enum Job {
+    Sync(crate::sync::Request),
+    ReloadSync,
+    Scope(OverviewScope),
     SetRecording(bool),
     AttachTargets,
     Refresh,
@@ -56,6 +60,8 @@ pub enum Job {
     Quit,
 }
 pub struct History {
+    pub scope: OverviewScope,
+    pub synced: bool,
     pub rows: Vec<HistoryRecord>,
     pub totals: UsageStats,
     pub weekly: Vec<voicex_core::storage::AppUsageStat>,
@@ -141,22 +147,25 @@ fn open_lab(root: &Path) -> anyhow::Result<Database> {
     }
     Ok(Database::open(&dir)?)
 }
-fn snapshot(db: &Database) -> anyhow::Result<History> {
+fn snapshot(db: &Database, scope: OverviewScope) -> anyhow::Result<History> {
     let rows = db.history_page(50, 0, "", HistoryRecordType::All, None)?;
     let device = db.get_or_create_device_id()?;
-    let totals = db.get_local_usage_stats(&device)?;
-    use voicex_core::{
-        storage::AppUsageRange,
-        sync_v2::store::{OverviewScope, get_app_usage_stats_scoped_in},
+    let synced = store::active_space_in(db.connection())?.is_some_and(|s| s.scope_config().enabled);
+    let totals = match scope {
+        OverviewScope::Local => db.get_local_usage_stats(&device)?,
+        OverviewScope::All => store::get_overview_usage_stats_in(db.connection(), &device, scope)?,
     };
+    use voicex_core::{storage::AppUsageRange, sync_v2::store::get_app_usage_stats_scoped_in};
     let weekly = get_app_usage_stats_scoped_in(
         db.connection(),
         &device,
-        OverviewScope::Local,
+        scope,
         AppUsageRange::Week,
         chrono::Local::now().date_naive(),
     )?;
     Ok(History {
+        scope,
+        synced,
         rows,
         totals,
         weekly,
@@ -183,7 +192,7 @@ pub fn prepare_polish_fixture(root: &Path, port: u16, translate: bool) -> anyhow
 
 pub fn verify_fixture(root: &Path, injected: bool) -> anyhow::Result<()> {
     let db = open_lab(root)?;
-    let history = snapshot(&db)?;
+    let history = snapshot(&db, OverviewScope::Local)?;
     let expected = std::env::var("LAB_EXPECT")?;
     anyhow::ensure!(
         !expected.is_empty()
@@ -279,10 +288,11 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                 "Could not load Lab settings · {error}"
             )));
         }
-        let refresh = || match db
+        let mut scope = OverviewScope::All;
+        let refresh = |scope| match db
             .as_ref()
             .map_err(|e| e.to_string())
-            .and_then(|db| snapshot(db).map_err(|e| e.to_string()))
+            .and_then(|db| snapshot(db, scope).map_err(|e| e.to_string()))
         {
             Ok(history) => send(Event::History(history)),
             Err(err) => send(Event::StorageError(err)),
@@ -294,7 +304,11 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                 Err(e) => send(Event::StorageError(e.to_string())),
             }
         }
-        refresh();
+        refresh(scope);
+        let mut sync_task: Option<(
+            tokio::sync::oneshot::Sender<()>,
+            std::thread::JoinHandle<()>,
+        )> = None;
         let mut engine: Option<Recognizer> = None;
         loop {
             let job = match rx.recv_timeout(Duration::from_secs(60)) {
@@ -308,8 +322,62 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                 Err(RecvTimeoutError::Disconnected) => break,
             };
             match job {
-                Job::Quit => break,
-                Job::Refresh => refresh(),
+                Job::Quit => {
+                    if let Some((cancel, task)) = sync_task {
+                        let _ = cancel.send(());
+                        let _ = task.join();
+                    }
+                    break;
+                }
+                Job::Sync(request) => {
+                    let root = root.clone();
+                    let notify = bus.clone();
+                    let (cancel, cancelled) = tokio::sync::oneshot::channel();
+                    // Only one action is in flight. Its connection is independent of recognition.
+                    match std::thread::Builder::new()
+                        .name("lab-sync".into())
+                        .spawn(move || {
+                            let result = (|| -> anyhow::Result<_> {
+                                let db = open_lab(&root)?;
+                                let runtime = tokio::runtime::Builder::new_current_thread()
+                                    .enable_all()
+                                    .build()?;
+                                let host = crate::machine::current_machine_fingerprint();
+                                runtime.block_on(async {
+                                    tokio::select! {
+                                        reply=crate::sync::execute(&db,&host,request)=>reply,
+                                        _=cancelled=>anyhow::bail!("Lab closing"),
+                                    }
+                                })
+                            })();
+                            let _ = notify.try_send(Event::SyncDone(
+                                result.map(Box::new).map_err(|e| e.to_string()),
+                            ));
+                        }) {
+                        Ok(task) => sync_task = Some((cancel, task)),
+                        Err(e) => send(Event::SyncDone(Err(e.to_string()))),
+                    }
+                }
+                Job::ReloadSync => {
+                    // Reload projected prompts/rules without consuming an unrelated UI save receipt.
+                    let result = db.as_ref().map_err(|e| e.to_string()).and_then(|db| {
+                        let mut current = db.get_settings().map_err(|e| e.to_string())?;
+                        current.localize_default_prompts();
+                        let view = inputs::Settings::load(&current, db)?;
+                        if let Some(engine) = &mut polisher {
+                            engine.update_rules(&current.replacement_rules);
+                        }
+                        prefs = Ok(current);
+                        Ok(Box::new(view))
+                    });
+                    send(Event::SyncSettings(result));
+                    refresh(scope);
+                }
+                Job::Scope(next) => {
+                    scope = next;
+                    refresh(scope);
+                }
+                Job::Refresh => refresh(scope),
                 Job::AttachTargets => {
                     if db.is_ok() {
                         match crate::storage::attach(&root.join("dictation"), &bus) {
@@ -396,7 +464,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                     let cleanup = retention && result.is_ok();
                     send(Event::InputSaved(result.map(Box::new)));
                     if cleanup {
-                        refresh();
+                        refresh(scope);
                     }
                 }
                 Job::Deliver(id, mut row, cancel) => {
@@ -475,7 +543,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                             .get_or_create_device_id()
                             .and_then(|id| db.record_tts_usage(&id, &delta))
                         {
-                            Ok(()) => refresh(),
+                            Ok(()) => refresh(scope),
                             Err(e) => send(Event::StorageError(tr_format!(
                                 "朗读统计未保存 · {e}",
                                 "Could not save reading statistics · {e}"
@@ -501,7 +569,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                         .map_err(|e| e.to_string())
                         .and_then(|db| db.persist_record(*row).map_err(|e| e.to_string()))
                     {
-                        Ok(_) => refresh(),
+                        Ok(_) => refresh(scope),
                         Err(e) => send(Event::StorageError(tr_format!(
                             "记录未保存，请先复制结果 · {e}",
                             "Could not save record. Copy the result first. {e}"
@@ -517,13 +585,13 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                         resolving || matches!(result, crate::library::Reply::Edited(_, Ok(())));
                     send(Event::Library(result));
                     if changed {
-                        refresh();
+                        refresh(scope);
                     }
                 }
                 Job::Delete(id) => {
                     if let Ok(db) = &db {
                         match db.delete_history_record(&id) {
-                            Ok(()) => refresh(),
+                            Ok(()) => refresh(scope),
                             Err(e) => send(Event::StorageError(e.to_string())),
                         }
                     }
@@ -1081,7 +1149,7 @@ mod tests {
         assert_eq!(input.injection, crate::injector::TextInjectionMode::Typing);
         assert_eq!(input.appearance, crate::theme::Appearance::Dark);
         assert_eq!(saved.llm_openai_api_key, initial.llm_openai_api_key);
-        let totals = snapshot(&db).unwrap().totals;
+        let totals = snapshot(&db, OverviewScope::Local).unwrap().totals;
         assert_eq!(totals.total_recording_count, 0);
         assert_eq!(
             (
@@ -1103,7 +1171,7 @@ mod tests {
         assert_eq!(saved.translation_enabled, initial.translation_enabled);
         assert_eq!(saved.max_recording_minutes, 30);
         assert_eq!(saved.dictionary_text, initial.dictionary_text);
-        assert!(snapshot(&db).unwrap().rows.is_empty());
+        assert!(snapshot(&db, OverviewScope::Local).unwrap().rows.is_empty());
     }
 
     // Drive the same worker and event queue as the window, including on
@@ -1167,7 +1235,7 @@ mod tests {
         let sentinel = root.path().join("voicex.db");
         std::fs::write(&sentinel, b"untouched").unwrap();
         let db = open_lab(root.path()).unwrap();
-        assert!(snapshot(&db).unwrap().rows.is_empty());
+        assert!(snapshot(&db, OverviewScope::Local).unwrap().rows.is_empty());
         db.set_hud_visual_style("classic").unwrap();
         db.close().unwrap();
         let db = open_lab(root.path()).unwrap();

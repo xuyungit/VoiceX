@@ -1,5 +1,8 @@
 //! Opt-in integration test. No application directory, production endpoint or OS device identity.
+#[path = "../voicex-gpui/src/sync.rs"]
+mod settings;
 use rusqlite::Connection;
+use settings::{Action, Outcome};
 use std::{net::SocketAddr, path::Path, time::Duration};
 use tokio::net::TcpListener;
 use voicex_core::{
@@ -9,7 +12,6 @@ use voicex_core::{
         credentials::CredentialStore,
         crypto::{decrypt_envelope, EnvelopeContext, MasterKey},
         engine::{self, SyncEngineError},
-        knowledge,
         store::{self, OverviewScope},
         transport::{SelfHostTransport, TransportError},
     },
@@ -58,10 +60,18 @@ impl Device {
         engine::get_status_snapshot_in(self.db.connection(), &self.creds, &self.id).unwrap()
     }
 
-    fn enable_dictionary(&self, space: &str) {
-        let tx = self.db.connection().unchecked_transaction().unwrap();
-        knowledge::set_enabled(&tx, space, SyncDomain::Dictionary, true).unwrap();
-        tx.commit().unwrap();
+    async fn command(&self, action: Action) -> Outcome {
+        let request = settings::Request {
+            space: self.status().space_id,
+            action,
+        };
+        let reply = settings::execute(&self.db, "synthetic-host", request)
+            .await
+            .unwrap();
+        assert_eq!(reply.sync_error, None);
+        assert_eq!(reply.status.device_id, self.id);
+        assert_eq!(reply.knowledge.space_id, reply.status.space_id);
+        reply.result.unwrap()
     }
 }
 
@@ -106,36 +116,40 @@ async fn round_trip() {
     let dir_b = tempfile::tempdir_in(root.path()).unwrap();
     let a = Device::open(dir_a.path());
     let b = Device::open(dir_b.path());
-    let pair = engine::pair_space(
-        |f| a.with_db(f),
-        &a.creds,
-        &http,
-        &url,
-        &code.pairing_code,
-        &a.id,
-        "Lab A",
-        None,
-        true,
-        true,
-    )
-    .await
-    .unwrap();
-    let invite = engine::create_device_invite(|f| a.with_db(f), &a.creds, &http, Some(5))
+    assert!(matches!(a.command(Action::Status).await, Outcome::Loaded));
+    let Outcome::Paired(Some(recovery_key)) = a
+        .command(Action::Pair {
+            setup: Some((url.clone(), String::new())),
+            code: code.pairing_code,
+            name: "Lab A".into(),
+            history: true,
+            edits: true,
+        })
         .await
-        .unwrap();
-    let joined = engine::join_space_with_invite(
-        |f| b.with_db(f),
-        &b.creds,
-        &http,
-        &invite.invite_code,
-        &b.id,
-        "Lab B",
-        false,
-        false,
-    )
-    .await
-    .unwrap();
-    assert_eq!(pair.space_id, joined.space_id);
+    else {
+        panic!("expected a new space")
+    };
+    let Outcome::Key(backup) = a.command(Action::Reveal).await else {
+        panic!()
+    };
+    assert!(backup == recovery_key);
+    assert!(matches!(
+        a.command(Action::Import).await,
+        Outcome::Imported(0)
+    ));
+    let pair = a.status();
+    let Outcome::Invite(invite) = a.command(Action::Invite).await else {
+        panic!()
+    };
+    b.command(Action::Pair {
+        setup: None,
+        code: invite.invite_code,
+        name: "Lab B".into(),
+        history: false,
+        edits: false,
+    })
+    .await;
+    assert_eq!(pair.space_id, b.status().space_id);
     assert_ne!(a.id, b.id);
 
     // No background worker. A commits offline, closes and reopens before its first push.
@@ -153,15 +167,21 @@ async fn round_trip() {
     assert_eq!(a.status().pending_ops_count, 0);
 
     // Inspect what the real server stored, independently of B's local projection.
-    let page = db::pull_envelopes(&pool, &pair.account_id, SyncDomain::History, 0, None)
-        .await
-        .unwrap();
+    let page = db::pull_envelopes(
+        &pool,
+        pair.account_id.as_deref().unwrap(),
+        SyncDomain::History,
+        0,
+        None,
+    )
+    .await
+    .unwrap();
     let [item] = page.items.as_slice() else {
         panic!("expected one encrypted history item")
     };
     let context = EnvelopeContext {
-        account_id: &pair.account_id,
-        space_id: &pair.space_id,
+        account_id: pair.account_id.as_deref().unwrap(),
+        space_id: pair.space_id.as_deref().unwrap(),
         domain: item.domain,
         object_id: &item.object_id,
         revision: item.revision,
@@ -169,7 +189,7 @@ async fn round_trip() {
     };
     let open = |key: &MasterKey| decrypt_envelope(key, context, &item.nonce, &item.ciphertext);
     assert!(open(&MasterKey::generate()).is_err());
-    let key = MasterKey::from_recovery_key(&pair.recovery_key).unwrap();
+    let key = MasterKey::from_recovery_key(&recovery_key).unwrap();
     let plaintext = String::from_utf8(open(&key).unwrap()).unwrap();
     assert!(plaintext.contains("合成听写"));
     assert!(!plaintext.contains("audioPath") && !plaintext.contains(".wav"));
@@ -183,7 +203,7 @@ async fn round_trip() {
         },
     )
     .unwrap();
-    b.sync(&http).await.unwrap();
+    b.command(Action::Sync).await;
     assert!(matches!(
         b.db.history_record(&id),
         Err(StorageError::NotFound(_))
@@ -196,16 +216,16 @@ async fn round_trip() {
         assert_eq!((stats.total_recording_count, stats.tts.read_count), (1, 1));
     }
 
-    let tx = b.db.connection().unchecked_transaction().unwrap();
-    store::update_sync_scope_tx(&tx, &pair.space_id, true, true).unwrap();
-    tx.commit().unwrap();
-    b.sync(&http).await.unwrap();
+    b.command(Action::Scope(true, true)).await;
+    b.command(Action::Knowledge(SyncDomain::Dictionary, true))
+        .await;
+    a.command(Action::Knowledge(SyncDomain::Dictionary, true))
+        .await;
     let remote = b.db.history_record(&id).unwrap();
     assert_eq!(remote.text, "合成听写");
     assert!(remote.audio_path.is_none() && audio.is_file());
     for (d, text) in [(&a, "编辑甲"), (&b, "编辑乙")] {
         edits::set_final_text_with_parents(d.db.connection(), &id, text, None).unwrap();
-        d.enable_dictionary(&pair.space_id);
     }
     let mut settings = a.db.get_settings().unwrap();
     settings.dictionary_text = "合成词条".into();
@@ -237,15 +257,83 @@ async fn round_trip() {
     ));
     assert!(!audio.exists());
 
-    let token = a.creds.get(&pair.space_id).unwrap().unwrap().device_token;
-    http.remove_device(&token, &b.id).await.unwrap();
+    // Two offline edits to one prompt. Choose the version from the exact set the UI saw.
+    use voicex_core::sync_v2::knowledge;
+    for d in [&a, &b] {
+        d.command(Action::Knowledge(SyncDomain::Prompts, true))
+            .await;
+    }
+    for (d, text) in [(&a, "自定义甲"), (&b, "自定义乙")] {
+        let mut settings = d.db.get_settings().unwrap();
+        settings.llm_prompt_template = text.into();
+        d.db.save_settings(&settings).unwrap();
+    }
+    a.command(Action::Sync).await;
+    b.command(Action::Sync).await;
+    let state = knowledge::status(b.db.connection()).unwrap();
+    let [conflict] = state.conflicts.as_slice() else {
+        panic!("missing prompt conflict")
+    };
+    let selected = conflict
+        .versions
+        .iter()
+        .find(|v| matches!(&v.value,Some(knowledge::Item::Prompt(text)) if text=="自定义乙"))
+        .unwrap();
+    b.command(Action::Resolve {
+        domain: conflict.domain,
+        key: conflict.key.clone(),
+        selected: selected.id.clone(),
+        expected: conflict.versions.iter().map(|v| v.id.clone()).collect(),
+    })
+    .await;
+    a.command(Action::Sync).await;
+    for d in [&a, &b] {
+        assert!(knowledge::status(d.db.connection())
+            .unwrap()
+            .conflicts
+            .is_empty());
+        assert_eq!(d.db.get_settings().unwrap().llm_prompt_template, "自定义乙");
+    }
+
+    a.command(Action::Remove(b.id.clone())).await;
     assert!(matches!(
         b.sync(&http).await,
         Err(SyncEngineError::Transport(TransportError::DeviceRevoked(_)))
     ));
     assert_eq!(b.status().status, "revoked");
     assert_eq!(a.sync(&http).await.unwrap().ops_pushed, 0);
+    a.command(Action::Disconnect).await;
+    assert!(!a.status().configured);
+    let code = db::create_pairing_code(&pool, &account.account_id, 5)
+        .await
+        .unwrap();
+    assert!(matches!(
+        a.command(Action::Pair {
+            setup: Some((url, recovery_key)),
+            code: code.pairing_code,
+            name: "Lab A".into(),
+            history: true,
+            edits: true,
+        })
+        .await,
+        Outcome::Paired(None)
+    ));
+    assert_eq!(a.status().space_id, pair.space_id);
     server.abort();
     let _ = server.await;
+    let reply = settings::execute(
+        &a.db,
+        "synthetic-host",
+        settings::Request {
+            space: pair.space_id,
+            action: Action::Scope(false, false),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(reply.reload && reply.sync_error.is_some());
+    assert!(
+        !reply.status.scope_history && !reply.status.scope_edits && reply.status.scope_sync_pending
+    );
     pool.close().await;
 }

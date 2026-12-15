@@ -24,3 +24,6 @@ mod stats_baseline;
 #[cfg(feature = "sync-v2")]
 #[path = "../../../../src-tauri/src/sync_v2/transport.rs"]
 pub mod transport;
+
+#[cfg(feature = "sync-v2")]
+pub mod controls;

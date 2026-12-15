@@ -563,7 +563,9 @@ impl Lab {
             }
             cx.refresh_windows();
         }
-        self.tray.settings_changed(settings.read.modes);
+        if let Some(tray) = &mut self.tray {
+            tray.settings_changed(settings.read.modes);
+        }
         if settings.appearance != self.shell.read(cx).inputs.appearance() {
             theme::apply_voicex_theme(
                 settings.appearance.resolve(cx.window_appearance()),
@@ -676,7 +678,7 @@ impl Lab {
         self.flush_settings(cx)?;
         if matches!(
             self.shell.read(cx).inputs.page,
-            Page::Polish | Page::Recognition | Page::Reading
+            Page::Polish | Page::Recognition | Page::Reading | Page::Sync
         ) {
             self.main.update(cx, |_, w, cx| {
                 self.shell.update(cx, |s, cx| s.hide_keys(w, cx));
@@ -750,7 +752,9 @@ impl Lab {
                     s.double_tap = None;
                     cx.notify();
                 });
-                if page == Page::Input {
+                if page == Page::Sync {
+                    let _ = self.bus.try_send(Event::Sync(crate::sync::Action::Status));
+                } else if page == Page::Input {
                     self.refresh_devices(cx);
                     crate::audio::output_mute::refresh();
                 } else if page == Page::Reading {

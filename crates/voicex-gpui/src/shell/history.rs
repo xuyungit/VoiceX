@@ -214,9 +214,10 @@ impl Shell {
             self.browser
                 .search(&self.bus, self.browser.reset_scroll, false);
         } else if self.inputs.page == Page::Overview && self.overview_view.open {
-            let _ = self
-                .bus
-                .try_send(Event::Query(Request::Stats(self.overview_view.range)));
+            let _ = self.bus.try_send(Event::Query(Request::Stats(
+                self.overview_view.range,
+                self.overview_scope(),
+            )));
         }
     }
 
@@ -274,7 +275,9 @@ impl Shell {
                     }
                 }
             }
-            Reply::Stats(range, result) if self.overview_view.range == range => {
+            Reply::Stats(range, scope, result)
+                if self.overview_view.range == range && self.overview_scope() == scope =>
+            {
                 self.overview_view.data = Some(result);
             }
             _ => return,

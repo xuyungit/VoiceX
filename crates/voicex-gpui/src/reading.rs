@@ -677,7 +677,9 @@ impl Lab {
             backend,
             jobs: jobs.clone(),
         }))?;
-        self.tray.reading_changed(true);
+        if let Some(tray) = &mut self.tray {
+            tray.reading_changed(true);
+        }
         self.later(HUD_POLL.as_millis() as u64, Event::ReadTick(id), cx);
         Ok(())
     }
@@ -686,7 +688,9 @@ impl Lab {
         let Some(reader) = self.reader.take() else {
             return Ok(());
         };
-        self.tray.reading_changed(false);
+        if let Some(tray) = &mut self.tray {
+            tray.reading_changed(false);
+        }
         if let Some(delta) = reader.finish() {
             self.record_reading(delta)?;
         }

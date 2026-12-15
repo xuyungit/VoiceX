@@ -1,6 +1,8 @@
 //! VoiceX Sync v2 core modules (pure logic, crypto, merge, scope, and future
 //! storage/transport/engine integration).
 
+#[path = "../../../crates/voicex-core/src/sync_v2/controls.rs"]
+pub mod controls;
 pub mod credentials;
 pub mod crypto;
 #[path = "../../../crates/voicex-core/src/sync_v2/cycle.rs"]

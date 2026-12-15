@@ -152,7 +152,8 @@ impl Secret {
 }
 
 impl Shell {
-    pub(crate) fn hide_keys(&self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn hide_keys(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.sync.hide(w, cx);
         if let Some(f) = &self.asr_form {
             f.hide_keys(w, cx);
         }

@@ -8,14 +8,21 @@ publish = false
 name = "loopback"
 path = "loopback.rs"
 
+[[bin]]
+name = "voicex-sync-lab"
+path = "server.rs"
+
+[dependencies]
+anyhow = "1"
+axum = "0.7"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "net", "rt", "time", "signal"] }
+voicex-sync-server = { path = "../../sync-server" }
+
 [dev-dependencies]
 reqwest = { version = "0.13", default-features = false }
-axum = "0.7"
 rusqlite = "0.43"
-tempfile = "3"
-tokio = { version = "1", features = ["macros", "net", "rt", "time"] }
 voicex-core = { path = "../voicex-core", features = ["sync-v2"] }
-voicex-sync-server = { path = "../../sync-server" }
 voicex-sync-protocol = { path = "../../sync-protocol" }
 
 [profile.dev]

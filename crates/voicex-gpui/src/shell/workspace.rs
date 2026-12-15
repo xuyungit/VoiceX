@@ -19,6 +19,7 @@ pub enum Page {
     Polish,
     Input,
     Reading,
+    Sync,
     About,
     Lab,
 }
@@ -39,6 +40,7 @@ impl Page {
             Self::Polish => "LLM",
             Self::Input => tr("输入"),
             Self::Reading => tr("朗读"),
+            Self::Sync => tr("同步"),
             Self::About => tr("关于"),
             Self::Lab => tr("听写测试"),
         }
@@ -313,7 +315,7 @@ impl Shell {
                     .child(item(Page::Polish, icons::BRAIN))
                     .child(item(Page::Input, icons::KEYBOARD))
                     .child(item(Page::Reading, icons::SPEAKER))
-                    .child(self.nav_item(tr("同步"), None, icons::SYNC, cx))
+                    .child(item(Page::Sync, icons::SYNC))
                     .child(item(Page::Rules, icons::WAND))
                     .child(
                         div()
@@ -493,6 +495,7 @@ impl Shell {
             Page::Overview => self.overview(cx),
             Page::History => self.history_panel(w, cx),
             Page::General => self.general(cx),
+            Page::Sync => self.sync_page(locked, w, cx),
             Page::About => self.about(cx),
             Page::Lab => self.lab(cx),
             _ if self.inputs.settings.is_none() => hint(cx, tr("正在读取设置…")),

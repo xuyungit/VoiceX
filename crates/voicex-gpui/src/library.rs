@@ -70,7 +70,7 @@ pub enum Request {
     OpenFolder,
     Recording(String, CancelToken),
     Detail(u64, String, Option<Resolution>),
-    Stats(AppUsageRange),
+    Stats(AppUsageRange, OverviewScope),
     Edit {
         id: String,
         text: String,
@@ -87,7 +87,7 @@ pub enum Reply {
     PlaybackEnded(CancelToken, Result<(), String>),
     Detail(u64, Result<Box<Detail>, String>),
     Opened(Result<(SearchReaders, Vec<AppUsageStat>), String>),
-    Stats(AppUsageRange, Result<Box<Insights>, String>),
+    Stats(AppUsageRange, OverviewScope, Result<Box<Insights>, String>),
     Edited(String, Result<(), String>),
     Rows(u64, usize, Result<Vec<HistoryRecord>, String>),
     Count(u64, Result<u32, String>),
@@ -110,20 +110,18 @@ fn open(db: &Database) -> anyhow::Result<(SearchReaders, Vec<AppUsageStat>)> {
     Ok((SearchReaders::open(Path::new(path))?, apps))
 }
 
-fn stats(db: &Database, range: AppUsageRange) -> anyhow::Result<Box<Insights>> {
+fn stats(
+    db: &Database,
+    range: AppUsageRange,
+    scope: OverviewScope,
+) -> anyhow::Result<Box<Insights>> {
     let today = Local::now().date_naive();
     let id = db.get_or_create_device_id()?;
     let conn = db.connection();
     Ok(Box::new(Insights {
-        activity: store::get_daily_activity_scoped_in(conn, &id, OverviewScope::Local, today)?,
-        apps: store::get_app_usage_stats_scoped_in(conn, &id, OverviewScope::Local, range, today)?,
-        models: store::get_model_usage_stats_scoped_in(
-            conn,
-            &id,
-            OverviewScope::Local,
-            range,
-            today,
-        )?,
+        activity: store::get_daily_activity_scoped_in(conn, &id, scope, today)?,
+        apps: store::get_app_usage_stats_scoped_in(conn, &id, scope, range, today)?,
+        models: store::get_model_usage_stats_scoped_in(conn, &id, scope, range, today)?,
     }))
 }
 
@@ -176,9 +174,10 @@ impl Request {
                 }),
             ),
             Self::Open => Reply::Opened(db.and_then(|db| open(db).map_err(|e| e.to_string()))),
-            Self::Stats(range) => Reply::Stats(
+            Self::Stats(range, scope) => Reply::Stats(
                 range,
-                db.and_then(|db| stats(db, range).map_err(|e| e.to_string())),
+                scope,
+                db.and_then(|db| stats(db, range, scope).map_err(|e| e.to_string())),
             ),
             Self::Edit { id, text, parents } => {
                 let result = db.and_then(|db| {
@@ -495,7 +494,7 @@ mod tests {
                 .unwrap(),
             1
         );
-        let before = stats(&db, AppUsageRange::All).unwrap();
+        let before = stats(&db, AppUsageRange::All, OverviewScope::Local).unwrap();
         assert_eq!(before.activity.days.last().unwrap().usage_count, 61);
         assert_eq!(before.models.asr_models[0].usage_count, 61);
         db.delete_history_record(&key).unwrap();
@@ -504,7 +503,7 @@ mod tests {
                 .unwrap(),
             0
         );
-        let after = stats(&db, AppUsageRange::All).unwrap();
+        let after = stats(&db, AppUsageRange::All, OverviewScope::Local).unwrap();
         assert_eq!(after.activity, before.activity);
         assert_eq!(after.apps, before.apps);
         assert_eq!(after.models, before.models);

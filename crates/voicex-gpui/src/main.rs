@@ -81,6 +81,8 @@ mod polish;
 mod post_edit;
 mod post_edit_host;
 use voicex_core::sync_v2;
+#[path = "../../../src-tauri/src/sync_v2/machine.rs"]
+mod machine;
 mod reading;
 mod replay;
 #[path = "../../../src-tauri/src/selection/mod.rs"]
@@ -88,6 +90,7 @@ mod replay;
 mod selection;
 mod session;
 mod shell;
+mod sync;
 mod theme;
 mod trace;
 mod tray;
@@ -128,6 +131,11 @@ use voicex_core::{
 type Bus = async_channel::Sender<Event>;
 
 enum Event {
+    Sync(sync::Action),
+    SyncMode(usize),
+    Scope(voicex_core::sync_v2::store::OverviewScope),
+    SyncDone(Result<Box<sync::Reply>, String>),
+    SyncSettings(Result<Box<inputs::Settings>, String>),
     RefreshHistory,
     HistoryTask(history_task::Request),
     ObservationChanged,
@@ -199,7 +207,7 @@ enum Event {
 }
 
 struct Lab {
-    tray: tray::Tray,
+    tray: Option<tray::Tray>,
     main: AnyWindowHandle,
     shell: Entity<Shell>,
     hud: WindowHandle<HudView>,
@@ -688,6 +696,37 @@ impl Lab {
                 });
                 w.refresh();
             })?,
+            Event::Scope(scope) => {
+                if let Some(jobs) = &self.jobs {
+                    jobs.send(Job::Scope(scope))?;
+                }
+            }
+            Event::SyncMode(mode) => self.shell.update(cx, |s, cx| s.sync_mode(mode, cx)),
+            Event::Sync(action) => {
+                if let Some(jobs) = &self.jobs
+                    && let Some(request) = self.shell.update(cx, |s, cx| s.start_sync(action, cx))
+                {
+                    jobs.send(Job::Sync(request))?;
+                }
+            }
+            Event::SyncDone(result) => {
+                if result.as_ref().is_ok_and(|r| r.reload)
+                    && let Some(jobs) = &self.jobs
+                {
+                    jobs.send(Job::ReloadSync)?;
+                }
+                self.shell.update(cx, |s, cx| s.sync_done(result, cx));
+            }
+            Event::SyncSettings(result) => match result {
+                Ok(settings) => self.shell.update(cx, |s, cx| {
+                    s.leave_form(shell::Page::Dictionary);
+                    s.leave_form(shell::Page::Rules);
+                    s.inputs.settings = Some(*settings);
+                    s.refresh_detail(cx);
+                    cx.notify();
+                }),
+                Err(e) => self.status(e, cx),
+            },
             Event::General(action) => self.general_action(action, cx),
             Event::Inputs(action) => self.input_action(action, cx)?,
             Event::OutputMute(status) => self.shell.update(cx, |s, cx| {
@@ -735,7 +774,11 @@ impl Lab {
             Event::ReadSelection(kind, target) => self.toggle_reading(kind, target, cx)?,
             Event::StopReading if self.reader.is_some() => self.stop(id, cx)?,
             #[cfg(windows)]
-            Event::TaskbarTheme(light) => self.tray.refresh_icon(light),
+            Event::TaskbarTheme(light) => {
+                if let Some(tray) = &mut self.tray {
+                    tray.refresh_icon(light)
+                }
+            }
             Event::ReadStarted(seq, started) => self.read_tick(seq, Some(started), cx)?,
             Event::ReadTick(seq) if self.session.accepts(seq) => self.read_tick(seq, None, cx)?,
             Event::Press(at)
@@ -1354,7 +1397,13 @@ fn main() -> anyhow::Result<()> {
         #[cfg(not(feature = "settings-ui-tests"))]
         anyhow::bail!("--tray-test requires --features settings-ui-tests");
     }
-    let (log, lab_dir) = trace::init(args == ["--restart-lab"])?;
+    let sync_lab = args.iter().any(|arg| arg == "--sync-lab");
+    anyhow::ensure!(!sync_lab || args.len() == 1, "Run --sync-lab on its own");
+    let sandbox = sync_lab.then(tempfile::tempdir).transpose()?;
+    let (log, lab_dir) = trace::init(
+        args == ["--restart-lab"],
+        sandbox.as_ref().map(|d| d.path()),
+    )?;
     if args == ["--check-package"] {
         // Exercise the packaged binary without entering the desktop event loop.
         let result = dictation::check_package();
@@ -1419,7 +1468,7 @@ fn main() -> anyhow::Result<()> {
             || (testing && hidden && std::env::var_os("LAB_TEST_POLISH_PORT").is_some()),
         "双击试验需要隐藏的测试实例和本地模拟服务"
     );
-    let auto_hotkeys = interactive && (!testing || (input_test && !double_tap_test));
+    let auto_hotkeys = interactive && !sync_lab && (!testing || (input_test && !double_tap_test));
     let test_dir = testing.then(tempfile::tempdir).transpose()?;
     if let Some(dir) = &test_dir
         && let Some(port) = std::env::var_os("LAB_TEST_POLISH_PORT")
@@ -1468,6 +1517,8 @@ fn main() -> anyhow::Result<()> {
     app.on_reopen(move |_| {
         let _ = reopen.try_send(Event::Show);
     });
+    let mut log = Some(log);
+    let sandbox_log = if sync_lab { log.take() } else { None };
     app.run(move |cx| {
         gpui_kit::init(cx);
         i18n::apply("system");
@@ -1521,6 +1572,10 @@ fn main() -> anyhow::Result<()> {
                 platform::window::fit_to_work_area(w, cx);
                 let closing = tx.clone();
                 w.on_window_should_close(cx, move |w, _| {
+                    if sync_lab {
+                        let _ = closing.try_send(Event::Quit);
+                        return false;
+                    }
                     let _ = closing.try_send(Event::Inputs(inputs::Action::Blur));
                     platform::window::hide_window_to_tray(w);
                     false
@@ -1542,6 +1597,7 @@ fn main() -> anyhow::Result<()> {
                                     shell::Page::Polish
                                         | shell::Page::Recognition
                                         | shell::Page::Rules
+                                        | shell::Page::Sync
                                 ))
                         {
                             let _ = s.bus.try_send(Event::Inputs(inputs::Action::Blur));
@@ -1556,7 +1612,9 @@ fn main() -> anyhow::Result<()> {
                         })
                         .detach();
                     }
-                    Shell::new(tx, live, interactive)
+                    let mut shell = Shell::new(tx, live, interactive);
+                    shell.sync_sandbox = sync_lab;
+                    shell
                 })
             },
         );
@@ -1570,9 +1628,11 @@ fn main() -> anyhow::Result<()> {
                 if !manual && !hidden {
                     main.update(cx, |_, w, _| platform::macos::order_front_regardless(w))?;
                 }
-                let tray = tray::install(bus.clone(), interactive && !testing)?;
+                let tray = (!sync_lab)
+                    .then(|| tray::install(bus.clone(), interactive && !testing))
+                    .transpose()?;
                 #[cfg(windows)]
-                if interactive && !testing {
+                if interactive && !testing && !sync_lab {
                     foreground_app::track_user_foreground();
                     tray::watch_taskbar_theme(bus.clone());
                 }
@@ -1612,7 +1672,10 @@ fn main() -> anyhow::Result<()> {
                         .map_err(anyhow::Error::msg)?;
                 }
                 let jobs = interactive.then(|| dictation::worker(bus.clone(), root, resources));
-                if let Some(jobs) = &jobs {
+                if sync_lab {
+                    let _ =
+                        bus.try_send(Event::Inputs(inputs::Action::Navigate(shell::Page::Sync)));
+                } else if let Some(jobs) = &jobs {
                     jobs.send(Job::AttachTargets)?;
                 }
                 let keys = bus.clone();
@@ -1718,7 +1781,7 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             asr::transcribe_local_client::shutdown_before_exit();
-            if matches!(result, Ok(true)) {
+            if !sync_lab && matches!(result, Ok(true)) {
                 if let Err(e) = std::env::current_exe().and_then(|path| {
                     std::process::Command::new(path)
                         .arg("--restart-lab")
@@ -1729,11 +1792,20 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             trace::mark(0, "exit");
+            if let (Some(log), Some(dir)) = (sandbox_log, sandbox) {
+                trace::finish();
+                log.join().unwrap();
+                if let Err(e) = dir.close() {
+                    eprintln!("Temporary sync profile cleanup failed: {e}");
+                }
+            }
             cx.update(|cx| cx.quit());
         })
         .detach();
     });
-    trace::finish();
-    log.join().unwrap();
+    if let Some(log) = log {
+        trace::finish();
+        log.join().unwrap();
+    }
     Ok(())
 }

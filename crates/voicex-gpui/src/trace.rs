@@ -15,12 +15,16 @@ pub fn current_file() -> Option<&'static std::path::Path> {
 static START: OnceLock<Instant> = OnceLock::new();
 static TX: OnceLock<mpsc::Sender<String>> = OnceLock::new();
 
-pub fn init(restarting: bool) -> anyhow::Result<(std::thread::JoinHandle<()>, std::path::PathBuf)> {
+pub fn init(
+    restarting: bool,
+    temporary_base: Option<&std::path::Path>,
+) -> anyhow::Result<(std::thread::JoinHandle<()>, std::path::PathBuf)> {
     START.set(Instant::now()).unwrap();
     #[cfg(target_os = "macos")]
     let base = std::path::PathBuf::from(std::env::var("HOME")?).join("Library/Application Support");
     #[cfg(windows)]
     let base = std::path::PathBuf::from(std::env::var("LOCALAPPDATA")?);
+    let base = temporary_base.unwrap_or(&base);
     let dir = base.join("com.voicex.gpui-lab");
     fs::create_dir_all(&dir)?;
     anyhow::ensure!(
@@ -68,7 +72,7 @@ pub fn init(restarting: bool) -> anyhow::Result<(std::thread::JoinHandle<()>, st
             std::env::consts::ARCH
         ),
     );
-    mark(0, "root <appdata>/com.voicex.gpui-lab sync=off db=lab-only");
+    mark(0, "sync=manual-loopback db=lab-only");
     Ok((join, dir))
 }
 pub fn mark(id: u64, what: impl std::fmt::Display) {

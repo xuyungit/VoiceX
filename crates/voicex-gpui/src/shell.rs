@@ -20,6 +20,7 @@ use voicex_core::{
 };
 mod about;
 mod autosave;
+mod sync_page;
 mod targets;
 pub(crate) use targets::AppImages;
 mod detail;
@@ -47,6 +48,8 @@ mod voices;
 mod workspace;
 pub use workspace::Page;
 pub struct Shell {
+    pub(crate) sync_sandbox: bool,
+    sync: sync_page::Panel,
     pub recent_apps: Vec<crate::foreground_app::RecentTargetApp>,
     dictionary: Option<dictionary::Form>,
     rules: Option<rules::Form>,
@@ -78,6 +81,8 @@ impl Shell {
     pub fn new(bus: Bus, live: bool, interactive: bool) -> Self {
         Self {
             recent_apps: vec![],
+            sync_sandbox: false,
+            sync: Default::default(),
             general: Default::default(),
             inputs: Default::default(),
             dictionary: None,

@@ -1,0 +1,280 @@
+//! Settings actions for the isolated Lab. This module has no GPUI dependency so
+//! the loopback suite can drive the same commands against a real server.
+use anyhow::{Result, bail, ensure};
+use std::net::SocketAddrV4;
+use voicex_core::{
+    storage::{Database, StorageError},
+    sync_v2::{
+        controls,
+        credentials::CredentialStore,
+        crypto::{MasterKey, decode_sync_invite},
+        device,
+        engine::{self, DeviceInviteResult, SyncV2StatusSnapshot},
+        knowledge, store,
+        transport::SelfHostTransport,
+    },
+};
+use voicex_sync_protocol::SyncDomain;
+
+#[derive(Clone)]
+pub enum Action {
+    Status,
+    Pair {
+        setup: Option<(String, String)>,
+        code: String,
+        name: String,
+        history: bool,
+        edits: bool,
+    },
+    Sync,
+    Invite,
+    Reveal,
+    Scope(bool, bool),
+    Import,
+    Knowledge(SyncDomain, bool),
+    Resolve {
+        domain: SyncDomain,
+        key: String,
+        selected: String,
+        expected: Vec<String>,
+    },
+    Remove(String),
+    Disconnect,
+}
+
+pub struct Request {
+    pub space: Option<String>,
+    pub action: Action,
+}
+
+pub enum Outcome {
+    Loaded,
+    Paired(Option<String>),
+    Synced,
+    Imported(usize),
+    Invite(DeviceInviteResult),
+    Key(String),
+    Removed,
+    Disconnected,
+}
+
+pub struct Reply {
+    pub status: SyncV2StatusSnapshot,
+    pub knowledge: knowledge::Status,
+    pub result: Result<Outcome, String>,
+    pub sync_error: Option<String>,
+    pub reload: bool,
+}
+
+pub const LOOPBACK_ONLY: &str = "Lab only accepts http://127.0.0.1:PORT";
+
+fn transport(url: &str) -> Result<SelfHostTransport> {
+    let Some(address) = url
+        .strip_prefix("http://")
+        .and_then(|s| s.trim_end_matches('/').parse::<SocketAddrV4>().ok())
+        .filter(|s| *s.ip() == std::net::Ipv4Addr::LOCALHOST && s.port() != 0)
+    else {
+        bail!(LOOPBACK_ONLY)
+    };
+    Ok(SelfHostTransport::with_client_builder(
+        &format!("http://{address}"),
+        || {
+            reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+        },
+    )?)
+}
+
+pub async fn execute(db: &Database, fingerprint: &str, request: Request) -> Result<Reply> {
+    let dir = db
+        .recordings_dir()
+        .parent()
+        .expect("database owns recordings directory");
+    let identity = device::reconcile_startup_device_identity_in(db.connection(), dir, fingerprint)?;
+    let creds = CredentialStore::in_data_dir(dir);
+    let client = Client {
+        db,
+        creds,
+        id: identity.device_id,
+    };
+    let reload = !matches!(
+        request.action,
+        Action::Status | Action::Reveal | Action::Invite
+    );
+    let result = client.apply(request).await;
+    // A committed pairing (including a new recovery key) or scope must remain
+    // visible when the following transfer fails.
+    let sync_error = if matches!(
+        result,
+        Ok(Outcome::Paired(_) | Outcome::Synced | Outcome::Imported(_))
+    ) {
+        client.sync().await.err().map(|e| e.to_string())
+    } else {
+        None
+    };
+    Ok(Reply {
+        status: engine::get_status_snapshot_in(db.connection(), &client.creds, &client.id)?,
+        knowledge: knowledge::status(db.connection())?,
+        result: result.map_err(|e| e.to_string()),
+        sync_error,
+        reload,
+    })
+}
+
+struct Client<'a> {
+    db: &'a Database,
+    creds: CredentialStore,
+    id: String,
+}
+
+impl Client<'_> {
+    fn with_db(
+        &self,
+        op: &dyn Fn(&rusqlite::Connection) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        op(self.db.connection())
+    }
+
+    async fn sync(&self) -> Result<()> {
+        let space = store::active_space_in(self.db.connection())?
+            .ok_or_else(|| anyhow::anyhow!("No active sync space"))?;
+        let http = transport(&space.server_url)?;
+        let retention = self.db.get_settings()?.text_retention_days;
+        engine::sync_once(
+            |f| self.with_db(f),
+            &self.creds,
+            &http,
+            retention,
+            self.db.recordings_dir(),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn apply(&self, request: Request) -> Result<Outcome> {
+        use Action::*;
+        if matches!(request.action, Status) {
+            return Ok(Outcome::Loaded);
+        }
+        let conn = self.db.connection();
+        let active = store::active_space_in(conn)?.filter(|s| s.scope_config().enabled);
+        if let Pair {
+            setup,
+            code,
+            name,
+            history,
+            edits,
+        } = request.action
+        {
+            ensure!(active.is_none(), "This device is already paired");
+            let code = code.trim();
+            let name = name.trim();
+            ensure!(!name.is_empty() && !code.is_empty(), "Missing sync details");
+            let paired = if let Some((server, key)) = setup {
+                let server = server.trim();
+                let http = transport(server)?;
+                let key = key.trim();
+                if !key.is_empty() {
+                    MasterKey::from_recovery_key(key)?;
+                }
+                engine::pair_space(
+                    |f| self.with_db(f),
+                    &self.creds,
+                    &http,
+                    server,
+                    code,
+                    &self.id,
+                    name,
+                    (!key.is_empty()).then_some(key),
+                    history,
+                    history && edits,
+                )
+                .await?
+            } else {
+                let invite = decode_sync_invite(code)?;
+                let http = transport(&invite.server_url)?;
+                engine::join_space_with_invite(
+                    |f| self.with_db(f),
+                    &self.creds,
+                    &http,
+                    code,
+                    &self.id,
+                    name,
+                    history,
+                    history && edits,
+                )
+                .await?
+            };
+            return Ok(Outcome::Paired(
+                paired
+                    .generated_new_recovery_key
+                    .then_some(paired.recovery_key),
+            ));
+        }
+        let space = active
+            .filter(|s| request.space.as_ref() == Some(&s.space_id) && s.device_id == self.id)
+            .ok_or_else(|| anyhow::anyhow!("Active sync space changed"))?;
+        let id = &space.space_id;
+        let credentials = || {
+            self.creds
+                .get(id)?
+                .ok_or_else(|| anyhow::anyhow!("Missing local sync credentials"))
+        };
+        match request.action {
+            Scope(history, edits) => {
+                controls::update_scope(conn, id, history, edits)?;
+            }
+            Knowledge(domain, enabled) => controls::mutate_knowledge(conn, id, domain, |tx| {
+                knowledge::set_enabled(tx, id, domain, enabled)
+            })?,
+            Resolve {
+                domain,
+                key,
+                selected,
+                expected,
+            } => controls::mutate_knowledge(conn, id, domain, |tx| {
+                knowledge::resolve(tx, id, domain, key, &selected, expected)
+            })?,
+            Import => return Ok(Outcome::Imported(engine::import_existing_edits_in(conn)?)),
+            Reveal => return Ok(Outcome::Key(credentials()?.recovery_key)),
+            Invite => {
+                let http = transport(&space.server_url)?;
+                return Ok(Outcome::Invite(
+                    engine::create_device_invite(|f| self.with_db(f), &self.creds, &http, None)
+                        .await?,
+                ));
+            }
+            Remove(device) => {
+                ensure!(device != self.id, "Use disconnect on this device");
+                transport(&space.server_url)?
+                    .remove_device(&credentials()?.device_token, &device)
+                    .await?;
+                controls::record_removal(conn, id, &device)?;
+                return Ok(Outcome::Removed);
+            }
+            Disconnect => {
+                controls::disconnect(conn, id)?;
+                return Ok(Outcome::Disconnected);
+            }
+            Sync => {}
+            Status | Pair { .. } => unreachable!(),
+        }
+        Ok(Outcome::Synced)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn sync_lab_rejects_remote_or_ambiguous_endpoints() {
+        for url in [
+            "https://example.invalid",
+            "http://127.0.0.1:9000@host",
+            "http://localhost:9000",
+            "http://127.0.0.1:8000/proxy",
+        ] {
+            assert!(super::transport(url).is_err());
+        }
+    }
+}

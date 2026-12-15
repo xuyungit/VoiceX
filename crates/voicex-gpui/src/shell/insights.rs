@@ -7,6 +7,7 @@ use crate::i18n::tr;
 use crate::library::Insights;
 use chrono::{Datelike, Duration, NaiveDate};
 use voicex_core::storage::{AppUsageRange, DailyActivityResponse};
+use voicex_core::sync_v2::store::OverviewScope;
 
 const RANGES: [AppUsageRange; 4] = [
     AppUsageRange::Today,
@@ -341,14 +342,31 @@ impl Shell {
             cx,
         )
     }
+    pub(super) fn overview_scope(&self) -> OverviewScope {
+        self.history.as_ref().map(|h| h.scope).unwrap_or_default()
+    }
     pub(super) fn overview_tabs(&self, cx: &App) -> Div {
-        line().child(hint(cx, tr("仅本机"))).child(self.compact(
-            "overview-tab",
-            [tr("核心概览"), tr("活动与应用")],
-            self.overview_view.open as usize,
-            |i| Event::View(View::Overview(i == 1)),
-            cx,
-        ))
+        line()
+            .child(self.compact(
+                "overview-scope",
+                [tr("全部设备"), tr("仅本机")],
+                usize::from(self.overview_scope() == OverviewScope::Local),
+                |i| {
+                    Event::Scope(if i == 1 {
+                        OverviewScope::Local
+                    } else {
+                        OverviewScope::All
+                    })
+                },
+                cx,
+            ))
+            .child(self.compact(
+                "overview-tab",
+                [tr("核心概览"), tr("活动与应用")],
+                self.overview_view.open as usize,
+                |i| Event::View(View::Overview(i == 1)),
+                cx,
+            ))
     }
 
     pub(super) fn insights(&self, cx: &App) -> Div {

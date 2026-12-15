@@ -2,6 +2,7 @@
 //! toggles, manual sync, existing-edits import, and edit conflict resolution).
 
 use crate::storage;
+use crate::sync_v2::controls;
 use crate::sync_v2::credentials::current_machine_fingerprint;
 use crate::sync_v2::crypto::decode_sync_invite;
 use crate::sync_v2::engine::{
@@ -11,7 +12,7 @@ use crate::sync_v2::engine::{
 };
 use crate::sync_v2::store::{
     ack_sync_scope_version_tx, active_space_in, list_edit_conflict_alternatives_in,
-    update_sync_scope_tx, EditConflictAlternative,
+    EditConflictAlternative,
 };
 use crate::sync_v2::transport::{SelfHostTransport, SyncTransport, TransportError};
 use tauri::{AppHandle, Emitter, State};
@@ -161,23 +162,8 @@ pub async fn sync_v2_update_scope(
     let effective_edits = sync_history && sync_edits;
     let space_id = space.space_id.clone();
     let new_scope_version = tauri::async_runtime::spawn_blocking(move || {
-        storage::with_db(|conn| {
-            let tx = conn
-                .unchecked_transaction()
-                .map_err(|e| storage::StorageError::QueryFailed(e.to_string()))?;
-            update_sync_scope_tx(&tx, &space_id, sync_history, effective_edits)?;
-            let ver: i64 = tx
-                .query_row(
-                    "SELECT scope_version FROM sync_spaces WHERE space_id = ?1",
-                    rusqlite::params![space_id],
-                    |r| r.get(0),
-                )
-                .map_err(|e| storage::StorageError::QueryFailed(e.to_string()))?;
-            tx.commit()
-                .map_err(|e| storage::StorageError::QueryFailed(e.to_string()))?;
-            Ok(ver)
-        })
-        .map_err(|e| e.to_string())
+        storage::with_db(|conn| controls::update_scope(conn, &space_id, sync_history, effective_edits))
+            .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -345,16 +331,8 @@ pub async fn sync_v2_remove_device(
             _ => e.to_string(),
         })?;
     // Cache the acknowledged removal even if the next full sync is rate limited.
-    storage::with_db(|conn| {
-        conn.execute(
-            "UPDATE sync_devices SET revoked_at=COALESCE(revoked_at, ?3), updated_at=?3
-                      WHERE space_id=?1 AND device_id=?2",
-            rusqlite::params![space_id, device_id, chrono::Utc::now().to_rfc3339()],
-        )
-        .map_err(|e| storage::StorageError::QueryFailed(e.to_string()))?;
-        Ok(())
-    })
-    .map_err(|e| e.to_string())?;
+    storage::with_db(|conn| controls::record_removal(conn, &space_id, &device_id))
+        .map_err(|e| e.to_string())?;
     sync_v2.emit_status();
     sync_v2_get_status(sync_v2).await
 }
@@ -371,15 +349,8 @@ pub async fn sync_v2_disconnect(
     tauri::async_runtime::spawn_blocking(move || {
         let space = storage::with_db(active_space_in).map_err(|e| e.to_string())?;
         if let Some(space) = space {
-            storage::with_db(|conn| {
-                conn.execute(
-                    "UPDATE sync_spaces SET is_active = 0, status = 'disabled', updated_at = ?2 WHERE space_id = ?1",
-                    rusqlite::params![space.space_id, chrono::Utc::now().to_rfc3339()],
-                )
-                .map_err(|e| storage::StorageError::QueryFailed(e.to_string()))?;
-                Ok(())
-            })
-            .map_err(|e| e.to_string())?;
+            storage::with_db(|conn| controls::disconnect(conn, &space.space_id))
+                .map_err(|e| e.to_string())?;
             if clear {
                 creds.remove(&space.space_id, &space.server_url, &space.device_id).map_err(|e| e.to_string())?;
             }
@@ -486,22 +457,7 @@ fn mutate_knowledge(
     mutate: impl FnOnce(&rusqlite::Connection) -> Result<(), storage::StorageError>,
 ) -> Result<(), String> {
     storage::with_db(|conn| {
-        let space = active_space_in(conn)?
-            .filter(|s| s.space_id == space_id && s.scope_config().enabled)
-            .ok_or_else(|| {
-                storage::StorageError::InvalidInput("Active sync space changed".into())
-            })?;
-        let tx = conn
-            .unchecked_transaction()
-            .map_err(|e| storage::StorageError::QueryFailed(e.to_string()))?;
-        mutate(&tx)?;
-        if crate::sync_v2::knowledge::mask(&tx, space_id)? & domain.knowledge_bit() != 0 {
-            let mut settings = storage::read_settings_for_update(&tx)?;
-            crate::sync_v2::knowledge::project(&tx, &space.space_id, domain, &mut settings)?;
-            storage::write_settings_in(&tx, &settings)?;
-        }
-        tx.commit()
-            .map_err(|e| storage::StorageError::QueryFailed(e.to_string()))?;
+        controls::mutate_knowledge(conn, space_id, domain, mutate)?;
         storage::invalidate_settings_cache();
         Ok(())
     })
