@@ -108,11 +108,22 @@ impl Writer {
 }
 
 impl Pending {
-    /// Called on the database worker only after capture was told to finish.
-    pub fn attach(self, row: &mut HistoryRecord) -> Result<()> {
-        let Ok(result) = self.0.recv() else {
+    /// Wait for the clip or yield to another DB job. The audio worker can
+    /// still be opening a device when streaming recognition fails.
+    pub fn attach_or_yield<T>(
+        &self,
+        row: &mut HistoryRecord,
+        jobs: &Receiver<T>,
+        timeout: &Receiver<std::time::Instant>,
+    ) -> Result<Option<T>> {
+        let result = crossbeam_channel::select_biased! {
+            recv(self.0) -> clip => clip,
+            recv(jobs) -> job => return Ok(Some(job?)),
+            recv(timeout) -> _ => anyhow::bail!("Recording did not finish before shutdown"),
+        };
+        let Ok(result) = result else {
             // The device failed to open or produced no audio.
-            return Ok(());
+            return Ok(None);
         };
         let Clip {
             temp,
@@ -124,6 +135,16 @@ impl Pending {
             row.duration_ms = duration_ms;
         }
         row.audio_path = Some(path.to_string_lossy().into_owned());
+        Ok(None)
+    }
+
+    #[cfg(test)]
+    pub fn attach(self, row: &mut HistoryRecord) -> Result<()> {
+        self.attach_or_yield(
+            row,
+            &crossbeam_channel::never::<()>(),
+            &crossbeam_channel::after(std::time::Duration::from_secs(1)),
+        )?;
         Ok(())
     }
 }

@@ -263,6 +263,37 @@ pub enum SecretKey {
 }
 
 impl SecretKey {
+    pub fn shared_deepseek(&self) -> bool {
+        matches!(
+            self,
+            Self::Asr(crate::asr::providers::Engine::DeepSeek, _) | Self::Tts(Engine::DeepSeek)
+        )
+    }
+
+    fn clear(&self, settings: &mut AppSettings) -> Result<(), String> {
+        if self.shared_deepseek() {
+            crate::polish::validate_deepseek_speech(settings)?;
+            if settings.llm_provider_type == "deepseek" {
+                settings.enable_llm_correction = false;
+                settings.translation_enabled = false;
+            }
+        }
+        match self {
+            Self::Asr(engine, id) => return engine.clear_key(settings, id),
+            Self::Qwen => &mut settings.qwen_asr_api_key,
+            Self::VolcApp => &mut settings.asr_app_key,
+            Self::VolcAccess => &mut settings.asr_access_key,
+            Self::Tts(Engine::Volcengine) => &mut settings.volc_tts_api_key,
+            Self::Tts(Engine::Aliyun) => &mut settings.aliyun_tts_api_key,
+            Self::Tts(Engine::Mimo) => &mut settings.mimo_tts_api_key,
+            Self::Tts(Engine::Azure) => &mut settings.azure_tts_api_key,
+            Self::Tts(Engine::DeepSeek) => &mut settings.llm_deepseek_api_key,
+            _ => return Err(tr("请先选择朗读引擎").into()),
+        }
+        .clear();
+        Ok(())
+    }
+
     pub fn read(&self, settings: &AppSettings) -> Option<String> {
         match self {
             Self::Llm(provider, id) => crate::polish::saved_key(settings, provider, id.as_deref()),
@@ -287,6 +318,7 @@ pub fn same_target(
 
 #[derive(Clone)]
 pub enum Edit {
+    ForgetSpeechKey(SecretKey),
     TextDays(u32),
     AudioDays(u32),
     Dictionary(Vec<String>),
@@ -357,6 +389,7 @@ impl Edit {
 
     pub fn apply(self, settings: &mut AppSettings) -> Result<(), String> {
         match self {
+            Self::ForgetSpeechKey(key) => key.clear(settings)?,
             Self::TextDays(n) => settings.text_retention_days = n,
             Self::AudioDays(n) => settings.audio_retention_days = n,
             Self::ReadingEnabled(kind, on) => match kind {
@@ -506,7 +539,8 @@ impl Edit {
         match self {
             Self::Dictionary(_) => Write::Form(Page::Dictionary, generation),
             Self::Rules(_) => Write::Form(Page::Rules, generation),
-            Self::Asr(_) => Write::Form(Page::Recognition, generation),
+            Self::ForgetSpeechKey(SecretKey::Tts(_)) => Write::Form(Page::Reading, generation),
+            Self::Asr(_) | Self::ForgetSpeechKey(_) => Write::Form(Page::Recognition, generation),
             Self::Polish(_) => Write::Form(Page::Polish, generation),
             Self::Speech(_) => Write::Form(Page::Reading, generation),
             Self::Window(ms) => Write::Interval(*ms),

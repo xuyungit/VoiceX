@@ -33,6 +33,8 @@ if (mac) {
   run('cargo', ['build', '--release', '--locked', '--offline', '--bin', 'voicex-gpui'])
   mkdirSync(app)
   copyFileSync(join(target, 'release', exe), join(app, exe))
+  const { stageWindowsVcRuntime } = await import('../../../scripts/prepare-windows-vc-runtime.mjs')
+  expected.push(...stageWindowsVcRuntime(app))
   prepareRuntime(join(app, runtime))
 }
 
@@ -72,14 +74,12 @@ try {
   const isolated = { ...env, HOME: profile, LOCALAPPDATA: profile, TMP: temp, TEMP: temp, TMPDIR: temp }
   run(join(unpacked, exe), ['--check-package'], { env: isolated, cwd: temp, timeout: 30000 })
   const logs = join(profile, mac ? 'Library/Application Support' : '', 'com.voicex.gpui-lab')
-  const files = readdirSync(logs).filter(n => /^trace-\d+-\d+\.tsv$/.test(n))
-  assert.equal(files.length, 1)
-  const trace = readFileSync(join(logs, files[0]), 'utf8')
+  const trace = readFileSync(join(logs, 'logs', 'voicex.log'), 'utf8')
   assert.ok(trace.includes('build version=' + version + ' '))
   assert.match(trace, /package_ok commit=\S+ profile=release built=[1-9]\d+/)
   if (env.VOICEX_SOURCE_COMMIT) assert.ok(trace.includes('commit=' + env.VOICEX_SOURCE_COMMIT + ' '))
   assert.deepEqual(inventory(unpacked), before, 'Startup changed the program directory')
-  console.log('PASS', version, before.length, 'files, archive, runtime, VAD, isolated database and trace')
+  console.log('PASS', version, before.length, 'files, archive, runtime, VAD, isolated database and diagnostics')
   console.log(app, archive)
 } finally {
   rmSync(temp, { recursive: true, force: true })

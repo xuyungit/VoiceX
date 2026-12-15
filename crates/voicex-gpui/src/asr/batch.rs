@@ -55,8 +55,10 @@ pub(super) async fn transcribe(
     mime: &str,
     bytes: &[u8],
 ) -> Result<String, String> {
+    static CLIENT: std::sync::LazyLock<reqwest::Client> =
+        std::sync::LazyLock::new(reqwest::Client::new);
     config
-        .transcribe(&reqwest::Client::new(), filename, mime, bytes)
+        .transcribe(&CLIENT, filename, mime, bytes)
         .await
         .map_err(|err| super::failure_text(AsrFailure::from_error(AsrProviderType::Qwen, &err)))
 }

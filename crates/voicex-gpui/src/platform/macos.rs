@@ -30,7 +30,10 @@ pub(crate) fn extract_ns_window(window: &Window) -> Option<Retained<NSWindow>> {
 /// identically to VoiceX's production HUD: non-activating, click-through, borderless,
 /// shadowless, floating above full-screen apps (`level = 999`) across all Spaces.
 pub fn configure_hud_panel(window: &Window) {
-    let ns_win = extract_ns_window(window).expect("missing NSPanel");
+    let Some(ns_win) = extract_ns_window(window) else {
+        log::warn!("Cannot configure HUD without its NSPanel");
+        return;
+    };
 
     ns_win.setOpaque(false);
     ns_win.setBackgroundColor(Some(&NSColor::clearColor()));
@@ -76,8 +79,10 @@ pub fn position_hud_panel(
     height: f64,
     follow_cursor: bool,
 ) -> f32 {
-    let ns_win = extract_ns_window(window).expect("HUD requires a screen and main thread");
-    let mtm = MainThreadMarker::new().expect("HUD requires a screen and main thread");
+    let (Some(ns_win), Some(mtm)) = (extract_ns_window(window), MainThreadMarker::new()) else {
+        log::warn!("Cannot position HUD without a main-thread window");
+        return super::previous_screen_width(window);
+    };
 
     let best_screen: Option<Retained<NSScreen>> = if !follow_cursor {
         ns_win
@@ -163,7 +168,7 @@ pub fn target() -> Option<(u32, usize)> {
     Some((app.processIdentifier() as u32, 0))
 }
 pub fn visible(w: &Window) -> bool {
-    extract_ns_window(w).expect("NSWindow").isVisible()
+    extract_ns_window(w).is_some_and(|win| win.isVisible())
 }
 
 /// Query macOS `task_vm_info.phys_footprint` (same metric as Activity Monitor / VoiceX benchmarks).

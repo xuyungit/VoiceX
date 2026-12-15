@@ -171,6 +171,15 @@ impl Engine {
     pub fn local(self) -> bool {
         matches!(self, Self::QwenLocal | Self::Transcribe | Self::Coli)
     }
+    pub fn clear_key(self, s: &mut AppSettings, id: &str) -> Result<(), String> {
+        let field = self
+            .fields()
+            .iter()
+            .find(|f| f.id == id && f.kind == Kind::Secret)
+            .ok_or_else(|| tr("无法读取识别配置").to_owned())?;
+        (field.write)(s, "")
+    }
+
     pub fn saved_key(self, s: &AppSettings, id: &str) -> Option<String> {
         if self == Self::DeepSeek {
             crate::polish::validate_deepseek_speech(s).ok()?;

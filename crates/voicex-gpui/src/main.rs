@@ -84,6 +84,7 @@ type Bus = async_channel::Sender<Event>;
 
 enum Event {
     Sync(sync::Action),
+    SyncStarted,
     SyncMode(usize),
     Scope(voicex_core::sync_v2::store::OverviewScope),
     SyncDone {
@@ -134,12 +135,12 @@ enum Event {
     OutputMute(audio::output_mute::OutputMuteStatus),
     HotkeyRecorded(u64, Option<hotkey::Binding>),
     StorageError(String),
+    #[cfg(test)]
     DictationReleased,
     Show,
     Hide,
     Quit,
     Restart,
-    Released,
     Preview,
     Cancel,
     Style(Style),
@@ -171,6 +172,7 @@ struct Lab {
     worker: crossbeam_channel::Sender<Command>,
     session: Session,
     jobs: Option<crossbeam_channel::Sender<Job>>,
+    workers: Vec<std::thread::JoinHandle<()>>,
     shutdown: Option<async_channel::Receiver<()>>,
     hook_installed: bool,
     restart: bool,
@@ -624,11 +626,7 @@ impl Lab {
     }
     // The observer runs before GPUI tears down the windows. Start exactly
     // once even when a native quit races a tray quit or a fatal handler error.
-    fn shutdown(
-        &mut self,
-        cx: &mut App,
-        events: &async_channel::Receiver<Event>,
-    ) -> async_channel::Receiver<()> {
+    fn shutdown(&mut self, cx: &mut App) -> async_channel::Receiver<()> {
         if let Some(done) = &self.shutdown {
             return done.clone();
         }
@@ -644,13 +642,15 @@ impl Lab {
         }
         post_edit::coordinator::cancel();
         self.session.quit();
-        let mut workers = usize::from(self.worker.send(Command::Quit).is_ok());
+        #[cfg(target_os = "macos")]
+        input_host::cancel_native_dispatch();
+        let _ = self.worker.send(Command::Quit);
         if let Some(jobs) = &self.jobs {
-            workers += usize::from(jobs.send(Job::Quit).is_ok());
+            let _ = jobs.send(Job::Quit);
         }
+        let workers = std::mem::take(&mut self.workers);
         let (signal, done) = async_channel::bounded::<()>(1);
         self.shutdown = Some(done.clone());
-        let events = events.clone();
         std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(3);
             // Neither a stuck driver nor the native inference mutex may
@@ -659,26 +659,25 @@ impl Lab {
                 audio::output_mute::release_before_exit(Duration::from_secs(2))
             });
             let model = std::thread::spawn(asr::transcribe_local_client::shutdown_before_exit);
-            while workers > 0 || !model.is_finished() || !mute.is_finished() {
-                if Instant::now() >= deadline {
-                    trace::mark(
-                        id,
-                        format!(
-                            "shutdown_timeout workers={workers} model={} mute={}",
-                            model.is_finished(),
-                            mute.is_finished()
-                        ),
-                    );
-                    break;
-                }
-                match events.try_recv() {
-                    Ok(Event::Released | Event::DictationReleased) if workers > 0 => workers -= 1,
-                    Ok(_) => (),
-                    Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            let mut handles = workers;
+            handles.extend([mute, model]);
+            while !handles.iter().all(std::thread::JoinHandle::is_finished)
+                && Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let mut remaining = 0;
+            for handle in handles {
+                if !handle.is_finished() {
+                    remaining += 1;
+                } else if handle.join().is_err() {
+                    log::error!("Worker panicked during shutdown");
                 }
             }
-            if workers == 0 {
+            if remaining == 0 {
                 trace::mark(id, "worker_released");
+            } else {
+                trace::mark(id, format!("shutdown_timeout workers={remaining}"));
             }
             drop(signal);
         });
@@ -747,6 +746,7 @@ impl Lab {
                     jobs.send(Job::Sync(request))?;
                 }
             }
+            Event::SyncStarted => self.shell.update(cx, |s, cx| s.sync_started(cx)),
             Event::SyncDone { automatic, result } => {
                 if result.as_ref().is_ok_and(|r| r.reload)
                     && let Some(jobs) = &self.jobs
@@ -1437,10 +1437,34 @@ fn main() -> anyhow::Result<()> {
     let sync_lab = args.iter().any(|arg| arg == "--sync-lab");
     anyhow::ensure!(!sync_lab || args.len() == 1, "Run --sync-lab on its own");
     let sandbox = sync_lab.then(tempfile::tempdir).transpose()?;
-    let (log, lab_dir) = trace::init(
+    #[cfg(windows)]
+    let reopen_event = (!sync_lab)
+        .then(platform::windows::ReopenEvent::new)
+        .transpose()?;
+    let profile = trace::init(
         args == ["--restart-lab"],
+        args.iter().any(|s| {
+            s.ends_with("-test")
+                || matches!(
+                    s.as_str(),
+                    "--compare" | "--smoke" | "--cycles" | "--editor-mic" | "--live"
+                )
+        }),
         sandbox.as_ref().map(|d| d.path()),
-    )?;
+    );
+    #[cfg(windows)]
+    if args.is_empty()
+        && let Err(error) = &profile
+        && matches!(
+            error.downcast_ref::<std::fs::TryLockError>(),
+            Some(std::fs::TryLockError::WouldBlock)
+        )
+        && let Some(event) = &reopen_event
+    {
+        event.show_existing()?;
+        return Ok(());
+    }
+    let (log, lab_dir) = profile?;
     if args == ["--check-package"] {
         // Exercise the packaged binary without entering the desktop event loop.
         let result = dictation::check_package();
@@ -1547,12 +1571,28 @@ fn main() -> anyhow::Result<()> {
     );
     let (bus, rx) = async_channel::unbounded();
     let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    #[cfg(windows)]
+    if let Some(event) = reopen_event {
+        event.listen(bus.clone())?;
+    }
     let reopen = bus.clone();
     app.on_reopen(move |_| {
         let _ = reopen.try_send(Event::Show);
     });
-    let mut log = Some(log);
-    let sandbox_log = if sync_lab { log.take() } else { None };
+    // AppKit can terminate the process without returning from app.run().
+    let files = std::rc::Rc::new(std::cell::RefCell::new(Some((log, sandbox))));
+    let finish = move || {
+        if let Some((log, sandbox)) = files.borrow_mut().take() {
+            trace::mark(0, "exit");
+            log.finish();
+            if let Some(dir) = sandbox
+                && let Err(e) = dir.close()
+            {
+                log::error!("Temporary sync profile cleanup failed: {e}");
+            }
+        }
+    };
+    let on_return = finish.clone();
     app.run(move |cx| {
         gpui_kit::init(cx);
         i18n::apply("system");
@@ -1706,7 +1746,13 @@ fn main() -> anyhow::Result<()> {
                     asr::local::init(&root, resources.clone(), bus.clone())
                         .map_err(anyhow::Error::msg)?;
                 }
-                let jobs = interactive.then(|| dictation::worker(bus.clone(), root, resources));
+                let (worker, audio_thread) = audio::worker(bus.clone());
+                let mut workers = vec![audio_thread];
+                let jobs = interactive.then(|| {
+                    let (jobs, thread) = dictation::worker(bus.clone(), root, resources);
+                    workers.push(thread);
+                    jobs
+                });
                 if sync_lab {
                     let _ =
                         bus.try_send(Event::Inputs(inputs::Action::Navigate(shell::Page::Sync)));
@@ -1740,7 +1786,8 @@ fn main() -> anyhow::Result<()> {
                     shell,
                     hud,
                     bus: bus.clone(),
-                    worker: audio::worker(bus.clone()),
+                    worker,
+                    workers,
                     session: Default::default(),
                     replay: None,
                     reader: None,
@@ -1773,13 +1820,19 @@ fn main() -> anyhow::Result<()> {
                 }
                 let lab = std::rc::Rc::new(std::cell::RefCell::new(lab));
                 let on_quit = lab.clone();
-                let events = rx.clone();
+                let finish_native = finish.clone();
                 let _quit = cx.update(|cx| {
                     cx.on_app_quit(move |cx| {
                         // GPUI only awaits asynchronous observers for 200 ms.
                         // Native termination cannot be deferred beyond this callback.
-                        let done = on_quit.borrow_mut().shutdown(cx, &events);
-                        let _ = done.recv_blocking();
+                        if let Ok(mut state) = on_quit.try_borrow_mut() {
+                            let done = state.shutdown(cx);
+                            drop(state);
+                            let _ = done.recv_blocking();
+                        } else {
+                            log::error!("Native quit reentered the Lab event handler");
+                        }
+                        finish_native();
                         std::future::ready(())
                     })
                 });
@@ -1804,7 +1857,7 @@ fn main() -> anyhow::Result<()> {
                         }
                     }
                 }
-                let done = cx.update(|cx| lab.borrow_mut().shutdown(cx, &rx));
+                let done = cx.update(|cx| lab.borrow_mut().shutdown(cx));
                 let _ = done.recv().await;
                 result?;
                 Ok(lab.borrow().restart)
@@ -1843,19 +1896,11 @@ fn main() -> anyhow::Result<()> {
                     eprintln!("VoiceX Lab restart failed: {e}");
                 }
             }
-            trace::mark(0, "exit");
-            if let (Some(log), Some(dir)) = (sandbox_log, sandbox) {
-                log.finish();
-                if let Err(e) = dir.close() {
-                    eprintln!("Temporary sync profile cleanup failed: {e}");
-                }
-            }
+            finish();
             cx.update(|cx| cx.quit());
         })
         .detach();
     });
-    if let Some(log) = log {
-        log.finish();
-    }
+    on_return();
     Ok(())
 }

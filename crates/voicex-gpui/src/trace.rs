@@ -17,15 +17,16 @@ static TX: OnceLock<mpsc::Sender<String>> = OnceLock::new();
 
 pub struct Logger {
     _instance: File,
-    writer: std::thread::JoinHandle<std::io::Result<()>>,
+    writer: Option<std::thread::JoinHandle<std::io::Result<()>>>,
 }
 
 impl Logger {
     pub fn finish(self) {
+        log::logger().flush();
         if let Some(tx) = TX.get() {
             let _ = tx.send(String::new());
         }
-        if self.writer.join().is_err() {
+        if self.writer.is_some_and(|writer| writer.join().is_err()) {
             eprintln!("Trace writer panicked");
         }
     }
@@ -58,6 +59,7 @@ fn prune_traces(dir: &std::path::Path) -> std::io::Result<()> {
 
 pub fn init(
     restarting: bool,
+    trace_requested: bool,
     temporary_base: Option<&std::path::Path>,
 ) -> anyhow::Result<(Logger, std::path::PathBuf)> {
     START.set(Instant::now()).unwrap();
@@ -79,36 +81,16 @@ pub fn init(
         .write(true)
         .open(dir.join("instance.lock"))?;
     acquire_instance(&lock, restarting)?;
-    if let Err(e) = prune_traces(&dir) {
-        eprintln!("Trace cleanup failed: {e}");
-    }
-    let path = dir.join(format!(
-        "trace-{}-{}.tsv",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_millis(),
-        std::process::id()
-    ));
-    let file = File::create_new(&path)?;
-    CURRENT_FILE.set(path).expect("trace initialized once");
-    let (tx, rx) = mpsc::channel::<String>();
-    TX.set(tx).unwrap();
-    let writer = std::thread::spawn(move || {
-        (|| -> std::io::Result<()> {
-            let mut out = BufWriter::new(file);
-            for line in rx {
-                if line.is_empty() {
-                    break;
-                }
-                writeln!(out, "{line}")?;
-                if !line.contains("\tpaint ") && !line.contains("\trender ") {
-                    out.flush()?;
-                }
-            }
-            out.flush()
-        })()
-        .inspect_err(|e| eprintln!("Trace writing stopped: {e}"))
-    });
+    let logs = crate::storage::private_dir(&dir, "logs")?;
+    voicex_desktop::diagnostics::init(&logs).map_err(|err| anyhow::anyhow!("{err}"))?;
+    CURRENT_FILE
+        .set(logs.join(voicex_desktop::diagnostics::LOG_FILE_NAME))
+        .expect("diagnostics initialized once");
+    let writer = if trace_requested || all_frames() || std::env::var_os("VOICEX_TRACE").is_some() {
+        Some(start_trace(&dir)?)
+    } else {
+        None
+    };
     mark(
         0,
         format_args!(
@@ -127,6 +109,48 @@ pub fn init(
         dir,
     ))
 }
+fn start_trace(
+    dir: &std::path::Path,
+) -> anyhow::Result<std::thread::JoinHandle<std::io::Result<()>>> {
+    if let Err(e) = prune_traces(dir) {
+        log::warn!("Trace cleanup failed: {e}");
+    }
+    let path = dir.join(format!(
+        "trace-{}-{}.tsv",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis(),
+        std::process::id()
+    ));
+    let file = File::create_new(&path)?;
+    let (tx, rx) = mpsc::channel::<String>();
+    TX.set(tx).unwrap();
+    Ok(std::thread::Builder::new()
+        .name("event-trace".into())
+        .spawn(move || {
+            (|| -> std::io::Result<()> {
+                let mut out = BufWriter::new(file);
+                let mut remaining = 8 * 1024 * 1024usize;
+                for line in rx {
+                    if line.is_empty() {
+                        break;
+                    }
+                    let Some(left) = remaining.checked_sub(line.len() + 1) else {
+                        log::warn!("TSV trace reached 8 MiB, stopping capture");
+                        break;
+                    };
+                    remaining = left;
+                    writeln!(out, "{line}")?;
+                    if !line.contains("\tpaint ") && !line.contains("\trender ") {
+                        out.flush()?;
+                    }
+                }
+                out.flush()
+            })()
+            .inspect_err(|e| log::error!("Trace writing stopped: {e}"))
+        })?)
+}
+
 pub fn all_frames() -> bool {
     static ALL: OnceLock<bool> = OnceLock::new();
     *ALL.get_or_init(|| std::env::var_os("VOICEX_TRACE_FRAMES").is_some())
@@ -135,11 +159,20 @@ pub fn mark(id: u64, what: impl std::fmt::Display) {
     at(Instant::now(), id, what)
 }
 pub fn at(time: Instant, id: u64, what: impl std::fmt::Display) {
+    let Some(start) = START.get() else { return };
+    let micros = time.saturating_duration_since(*start).as_micros();
+    let mut event = what.to_string();
+    if event.contains(['\n', '\r', '\t']) {
+        event = event
+            .replace('\n', "\\n")
+            .replace('\r', "\\r")
+            .replace('\t', "\\t");
+    }
+    if !event.starts_with("paint ") && !event.starts_with("render ") {
+        log::info!(target: "voicex_gpui::stage", "session={id} +{micros}us {event}");
+    }
     if let Some(tx) = TX.get() {
-        let _ = tx.send(format!(
-            "{}\t{id}\t{what}",
-            time.duration_since(*START.get().unwrap()).as_micros()
-        ));
+        let _ = tx.send(format!("{micros}\t{id}\t{event}"));
     }
 }
 // A user-requested relaunch starts the same executable after workers shut
@@ -170,4 +203,34 @@ fn only_a_requested_restart_waits_for_the_previous_instance() {
     assert!(!join.is_finished());
     first.as_file().unlock().unwrap();
     join.join().unwrap().unwrap();
+}
+
+#[test]
+#[ignore = "run separately: installs the process logger and raises a caught synthetic panic"]
+fn isolated_diagnostics_record_worker_panics_and_escape_tsv() {
+    let root = tempfile::tempdir().unwrap();
+    let (logger, dir) = init(false, true, Some(root.path())).unwrap();
+    log::warn!("synthetic warning");
+    mark(7, "stage\twith\nbreak");
+    assert!(
+        std::thread::spawn(|| panic!("synthetic worker failure"))
+            .join()
+            .is_err()
+    );
+    logger.finish();
+    let log = fs::read_to_string(current_file().unwrap()).unwrap();
+    assert!(
+        log.contains("synthetic warning")
+            && log.contains("Panic on thread")
+            && log.contains("synthetic worker failure")
+    );
+    let trace = fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| e == "tsv"))
+        .unwrap();
+    let lines = fs::read_to_string(trace).unwrap();
+    assert!(lines.lines().all(|s| s.split('\t').count() == 3));
+    assert!(lines.contains(r"stage\twith\nbreak"));
 }

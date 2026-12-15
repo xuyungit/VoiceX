@@ -375,7 +375,11 @@ fn button(id: &'static str, label: &'static str) -> Button {
 }
 
 fn progress(m: &ModelStatus, cx: &App) -> Div {
-    let ratio = (m.downloaded_bytes as f32 / m.download_bytes as f32).min(1.);
+    let ratio = if m.download_bytes == 0 {
+        0.
+    } else {
+        (m.downloaded_bytes as f32 / m.download_bytes as f32).min(1.)
+    };
     let mut numbers = line()
         .text_size(px(11.))
         .text_color(cx.theme().muted_foreground)

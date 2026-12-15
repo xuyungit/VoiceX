@@ -70,6 +70,7 @@ pub fn fit_hud_text(
     font_size: Pixels,
     line_height: f32,
     max_width: f32,
+    max_lines: usize,
     window: &Window,
 ) -> FittedText {
     if raw_text.is_empty() {
@@ -91,7 +92,6 @@ pub fn fit_hud_text(
     };
 
     let (lines, widest) = measure_wrapped(&normalized, font, font_size, max_w_px, window);
-    let max_lines = 2usize;
     if lines <= max_lines {
         let pending = if presentation == HudPresentation::Stream
             && mode != HudMode::Error
@@ -139,7 +139,7 @@ pub fn fit_hud_text(
     let display = if is_batch {
         format!("{}\n{}", fit_edge(true, 1), fit_edge(false, 1))
     } else {
-        fit_edge(mode == HudMode::Error, max_lines)
+        fit_edge(mode == HudMode::Error || max_lines == 1, max_lines)
     };
 
     let (final_lines, final_w) = measure_wrapped(&display, font, font_size, max_w_px, window);

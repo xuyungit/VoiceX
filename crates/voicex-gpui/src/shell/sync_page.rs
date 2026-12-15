@@ -73,6 +73,7 @@ pub(super) struct Panel {
     status: Option<SyncV2StatusSnapshot>,
     knowledge: Option<knowledge::Status>,
     busy: bool,
+    syncing: bool,
     hide_reply: bool,
     error: Option<String>,
     note: Option<String>,
@@ -95,6 +96,7 @@ impl Panel {
     pub(super) fn leave(&mut self) {
         *self = Self {
             busy: self.busy,
+            syncing: self.syncing,
             hide_reply: self.busy,
             ..Default::default()
         };
@@ -163,11 +165,19 @@ impl Shell {
         })
     }
 
+    pub(crate) fn sync_started(&mut self, cx: &mut Context<Self>) {
+        self.sync.syncing = true;
+        if self.inputs.page == Page::Sync {
+            cx.notify();
+        }
+    }
+
     pub(crate) fn sync_update(
         &mut self,
         reply: Result<Box<sync::Reply>, String>,
         cx: &mut Context<Self>,
     ) {
+        self.sync.syncing = false;
         if self.inputs.page != Page::Sync || self.sync.busy {
             return;
         }
@@ -543,7 +553,9 @@ impl Shell {
             return line().child(self.sync_action("sync-refresh", "刷新", Action::Status, locked));
         };
         let pending = s.pending_ops_count + s.pending_stats_count;
-        let (badge, color) = if self.sync.busy {
+        let (badge, color) = if self.sync.syncing || s.status == "syncing" {
+            (tr_format!("正在同步…", "Syncing…"), cx.theme().primary)
+        } else if self.sync.busy {
             (tr("处理中…").into(), cx.theme().primary)
         } else {
             match s.status.as_str() {
@@ -747,7 +759,7 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let locked = locked || self.sync.busy;
+        let locked = locked || self.sync.busy || self.sync.syncing;
         let mut page = div()
             .flex()
             .flex_col()

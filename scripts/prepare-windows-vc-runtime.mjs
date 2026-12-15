@@ -97,19 +97,10 @@ function locateVcCrtDir() {
   )
 }
 
-/**
- * Stages official Visual C++ x64 redistributable CRT DLLs from the local Visual Studio
- * toolchain into `src-tauri/target/windows-vc-runtime/` and writes a Tauri config patch
- * that bundles them alongside `VoiceX.exe` for per-user app-local deployment.
- *
- * Returns the path to the generated Tauri config JSON file.
- */
-export function prepareWindowsVcRuntime() {
+// Both desktop shells use the same app-local MSVC runtime.
+export function stageWindowsVcRuntime(stagingDir) {
   const crtDir = locateVcCrtDir()
-  const stagingDir = join(root, 'src-tauri', 'target', 'windows-vc-runtime')
   mkdirSync(stagingDir, { recursive: true })
-
-  const resources = {}
   const dllsToCopy = [
     ...REQUIRED_DLLS,
     ...COMPANION_DLLS.filter(dll => existsSync(join(crtDir, dll))),
@@ -121,18 +112,22 @@ export function prepareWindowsVcRuntime() {
       throw new Error(`Missing required Visual C++ runtime DLL: ${src}`)
     }
     copyFileSync(src, join(stagingDir, dll))
-    resources[`target/windows-vc-runtime/${dll}`] = dll
   }
+  console.log(
+    `[prepare-windows-vc-runtime] Staged ${dllsToCopy.join(', ')} from ${crtDir}`,
+  )
+  return dllsToCopy
+}
 
+export function prepareWindowsVcRuntime() {
+  const dlls = stageWindowsVcRuntime(join(root, 'src-tauri', 'target', 'windows-vc-runtime'))
+  const resources = Object.fromEntries(dlls.map(dll => [`target/windows-vc-runtime/${dll}`, dll]))
   const relativeConfigPath = 'src-tauri/target/windows-vc-runtime/tauri.vc-runtime.conf.json'
   const configPath = join(root, relativeConfigPath)
   writeFileSync(
     configPath,
     JSON.stringify({ bundle: { resources } }, null, 2) + '\n',
     'utf8',
-  )
-  console.log(
-    `[prepare-windows-vc-runtime] Staged ${dllsToCopy.join(', ')} from ${crtDir}`,
   )
   return relativeConfigPath
 }

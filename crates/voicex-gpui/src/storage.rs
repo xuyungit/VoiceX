@@ -55,6 +55,60 @@ pub fn capture(db: &Database) -> Result<Option<Vec<RecentTargetApp>>, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Writable Lab files must never alias a different profile.
+pub fn private_dir(root: &std::path::Path, name: &str) -> anyhow::Result<std::path::PathBuf> {
+    let dir = root.join(name);
+    std::fs::create_dir_all(&dir)?;
+    anyhow::ensure!(
+        dir.canonicalize()? == root.canonicalize()?.join(name),
+        "Unexpected Lab subdirectory: {name}"
+    );
+    for entry in std::fs::read_dir(&dir)? {
+        let entry = entry?;
+        anyhow::ensure!(
+            !entry.file_type()?.is_symlink(),
+            "Link in Lab subdirectory: {name}"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let meta = entry.metadata()?;
+            anyhow::ensure!(
+                !meta.is_file() || meta.nlink() == 1,
+                "Hard link in Lab subdirectory: {name}"
+            );
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::{fs::MetadataExt, io::AsRawHandle};
+            use windows::Win32::{
+                Foundation::HANDLE,
+                Storage::FileSystem::{
+                    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
+                    GetFileInformationByHandle,
+                },
+            };
+            let meta = entry.metadata()?;
+            anyhow::ensure!(
+                meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0,
+                "Link in Lab subdirectory: {name}"
+            );
+            if meta.is_file() {
+                let file = std::fs::File::open(entry.path())?;
+                let mut info = BY_HANDLE_FILE_INFORMATION::default();
+                unsafe {
+                    GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info)?;
+                }
+                anyhow::ensure!(
+                    info.nNumberOfLinks == 1,
+                    "Hard link in Lab subdirectory: {name}"
+                );
+            }
+        }
+    }
+    Ok(dir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

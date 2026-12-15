@@ -837,6 +837,10 @@ fn pending_backup(revision: isize) -> Option<std::sync::Arc<PasteboardSnapshot>>
         .and_then(|pending| pending.original.upgrade())
 }
 
+#[cfg(not(target_os = "macos"))]
+static RESTORE_WORKERS: std::sync::Mutex<Vec<thread::JoinHandle<()>>> =
+    std::sync::Mutex::new(Vec::new());
+
 /// Text injection mode
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TextInjectionMode {
@@ -1193,7 +1197,10 @@ impl TextInjector {
         if let Some(restore) = restore {
             // Even a partial shortcut may already have delivered Ctrl+V.
             if matches!(pasted, Ok(()) | Err(InjectorError::PasteCommandFailed(_))) {
-                self.schedule_clipboard_restore(restore);
+                let worker = self.schedule_clipboard_restore(restore);
+                let mut pending = RESTORE_WORKERS.lock().unwrap();
+                pending.retain(|handle| !handle.is_finished());
+                pending.push(worker);
             } else {
                 self.stage("rollback");
                 restore();
@@ -1479,6 +1486,16 @@ impl TextInjector {
                 .unwrap_or_else(|e| e.into_inner());
             restore();
         })
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn finish_pending_restore() {
+        let workers = std::mem::take(&mut *RESTORE_WORKERS.lock().unwrap());
+        for worker in workers {
+            if worker.join().is_err() {
+                log::warn!("Clipboard restore worker stopped unexpectedly");
+            }
+        }
     }
 
     /// Called after the Lab's final delivery, on its worker, outside the injection lock.

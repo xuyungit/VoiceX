@@ -265,6 +265,16 @@ async fn asr_credentials_can_be_copied_without_submitting_a_new_key(cx: &mut Tes
         click(cx, handle, id);
     }
     assert!(rx.is_empty());
+    click(cx, handle, "clear-tencent_asr_secret_id");
+    assert!(rx.is_empty());
+    click(cx, handle, "clear-tencent_asr_secret_id");
+    let Event::Inputs(Action::SaveForm(edit, _, _)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    let mut updated = settings;
+    edit.apply(&mut updated).unwrap();
+    assert!(updated.tencent_asr_secret_id.is_empty());
+    assert_eq!(updated.tencent_asr_secret_key, "test-value");
 }
 
 #[gpui_kit::test]

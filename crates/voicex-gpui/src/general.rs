@@ -183,7 +183,7 @@ impl Lab {
                     return self.check_permissions(cx);
                 }
                 let panel = &self.shell.read(cx).general;
-                if (panel.attention() || retry) && !panel.poll_pending {
+                if (retry || (panel.attention() && !panel.restart)) && !panel.poll_pending {
                     self.shell.update(cx, |s, _| s.general.poll_pending = true);
                     self.later(POLL_MS, Event::General(Action::Poll), cx);
                 }

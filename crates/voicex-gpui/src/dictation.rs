@@ -105,49 +105,7 @@ pub fn check_package() -> anyhow::Result<()> {
 // The caller passes the already verified Lab directory. No setting or CLI
 // argument can override this location. Never follow a linked DB or WAL.
 fn open_lab(root: &Path) -> anyhow::Result<Database> {
-    let dir = root.join("dictation");
-    std::fs::create_dir_all(&dir)?;
-    anyhow::ensure!(
-        dir.canonicalize()? == root.canonicalize()?.join("dictation"),
-        tr("无效的听写目录")
-    );
-    for entry in std::fs::read_dir(&dir)? {
-        let entry = entry?;
-        anyhow::ensure!(!entry.file_type()?.is_symlink(), tr("听写目录含有链接"));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let meta = entry.metadata()?;
-            anyhow::ensure!(
-                !meta.is_file() || meta.nlink() == 1,
-                tr("听写目录含有硬链接")
-            );
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::{fs::MetadataExt, io::AsRawHandle};
-            use windows::Win32::{
-                Foundation::HANDLE,
-                Storage::FileSystem::{
-                    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
-                    GetFileInformationByHandle,
-                },
-            };
-            let meta = entry.metadata()?;
-            anyhow::ensure!(
-                meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0,
-                tr("听写目录含有链接")
-            );
-            if meta.is_file() {
-                let file = std::fs::File::open(entry.path())?;
-                let mut info = BY_HANDLE_FILE_INFORMATION::default();
-                unsafe {
-                    GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info)?;
-                }
-                anyhow::ensure!(info.nNumberOfLinks == 1, tr("听写目录含有硬链接"));
-            }
-        }
-    }
+    let dir = crate::storage::private_dir(root, "dictation")?;
     Ok(Database::open(&dir)?)
 }
 fn snapshot(db: &Database, scope: OverviewScope) -> anyhow::Result<History> {
@@ -349,9 +307,13 @@ fn process(
     }
 }
 
-pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
+pub fn worker(
+    bus: Bus,
+    root: PathBuf,
+    resources: PathBuf,
+) -> (Sender<Job>, std::thread::JoinHandle<()>) {
     let (tx, rx) = crossbeam_channel::unbounded();
-    std::thread::spawn(move || {
+    let handle = std::thread::spawn(move || {
         let send = |event| {
             let _ = bus.try_send(event);
         };
@@ -408,9 +370,13 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
         }
         let start_sync = || -> anyhow::Result<_> {
             let notify = bus.clone();
+            let started = bus.clone();
             crate::sync::Worker::start(
                 open_lab(&root)?,
                 &crate::machine::current_machine_fingerprint(),
+                move || {
+                    let _ = started.try_send(Event::SyncStarted);
+                },
                 move |automatic, reply| {
                     let result = reply.map(Box::new).map_err(|e| e.to_string());
                     let _ = notify.try_send(Event::SyncDone { automatic, result });
@@ -429,7 +395,35 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
             }
         }
         refresh(scope, None);
-        while let Ok(job) = rx.recv() {
+        let mut waiting = std::collections::VecDeque::<(
+            Box<HistoryRecord>,
+            crate::audio::archive::Pending,
+        )>::new();
+        let mut deadline = None;
+        let mut incoming = rx;
+        loop {
+            let job = if let Some((mut row, pending)) = waiting.pop_front() {
+                let timeout = deadline.map_or_else(crossbeam_channel::never, crossbeam_channel::at);
+                match pending.attach_or_yield(&mut row, &incoming, &timeout) {
+                    Ok(Some(job)) => {
+                        waiting.push_front((row, pending));
+                        job
+                    }
+                    result => {
+                        if let Err(e) = result {
+                            send(Event::StorageError(tr_format!(
+                                "录音未保存 · {e}",
+                                "Could not save audio · {e}"
+                            )));
+                        }
+                        Job::Save(row, None)
+                    }
+                }
+            } else if deadline.is_some() {
+                break;
+            } else {
+                incoming.recv().unwrap_or(Job::Quit)
+            };
             let changed = |committed| {
                 if let Some(worker) = &sync {
                     worker.changed();
@@ -437,7 +431,10 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                 refresh(scope, committed);
             };
             match job {
-                Job::Quit => break,
+                Job::Quit => {
+                    incoming = crossbeam_channel::never();
+                    deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
+                }
                 Job::Sync(request) => {
                     let result = (|| -> anyhow::Result<()> {
                         let worker = match &sync {
@@ -638,15 +635,8 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                         }
                     }
                 }
-                Job::Save(mut row, recording) => {
-                    if let Some(pending) = recording
-                        && let Err(e) = pending.attach(&mut row)
-                    {
-                        send(Event::StorageError(tr_format!(
-                            "录音未保存 · {e}",
-                            "Could not save audio · {e}"
-                        )));
-                    }
+                Job::Save(row, Some(pending)) => waiting.push_back((row, pending)),
+                Job::Save(row, None) => {
                     if row.error_code != 0 && row.audio_path.is_none() && row.text.trim().is_empty()
                     {
                         continue;
@@ -700,16 +690,16 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
         {
             trace::mark(0, "processor_failed");
         }
-        #[cfg(target_os = "macos")]
         crate::injector::TextInjector::finish_pending_restore();
         if let Ok(db) = db
             && db.close().is_err()
         {
             trace::mark(0, "lab_close_failed");
         }
+        #[cfg(test)]
         send(Event::DictationReleased);
     });
-    tx
+    (tx, handle)
 }
 
 #[cfg(test)]
@@ -723,7 +713,7 @@ mod tests {
         use voicex_core::settings::ReplacementRule;
         let root = tempfile::tempdir().unwrap();
         let (bus, events) = async_channel::unbounded();
-        let jobs = worker(bus, root.path().into(), PathBuf::new());
+        let (jobs, _worker) = worker(bus, root.path().into(), PathBuf::new());
         let next = || events.recv_blocking().unwrap();
         let Event::InputSaved(Ok(initial)) = next() else {
             panic!()
@@ -838,7 +828,7 @@ mod tests {
         }
         db.close().unwrap();
         let (bus, events) = async_channel::unbounded();
-        let jobs = worker(bus, root.path().into(), PathBuf::new());
+        let (jobs, _worker) = worker(bus, root.path().into(), PathBuf::new());
         let next = || events.recv_blocking().unwrap();
         let Event::InputSaved(Ok(initial)) = next() else {
             panic!()
@@ -900,7 +890,7 @@ mod tests {
     fn streaming_result_uses_the_same_cancel_and_single_commit_path() {
         let root = tempfile::tempdir().unwrap();
         let (bus, events) = async_channel::unbounded();
-        let jobs = worker(bus, root.path().into(), PathBuf::new());
+        let (jobs, _worker) = worker(bus, root.path().into(), PathBuf::new());
         let next = || events.recv_blocking().unwrap();
         assert!(matches!(next(), Event::InputSaved(Ok(_))));
         assert!(matches!(next(), Event::History(h) if h.rows.is_empty()));
@@ -936,12 +926,40 @@ mod tests {
         assert!(matches!(next(), Event::DictationReleased));
     }
 
+    #[tokio::test]
+    async fn settings_can_change_while_failed_capture_is_still_closing() {
+        let root = tempfile::tempdir().unwrap();
+        let (bus, events) = async_channel::unbounded();
+        let (jobs, worker) = worker(bus, root.path().into(), PathBuf::new());
+        let next = || tokio::time::timeout(std::time::Duration::from_secs(2), events.recv());
+        assert!(matches!(next().await, Ok(Ok(Event::InputSaved(Ok(_))))));
+        assert!(matches!(next().await, Ok(Ok(Event::History(_)))));
+        let (request, pending) = crate::audio::archive::pair(
+            root.path()
+                .canonicalize()
+                .unwrap()
+                .join("dictation/recordings"),
+        );
+        let row = HistoryRecord::failed_asr("".into(), "assistant_raw", None, "offline".into());
+        jobs.send(Job::Save(Box::new(row), Some(pending))).unwrap();
+        jobs.send(Job::SetRecording(true)).unwrap();
+        assert!(matches!(next().await, Ok(Ok(Event::InputSaved(Ok(p)))) if p.recordings.is_some()));
+        let mut writer = request.start(16000);
+        writer.append(&[7; 1600]);
+        writer.finish();
+        jobs.send(Job::Quit).unwrap();
+        assert!(
+            matches!(next().await, Ok(Ok(Event::History(h))) if h.rows[0].audio_path.is_some() && h.rows[0].duration_ms == 100)
+        );
+        worker.join().unwrap();
+    }
+
     #[test]
     fn audio_policy_survives_restart_and_prunes_without_changing_usage() {
         use crate::{audio::archive, inputs::Edit};
         let root = tempfile::tempdir().unwrap();
         let (bus, events) = async_channel::unbounded();
-        let jobs = worker(bus, root.path().into(), PathBuf::new());
+        let (jobs, _worker) = worker(bus, root.path().into(), PathBuf::new());
         let send = |job| jobs.send(job).unwrap();
         let next = || events.recv_blocking().unwrap();
         assert!(matches!(next(), Event::InputSaved(Ok(p)) if p.recordings.is_none()));
@@ -1008,7 +1026,7 @@ mod tests {
     fn audio_write_failure_still_commits_recognition() {
         let root = tempfile::tempdir().unwrap();
         let (bus, events) = async_channel::unbounded();
-        let jobs = worker(bus, root.path().into(), PathBuf::new());
+        let (jobs, _worker) = worker(bus, root.path().into(), PathBuf::new());
         let next = || events.recv_blocking().unwrap();
         assert!(matches!(next(), Event::InputSaved(Ok(_))));
         assert!(matches!(next(), Event::History(_)));
@@ -1052,7 +1070,7 @@ mod tests {
         db.save_settings(&initial).unwrap();
         db.close().unwrap();
         let (bus, events) = async_channel::unbounded();
-        let jobs = worker(bus, root.path().into(), PathBuf::new());
+        let (jobs, _worker) = worker(bus, root.path().into(), PathBuf::new());
         let next = || events.recv_blocking().unwrap();
         assert!(matches!(next(), Event::InputSaved(Ok(_))));
         assert!(matches!(next(), Event::History(_)));
@@ -1095,7 +1113,7 @@ mod tests {
         db.close().unwrap();
 
         let (bus, events) = async_channel::unbounded();
-        let jobs = worker(bus, root.path().into(), PathBuf::new());
+        let (jobs, _worker) = worker(bus, root.path().into(), PathBuf::new());
         let next = || events.recv_blocking().unwrap();
         assert!(matches!(next(), Event::InputSaved(Ok(_))));
         assert!(matches!(next(), Event::History(_)));
@@ -1302,7 +1320,7 @@ mod tests {
         let (bus, events) = async_channel::unbounded();
         let (models, updates) = async_channel::unbounded();
         crate::asr::local::init(root.path(), engine.clone(), models).unwrap();
-        let jobs = worker(bus, root.path().into(), engine);
+        let (jobs, _worker) = worker(bus, root.path().into(), engine);
         let send = |job| jobs.send(job).unwrap();
         let next = || events.recv_blocking().unwrap();
         assert!(matches!(next(), Event::InputSaved(Ok(_))));

@@ -217,6 +217,7 @@ impl Fields {
 pub(crate) struct Form {
     pub(super) save: super::autosave::Draft,
     confirm_forget: bool,
+    switch_after_save: Option<(&'static str, Option<String>)>,
     selected: usize,
     enabled: bool,
     translation: bool,
@@ -230,6 +231,7 @@ impl Form {
         let form = Self {
             save: Default::default(),
             confirm_forget: false,
+            switch_after_save: None,
             selected: p.selected,
             enabled: p.enabled,
             translation: p.translation,
@@ -273,12 +275,14 @@ impl Form {
         }
     }
     pub(super) fn cancel_forget(&mut self) {
+        self.switch_after_save = None;
         self.fields.endpoint.forget_key = false;
     }
     pub(super) fn hide_keys(&self, w: &mut Window, cx: &mut App) {
         self.fields.key.hide(w, cx);
     }
     pub(super) fn leave(&mut self) {
+        self.switch_after_save = None;
         self.confirm_forget = false;
         self.fields.invalidate(true);
     }
@@ -302,6 +306,37 @@ impl Form {
     }
 }
 impl Shell {
+    pub(super) fn resume_polish_switch(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.polish_form else {
+            return;
+        };
+        if !form.save.clean() {
+            return;
+        }
+        let Some((provider, id)) = form.switch_after_save.take() else {
+            return;
+        };
+        let Some((index, profile)) = self.inputs.settings.as_ref().and_then(|prefs| {
+            prefs
+                .polish
+                .profiles
+                .iter()
+                .enumerate()
+                .find(|(_, p)| p.endpoint.provider == provider && p.endpoint.id == id)
+        }) else {
+            return;
+        };
+        form.hide_keys(w, cx);
+        form.fields = Fields::new(profile, w, cx);
+        form.save = Default::default();
+        form.selected = index;
+        form.confirm_forget = false;
+        if form.fields.endpoint.creation_id.is_none() {
+            self.commit_choice(cx);
+        }
+        cx.notify();
+    }
+
     fn model_options(&self, f: &Fields, busy: bool, cx: &mut Context<Self>) -> Div {
         let query = f.search.read(cx).value().trim().to_lowercase();
         let current = f.model.read(cx).value();
@@ -478,28 +513,27 @@ impl Shell {
                 .collect::<Vec<_>>(),
             form.selected,
             |s, index, w, cx| {
-                s.flush_form(cx);
-                if let Some(form) = &mut s.polish_form
-                    && index != form.selected
-                {
-                    form.hide_keys(w, cx);
-                    let Some(profile) = s
-                        .inputs
-                        .settings
-                        .as_ref()
-                        .and_then(|prefs| prefs.polish.profiles.get(index))
-                    else {
-                        return;
-                    };
-                    form.fields = Fields::new(profile, w, cx);
-                    form.save = Default::default();
-                    form.selected = index;
-                    form.confirm_forget = false;
-                    if form.fields.endpoint.creation_id.is_none() {
-                        s.commit_choice(cx);
-                    }
-                    cx.notify();
+                let Some(form) = &mut s.polish_form else {
+                    return;
+                };
+                if index == form.selected {
+                    form.switch_after_save = None;
+                    return;
                 }
+                let Some(profile) = s
+                    .inputs
+                    .settings
+                    .as_ref()
+                    .and_then(|prefs| prefs.polish.profiles.get(index))
+                else {
+                    return;
+                };
+                // Selecting a provider may blur the previous node before its
+                // write completes. Keep the original editor and any error.
+                form.switch_after_save =
+                    Some((profile.endpoint.provider, profile.endpoint.id.clone()));
+                s.flush_form(cx);
+                s.resume_polish_switch(w, cx);
             },
             cx,
         );

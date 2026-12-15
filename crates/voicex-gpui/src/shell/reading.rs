@@ -589,179 +589,178 @@ impl Shell {
             )
             .child(engines),
         );
-        let Some(engine) = read.engine else {
-            return page.child(group(
-                tr("朗读引擎"),
-                body.child(hint(cx, tr("请选择朗读引擎"))),
-            ));
-        };
-        if let Some(form) = self.speech_form.as_ref().filter(|_| read.has_key.is_some()) {
-            body = form.controls(body, engine, read, locked, cx);
-        } else if engine == Engine::DeepSeek {
-            body = body.child(hint(cx, crate::polish::deepseek_speech_hint()));
-        }
         let custom = self.speech_form.as_ref().and_then(|f| f.custom.as_ref());
-        let edge = engine == Engine::Edge;
         let plan = &read.plan;
-        let say = engine.id() == "system" && plan.request.voice.is_none();
-        let pickers = self.voice_pickers.as_ref().unwrap();
+        let say = read.engine.is_some_and(|e| e.id() == "system") && plan.request.voice.is_none();
         let busy = locked || pane.loading.is_some();
-        if edge {
-            body = body.child(
-                setting(
-                    cx,
-                    tr("音色语言"),
-                    tr("只筛选普通朗读可选的音色，不会改变当前音色或翻译目标。"),
-                    true,
-                )
-                .child(pickers.language(busy)),
-            );
-        }
-        let refresh = Button::new("refresh-voices")
-            .icon(gpui_kit::component::IconName::RefreshCw)
-            .small()
-            .ghost()
-            .disabled(busy)
-            .tooltip(tr("刷新音色列表"))
-            .on_click(cx.listener(|s, _, _, _| {
-                let _ = s.bus.try_send(Event::Inputs(Action::RefreshVoices));
-            }));
+        let pickers = self.voice_pickers.as_ref();
         let voice = |translation: bool| {
             if let Some(fields) = custom {
                 div()
                     .w(px(inputs::FIELD_WIDTH))
                     .child(inputs::input(&fields[translation as usize]).disabled(locked))
-            } else {
+            } else if let Some(pickers) = pickers {
                 div()
                     .flex()
                     .items_center()
                     .gap_1()
                     .child(pickers.voice(translation, busy))
+            } else {
+                div().child(hint(cx, tr("请选择朗读引擎")))
             }
         };
-        body = body
-            .child(
-                setting(
-                    cx,
-                    tr("音色"),
-                    if custom.is_some() {
-                        tr("填写在百炼创建的专属音色 ID。")
-                    } else {
-                        tr("可以按语言、名称或 ID 搜索。更换音色后在下一次朗读时生效。")
-                    },
-                    true,
+        if let Some(engine) = read.engine {
+            if let Some(form) = self.speech_form.as_ref().filter(|_| read.has_key.is_some()) {
+                body = form.controls(body, engine, read, locked, cx);
+            } else if engine == Engine::DeepSeek {
+                body = body.child(hint(cx, crate::polish::deepseek_speech_hint()));
+            }
+            let edge = engine == Engine::Edge;
+            if edge && let Some(pickers) = pickers {
+                body = body.child(
+                    setting(
+                        cx,
+                        tr("音色语言"),
+                        tr("只筛选普通朗读可选的音色，不会改变当前音色或翻译目标。"),
+                        true,
+                    )
+                    .child(pickers.language(busy)),
+                );
+            }
+            let refresh = Button::new("refresh-voices")
+                .icon(gpui_kit::component::IconName::RefreshCw)
+                .small()
+                .ghost()
+                .disabled(busy)
+                .tooltip(tr("刷新音色列表"))
+                .on_click(cx.listener(|s, _, _, _| {
+                    let _ = s.bus.try_send(Event::Inputs(Action::RefreshVoices));
+                }));
+            body = body
+                .child(
+                    setting(
+                        cx,
+                        tr("音色"),
+                        if custom.is_some() {
+                            tr("填写在百炼创建的专属音色 ID。")
+                        } else {
+                            tr("可以按语言、名称或 ID 搜索。更换音色后在下一次朗读时生效。")
+                        },
+                        true,
+                    )
+                    .child(voice(false).when(custom.is_none(), |d| d.child(refresh))),
                 )
-                .child(voice(false).when(custom.is_none(), |d| d.child(refresh))),
-            )
-            .when(pane.loading.is_some(), |d| {
-                d.child(hint(cx, tr("正在加载音色列表…")))
-            })
-            .when_some(pane.voice_error.as_ref(), |d, msg| {
-                d.child(hint(cx, msg.clone()).text_color(cx.theme().danger))
-            })
-            .when(edge, |d| {
-                d.child(
+                .when(pane.loading.is_some(), |d| {
+                    d.child(hint(cx, tr("正在加载音色列表…")))
+                })
+                .when_some(pane.voice_error.as_ref(), |d, msg| {
+                    d.child(hint(cx, msg.clone()).text_color(cx.theme().danger))
+                })
+                .when(edge, |d| {
+                    d.child(
                     hint(
                         cx,
                         tr("Edge 会将朗读文本发送给微软。开启无选区朗读时，文本也可能来自剪贴板。"),
                     )
                     .pb_2(),
                 )
+                });
+            if let Some(rate) = plan.request.rate {
+                body = body.child(self.speech_value(
+                    "rate",
+                    tr("语速"),
+                    format!("{:.2}×", rate * 2.),
+                    10..=40,
+                    (rate * 40.).round() as i32,
+                    20,
+                    |i| Edit::Rate(engine, i as f32 / 40.),
+                    locked,
+                    cx,
+                ));
+            }
+            if engine == Engine::Volcengine && read.seed == SeedTtsModel::V3 {
+                body = body.child(self.speech_value(
+                    "seed-pitch",
+                    tr("音调"),
+                    format!("{:+}", read.pitch),
+                    -12..=12,
+                    read.pitch,
+                    0,
+                    Edit::SeedPitch,
+                    locked,
+                    cx,
+                ));
+            }
+            if let Some(hz) = plan.request.pitch_hz {
+                body = body.child(self.speech_value(
+                    "edge-pitch",
+                    tr("音调"),
+                    format!("{hz:+} Hz"),
+                    -20..=20,
+                    hz / 5,
+                    0,
+                    |i| Edit::EdgePitch(i * 5),
+                    locked,
+                    cx,
+                ));
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(pitch) = plan.request.pitch {
+                body = body.child(self.speech_value(
+                    "system-pitch",
+                    tr("音调"),
+                    format!("{pitch:.2}×"),
+                    10..=40,
+                    (pitch * 20.).round() as i32,
+                    20,
+                    |i| Edit::SystemPitch(i as f32 / 20.),
+                    locked,
+                    cx,
+                ));
+            }
+            if let Some(volume) = plan.request.volume {
+                body = body.child(self.speech_value(
+                    "volume",
+                    tr("音量"),
+                    format!("{:.0}%", volume * 100.),
+                    0..=20,
+                    (volume * 20.).round() as i32,
+                    20,
+                    |i| Edit::Volume(engine, i as f32 / 20.),
+                    locked,
+                    cx,
+                ));
+            }
+            body = body.child(
+                setting(
+                    cx,
+                    tr("试听"),
+                    tr("试听一段固定短句，不读取选区或剪贴板。"),
+                    true,
+                )
+                .child(if self.stage == Stage::Active(Source::Reading) {
+                    self.button("stop-preview", tr("停止朗读"), || Event::Cancel)
+                } else {
+                    self.button("read-preview", tr("试听"), || {
+                        Event::Inputs(Action::PreviewVoice)
+                    })
+                    .disabled(locked)
+                }),
+            );
+            body = body.when(say, |d| {
+                d.child(hint(
+                    cx,
+                    tr("系统默认声音只显示朗读图标。选定具体音色后可显示逐句字幕。"),
+                ))
             });
-        if let Some(rate) = plan.request.rate {
-            body = body.child(self.speech_value(
-                "rate",
-                tr("语速"),
-                format!("{:.2}×", rate * 2.),
-                10..=40,
-                (rate * 40.).round() as i32,
-                20,
-                |i| Edit::Rate(engine, i as f32 / 40.),
-                locked,
-                cx,
-            ));
+        } else {
+            body = body.child(hint(cx, tr("请选择朗读引擎")));
         }
-        if engine == Engine::Volcengine && read.seed == SeedTtsModel::V3 {
-            body = body.child(self.speech_value(
-                "seed-pitch",
-                tr("音调"),
-                format!("{:+}", read.pitch),
-                -12..=12,
-                read.pitch,
-                0,
-                Edit::SeedPitch,
-                locked,
-                cx,
-            ));
-        }
-        if let Some(hz) = plan.request.pitch_hz {
-            body = body.child(self.speech_value(
-                "edge-pitch",
-                tr("音调"),
-                format!("{hz:+} Hz"),
-                -20..=20,
-                hz / 5,
-                0,
-                |i| Edit::EdgePitch(i * 5),
-                locked,
-                cx,
-            ));
-        }
-        #[cfg(target_os = "macos")]
-        if let Some(pitch) = plan.request.pitch {
-            body = body.child(self.speech_value(
-                "system-pitch",
-                tr("音调"),
-                format!("{pitch:.2}×"),
-                10..=40,
-                (pitch * 20.).round() as i32,
-                20,
-                |i| Edit::SystemPitch(i as f32 / 20.),
-                locked,
-                cx,
-            ));
-        }
-        if let Some(volume) = plan.request.volume {
-            body = body.child(self.speech_value(
-                "volume",
-                tr("音量"),
-                format!("{:.0}%", volume * 100.),
-                0..=20,
-                (volume * 20.).round() as i32,
-                20,
-                |i| Edit::Volume(engine, i as f32 / 20.),
-                locked,
-                cx,
-            ));
-        }
-        body = body.child(
-            setting(
-                cx,
-                tr("试听"),
-                tr("试听一段固定短句，不读取选区或剪贴板。"),
-                true,
-            )
-            .child(if self.stage == Stage::Active(Source::Reading) {
-                self.button("stop-preview", tr("停止朗读"), || Event::Cancel)
-            } else {
-                self.button("read-preview", tr("试听"), || {
-                    Event::Inputs(Action::PreviewVoice)
-                })
-                .disabled(locked)
-            }),
-        );
-        body = body.when(say, |d| {
-            d.child(hint(
-                cx,
-                tr("系统默认声音只显示朗读图标。选定具体音色后可显示逐句字幕。"),
-            ))
-        });
         let option = |id: &'static str,
                       text: &'static str,
                       help: &'static str,
                       value: bool,
                       change: Edit| {
-            let bus = self.bus.clone();
             line()
                 .min_h(px(42.))
                 .child(inputs::label(cx, text, help))
@@ -771,9 +770,9 @@ impl Shell {
                         .checked(value)
                         .accessibility_label(text)
                         .disabled(locked)
-                        .on_change(move |_, _, _| {
-                            let _ = bus.try_send(Event::Inputs(Action::Save(change.clone())));
-                        }),
+                        .on_change(cx.listener(move |s, _, _, cx| {
+                            s.speech_change(change.clone(), cx);
+                        })),
                 )
         };
         let body = body
@@ -952,7 +951,7 @@ impl Shell {
                 )
                 .child(voice(true)),
             )
-            .when_some(pickers.warning.as_ref(), |d, msg| {
+            .when_some(pickers.and_then(|p| p.warning.as_ref()), |d, msg| {
                 d.child(hint(cx, msg.clone()))
             })
             .child(option(

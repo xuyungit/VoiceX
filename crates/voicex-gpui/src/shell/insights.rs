@@ -47,15 +47,23 @@ struct Grid {
     daily: [[i64; 2]; 364],
     weeks: [i64; 52],
     max: i64,
-    months: Vec<(usize, u32)>,
+    months: Vec<(usize, NaiveDate)>,
+    invalid: i64,
 }
 impl Grid {
-    fn new(data: &DailyActivityResponse, metric: usize, mode: usize) -> Self {
-        let start: NaiveDate = data.start_date.parse().expect("activity start date");
-        let end = data.end_date.parse().expect("activity end date");
+    fn new(data: &DailyActivityResponse, metric: usize, mode: usize) -> Option<Self> {
+        let start: NaiveDate = data.start_date.parse().ok()?;
+        let end: NaiveDate = data.end_date.parse().ok()?;
+        if end < start || start.checked_add_signed(Duration::days(363)).is_none() {
+            return None;
+        }
         let mut daily = [[0; 2]; 364];
+        let mut invalid = 0;
         for point in &data.days {
-            let day: NaiveDate = point.local_date.parse().expect("activity date");
+            let Ok(day) = point.local_date.parse::<NaiveDate>() else {
+                invalid += [point.total_characters, point.usage_count][metric];
+                continue;
+            };
             let index = (day - start).num_days() as usize;
             if day <= end
                 && let Some(value) = daily.get_mut(index)
@@ -63,11 +71,14 @@ impl Grid {
                 *value = [point.total_characters, point.usage_count];
             }
         }
-        let mut months: Vec<(usize, u32)> = vec![];
+        let mut months: Vec<(usize, NaiveDate)> = vec![];
         let mut total = [data.prior_characters, data.prior_count][metric];
         let weeks = std::array::from_fn(|index| {
-            let month = (start + Duration::weeks(index as i64)).month();
-            if months.last().is_none_or(|&(_, m)| m != month) {
+            let month = start + Duration::weeks(index as i64);
+            if months
+                .last()
+                .is_none_or(|&(_, m)| m.month() != month.month())
+            {
                 if index <= 2 {
                     months.clear();
                 }
@@ -88,21 +99,22 @@ impl Grid {
             weeks.iter().copied().max()
         }
         .unwrap_or_default();
-        Self {
+        Some(Self {
             start,
             end,
             daily,
             weeks,
             max,
             months,
-        }
+            invalid,
+        })
     }
     fn level(&self, week: usize, row: usize, metric: usize, mode: usize) -> Option<usize> {
         let i = week * 7 + row;
         if mode == 0 && self.start + Duration::days(i as i64) > self.end {
             return None;
         }
-        if self.max == 0 {
+        if self.max <= 0 {
             return Some(0);
         }
         if mode == 0 {
@@ -111,13 +123,18 @@ impl Grid {
             let n = self.weeks[week];
             let height =
                 ((n as f64 / self.max as f64 * 7.).round() as usize).max(usize::from(n > 0));
-            Some(if row + height >= 7 { 4 } else { 0 })
+            Some(if height >= 7 - row { 4 } else { 0 })
         }
     }
 }
 
 fn chart(cx: &App, data: &DailyActivityResponse, metric: usize, mode: usize) -> Div {
-    let grid = Grid::new(data, metric, mode);
+    let Some(grid) = Grid::new(data, metric, mode) else {
+        return div().child(tr_format!(
+            "活动日期范围无效",
+            "Invalid activity date range"
+        ));
+    };
     let theme = cx.theme();
     let colors = [
         theme.foreground.opacity(0.07),
@@ -154,7 +171,7 @@ fn chart(cx: &App, data: &DailyActivityResponse, metric: usize, mode: usize) -> 
                 };
                 column.child(
                     cell.id(("day", i))
-                        .bg(colors[level])
+                        .bg(colors[level.min(colors.len() - 1)])
                         .hover(|d| d.border_1().border_color(theme.foreground))
                         .tooltip(move |w, cx| {
                             gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(w, cx)
@@ -169,13 +186,22 @@ fn chart(cx: &App, data: &DailyActivityResponse, metric: usize, mode: usize) -> 
     let mut labels = div().relative().h(px(17.));
     for (week, month) in grid.months {
         labels = labels.child(
-            hint(cx, tr_format!("{month}月", "{month}"))
-                .text_size(px(11.))
-                .absolute()
-                .left(gpui_kit::relative((week as f32 / 52.).min(0.945))),
+            hint(
+                cx,
+                month
+                    .format(if crate::i18n::english() {
+                        "%b"
+                    } else {
+                        "%-m月"
+                    })
+                    .to_string(),
+            )
+            .text_size(px(11.))
+            .absolute()
+            .left(gpui_kit::relative((week as f32 / 52.).min(0.945))),
         );
     }
-    let unknown = [data.undated_characters, data.undated_count][metric];
+    let unknown = [data.undated_characters, data.undated_count][metric] + grid.invalid;
     let footer = line()
         .child(div().flex_1().when(unknown > 0, |d| {
             d.child(hint(
@@ -529,7 +555,7 @@ mod tests {
             undated_count: 9,
             undated_characters: 100,
             undated_duration_ms: 0,
-            days: [("2025-12-31", 10), ("2026-12-21", 40)]
+            days: [("2025-12-31", 10), ("2026-12-21", 40), ("invalid", 300)]
                 .into_iter()
                 .map(|(day, n)| DailyActivityPoint {
                     local_date: day.into(),
@@ -540,15 +566,16 @@ mod tests {
                 })
                 .collect(),
         };
-        let grid = Grid::new(&data, 0, 0);
-        assert_eq!(grid.months[0], (1, 1));
+        let grid = Grid::new(&data, 0, 0).unwrap();
+        assert_eq!(grid.invalid, 300);
+        assert_eq!((grid.months[0].0, grid.months[0].1.month()), (1, 1));
         assert_eq!(grid.level(0, 2, 0, 0), Some(1));
         assert_eq!(grid.level(51, 0, 0, 0), Some(4));
         assert_eq!(grid.level(51, 1, 0, 0), None);
-        let weekly = Grid::new(&data, 0, 1);
+        let weekly = Grid::new(&data, 0, 1).unwrap();
         assert_eq!(weekly.level(0, 4, 0, 1), Some(0));
         assert_eq!(weekly.level(0, 5, 0, 1), Some(4));
-        assert_eq!(Grid::new(&data, 0, 2).weeks[51], 120);
-        assert_eq!(Grid::new(&data, 1, 2).weeks[51], 5);
+        assert_eq!(Grid::new(&data, 0, 2).unwrap().weeks[51], 120);
+        assert_eq!(Grid::new(&data, 1, 2).unwrap().weeks[51], 5);
     }
 }

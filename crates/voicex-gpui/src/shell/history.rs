@@ -381,16 +381,24 @@ impl Shell {
                     let key = &e.keystroke;
                     let m = key.modifiers;
                     if s.inputs.page == Page::History
-                        && !s.browser.edits.open
                         && window.window_handle() == owner
                         && !window.has_active_dialog(cx)
                         && key.key == "f"
-                        && (m.platform || m.control)
+                        && (if cfg!(target_os = "macos") {
+                            m.platform && !m.control
+                        } else {
+                            m.control && !m.platform
+                        })
                         && !m.shift
                         && !m.alt
-                        && let Some(input) = &s.browser.input
+                        && let Some(input) = s.browser.input.clone()
                         && !input.read(cx).is_composing()
                     {
+                        if s.browser.edits.open {
+                            s.browser.edits.open = false;
+                            s.library_navigation();
+                            cx.notify();
+                        }
                         input.update(cx, |i, cx| {
                             i.focus(window, cx);
                             i.select_all(window, cx);

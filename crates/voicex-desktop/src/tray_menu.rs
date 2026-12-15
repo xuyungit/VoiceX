@@ -92,9 +92,15 @@ pub fn item_key(id: &str) -> Option<ItemKey> {
 /// underlined when it appears in the text, as in English labels; otherwise
 /// it is added after the text in parentheses, the Windows convention for
 /// Chinese labels.
-#[cfg_attr(not(any(target_os = "windows", test,feature="test-support")), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "windows", test, feature = "test-support")),
+    allow(dead_code)
+)]
 pub fn with_access_key(text: &str, key: char) -> String {
     let escaped = text.replace('&', "&&");
+    if text.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) {
+        return format!("{escaped}(&{key})");
+    }
     match escaped
         .char_indices()
         .find(|(_, c)| c.eq_ignore_ascii_case(&key))
@@ -104,12 +110,12 @@ pub fn with_access_key(text: &str, key: char) -> String {
     }
 }
 
-#[cfg(any(target_os = "windows", test,feature="test-support"))]
+#[cfg(any(target_os = "windows", test, feature = "test-support"))]
 const WINDOWS_TRAY_ICON_LIGHT_TASKBAR: &[u8] = include_bytes!("../icons/trayWindowsLight.png");
-#[cfg(any(target_os = "windows", test,feature="test-support"))]
+#[cfg(any(target_os = "windows", test, feature = "test-support"))]
 const WINDOWS_TRAY_ICON_DARK_TASKBAR: &[u8] = include_bytes!("../icons/trayWindowsDark.png");
 
-#[cfg(any(target_os = "windows", test,feature="test-support"))]
+#[cfg(any(target_os = "windows", test, feature = "test-support"))]
 pub fn select_windows_tray_icon_bytes(system_uses_light_theme: bool) -> &'static [u8] {
     if system_uses_light_theme {
         WINDOWS_TRAY_ICON_LIGHT_TASKBAR
@@ -119,8 +125,7 @@ pub fn select_windows_tray_icon_bytes(system_uses_light_theme: bool) -> &'static
 }
 
 #[cfg(target_os = "windows")]
-pub const WINDOWS_THEME_KEY: &str =
-    r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+pub const WINDOWS_THEME_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 
 #[cfg(windows)]
 pub fn windows_taskbar_uses_light_theme() -> Option<bool> {

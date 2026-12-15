@@ -434,7 +434,7 @@ impl Form {
                     && f.region != region
                 {
                     let p = &s.inputs.settings.as_ref().unwrap().asr;
-                    f.key = Secret::new(
+                    f.key.reset(
                         p.has_key
                             && region == p.region
                             && (region != Region::Custom
@@ -442,7 +442,6 @@ impl Form {
                         w,
                         cx,
                     );
-                    Self::watch(&f.key.field, w, cx);
                     f.invalidate();
                     f.region = region;
                 }

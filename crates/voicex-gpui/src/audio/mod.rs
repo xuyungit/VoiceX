@@ -19,13 +19,17 @@ pub use voicex_desktop::audio::{device, output_mute};
 use voicex_desktop::audio::{input, opus, recording_meter as spectrum};
 
 #[derive(Default, Clone)]
-pub struct Levels(Arc<Mutex<Option<(Instant, Signal, bool)>>>);
+pub struct Levels(
+    Arc<Mutex<Option<(Instant, Signal, bool)>>>,
+    Arc<std::sync::OnceLock<String>>,
+);
 impl Levels {
-    pub fn read(&self) -> (MeterSnapshot, bool) {
+    pub fn read(&self) -> (MeterSnapshot, Option<&str>) {
         match *self.0.lock().unwrap() {
-            Some((start, signal, silent)) => {
-                (signal.at(start.elapsed().as_secs_f64() * 1000.), silent)
-            }
+            Some((start, signal, silent)) => (
+                signal.at(start.elapsed().as_secs_f64() * 1000.),
+                silent.then(|| self.1.get().map_or("", String::as_str)),
+            ),
             None => Default::default(),
         }
     }
@@ -60,11 +64,20 @@ enum Input {
     Fault(String),
 }
 
-fn open(tx: Sender<Input>, id: u64, uid: Option<&str>, bus: Bus) -> anyhow::Result<(Stream, u32)> {
+fn open(
+    tx: Sender<Input>,
+    id: u64,
+    uid: Option<&str>,
+    bus: Bus,
+    device_name: &std::sync::OnceLock<String>,
+) -> anyhow::Result<(Stream, u32)> {
     let dev = device::AudioInputDeviceManager::resolve_device(uid).map_err(|err| match err {
         device::AudioCaptureError::NoDevice => anyhow::anyhow!("{}", tr("未检测到输入设备")),
         _ => anyhow::anyhow!("{err}"),
     })?;
+    if let Some(name) = device::device_name(&dev) {
+        let _ = device_name.set(name);
+    }
     let (config, format) = input::select_config(&dev, 1)?;
     let rate = config.sample_rate;
     let channels = config.channels;
@@ -357,15 +370,16 @@ pub fn play_ready_sound(
     });
 }
 
-pub fn worker(bus: Bus) -> Sender<Command> {
+pub fn worker(bus: Bus) -> (Sender<Command>, std::thread::JoinHandle<()>) {
     let (tx, rx) = crossbeam_channel::unbounded();
-    std::thread::spawn(move || {
+    let handle = std::thread::spawn(move || {
         let mut next = None;
         while let Some(cmd) = next.take().or_else(|| rx.recv().ok()) {
             match cmd {
                 Command::Start(id, levels, recording, uid, online) => {
+                    let device_name = levels.1.clone();
                     let result = record(
-                        |tx, id| open(tx, id, uid.as_deref(), bus.clone()),
+                        |tx, id| open(tx, id, uid.as_deref(), bus.clone(), &device_name),
                         id,
                         levels,
                         recording,
@@ -389,9 +403,8 @@ pub fn worker(bus: Bus) -> Sender<Command> {
                 Command::Quit => break,
             }
         }
-        let _ = bus.try_send(Event::Released);
     });
-    tx
+    (tx, handle)
 }
 
 #[cfg(test)]

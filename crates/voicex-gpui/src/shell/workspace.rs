@@ -508,9 +508,9 @@ impl Shell {
                 .child(self.injection_section(locked, cx)),
             Page::Reading => {
                 let read = &self.inputs.settings.as_ref().unwrap().read;
+                self.speech_form
+                    .get_or_insert_with(|| super::reading::Form::new(read, w, cx));
                 if let Some(engine) = read.engine {
-                    self.speech_form
-                        .get_or_insert_with(|| super::reading::Form::new(read, w, cx));
                     self.voice_pickers.get_or_insert_with(|| {
                         super::voices::Pickers::new(
                             engine,

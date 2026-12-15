@@ -45,7 +45,10 @@ impl Hotkey {
         self.enabled.store(enabled, Ordering::Release);
     }
     pub fn cancellable(&self, active: bool) {
-        self.cancelling.store(active, Ordering::Release);
+        if self.cancelling.swap(active, Ordering::AcqRel) && !active {
+            #[cfg(windows)]
+            let _ = self.control.0.send(Control::Idle);
+        }
     }
 }
 
@@ -62,6 +65,8 @@ impl Default for Hotkey {
 enum Control {
     Bind(Option<Binding>, Vec<(ReadKind, Binding)>),
     Capture(Option<u64>),
+    #[cfg(any(windows, test))]
+    Idle,
 }
 impl Hotkey {
     pub fn bind(&self, dictation: Option<Binding>, reading: Vec<(ReadKind, Binding)>) {
@@ -187,6 +192,13 @@ impl Keys {
                 self.binding = binding;
                 self.reading = reading;
             }
+            #[cfg(any(windows, test))]
+            Control::Idle => {
+                // A secure desktop or RDP switch may swallow a key-up.
+                // Do not retain ownership into the next session.
+                self.active = None;
+                self.held.retain(|_, owner| *owner != Owner::Lab);
+            }
             Control::Capture(id) => {
                 self.capture = id;
                 self.candidate = None;
@@ -257,14 +269,14 @@ impl Keys {
                 self.candidate = sample.map(|s| s.to_config());
                 Swallow
             }
-        } else if !enabled {
-            Pass
         } else if key == Key::Escape {
-            if cancellable || self.active.is_some() {
+            if cancellable || (enabled && self.active.is_some()) {
                 Cancel
             } else {
                 Pass
             }
+        } else if !enabled {
+            Pass
         } else if self.active.is_none() && self.binding.as_ref().is_some_and(matches) {
             self.active = Some(key);
             Start
@@ -315,6 +327,10 @@ pub fn install(tx: Bus, gate: Hotkey, exclusive: bool) -> bool {
                 return Some(key);
             }
             for update in gate.control.1.try_iter() {
+                #[cfg(windows)]
+                if matches!(update, Control::Bind(..)) && !gate.cancelling.load(Ordering::Acquire) {
+                    keys.apply(Control::Idle);
+                }
                 keys.apply(update);
             }
             #[cfg(target_os = "macos")]
@@ -630,6 +646,18 @@ mod tests {
             Pass
         );
     }
+    #[test]
+    fn missing_release_does_not_own_the_next_session() {
+        let mut keys = Keys::default();
+        let mods = ModifierState::default();
+        assert_eq!(keys.route(KeyPress(F8), &mods, true, false), Start);
+        keys.apply(Control::Idle);
+        assert_eq!(keys.route(KeyPress(Escape), &mods, true, false), Pass);
+        keys.route(KeyRelease(Escape), &mods, true, false);
+        assert_eq!(keys.route(KeyPress(Escape), &mods, false, true), Cancel);
+        assert_eq!(keys.route(KeyPress(F8), &mods, true, false), Start);
+    }
+
     #[test]
     fn escape_belongs_to_the_current_session_only() {
         let mut keys = Keys::default();

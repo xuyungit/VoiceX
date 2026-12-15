@@ -4,6 +4,7 @@ pub mod app_icons;
 pub mod asr;
 pub mod audio;
 pub mod autostart;
+pub mod diagnostics;
 pub mod foreground_app;
 pub mod hotkey;
 pub mod i18n;

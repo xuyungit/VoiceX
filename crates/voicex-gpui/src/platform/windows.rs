@@ -17,8 +17,7 @@ use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetWindowLongPtrW, HWND_TOPMOST, SW_SHOWNOACTIVATE,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    ShowWindow, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::PCSTR;
 
@@ -94,7 +93,6 @@ fn apply_click_through_ex_style(hwnd: HWND) {
             | WS_EX_LAYERED.0 as isize
             | WS_EX_TRANSPARENT.0 as isize
             | WS_EX_TOOLWINDOW.0 as isize
-            | WS_EX_TOPMOST.0 as isize
             | WS_EX_NOACTIVATE.0 as isize;
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired);
         let actual = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -119,7 +117,7 @@ pub fn configure_hud_window(window: &Window) {
             | (GetWindowLongPtrW(hwnd, GWL_STYLE)
                 & windows::Win32::UI::WindowsAndMessaging::WS_VISIBLE.0 as isize);
         SetWindowLongPtrW(hwnd, GWL_STYLE, popup_style);
-        if GetWindowLongPtrW(hwnd, GWL_STYLE) & popup_style == 0 {
+        if GetWindowLongPtrW(hwnd, GWL_STYLE) & popup_style != popup_style {
             crate::trace::mark(0, format!("popup_error {hwnd:?}"));
         }
 
@@ -292,10 +290,9 @@ pub fn target() -> Option<(u32, usize)> {
     }
 }
 pub fn visible(w: &Window) -> bool {
-    unsafe {
-        windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(extract_hwnd(w).expect("HWND"))
-            .as_bool()
-    }
+    extract_hwnd(w).is_some_and(|hwnd| unsafe {
+        windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool()
+    })
 }
 pub fn memory() -> String {
     unsafe {
@@ -315,5 +312,57 @@ pub fn memory() -> String {
             ),
             Err(e) => format!("memory_error {e}"),
         }
+    }
+}
+
+// One auto-reset event per interactive session. A second ordinary launch
+// signals the existing Lab even when its only visible UI is the tray icon.
+pub struct ReopenEvent(std::os::windows::io::OwnedHandle);
+impl ReopenEvent {
+    pub fn new() -> std::io::Result<Self> {
+        use std::os::windows::io::FromRawHandle;
+        use windows_sys::Win32::System::Threading::CreateEventW;
+        let name: Vec<u16> = "Local\\com.voicex.gpui-lab.reopen\0"
+            .encode_utf16()
+            .collect();
+        let handle = unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) };
+        if handle.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Self(unsafe {
+            std::os::windows::io::OwnedHandle::from_raw_handle(handle)
+        }))
+    }
+
+    pub fn show_existing(&self) -> std::io::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        if unsafe { windows_sys::Win32::System::Threading::SetEvent(self.0.as_raw_handle()) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub fn listen(self, bus: crate::Bus) -> std::io::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::{
+            Foundation::WAIT_OBJECT_0,
+            System::Threading::{INFINITE, WaitForSingleObject},
+        };
+        std::thread::Builder::new()
+            .name("lab-reopen".into())
+            .spawn(move || {
+                loop {
+                    if unsafe { WaitForSingleObject(self.0.as_raw_handle(), INFINITE) }
+                        != WAIT_OBJECT_0
+                    {
+                        log::error!("Reopen event failed: {}", std::io::Error::last_os_error());
+                        break;
+                    }
+                    if bus.try_send(crate::Event::Show).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(())
     }
 }

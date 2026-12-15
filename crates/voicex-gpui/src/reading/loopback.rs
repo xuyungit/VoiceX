@@ -81,7 +81,7 @@ fn translation_uses_its_voice_and_saves_only_local_translation_history() {
     });
     let dir = tempfile::tempdir().unwrap();
     let (bus, events) = async_channel::unbounded();
-    let jobs = crate::dictation::worker(bus, dir.path().into(), Default::default());
+    let (jobs, _worker) = crate::dictation::worker(bus, dir.path().into(), Default::default());
     let backend = Arc::new(Speech::default());
     let delta = speak(
         ReadKind::Translate,

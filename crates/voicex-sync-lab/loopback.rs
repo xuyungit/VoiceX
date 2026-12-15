@@ -389,6 +389,7 @@ impl Running {
         let worker = settings::Worker::start(
             Database::open(path).unwrap(),
             "synthetic-host",
+            || {},
             move |automatic, reply| {
                 let _ = tx.send((automatic, reply));
             },

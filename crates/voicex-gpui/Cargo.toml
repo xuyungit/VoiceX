@@ -1,6 +1,6 @@
 [package]
 name = "voicex-gpui"
-version = "0.37.2"
+version = "0.37.3"
 edition = "2024"
 
 [target.'cfg(windows)'.build-dependencies]
@@ -8,9 +8,6 @@ embed-resource = "3"
 
 [build-dependencies]
 voicex-build = { path = "../voicex-build" }
-
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-env_logger = { version = "0.11", default-features = false }
 
 [dev-dependencies]
 voicex-desktop = { path = "../voicex-desktop", features = ["test-support"] }
@@ -120,3 +117,12 @@ windows = { version = "0.62", features = [
 
 [patch.crates-io]
 rdev = { path = "../voicex-desktop/vendor/rdev" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+# Keep function names in Lab panic reports.
+strip = "debuginfo"

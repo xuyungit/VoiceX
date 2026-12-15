@@ -217,6 +217,7 @@ impl SpeechFields {
                 &mut s.azure_tts_api_key
             }
             Some(Engine::DeepSeek) => &mut s.llm_deepseek_api_key,
+            None if self.key.trim().is_empty() => return Ok(()),
             _ => return Err(tr("请先选择朗读引擎").into()),
         };
         if !self.key.trim().is_empty() {
@@ -707,7 +708,11 @@ impl Lab {
             started: None,
             caption: None,
         });
-        self.start(Instant::now(), Source::Reading, cx)?;
+        let started = self.start(Instant::now(), Source::Reading, cx);
+        if started.is_err() || self.session.stage() != Stage::Active(Source::Reading) {
+            self.reader = None;
+            return started;
+        }
         let id = self.session.epoch();
         let jobs = self.jobs.as_ref().expect("reading needs settings");
         jobs.send(Job::Read(Request {
@@ -825,6 +830,10 @@ mod tests {
         next.presentation = HudPresentation::Caption;
         Progress::new(ReadKind::Translate).update(&mut next);
         assert_eq!(next.raw_display_text(), "翻译朗读");
+        next.mode = HudMode::Error;
+        assert!(next.shows_status_icon() && !next.is_caption());
+        next.set_reading_level(f32::NAN);
+        assert_eq!(next.reading_level, 0.);
     }
 
     #[test]

@@ -32,7 +32,7 @@ pub struct HudView {
     hide_after_clear: Option<Bus>,
     pub frame: u64,
     last_frame_at: Instant,
-    caption_lines: Option<Arc<[WrappedLine]>>,
+    static_lines: Option<Arc<[WrappedLine]>>,
     cache: Option<(
         String,
         HudPresentation,
@@ -60,7 +60,7 @@ impl HudView {
             frame: 0,
             last_frame_at: Instant::now(),
             cache: None,
-            caption_lines: None,
+            static_lines: None,
             spring_w: Spring1D::new(40.0, 320.0, 28.0),
             spring_h: Spring1D::new(40.0, 320.0, 28.0),
             ease_w: TimedEase1D::new(40.0, 0.22),
@@ -72,7 +72,7 @@ impl HudView {
         self.epoch = epoch;
         self.state = HudSharedState::new();
         self.cache = None;
-        self.caption_lines = None;
+        self.static_lines = None;
         self.levels = Levels::default();
         self.hide_after_clear = Some(bus);
     }
@@ -149,7 +149,8 @@ impl Render for HudView {
         let now = Instant::now();
         let dt = now
             .duration_since(self.last_frame_at.max(self.state.enter_at))
-            .as_secs_f32();
+            .as_secs_f32()
+            .min(0.05);
         self.last_frame_at = now;
         let epoch = self.epoch;
         let st = &mut self.state;
@@ -176,15 +177,22 @@ impl Render for HudView {
             );
         }
         let prepared = {
-            let (mic_snap, silent) = self.levels.read();
+            let (mut mic_snap, silent) = self.levels.read();
+            let unit = |v: f32| if v.is_finite() { v.clamp(0., 1.) } else { 0. };
+            mic_snap.activity = unit(mic_snap.activity);
+            mic_snap.band_energy = mic_snap.band_energy.map(unit);
             st.mic_snapshot = mic_snap;
-            st.opening_silence_device = silent.then(String::new);
+            if st.opening_silence_device.as_deref() != silent {
+                st.opening_silence_device = silent.map(str::to_owned);
+            }
             // Trigger ripple on crisp speech onset
             if mic_snap.activity > 0.28 && st.prev_activity <= 0.16 && st.halo_ripple_phase >= 0.85
             {
                 st.halo_ripple_phase = 0.0;
             }
-            st.prev_activity = mic_snap.activity;
+            if mic_snap.activity <= 0.16 || mic_snap.activity > 0.28 {
+                st.prev_activity = mic_snap.activity;
+            }
             if st.halo_ripple_phase < 1.0 {
                 st.halo_ripple_phase = (st.halo_ripple_phase + dt * 1.45).min(1.0);
             }
@@ -302,12 +310,13 @@ impl Render for HudView {
                     let fitted = fit_hud_text(
                         &dev_str,
                         HudPresentation::Stream,
-                        HudMode::Error,
+                        st.mode,
                         0,
                         &font_regular,
                         px(12.0),
                         16.0,
                         120.0,
+                        1,
                         window,
                     );
                     let lines = shape_styled_hud_lines(
@@ -461,7 +470,7 @@ impl Render for HudView {
                 {
                     fit.clone()
                 } else {
-                    self.caption_lines = None;
+                    self.static_lines = None;
                     let fit = fit_hud_text(
                         &raw,
                         st.presentation,
@@ -471,6 +480,7 @@ impl Render for HudView {
                         px(font_size_f),
                         line_height_f,
                         text_max_w,
+                        2,
                         window,
                     );
 
@@ -521,8 +531,8 @@ impl Render for HudView {
                     None
                 };
 
-                let reusable = is_caption && st.mode == HudMode::ReadingSpeak && text_opacity == 1.;
-                text_lines = if reusable && let Some(lines) = &self.caption_lines {
+                let reusable = !is_placeholder && shimmer.is_none() && text_opacity == 1.;
+                text_lines = if reusable && let Some(lines) = &self.static_lines {
                     lines.clone()
                 } else {
                     let lines: Arc<[WrappedLine]> = shape_styled_hud_lines(
@@ -542,7 +552,7 @@ impl Render for HudView {
                     )
                     .into();
                     if reusable {
-                        self.caption_lines = Some(lines.clone());
+                        self.static_lines = Some(lines.clone());
                     }
                     lines
                 };

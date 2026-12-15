@@ -61,7 +61,9 @@ impl Player {
         let output = self.output.clone();
         let bus = bus.clone();
         crate::runtime::spawn_blocking(move || {
-            let _guard = output.lock().unwrap();
+            let _guard = output
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if token.is_cancelled() {
                 return;
             }
@@ -85,7 +87,9 @@ impl Drop for Player {
 }
 
 fn play(path: &Path, token: &CancelToken, gain: f32) -> anyhow::Result<()> {
-    let file = File::open(path).map_err(|_| anyhow::anyhow!("{}", tr("无法读取录音文件")))?;
+    let file = File::open(path)
+        .inspect_err(|e| log::warn!("Recording open failed: {}", e.kind()))
+        .map_err(|_| anyhow::anyhow!("{}", tr("无法读取录音文件")))?;
     play_ogg(file, token, gain)
 }
 pub(crate) fn play_ogg(
@@ -98,6 +102,7 @@ pub(crate) fn play_ogg(
     let rate = negotiate_sample_rate_among(&rates.map(|r| r as u32))?;
     let opus_rate = rates.into_iter().find(|r| *r as u32 == rate).unwrap();
     let bytes = ogg_decoder::decode_ogg_opus(file, opus_rate, || token.is_cancelled())
+        .inspect_err(|e| log::warn!("Recording decode failed: {e}"))
         .map_err(|_| anyhow::anyhow!("{}", tr("无法解码录音文件")))?;
     if token.is_cancelled() {
         return Ok(());

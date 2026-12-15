@@ -102,7 +102,7 @@ pub fn fit_to_work_area(window: &mut Window, cx: &mut App) {
         if (x, y, x + width, y + height) == (frame.left, frame.top, frame.right, frame.bottom) {
             return;
         }
-        if let Err(e) = place_window(
+        if let Err(e) = windows::Win32::UI::WindowsAndMessaging::SetWindowPos(
             hwnd,
             None,
             x,
@@ -119,7 +119,7 @@ pub fn fit_to_work_area(window: &mut Window, cx: &mut App) {
 }
 
 // WM_DPICHANGED may synchronously apply its suggested rectangle during
-// SetWindowPos. Only correct a displaced frame after that DPI change.
+// SetWindowPos. Only HUD geometry is already in the destination DPI.
 #[cfg(windows)]
 pub(super) fn place_window(
     hwnd: windows::Win32::Foundation::HWND,

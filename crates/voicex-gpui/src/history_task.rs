@@ -73,6 +73,7 @@ fn prepare(db: &Database, action: Action) -> Result<Task, String> {
             if text.trim().is_empty() {
                 return Err(tr("没有可翻译的文字").into());
             }
+            llm::validate_llm_provider_key(&settings, llm::LLM_PROVIDER_FOLLOW)?;
             Ok(Task {
                 settings,
                 text,
@@ -105,6 +106,7 @@ fn prepare(db: &Database, action: Action) -> Result<Task, String> {
                 ProcessingIntent::Assistant
             };
             if let Some(key) = llm_key.as_deref() {
+                llm::validate_llm_provider_key(&settings, key)?;
                 settings = llm::settings_for_llm_key(&settings, key).into_owned();
             }
             let recent = if llm_key.is_some()
@@ -234,6 +236,17 @@ mod tests {
                 },
             )
         };
+        assert!(
+            prepare(
+                &db,
+                Action::Retry {
+                    id: id.clone(),
+                    service: Service::Local,
+                    llm: Some("custom:removed".into()),
+                }
+            )
+            .is_err_and(|e| e.contains("removed"))
+        );
         let path = retry().unwrap().recording.unwrap();
         assert!(path.exists());
         assert_eq!(db.history_record(&id).unwrap().text, "draft");

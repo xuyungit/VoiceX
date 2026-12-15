@@ -2104,6 +2104,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c863f0904021b108aa8b2f55046443e6b1ebde8fd4a15c399893aae4fa069f"
 dependencies = [
  "env_filter",
+ "jiff 0.2.46",
  "log",
 ]
 
@@ -9403,6 +9404,7 @@ dependencies = [
  "cpal",
  "dispatch2",
  "enigo",
+ "env_logger",
  "flate2",
  "futures-util",
  "hex",
@@ -9457,7 +9459,7 @@ dependencies = [
 
 [[package]]
 name = "voicex-gpui"
-version = "0.37.2"
+version = "0.37.3"
 dependencies = [
  "anyhow",
  "arboard",
@@ -9472,7 +9474,6 @@ dependencies = [
  "dispatch2",
  "drag",
  "embed-resource",
- "env_logger",
  "flate2",
  "futures-util",
  "gpui-kit",

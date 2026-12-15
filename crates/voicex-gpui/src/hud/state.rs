@@ -147,7 +147,7 @@ impl HudSharedState {
     }
 
     pub fn is_caption(&self) -> bool {
-        self.presentation == HudPresentation::Caption
+        self.presentation == HudPresentation::Caption && self.mode != HudMode::Error
     }
 
     pub fn is_compact_read(&self) -> bool {
@@ -185,7 +185,10 @@ impl HudSharedState {
         {
             return false;
         }
-        !self.raw_display_text().is_empty()
+        if self.is_caption() {
+            return !self.raw_display_text().is_empty();
+        }
+        self.mode == HudMode::Error || !self.partial_text.trim().is_empty()
     }
 
     pub fn raw_display_text(&self) -> String {
@@ -386,10 +389,12 @@ impl HudSharedState {
         if self.exiting {
             return true;
         }
-        if self.enter_at.elapsed().as_secs_f32() < 0.5 {
+        if self.enter_at.elapsed().as_secs_f32() < 0.26 {
             return true;
         }
-        if self.mode == HudMode::ReadingSpeak && self.is_caption() {
+        if self.is_caption()
+            && (self.mode == HudMode::ReadingSpeak || self.visual_style == VisualStyleMode::Classic)
+        {
             return false;
         }
         matches!(
@@ -406,7 +411,11 @@ impl HudSharedState {
     }
 
     pub fn set_reading_level(&mut self, rms: f32) {
-        self.reading_level = (rms.sqrt() * 2.4 + 0.04).min(1.);
+        self.reading_level = if rms.is_finite() && rms >= 0. {
+            (rms.sqrt() * 2.4 + 0.04).min(1.)
+        } else {
+            0.
+        };
         self.has_reading_level = true;
     }
 
@@ -422,7 +431,7 @@ impl HudSharedState {
             RELEASE
         };
         // Frame-rate independent exponential smoothing normalized to 60fps reference
-        let rate_alpha = 1.0 - (1.0 - alpha).powf((dt * 60.0).clamp(0.1, 3.0));
+        let rate_alpha = 1.0 - (1.0 - alpha).powf((dt * 60.0).clamp(0., 3.0));
         self.smoothed_reading_level +=
             (self.reading_level - self.smoothed_reading_level) * rate_alpha;
         let live_level = ((self.smoothed_reading_level - 0.015) / 0.92).clamp(0.0, 1.0);
@@ -438,10 +447,11 @@ impl HudSharedState {
             }
         } else {
             let tail = WAVEFORM_BAR_COUNT - 1;
-            self.waveform_history[tail] += (live_level - self.waveform_history[tail]) * 0.55;
+            self.waveform_history[tail] +=
+                (live_level - self.waveform_history[tail]) * (1. - 0.45_f32.powf(dt * 60.));
         }
 
-        let decay = 0.996_f32.powf((dt * 60.0).clamp(0.1, 3.0));
+        let decay = 0.996_f32.powf((dt * 60.0).clamp(0., 3.0));
         for bar in &mut self.waveform_history {
             *bar *= decay;
             if *bar < 0.0015 {

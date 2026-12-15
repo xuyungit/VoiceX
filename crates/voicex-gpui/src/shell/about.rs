@@ -126,7 +126,7 @@ impl Shell {
                         .child(tr("应用日志"))
                         .child(hint(
                             cx,
-                            tr("在文件夹中选中本次运行的日志。反馈问题时只需提供选中的 TSV 文件。"),
+                            tr("在文件夹中选中 voicex.log，包含最近的运行记录和错误信息。"),
                         )),
                 )
                 .child(

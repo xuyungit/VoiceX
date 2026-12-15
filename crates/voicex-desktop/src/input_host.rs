@@ -17,13 +17,47 @@ impl MainThread {
     ) -> Result<(), String> {
         match self {
             Self::Host(dispatch) => dispatch(Box::new(task)),
-            Self::Native => {
-                dispatch2::DispatchQueue::main().exec_async(task);
-                Ok(())
-            }
+            Self::Native => native::schedule(Box::new(task)),
         }
     }
 }
+
+// Native termination can stop pumping AppKit immediately. Drop queued
+// closures (and their reply senders) before waiting for the workers.
+#[cfg(target_os = "macos")]
+mod native {
+    use std::sync::{Arc, Mutex, Weak};
+    type Task = Box<dyn FnOnce() + Send>;
+    type Pending = Mutex<Option<Task>>;
+    static QUEUE: Mutex<Option<Vec<Weak<Pending>>>> = Mutex::new(Some(Vec::new()));
+
+    pub(super) fn schedule(task: Task) -> Result<(), String> {
+        let pending = Arc::new(Mutex::new(Some(task)));
+        {
+            let mut guard = QUEUE.lock().unwrap();
+            let queue = guard.as_mut().ok_or("Application is quitting")?;
+            queue.retain(|item| item.strong_count() != 0);
+            queue.push(Arc::downgrade(&pending));
+        }
+        dispatch2::DispatchQueue::main().exec_async(move || {
+            let task = pending.lock().unwrap().take();
+            if let Some(run) = task {
+                run();
+            }
+        });
+        Ok(())
+    }
+
+    pub fn cancel_native_dispatch() {
+        let pending = QUEUE.lock().unwrap().take().unwrap_or_default();
+        for item in pending.into_iter().filter_map(|entry| entry.upgrade()) {
+            let task = item.lock().unwrap().take();
+            drop(task);
+        }
+    }
+}
+#[cfg(target_os = "macos")]
+pub use native::cancel_native_dispatch;
 
 pub(crate) use crate::post_edit::coordinator::dispatch_boundary;
 use std::sync::OnceLock;

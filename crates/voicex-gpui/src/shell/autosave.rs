@@ -72,6 +72,7 @@ impl Shell {
             }
         }
         self.voice_pickers = None;
+        self.double_tap = None;
         self.status.clear();
     }
     fn form_writes(&mut self, page: Page) -> Option<FormWrites> {
@@ -86,6 +87,14 @@ impl Shell {
     }
 
     pub(crate) fn synced_settings(&mut self, settings: Settings) {
+        if self
+            .inputs
+            .settings
+            .as_ref()
+            .is_some_and(|p| p.timing.window_ms != settings.timing.window_ms)
+        {
+            self.double_tap = None;
+        }
         for page in [Page::Dictionary, Page::Rules, Page::Polish, Page::Reading] {
             if self.draft_mut(page).is_none() {
                 continue;
@@ -180,6 +189,25 @@ impl Shell {
         }?;
         Some(Action::SaveForm(edit, generation, self.form_writes(page)))
     }
+    pub(super) fn clear_speech_key(
+        &mut self,
+        key: crate::inputs::SecretKey,
+        cx: &mut Context<Self>,
+    ) {
+        let page = self.inputs.page;
+        let Some(draft) = self.draft_mut(page).filter(|d| d.clean()) else {
+            return;
+        };
+        draft.changed();
+        draft.submit();
+        let generation = draft.generation;
+        let _ = self.bus.try_send(Event::Inputs(Action::SaveForm(
+            Edit::ForgetSpeechKey(key),
+            generation,
+            None,
+        )));
+        cx.notify();
+    }
     pub(super) fn flush_form(&mut self, cx: &App) {
         if let Some(edit) = self.take_form_edit(cx) {
             let _ = self.bus.try_send(Event::Inputs(edit));
@@ -272,6 +300,7 @@ impl Shell {
                     if let Some(f) = &mut self.polish_form {
                         f.saved(&settings.polish, w, cx);
                     }
+                    self.resume_polish_switch(w, cx);
                 }
                 _ => {}
             }

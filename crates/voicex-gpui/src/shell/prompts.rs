@@ -219,7 +219,10 @@ impl Shell {
                                 };
                                 p.preview = false;
                                 let text = if undo {
-                                    p.undo.take().unwrap()
+                                    let Some(previous) = p.undo.take() else {
+                                        return;
+                                    };
+                                    previous
                                 } else {
                                     p.undo = Some(reset_field.read(cx).value().to_string());
                                     if summary {

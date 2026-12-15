@@ -45,7 +45,7 @@ func listening(_ pid: pid_t) throws -> Bool {
 func launch() throws {
     let child = Process()
     child.executableURL = URL(fileURLWithPath: app).appendingPathComponent("Contents/MacOS/voicex-gpui")
-    child.environment = ProcessInfo.processInfo.environment.merging(["HOME": home.path]) { _, new in new }
+    child.environment = ProcessInfo.processInfo.environment.merging(["HOME": home.path, "VOICEX_TRACE": "1"]) { _, new in new }
     child.arguments = ["--hidden"]
     try child.run()
     defer {

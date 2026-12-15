@@ -102,6 +102,7 @@ impl Worker {
     pub fn start(
         db: Database,
         fingerprint: &str,
+        mut started: impl FnMut() + Send + 'static,
         mut emit: impl FnMut(bool, Result<Reply>) + Send + 'static,
     ) -> Result<Self> {
         let client = Client::new(db, fingerprint)?;
@@ -118,7 +119,7 @@ impl Worker {
                     tokio::select! {
                         biased;
                         _ = quit => {},
-                        _ = client.serve(rx,&mut emit) => {},
+                        _ = client.serve(rx, &mut started, &mut emit) => {},
                     }
                 })
             })?;
@@ -212,6 +213,7 @@ impl<D: std::borrow::Borrow<Database>> Client<D> {
     async fn serve(
         mut self,
         mut rx: mpsc::UnboundedReceiver<Request>,
+        started: &mut impl FnMut(),
         emit: &mut impl FnMut(bool, Result<Reply>),
     ) {
         if let Err(e) = self.connect() {
@@ -227,6 +229,9 @@ impl<D: std::borrow::Borrow<Database>> Client<D> {
                     link.space.clone()
                 }=>(true,Request{space:Some(space),action:Action::Sync}),
             };
+            if automatic {
+                started();
+            }
             let result = self.execute(req, automatic).await;
             if let Ok(r) = &result {
                 if !r.status.configured

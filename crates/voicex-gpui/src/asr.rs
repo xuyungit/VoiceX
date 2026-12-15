@@ -314,6 +314,14 @@ impl Route {
                 .endpoints()
                 .map(|_| ())
             }
+            Route::Provider(engine, _)
+                if !matches!(engine, Engine::Transcribe | Engine::QwenLocal) =>
+            {
+                providers::validate_shared_key(s)?;
+                AsrConfig::from(s)
+                    .validate_for_recognition(AsrPhase::Connect)
+                    .map_err(failure_text)
+            }
             _ => Ok(()),
         }
     }

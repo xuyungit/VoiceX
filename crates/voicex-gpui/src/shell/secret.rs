@@ -7,7 +7,7 @@ use gpui_kit::{
     Entity, Task,
     component::{
         IconName, WindowExt,
-        input::{Input, InputEvent, InputState},
+        input::{InputEvent, InputState},
         notification::Notification,
     },
 };
@@ -20,6 +20,7 @@ pub(super) struct Secret {
 struct Visibility {
     saved: bool,
     viewing: bool,
+    confirm_clear: bool,
     pending: Option<Task<()>>,
 }
 fn hint(saved: bool) -> &'static str {
@@ -37,12 +38,14 @@ impl Secret {
                 if matches!(e, InputEvent::Change) {
                     state.pending = None;
                     state.viewing = false;
+                    state.confirm_clear = false;
                 }
             })
             .detach();
             Visibility {
                 saved,
                 viewing: false,
+                confirm_clear: false,
                 pending: None,
             }
         });
@@ -74,6 +77,7 @@ impl Secret {
             state.pending = None;
             state.saved = saved;
             state.viewing = false;
+            state.confirm_clear = false;
         });
         self.field.update(cx, |field, cx| {
             field.set_value("", w, cx);
@@ -86,7 +90,10 @@ impl Secret {
         if state.viewing {
             self.reset(state.saved, w, cx);
         } else {
-            self.state.update(cx, |state, _| state.pending = None);
+            self.state.update(cx, |state, _| {
+                state.pending = None;
+                state.confirm_clear = false;
+            });
             self.field
                 .update(cx, |field, cx| field.set_masked(true, w, cx));
         }
@@ -98,7 +105,8 @@ impl Secret {
         key: SecretKey,
         disabled: bool,
         cx: &Context<Shell>,
-    ) -> Input {
+    ) -> Div {
+        let clear_key = key.clone();
         let secret = self.clone();
         let masked = self.field.read(cx).presentation().is_masked();
         let button = Button::new(id)
@@ -130,7 +138,64 @@ impl Secret {
                 }
                 cx.notify();
             }));
-        inputs::input(&self.field).disabled(disabled).suffix(button)
+        let field = inputs::input(&self.field).disabled(disabled).suffix(button);
+        let state = self.state.read(cx);
+        let mut row = inputs::line()
+            .w_full()
+            .gap(px(6.))
+            .child(div().flex_1().min_w_0().child(field));
+        if state.saved && !matches!(clear_key, SecretKey::Llm(..)) {
+            let confirm = state.confirm_clear;
+            let state = self.state.clone();
+            let shared = clear_key.shared_deepseek();
+            let label = if confirm && shared {
+                tr("清除共享密钥")
+            } else if confirm {
+                tr("确认清除")
+            } else {
+                tr("清除密钥")
+            };
+            let mut remove = Button::new(format!("clear-{id}"))
+                .small()
+                .ghost()
+                .label(label)
+                .disabled(disabled || !self.draft(cx).is_empty())
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    let confirmed = state.update(cx, |state, _| {
+                        let previous = state.confirm_clear;
+                        state.confirm_clear = !previous;
+                        previous
+                    });
+                    if confirmed {
+                        s.clear_speech_key(clear_key.clone(), cx);
+                    }
+                    cx.notify();
+                }));
+            if confirm {
+                remove = remove.danger();
+                if shared {
+                    remove = remove.tooltip(tr_format!(
+                        "同时清除语音识别、朗读和大语言模型共用的 DeepSeek 密钥。",
+                        "Clears the DeepSeek key shared by ASR, reading and language models."
+                    ));
+                }
+            }
+            row = row.child(remove);
+            if confirm {
+                let state = self.state.clone();
+                row = row.child(
+                    Button::new(format!("cancel-clear-{id}"))
+                        .small()
+                        .ghost()
+                        .label(tr("取消"))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            state.update(cx, |s, _| s.confirm_clear = false);
+                            cx.notify();
+                        })),
+                );
+            }
+        }
+        row
     }
 
     fn reveal(&self, key: SecretKey, bus: &Bus, w: &mut Window, cx: &mut Context<Shell>) {

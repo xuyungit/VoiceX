@@ -6090,6 +6090,7 @@ dependencies = [
  "cpal",
  "dispatch2",
  "enigo",
+ "env_logger",
  "flate2",
  "futures-util",
  "hex",

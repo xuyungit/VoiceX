@@ -289,7 +289,9 @@ impl Shell {
                     .validate(|s, _| s.len() <= 3 && s.bytes().all(|b| b.is_ascii_digit()))
             });
             cx.subscribe_in(&input, w, |s, input, event: &InputEvent, w, cx| {
-                if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                if input.read(cx).is_composing()
+                    || !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
+                {
                     return;
                 }
                 let Some(prefs) = &s.inputs.settings else {
