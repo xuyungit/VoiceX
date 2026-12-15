@@ -27,9 +27,7 @@ pub(crate) fn validate_deepseek_speech(s: &AppSettings) -> Result<(), &'static s
 }
 
 pub(crate) fn deepseek_speech_hint() -> &'static str {
-    tr(
-        "DeepSeek 识别和朗读需要官方密钥。请在 LLM 中将 DeepSeek 地址改回官方地址，并为代理单独添加自定义服务。",
-    )
+    tr("DeepSeek 识别和朗读需要官方密钥，当前 LLM 配置无法用于语音服务。")
 }
 
 const BUILTINS: [(&str, &str); 6] = [

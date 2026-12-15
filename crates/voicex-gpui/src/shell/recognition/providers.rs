@@ -20,23 +20,7 @@ pub(super) fn profile(p: &Preferences, e: Engine) -> &Profile {
 }
 fn editable(engine: Engine, id: &str, kind: Kind) -> bool {
     id == "google_stt_location"
-        || id == "funasr_ws_url"
         || (matches!(kind, Kind::Model(..)) && !engine.local() && engine != Engine::Tencent)
-}
-
-fn presets(p: &Profile, id: &str, kind: Kind) -> Vec<(String, String)> {
-    if id == "funasr_ws_url" {
-        return [Region::Beijing, Region::Singapore]
-            .into_iter()
-            .map(|r| {
-                (
-                    r.title().to_string(),
-                    r.url().replace("/realtime", "/inference"),
-                )
-            })
-            .collect();
-    }
-    p.choices(kind)
 }
 
 impl Fields {
@@ -84,34 +68,28 @@ impl Fields {
                     secrets.insert(f.id, key);
                     editor
                 }
-                k if matches!(k, Kind::Text | Kind::Address) || editable(engine, f.id, k) => cx
-                    .new(|cx| {
-                        let state =
-                            InputState::new(w, cx).default_value(profile.values[f.id].clone());
-                        match f.id {
-                            "soniox_max_endpoint_delay_ms" => state
-                                .placeholder(tr("服务默认值"))
-                                .min(500.)
-                                .max(3000.)
-                                .step(100.),
-                            "google_stt_phrase_boost" => state.min(0.).max(20.).step(1.),
-                            "coli_asr_interval_ms" => state.min(200.).max(5000.).step(100.),
-                            "google_stt_language_code" => state.placeholder("cmn-Hans-CN, en-US"),
-                            "google_stt_project_id" => {
-                                state.placeholder(tr("例如 my-project-123456"))
-                            }
-                            "elevenlabs_language" => state.placeholder(tr("留空表示 auto")),
-                            "cohere_language" => state.placeholder("zh"),
-                            "funasr_language" => state.placeholder(tr("留空自动检测")),
-                            "openai_asr_language" | "soniox_language" => {
-                                state.placeholder("zh, en")
-                            }
-                            _ => state,
-                        }
-                    }),
+                k if k == Kind::Text || editable(engine, f.id, k) => cx.new(|cx| {
+                    let state = InputState::new(w, cx).default_value(profile.values[f.id].clone());
+                    match f.id {
+                        "soniox_max_endpoint_delay_ms" => state
+                            .placeholder(tr("服务默认值"))
+                            .min(500.)
+                            .max(3000.)
+                            .step(100.),
+                        "google_stt_phrase_boost" => state.min(0.).max(20.).step(1.),
+                        "coli_asr_interval_ms" => state.min(200.).max(5000.).step(100.),
+                        "google_stt_language_code" => state.placeholder("cmn-Hans-CN, en-US"),
+                        "google_stt_project_id" => state.placeholder(tr("例如 my-project-123456")),
+                        "elevenlabs_language" => state.placeholder(tr("留空表示 auto")),
+                        "cohere_language" => state.placeholder("zh"),
+                        "funasr_language" => state.placeholder(tr("留空自动检测")),
+                        "openai_asr_language" | "soniox_language" => state.placeholder("zh, en"),
+                        _ => state,
+                    }
+                }),
                 _ => continue,
             };
-            cx.subscribe_in(&field, w, move |s, i, event: &InputEvent, w, cx| {
+            cx.subscribe_in(&field, w, move |s, i, event: &InputEvent, _, cx| {
                 if s.inputs.page != Page::Recognition {
                     return;
                 }
@@ -130,10 +108,6 @@ impl Fields {
                             .unwrap()
                             .profile
                             .choose(f.id, i.read(cx).value().to_string());
-                    }
-                    if f.kind == Kind::Address {
-                        let p = &s.inputs.settings.as_ref().unwrap().asr;
-                        form.other.as_mut().unwrap().saved(p, w, cx);
                     }
                 }
                 s.editor_event(event, false, cx);
@@ -167,11 +141,7 @@ impl Fields {
             .filter(|f| f.kind == Kind::Address)
             .all(|f| {
                 profile.values[f.id].trim_end_matches('/')
-                    == self.fields[f.id]
-                        .read(cx)
-                        .value()
-                        .trim()
-                        .trim_end_matches('/')
+                    == self.profile.values[f.id].trim().trim_end_matches('/')
             });
         for (id, key) in &self.secrets {
             key.reset(same && profile.saved.contains(id), w, cx);
@@ -234,7 +204,7 @@ impl Fields {
         let state = &self.fields[id];
         let current = state.read(cx).value();
         let shell = cx.entity().downgrade();
-        let options = presets(&self.profile, id, kind);
+        let options = self.profile.choices(kind);
         let field = state.clone();
         let trigger = Button::new(id)
             .ghost()
@@ -339,7 +309,32 @@ impl Fields {
                     Kind::Secret => row.child(div().w(px(FIELD_WIDTH)).child(
                         self.secrets[id].input(id, SecretKey::Asr(p.engine, id), locked, cx),
                     )),
-                    Kind::Text | Kind::Address => row.child(
+                    Kind::Address => {
+                        let region = Region::from_url(&p.values[id]);
+                        row.child(selection(
+                            "funasr-region",
+                            locked,
+                            region.choices(),
+                            region,
+                            |s, region, w, cx| {
+                                if let Some(form) = &mut s.asr_form {
+                                    form.invalidate();
+                                    if let Some(other) = &mut form.other {
+                                        let prefs = &s.inputs.settings.as_ref().unwrap().asr;
+                                        other.choose(
+                                            "funasr_ws_url",
+                                            region.inference_url(),
+                                            prefs,
+                                            w,
+                                            cx,
+                                        );
+                                    }
+                                }
+                            },
+                            cx,
+                        ))
+                    }
+                    Kind::Text => row.child(
                         div()
                             .w(px(FIELD_WIDTH))
                             .child(input(&self.fields[id]).disabled(locked)),

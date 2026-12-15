@@ -207,7 +207,12 @@ impl Engine {
         match self {
             Self::Fun => &[
                 key!(funasr_api_key),
-                url!(funasr_ws_url, "服务地址"),
+                field!(
+                    funasr_ws_url,
+                    "服务地域",
+                    Kind::Address,
+                    "选择 API Key 所属地域。切换地域需重新填写凭证。"
+                ),
                 model!(funasr_model, "模型", "funasr", "realtime"),
                 language!(funasr_language),
             ],
@@ -531,6 +536,7 @@ impl Profile {
     }
     pub fn visible(&self, field: &Field) -> bool {
         match field.kind {
+            Kind::Address => self.engine == Engine::Fun,
             _ if field.id == "coli_use_vad" => self.values["coli_realtime"] == "true",
             _ if field.id == "coli_asr_interval_ms" => {
                 self.values["coli_realtime"] == "true" && self.values["coli_use_vad"] == "false"

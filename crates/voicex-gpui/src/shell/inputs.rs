@@ -127,6 +127,7 @@ impl Shell {
 }
 
 pub(super) fn help(cx: &App, id: &'static str, text: &'static str) -> impl IntoElement + use<> {
+    use gpui_kit::TestSupportExt;
     div()
         .id(id)
         .size(px(15.))
@@ -142,6 +143,7 @@ pub(super) fn help(cx: &App, id: &'static str, text: &'static str) -> impl IntoE
         .border_color(cx.theme().foreground.opacity(0.30))
         .child("?")
         .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(text).build(w, cx))
+        .test_support()
 }
 
 pub(super) fn label(cx: &App, name: &'static str, text: &'static str) -> Div {
@@ -240,12 +242,7 @@ impl Shell {
         )
     }
 
-    pub(super) fn hold_settings(&self, cx: &App) -> Div {
-        let Some(prefs) = &self.inputs.settings else {
-            return div();
-        };
-        let ms = prefs.timing.hold_ms as u32;
-        let locked = self.stage != Stage::Idle || self.inputs.blocked();
+    fn hold_settings(&self, ms: u32, locked: bool, cx: &App) -> Div {
         let adjust = div()
             .flex()
             .items_center()
@@ -268,15 +265,13 @@ impl Shell {
                 .ghost()
                 .disabled(locked),
             );
-        panel(cx).child(
-            setting(
-                cx,
-                tr("长按阈值"),
-                tr("按住超过该时长后，松键即结束听写。"),
-                false,
-            )
-            .child(adjust),
+        setting(
+            cx,
+            tr("长按阈值"),
+            tr("按住超过该时长后，松键即结束听写。"),
+            true,
         )
+        .child(adjust)
     }
 
     fn interval_field(&mut self, disabled: bool, w: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -406,6 +401,7 @@ impl Shell {
                     ))
                     .child(controls),
             )
+            .child(self.hold_settings(timing.hold_ms as u32, locked, cx))
             .child(
                 row_base(cx, true)
                     .child(

@@ -99,7 +99,6 @@ enum Event {
     AppCache(crossbeam_channel::Sender<app_icons::AppIconLookupRequest>),
     RecentApps(Vec<foreground_app::RecentTargetApp>),
     AppImages(std::collections::HashMap<String, Vec<u8>>),
-    Toggle,
     TestSpeech(PathBuf),
     ReadSelection(tts::reading::ReadKind, selection::SelectionTarget),
     StopReading,
@@ -879,11 +878,6 @@ impl Lab {
                     }
                 }
             }
-            Event::Toggle => match self.session.stage() {
-                Stage::Idle => self.start(Instant::now(), Source::Button, cx)?,
-                Stage::Active(Source::Button) => self.finish_input(Source::Button, cx)?,
-                _ => self.stop(id, cx)?,
-            },
             Event::TestSpeech(path) if self.session.stage() == Stage::Idle => {
                 self.start(Instant::now(), Source::File, cx)?;
                 self.recognize(self.session.epoch(), Input::File(path))?;

@@ -9,7 +9,7 @@ pub(super) struct Fields {
     app: Secret,
     access: Secret,
     resource: Entity<InputState>,
-    url: Entity<InputState>,
+    url: String,
     end: Entity<InputState>,
     force: Entity<InputState>,
     two_pass: bool,
@@ -28,7 +28,7 @@ impl Fields {
         let ms = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
         let fields = Self {
             resource: text(p.resource.clone(), tr("输入资源 ID")),
-            url: text(p.url.clone(), "wss://openspeech.bytedance.com/api/v3/…"),
+            url: p.url.clone(),
             end: text(ms(p.end), tr("服务默认值")),
             force: text(ms(p.force), tr("服务默认值")),
             app: Secret::new(p.has_app, w, cx),
@@ -38,7 +38,7 @@ impl Fields {
             dictionary: p.dictionary,
         };
         for field in fields.inputs() {
-            cx.subscribe_in(field, w, |s, i, event: &InputEvent, w, cx| {
+            cx.subscribe_in(field, w, |s, i, event: &InputEvent, _, cx| {
                 if s.inputs.page != Page::Recognition {
                     return;
                 }
@@ -50,11 +50,6 @@ impl Fields {
                 }
                 if matches!(event, InputEvent::Change) {
                     form.invalidate();
-                    if *i == form.volc.url {
-                        let p = &s.inputs.settings.as_ref().unwrap().asr.volc;
-                        form.volc.two_pass = form.volc.mode(cx) == Mode::RealtimeWithFinalPass;
-                        form.volc.clear_keys(p, w, cx);
-                    }
                 }
                 s.editor_event(event, false, cx);
             })
@@ -62,12 +57,11 @@ impl Fields {
         }
         fields
     }
-    fn inputs(&self) -> [&Entity<InputState>; 6] {
+    fn inputs(&self) -> [&Entity<InputState>; 5] {
         [
             &self.app.field,
             &self.access.field,
             &self.resource,
-            &self.url,
             &self.end,
             &self.force,
         ]
@@ -77,12 +71,12 @@ impl Fields {
         self.access.hide(w, cx);
     }
     pub(super) fn clear_keys(&self, p: &Options, w: &mut Window, cx: &mut Context<Shell>) {
-        let same = same_destination(self.url.read(cx).value().trim(), &p.url);
+        let same = same_destination(self.url.trim(), &p.url);
         self.app.reset(same && p.has_app, w, cx);
         self.access.reset(same && p.has_access, w, cx);
     }
-    fn mode(&self, cx: &App) -> Mode {
-        Mode::volcengine(self.url.read(cx).value().trim(), self.two_pass)
+    fn mode(&self) -> Mode {
+        Mode::volcengine(self.url.trim(), self.two_pass)
     }
     pub(super) fn draft(&self, cx: &App) -> Draft {
         let text = |state: &Entity<InputState>| state.read(cx).value().to_string();
@@ -90,7 +84,7 @@ impl Fields {
             app: self.app.draft(cx),
             access: self.access.draft(cx),
             resource: text(&self.resource),
-            url: text(&self.url),
+            url: self.url.clone(),
             ddc: self.ddc,
             two_pass: self.two_pass,
             end: text(&self.end),
@@ -117,15 +111,15 @@ impl Fields {
                 (tr("实时 + 原生双阶段").into(), Mode::RealtimeWithFinalPass),
                 (tr("离线整段模式 (bigmodel_nostream)").into(), Mode::Batch),
             ],
-            self.mode(cx),
+            self.mode(),
             |s, m, w, cx| {
                 if let Some(f) = &mut s.asr_form {
                     f.invalidate();
                     let v = &mut f.volc;
                     let url = if m.is_batch() { NOSTREAM } else { ASYNC };
-                    let same = same_destination(v.url.read(cx).value().trim(), url);
+                    let same = same_destination(v.url.trim(), url);
                     v.two_pass = m == Mode::RealtimeWithFinalPass;
-                    v.url.update(cx, |field, cx| field.set_value(url, w, cx));
+                    v.url = url.to_owned();
                     if !same {
                         v.clear_keys(&s.inputs.settings.as_ref().unwrap().asr.volc, w, cx);
                     }
@@ -176,20 +170,13 @@ impl Fields {
                 )
                 .child(field(&self.resource)),
             );
-        let address = self.url.read(cx).value().to_string();
-        let url = field(&self.url).id("volc-endpoint").tooltip(move |w, cx| {
-            gpui_kit::component::tooltip::Tooltip::new(address.clone()).build(w, cx)
-        });
         let recognition = panel(cx)
             .child(setting(cx, tr("识别模式"),
                 tr("实时模式边说边出字。原生双阶段在同一连接修订最终稿。整段模式在录音结束后将音频发往火山引擎。"),
                 false).child(mode))
             .child(toggle(cx, tr("启用语义顺滑（DDC）"),
                 tr("去除停顿词、语气词和重复词。"), self.ddc, locked, |f,v| f.volc.ddc=v))
-            .child(setting(cx, tr("WebSocket 地址"),
-                tr("选择模式时自动填入官方地址。改用自定义 wss 地址时需要重新填写凭证。"),
-                true).child(url))
-            .when(self.mode(cx).is_batch(), |d| {
+            .when(self.mode().is_batch(), |d| {
                 d.child(hint(cx, tr("录音结束后会将整段音频发送至火山引擎，需要网络连接。")).py_2())
             });
         let vad = panel(cx)

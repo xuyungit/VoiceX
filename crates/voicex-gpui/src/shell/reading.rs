@@ -343,6 +343,8 @@ impl Shell {
             ReadKind::Translate => binding == Some(&hotkey::Binding::default_translate_selection()),
             ReadKind::Summary => read.summary_unassigned,
         };
+        // Keep the action columns stable for Clear, Restore default and Cancel.
+        let reset_width = px(if crate::i18n::english() { 108. } else { 66. });
         setting(
             cx,
             crate::reading::kind_label(kind),
@@ -358,13 +360,17 @@ impl Shell {
                 .flex()
                 .items_center()
                 .gap_2()
-                .flex_wrap()
-                .justify_end()
+                .flex_1()
+                .min_w_0()
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_right()
                         .text_size(px(inputs::FONT))
                         .text_color(cx.theme().primary)
-                        .child(label),
+                        .child(label)
+                        .when(conflict, |d| d.child(hint(cx, tr("热键冲突")))),
                 )
                 .child(
                     self.button(
@@ -376,6 +382,8 @@ impl Shell {
                         },
                         move || Event::Inputs(Action::Capture(which)),
                     )
+                    .w(px(66.))
+                    .flex_shrink_0()
                     .disabled(!enabled || (locked && !capturing)),
                 )
                 .child(
@@ -389,9 +397,10 @@ impl Shell {
                         Edit::Hotkey(which, None),
                     )
                     .ghost()
+                    .w(reset_width)
+                    .flex_shrink_0()
                     .disabled((!enabled && !invalid) || locked || reset),
                 )
-                .when(conflict, |row| row.child(hint(cx, tr("热键冲突"))))
                 .child(
                     Switch::new(gpui_kit::SharedString::from(format!(
                         "enable-{}",

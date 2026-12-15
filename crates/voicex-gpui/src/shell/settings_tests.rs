@@ -180,6 +180,7 @@ async fn reveal_copy_hide_and_confirm_delete(cx: &mut TestAppContext) {
                 .api_key
                 .is_empty()
         );
+        assert!(w.find("Base URL").visible());
         w.press("secondary-c", cx);
         assert_eq!(
             cx.read_from_clipboard().unwrap().text().as_deref(),
@@ -219,6 +220,7 @@ async fn builtin_has_no_delete_and_a_late_reveal_is_discarded_on_blur(cx: &mut T
     };
     cx.update_window(handle.into(), |_, w, cx| {
         assert!(w.try_find("delete-llm-node").is_none());
+        assert!(w.try_find("Base URL").is_none());
         shell.update(cx, |s, cx| s.hide_keys(w, cx));
     })
     .unwrap();
@@ -231,6 +233,38 @@ async fn builtin_has_no_delete_and_a_late_reveal_is_discarded_on_blur(cx: &mut T
         rx.try_recv(),
         Ok(Event::Inputs(Action::Reveal(..)))
     ));
+}
+
+#[gpui_kit::test]
+async fn funasr_region_change_never_reuses_another_regions_key(cx: &mut TestAppContext) {
+    let mut settings = AppSettings {
+        asr_provider_type: "funasr".into(),
+        funasr_api_key: "fixture-key".into(),
+        ..Default::default()
+    };
+    let original = settings.funasr_ws_url.clone();
+    let (handle, _, rx) = mount(cx, Page::Recognition, &settings);
+    click(cx, handle, "funasr-region");
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.press("up", cx);
+        w.render_frame(cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let Event::Inputs(Action::SaveForm(Edit::Asr(crate::asr::Change::Provider(profile)), ..)) =
+        rx.try_recv().unwrap()
+    else {
+        panic!("expected a region change")
+    };
+    assert_eq!(
+        profile.values["funasr_ws_url"],
+        crate::asr::Region::Singapore.inference_url()
+    );
+    assert!(profile.apply(&mut settings).is_err());
+    assert_eq!(settings.funasr_ws_url, original);
+    assert_eq!(settings.funasr_api_key, "fixture-key");
 }
 
 #[gpui_kit::test]

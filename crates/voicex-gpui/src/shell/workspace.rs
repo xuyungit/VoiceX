@@ -1,4 +1,4 @@
-use super::inputs::{hint, line, section};
+use super::inputs::{hint, line};
 use super::*;
 use crate::i18n::tr;
 use crate::{
@@ -21,7 +21,6 @@ pub enum Page {
     Reading,
     Sync,
     About,
-    Lab,
 }
 
 impl Page {
@@ -42,7 +41,6 @@ impl Page {
             Self::Reading => tr("朗读"),
             Self::Sync => tr("同步"),
             Self::About => tr("关于"),
-            Self::Lab => tr("听写测试"),
         }
     }
 }
@@ -330,20 +328,6 @@ impl Shell {
                     .id("sidebar-pages"),
             )
             .child(
-                line().px(px(12.)).pb(px(4.)).child(
-                    self.button("lab", tr("听写测试"), || {
-                        Event::Inputs(Action::Navigate(Page::Lab))
-                    })
-                    .map(|b| {
-                        if self.inputs.page == Page::Lab {
-                            b.secondary()
-                        } else {
-                            b.ghost()
-                        }
-                    }),
-                ),
-            )
-            .child(
                 line()
                     .px(px(10.))
                     .pb(px(12.))
@@ -354,21 +338,6 @@ impl Shell {
 
     fn header(&self, cx: &mut Context<Self>) -> Div {
         let page = self.inputs.page;
-        let busy = self.stage != Stage::Idle;
-        let loading = self.inputs.settings.is_none() || self.inputs.blocked();
-        let online = self
-            .inputs
-            .settings
-            .as_ref()
-            .is_some_and(|s| s.asr.streaming());
-        let primary = match self.stage {
-            Stage::Idle => tr("开始听写"),
-            Stage::Active(Source::Button) if online => tr("结束听写"),
-            Stage::Active(Source::Button) => tr("结束并识别"),
-            Stage::Active(Source::Reading) => tr("停止朗读"),
-            Stage::Active(Source::Preview) => tr("停止预览"),
-            _ => tr("取消"),
-        };
         line()
             .min_h(px(28.))
             .flex_shrink_0()
@@ -388,103 +357,6 @@ impl Shell {
             .when(page == Page::History, |d| {
                 d.child(self.retention_controls(cx))
             })
-            .when(page == Page::Lab, |d| {
-                d.child(
-                    div().flex().gap_2().child(
-                        self.button("record", primary, || Event::Toggle)
-                            .disabled(!busy && loading)
-                            .map(|b| {
-                                if busy {
-                                    b.danger()
-                                } else {
-                                    b.primary().icon(glyph(icons::MIC))
-                                }
-                            }),
-                    ),
-                )
-            })
-    }
-
-    fn lab(&self, cx: &mut Context<Self>) -> Div {
-        use crate::asr::{Mode, Route, Service};
-        let prefs = self.inputs.settings.as_ref().map(|s| &s.asr);
-        let route = prefs.map(|p| p.route).unwrap_or_default();
-        let (name, model) = match (route, prefs) {
-            (Route::Provider(..), Some(p)) => (route.title(), p.active_model.clone()),
-            (Route::Volcengine(m), _) => (route.title(), m.volcengine_model().to_string()),
-            (Route::Qwen(mode), Some(p)) => (
-                mode.title(),
-                match mode {
-                    Mode::Batch => p.batch_model.clone(),
-                    Mode::Refine => format!("{} → {}", p.options.model, p.batch_model),
-                    Mode::Realtime => p.options.model.clone(),
-                },
-            ),
-            _ => (tr("本地批处理"), local_asr::model_label().to_owned()),
-        };
-        let status = if self.hotkey {
-            tr("已启用")
-        } else {
-            tr("未启用")
-        };
-        let body = div().flex().flex_col().gap(px(20.));
-        body.child(section(cx)
-            .child(line()
-                .child(div().flex().items_center().gap_2()
-                    .child(title(tr("听写热键")))
-                    .child(div().px_2().py_1().rounded_md().bg(cx.theme().muted).child(self.inputs.label()))
-                    .child(hint(cx,status))))
-            .child(hint(cx,tr("按住说话，或点按开始、再按结束。热键听写会输入到当前光标处，按钮听写只存历史。")))
-            .child(div().h(px(1.)).bg(cx.theme().border))
-            .child(line().child(title(name)).child(hint(cx,model)))
-            .child(hint(cx,match (route.service(),self.inputs.model_configured()) {
-                (Service::Volcengine,true) => tr("麦克风音频发送至火山引擎，润色和翻译发送文字至所选模型。"),
-                (Service::Volcengine,false) => tr("麦克风音频发送至火山引擎。"),
-                (Service::Qwen,true) => tr("麦克风音频发送至百炼，润色和翻译发送文字至所选模型。"),
-                (Service::Qwen,false) => tr("麦克风音频发送至百炼。"),
-                (Service::Provider(e),true) if !e.local() => tr("麦克风音频发送至所选识别服务，润色和翻译发送文字至所选模型。"),
-                (Service::Provider(e),false) if !e.local() => tr("麦克风音频发送至所选识别服务。"),
-                (Service::Local|Service::Provider(_),true) => tr("在本机识别。润色和翻译会将文字发送至所选模型。"),
-                (Service::Local|Service::Provider(_),false) => tr("音频在本机处理。"),
-            })))
-            .child(self.hold_settings(cx))
-            .child(line().mt_1().child(title(tr("最近记录")))
-                .child(self.button("history",tr("全部记录"),|| Event::Inputs(Action::Navigate(Page::History))).ghost()))
-            .child(self.recent_records(cx))
-    }
-
-    fn recent_records(&self, cx: &mut Context<Self>) -> Div {
-        let mut list = div()
-            .flex()
-            .flex_col()
-            .rounded(px(10.))
-            .bg(cx.theme().group_box);
-        let rows = self.pending.iter().map(|r| (r, true)).chain(
-            self.history
-                .iter()
-                .flat_map(|h| h.rows.iter().map(|r| (r, false))),
-        );
-        let mut empty = true;
-        for (row, pending) in rows.take(3) {
-            list = list.child(self.entry(row, pending, cx));
-            empty = false;
-        }
-        if empty {
-            list = list
-                .py(px(32.))
-                .items_center()
-                .gap_2()
-                .child(glyph(icons::HISTORY).text_color(cx.theme().muted_foreground))
-                .child(hint(
-                    cx,
-                    if self.history.is_none() {
-                        tr("正在读取历史…")
-                    } else {
-                        tr("听写和翻译朗读的记录会显示在这里")
-                    },
-                ));
-        }
-        list
     }
 
     fn body(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -497,7 +369,6 @@ impl Shell {
             Page::General => self.general(cx),
             Page::Sync => self.sync_page(locked, w, cx),
             Page::About => self.about(cx),
-            Page::Lab => self.lab(cx),
             _ if self.inputs.settings.is_none() => hint(cx, tr("正在读取设置…")),
             Page::Dictionary => self.dictionary_section(locked, w, cx),
             Page::Rules => self.rules_section(locked, w, cx),

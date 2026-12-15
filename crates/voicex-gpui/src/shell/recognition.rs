@@ -27,7 +27,6 @@ pub(crate) struct Form {
     options: asr::Options,
     silence: Entity<InputState>,
     vocabulary: Entity<InputState>,
-    endpoint: Entity<InputState>,
     region: Region,
     mode: Mode,
     batch_model: String,
@@ -94,11 +93,6 @@ impl Form {
                     .placeholder(tr("留空使用 VoiceX 用户词典即时热词"))
                     .default_value(p.options.vocabulary.clone())
             }),
-            endpoint: cx.new(|cx| {
-                InputState::new(w, cx)
-                    .placeholder("wss://...")
-                    .default_value(p.options.endpoint.clone())
-            }),
             pending: None,
             result: None,
             service,
@@ -125,7 +119,6 @@ impl Form {
             &form.workspace,
             &form.silence,
             &form.vocabulary,
-            &form.endpoint,
         ] {
             Self::watch(field, w, cx);
         }
@@ -164,7 +157,6 @@ impl Form {
     }
     fn draft(&self, cx: &App) -> asr::Qwen {
         let mut options = self.options.clone();
-        options.endpoint = self.endpoint.read(cx).value().to_string();
         options.vocabulary = self.vocabulary.read(cx).value().to_string();
         if self.mode != Mode::Batch && asr::inference(&options.model) {
             options.silence = self.silence.read(cx).value().trim().parse().unwrap_or(0);
@@ -184,7 +176,7 @@ impl Form {
         self.result = None;
     }
     fn watch(input: &Entity<InputState>, w: &mut Window, cx: &mut Context<Shell>) {
-        cx.subscribe_in(input, w, |s, field, event: &InputEvent, w, cx| {
+        cx.subscribe_in(input, w, |s, field, event: &InputEvent, _, cx| {
             if s.inputs.page != Page::Recognition {
                 return;
             }
@@ -196,7 +188,6 @@ impl Form {
                     &form.key.field,
                     &form.workspace,
                     &form.silence,
-                    &form.endpoint,
                     &form.vocabulary,
                     &form.language,
                 ]
@@ -206,16 +197,6 @@ impl Form {
             }
             if matches!(event, InputEvent::Change) {
                 form.invalidate();
-                if *field == form.endpoint {
-                    let saved = &s.inputs.settings.as_ref().unwrap().asr;
-                    form.key.reset(
-                        saved.has_key
-                            && saved.region == form.region
-                            && saved.options.endpoint == field.read(cx).value().as_str(),
-                        w,
-                        cx,
-                    );
-                }
             }
             s.editor_event(event, false, cx);
         })
@@ -426,7 +407,7 @@ impl Form {
         let region = selection(
             "asr-region",
             locked,
-            Region::ALL.map(|r| (r.title().to_string(), r)),
+            self.region.choices(),
             self.region,
             |s, region, w, cx| {
                 s.flush_form(cx);
@@ -438,7 +419,7 @@ impl Form {
                         p.has_key
                             && region == p.region
                             && (region != Region::Custom
-                                || p.options.endpoint == f.endpoint.read(cx).value().as_str()),
+                                || p.options.endpoint == f.options.endpoint),
                         w,
                         cx,
                     );
@@ -460,28 +441,17 @@ impl Form {
                 setting(
                     cx,
                     tr("服务地域"),
-                    tr("选择 API Key 所属地域。地址根据模型自动生成，切换地域需重新填写凭证。"),
+                    tr("选择 API Key 所属地域。切换地域需重新填写凭证。"),
                     false,
                 )
                 .child(region),
             );
-        if self.region == Region::Custom {
-            body = body.child(
-                setting(
-                    cx,
-                    tr("服务地址"),
-                    tr("填写完整的 wss:// 地址及路径。请单独填写凭证，地址变更后需重新输入。"),
-                    true,
-                )
-                .child(field(&self.endpoint)),
-            );
-        }
         if q.needs_space() && !q.embedded() {
             body = body.child(
                 setting(
                     cx,
                     tr("百炼业务空间 ID"),
-                    tr("从百炼控制台复制当前地域的业务空间 ID，用于生成服务地址。"),
+                    tr("从百炼控制台复制当前地域的业务空间 ID。"),
                     true,
                 )
                 .child(field(&self.workspace)),
@@ -501,14 +471,8 @@ impl Form {
                 cx,
             ))),
         );
-        match q.endpoints() {
-            Ok(list) => {
-                body = body.child(hint(cx, tr("当前请求地址")).pb_1());
-                for (label, url) in list {
-                    body = body.child(hint(cx, format!("{label}    {url}")).pb_1());
-                }
-            }
-            Err(e) => body = body.child(hint(cx, e).text_color(cx.theme().warning).pb_1()),
+        if let Err(error) = q.validate_endpoints() {
+            body = body.child(hint(cx, error).text_color(cx.theme().warning).pb_1());
         }
         body = body.child(section(cx, tr("识别选项"), true));
         if q.needs_space() {
@@ -639,7 +603,7 @@ impl Shell {
                         p.has_key
                             && f.region == p.region
                             && (f.region != Region::Custom
-                                || p.options.endpoint == f.endpoint.read(cx).value().as_str()),
+                                || p.options.endpoint == f.options.endpoint),
                         w,
                         cx,
                     );

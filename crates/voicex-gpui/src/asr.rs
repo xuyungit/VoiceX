@@ -94,13 +94,27 @@ pub enum Region {
     Custom,
 }
 impl Region {
-    pub const ALL: [Self; 3] = [Self::Beijing, Self::Singapore, Self::Custom];
-    fn from_url(url: &str) -> Self {
+    const BUILTIN: [Self; 2] = [Self::Beijing, Self::Singapore];
+
+    // A legacy region can still be displayed, but only the two built-in
+    // regions are selectable. The UI never takes an endpoint string.
+    pub fn choices(self) -> impl Iterator<Item = (String, Self)> {
+        Self::BUILTIN
+            .into_iter()
+            .chain((self == Self::Custom).then_some(Self::Custom))
+            .map(|r| (r.title().to_owned(), r))
+    }
+
+    pub fn from_url(url: &str) -> Self {
         let normalized = url.replace("/api-ws/v1/inference", "/api-ws/v1/realtime");
-        [Self::Beijing, Self::Singapore]
+        Self::BUILTIN
             .into_iter()
             .find(|r| r.url() == normalized)
             .unwrap_or(Self::Custom)
+    }
+
+    pub fn inference_url(self) -> String {
+        self.url().replace("/realtime", "/inference")
     }
 
     pub fn title(self) -> &'static str {
@@ -311,8 +325,7 @@ impl Route {
                     region: Region::from_url(&s.qwen_asr_ws_url),
                     ..Default::default()
                 }
-                .endpoints()
-                .map(|_| ())
+                .validate_endpoints()
             }
             Route::Provider(engine, _)
                 if !matches!(engine, Engine::Transcribe | Engine::QwenLocal) =>
@@ -405,6 +418,7 @@ impl From<&AppSettings> for Preferences {
     }
 }
 
+#[cfg(test)]
 impl Preferences {
     pub fn streaming(&self) -> bool {
         self.route.streaming()
@@ -446,7 +460,7 @@ impl Qwen {
             return self.options.endpoint.trim().to_owned();
         }
         if inference(&self.options.model) {
-            self.region.url().replace("/realtime", "/inference")
+            self.region.inference_url()
         } else {
             self.region.url().into()
         }
@@ -458,12 +472,11 @@ impl Qwen {
                     .is_some_and(|h| h.ends_with(".maas.aliyuncs.com"))
             })
     }
-    pub fn endpoints(&self) -> Result<Vec<(&'static str, String)>, String> {
+    pub fn validate_endpoints(&self) -> Result<(), String> {
         let base = self.endpoint();
         if self.region == Region::Custom && !custom_endpoint(&base) {
-            return Err(tr("请填写完整的 wss:// 服务地址和路径，凭证请单独填写。").into());
+            return Err(tr("千问服务配置无效，请重新选择服务地域。").into());
         }
-        let mut list = Vec::new();
         let workspace = self.workspace.trim();
         let invalid =
             |_: AsrError| tr("请填写百炼业务空间 ID，只能包含英文、数字和连字符。").to_owned();
@@ -471,28 +484,18 @@ impl Qwen {
             if !realtime_models().any(|m| m == self.options.model) {
                 return Err(tr("请选择千问实时识别模型").into());
             }
-            let url = if self.audio_realtime() {
-                funasr_client::qwen_inference_ws_url(&base, workspace).map_err(invalid)?
-            } else {
-                qwen_client::build_ws_url(&base, &self.options.model)
-            };
-            list.push((tr("实时识别"), url));
+            if self.audio_realtime() {
+                funasr_client::qwen_inference_ws_url(&base, workspace).map_err(invalid)?;
+            }
         }
         if self.mode != Mode::Realtime {
             if !batch_models().any(|m| m == self.batch_model) {
                 return Err(tr("请选择千问批处理模型").into());
             }
-            list.push((
-                if self.mode == Mode::Batch {
-                    tr("批量识别")
-                } else {
-                    tr("录后精修")
-                },
-                qwen_batch::qwen_batch_endpoint(&base, self.audio_batch().then_some(workspace))
-                    .map_err(invalid)?,
-            ));
+            qwen_batch::qwen_batch_endpoint(&base, self.audio_batch().then_some(workspace))
+                .map_err(invalid)?;
         }
-        Ok(list)
+        Ok(())
     }
 }
 pub fn select(s: &mut AppSettings, change: Option<Qwen>) -> Result<(), String> {
@@ -500,7 +503,7 @@ pub fn select(s: &mut AppSettings, change: Option<Qwen>) -> Result<(), String> {
         s.asr_provider_type = "transcribe-local".into();
         return Ok(());
     };
-    change.endpoints()?;
+    change.validate_endpoints()?;
     let endpoint = change.endpoint();
     if change.audio_realtime() && !(200..=6000).contains(&change.options.silence) {
         return Err(tr("断句静音时长需在 200 到 6000 毫秒之间").into());
@@ -833,7 +836,7 @@ mod tests {
                     );
                     assert_eq!(
                         c.fixture_endpoint().as_ref().unwrap().as_str(),
-                        q.endpoints().unwrap()[0].1
+                        funasr_client::qwen_inference_ws_url(&q.endpoint(), &q.workspace).unwrap()
                     );
                     assert_eq!(c.config().qwen_max_sentence_silence_ms, 900);
                     assert!(c.config().qwen_native_polish);
@@ -867,7 +870,7 @@ mod tests {
             "wss://example.invalid/b?token=no",
         ] {
             q.options.endpoint = invalid.into();
-            assert!(q.endpoints().is_err());
+            assert!(q.validate_endpoints().is_err());
         }
         q.options.endpoint = "wss://example.invalid/stream".into();
         assert!(select(&mut s, Some(q.clone())).is_err());

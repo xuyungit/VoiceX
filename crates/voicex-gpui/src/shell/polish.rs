@@ -18,7 +18,7 @@ use voicex_core::{
 struct Fields {
     endpoint: Endpoint,
     model: Entity<InputState>,
-    url: Entity<InputState>,
+    url: Option<Entity<InputState>>,
     key: Secret,
     name: Entity<InputState>,
     extra: Entity<TextareaState>,
@@ -47,7 +47,8 @@ impl Fields {
             tr("自定义服务名称"),
             if adding { "" } else { &endpoint.name },
         );
-        let url = input("https://example.com/v1", &config.base_url);
+        let url = (endpoint.provider == "custom")
+            .then(|| input("https://example.com/v1", &config.base_url));
         let model = input(tr("选择或输入模型 ID"), &config.model_name);
         let search = input(tr("筛选可用模型"), "");
         let extra = cx.new(|cx| {
@@ -71,7 +72,7 @@ impl Fields {
             s.editor_event(e, true, cx);
         })
         .detach();
-        for field in [&key.field, &url, &model, &name] {
+        for field in [&key.field, &model, &name].into_iter().chain(url.as_ref()) {
             cx.subscribe_in(field, w, |s, i, e: &InputEvent, w, cx| {
                 if s.inputs.page != Page::Polish {
                     return;
@@ -80,12 +81,13 @@ impl Fields {
                     return;
                 };
                 let f = &mut form.fields;
-                if ![&f.key.field, &f.url, &f.model, &f.name].contains(&i) {
+                let address_changed = f.url.as_ref() == Some(i);
+                if !address_changed && ![&f.key.field, &f.model, &f.name].contains(&i) {
                     return;
                 }
                 if matches!(e, InputEvent::Change) {
-                    f.invalidate(*i == f.url || *i == f.key.field);
-                    if *i == f.url {
+                    f.invalidate(address_changed || *i == f.key.field);
+                    if address_changed {
                         let profile =
                             &s.inputs.settings.as_ref().unwrap().polish.profiles[form.selected];
                         let same = i.read(cx).value().trim().trim_end_matches('/')
@@ -139,7 +141,9 @@ impl Fields {
     fn config(&self, cx: &App) -> LLMConfig {
         let mut c = self.endpoint.config.clone();
         c.model_name = self.model.read(cx).value().trim().to_string();
-        c.base_url = self.url.read(cx).value().trim().to_string();
+        if let Some(url) = &self.url {
+            c.base_url = url.read(cx).value().trim().to_string();
+        }
         let extra = self.extra.read(cx).value();
         c.extra_body = (!extra.trim().is_empty()).then(|| extra.trim().to_string());
         c
@@ -617,7 +621,7 @@ impl Shell {
                     )),
                 );
         }
-        if f.endpoint.provider != "gemini" {
+        if let Some(url) = &f.url {
             group = group.child(
                 setting(
                     cx,
@@ -625,7 +629,7 @@ impl Shell {
                     tr("模型服务的 API 根地址。改到其他地址后需要重新输入密钥。"),
                     true,
                 )
-                .child(field(&f.url)),
+                .child(field(url)),
             );
         }
         let forget = f.endpoint.forget_key;
