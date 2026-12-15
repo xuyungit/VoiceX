@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use voicex_core::{
     llm::{self, LLMApiMode, LLMConfig, ReasoningChoice},
-    settings::{AppSettings, OpenAiServiceTier},
+    settings::OpenAiServiceTier,
 };
 
 struct Fields {
@@ -204,7 +204,6 @@ pub(crate) struct Form {
     selected: usize,
     enabled: bool,
     translation: bool,
-    editing_translation: bool,
     translation_prompt: Entity<TextareaState>,
     context: bool,
     fields: Fields,
@@ -218,7 +217,6 @@ impl Form {
             selected: p.selected,
             enabled: p.enabled,
             translation: p.translation,
-            editing_translation: !p.enabled && p.translation,
             translation_prompt: cx.new(|cx| {
                 TextareaState::new(w, cx)
                     .rows(5)
@@ -271,9 +269,6 @@ impl Form {
             prompt: self.prompt.read(cx).value().to_string(),
         }
     }
-}
-fn line() -> gpui_kit::Div {
-    div().w_full().flex().items_center().gap_2()
 }
 impl Shell {
     fn model_options(&self, f: &Fields, busy: bool, cx: &mut Context<Self>) -> Div {
@@ -806,7 +801,6 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let busy = self.inputs.saving() || self.stage != Stage::Idle;
-        let custom = form.fields.endpoint.provider == "custom";
         let prefs = self.inputs.settings.as_ref().unwrap();
 
         let toggle = |id: &'static str,
@@ -863,81 +857,15 @@ impl Shell {
                 .pb(px(10.)),
             );
         let content = self.provider_section(form, &prefs.polish, busy, cx);
-        let prompts = super::inputs::section(cx)
-            .child(
-                line()
-                    .justify_between()
-                    .child(
-                        div().flex().items_center().gap_2().children(
-                            [
-                                ("assistant-prompt", tr("Assistant 提示词"), false),
-                                ("translate-prompt", tr("翻译提示词"), true),
-                            ]
-                            .into_iter()
-                            .map(|(id, title, translation)| {
-                                div()
-                                    .border_b_2()
-                                    .border_color(if form.editing_translation == translation {
-                                        cx.theme().primary
-                                    } else {
-                                        cx.theme().group_box
-                                    })
-                                    .child(
-                                        Button::new(id)
-                                            .ghost()
-                                            .child(
-                                                div()
-                                                    .when(
-                                                        form.editing_translation == translation,
-                                                        |d| d.text_color(cx.theme().primary),
-                                                    )
-                                                    .child(title),
-                                            )
-                                            .disabled(busy)
-                                            .on_click(cx.listener(move |s, _, _, cx| {
-                                                s.flush_form(cx);
-                                                if let Some(f) = &mut s.polish_form {
-                                                    f.editing_translation = translation;
-                                                    cx.notify();
-                                                }
-                                            })),
-                                    )
-                            }),
-                        ),
-                    )
-                    .child(
-                        Button::new("reset-prompt")
-                            .label(tr("重置当前标签"))
-                            .ghost()
-                            .disabled(busy)
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                if let Some(f) = &s.polish_form {
-                                    let mut default = AppSettings {
-                                        ui_language: crate::i18n::locale().into(),
-                                        ..Default::default()
-                                    };
-                                    default.localize_default_prompts();
-                                    let (field, value) = if f.editing_translation {
-                                        (&f.translation_prompt, default.translation_prompt_template)
-                                    } else {
-                                        (&f.prompt, default.llm_prompt_template)
-                                    };
-                                    field.update(cx, |p, cx| p.set_value(value, w, cx));
-                                    s.commit_choice(cx);
-                                }
-                            })),
-                    ),
-            )
-            .child(
-                Textarea::new(if form.editing_translation {
-                    &form.translation_prompt
-                } else {
-                    &form.prompt
-                })
-                .text_size(px(inputs::FONT))
-                .h(px(if custom { 137. } else { 207. }))
-                .disabled(busy),
-            );
+        let prompts = panel(cx)
+            .child(self.prompt_row(Prompt::Assistant, &form.prompt, false, busy, cx))
+            .child(self.prompt_row(
+                Prompt::Translation,
+                &form.translation_prompt,
+                true,
+                busy,
+                cx,
+            ));
         div()
             .flex()
             .flex_col()

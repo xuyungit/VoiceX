@@ -1,4 +1,8 @@
+#[path = "../../src-tauri/build_info.rs"]
+mod build_info;
+
 fn main() {
+    build_info::emit();
     #[cfg(windows)]
     {
         // GPUI loads icon group 1 from the executable for its window class.

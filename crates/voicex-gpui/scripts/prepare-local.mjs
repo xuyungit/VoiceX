@@ -40,12 +40,17 @@ async function developmentModel(fetch) {
   console.log('Verified', model.label, file.sha256)
 }
 
-export function prepareRuntime(target, withModel = false) {
-  mkdirSync(target, { recursive: true })
-  const vad = 'silero-vad-v6.2-F32.gguf'
+const vad = 'silero-vad-v6.2-F32.gguf'
+export function runtimeFiles() {
   const libs = readdirSync(engine).filter(f => /\.(dll|dylib)$/.test(f))
   if (!libs.length) throw Error('Missing transcribe.cpp runtime in ' + engine)
-  const allowed = new Set([...libs, vad])
+  return [...libs, vad]
+}
+
+export function prepareRuntime(target, withModel = false) {
+  mkdirSync(target, { recursive: true })
+  const files = runtimeFiles()
+  const allowed = new Set(files)
   if (withModel) allowed.add(file.name)
   // An incremental build may still contain a previous generated copy.
   // The developer cache and user-managed model directories are separate.
@@ -56,8 +61,7 @@ export function prepareRuntime(target, withModel = false) {
     }
     unlinkSync(join(target, name))
   }
-  for (const name of libs) copyFileSync(join(engine, name), join(target, name))
-  copyFileSync(join(vendor, vad), join(target, vad))
+  for (const name of files) copyFileSync(join(name === vad ? vendor : engine, name), join(target, name))
   if (withModel) copyFileSync(asset, join(target, file.name))
 }
 

@@ -595,3 +595,95 @@ async fn general_controls_the_shared_hud_during_reading_and_preview(cx: &mut Tes
     assert!(matches!(rx.try_recv(), Ok(Event::Cancel)));
     assert!(rx.is_empty());
 }
+
+#[gpui_kit::test]
+async fn summary_editor_previews_without_rewriting_the_template(cx: &mut TestAppContext) {
+    let mut settings = fixture();
+    settings.ui_language = "zh-CN".into();
+    settings.tts_provider_type = crate::reading::Engine::Edge.id().into();
+    settings.tts_summary_prompt_template = Some("只讲结论".into());
+    let (handle, _, rx) = mount(cx, Page::Reading, &settings);
+    cx.simulate_window_resize(handle.into(), size(px(940.), px(2700.)));
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("prompt-reset").is_none());
+        assert_eq!(w.find("translate-limit").label(), Some("16K"));
+        assert_eq!(w.find("summary-limit").label(), Some("32K"));
+        assert_eq!(w.find("summary-简短").disabled(), Some(true));
+    })
+    .unwrap();
+    click(cx, handle, "summary");
+    click(cx, handle, "summary-insert-detail");
+    assert!(rx.is_empty());
+    click(cx, handle, "summary-preview");
+    let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
+        panic!("expected template edit")
+    };
+    edit.apply(&mut settings).unwrap();
+    let template = settings.tts_summary_prompt_template.clone().unwrap();
+    assert_eq!(template.replace("{{DETAIL}}", ""), "只讲结论");
+    assert!(template.contains("{{DETAIL}}"));
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("summary-preview").label(), Some("编辑"));
+    })
+    .unwrap();
+    assert!(rx.is_empty());
+    click(cx, handle, "summary-简短");
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Event::Inputs(Action::Save(Edit::Detail(
+            crate::tts::Detail::Brief
+        ))))
+    ));
+    click(cx, handle, "prompt-reset");
+    let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
+        panic!("expected reset")
+    };
+    edit.apply(&mut settings).unwrap();
+    assert_eq!(settings.tts_summary_prompt_template, None);
+    click(cx, handle, "prompt-reset");
+    let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
+        panic!("expected undo")
+    };
+    edit.apply(&mut settings).unwrap();
+    assert_eq!(settings.tts_summary_prompt_template, Some(template));
+    click(cx, handle, "ttsPreprocess");
+    click(cx, handle, "ttsTranslate");
+    click(cx, handle, "ttsTranslate");
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("prompt-reset").is_none());
+    })
+    .unwrap();
+    assert!(rx.is_empty());
+}
+
+#[gpui_kit::test]
+async fn dictation_prompts_start_closed_and_browsing_never_saves(cx: &mut TestAppContext) {
+    let (handle, _, rx) = mount(cx, Page::Polish, &fixture());
+    cx.simulate_window_resize(handle.into(), size(px(940.), px(1900.)));
+    for id in ["assistant", "translation", "translation"] {
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.try_find("prompt-reset").is_some(), id != "assistant");
+            w.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    assert!(rx.is_empty());
+}
+
+#[gpui_kit::test]
+async fn about_never_offers_an_installer_or_an_unrelated_log(cx: &mut TestAppContext) {
+    let (handle, _, rx) = mount(cx, Page::About, &fixture());
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("releases").visible());
+        // A test window has no host trace. It must not open the real Lab folder.
+        assert_eq!(w.find("show-log").disabled(), Some(true));
+    })
+    .unwrap();
+    assert!(rx.is_empty());
+}

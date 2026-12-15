@@ -6,6 +6,12 @@ use std::{
     time::Instant,
 };
 
+static CURRENT_FILE: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+pub fn current_file() -> Option<&'static std::path::Path> {
+    CURRENT_FILE.get().map(|p| p.as_path())
+}
+
 static START: OnceLock<Instant> = OnceLock::new();
 static TX: OnceLock<mpsc::Sender<String>> = OnceLock::new();
 
@@ -28,13 +34,15 @@ pub fn init(restarting: bool) -> anyhow::Result<(std::thread::JoinHandle<()>, st
         .write(true)
         .open(dir.join("instance.lock"))?;
     acquire_instance(&lock, restarting)?;
-    let file = File::create_new(dir.join(format!(
-            "trace-{}-{}.tsv",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)?
-                .as_millis(),
-            std::process::id()
-        )))?;
+    let path = dir.join(format!(
+        "trace-{}-{}.tsv",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis(),
+        std::process::id()
+    ));
+    let file = File::create_new(&path)?;
+    CURRENT_FILE.set(path).expect("trace initialized once");
     let (tx, rx) = mpsc::channel::<String>();
     TX.set(tx).unwrap();
     let join = std::thread::spawn(move || {

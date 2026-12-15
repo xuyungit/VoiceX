@@ -14,6 +14,12 @@ pub struct ReadingLimits {
     pub max_chars_options: Vec<usize>,
 }
 
+impl ReadingLimits {
+    pub fn accepts(&self, limit: usize) -> bool {
+        limit == 0 || self.max_chars_options.contains(&limit)
+    }
+}
+
 pub fn reading_limits() -> &'static ReadingLimits {
     static LIMITS: OnceLock<ReadingLimits> = OnceLock::new();
     LIMITS.get_or_init(|| {

@@ -115,7 +115,28 @@ impl Engine {
 }
 
 #[derive(Clone)]
+pub struct Prompts<T> {
+    pub summary: T,
+    pub translate: T,
+    pub preprocess: T,
+}
+
+impl Prompts<String> {
+    fn from_settings(s: &AppSettings) -> Self {
+        Self {
+            summary: s
+                .tts_summary_prompt_template
+                .clone()
+                .unwrap_or_else(|| tts::summary::default_template(&s.ui_language).to_owned()),
+            translate: s.tts_translate_prompt_template.clone(),
+            preprocess: s.tts_preprocess_prompt_template.clone(),
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct SpeechFields {
+    pub prompts: Prompts<String>,
     pub voice_key: String,
     pub key: String,
     pub instruction: Option<String>,
@@ -128,7 +149,16 @@ impl SpeechFields {
         if tts::controller::translate_voice_key(s) != self.voice_key {
             return Err(tr("朗读模型已切换，请重新编辑").into());
         }
+        // Prompts are common to all engines, including ones without an API key.
+        s.tts_summary_prompt_template = (self.prompts.summary
+            != tts::summary::default_template(&s.ui_language))
+        .then_some(self.prompts.summary);
+        s.tts_translate_prompt_template = self.prompts.translate;
+        s.tts_preprocess_prompt_template = self.prompts.preprocess;
         let key = match Engine::from_settings(s) {
+            Some(Engine::Edge) => return Ok(()),
+            #[cfg(target_os = "macos")]
+            Some(Engine::System) => return Ok(()),
             Some(Engine::Volcengine) => {
                 if let Some(text) = self.instruction {
                     s.volc_tts_instruction_v3 = text;
@@ -195,6 +225,8 @@ pub struct Preferences {
     pub preprocess: bool,
     pub target: String,
     pub detail: tts::Detail,
+    pub limits: [usize; 3],
+    pub prompts: Prompts<String>,
     pub save_translation: bool,
     pub copy_translation: bool,
     pub voice_override: Option<String>,
@@ -261,6 +293,8 @@ impl Preferences {
             preprocess: s.tts_preprocess_enabled,
             target: s.tts_translate_target_language.clone(),
             detail: s.tts_summary_detail,
+            limits: ReadKind::ALL.map(|kind| kind.limit(s)),
+            prompts: Prompts::from_settings(s),
             save_translation: s.tts_translate_save_history,
             copy_translation: s.tts_translate_copy_to_clipboard,
             voice_override: translation_voice(s, &voice_key).map(str::to_owned),
@@ -947,6 +981,7 @@ mod tests {
             ..Default::default()
         };
         let draft = SpeechFields {
+            prompts: Prompts::from_settings(&s),
             voice_key: tts::controller::translate_voice_key(&s),
             key: String::new(),
             instruction: Some("style".into()),

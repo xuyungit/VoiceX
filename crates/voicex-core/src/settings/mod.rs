@@ -20,29 +20,34 @@ pub(crate) static DEFAULT_PROMPTS: LazyLock<BTreeMap<String, BTreeMap<String, St
             .expect("bundled prompts")
     });
 
-pub(crate) fn is_builtin_prompt(key: &str, value: &str) -> bool {
+pub fn is_builtin_prompt(key: &str, value: &str) -> bool {
     value.trim().is_empty()
         || DEFAULT_PROMPTS
             .get(key)
             .is_some_and(|langs| langs.values().any(|v| v.trim() == value.trim()))
 }
 
-impl AppSettings {
-    /// Follow the original sidebar. Never translate user-edited prompts.
-    pub fn localize_default_prompts(&mut self) {
-        let language = if crate::ui_locale::resolve_ui_locale(&self.ui_language)
-            == crate::ui_locale::LOCALE_ZH_CN
-        {
+pub fn default_prompt(key: &str, ui_language: &str) -> &'static str {
+    let language =
+        if crate::ui_locale::resolve_ui_locale(ui_language) == crate::ui_locale::LOCALE_ZH_CN {
             "zh"
         } else {
             "en"
         };
+    &DEFAULT_PROMPTS[key][language]
+}
+
+impl AppSettings {
+    /// Follow the original sidebar. Never translate user-edited prompts.
+    pub fn localize_default_prompts(&mut self) {
         for (key, value) in [
             ("assistant", &mut self.llm_prompt_template),
             ("translation", &mut self.translation_prompt_template),
+            ("ttsTranslate", &mut self.tts_translate_prompt_template),
+            ("ttsPreprocess", &mut self.tts_preprocess_prompt_template),
         ] {
             if is_builtin_prompt(key, value) {
-                value.clone_from(&DEFAULT_PROMPTS[key][language]);
+                default_prompt(key, &self.ui_language).clone_into(value);
             }
         }
     }

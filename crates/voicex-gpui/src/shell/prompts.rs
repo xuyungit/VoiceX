@@ -1,0 +1,245 @@
+//! One disclosure at a time. The preview never replaces the editable template.
+use super::{
+    inputs::{hint, line, row_base},
+    *,
+};
+use crate::{i18n::locale, tts::summary};
+use gpui_kit::{
+    Entity,
+    component::{
+        IconName,
+        input::{Textarea, TextareaState},
+    },
+};
+use voicex_core::settings::{default_prompt, is_builtin_prompt};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Prompt {
+    Assistant,
+    Translation,
+    Summary,
+    Translate,
+    Preprocess,
+}
+
+pub(super) struct Expanded {
+    kind: Prompt,
+    preview: bool,
+    undo: Option<String>,
+}
+
+impl Prompt {
+    fn labels(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Assistant => (
+                "assistant",
+                tr("润色提示词"),
+                tr("用于整理听写结果，保留原意并修正识别错误。"),
+            ),
+            Self::Translation => (
+                "translation",
+                tr("翻译提示词"),
+                tr("用于双击热键触发的翻译听写。"),
+            ),
+            Self::Summary => (
+                "summary",
+                tr("概要提示词"),
+                tr(
+                    "保留 {{DETAIL}} 可按详略程度调整篇幅。删除后将完全使用自定义提示词。直接朗读短文时不使用此提示词。",
+                ),
+            ),
+            Self::Translate => (
+                "ttsTranslate",
+                tr("翻译朗读提示词"),
+                tr("使用 {{TARGET_LANGUAGE}} 和 {{SOURCE_LANGUAGE}} 引用目标语言和原文语言。"),
+            ),
+            Self::Preprocess => (
+                "ttsPreprocess",
+                tr("朗读前整理提示词"),
+                tr("开启朗读前整理后，使用此提示词整理原文。"),
+            ),
+        }
+    }
+}
+
+impl Shell {
+    pub(super) fn prompt_row(
+        &self,
+        kind: Prompt,
+        field: &Entity<TextareaState>,
+        divider: bool,
+        locked: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let (key, label, help) = kind.labels();
+        let expanded = self.expanded_prompt.as_ref().filter(|p| p.kind == kind);
+        let value = field.read(cx).value();
+        let summary = kind == Prompt::Summary;
+        let problem = if value.trim().is_empty() {
+            Some(tr("提示词不能为空，请填写或恢复默认。"))
+        } else if summary && value.matches(summary::DETAIL).count() > 1 {
+            Some(tr("详略变量只能插入一次。"))
+        } else {
+            None
+        };
+        let is_default = if summary {
+            value.as_ref() == summary::default_template(locale())
+        } else {
+            is_builtin_prompt(key, &value)
+        };
+        let status = if problem.is_some() {
+            tr("待修正")
+        } else if is_default {
+            tr("默认")
+        } else {
+            tr("已自定义")
+        };
+        let heading = row_base(cx, divider).child(
+            Button::new(key)
+                .ghost()
+                .w_full()
+                .accessibility_label(label)
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.flush_form(cx);
+                    s.expanded_prompt = match &s.expanded_prompt {
+                        Some(p) if p.kind == kind => None,
+                        _ => Some(Expanded {
+                            kind,
+                            preview: false,
+                            undo: None,
+                        }),
+                    };
+                    cx.notify();
+                }))
+                .child(
+                    line()
+                        .w_full()
+                        .text_size(px(inputs::FONT))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Icon::new(if expanded.is_some() {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    })
+                                    .xsmall(),
+                                )
+                                .child(label),
+                        )
+                        .child(
+                            hint(cx, status)
+                                .when(problem.is_some(), |d| d.text_color(cx.theme().danger)),
+                        ),
+                ),
+        );
+        let row = div().flex().flex_col().flex_shrink_0().child(heading);
+        let Some(expanded) = expanded else { return row };
+        let preview = expanded.preview;
+        let undo = expanded.undo.is_some() && is_default;
+        let mut content = div().flex().flex_col().gap_2().pb(px(10.)).child(
+            line().child(hint(cx, help).flex_1()).when(summary, |d| {
+                d.child(
+                    Button::new("summary-preview")
+                        .small()
+                        .ghost()
+                        .label(if preview {
+                            tr("编辑")
+                        } else {
+                            tr("预览实际提示词")
+                        })
+                        .disabled(problem.is_some())
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.flush_form(cx);
+                            if let Some(p) = &mut s.expanded_prompt {
+                                p.preview = !p.preview;
+                            }
+                            cx.notify();
+                        })),
+                )
+            }),
+        );
+        if summary && preview {
+            let detail = self.inputs.settings.as_ref().unwrap().read.detail;
+            if let Ok(text) = summary::render_template(locale(), &value, detail) {
+                content = content.child(
+                    div()
+                        .id("summary-preview-text")
+                        .h(px(180.))
+                        .p_2()
+                        .bg(cx.theme().background)
+                        .rounded_md()
+                        .overflow_y_scrollbar()
+                        .child(text),
+                );
+            }
+        } else {
+            content = content.child(
+                Textarea::new(field)
+                    .h(px(180.))
+                    .text_size(px(inputs::FONT))
+                    .disabled(locked),
+            );
+        }
+        let marker_field = field.clone();
+        let reset_field = field.clone();
+        row.child(
+            content.child(
+                line()
+                    .child(hint(cx, problem.unwrap_or_default()).text_color(cx.theme().danger))
+                    .when(
+                        summary && !preview && !value.contains(summary::DETAIL),
+                        |d| {
+                            d.child(
+                                Button::new("summary-insert-detail")
+                                    .small()
+                                    .ghost()
+                                    .label(tr("插入详略设置"))
+                                    .disabled(locked)
+                                    .on_click(move |_, w, cx| {
+                                        // replace emits Change. Like typing, save on blur.
+                                        marker_field.update(cx, |f, cx| {
+                                            f.replace(summary::DETAIL, w, cx);
+                                            f.focus(w, cx);
+                                        });
+                                    }),
+                            )
+                        },
+                    )
+                    .child(
+                        Button::new("prompt-reset")
+                            .small()
+                            .ghost()
+                            .label(if undo {
+                                tr("撤销恢复")
+                            } else {
+                                tr("恢复默认")
+                            })
+                            .disabled(locked || (is_default && problem.is_none() && !undo))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                let Some(p) = &mut s.expanded_prompt else {
+                                    return;
+                                };
+                                p.preview = false;
+                                let text = if undo {
+                                    p.undo.take().unwrap()
+                                } else {
+                                    p.undo = Some(reset_field.read(cx).value().to_string());
+                                    if summary {
+                                        summary::default_template(locale())
+                                    } else {
+                                        default_prompt(key, locale())
+                                    }
+                                    .to_owned()
+                                };
+                                reset_field.update(cx, |f, cx| f.set_value(text, w, cx));
+                                s.commit_choice(cx);
+                            })),
+                    ),
+            ),
+        )
+    }
+}

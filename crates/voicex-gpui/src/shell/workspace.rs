@@ -344,28 +344,6 @@ impl Shell {
             )
     }
 
-    fn about(&self, cx: &App) -> Div {
-        let info = section(cx)
-            .child(
-                line()
-                    .child(title("VoiceX Lab"))
-                    .child(hint(cx, env!("CARGO_PKG_VERSION"))),
-            )
-            .child(hint(
-                cx,
-                tr("设置和历史保存在独立的本机数据库中。可在「历史」设置录音保存，Lab 不连接正式同步服务。"),
-            ))
-            .child(hint(
-                cx,
-                tr("关闭主窗口后可通过菜单栏或托盘重新打开。灰色的侧栏页面尚未接入。"),
-            ));
-        div().flex().flex_col().gap(px(24.)).child(info).child(
-            line()
-                .justify_end()
-                .child(self.button("quit", tr("退出 VoiceX Lab"), || Event::Quit)),
-        )
-    }
-
     fn header(&self, cx: &mut Context<Self>) -> Div {
         let page = self.inputs.page;
         let busy = self.stage != Stage::Idle;
@@ -522,10 +500,8 @@ impl Shell {
             Page::Reading => {
                 let read = &self.inputs.settings.as_ref().unwrap().read;
                 if let Some(engine) = read.engine {
-                    if let Some(saved) = read.has_key {
-                        self.speech_form
-                            .get_or_insert_with(|| super::reading::Form::new(read, saved, w, cx));
-                    }
+                    self.speech_form
+                        .get_or_insert_with(|| super::reading::Form::new(read, w, cx));
                     self.voice_pickers.get_or_insert_with(|| {
                         super::voices::Pickers::new(
                             engine,

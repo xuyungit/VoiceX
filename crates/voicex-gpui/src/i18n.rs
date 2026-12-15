@@ -943,6 +943,53 @@ fn english_text(text: &str) -> &str {
         "记录输入后的修改" => "Track edits after dictation",
         "听写后短时读取目标输入框里你对这段文字的修改，在「历史 → 修改记录」中查看。仅保存在本机，随听写记录的保留期清理，不参与同步。" => "Briefly reads your changes to the dictated text in the target field. Review them in History → Edits. Stored on this device, kept as long as the dictation, and never synced.",
         "记录不完整" => "Partial observation",
+        "请选择列表中的朗读上限" => "Choose a reading limit from the list",
+        "润色提示词" => "Polishing prompt",
+        "用于整理听写结果，保留原意并修正识别错误。" => "Clean up dictated text while preserving its meaning and fixing recognition errors.",
+        "用于双击热键触发的翻译听写。" => "Used for translation dictation when you double-press the shortcut.",
+        "概要提示词" => "Summary prompt",
+        "保留 {{DETAIL}} 可按详略程度调整篇幅。删除后将完全使用自定义提示词。直接朗读短文时不使用此提示词。" => "Keep {{DETAIL}} to follow the detail level. Remove it to use your instructions alone. Short passages read directly skip this prompt.",
+        "翻译朗读提示词" => "Translation reading prompt",
+        "使用 {{TARGET_LANGUAGE}} 和 {{SOURCE_LANGUAGE}} 引用目标语言和原文语言。" => "Use {{TARGET_LANGUAGE}} and {{SOURCE_LANGUAGE}} for the target and source languages.",
+        "朗读前整理提示词" => "Cleanup prompt",
+        "开启朗读前整理后，使用此提示词整理原文。" => "Used when cleanup before reading is enabled.",
+        "提示词不能为空，请填写或恢复默认。" => "Enter a prompt or restore the default.",
+        "详略变量只能插入一次。" => "Use the detail placeholder only once.",
+        "待修正" => "Needs attention",
+        "默认" => "Default",
+        "已自定义" => "Custom",
+        "预览实际提示词" => "Preview prompt",
+        "插入详略设置" => "Insert detail level",
+        "撤销恢复" => "Undo reset",
+        "不限" => "Unlimited",
+        "朗读长度" => "Reading length",
+        "普通朗读上限" => "Reading limit",
+        "默认不限。开启朗读前整理时也使用这个上限。" => "Unlimited by default. This limit also applies to cleanup before reading.",
+        "翻译朗读上限" => "Translation limit",
+        "默认 16K。长文本需要更长的翻译时间，仍受模型容量和请求超时限制。" => "Defaults to 16K. Long translations may reach the model capacity or request timeout.",
+        "概要朗读上限" => "Summary limit",
+        "默认 32K，限制选区或剪贴板中的原文。分段生成概要可能需要多次请求。" => "Defaults to 32K source characters from the selection or clipboard. Summarizing in sections can require several requests.",
+        "1K 为 1,000 个字符，包含空格和换行。超过上限会提示并停止，不截断原文。" => "1K means 1,000 characters including spaces and line breaks. If the text exceeds the limit, reading stops with a notice. The text stays intact.",
+        "详略程度" => "Level of detail",
+        "由自定义提示词决定" => "Controlled by the custom prompt",
+        "主要结果和关键限制" => "Main results and key limitations",
+        "保留理由、关键数据和例外" => "Reasons, key figures and exceptions",
+        "展开证据、分歧和适用范围" => "Evidence, disagreements and scope",
+        "朗读译文" => "Read translation",
+        "朗读前整理" => "Clean up before reading",
+        "跨平台桌面语音工作台" => "Cross-platform desktop voice workspace",
+        "历史版本" => "All releases",
+        "版本" => "Version",
+        "构建类型" => "Build",
+        "提交版本" => "Commit",
+        "构建时间" => "Built",
+        "应用日志" => "Application logs",
+        "在文件夹中选中本次运行的日志。反馈问题时只需提供选中的 TSV 文件。" => "Select the current session log in its folder. Only the selected TSV file is needed for troubleshooting.",
+        "打开日志文件夹" => "Open logs folder",
+        "软件更新" => "Software updates",
+        "仅正式发布版本会检查更新。" => "Only official releases check for updates.",
+        "构建信息" => "Build information",
+        "诊断" => "Diagnostics",
         _ => text,
     }
 }
@@ -983,6 +1030,8 @@ mod tests {
         let db = Database::open(root.path()).unwrap();
         let mut s = AppSettings {
             translation_prompt_template: "自己的 prompt".into(),
+            tts_preprocess_prompt_template: "清理格式".into(),
+            tts_summary_prompt_template: Some("概要 {{DETAIL}}".into()),
             qwen_asr_api_key: "fixture-only".into(),
             qwen_asr_language: "zh".into(),
             ..Default::default()
@@ -990,6 +1039,15 @@ mod tests {
         let original = s.llm_prompt_template.clone();
         Edit::Language("en-US").apply(&mut s).unwrap();
         assert_ne!(s.llm_prompt_template, original);
+        assert_eq!(
+            s.tts_translate_prompt_template,
+            voicex_core::settings::default_prompt("ttsTranslate", "en-US")
+        );
+        assert_eq!(s.tts_preprocess_prompt_template, "清理格式");
+        assert_eq!(
+            s.tts_summary_prompt_template.as_deref(),
+            Some("概要 {{DETAIL}}")
+        );
         db.save_settings(&s).unwrap();
         db.close().unwrap();
         let mut s = Database::open(root.path()).unwrap().get_settings().unwrap();

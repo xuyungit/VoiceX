@@ -18,6 +18,7 @@ use voicex_core::{
     local_asr,
     storage::HistoryRecord,
 };
+mod about;
 mod autosave;
 mod targets;
 pub(crate) use targets::AppImages;
@@ -37,6 +38,8 @@ use crate::inputs::SecretKey;
 use secret::Secret;
 mod overview;
 mod polish;
+mod prompts;
+use prompts::Prompt;
 mod probe;
 mod reading;
 mod recognition;
@@ -47,6 +50,7 @@ pub struct Shell {
     pub recent_apps: Vec<crate::foreground_app::RecentTargetApp>,
     dictionary: Option<dictionary::Form>,
     rules: Option<rules::Form>,
+    expanded_prompt: Option<prompts::Expanded>,
     pub polish_form: Option<polish::Form>,
     pub double_tap: Option<gpui_kit::Entity<gpui_kit::component::input::InputState>>,
     pub(crate) speech_form: Option<reading::Form>,
@@ -79,6 +83,7 @@ impl Shell {
             dictionary: None,
             rules: None,
             polish_form: None,
+            expanded_prompt: None,
             speech_form: None,
             voice_pickers: None,
             asr_form: None,

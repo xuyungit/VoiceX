@@ -173,6 +173,12 @@ impl Audio {
     }
 }
 
+/// Verify a clean installation before any recognition weights are downloaded.
+/// Resolves the native symbols and opens the bundled voice activity detector.
+pub fn verify_runtime(dir: &Path) -> Result<(), Error> {
+    native::Engine::load(dir).map(drop)
+}
+
 /// Construct, run and drop on the inference worker, never on the UI thread.
 pub struct Recognizer(native::Engine);
 impl Recognizer {

@@ -128,6 +128,9 @@ impl Shell {
         }
     }
     pub(crate) fn leave_form(&mut self, page: Page) {
+        if self.inputs.page == page && matches!(page, Page::Reading | Page::Polish) {
+            self.expanded_prompt = None;
+        }
         match page {
             Page::Dictionary if self.dictionary.as_ref().is_some_and(|f| f.save.clean()) => {
                 self.dictionary = None

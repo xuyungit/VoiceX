@@ -110,6 +110,16 @@ impl Started {
     }
 }
 
+impl ReadKind {
+    pub(crate) fn limit(self, settings: &AppSettings) -> usize {
+        match self {
+            Self::Read => settings.tts_read_max_chars,
+            Self::Translate => settings.tts_translate_max_chars,
+            Self::Summary => settings.tts_summary_max_chars,
+        }
+    }
+}
+
 impl ReadPlan {
     pub(crate) fn new(
         kind: ReadKind,
@@ -124,11 +134,7 @@ impl ReadPlan {
             captions,
             copy: settings.is_none_or(|s| s.tts_clipboard_fallback),
             clipboard: settings.is_some_and(|s| s.tts_clipboard_when_no_selection),
-            limit: settings.map_or(0, |s| match kind {
-                ReadKind::Read => s.tts_read_max_chars,
-                ReadKind::Translate => s.tts_translate_max_chars,
-                ReadKind::Summary => s.tts_summary_max_chars,
-            }),
+            limit: settings.map_or(0, |s| kind.limit(s)),
         }
     }
 

@@ -1397,12 +1397,9 @@ pub fn save_settings(
 ) -> Result<crate::sync_v2::knowledge::KnowledgeFields, String> {
     let current_settings = crate::storage::get_settings().map_err(|e| e.to_string())?;
     let limits = llm_stage::reading_limits();
-    if (settings.tts_read_max_chars != 0
-        && !limits.max_chars_options.contains(&settings.tts_read_max_chars))
-        || (settings.tts_translate_max_chars != 0
-            && !limits.max_chars_options.contains(&settings.tts_translate_max_chars))
-        || (settings.tts_summary_max_chars != 0
-            && !limits.max_chars_options.contains(&settings.tts_summary_max_chars))
+    if !limits.accepts(settings.tts_read_max_chars)
+        || !limits.accepts(settings.tts_translate_max_chars)
+        || !limits.accepts(settings.tts_summary_max_chars)
     {
         return Err("Reading length must use one of the available character limits".to_string());
     }

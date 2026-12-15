@@ -1,10 +1,10 @@
-use super::inputs::{group, hint, line, panel, section, selection, setting};
+use super::inputs::{group, hint, line, panel, section, setting};
 use super::*;
 use crate::i18n::tr;
 use crate::{
     hotkey,
     inputs::{Action, Edit, Shortcut},
-    reading::{Engine, Preferences},
+    reading::{Engine, Preferences, Prompts},
     tts::{Detail, llm_stage::LANGUAGES, reading::ReadKind},
 };
 
@@ -12,9 +12,30 @@ use crate::inputs::SecretKey;
 use crate::tts::aliyun;
 use gpui_kit::{
     Entity,
-    component::input::{InputEvent, InputState},
+    component::input::{InputEvent, InputState, TextareaState},
 };
 use voicex_core::settings::SeedTtsModel;
+
+// Reading choices dispatch a distinct settings edit. They must not also
+// submit the previous engine's editor fields when the provider changes.
+fn selection<T: Clone + PartialEq + 'static, I: IntoIterator<Item = (String, T)>>(
+    id: &'static str,
+    locked: bool,
+    options: I,
+    value: T,
+    change: fn(&mut Shell, T, &mut Window, &mut Context<Shell>),
+    cx: &Context<Shell>,
+) -> impl IntoElement + use<T, I> {
+    inputs::picker(
+        id.into(),
+        inputs::FIELD_WIDTH,
+        locked,
+        options,
+        value,
+        change,
+        cx,
+    )
+}
 
 fn aliyun_model_label(id: &str) -> String {
     match id {
@@ -31,19 +52,15 @@ fn aliyun_model_label(id: &str) -> String {
 pub(crate) struct Form {
     pub(super) save: super::autosave::Draft,
     pub(super) key: super::secret::Secret,
+    prompts: Prompts<Entity<TextareaState>>,
     voice_key: String,
     instruction: Option<Entity<InputState>>,
     region: Option<Entity<InputState>>,
     custom: Option<[Entity<InputState>; 2]>,
 }
 impl Form {
-    pub(super) fn new(
-        read: &Preferences,
-        saved: bool,
-        w: &mut Window,
-        cx: &mut Context<Shell>,
-    ) -> Self {
-        let key = super::secret::Secret::new(saved, w, cx);
+    pub(super) fn new(read: &Preferences, w: &mut Window, cx: &mut Context<Shell>) -> Self {
+        let key = super::secret::Secret::new(read.has_key.unwrap_or(false), w, cx);
         let mut input = |value: &str, placeholder: &'static str| {
             cx.new(|cx| {
                 InputState::new(w, cx)
@@ -70,7 +87,37 @@ impl Form {
                     ),
                 ]
             });
+        let mut editor = |text: &String| {
+            cx.new(|cx| {
+                TextareaState::new(w, cx)
+                    .rows(8)
+                    .default_value(text.clone())
+            })
+        };
+        let prompts = Prompts {
+            summary: editor(&read.prompts.summary),
+            translate: editor(&read.prompts.translate),
+            preprocess: editor(&read.prompts.preprocess),
+        };
+        for field in [&prompts.summary, &prompts.translate, &prompts.preprocess] {
+            cx.subscribe_in(field, w, |s, field, e: &InputEvent, _, cx| {
+                if s.inputs.page == Page::Reading
+                    && s.speech_form.as_ref().is_some_and(|f| {
+                        [
+                            &f.prompts.summary,
+                            &f.prompts.translate,
+                            &f.prompts.preprocess,
+                        ]
+                        .contains(&field)
+                    })
+                {
+                    s.editor_event(e, true, cx);
+                }
+            })
+            .detach();
+        }
         let form = Self {
+            prompts,
             save: Default::default(),
             key,
             region,
@@ -101,6 +148,11 @@ impl Form {
     pub(super) fn change(&self, cx: &App) -> crate::reading::SpeechFields {
         let value = |i: &Entity<InputState>| i.read(cx).value().trim().to_owned();
         crate::reading::SpeechFields {
+            prompts: Prompts {
+                summary: self.prompts.summary.read(cx).value().to_string(),
+                translate: self.prompts.translate.read(cx).value().to_string(),
+                preprocess: self.prompts.preprocess.read(cx).value().to_string(),
+            },
             voice_key: self.voice_key.clone(),
             key: self.key.draft(cx),
             region: self.region.as_ref().map(value),
@@ -344,6 +396,56 @@ impl Shell {
         )
     }
 
+    fn reading_limits(&self, read: &Preferences, locked: bool, cx: &Context<Self>) -> Div {
+        let limits = crate::tts::llm_stage::reading_limits();
+        let mut body = panel(cx);
+        for (kind, value) in ReadKind::ALL.into_iter().zip(read.limits) {
+            let (id, label, help) = match kind {
+                ReadKind::Read => (
+                    "read-limit",
+                    tr("普通朗读上限"),
+                    tr("默认不限。开启朗读前整理时也使用这个上限。"),
+                ),
+                ReadKind::Translate => (
+                    "translate-limit",
+                    tr("翻译朗读上限"),
+                    tr("默认 16K。长文本需要更长的翻译时间，仍受模型容量和请求超时限制。"),
+                ),
+                ReadKind::Summary => (
+                    "summary-limit",
+                    tr("概要朗读上限"),
+                    tr("默认 32K，限制选区或剪贴板中的原文。分段生成概要可能需要多次请求。"),
+                ),
+            };
+            let options = std::iter::once((tr("不限").to_owned(), (kind, 0))).chain(
+                limits
+                    .max_chars_options
+                    .iter()
+                    .map(|&n| (format!("{}K", n / 1000), (kind, n))),
+            );
+            body = body.child(
+                setting(cx, label, help, kind != ReadKind::Read).child(selection(
+                    id,
+                    locked,
+                    options,
+                    (kind, value),
+                    |s, (kind, n), _, cx| s.speech_change(Edit::ReadLimit(kind, n), cx),
+                    cx,
+                )),
+            );
+        }
+        group(
+            tr("朗读长度"),
+            body.child(
+                hint(
+                    cx,
+                    tr("1K 为 1,000 个字符，包含空格和换行。超过上限会提示并停止，不截断原文。"),
+                )
+                .pb(px(10.)),
+            ),
+        )
+    }
+
     pub(super) fn read_section(
         &self,
         locked: bool,
@@ -402,7 +504,7 @@ impl Shell {
                 body.child(hint(cx, tr("请选择朗读引擎"))),
             ));
         };
-        if let Some(form) = self.speech_form.as_ref() {
+        if let Some(form) = self.speech_form.as_ref().filter(|_| read.has_key.is_some()) {
             body = form.controls(body, engine, read, locked, cx);
         }
         let custom = self.speech_form.as_ref().and_then(|f| f.custom.as_ref());
@@ -568,7 +670,7 @@ impl Shell {
                       change: Edit| {
             let bus = self.bus.clone();
             line()
-                .min_h(px(32.))
+                .min_h(px(42.))
                 .child(inputs::label(cx, text, help))
                 .child(
                     Switch::new(id)
@@ -605,73 +707,138 @@ impl Shell {
                 plan.clipboard,
                 Edit::ReadClipboard(!plan.clipboard),
             ));
-        let processing=section(cx)
-        .child(hint(cx, tr("朗读前整理、翻译和生成概要会把正文发给所选模型。开启剪贴板朗读后，正文也可能来自剪贴板。")))
-        .child(hint(
-            cx,
-            match &read.model {
-                Some(model) => tr_format!("使用 {model} · 独立于听写润色开关", "Using {model} · Independent of dictation polishing"),
-                None => tr("请在「LLM」配置模型和密钥。无需开启听写润色。").into(),
-            },
-        ))
-        .child(option(
-            "preprocess",
-            tr("普通朗读前整理文字"),tr("先使用所选大模型整理文字，再交给朗读引擎。"),
-            read.preprocess,
-            Edit::Preprocess(!read.preprocess),
-        ))
-        .child(hint(cx, tr("保留原意并整理格式，整理失败时直接读原文。")))
-        .child(setting(cx,tr("翻译目标语言"),tr("选中文字进行翻译朗读时使用的语言，独立于听写翻译。"),true).child(selection("translate-target",locked,LANGUAGES.iter().map(|&(code,_)|{
-                    let name=match code{
-                        "zh-CN"=>tr("简体中文"),
-                        "zh-TW"=>tr("繁体中文"),
-                        _=>{let (zh,en,_)=super::voices::language(code); if crate::i18n::english(){en}else{zh}},
-                    };
-                    (name.to_owned(),code.to_owned())
-                }),read.target.clone(),|s,target,_,_|{
-                    let _=s.bus.try_send(Event::Inputs(Action::Save(Edit::Target(target))));
-                },cx)))
-        .child(setting(cx,tr("翻译朗读音色"),tr("可为目标语言单独选音色，留空沿用普通朗读音色。"),true).child(voice(true)))
-        .when_some(pickers.warning.as_ref(),|d,msg|d.child(hint(cx,msg.clone())))
-        .child(option(
-            "translate-history",
-            tr("原文和译文保存到 Lab 历史"),tr("保存翻译朗读的原文和译文，方便回看。"),
-            read.save_translation,
-            Edit::TranslateHistory(!read.save_translation),
-        ))
-        .child(option(
-            "translate-copy",
-            tr("用译文替换剪贴板内容"),tr("翻译完成后将译文写入剪贴板，会覆盖之前复制的内容。"),
-            read.copy_translation,
-            Edit::TranslateCopy(!read.copy_translation),
-        ))
-        .child(
-            line().child(inputs::label(cx,tr("概要详略"),tr("控制概要朗读时保留的信息量。"))).child(
-                div().flex().gap_2().children(
-                    [
-                        (Detail::Brief, tr("简短")),
-                        (Detail::Standard, tr("标准")),
-                        (Detail::Detailed, tr("详细")),
-                    ]
-                    .into_iter()
-                    .map(|(detail, label)| {
-                        let b = self
-                            .edit(format!("summary-{label}"), label, Edit::Detail(detail))
-                            .disabled(locked);
-                        if read.detail == detail {
-                            b.primary()
-                        } else {
-                            b.secondary()
-                        }
-                    }),
-                ),
+        let prompts = &self.speech_form.as_ref().unwrap().prompts;
+        let template = prompts.summary.read(cx).value();
+        let markers = template.matches(crate::tts::summary::DETAIL).count();
+        let linked = markers == 1;
+        let detail_hint = if template.trim().is_empty() || markers > 1 {
+            tr("待修正")
+        } else if !linked {
+            tr("由自定义提示词决定")
+        } else {
+            match read.detail {
+                Detail::Brief => tr("主要结果和关键限制"),
+                Detail::Standard => tr("保留理由、关键数据和例外"),
+                Detail::Detailed => tr("展开证据、分歧和适用范围"),
+            }
+        };
+        let levels = [
+            (Detail::Brief, tr("简短")),
+            (Detail::Standard, tr("标准")),
+            (Detail::Detailed, tr("详细")),
+        ]
+        .map(|(detail, label)| {
+            let b = self
+                .edit(format!("summary-{label}"), label, Edit::Detail(detail))
+                .disabled(locked || !linked);
+            if read.detail == detail {
+                b.primary()
+            } else {
+                b.secondary()
+            }
+        });
+        let detail_label = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(inputs::label(
+                cx,
+                tr("详略程度"),
+                tr("控制概要朗读时保留的信息量。"),
+            ))
+            .child(hint(cx, detail_hint));
+        let model_hint = match &read.model {
+            Some(model) => tr_format!(
+                "使用 {model} · 独立于听写润色开关",
+                "Using {model} · Independent of dictation polishing"
             ),
-        )
-        .child(hint(
-            cx,
-            tr("普通短文直接朗读。长文、表格等先生成概要，生成失败时停止朗读。"),
-        ));
+            None => tr("请在「LLM」配置模型和密钥。无需开启听写润色。").into(),
+        };
+        let processing = panel(cx)
+            .child(
+                inputs::row_base(cx, false)
+                    .child(detail_label)
+                    .child(div().flex().gap_2().children(levels)),
+            )
+            .child(
+                hint(
+                    cx,
+                    tr("普通短文直接朗读。长文、表格等先生成概要，生成失败时停止朗读。"),
+                )
+                .pb(px(8.)),
+            )
+            .child(self.prompt_row(Prompt::Summary, &prompts.summary, true, locked, cx));
+        let translate = panel(cx)
+            .child(
+                setting(
+                    cx,
+                    tr("翻译目标语言"),
+                    tr("选中文字进行翻译朗读时使用的语言，独立于听写翻译。"),
+                    false,
+                )
+                .child(selection(
+                    "translate-target",
+                    locked,
+                    LANGUAGES.iter().map(|&(code, _)| {
+                        let name = match code {
+                            "zh-CN" => tr("简体中文"),
+                            "zh-TW" => tr("繁体中文"),
+                            _ => {
+                                let (zh, en, _) = super::voices::language(code);
+                                if crate::i18n::english() { en } else { zh }
+                            }
+                        };
+                        (name.to_owned(), code.to_owned())
+                    }),
+                    read.target.clone(),
+                    |s, target, _, cx| s.speech_change(Edit::Target(target), cx),
+                    cx,
+                )),
+            )
+            .child(
+                setting(
+                    cx,
+                    tr("翻译朗读音色"),
+                    tr("可为目标语言单独选音色，留空沿用普通朗读音色。"),
+                    true,
+                )
+                .child(voice(true)),
+            )
+            .when_some(pickers.warning.as_ref(), |d, msg| {
+                d.child(hint(cx, msg.clone()))
+            })
+            .child(option(
+                "translate-history",
+                tr("原文和译文保存到 Lab 历史"),
+                tr("保存翻译朗读的原文和译文，方便回看。"),
+                read.save_translation,
+                Edit::TranslateHistory(!read.save_translation),
+            ))
+            .child(option(
+                "translate-copy",
+                tr("用译文替换剪贴板内容"),
+                tr("翻译完成后将译文写入剪贴板，会覆盖之前复制的内容。"),
+                read.copy_translation,
+                Edit::TranslateCopy(!read.copy_translation),
+            ))
+            .child(self.prompt_row(Prompt::Translate, &prompts.translate, true, locked, cx));
+        let preprocess = section(cx)
+            .child(option(
+                "preprocess",
+                tr("普通朗读前整理文字"),
+                tr("先使用所选大模型整理文字，再交给朗读引擎。"),
+                read.preprocess,
+                Edit::Preprocess(!read.preprocess),
+            ))
+            .child(hint(cx, tr("保留原意并整理格式，整理失败时直接读原文。")))
+            .child(self.prompt_row(Prompt::Preprocess, &prompts.preprocess, true, locked, cx));
         page.child(group(tr("朗读引擎"), body))
-            .child(group(tr("朗读文本处理"), processing))
+            .child(self.reading_limits(read, locked, cx))
+            .child(group(tr("朗读文本处理"), section(cx)
+                .child(hint(cx, tr("朗读前整理、翻译和生成概要会把正文发给所选模型。开启剪贴板朗读后，正文也可能来自剪贴板。")))
+                .child(hint(cx, model_hint))))
+            .child(group(tr("概要朗读"), processing))
+            .child(group(tr("朗读译文"), translate))
+            .child(group(tr("朗读前整理"), preprocess))
     }
 }

@@ -234,6 +234,7 @@ pub enum Edit {
     Preprocess(bool),
     Target(String),
     Detail(Detail),
+    ReadLimit(ReadKind, usize),
     TranslateHistory(bool),
     TranslateCopy(bool),
     TranslateVoice(String),
@@ -293,6 +294,16 @@ impl Edit {
             Self::Preprocess(on) => settings.tts_preprocess_enabled = on,
             Self::Target(code) => settings.tts_translate_target_language = code,
             Self::Detail(level) => settings.tts_summary_detail = level,
+            Self::ReadLimit(kind, limit) => {
+                if !crate::tts::llm_stage::reading_limits().accepts(limit) {
+                    return Err(tr("请选择列表中的朗读上限").into());
+                }
+                match kind {
+                    ReadKind::Read => settings.tts_read_max_chars = limit,
+                    ReadKind::Translate => settings.tts_translate_max_chars = limit,
+                    ReadKind::Summary => settings.tts_summary_max_chars = limit,
+                }
+            }
             Self::TranslateHistory(on) => settings.tts_translate_save_history = on,
             Self::TranslateCopy(on) => settings.tts_translate_copy_to_clipboard = on,
             Self::TranslateVoice(voice) => {
@@ -837,6 +848,32 @@ impl Lab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reading_limits_round_trip_independently_and_reject_unknown_values() {
+        use voicex_core::storage::Database;
+        let mut s = AppSettings::default();
+        let limits = crate::tts::llm_stage::reading_limits();
+        for kind in ReadKind::ALL {
+            assert!(Edit::ReadLimit(kind, 17).apply(&mut s).is_err());
+            for n in limits.max_chars_options.iter().copied().chain([0]) {
+                Edit::ReadLimit(kind, n).apply(&mut s).unwrap();
+                assert_eq!(kind.limit(&s), n);
+            }
+        }
+        for (kind, n) in ReadKind::ALL.into_iter().zip([4000, 8000, 128000]) {
+            Edit::ReadLimit(kind, n).apply(&mut s).unwrap();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(dir.path()).unwrap();
+        db.save_settings(&s).unwrap();
+        db.close().unwrap();
+        let read = Database::open(dir.path()).unwrap().get_settings().unwrap();
+        assert_eq!(
+            Settings::try_from(&read).unwrap().read.limits,
+            [4000, 8000, 128000]
+        );
+    }
 
     #[test]
     fn reveal_is_scoped_to_the_requested_service_and_field() {

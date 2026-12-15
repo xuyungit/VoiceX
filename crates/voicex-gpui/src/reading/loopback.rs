@@ -164,8 +164,17 @@ fn only_ordinary_reading_can_continue_after_a_model_error() {
 fn summary_uses_the_clipboard_once_after_an_eligible_selection_miss() {
     let (server, mut settings) = server::setup();
     settings.tts_clipboard_when_no_selection = true;
+    settings.tts_summary_prompt_template = Some("只读结论。{{DETAIL}}".into());
+    let preview = tts::summary::render_template(
+        &settings.ui_language,
+        settings.tts_summary_prompt_template.as_deref().unwrap(),
+        settings.tts_summary_detail,
+    )
+    .unwrap();
     let worker = thread::spawn(move || {
-        let (_, input) = respond(&server, 200, "测试已经通过。");
+        let (system, input) = respond(&server, 200, "测试已经通过。");
+        assert!(system.starts_with("只读结论。") && !system.contains("{{DETAIL}}"));
+        assert_eq!(system, preview);
         assert_eq!(input, "INFO 测试通过  0 错误");
     });
     let kind = ReadKind::Summary;

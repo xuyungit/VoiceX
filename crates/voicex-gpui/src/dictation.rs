@@ -72,6 +72,26 @@ pub fn resources() -> anyhow::Result<PathBuf> {
     Ok(parent.join("transcribe-cpp"))
 }
 
+/// Probe the engine and VAD from this executable, then reopen a throwaway
+/// database. Never initialize a user's model store, global shortcuts or sync.
+pub fn check_package() -> anyhow::Result<()> {
+    let runtime = resources()?;
+    voicex_core::local_asr::verify_runtime(&runtime)?;
+    let temp = tempfile::tempdir()?;
+    let db = open_lab(temp.path())?;
+    let mut settings = db.get_settings()?;
+    settings.tts_summary_prompt_template = Some("Package {{DETAIL}}".to_owned());
+    db.save_settings(&settings)?;
+    db.close()?;
+    let db = open_lab(temp.path())?;
+    anyhow::ensure!(
+        db.get_settings()?.tts_summary_prompt_template == settings.tts_summary_prompt_template
+    );
+    db.close()?;
+    temp.close()?;
+    Ok(())
+}
+
 // The caller passes the already verified Lab directory. No setting or CLI
 // argument can override this location. Never follow a linked DB or WAL.
 fn open_lab(root: &Path) -> anyhow::Result<Database> {

@@ -1328,6 +1328,24 @@ fn main() -> anyhow::Result<()> {
         anyhow::bail!("--tray-test requires --features settings-ui-tests");
     }
     let (log, lab_dir) = trace::init(args == ["--restart-lab"])?;
+    if args == ["--check-package"] {
+        // Exercise the packaged binary without entering the desktop event loop.
+        let result = dictation::check_package();
+        if result.is_ok() {
+            trace::mark(
+                0,
+                format!(
+                    "package_ok commit={} profile={} built={}",
+                    env!("VOICEX_GIT_COMMIT"),
+                    env!("VOICEX_BUILD_PROFILE"),
+                    env!("VOICEX_BUILD_TIME")
+                ),
+            );
+        }
+        trace::finish();
+        log.join().unwrap();
+        return result;
+    }
     let has = |v: &str| args.iter().any(|a| a == v);
     #[cfg(target_os = "macos")]
     if has("--check-input") {

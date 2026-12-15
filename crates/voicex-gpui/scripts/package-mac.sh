@@ -1,11 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cargo build --locked --release
-app="target/VoiceX Lab.app"
+cargo build --locked --release --bin voicex-gpui
+app="${1:-target/VoiceX Lab.app}"
+if [[ $# -gt 0 && -e "$app" ]]; then echo "Output already exists: $app" >&2; exit 1; fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp ../../src-tauri/icons/icon.icns "$app/Contents/Resources/"
-cp target/release/voicex-gpui "$app/Contents/MacOS/"
+cp "${CARGO_TARGET_DIR:-target}/release/voicex-gpui" "$app/Contents/MacOS/"
 node scripts/prepare-local.mjs --app "$app"
 identity="${LAB_SIGN_IDENTITY:-VoiceX Local Code Signing}"
 if [[ $(uname -m) == arm64 ]]; then
@@ -25,7 +26,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleExecutable</key><string>voicex-gpui</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>icon.icns</string>
-<key>CFBundleVersion</key><string>42</string>
+<key>CFBundleVersion</key><string>43</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>LSUIElement</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>默认在本机听写。选择云端识别后会将音频发送至所选的语音识别服务。使用全局热键可将文字输入当前应用。</string>
