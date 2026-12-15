@@ -1562,6 +1562,26 @@ pub fn decode_settings(mut raw: serde_json::Value) -> serde_json::Result<AppSett
     Ok(settings)
 }
 
+/// Read [`AppSettings`] from an existing database file without opening it for
+/// writing or initializing global storage. Used by CLI tools that share the
+/// desktop app's stored credentials and preferences.
+pub fn load_settings_from_path(path: &Path) -> Result<AppSettings, StorageError> {
+    let conn =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| StorageError::ConnectionFailed(e.to_string()))?;
+    read_settings_from_connection(&conn)
+}
+
+pub fn read_settings_from_connection(conn: &Connection) -> Result<AppSettings, StorageError> {
+    match read_settings_for_update(conn) {
+        Err(StorageError::SerializeFailed(e)) => {
+            log::warn!("Failed to parse settings, falling back to defaults: {}", e);
+            Ok(AppSettings::default())
+        }
+        other => other,
+    }
+}
+
 /// A sync write must never replace unreadable settings (including local credentials) with defaults.
 pub fn read_settings_for_update(conn: &Connection) -> Result<AppSettings, StorageError> {
     let Some(json) = get_user_config_value_in(conn, "app_settings")? else {

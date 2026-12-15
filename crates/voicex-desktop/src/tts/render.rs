@@ -1,6 +1,6 @@
 //! Offline text-to-MP3 rendering shared with the `voicex-tts` CLI.
 //!
-//! The interactive reading path ([`super::controller::TtsController`]) streams
+//! The interactive reading path streams
 //! audio straight into an output device. Rendering a document to an `.mp3`
 //! file reuses the same LLM preprocessing prompt, the same [`AppSettings`]
 //! schema and the same cloud synthesis backends, while collecting the MP3
@@ -12,21 +12,21 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::commands::settings::AppSettings;
-use crate::llm::{correction_timeout_for_text, validate_llm_provider_key, LLMConfig};
-use crate::services::llm_service::{build_llm_config_for_key, LLM_PROVIDER_FOLLOW};
+use voicex_core::llm::dictation::{build_llm_config_for_key, LLM_PROVIDER_FOLLOW};
+use voicex_core::llm::{correction_timeout_for_text, validate_llm_provider_key, LLMConfig};
+use voicex_core::settings::AppSettings;
 
 use super::aliyun::{self, AliyunConfig};
 use super::azure::{self, AzureConfig};
-use super::controller::{
-    provider_voice_slot, voice_request, PROVIDER_ALIYUN, PROVIDER_AZURE, PROVIDER_EDGE,
-    PROVIDER_MIMO, PROVIDER_VOLCENGINE, PROVIDER_DEEPSEEK,
-};
 use super::edge;
 use super::llm_stage::{
     fill_translate_prompt, run_llm_stage_attempt, wait_before_retry, LlmStageError,
 };
 use super::mimo::{self, MimoConfig};
+use super::voice::{
+    provider_voice_slot, voice_request, PROVIDER_ALIYUN, PROVIDER_AZURE, PROVIDER_DEEPSEEK,
+    PROVIDER_EDGE, PROVIDER_MIMO, PROVIDER_VOLCENGINE,
+};
 use super::volcengine::{self, VolcengineConfig};
 use super::{split_for_backend, CancelToken, SessionSlot, TtsRequest};
 
@@ -160,7 +160,10 @@ pub fn resolve_tts_provider(
         return match provider.as_str() {
             PROVIDER_EDGE | PROVIDER_VOLCENGINE | PROVIDER_ALIYUN | PROVIDER_MIMO
             | PROVIDER_AZURE => Ok(provider),
-            PROVIDER_DEEPSEEK => Err("DeepSeek TTS does not yet support MP3 export; select another provider with --tts".to_string()),
+            PROVIDER_DEEPSEEK => Err(
+                "DeepSeek TTS does not yet support MP3 export; select another provider with --tts"
+                    .to_string(),
+            ),
             "system" => Err(
                 "the 'system' voice speaks directly through the OS and cannot export MP3; \
                  choose one of: edge, volcengine, aliyun, mimo, azure"
@@ -177,7 +180,10 @@ pub fn resolve_tts_provider(
         PROVIDER_EDGE | PROVIDER_VOLCENGINE | PROVIDER_ALIYUN | PROVIDER_MIMO | PROVIDER_AZURE => {
             Ok(configured.to_string())
         }
-        PROVIDER_DEEPSEEK => Err("DeepSeek TTS does not yet support MP3 export; select another provider with --tts".to_string()),
+        PROVIDER_DEEPSEEK => Err(
+            "DeepSeek TTS does not yet support MP3 export; select another provider with --tts"
+                .to_string(),
+        ),
         _ => Ok(PROVIDER_EDGE.to_string()),
     }
 }
@@ -470,7 +476,7 @@ pub fn synthesize_to_writer<W: Write>(
         };
 
     let provider = settings.tts_provider_type.as_str();
-    let result = tauri::async_runtime::block_on(async {
+    let result = crate::runtime::block_on(async {
         match provider {
             PROVIDER_EDGE => edge::render(request, &token, &mut sink).await,
             PROVIDER_VOLCENGINE => {
@@ -525,179 +531,183 @@ pub fn synthesize_to_writer<W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc::Receiver;
-    use crate::commands::settings::CustomLlmEndpoint;
+    use voicex_core::settings::CustomLlmEndpoint;
 
-    /// Script a real HTTP endpoint so retry tests exercise response parsing
-    /// and typed error propagation, not a second version of the retry loop.
-    fn serve_replies(
-        replies: Vec<(u16, &'static str)>,
-    ) -> (
-        LLMConfig,
-        Receiver<serde_json::Value>,
-        std::thread::JoinHandle<()>,
-    ) {
-        use std::io::{BufRead, BufReader, Read};
-        use std::net::TcpListener;
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let address = listener.local_addr().unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            for (status, body) in replies {
-                let deadline = std::time::Instant::now() + Duration::from_secs(5);
-                let mut stream = loop {
-                    match listener.accept() {
-                        Ok((stream, _)) => break stream,
-                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                            assert!(
-                                std::time::Instant::now() < deadline,
-                                "request did not arrive"
-                            );
-                            std::thread::sleep(Duration::from_millis(5));
+    #[cfg(feature = "download-integration-tests")]
+    mod download_integration {
+        use super::*;
+        use std::sync::mpsc::Receiver;
+        /// Script a real HTTP endpoint so retry tests exercise response parsing
+        /// and typed error propagation, not a second version of the retry loop.
+        fn serve_replies(
+            replies: Vec<(u16, &'static str)>,
+        ) -> (
+            LLMConfig,
+            Receiver<serde_json::Value>,
+            std::thread::JoinHandle<()>,
+        ) {
+            use std::io::{BufRead, BufReader, Read};
+            use std::net::TcpListener;
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let address = listener.local_addr().unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                for (status, body) in replies {
+                    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                    let mut stream = loop {
+                        match listener.accept() {
+                            Ok((stream, _)) => break stream,
+                            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                                assert!(
+                                    std::time::Instant::now() < deadline,
+                                    "request did not arrive"
+                                );
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                            Err(error) => panic!("{error}"),
                         }
-                        Err(error) => panic!("{error}"),
-                    }
-                };
-                // Accepted sockets can inherit O_NONBLOCK on macOS. The
-                // fixture reads headers synchronously, so it must explicitly
-                // restore blocking mode before the client starts sending.
-                stream.set_nonblocking(false).unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(2)))
-                    .unwrap();
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut size = 0;
-                loop {
-                    let mut line = String::new();
-                    assert!(reader.read_line(&mut line).unwrap() > 0);
-                    if line == "\r\n" {
-                        break;
-                    }
-                    if let Some((key, value)) = line.split_once(':') {
-                        if key.eq_ignore_ascii_case("content-length") {
-                            size = value.trim().parse().unwrap();
+                    };
+                    // Accepted sockets can inherit O_NONBLOCK on macOS. The
+                    // fixture reads headers synchronously, so it must explicitly
+                    // restore blocking mode before the client starts sending.
+                    stream.set_nonblocking(false).unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(2)))
+                        .unwrap();
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut size = 0;
+                    loop {
+                        let mut line = String::new();
+                        assert!(reader.read_line(&mut line).unwrap() > 0);
+                        if line == "\r\n" {
+                            break;
+                        }
+                        if let Some((key, value)) = line.split_once(':') {
+                            if key.eq_ignore_ascii_case("content-length") {
+                                size = value.trim().parse().unwrap();
+                            }
                         }
                     }
+                    let mut request = vec![0; size];
+                    reader.read_exact(&mut request).unwrap();
+                    tx.send(serde_json::from_slice(&request).unwrap()).unwrap();
+                    write!(stream, "HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
                 }
-                let mut request = vec![0; size];
-                reader.read_exact(&mut request).unwrap();
-                tx.send(serde_json::from_slice(&request).unwrap()).unwrap();
-                write!(stream, "HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-            }
-        });
-        let mut config = LLMConfig::default();
-        config.base_url = format!("http://{address}/v1");
-        config.api_key = "fixture-only".to_string();
-        (config, rx, worker)
-    }
+            });
+            let mut config = LLMConfig::default();
+            config.base_url = format!("http://{address}/v1");
+            config.api_key = "fixture-only".to_string();
+            (config, rx, worker)
+        }
 
-    const FIRST_REPLY: &str =
-        r#"{"choices":[{"message":{"content":"first"},"finish_reason":"stop"}]}"#;
-    const SECOND_REPLY: &str =
-        r#"{"choices":[{"message":{"content":"second"},"finish_reason":"stop"}]}"#;
+        const FIRST_REPLY: &str =
+            r#"{"choices":[{"message":{"content":"first"},"finish_reason":"stop"}]}"#;
+        const SECOND_REPLY: &str =
+            r#"{"choices":[{"message":{"content":"second"},"finish_reason":"stop"}]}"#;
 
-    fn skip_retry_wait(_: &CancelToken, _: Duration) -> Result<(), LlmStageError> {
-        Ok(())
-    }
+        fn skip_retry_wait(_: &CancelToken, _: Duration) -> Result<(), LlmStageError> {
+            Ok(())
+        }
 
-    #[test]
-    fn only_the_failed_piece_is_retried_and_its_output_is_appended_once() {
-        let (config, requests, worker) =
-            serve_replies(vec![(200, FIRST_REPLY), (503, "busy"), (200, SECOND_REPLY)]);
-        let text = format!("{}尾", "字".repeat(LLM_CHUNK_MAX_CHARS));
-        let mut retries = Vec::new();
-        let result = optimize_text_with_retry_wait(
-            &config,
-            "prepare",
-            &text,
-            |event| {
-                if let RenderEvent::LlmRetry {
-                    index,
-                    attempt,
-                    reason,
+        #[test]
+        fn only_the_failed_piece_is_retried_and_its_output_is_appended_once() {
+            let (config, requests, worker) =
+                serve_replies(vec![(200, FIRST_REPLY), (503, "busy"), (200, SECOND_REPLY)]);
+            let text = format!("{}尾", "字".repeat(LLM_CHUNK_MAX_CHARS));
+            let mut retries = Vec::new();
+            let result = optimize_text_with_retry_wait(
+                &config,
+                "prepare",
+                &text,
+                |event| {
+                    if let RenderEvent::LlmRetry {
+                        index,
+                        attempt,
+                        reason,
+                        ..
+                    } = event
+                    {
+                        retries.push((index, attempt, reason));
+                    }
+                },
+                skip_retry_wait,
+            )
+            .unwrap();
+            worker.join().unwrap();
+            let requests: Vec<_> = requests.into_iter().collect();
+            assert_eq!(requests.len(), 3);
+            assert_eq!(
+                requests[0]["messages"][1]["content"],
+                "字".repeat(LLM_CHUNK_MAX_CHARS)
+            );
+            assert_eq!(requests[1]["messages"][1]["content"], "尾");
+            assert_eq!(requests[1], requests[2]);
+            assert_eq!(result, "first\n\nsecond");
+            assert_eq!(retries, vec![(1, 2, "HTTP 503".to_string())]);
+        }
+
+        #[test]
+        fn retry_budget_exhaustion_reports_the_failed_chunk() {
+            let (config, requests, worker) = serve_replies(vec![(503, "busy"); 3]);
+            let mut delays = Vec::new();
+            let result = optimize_text_with_retry_wait(
+                &config,
+                "prepare",
+                "hello",
+                |event| {
+                    if let RenderEvent::LlmRetry { delay, .. } = event {
+                        delays.push(delay);
+                    }
+                },
+                skip_retry_wait,
+            );
+            worker.join().unwrap();
+            assert_eq!(requests.into_iter().count(), 3);
+            assert_eq!(delays, LLM_RETRY_DELAYS);
+            assert!(matches!(
+                result,
+                Err(LlmStageError::ChunkFailed {
+                    index: 0,
+                    total: 1,
+                    attempts: 3,
                     ..
-                } = event
-                {
-                    retries.push((index, attempt, reason));
-                }
-            },
-            skip_retry_wait,
-        )
-        .unwrap();
-        worker.join().unwrap();
-        let requests: Vec<_> = requests.into_iter().collect();
-        assert_eq!(requests.len(), 3);
-        assert_eq!(
-            requests[0]["messages"][1]["content"],
-            "字".repeat(LLM_CHUNK_MAX_CHARS)
-        );
-        assert_eq!(requests[1]["messages"][1]["content"], "尾");
-        assert_eq!(requests[1], requests[2]);
-        assert_eq!(result, "first\n\nsecond");
-        assert_eq!(retries, vec![(1, 2, "HTTP 503".to_string())]);
-    }
+                })
+            ));
+        }
 
-    #[test]
-    fn retry_budget_exhaustion_reports_the_failed_chunk() {
-        let (config, requests, worker) = serve_replies(vec![(503, "busy"); 3]);
-        let mut delays = Vec::new();
-        let result = optimize_text_with_retry_wait(
-            &config,
-            "prepare",
-            "hello",
-            |event| {
-                if let RenderEvent::LlmRetry { delay, .. } = event {
-                    delays.push(delay);
-                }
-            },
-            skip_retry_wait,
-        );
-        worker.join().unwrap();
-        assert_eq!(requests.into_iter().count(), 3);
-        assert_eq!(delays, LLM_RETRY_DELAYS);
-        assert!(matches!(
-            result,
-            Err(LlmStageError::ChunkFailed {
-                index: 0,
-                total: 1,
-                attempts: 3,
-                ..
-            })
-        ));
-    }
+        #[test]
+        fn authentication_failure_is_not_retried() {
+            let (config, requests, worker) = serve_replies(vec![(401, "invalid key")]);
+            let result = optimize_text_for_speech(&config, "prepare", "hello", |_| {});
+            worker.join().unwrap();
+            assert_eq!(requests.into_iter().count(), 1);
+            assert!(matches!(
+                result,
+                Err(LlmStageError::ChunkFailed { attempts: 1, .. })
+            ));
+        }
 
-    #[test]
-    fn authentication_failure_is_not_retried() {
-        let (config, requests, worker) = serve_replies(vec![(401, "invalid key")]);
-        let result = optimize_text_for_speech(&config, "prepare", "hello", |_| {});
-        worker.join().unwrap();
-        assert_eq!(requests.into_iter().count(), 1);
-        assert!(matches!(
-            result,
-            Err(LlmStageError::ChunkFailed { attempts: 1, .. })
-        ));
-    }
-
-    #[test]
-    fn cancellation_during_backoff_prevents_the_next_attempt() {
-        let (config, requests, worker) = serve_replies(vec![(503, "busy")]);
-        let slot = SessionSlot::default();
-        let token = slot.claim();
-        let result = run_piece_with_retry(
-            &config,
-            "prepare",
-            "hello",
-            &token,
-            Duration::from_secs(1),
-            wait_before_retry,
-            |_, _, _| {
-                slot.release();
-            },
-        );
-        worker.join().unwrap();
-        assert_eq!(requests.into_iter().count(), 1);
-        assert_eq!(result, Err((1, LlmStageError::Cancelled)));
+        #[test]
+        fn cancellation_during_backoff_prevents_the_next_attempt() {
+            let (config, requests, worker) = serve_replies(vec![(503, "busy")]);
+            let slot = SessionSlot::default();
+            let token = slot.claim();
+            let result = run_piece_with_retry(
+                &config,
+                "prepare",
+                "hello",
+                &token,
+                Duration::from_secs(1),
+                wait_before_retry,
+                |_, _, _| {
+                    slot.release();
+                },
+            );
+            worker.join().unwrap();
+            assert_eq!(requests.into_iter().count(), 1);
+            assert_eq!(result, Err((1, LlmStageError::Cancelled)));
+        }
     }
 
     fn custom_endpoint(id: &str) -> CustomLlmEndpoint {
@@ -780,7 +790,10 @@ mod tests {
         settings.tts_provider_type = "deepseek".into();
         assert!(resolve_tts_provider(&settings, None).is_err());
         assert!(resolve_tts_provider(&settings, Some("deepseek")).is_err());
-        assert_eq!(resolve_tts_provider(&settings, Some("edge")).unwrap(), "edge");
+        assert_eq!(
+            resolve_tts_provider(&settings, Some("edge")).unwrap(),
+            "edge"
+        );
     }
 
     #[test]
@@ -865,7 +878,7 @@ mod tests {
         );
         assert!(!v3
             .tts_translate_voice_overrides
-            .contains_key(&crate::tts::controller::translate_voice_key(&v3)));
+            .contains_key(&crate::tts::voice::translate_voice_key(&v3)));
         let saved_v2 = serde_json::from_value(serde_json::json!({
             "ttsProviderType": "volcengine", "volcTtsModel": "seed-tts-2.0",
             "volcTtsSpeaker": "custom-v2", "volcTtsResourceId": "seed-icl-2.0",

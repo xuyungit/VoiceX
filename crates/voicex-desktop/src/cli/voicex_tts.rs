@@ -6,9 +6,9 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use voicex_lib::commands::settings::AppSettings;
-use voicex_lib::storage::load_settings_from_path;
-use voicex_lib::tts::render::{
+use voicex_core::settings::AppSettings;
+use voicex_core::storage::load_settings_from_path;
+use voicex_desktop::tts::render::{
     build_render_request, default_db_path, default_output_path, optimize_text_for_speech,
     resolve_llm_stage, synthesize_to_writer, LlmMode, RenderEvent, RenderOptions,
 };
@@ -559,10 +559,7 @@ mod tests {
         assert_eq!(args.output, Some(PathBuf::from("out.mp3")));
         let opts = args.into_render_options();
         assert_eq!(opts.tts_provider.as_deref(), Some("aliyun"));
-        assert_eq!(
-            opts.tts_model.as_deref(),
-            Some("qwen-audio-3.1-tts-flash")
-        );
+        assert_eq!(opts.tts_model.as_deref(), Some("qwen-audio-3.1-tts-flash"));
         assert_eq!(opts.voice.as_deref(), Some("Cherry"));
         assert_eq!(opts.speed, Some(1.25));
         assert_eq!(

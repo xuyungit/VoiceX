@@ -32,6 +32,7 @@ pub mod volcengine;
 pub mod piece;
 pub mod read_session;
 pub mod reading;
+pub mod render;
 pub use voicex_core::settings::{seed_model, Detail};
 
 pub mod text_stage;

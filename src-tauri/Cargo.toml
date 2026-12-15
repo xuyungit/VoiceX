@@ -18,7 +18,7 @@ path = "src/main.rs"
 
 [[bin]]
 name = "voicex-tts"
-path = "src/bin/voicex_tts.rs"
+path = "../crates/voicex-desktop/src/cli/voicex_tts.rs"
 
 [[bin]]
 name = "voicex-sync-migrate"

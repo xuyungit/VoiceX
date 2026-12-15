@@ -9,16 +9,15 @@ use std::path::Path;
 use std::sync::{Arc, RwLock};
 #[cfg(test)]
 use uuid::Uuid;
-#[cfg(test)]
-pub(crate) use voicex_core::storage::write_settings_in;
 use voicex_core::storage::{
     self as core_db, get_local_usage_stats_conn, get_or_create_updater_client_id_in,
     insert_local_history_record_in, record_tts_usage_in, retention_candidates, search_history_in,
 };
 pub(crate) use voicex_core::storage::{
-    get_or_create_device_id_conn, get_user_config_value_in, read_settings_for_update,
-    set_user_config_value_in,
+    get_or_create_device_id_conn, get_user_config_value_in, set_user_config_value_in,
 };
+#[cfg(test)]
+pub(crate) use voicex_core::storage::{read_settings_for_update, write_settings_in};
 pub use voicex_core::storage::{
     AppUsageRange, AppUsageStat, DailyActivityPoint, DailyActivityResponse, HistoryRecord,
     HistoryRecordType, StorageError, TtsCounters, UsageStats, FEATURE_KIND_DICTATION,
@@ -209,27 +208,7 @@ pub fn get_settings() -> Result<AppSettings, StorageError> {
     get_settings_cached().map(|settings| (*settings).clone())
 }
 
-/// Read [`AppSettings`] from an existing database file without opening it for
-/// writing or initializing global storage. Used by CLI tools that share the
-/// desktop app's stored credentials and preferences.
-pub fn load_settings_from_path(path: &Path) -> Result<AppSettings, StorageError> {
-    let conn =
-        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|e| StorageError::ConnectionFailed(e.to_string()))?;
-    read_settings_from_connection(&conn)
-}
-
-pub(crate) fn read_settings_from_connection(
-    conn: &Connection,
-) -> Result<AppSettings, StorageError> {
-    match read_settings_for_update(conn) {
-        Err(StorageError::SerializeFailed(e)) => {
-            log::warn!("Failed to parse settings, falling back to defaults: {}", e);
-            Ok(AppSettings::default())
-        }
-        other => other,
-    }
-}
+pub use voicex_core::storage::{load_settings_from_path, read_settings_from_connection};
 
 /// Save settings
 pub fn save_settings(settings: &AppSettings) -> Result<(), StorageError> {

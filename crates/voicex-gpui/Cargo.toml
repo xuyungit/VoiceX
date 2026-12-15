@@ -3,6 +3,11 @@ name = "voicex-gpui"
 # Only change this for a VoiceX release. Development builds use the Git commit.
 version = "0.23.1"
 edition = "2024"
+default-run = "voicex-gpui"
+
+[[bin]]
+name = "voicex-tts"
+path = "../voicex-desktop/src/cli/voicex_tts.rs"
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
