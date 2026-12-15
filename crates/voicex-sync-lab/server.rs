@@ -23,14 +23,16 @@ async fn main() -> anyhow::Result<()> {
         code.pairing_code
     );
     println!("按 Ctrl+C 结束并删除临时服务端数据。");
-    axum::serve(
+    let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(async {
-        let _ = tokio::signal::ctrl_c().await;
-    })
-    .await?;
+    );
+    // SSE subscribers live for the whole client session. Stop accepting new
+    // requests on Ctrl+C, then close SQLite before dropping this lab's runtime.
+    tokio::select! {
+        result = server => result?,
+        result = tokio::signal::ctrl_c() => result?,
+    }
     pool.close().await;
     root.close()?;
     Ok(())
