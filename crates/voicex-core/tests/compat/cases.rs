@@ -37,7 +37,7 @@ fn transaction(c: &Connection, f: impl FnOnce(&Connection)) {
     tx.commit().unwrap();
 }
 
-fn check_fixture(dir: &Path) {
+pub(super) fn check_fixture(dir: &Path) {
     assert!(dir.parent() == Some(&env::temp_dir().canonicalize().unwrap()));
     assert!(dir
         .file_name()
@@ -53,7 +53,7 @@ fn check_fixture(dir: &Path) {
     assert!(fs::read_to_string(dir.join("fixture")).unwrap() == env::var("VX_FIXTURE").unwrap());
 }
 
-fn check_paths(c: &Connection, dir: &Path) {
+pub(super) fn check_paths(c: &Connection, dir: &Path) {
     let root = dir.join("recordings");
     let paths = strings(
         c,

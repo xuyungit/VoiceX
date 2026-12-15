@@ -10,10 +10,15 @@ import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const core = join(root, 'crates/voicex-core')
-const revision = 'a9e324ef7f9840453e005a44e186c90f86e0dc9f'
 const args = new Set(process.argv.slice(2))
+const rehearsal = args.has('--profile-binaries')
+// Keep the synthetic Phase 1.1 reference frozen. Real-profile rehearsals
+// must use the actual last Tauri release (v0.23.1).
+const revision = rehearsal ? '47252272f501f549c1d3b7db977f2d2ff0d259db'
+  : 'a9e324ef7f9840453e005a44e186c90f86e0dc9f'
+if (rehearsal && args.size !== 1) throw Error('Use --profile-binaries alone')
 for (const arg of args) {
-  if (!['--legacy-only', '--core-only', '--archive'].includes(arg)) throw Error('Unknown option')
+  if (!['--legacy-only', '--core-only', '--archive', '--profile-binaries'].includes(arg)) throw Error('Unknown option')
 }
 if (args.has('--legacy-only') && args.has('--core-only')) throw Error('Choose one client')
 
@@ -151,12 +156,19 @@ try {
   console.log('Phase 1.1', process.platform, process.arch, 'inputs SHA-256', fingerprint)
   const clients = {}
   if (!args.has('--core-only')) clients.legacy = legacy(dir, staged, fingerprint)
-  if (!args.has('--legacy-only')) clients.core = compile(root, join(staged, 'Cargo.toml'),
-    join(core, 'target'), ['--test', 'roundtrip'], fingerprint)
-  for (const name of Object.keys(clients)) suite([name], clients, fingerprint)
-  if (clients.core && clients.legacy) {
-    suite(['legacy', 'core'], clients, fingerprint)
-    suite(['core', 'legacy'], clients, fingerprint)
+  if (rehearsal) {
+    const gpui = join(root, 'crates/voicex-gpui')
+    clients.gpui = compile(root, join(gpui, 'Cargo.toml'), join(gpui, 'target'),
+      ['--bin', 'voicex-gpui', '--features', 'settings-ui-tests'], fingerprint)
+    console.log(JSON.stringify(clients))
+  } else {
+    if (!args.has('--legacy-only')) clients.core = compile(root, join(staged, 'Cargo.toml'),
+      join(core, 'target'), ['--test', 'roundtrip'], fingerprint)
+    for (const name of Object.keys(clients)) suite([name], clients, fingerprint)
+    if (clients.core && clients.legacy) {
+      suite(['legacy', 'core'], clients, fingerprint)
+      suite(['core', 'legacy'], clients, fingerprint)
+    }
   }
 } finally {
   rmSync(dir, { recursive: true, force: true })

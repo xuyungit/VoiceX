@@ -941,3 +941,117 @@ async fn undo_before_dictionary_save_reply_is_persisted(cx: &mut TestAppContext)
         assert_eq!(db.get_settings().unwrap().dictionary_text, words);
     }
 }
+
+// This test never starts the normal Lab worker, its network clients or global
+// hotkeys. Only the driver has the token for a disposable, relocated restore.
+#[gpui_kit::test]
+#[ignore = "scripts/rehearse-profile.py, disposable restored directory only"]
+async fn restored_profile(cx: &mut TestAppContext) {
+    use std::{env, fs};
+    use voicex_core::{
+        storage::{Database, HistoryRecordType, edits},
+        sync_v2::{credentials::CredentialStore, crypto::MasterKey, device, store},
+    };
+    let dir = env::current_dir().unwrap().canonicalize().unwrap();
+    assert!(dir.parent() == Some(&env::temp_dir().canonicalize().unwrap()));
+    assert!(
+        dir.file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("vx11-")
+    );
+    assert!(fs::read_to_string("fixture").unwrap() == env::var("VX_FIXTURE").unwrap());
+    let db = Database::open(&dir).unwrap();
+    let conn = db.connection();
+    let settings = db.get_settings().unwrap();
+    let inputs = Settings::load(&settings, &db).unwrap();
+    let id = db.get_or_create_device_id().unwrap();
+    db.get_local_usage_stats(&id).unwrap();
+    db.get_history(50, 0).unwrap();
+    let subject = || fs::read_to_string("subject").unwrap();
+    match env::var("VX_ACTION").unwrap().as_str() {
+        "inspect" => {
+            let identity = device::reconcile_startup_device_identity_in(
+                conn,
+                &dir,
+                &crate::machine::current_machine_fingerprint(),
+            )
+            .unwrap();
+            assert!(!identity.rotated_for_new_install && identity.device_id == id);
+            let creds = CredentialStore::in_data_dir(&dir);
+            let status = device::get_status_snapshot_in(conn, &creds, &id).unwrap();
+            if let Some(space) = store::active_space_in(conn).unwrap() {
+                assert!(space.device_id == id && status.has_credentials);
+                let keys = creds.get(&space.space_id).unwrap().unwrap();
+                assert!(!keys.device_token.is_empty());
+                let master = MasterKey::from_recovery_key(&keys.recovery_key).unwrap();
+                if let Some(tag) = space.key_check_tag {
+                    assert!(
+                        master
+                            .derive_key_check_tag(&space.account_id, &space.space_id)
+                            .unwrap()
+                            == tag
+                    );
+                }
+            }
+            store::get_overview_usage_stats_in(conn, &id, store::OverviewScope::All).unwrap();
+            let file = fs::File::open(db.history_recording(&subject()).unwrap()).unwrap();
+            let pcm =
+                crate::ogg_decoder::decode_ogg_opus(file, opusic_c::SampleRate::Hz16000, || false)
+                    .unwrap();
+            assert!(!pcm.is_empty());
+            let models = crate::asr::transcribe_models::TranscribeModels::open(
+                dir.join("models/transcribe-cpp"),
+                crate::dictation::resources().unwrap(),
+            )
+            .unwrap();
+            let installed = models
+                .status()
+                .unwrap()
+                .models
+                .iter()
+                .filter(|m| m.installed)
+                .count();
+            println!("profile-models={installed}");
+        }
+        "toggle" => {
+            let (handle, _, events) = mount(cx, Page::General, &settings);
+            click(cx, handle, "hud-transparent");
+            let Event::Inputs(Action::Save(edit @ Edit::HudTransparent(_))) =
+                events.try_recv().unwrap()
+            else {
+                panic!("Missing settings event");
+            };
+            let saved = edit.persist(&db, None).unwrap();
+            assert!(saved.hud_transparent != inputs.hud_transparent);
+        }
+        "recordings" => {
+            db.set_hud_visual_style("classic").unwrap();
+            crate::audio::archive::set_enabled(&db, true).unwrap();
+            assert!(Settings::load(&settings, &db).unwrap().recordings.is_some());
+        }
+        "edit" => {
+            edits::set_final_text_with_parents(conn, &subject(), "rehearsal", None).unwrap();
+        }
+        "delete" => db.delete_history_record(&subject()).unwrap(),
+        "retention" => {
+            db.flush_pending_audio_deletes().unwrap();
+            db.history_page(50, 0, "", HistoryRecordType::All, None)
+                .unwrap();
+        }
+        action @ ("edited" | "deleted") => {
+            let id = subject();
+            let rows = db.get_history(u32::MAX, 0).unwrap();
+            let row = rows.iter().find(|r| r.id == id);
+            if action == "edited" {
+                assert!(row.unwrap().edited_text.as_deref() == Some("rehearsal"));
+            } else {
+                assert!(row.is_none());
+            }
+        }
+        "read" => {}
+        _ => panic!("Unknown rehearsal action"),
+    }
+    db.close().unwrap();
+}

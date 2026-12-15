@@ -1,4 +1,4 @@
-//! Compiled only inside the archived v0.23.0 library test.
+//! Compiled only inside the archived Tauri library test.
 use crate::sync_v2::engine::{self as device, fixture_reply as reply};
 use crate::{
     commands::settings::AppSettings,
@@ -14,6 +14,59 @@ mod cases;
 #[ignore]
 fn step() {
     cases::run();
+}
+
+// The real-profile driver only runs this entry point inside the pinned
+// Tauri test binary. Never pass a live profile to a desktop process.
+#[test]
+#[ignore = "scripts/rehearse-profile.py, disposable restored directory only"]
+fn restored_profile() {
+    use std::{env, fs};
+    let dir = env::current_dir().unwrap().canonicalize().unwrap();
+    cases::check_fixture(&dir);
+    let db = Database::open(&dir).unwrap();
+    cases::check_paths(db.connection(), &dir);
+    let mut settings = db.get_settings().unwrap();
+    let device = db.get_or_create_device_id().unwrap();
+    db.get_local_usage_stats(&device).unwrap();
+    db.get_history(50, 0).unwrap();
+    let subject = || fs::read_to_string(dir.join("subject")).unwrap();
+    match env::var("VX_ACTION").unwrap().as_str() {
+        "toggle" => {
+            settings.hud_transparent = !settings.hud_transparent;
+            db.save_settings(&settings).unwrap();
+        }
+        "edit" => {
+            // Normal startup calls records::init(AppHandle). Load the same persisted
+            // policy without an app, a capture observer or a background cleanup task.
+            use crate::post_edit::records;
+            if let Some(raw) =
+                storage::get_user_config_value_in(db.connection(), "post_edit_settings").unwrap()
+            {
+                let policy: records::Settings = serde_json::from_str(&raw).unwrap();
+                records::set_mode(policy.mode).unwrap();
+            }
+            edit(&db, &subject(), "rehearsal", None);
+        }
+        "delete" => db.delete_history_record(&subject()).unwrap(),
+        "retention" => {
+            db.flush_pending_audio_deletes().unwrap();
+            page(&db, 0, "");
+        }
+        action @ ("edited" | "deleted") => {
+            let id = subject();
+            let rows = db.get_history(u32::MAX, 0).unwrap();
+            let row = rows.iter().find(|r| r.id == id);
+            if action == "edited" {
+                assert!(row.unwrap().edited_text.as_deref() == Some("rehearsal"));
+            } else {
+                assert!(row.is_none());
+            }
+        }
+        "read" => {}
+        _ => panic!("Unknown rehearsal action"),
+    }
+    db.close().unwrap();
 }
 
 // The old library owns three static connections. Use an additional connection
