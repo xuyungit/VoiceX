@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::commands::settings::AppSettings;
-use crate::llm::{correction_timeout_for_text, LLMConfig};
+use crate::llm::{correction_timeout_for_text, validate_llm_provider_key, LLMConfig};
 use crate::services::llm_service::{build_llm_config_for_key, LLM_PROVIDER_FOLLOW};
 
 use super::aliyun::{self, AliyunConfig};
@@ -309,34 +309,6 @@ fn effective_llm_name<'a>(settings: &'a AppSettings, key: &'a str) -> &'a str {
         settings.llm_provider_type.as_str()
     } else {
         key
-    }
-}
-
-fn validate_llm_provider_key(settings: &AppSettings, key: &str) -> Result<(), String> {
-    let key = key.trim();
-    if key.is_empty() || key == LLM_PROVIDER_FOLLOW {
-        return Ok(());
-    }
-    if let Some(id) = key.strip_prefix("custom:") {
-        // The desktop resolver falls back to the first endpoint. An explicit
-        // CLI id must match exactly before any document can be sent there.
-        if id.is_empty()
-            || !settings
-                .llm_custom_endpoints
-                .iter()
-                .any(|endpoint| endpoint.id == id)
-        {
-            return Err(format!(
-                "custom LLM endpoint '{id}' was not found in settings"
-            ));
-        }
-        return Ok(());
-    }
-    match key {
-        "volcengine" | "openai" | "qwen" | "deepseek" | "gemini" | "anthropic" | "custom" => Ok(()),
-        other => Err(format!(
-            "unknown LLM provider '{other}' (expected: follow, volcengine, openai, qwen, deepseek, gemini, anthropic, or custom:<id>)"
-        )),
     }
 }
 

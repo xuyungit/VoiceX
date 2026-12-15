@@ -20,6 +20,38 @@ pub fn apply_llm_provider_selection(settings: &mut AppSettings, key: &str) {
 /// `tts_llm_provider_key` value meaning "whatever the LLM page has active".
 pub const LLM_PROVIDER_FOLLOW: &str = "follow";
 
+/// Reading a selection or document must never redirect text to a different
+/// endpoint if the named endpoint has been removed. Check before using the
+/// general settings resolver, which can default to the first custom endpoint.
+pub fn validate_llm_provider_key(settings: &AppSettings, key: &str) -> Result<(), String> {
+    let key = key.trim();
+    let provider = if key.is_empty() || key == LLM_PROVIDER_FOLLOW {
+        settings.llm_provider_type.as_str()
+    } else {
+        key
+    };
+    let id = if let Some(id) = key.strip_prefix("custom:") {
+        id
+    } else {
+        match serde_json::from_value::<LLMProviderType>(provider.into()) {
+            Ok(LLMProviderType::Custom) => settings.llm_active_custom_endpoint_id.as_str(),
+            Ok(_) => return Ok(()),
+            Err(_) => return Err(format!("unknown LLM provider '{provider}'")),
+        }
+    };
+    if id.is_empty()
+        || !settings
+            .llm_custom_endpoints
+            .iter()
+            .any(|endpoint| endpoint.id == id)
+    {
+        return Err(format!(
+            "custom LLM endpoint '{id}' was not found in settings"
+        ));
+    }
+    Ok(())
+}
+
 /// The settings as the LLM layer should see them for provider `key`.
 ///
 /// `follow` (or an empty key) is the LLM page's own selection, returned as-is.

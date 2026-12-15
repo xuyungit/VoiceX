@@ -234,6 +234,7 @@ pub enum Edit {
     Preprocess(bool),
     Target(String),
     Detail(Detail),
+    ReadingLlm(String),
     ReadLimit(ReadKind, usize),
     TranslateHistory(bool),
     TranslateCopy(bool),
@@ -294,6 +295,17 @@ impl Edit {
             Self::Preprocess(on) => settings.tts_preprocess_enabled = on,
             Self::Target(code) => settings.tts_translate_target_language = code,
             Self::Detail(level) => settings.tts_summary_detail = level,
+            Self::ReadingLlm(key) => {
+                use voicex_core::llm::{LLM_PROVIDER_FOLLOW, validate_llm_provider_key};
+                if key != LLM_PROVIDER_FOLLOW
+                    && (key.is_empty()
+                        || key == "custom"
+                        || validate_llm_provider_key(settings, &key).is_err())
+                {
+                    return Err(tr("所选大模型已不可用，请重新选择。").into());
+                }
+                settings.tts_llm_provider_key = key;
+            }
             Self::ReadLimit(kind, limit) => {
                 if !crate::tts::llm_stage::reading_limits().accepts(limit) {
                     return Err(tr("请选择列表中的朗读上限").into());

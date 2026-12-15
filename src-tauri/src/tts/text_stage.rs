@@ -1,6 +1,6 @@
 //! Selection to spoken script. Each host keeps its own storage and playback.
 use super::{
-    llm::{build_llm_config_for_key, LLMConfig},
+    llm::{build_llm_config_for_key, validate_llm_provider_key, LLMConfig},
     llm_stage::{self, LlmStageError},
     log_event,
     read_session::StagedText,
@@ -8,6 +8,12 @@ use super::{
     AppSettings,
 };
 use std::sync::Mutex;
+
+pub(super) fn reading_llm_config(settings: &AppSettings) -> Result<LLMConfig, LlmStageError> {
+    let key = &settings.tts_llm_provider_key;
+    validate_llm_provider_key(settings, key).map_err(|_| LlmStageError::NotConfigured)?;
+    Ok(build_llm_config_for_key(settings, key))
+}
 
 /// Translation requires the reading feature's selected LLM, even when the
 /// dictation LLM switch is off. Plain reading can proceed without one.
@@ -17,7 +23,7 @@ pub(crate) fn validate_read_settings(
 ) -> Result<(), LlmStageError> {
     if kind == ReadKind::Translate {
         let settings = settings.ok_or(LlmStageError::NotConfigured)?;
-        if !build_llm_config_for_key(settings, &settings.tts_llm_provider_key).is_valid() {
+        if !reading_llm_config(settings)?.is_valid() {
             return Err(LlmStageError::NotConfigured);
         }
     }
@@ -98,7 +104,7 @@ pub(crate) fn stage_text(
                 &settings.tts_translate_source_language,
                 &settings.tts_translate_target_language,
             );
-            let config = build_llm_config_for_key(settings, &settings.tts_llm_provider_key);
+            let config = reading_llm_config(settings)?;
             run_stage("translate", config, &prompt, &text, token, stage_phase).map(|translated| {
                 StagedText {
                     text: translated,
@@ -110,7 +116,13 @@ pub(crate) fn stage_text(
             let Some(settings) = settings.filter(|s| s.tts_preprocess_enabled) else {
                 return Ok(StagedText::plain(text));
             };
-            let config = build_llm_config_for_key(settings, &settings.tts_llm_provider_key);
+            let Ok(config) = reading_llm_config(settings) else {
+                log_event(
+                    "preprocess_err",
+                    &[("error", "provider_unavailable".into())],
+                );
+                return Ok(StagedText::plain(text));
+            };
             match run_stage(
                 "preprocess",
                 config,

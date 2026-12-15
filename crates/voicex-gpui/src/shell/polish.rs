@@ -442,16 +442,7 @@ impl Shell {
             p.profiles
                 .iter()
                 .enumerate()
-                .map(|(i, profile)| {
-                    (
-                        if profile.endpoint.provider == "custom" && profile.endpoint.id.is_some() {
-                            profile.endpoint.name.clone()
-                        } else {
-                            tr(&profile.endpoint.name).to_owned()
-                        },
-                        i,
-                    )
-                })
+                .map(|(i, profile)| (profile.endpoint.label().to_owned(), i))
                 .collect::<Vec<_>>(),
             form.selected,
             |s, index, w, cx| {

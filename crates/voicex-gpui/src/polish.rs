@@ -43,13 +43,16 @@ pub struct Preferences {
     pub context: bool,
     pub prompt: String,
 }
+impl Profile {
+    pub fn configured(&self) -> bool {
+        self.has_key
+            && !self.endpoint.config.model_name.trim().is_empty()
+            && !self.endpoint.config.base_url.trim().is_empty()
+    }
+}
 impl Preferences {
     pub fn configured(&self) -> bool {
-        let p = &self.profiles[self.selected];
-        (self.enabled || self.translation)
-            && p.has_key
-            && !p.endpoint.config.model_name.trim().is_empty()
-            && !p.endpoint.config.base_url.trim().is_empty()
+        (self.enabled || self.translation) && self.profiles[self.selected].configured()
     }
 }
 impl From<&AppSettings> for Preferences {
@@ -153,6 +156,23 @@ fn address(value: &str) -> &str {
 }
 
 impl Endpoint {
+    pub fn label(&self) -> &str {
+        if self.id.is_some() {
+            &self.name
+        } else {
+            tr(&self.name)
+        }
+    }
+
+    // The add action is only available on the LLM page.
+    pub fn selection_key(&self) -> Option<String> {
+        if self.provider == "custom" {
+            self.id.as_ref().map(|id| format!("custom:{id}"))
+        } else {
+            Some(self.provider.into())
+        }
+    }
+
     fn stored_config(&self, s: &AppSettings) -> Result<LLMConfig, String> {
         if self.provider == "custom" {
             let Some(id) = self.id.as_ref().or(self.creation_id.as_ref()) else {

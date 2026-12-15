@@ -213,6 +213,7 @@ fn settings(db: &Database, step: &str) {
         s.dictionary_text = "合成词".into();
         s.llm_provider_type = "custom".into();
         s.llm_active_custom_endpoint_id = "lab".into();
+        s.tts_llm_provider_key = "openai".into();
         s.llm_custom_endpoints=serde_json::from_value(json!([{
             "id":"lab","name":"Lab","baseUrl":"https://test.invalid/v1","apiKey":"test-only",
             "model":"private-deployment","apiMode":"responses","extraBody":"{}","reasoningEffort":"future"
@@ -232,13 +233,22 @@ fn settings(db: &Database, step: &str) {
         assert!(serde_json::from_str::<Value>(&raw(c)).unwrap() == expected);
         assert!(db.hud_visual_style().unwrap().as_deref() == Some("future-style"));
         match step {
-            "resave" => s.ui_theme = "dark".into(),
+            "resave" => {
+                assert_eq!(s.tts_llm_provider_key, "openai");
+                assert_eq!(s.llm_provider_type, "custom");
+                s.ui_theme = "dark".into();
+            }
             "update" => {
                 assert!(s.ui_theme == "dark");
+                assert_eq!(s.tts_llm_provider_key, "openai");
                 s.ui_language = "en-US".into();
+                s.llm_provider_type = "openai".into();
+                s.tts_llm_provider_key = "custom:lab".into();
             }
             "verify" => {
                 assert!(s.ui_language == "en-US");
+                assert_eq!(s.llm_provider_type, "openai");
+                assert_eq!(s.tts_llm_provider_key, "custom:lab");
                 return;
             }
             _ => panic!(),

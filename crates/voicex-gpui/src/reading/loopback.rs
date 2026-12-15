@@ -1,6 +1,7 @@
 //! Synthetic selections, a real local HTTP connection and a speech request
 //! recorder. No access to the system selection, clipboard, key store or audio.
 use super::*;
+use crate::inputs::Edit;
 use crate::tts::read_session::tests::Speech;
 use serde_json::json;
 use std::{net::TcpListener, thread};
@@ -60,6 +61,8 @@ fn translation_uses_its_voice_and_saves_only_local_translation_history() {
     s.edge_tts_voice = "normal".into();
     s.tts_translate_voice_overrides
         .insert(PROVIDER_EDGE.into(), "english".into());
+    s.llm_provider_type = "deepseek".into();
+    Edit::ReadingLlm("openai".into()).apply(&mut s).unwrap();
     s.enable_llm_correction = false;
     s.translation_enabled = false;
     s.tts_preprocess_enabled = true;
@@ -116,11 +119,80 @@ fn translation_uses_its_voice_and_saves_only_local_translation_history() {
     );
 }
 
+fn select_custom_reader(s: &mut AppSettings) {
+    let endpoint = voicex_core::settings::CustomLlmEndpoint {
+        id: "reader".into(),
+        name: "Reader".into(),
+        base_url: std::mem::take(&mut s.llm_openai_base_url),
+        api_key: std::mem::take(&mut s.llm_openai_api_key),
+        model: "fixture".into(),
+        api_mode: "chat_completions".into(),
+        reasoning_effort: String::new(),
+        extra_body: String::new(),
+    };
+    s.llm_custom_endpoints.push(endpoint);
+    Edit::ReadingLlm("custom:reader".into()).apply(s).unwrap();
+}
+
+#[test]
+fn deleting_the_pinned_reader_does_not_redirect_text_to_its_neighbour() {
+    let (server, mut s) = server::setup();
+    select_custom_reader(&mut s);
+    let mut other = s.llm_custom_endpoints[0].clone();
+    other.id = "other".into();
+    s.llm_custom_endpoints.push(other);
+    Edit::DeleteCustom("reader".into()).apply(&mut s).unwrap();
+    assert_eq!(s.llm_active_custom_endpoint_id, "other");
+    assert!(!Preferences::from_settings(&s).unwrap().llm_resolved);
+    assert!(
+        Edit::ReadingLlm("custom:reader".into())
+            .apply(&mut s)
+            .is_err()
+    );
+    assert!(Edit::ReadingLlm("unknown".into()).apply(&mut s).is_err());
+    assert_eq!(s.tts_llm_provider_key, "custom:reader");
+    s.tts_preprocess_enabled = true;
+    let (jobs, _rx) = crossbeam_channel::unbounded();
+    let backend = Arc::new(Speech::default());
+    let run = |kind| {
+        speak(
+            kind,
+            s.clone(),
+            "|数据|内容|",
+            Progress::new(kind),
+            &SessionSlot::default(),
+            &backend,
+            jobs.clone(),
+        )
+    };
+    assert!(matches!(
+        run(ReadKind::Translate),
+        Err(ReadError::Stage(LlmStageError::NotConfigured))
+    ));
+    assert!(matches!(
+        run(ReadKind::Summary),
+        Err(ReadError::Stage(LlmStageError::Summary(
+            "summary_not_configured"
+        )))
+    ));
+    assert_eq!(run(ReadKind::Read).unwrap().llm_count, 0);
+    assert_eq!(backend.requests.lock().unwrap()[0].text, "|数据|内容|");
+    server.set_nonblocking(true).unwrap();
+    assert_eq!(
+        server.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+
+    Edit::ReadingLlm("follow".into()).apply(&mut s).unwrap();
+    validate_read_settings(ReadKind::Translate, Some(&s)).unwrap();
+}
+
 #[test]
 fn only_ordinary_reading_can_continue_after_a_model_error() {
     let (server, mut s) = server::setup();
     s.tts_preprocess_enabled = true;
     s.tts_preprocess_prompt_template = "Make speakable".into();
+    select_custom_reader(&mut s);
     let worker = thread::spawn(move || {
         let (system, raw) = respond(&server, 200, "三公斤");
         assert_eq!((system, raw), ("Make speakable".into(), "3 kg".into()));

@@ -932,6 +932,7 @@ mod tests {
                 prompt: initial.llm_prompt_template.clone(),
                 translation_prompt: initial.translation_prompt_template.clone(),
             })),
+            Edit::ReadingLlm("openai".into()),
             Edit::ReadingEnabled(ReadKind::Summary, true),
             Edit::Hotkey(Shortcut::Reading(ReadKind::Summary), Some(summary.clone())),
             Edit::Hotkey(Shortcut::Reading(ReadKind::Read), Some(read.clone())),
@@ -1046,6 +1047,8 @@ mod tests {
         assert_eq!(input.read.binding, read);
         assert_eq!(input.read.key(ReadKind::Summary), Some(&summary));
         assert_eq!(input.read.keys(&input.binding).len(), 3);
+        assert_eq!(input.read.llm_key, "openai");
+        assert!(input.read.llm_resolved);
         assert_eq!(input.read.detail, Detail::Detailed);
         assert_eq!(input.read.target, "ja");
         assert_eq!(

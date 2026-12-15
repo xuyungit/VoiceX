@@ -46,16 +46,23 @@ pub(super) fn setting_status(
     help: &'static str,
     details: Div,
 ) -> Div {
-    row_base(cx, true).child(
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .gap(px(3.))
-            .child(label(cx, name, help))
-            .child(details),
-    )
+    row_base(cx, true).child(setting_details(cx, name, help, details))
+}
+
+pub(super) fn setting_details(
+    cx: &App,
+    name: &'static str,
+    help: &'static str,
+    details: Div,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap(px(3.))
+        .child(label(cx, name, help))
+        .child(details)
 }
 
 pub(super) fn panel(cx: &App) -> Div {

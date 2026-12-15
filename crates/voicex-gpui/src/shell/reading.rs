@@ -396,6 +396,82 @@ impl Shell {
         )
     }
 
+    fn reading_llm(&self, read: &Preferences, locked: bool, cx: &Context<Self>) -> Div {
+        use voicex_core::llm::LLM_PROVIDER_FOLLOW;
+        let llm = &self.inputs.settings.as_ref().unwrap().polish;
+        let mut choices = vec![(
+            tr("跟随大模型设置").to_owned(),
+            LLM_PROVIDER_FOLLOW.to_owned(),
+        )];
+        let mut selected = None;
+        for (index, profile) in llm.profiles.iter().enumerate() {
+            let Some(key) = profile.endpoint.selection_key() else {
+                continue;
+            };
+            if read.llm_resolved
+                && (key == read.llm_key
+                    || (read.llm_key == LLM_PROVIDER_FOLLOW && index == llm.selected))
+            {
+                selected = Some(profile);
+            }
+            choices.push((profile.endpoint.label().to_owned(), key));
+        }
+        if !choices.iter().any(|(_, key)| key == &read.llm_key) {
+            choices.push((tr("所选服务不可用").to_owned(), read.llm_key.clone()));
+        }
+        let mut status = inputs::status(cx);
+        if let Some(profile) = selected {
+            let model = profile.endpoint.config.model_name.trim();
+            let label = profile.endpoint.label();
+            let title = if model.is_empty() {
+                label.to_owned()
+            } else {
+                format!("{label} · {model}")
+            };
+            status = status.child(
+                div()
+                    .id("reading-model")
+                    .truncate()
+                    .child(title.clone())
+                    .tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(title.clone()).build(w, cx)
+                    }),
+            );
+            if !profile.configured() {
+                status = status.child(tr("请在「LLM」配置模型和密钥。无需开启听写润色。"));
+            }
+        } else {
+            status = status.child(tr("所选大模型已不可用，请重新选择。"));
+        }
+        let link = self
+            .button("reading-llm-settings", tr("前往大模型设置"), || {
+                Event::Inputs(Action::Navigate(Page::Polish))
+            })
+            .small()
+            .ghost()
+            .disabled(locked);
+        let help =
+            tr("翻译、概要与朗读前整理共用。凭证和模型名在大模型设置页维护，这里只选用哪一个。");
+        let details = status.child(div().flex().child(link));
+        let row = inputs::row_base(cx, false)
+            .child(inputs::setting_details(cx, tr("大模型"), help, details))
+            .child(selection(
+                "reading-llm",
+                locked,
+                choices,
+                read.llm_key.clone(),
+                |s, key, _, cx| s.speech_change(Edit::ReadingLlm(key), cx),
+                cx,
+            ));
+        let note = tr(
+            "朗读前整理、翻译和生成概要会把正文发给所选模型。开启剪贴板朗读后，正文也可能来自剪贴板。",
+        );
+        group(
+            tr("朗读大模型"),
+            panel(cx).child(row).child(hint(cx, note).pb(px(8.))),
+        )
+    }
+
     fn reading_limits(&self, read: &Preferences, locked: bool, cx: &Context<Self>) -> Div {
         let limits = crate::tts::llm_stage::reading_limits();
         let mut body = panel(cx);
@@ -747,13 +823,6 @@ impl Shell {
                 tr("控制概要朗读时保留的信息量。"),
             ))
             .child(hint(cx, detail_hint));
-        let model_hint = match &read.model {
-            Some(model) => tr_format!(
-                "使用 {model} · 独立于听写润色开关",
-                "Using {model} · Independent of dictation polishing"
-            ),
-            None => tr("请在「LLM」配置模型和密钥。无需开启听写润色。").into(),
-        };
         let processing = panel(cx)
             .child(
                 inputs::row_base(cx, false)
@@ -833,10 +902,8 @@ impl Shell {
             .child(hint(cx, tr("保留原意并整理格式，整理失败时直接读原文。")))
             .child(self.prompt_row(Prompt::Preprocess, &prompts.preprocess, true, locked, cx));
         page.child(group(tr("朗读引擎"), body))
+            .child(self.reading_llm(read, locked, cx))
             .child(self.reading_limits(read, locked, cx))
-            .child(group(tr("朗读文本处理"), section(cx)
-                .child(hint(cx, tr("朗读前整理、翻译和生成概要会把正文发给所选模型。开启剪贴板朗读后，正文也可能来自剪贴板。")))
-                .child(hint(cx, model_hint))))
             .child(group(tr("概要朗读"), processing))
             .child(group(tr("朗读译文"), translate))
             .child(group(tr("朗读前整理"), preprocess))

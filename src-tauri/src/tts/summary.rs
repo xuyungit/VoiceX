@@ -3,9 +3,7 @@
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use super::llm::{
-    build_llm_config_from_settings, settings_for_llm_key, LLMClient, LLMError, LLMProviderType,
-};
+use super::llm::{LLMClient, LLMError};
 use super::llm_stage::{complete_with_timeout, log_stage_result, LlmAttemptError, LlmStageError};
 use super::reading::ReadingPhase;
 use super::ui_locale::{resolve_ui_locale, LOCALE_ZH_CN};
@@ -344,22 +342,8 @@ pub(super) fn generate(
     progress: &Mutex<ReadingPhase>,
 ) -> Result<(String, i64), LlmStageError> {
     let template = prompt(settings)?;
-    let selected = settings_for_llm_key(settings, &settings.tts_llm_provider_key);
-    // A deleted custom endpoint must not redirect selected text to the
-    // first remaining endpoint. Reject unknown provider keys as well.
-    let kind = serde_json::from_value::<LLMProviderType>(serde_json::Value::String(
-        selected.llm_provider_type.clone(),
-    ))
-    .map_err(|_| LlmStageError::Summary("summary_not_configured"))?;
-    if kind == LLMProviderType::Custom
-        && !selected
-            .llm_custom_endpoints
-            .iter()
-            .any(|endpoint| endpoint.id == selected.llm_active_custom_endpoint_id)
-    {
-        return Err(LlmStageError::Summary("summary_not_configured"));
-    }
-    let config = build_llm_config_from_settings(&selected);
+    let config = super::text_stage::reading_llm_config(settings)
+        .map_err(|_| LlmStageError::Summary("summary_not_configured"))?;
     if !config.missing_request_fields().is_empty() {
         return Err(LlmStageError::Summary("summary_not_configured"));
     }

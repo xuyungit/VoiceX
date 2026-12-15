@@ -230,7 +230,8 @@ pub struct Preferences {
     pub save_translation: bool,
     pub copy_translation: bool,
     pub voice_override: Option<String>,
-    pub model: Option<String>,
+    pub llm_key: String,
+    pub llm_resolved: bool,
 }
 impl Preferences {
     // A catalog never needs credentials. System voice enumeration must use
@@ -255,8 +256,10 @@ impl Preferences {
                 })
                 .transpose()
         };
-        let selected = llm::settings_for_llm_key(s, &s.tts_llm_provider_key);
-        let config = llm::build_llm_config_from_settings(&selected);
+        let llm_key = match s.tts_llm_provider_key.trim() {
+            "" => llm::LLM_PROVIDER_FOLLOW,
+            key => key,
+        };
         let engine = Engine::from_settings(s);
         let voice_key = tts::controller::translate_voice_key(s);
         Ok(Self {
@@ -299,9 +302,8 @@ impl Preferences {
             copy_translation: s.tts_translate_copy_to_clipboard,
             voice_override: translation_voice(s, &voice_key).map(str::to_owned),
             voice_key,
-            model: config
-                .is_valid()
-                .then(|| llm::model_label(&selected, &config)),
+            llm_key: llm_key.into(),
+            llm_resolved: llm::validate_llm_provider_key(s, llm_key).is_ok(),
         })
     }
 

@@ -597,6 +597,47 @@ async fn general_controls_the_shared_hud_during_reading_and_preview(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+async fn reading_llm_selects_a_saved_node_without_changing_dictation(cx: &mut TestAppContext) {
+    let mut settings = fixture();
+    settings.llm_provider_type = "openai".into();
+    settings.tts_llm_provider_key.clear();
+    let (handle, shell, rx) = mount(cx, Page::Reading, &settings);
+    cx.simulate_window_resize(handle.into(), size(px(940.), px(2700.)));
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("reading-llm").label(), Some("跟随大模型设置"));
+        w.click("reading-llm", cx);
+        w.render_frame(cx);
+        w.press("up", cx);
+        w.render_frame(cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let Event::Inputs(Action::Save(edit @ Edit::ReadingLlm(_))) = rx.try_recv().unwrap() else {
+        panic!("expected a reading model change");
+    };
+    edit.apply(&mut settings).unwrap();
+    assert_eq!(settings.tts_llm_provider_key, "custom:custom-a");
+    assert_eq!(settings.llm_provider_type, "openai");
+    assert!(rx.is_empty());
+    shell.update(cx, |s, cx| {
+        s.inputs.settings = Some(Settings::try_from(&settings).unwrap());
+        cx.notify();
+    });
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("reading-llm").label(), Some("Fixture A"));
+    })
+    .unwrap();
+    click(cx, handle, "reading-llm-settings");
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Event::Inputs(Action::Navigate(Page::Polish)))
+    ));
+}
+
+#[gpui_kit::test]
 async fn summary_editor_previews_without_rewriting_the_template(cx: &mut TestAppContext) {
     let mut settings = fixture();
     settings.ui_language = "zh-CN".into();
