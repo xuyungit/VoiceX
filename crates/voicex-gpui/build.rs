@@ -8,7 +8,12 @@ fn main() {
         // GPUI loads icon group 1 from the executable for its window class.
         println!("cargo:rerun-if-changed=voicex.rc");
         println!("cargo:rerun-if-changed=../../src-tauri/icons/icon.ico");
-        embed_resource::compile_for("voicex.rc", &["voicex-gpui"], embed_resource::NONE)
+        let version = [
+            concat!("VX_MAJOR=", env!("CARGO_PKG_VERSION_MAJOR")),
+            concat!("VX_MINOR=", env!("CARGO_PKG_VERSION_MINOR")),
+            concat!("VX_PATCH=", env!("CARGO_PKG_VERSION_PATCH")),
+        ];
+        embed_resource::compile_for("voicex.rc", &["voicex-gpui"], version)
             .manifest_required()
             .expect("Windows application icon");
     }
