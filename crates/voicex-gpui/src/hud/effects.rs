@@ -68,6 +68,28 @@ pub fn bar_color_for_mode(mode: HudMode) -> Hsla {
     }
 }
 
+const FAR_SHADOW_ALPHA: f32 = 0.34;
+const NEAR_SHADOW_ALPHA: f32 = 0.28;
+const TRANSLUCENT_ALPHA: f32 = 0.88;
+
+fn capsule_fill(hex: u32, translucent: bool, opacity: f32) -> Hsla {
+    let mut color = rgba(hex);
+    if translucent {
+        // GPUI also paints both black shadows underneath the capsule. Account for
+        // their combined coverage so the interior transmits the same background
+        // as the original CSS surface. Blur softens the shadow near the edges.
+        let through_shadows = (1.0 - FAR_SHADOW_ALPHA) * (1.0 - NEAR_SHADOW_ALPHA);
+        color.a = 1.0 - (1.0 - TRANSLUCENT_ALPHA) / through_shadows;
+        // Preserve the premultiplied tint when lowering the fill alpha.
+        let gain = TRANSLUCENT_ALPHA / color.a;
+        color.r *= gain;
+        color.g *= gain;
+        color.b *= gain;
+    }
+    color.a *= opacity;
+    color.into()
+}
+
 /// Paint the dark capsule container, shadows, specular top rim, and mode-aware ambient aura.
 pub fn paint_capsule_surface(
     capsule_bounds: Bounds<Pixels>,
@@ -84,11 +106,11 @@ pub fn paint_capsule_surface(
     let corners = Corners::all(px(radius));
     let is_error = mode == HudMode::Error;
 
-    // 1. Compact, clean exterior dark drop shadows ONLY.
+    // 1. Compact, dark drop shadows.
     // Never place a large-radius bright drop shadow outside the capsule: GPUI clamps
     // shadow quads to a square bounding box, so bright wide-blur glows clip visibly
     // as a faint pulsating square against teal/light wallpapers!
-    let shadows = vec![
+    let shadows = [
         BoxShadow::new(
             px(0.0),
             px(4.0),
@@ -96,7 +118,7 @@ pub fn paint_capsule_surface(
                 h: 0.0,
                 s: 0.0,
                 l: 0.0,
-                a: 0.34 * opacity,
+                a: FAR_SHADOW_ALPHA * opacity,
             },
         )
         .blur_radius(px(14.0)),
@@ -107,7 +129,7 @@ pub fn paint_capsule_surface(
                 h: 0.0,
                 s: 0.0,
                 l: 0.0,
-                a: 0.28 * opacity,
+                a: NEAR_SHADOW_ALPHA * opacity,
             },
         )
         .blur_radius(px(3.0)),
@@ -116,31 +138,20 @@ pub fn paint_capsule_surface(
     window.paint_drop_shadows(capsule_bounds, corners, &shadows);
 
     // 2. Capsule fill surface
-    let alpha = if translucent { 0.88 } else { 1.0 } * opacity;
+    let fill = |hex| capsule_fill(hex, translucent, opacity);
     let surface_bg = if style == VisualStyleMode::Enhanced {
-        // Rich vertical obsidian sheen (slightly lighter top, deeper bottom)
-        let (top_hex, bot_hex) = if is_error {
+        let (top, bottom) = if is_error {
             (0x3a1c1fff, 0x2a1215ff)
         } else {
             (0x222429ff, 0x16171aff)
         };
-        let mut top: Hsla = rgba(top_hex).into();
-        let mut bot: Hsla = rgba(bot_hex).into();
-        top.a = alpha;
-        bot.a = alpha;
         linear_gradient(
             180.0,
-            linear_color_stop(top, 0.0),
-            linear_color_stop(bot, 1.0),
+            linear_color_stop(fill(top), 0.0),
+            linear_color_stop(fill(bottom), 1.0),
         )
     } else {
-        let mut solid: Hsla = if is_error {
-            rgba(0x341a1cff).into()
-        } else {
-            rgba(0x1b1c1fff).into()
-        };
-        solid.a = alpha;
-        solid.into()
+        fill(if is_error { 0x341a1cff } else { 0x1b1c1fff }).into()
     };
 
     let hairline_alpha = if style == VisualStyleMode::Enhanced {
@@ -853,5 +864,24 @@ fn paint_asymmetric_faded_bar(
             Hsla::transparent_black(),
             BorderStyle::Solid,
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn translucent_surface_matches_the_css_fill_over_black_and_white() {
+        let dark = 0x1b1c1fff;
+        let solid = gpui_kit::Rgba::from(capsule_fill(dark, false, 1.0));
+        assert_eq!(solid.a, 1.0);
+        let fill = gpui_kit::Rgba::from(capsule_fill(dark, true, 1.0));
+        for background in [0.0, 1.0] {
+            let under = background * (1.0 - FAR_SHADOW_ALPHA) * (1.0 - NEAR_SHADOW_ALPHA);
+            let actual = under * (1.0 - fill.a) + fill.a * fill.r;
+            let expected = background * 0.12 + solid.r * 0.88;
+            assert!((actual - expected).abs() < 0.001);
+        }
     }
 }

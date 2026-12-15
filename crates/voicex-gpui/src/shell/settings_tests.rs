@@ -558,18 +558,40 @@ async fn overview_offers_only_missing_grants_then_a_manual_restart(cx: &mut Test
 }
 
 #[gpui_kit::test]
-async fn overlay_controls_live_under_input(cx: &mut TestAppContext) {
-    let (handle, _, rx) = mount(cx, Page::Input, &fixture());
-    cx.update_window(handle.into(), |_, w, cx| {
-        w.resize(size(px(940.), px(2200.)));
-        w.render_frame(cx);
-    })
-    .unwrap();
+async fn general_controls_the_shared_hud_during_reading_and_preview(cx: &mut TestAppContext) {
+    use voicex_core::dictation::{Source, Stage};
+    let (handle, shell, rx) = mount(cx, Page::General, &fixture());
+    click(cx, handle, "classic");
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Event::Style(super::Style::Classic))
+    ));
+    shell.update(cx, |s, cx| {
+        s.stage = Stage::Active(Source::Reading);
+        cx.notify();
+    });
     click(cx, handle, "hud-transparent");
     assert!(matches!(
         rx.try_recv(),
         Ok(Event::Inputs(Action::Save(Edit::HudTransparent(true))))
     ));
+    shell.update(cx, |s, cx| {
+        s.stage = Stage::Idle;
+        s.inputs.settings.as_mut().unwrap().hud_transparent = true;
+        cx.notify();
+    });
     click(cx, handle, "preview");
     assert!(matches!(rx.try_recv(), Ok(Event::Preview)));
+    shell.update(cx, |s, cx| {
+        s.stage = Stage::Active(Source::Preview);
+        cx.notify();
+    });
+    click(cx, handle, "hud-transparent");
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Event::Inputs(Action::Save(Edit::HudTransparent(false))))
+    ));
+    click(cx, handle, "preview");
+    assert!(matches!(rx.try_recv(), Ok(Event::Cancel)));
+    assert!(rx.is_empty());
 }

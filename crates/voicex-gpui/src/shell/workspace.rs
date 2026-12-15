@@ -344,82 +344,6 @@ impl Shell {
             )
     }
 
-    fn overlay_section(&self, locked: bool, cx: &App) -> Div {
-        let preview = self.stage == Stage::Active(Source::Preview);
-        let transparent = self.inputs.settings.as_ref().unwrap().hud_transparent;
-        let sender = self.bus.clone();
-        let translucency = Switch::new("hud-transparent")
-            .checked(transparent)
-            .disabled(if preview {
-                self.inputs.blocked()
-            } else {
-                locked
-            })
-            .accessibility_label(tr("半透明"))
-            .on_change(move |on, _, _| {
-                let _ = sender.try_send(Event::Inputs(Action::Save(Edit::HudTransparent(*on))));
-            });
-        let styles = self.segments(
-            "hud-style",
-            [
-                Button::new("classic").label(tr("经典")),
-                Button::new("enhanced").label(tr("增强")),
-            ],
-            usize::from(self.style == Style::Enhanced),
-            false,
-            |i| Event::Style([Style::Classic, Style::Enhanced][i]),
-            cx,
-        );
-        let preview_button = self
-            .button(
-                "preview",
-                if preview {
-                    tr("停止预览")
-                } else {
-                    tr("预览")
-                },
-                move || {
-                    if preview {
-                        Event::Cancel
-                    } else {
-                        Event::Preview
-                    }
-                },
-            )
-            .disabled(!preview && locked);
-        div().flex().flex_col().gap(px(24.)).child(inputs::group(
-            tr("悬浮窗"),
-            inputs::panel(cx)
-                .child(
-                    inputs::setting(
-                        cx,
-                        tr("半透明"),
-                        tr("开启后能看到被挡住的内容，文字保持清晰。"),
-                        false,
-                    )
-                    .child(translucency),
-                )
-                .child(
-                    inputs::setting(
-                        cx,
-                        tr("视觉样式"),
-                        tr("选择听写和朗读时 HUD 的显示样式。"),
-                        true,
-                    )
-                    .child(styles),
-                )
-                .child(
-                    inputs::setting(
-                        cx,
-                        tr("听写和朗读预览"),
-                        tr("先查看 HUD 的显示效果，不会录音或向应用输入文字。"),
-                        true,
-                    )
-                    .child(preview_button),
-                ),
-        ))
-    }
-
     fn about(&self, cx: &App) -> Div {
         let info = section(cx)
             .child(
@@ -594,8 +518,7 @@ impl Shell {
             Page::Input => column
                 .child(self.hotkey_section(locked, w, cx))
                 .child(self.microphone_section(locked, cx))
-                .child(self.injection_section(locked, cx))
-                .child(self.overlay_section(locked, cx)),
+                .child(self.injection_section(locked, cx)),
             Page::Reading => {
                 let read = &self.inputs.settings.as_ref().unwrap().read;
                 if let Some(engine) = read.engine {

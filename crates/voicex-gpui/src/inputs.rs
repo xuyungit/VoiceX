@@ -540,13 +540,20 @@ impl Lab {
                 cx,
             );
         }
-        if self.session.stage() == Stage::Active(Source::Preview)
+        if self.session.stage() != Stage::Idle
+            && self
+                .shell
+                .read(cx)
+                .inputs
+                .settings
+                .as_ref()
+                .is_some_and(|old| old.hud_transparent != settings.hud_transparent)
             && let Err(err) = self.hud.update(cx, |v, _, cx| {
                 v.state.translucent = settings.hud_transparent;
                 cx.notify();
             })
         {
-            log::warn!("Cannot refresh HUD preview: {err}");
+            log::warn!("Cannot refresh HUD appearance: {err}");
         }
         // Install only after loading the stored bindings. Test editors may
         // request dictation, but must never intercept reading shortcuts.
@@ -781,8 +788,7 @@ impl Lab {
                 if pane.settings.is_some()
                     && (idle
                         || matches!(edit.write(pane.page), Write::Form(_))
-                        || (stage == Stage::Active(Source::Preview)
-                            && matches!(edit, Edit::HudTransparent(_)))) =>
+                        || (!pane.blocked() && matches!(edit, Edit::HudTransparent(_)))) =>
             {
                 let write = edit.write(pane.page);
                 if matches!(edit, Edit::MuteOutput(_)) {

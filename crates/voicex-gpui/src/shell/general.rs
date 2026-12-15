@@ -4,6 +4,7 @@ use crate::i18n::tr;
 use crate::{
     autostart::{self, AutostartState},
     general::{Action, can_change, missing, rows},
+    inputs::{Action as InputAction, Edit},
     permissions::{PermissionKind, PermissionState},
 };
 
@@ -72,6 +73,78 @@ impl Shell {
             );
         }
         group(tr("启动"), panel)
+    }
+
+    fn overlay_section(&self, transparent: bool, cx: &App) -> Div {
+        let preview = self.stage == Stage::Active(Source::Preview);
+        let sender = self.bus.clone();
+        let translucency = Switch::new("hud-transparent")
+            .checked(transparent)
+            .disabled(self.inputs.blocked())
+            .accessibility_label(tr("半透明"))
+            .on_change(move |on, _, _| {
+                let _ =
+                    sender.try_send(Event::Inputs(InputAction::Save(Edit::HudTransparent(*on))));
+            });
+        let styles = self.segments(
+            "hud-style",
+            [
+                Button::new("classic").label(tr("经典")),
+                Button::new("enhanced").label(tr("增强")),
+            ],
+            usize::from(self.style == Style::Enhanced),
+            false,
+            |i| Event::Style([Style::Classic, Style::Enhanced][i]),
+            cx,
+        );
+        let preview_button = self
+            .button(
+                "preview",
+                if preview {
+                    tr("停止预览")
+                } else {
+                    tr("预览")
+                },
+                move || {
+                    if preview {
+                        Event::Cancel
+                    } else {
+                        Event::Preview
+                    }
+                },
+            )
+            .disabled(!preview && (self.stage != Stage::Idle || self.inputs.blocked()));
+        group(
+            tr("悬浮窗"),
+            panel(cx)
+                .child(
+                    inputs::setting(
+                        cx,
+                        tr("半透明"),
+                        tr("开启后能看到被挡住的内容，文字保持清晰。"),
+                        false,
+                    )
+                    .child(translucency),
+                )
+                .child(
+                    inputs::setting(
+                        cx,
+                        tr("视觉样式"),
+                        tr("选择听写和朗读时 HUD 的显示样式。"),
+                        true,
+                    )
+                    .child(styles),
+                )
+                .child(
+                    inputs::setting(
+                        cx,
+                        tr("听写和朗读预览"),
+                        tr("先查看 HUD 的显示效果，不会录音或向应用输入文字。"),
+                        true,
+                    )
+                    .child(preview_button),
+                ),
+        )
     }
 
     pub(super) fn onboarding(&self, cx: &App) -> Option<Div> {
@@ -178,6 +251,9 @@ impl Shell {
         let permissions = self.permission_rows(false, cx);
         div().flex().flex_col().gap(px(24.))
             .child(self.startup_section(cx))
+            .when_some(self.inputs.settings.as_ref(), |d, prefs| {
+                d.child(self.overlay_section(prefs.hud_transparent, cx))
+            })
             .child(div().flex().flex_col().gap(px(6.)).child(
                 div().flex().items_center().gap(px(6.)).px(px(2.))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(tr("系统权限")))
