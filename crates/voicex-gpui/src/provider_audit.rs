@@ -295,7 +295,7 @@ async fn language_models() {
                 endpoint: endpoint.clone(),
                 reply,
             }
-            .start(Some(&s));
+            .start(Some(&s), None);
             let result = tokio::time::timeout(Duration::from_secs(35), rx).await;
             let verdict = match result {
                 Ok(Ok(Ok(Answer::Models(ids)))) if !ids.is_empty() => {

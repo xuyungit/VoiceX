@@ -41,7 +41,7 @@ impl Draft {
         self.error = error;
         self.error.is_none()
     }
-    fn clean(&self) -> bool {
+    pub(super) fn clean(&self) -> bool {
         !self.dirty && self.pending == 0 && self.error.is_none()
     }
 }

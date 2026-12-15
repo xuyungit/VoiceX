@@ -964,7 +964,7 @@ impl Lab {
             }
             Event::Provider(request) => {
                 if let Some(jobs) = &self.jobs {
-                    jobs.send(Job::Provider(request))?;
+                    jobs.send(Job::Provider(request, jobs.clone()))?;
                 }
             }
             Event::Query(request) => {

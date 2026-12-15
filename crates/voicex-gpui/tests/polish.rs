@@ -1,5 +1,4 @@
 //! Explicit loopback tests. No accounts, audio device, GUI or real API calls.
-#![cfg(feature = "polish-integration")]
 #[path = "support/llm.rs"]
 mod server;
 use serde_json::json;

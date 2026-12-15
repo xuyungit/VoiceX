@@ -1,6 +1,7 @@
 //! Settings snapshots never carry saved credentials. An explicit reveal request
 //! reads one key, and only user edits contribute a credential to a draft.
-use crate::i18n::tr;
+pub mod catalog;
+use crate::{dictation::Job, i18n::tr};
 use tokio::sync::oneshot;
 use voicex_core::{
     gesture::ProcessingIntent,
@@ -330,11 +331,13 @@ impl Change {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
+    Restore,
     Models,
     Probe,
 }
 
 pub enum Answer {
+    Cached(catalog::Snapshot),
     Models(Vec<String>),
     Probe(Box<llm::LlmProviderProbeResult>),
 }
@@ -346,7 +349,14 @@ pub struct Request {
 }
 
 impl Request {
-    pub fn start(self, settings: Option<&AppSettings>) {
+    pub fn start(
+        self,
+        settings: Option<&AppSettings>,
+        cache: Option<(
+            &voicex_core::storage::Database,
+            crossbeam_channel::Sender<Job>,
+        )>,
+    ) {
         let Self {
             operation,
             endpoint,
@@ -358,11 +368,42 @@ impl Request {
         let config = settings
             .ok_or_else(|| tr("无法读取模型配置").to_string())
             .and_then(|s| endpoint.resolve(s));
+        let config = match config {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = reply.send(Err(e));
+                return;
+            }
+        };
+        if operation == Operation::Restore {
+            let result = cache
+                .ok_or_else(|| anyhow::anyhow!("No database"))
+                .and_then(|(db, _)| catalog::restore(db, endpoint.provider, &config))
+                .map(Answer::Cached)
+                .map_err(|e| {
+                    log::warn!("Unable to read model cache: {e}");
+                    tr("无法读取模型缓存，请手动刷新。").into()
+                });
+            let _ = reply.send(result);
+            return;
+        }
+        let save = cache
+            .filter(|_| {
+                operation == Operation::Models
+                    && (config.is_valid() || endpoint.provider == "custom")
+            })
+            .map(|(_, jobs)| (jobs, catalog::key(endpoint.provider, &config)));
         crate::runtime::spawn(async move {
             tokio::select! {
                 biased;
                 _=reply.closed()=>{},
-                result=async { run(operation,config?).await } => {let _=reply.send(result);}
+                result=run(operation,config) => {
+                    if let Some((jobs,key))=save {
+                        let models=match &result {Ok(Answer::Models(list))=>Some(list.clone()),_=>None};
+                        let _=jobs.send(Job::CacheModels(catalog::Update{key,models}));
+                    }
+                    let _=reply.send(result);
+                }
             }
         });
     }
@@ -409,6 +450,7 @@ fn describe_probe_error(issue: llm::ProbeError) -> String {
 
 async fn run(operation: Operation, config: LLMConfig) -> Result<Answer, String> {
     match operation {
+        Operation::Restore => unreachable!("Cache reads stay on the database worker"),
         Operation::Models => {
             if !config.is_valid() && config.provider_type != LLMProviderType::Custom {
                 return Err(tr("请填写当前服务的 API Key").into());

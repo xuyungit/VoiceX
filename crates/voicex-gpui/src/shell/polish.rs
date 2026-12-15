@@ -23,6 +23,7 @@ struct Fields {
     name: Entity<InputState>,
     extra: Entity<TextareaState>,
     search: Entity<InputState>,
+    restore: bool,
     models: Vec<String>,
     expanded: bool,
     pending: Option<(Operation, Task<()>)>,
@@ -114,6 +115,7 @@ impl Fields {
             extra,
             search,
             endpoint,
+            restore: true,
             models: vec![],
             expanded: false,
             pending: None,
@@ -129,6 +131,7 @@ impl Fields {
         self.feedback = None;
         self.report = None;
         if catalog {
+            self.restore = true;
             self.models.clear();
             self.expanded = false;
         }
@@ -148,10 +151,13 @@ impl Fields {
         e.name = self.name.read(cx).value().to_string();
         e
     }
-    fn load(&mut self, operation: Operation, bus: &Bus, cx: &mut Context<Shell>) {
+    fn load(&mut self, operation: Operation, automatic: bool, bus: &Bus, cx: &mut Context<Shell>) {
         // Keep the last successful catalogue while refreshing this same account.
         // Edits to its URL, key or API mode invalidate it at the source.
         self.invalidate(false);
+        if operation == Operation::Models {
+            self.restore = false;
+        }
         let (reply, rx) = tokio::sync::oneshot::channel();
         let request = Request {
             operation,
@@ -168,6 +174,16 @@ impl Fields {
                     let f = &mut form.fields;
                     f.pending = None;
                     match result {
+                        Ok(Answer::Cached(saved)) => {
+                            f.models = saved.models;
+                            if saved.refresh {
+                                f.load(Operation::Models, true, &s.bus, cx);
+                            } else if saved.failed {
+                                f.feedback =
+                                    Some(Err(tr("上次刷新失败，请手动刷新或填写模型 ID。").into()));
+                            }
+                        }
+                        Ok(Answer::Models(models)) if automatic => f.models = models,
                         Ok(Answer::Models(models)) => {
                             f.expanded = !models.is_empty();
                             f.feedback = Some(Ok(if f.expanded {
@@ -243,6 +259,18 @@ impl Form {
             .detach();
         }
         form
+    }
+    pub(super) fn restore(&mut self, p: &Preferences, bus: &Bus, cx: &mut Context<Shell>) {
+        let f = &mut self.fields;
+        if self.save.clean() && f.pending.is_none() && std::mem::take(&mut f.restore) {
+            let profile = &p.profiles[self.selected];
+            if !f.endpoint.forget_key
+                && !profile.endpoint.config.base_url.trim().is_empty()
+                && (profile.has_key || profile.endpoint.id.is_some())
+            {
+                f.load(Operation::Restore, true, bus, cx);
+            }
+        }
     }
     pub(super) fn hide_keys(&self, w: &mut Window, cx: &mut App) {
         self.fields.key.hide(w, cx);
@@ -357,7 +385,7 @@ impl Shell {
                                 && form.fields.endpoint.id.as_ref() == Some(&id)
                                 && s.inputs.page == Page::Polish
                             {
-                                form.fields.invalidate(true);
+                                form.fields.invalidate(false);
                                 let _ = s.bus.try_send(Event::Inputs(Action::Save(
                                     Edit::DeleteCustom(id.clone()),
                                 )));
@@ -402,7 +430,7 @@ impl Shell {
                         if active {
                             form.fields.invalidate(false)
                         } else {
-                            form.fields.load(op, &s.bus, cx);
+                            form.fields.load(op, false, &s.bus, cx);
                         }
                         cx.notify();
                     }
@@ -636,13 +664,13 @@ impl Shell {
                 tr("选择模型")
             })
             .icon(Icon::new(gpui_kit::component::IconName::ChevronDown).small())
-            .disabled(busy || pending.is_some() || f.endpoint.forget_key)
+            .disabled(busy || (pending.is_some() && f.models.is_empty()) || f.endpoint.forget_key)
             .on_click(cx.listener(|s, _, _, cx| {
                 s.flush_form(cx);
                 if let Some(form) = &mut s.polish_form {
                     let fields = &mut form.fields;
                     if fields.models.is_empty() {
-                        fields.load(Operation::Models, &s.bus, cx);
+                        fields.load(Operation::Models, false, &s.bus, cx);
                     } else {
                         fields.expanded = !fields.expanded;
                     }

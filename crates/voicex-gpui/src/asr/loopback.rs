@@ -172,6 +172,68 @@ async fn interim_revisions_continue_after_one_sentence_and_release_flushes_the_t
     .unwrap();
 }
 
+// The original mock owns a process-wide WebSocket override. Run this case alone.
+#[tokio::test]
+#[ignore = "isolated Soniox loopback with the real finalization timeout"]
+async fn soniox_faults_never_commit_a_partial_and_allow_the_next_session() {
+    use crate::asr_debug_service::{AsrDebugService, SonioxMockScenario::*};
+    let mock = AsrDebugService::default();
+    mock.install_global();
+    let settings = AppSettings {
+        asr_provider_type: "soniox".into(),
+        soniox_api_key: "synthetic".into(),
+        ..Default::default()
+    };
+    let route = Preferences::from(&settings).route;
+    let (bus, events) = async_channel::unbounded();
+    for scenario in [
+        ServerError401,
+        ServerError429,
+        ServerError502,
+        CloseAfterHandshake,
+        CloseAfterFirstAudio,
+        PartialThenClose,
+        StallFinalizing,
+        HappyPath,
+    ] {
+        let status = mock.start_soniox_mock_server(scenario).await.unwrap();
+        let url = AsrDebugService::soniox_ws_override().unwrap();
+        assert!(url.starts_with("ws://127.0.0.1:") && status.mock_url.as_ref() == Some(&url));
+        let config = Realtime::new(&settings, None);
+        assert_eq!(config.provider(), AsrProviderType::Soniox);
+        let (jobs, rx) = crossbeam_channel::unbounded();
+        let (_live, start) = begin(jobs, route);
+        let mut feed = start.open(1, 16000).unwrap();
+        let Job::Stream(connection) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        feed.append(&[7; 3200]).unwrap();
+        feed.finish(1, &bus).unwrap();
+        assert!(matches!(
+            events.try_recv(),
+            Ok(Event::StreamClosed(1, 200, None))
+        ));
+        timeout(Duration::from_secs(22), connection.run(bus.clone(), config))
+            .await
+            .expect("Soniox session stalled");
+        mock.stop_mock_server().await.unwrap();
+        let mut partial = false;
+        loop {
+            match events.try_recv().unwrap() {
+                Event::Transcript(1, t) if !t.is_final => partial = true,
+                Event::Transcript(1, _) if scenario == HappyPath => {}
+                Event::StreamDone(1, text, _) if scenario == HappyPath && !text.is_empty() => break,
+                Event::Failed(1, _) if scenario != HappyPath => break,
+                _ => panic!("unexpected Soniox output for {scenario:?}"),
+            }
+        }
+        if scenario == PartialThenClose {
+            assert!(partial);
+        }
+        assert!(events.is_empty());
+    }
+}
+
 #[tokio::test]
 async fn disconnect_after_partial_and_empty_session_never_deliver_text() {
     timeout(Duration::from_secs(5), async {

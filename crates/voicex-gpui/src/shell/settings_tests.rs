@@ -56,6 +56,77 @@ pub(super) fn mount(
     (handle, shell.unwrap(), rx)
 }
 
+fn restore_models(
+    cx: &mut TestAppContext,
+    handle: gpui::WindowHandle<Root>,
+    rx: &async_channel::Receiver<Event>,
+    refresh: bool,
+) {
+    use crate::polish::{Answer, Operation, catalog::Snapshot};
+    cx.update_window(handle.into(), |_, w, cx| w.render_frame(cx))
+        .unwrap();
+    let Event::Provider(req) = rx.try_recv().unwrap() else {
+        panic!("expected a local lookup")
+    };
+    assert!(req.operation == Operation::Restore && req.endpoint.config.api_key.is_empty());
+    assert!(
+        req.reply
+            .send(Ok(Answer::Cached(Snapshot {
+                models: vec!["test-model".into()],
+                refresh,
+                failed: false
+            })))
+            .is_ok()
+    );
+    cx.run_until_parked();
+    if !refresh {
+        assert!(rx.is_empty());
+    }
+}
+
+#[gpui_kit::test]
+async fn a_failed_background_refresh_keeps_the_last_list_and_manual_model(cx: &mut TestAppContext) {
+    let s = AppSettings {
+        llm_provider_type: "openai".into(),
+        llm_openai_api_key: "synthetic".into(),
+        llm_openai_model: "manual-id".into(),
+        ..Default::default()
+    };
+    let (handle, shell, rx) = mount(cx, Page::Polish, &s);
+    restore_models(cx, handle, &rx, true);
+    let Event::Provider(r) = rx.try_recv().unwrap() else {
+        panic!("expected automatic refresh")
+    };
+    assert!(
+        r.operation == crate::polish::Operation::Models && r.endpoint.config.api_key.is_empty()
+    );
+    assert!(r.reply.send(Err("offline".into())).is_ok());
+    cx.run_until_parked();
+    click(cx, handle, "show-models");
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("show-models").label(), Some("收起模型列表"));
+        assert_eq!(
+            shell
+                .read(cx)
+                .polish_form
+                .as_ref()
+                .unwrap()
+                .change(cx)
+                .endpoint
+                .config
+                .model_name,
+            "manual-id"
+        );
+    })
+    .unwrap();
+    assert!(rx.is_empty());
+    click(cx, handle, "refresh-models");
+    assert!(
+        matches!(rx.try_recv(),Ok(Event::Provider(r)) if r.operation==crate::polish::Operation::Models)
+    );
+}
+
 fn click(cx: &mut TestAppContext, handle: gpui::WindowHandle<Root>, id: &'static str) {
     cx.update_window(handle.into(), |_, w, cx| {
         w.render_frame(cx);
@@ -69,6 +140,7 @@ fn click(cx: &mut TestAppContext, handle: gpui::WindowHandle<Root>, id: &'static
 async fn reveal_copy_hide_and_confirm_delete(cx: &mut TestAppContext) {
     let settings = fixture();
     let (handle, shell, rx) = mount(cx, Page::Polish, &settings);
+    restore_models(cx, handle, &rx, false);
     click(cx, handle, "llm-key");
     let Event::Inputs(Action::Reveal(key, reply)) = rx.try_recv().unwrap() else {
         panic!("expected key request")
@@ -121,6 +193,7 @@ async fn builtin_has_no_delete_and_a_late_reveal_is_discarded_on_blur(cx: &mut T
         ..Default::default()
     };
     let (handle, shell, rx) = mount(cx, Page::Polish, &settings);
+    restore_models(cx, handle, &rx, false);
     click(cx, handle, "llm-key");
     let Event::Inputs(Action::Reveal(_, reply)) = rx.try_recv().unwrap() else {
         panic!("expected key request")
@@ -703,6 +776,7 @@ async fn summary_editor_previews_without_rewriting_the_template(cx: &mut TestApp
 #[gpui_kit::test]
 async fn dictation_prompts_start_closed_and_browsing_never_saves(cx: &mut TestAppContext) {
     let (handle, _, rx) = mount(cx, Page::Polish, &fixture());
+    restore_models(cx, handle, &rx, false);
     cx.simulate_window_resize(handle.into(), size(px(940.), px(1900.)));
     for id in ["assistant", "translation", "translation"] {
         cx.update_window(handle.into(), |_, w, cx| {
@@ -724,6 +798,57 @@ async fn about_never_offers_an_installer_or_an_unrelated_log(cx: &mut TestAppCon
         assert!(w.find("releases").visible());
         // A test window has no host trace. It must not open the real Lab folder.
         assert_eq!(w.find("show-log").disabled(), Some(true));
+    })
+    .unwrap();
+    assert!(rx.is_empty());
+}
+
+#[gpui_kit::test]
+async fn reading_language_and_seed_resource_follow_the_selected_model(cx: &mut TestAppContext) {
+    let mut settings = fixture();
+    settings.tts_provider_type = crate::reading::Engine::Volcengine.id().into();
+    settings.volc_tts_model = voicex_core::settings::SeedTtsModel::V2;
+    let (handle, _, rx) = mount(cx, Page::Reading, &settings);
+    cx.simulate_window_resize(handle.into(), size(px(940.), px(3100.)));
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("translate-source").label(), Some("自动检测"));
+        assert!(w.try_find("seed-resource").is_none());
+    })
+    .unwrap();
+    click(cx, handle, "read-advanced");
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("seed-resource", cx);
+        w.press("secondary-a", cx);
+        w.input("private-pool", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(rx.is_empty());
+    click(cx, handle, "read-advanced");
+    let Event::Inputs(Action::Save(Edit::Speech(mut draft))) = rx.try_recv().unwrap() else {
+        panic!("expected one speech edit")
+    };
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("seed-resource").is_none());
+        draft.clone().apply(&mut settings).unwrap();
+        assert_eq!(settings.volc_tts_resource_id, "private-pool");
+        draft.seed_resource = Some(String::new());
+        draft.apply(&mut settings).unwrap();
+        assert_eq!(
+            settings.volc_tts_resource_id,
+            voicex_core::settings::DEFAULT_RESOURCE_ID
+        );
+        settings.volc_tts_model = voicex_core::settings::SeedTtsModel::V3;
+        assert!(
+            Settings::try_from(&settings)
+                .unwrap()
+                .read
+                .seed_resource
+                .is_none()
+        );
     })
     .unwrap();
     assert!(rx.is_empty());

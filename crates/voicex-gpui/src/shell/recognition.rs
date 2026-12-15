@@ -4,6 +4,7 @@ use super::{
 };
 use crate::asr::{self, Mode, Preferences, Region, Service};
 use crate::i18n::tr;
+mod coli;
 mod local_models;
 mod providers;
 mod volcengine;
@@ -18,6 +19,7 @@ pub(crate) struct Form {
     service: Service,
     volc: volcengine::Fields,
     other: Option<providers::Fields>,
+    coli: coli::Detection,
     pending: Option<Task<()>>,
     result: Option<probe::ResultView>,
     playback: crate::tts::SessionSlot,
@@ -80,6 +82,7 @@ impl Form {
             v => v,
         };
         let form = Self {
+            coli: coli::Detection::new(p, cx),
             save: Default::default(),
             playback: Default::default(),
             audio_error: None,
@@ -616,10 +619,11 @@ impl Shell {
     ) -> Div {
         let prefs = &self.inputs.settings.as_ref().unwrap().asr;
         let form = self.asr_form.get_or_insert_with(|| Form::new(prefs, w, cx));
-        let provider = selection(
-            "asr-provider",
+        let provider = inputs::picker_with_availability(
+            "asr-provider".into(),
+            FIELD_WIDTH,
             locked,
-            Service::all().map(|service| (service.label().to_owned(), service)),
+            Service::all().map(|service| form.coli.item(service, form.service)),
             form.service,
             |s, service, w, cx| {
                 s.flush_form(cx);
@@ -631,6 +635,7 @@ impl Shell {
                     f.other = providers::Fields::new(service, p, w, cx);
                     f.service = service;
                 }
+                s.commit_choice(cx);
             },
             cx,
         );
@@ -748,6 +753,9 @@ impl Shell {
                     })
                     .child(common),
             )
+            .when(form.service == Service::Provider(Engine::Coli), |d| {
+                d.child(form.coli.panel(cx))
+            })
             .child(details)
     }
 }

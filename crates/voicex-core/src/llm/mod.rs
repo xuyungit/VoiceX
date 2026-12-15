@@ -32,8 +32,7 @@ mod timeout;
 mod provider_test;
 pub use catalog::list_llm_models;
 use client::{anthropic_api_url, gemini_models_url, PromptBuildOptions, ANTHROPIC_VERSION};
-use config::is_official_gemini_base_url;
-pub use config::is_official_openai_base_url;
+pub use config::{is_official_gemini_base_url, is_official_openai_base_url};
 pub use config::{default_gemini_base_url, LLMApiMode, LLMConfig, LLMProviderType};
 pub use dictation::{
     active_custom_endpoint, build_llm_config_for_key, build_llm_config_from_settings,

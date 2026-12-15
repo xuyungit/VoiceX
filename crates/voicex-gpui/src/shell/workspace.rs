@@ -518,7 +518,8 @@ impl Shell {
             Page::Polish => {
                 let prefs = &self.inputs.settings.as_ref().unwrap().polish;
                 self.polish_form
-                    .get_or_insert_with(|| polish::Form::new(prefs, w, cx));
+                    .get_or_insert_with(|| polish::Form::new(prefs, w, cx))
+                    .restore(prefs, &self.bus, cx);
                 column.child(self.polish_settings(self.polish_form.as_ref().unwrap(), cx))
             }
         }

@@ -1,6 +1,6 @@
 [package]
 name = "voicex-gpui"
-version = "0.33.0"
+version = "0.34.0"
 edition = "2024"
 
 [target.'cfg(windows)'.build-dependencies]
@@ -28,6 +28,10 @@ polish-integration = []
 reading-integration = []
 stream-integration = []
 reading-llm-integration = []
+
+[[test]]
+name = "polish"
+required-features = ["polish-integration"]
 
 [[test]]
 name = "mac_reading"

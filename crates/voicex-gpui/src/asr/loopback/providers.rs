@@ -131,6 +131,9 @@ async fn model_picker_keeps_manual_ids_and_uses_native_catalogue_auth() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = format!("http://{}/v1", listener.local_addr().unwrap());
         let settings = AppSettings::default();
+        let dir=tempfile::tempdir().unwrap();
+        let db=voicex_core::storage::Database::open(dir.path()).unwrap();
+        let (jobs,updates)=crossbeam_channel::unbounded();
         let prefs = polish::Preferences::from(&settings);
         for id in [
             "volcengine",
@@ -156,7 +159,7 @@ async fn model_picker_keeps_manual_ids_and_uses_native_catalogue_auth() {
                 endpoint: endpoint.clone(),
                 reply: tx,
             }
-            .start(Some(&settings));
+            .start(Some(&settings),Some((&db,jobs.clone())));
             let (peer, h, _) = request(&listener).await;
             assert!(h.starts_with("get /v1/models"), "{id}");
             assert!(h.contains(if id == "anthropic" {
@@ -171,6 +174,12 @@ async fn model_picker_keeps_manual_ids_and_uses_native_catalogue_auth() {
             )
             .await;
             assert!(matches!(rx.await.unwrap(),Ok(Answer::Models(ids)) if ids==["a","b"]));
+            let crate::dictation::Job::CacheModels(update)=updates.try_recv().unwrap() else {panic!()};
+            update.store(&db).unwrap();
+            let (reply,rx)=tokio::sync::oneshot::channel();
+            polish::Request { operation:Operation::Restore,endpoint:endpoint.clone(),reply }
+                .start(Some(&settings),Some((&db,jobs.clone())));
+            assert!(matches!(rx.await.unwrap(),Ok(Answer::Cached(saved)) if !saved.refresh && !saved.failed && saved.models==["a","b"]));
             assert_eq!(endpoint.config.model_name, "manual-id");
         }
     })
@@ -188,7 +197,7 @@ async fn custom_gemini_catalog_paginates_and_excludes_embedding_models() {
         endpoint.config.base_url=format!("http://{}/v1beta",listener.local_addr().unwrap());
         endpoint.config.api_mode=voicex_core::llm::LLMApiMode::Gemini;
         let (tx,rx)=tokio::sync::oneshot::channel();
-        polish::Request{operation:Operation::Models,endpoint,reply:tx}.start(Some(&settings));
+        polish::Request{operation:Operation::Models,endpoint,reply:tx}.start(Some(&settings),None);
         let (peer,h,_)=request(&listener).await;
         assert!(h.starts_with("get /v1beta/models?pagesize=100 "));
         assert!(h.contains("x-goog-api-key: mock-only"));

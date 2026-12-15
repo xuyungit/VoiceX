@@ -232,6 +232,7 @@ pub enum Edit {
     SystemPitch(f32),
     Speech(Box<crate::reading::SpeechFields>),
     Preprocess(bool),
+    SourceLanguage(String),
     Target(String),
     Detail(Detail),
     ReadingLlm(String),
@@ -293,6 +294,7 @@ impl Edit {
             Self::Asr(change) => change.apply(settings)?,
             Self::Provider(engine) => settings.tts_provider_type = engine.id().into(),
             Self::Preprocess(on) => settings.tts_preprocess_enabled = on,
+            Self::SourceLanguage(code) => settings.tts_translate_source_language = code,
             Self::Target(code) => settings.tts_translate_target_language = code,
             Self::Detail(level) => settings.tts_summary_detail = level,
             Self::ReadingLlm(key) => {

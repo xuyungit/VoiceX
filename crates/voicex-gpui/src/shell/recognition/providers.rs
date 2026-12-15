@@ -12,7 +12,7 @@ pub(super) struct Fields {
     secrets: BTreeMap<&'static str, Secret>,
     fields: BTreeMap<&'static str, Entity<InputState>>,
 }
-fn profile(p: &Preferences, e: Engine) -> &Profile {
+pub(super) fn profile(p: &Preferences, e: Engine) -> &Profile {
     p.profiles
         .iter()
         .find(|v| v.engine == e)
@@ -121,6 +121,9 @@ impl Fields {
                 }
                 if matches!(event, InputEvent::Change) {
                     form.invalidate();
+                    if matches!(f.id, "coli_command_path" | "coli_sensevoice_model_path") {
+                        form.check_coli_draft(true, cx);
+                    }
                     if matches!(f.kind, Kind::Model(..)) {
                         form.other
                             .as_mut()
@@ -430,7 +433,7 @@ impl Fields {
             Engine::DeepSeek => tr("与大语言模型中的 DeepSeek 共用 API Key。录音结束后整段识别。"),
             Engine::Baidu => tr("百度千帆实时识别。测试时只发送内置语音样例。"),
             Engine::Google => tr("使用 Chirp 3。请粘贴完整的服务账号 JSON，确认已开通所选地域。"),
-            Engine::Coli => tr("使用本机已安装的 coli 和模型。请确认命令和模型路径可用。"),
+            Engine::Coli => return group(p.engine.title(), body),
             Engine::Step | Engine::Mimo | Engine::Cohere => {
                 tr("录音结束后，将整段音频发送至所选服务。")
             }

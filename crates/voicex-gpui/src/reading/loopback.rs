@@ -66,11 +66,18 @@ fn translation_uses_its_voice_and_saves_only_local_translation_history() {
     s.enable_llm_correction = false;
     s.translation_enabled = false;
     s.tts_preprocess_enabled = true;
-    s.tts_translate_prompt_template = "To {{TARGET_LANGUAGE}}".into();
+    Edit::SourceLanguage("zh-CN".into()).apply(&mut s).unwrap();
+    s.tts_translate_prompt_template = "From {{SOURCE_LANGUAGE}} to {{TARGET_LANGUAGE}}".into();
     s.tts_translate_save_history = true;
     let worker = thread::spawn(move || {
         let pair = respond(&server, 200, "Good morning.");
-        assert_eq!(pair, ("To English".into(), "早上好".into()));
+        assert_eq!(
+            pair,
+            (
+                "From Simplified Chinese (简体中文) to English".into(),
+                "早上好".into()
+            )
+        );
     });
     let dir = tempfile::tempdir().unwrap();
     let (bus, events) = async_channel::unbounded();

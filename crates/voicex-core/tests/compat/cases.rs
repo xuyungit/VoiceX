@@ -214,6 +214,8 @@ fn settings(db: &Database, step: &str) {
         s.llm_provider_type = "custom".into();
         s.llm_active_custom_endpoint_id = "lab".into();
         s.tts_llm_provider_key = "openai".into();
+        s.tts_translate_source_language = "zh-TW".into();
+        s.volc_tts_resource_id = "synthetic-pool".into();
         s.llm_custom_endpoints=serde_json::from_value(json!([{
             "id":"lab","name":"Lab","baseUrl":"https://test.invalid/v1","apiKey":"test-only",
             "model":"private-deployment","apiMode":"responses","extraBody":"{}","reasoningEffort":"future"
@@ -236,6 +238,8 @@ fn settings(db: &Database, step: &str) {
             "resave" => {
                 assert_eq!(s.tts_llm_provider_key, "openai");
                 assert_eq!(s.llm_provider_type, "custom");
+                assert_eq!(s.tts_translate_source_language, "zh-TW");
+                assert_eq!(s.volc_tts_resource_id, "synthetic-pool");
                 s.ui_theme = "dark".into();
             }
             "update" => {
@@ -244,11 +248,15 @@ fn settings(db: &Database, step: &str) {
                 s.ui_language = "en-US".into();
                 s.llm_provider_type = "openai".into();
                 s.tts_llm_provider_key = "custom:lab".into();
+                s.tts_translate_source_language = "auto".into();
+                s.volc_tts_resource_id = "updated-pool".into();
             }
             "verify" => {
                 assert!(s.ui_language == "en-US");
                 assert_eq!(s.llm_provider_type, "openai");
                 assert_eq!(s.tts_llm_provider_key, "custom:lab");
+                assert_eq!(s.tts_translate_source_language, "auto");
+                assert_eq!(s.volc_tts_resource_id, "updated-pool");
                 return;
             }
             _ => panic!(),

@@ -141,6 +141,7 @@ pub struct SpeechFields {
     pub key: String,
     pub instruction: Option<String>,
     pub region: Option<String>,
+    pub seed_resource: Option<String>,
     pub custom: Option<(String, String)>,
 }
 
@@ -162,6 +163,13 @@ impl SpeechFields {
             Some(Engine::Volcengine) => {
                 if let Some(text) = self.instruction {
                     s.volc_tts_instruction_v3 = text;
+                }
+                if let Some(resource) = self.seed_resource {
+                    s.volc_tts_resource_id = if resource.is_empty() {
+                        voicex_core::settings::DEFAULT_RESOURCE_ID.into()
+                    } else {
+                        resource
+                    };
                 }
                 &mut s.volc_tts_api_key
             }
@@ -223,7 +231,9 @@ pub struct Preferences {
     pub region: String,
     pub plan: ReadPlan,
     pub preprocess: bool,
+    pub source: String,
     pub target: String,
+    pub seed_resource: Option<String>,
     pub detail: tts::Detail,
     pub limits: [usize; 3],
     pub prompts: Prompts<String>,
@@ -294,7 +304,11 @@ impl Preferences {
                 tts::controller::voice_request(s, String::new()),
             ),
             preprocess: s.tts_preprocess_enabled,
+            source: s.tts_translate_source_language.clone(),
             target: s.tts_translate_target_language.clone(),
+            seed_resource: (engine == Some(Engine::Volcengine)
+                && s.volc_tts_model == voicex_core::settings::SeedTtsModel::V2)
+                .then(|| s.volc_tts_resource_id.clone()),
             detail: s.tts_summary_detail,
             limits: ReadKind::ALL.map(|kind| kind.limit(s)),
             prompts: Prompts::from_settings(s),
@@ -988,6 +1002,7 @@ mod tests {
             key: String::new(),
             instruction: Some("style".into()),
             region: None,
+            seed_resource: None,
             custom: Some(("ordinary".into(), "translated".into())),
         };
         draft.clone().apply(&mut s).unwrap();

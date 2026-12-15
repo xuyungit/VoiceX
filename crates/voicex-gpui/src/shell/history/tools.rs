@@ -64,12 +64,6 @@ impl Shell {
                                     return;
                                 }
                                 let llm = &settings.polish;
-                                let endpoint = |e: &crate::polish::Endpoint| {
-                                    e.id.as_ref().map_or_else(
-                                        || e.provider.to_string(),
-                                        |id| format!("custom:{id}"),
-                                    )
-                                };
                                 let mut service = settings.asr.route.service();
                                 if service == Service::Local {
                                     service = Service::Provider(
@@ -77,22 +71,25 @@ impl Shell {
                                     );
                                 }
                                 let panel = cx.new(|_| Panel {
-                                    id: id.clone(),
                                     bus: s.bus.clone(),
-                                    text: row.edited_text.as_ref().unwrap_or(&row.text).clone(),
+                                    row: row.clone(),
                                     translate,
                                     service,
                                     correct: llm.enabled,
                                     providers: llm
                                         .profiles
                                         .iter()
-                                        .filter(|p| {
-                                            p.endpoint.provider != "custom"
-                                                || p.endpoint.id.is_some()
+                                        .filter_map(|p| {
+                                            Some((
+                                                p.endpoint.label().to_owned(),
+                                                p.endpoint.selection_key()?,
+                                            ))
                                         })
-                                        .map(|p| (p.endpoint.name.clone(), endpoint(&p.endpoint)))
                                         .collect(),
-                                    provider: endpoint(&llm.profiles[llm.selected].endpoint),
+                                    provider: llm.profiles[llm.selected]
+                                        .endpoint
+                                        .selection_key()
+                                        .unwrap_or_default(),
                                     task: None,
                                     result: None,
                                 });
@@ -115,8 +112,7 @@ impl Shell {
 }
 struct Panel {
     bus: Bus,
-    id: String,
-    text: String,
+    row: HistoryRecord,
     translate: bool,
     service: Service,
     correct: bool,
@@ -125,13 +121,45 @@ struct Panel {
     task: Option<gpui_kit::Task<()>>,
     result: Option<Result<Output, String>>,
 }
+struct Original<'a> {
+    asr: Option<&'a str>,
+    result: Option<&'a str>,
+    unchanged: bool,
+}
+
+// Compare against what was recognized and delivered at the time, before manual edits.
+fn original(row: &HistoryRecord) -> Original<'_> {
+    if row.error_code != 0 {
+        return Original {
+            asr: None,
+            result: None,
+            unchanged: false,
+        };
+    }
+    let result = (!row.text.trim().is_empty()).then_some(row.text.as_str());
+    let translated = detail::translation(row);
+    let asr = row
+        .original_text
+        .as_deref()
+        .filter(|t| !t.trim().is_empty())
+        .or(if translated { None } else { result });
+    let same = asr.zip(result).is_some_and(|(a, b)| a.trim() == b.trim());
+    Original {
+        asr,
+        result: result.filter(|_| !same),
+        unchanged: same && row.llm_invoked && !translated,
+    }
+}
 impl Panel {
+    fn source(&self) -> &str {
+        self.row.edited_text.as_deref().unwrap_or(&self.row.text)
+    }
     fn start(&mut self, cx: &mut Context<Self>) {
         let action = if self.translate {
-            Action::Translate(self.text.clone())
+            Action::Translate(self.source().to_owned())
         } else {
             Action::Retry {
-                id: self.id.clone(),
+                id: self.row.id.clone(),
                 service: self.service,
                 llm: self.correct.then(|| self.provider.clone()),
             }
@@ -156,7 +184,7 @@ impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.task.is_some();
         let mut body = div().flex().flex_col().gap(px(14.));
-        let block = |id: &'static str, title: String, text: &str, cx: &App| {
+        let block = |id: &'static str, title: String, text: &str, copy: bool, cx: &App| {
             let value = text.to_owned();
             div()
                 .flex()
@@ -168,13 +196,21 @@ impl Render for Panel {
                             .ghost()
                             .small()
                             .label(tr("复制"))
+                            .disabled(!copy)
                             .on_click(move |_, w, cx| detail::copy(&value, w, cx)),
                     ),
                 )
                 .child(detail::block(format!("body-{id}"), text, false, cx))
         };
-        body = body.child(block("history-source", tr("原文").into(), &self.text, cx));
-        if !self.translate {
+        if self.translate {
+            body = body.child(block(
+                "history-source",
+                tr("原文").into(),
+                self.source(),
+                true,
+                cx,
+            ));
+        } else {
             body = body
                 .child(line().child(tr("识别服务")).child(inputs::picker(
                     "retry-asr".into(),
@@ -214,6 +250,53 @@ impl Render for Panel {
                     cx,
                 )));
             }
+            let old = original(&self.row);
+            let title = |label: &'static str, include_llm: bool| {
+                let asr = self.row.asr_model_name.as_deref();
+                let model = self.row.llm_model_name.as_deref().filter(|_| include_llm);
+                let models = asr
+                    .into_iter()
+                    .chain(model)
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" + ");
+                if models.is_empty() {
+                    tr(label).to_owned()
+                } else {
+                    format!("{} · {models}", tr(label))
+                }
+            };
+            if let Some(raw) = old.asr {
+                let mut label = title("原始 ASR 识别结果", old.unchanged);
+                if old.unchanged {
+                    label.push_str(" · ");
+                    label.push_str(tr("AI 未修正"));
+                }
+                body = body.child(block("previous-asr", label, raw, true, cx));
+            }
+            if old.result.is_some() || old.asr.is_none() {
+                let label = if old.asr.is_some() {
+                    "原始最终结果"
+                } else {
+                    "原始记录"
+                };
+                let text = old.result.unwrap_or_else(|| {
+                    self.row
+                        .error_message
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(tr("这次转写失败了，但录音已经保留下来，可以直接重新转录。"))
+                });
+                body = body.child(block(
+                    "previous-final",
+                    title(label, true),
+                    text,
+                    old.result.is_some(),
+                    cx,
+                ));
+            }
         }
         if let Some(result) = &self.result {
             match result {
@@ -224,6 +307,7 @@ impl Render for Panel {
                             "history-asr",
                             format!("{} · {model}", tr("识别结果")),
                             text,
+                            true,
                             cx,
                         ));
                     }
@@ -237,6 +321,7 @@ impl Render for Panel {
                             "history-llm",
                             format!("{label} · {model}"),
                             text,
+                            true,
                             cx,
                         ));
                     }
@@ -248,6 +333,7 @@ impl Render for Panel {
                             "history-final",
                             tr("最终文本").into(),
                             &out.text,
+                            true,
                             cx,
                         ));
                     }
@@ -297,6 +383,27 @@ impl Render for Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn comparison_preserves_the_original_run_and_never_invents_translated_asr() {
+        let mut r = HistoryRecord::translated_reading("源".into(), "result".into(), "model".into());
+        r.edited_text = Some("manual edit".into());
+        r.original_text = None;
+        let translated = original(&r);
+        assert_eq!((translated.asr, translated.result), (None, Some("result")));
+        r.mode.clear();
+        r.llm_invoked = true;
+        r.original_text = Some(" result ".into());
+        assert!(original(&r).unchanged);
+        assert_eq!(original(&r).result, None);
+        r.original_text = Some("raw".into());
+        let corrected = original(&r);
+        assert_eq!(
+            (corrected.asr, corrected.result),
+            (Some("raw"), Some("result"))
+        );
+        r.error_code = 1;
+        assert!(original(&r).asr.is_none() && original(&r).result.is_none());
+    }
     #[test]
     fn more_actions_follow_audio_and_final_text() {
         let mut r = HistoryRecord::translated_reading("a".into(), "b".into(), "model".into());

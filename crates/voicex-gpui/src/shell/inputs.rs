@@ -865,32 +865,60 @@ where
     I: IntoIterator<Item = (String, T)>,
     F: Fn(&mut V, T, &mut Window, &mut Context<V>) + Copy + 'static,
 {
+    picker_with_availability(
+        id,
+        width,
+        disabled,
+        choices.into_iter().map(|(label, v)| (label, v, true)),
+        value,
+        change,
+        cx,
+    )
+}
+
+pub(super) fn picker_with_availability<V: 'static, T, I, F>(
+    id: gpui_kit::ElementId,
+    width: f32,
+    disabled: bool,
+    choices: I,
+    value: T,
+    change: F,
+    cx: &Context<V>,
+) -> impl IntoElement + use<V, T, I, F>
+where
+    T: Clone + PartialEq + 'static,
+    I: IntoIterator<Item = (String, T, bool)>,
+    F: Fn(&mut V, T, &mut Window, &mut Context<V>) + Copy + 'static,
+{
     let options: Vec<_> = choices.into_iter().collect();
     let title = options
         .iter()
-        .find(|(_, v)| *v == value)
-        .map(|(label, _)| label.clone())
+        .find(|(_, v, _)| *v == value)
+        .map(|(label, _, _)| label.clone())
         .unwrap_or_default();
     let shell = cx.entity().downgrade();
     dropdown_frame(cx, width, disabled).child(
         dropdown(cx, id, width, title, disabled).dropdown_menu_with_anchor(
             gpui_kit::Anchor::TopRight,
             move |mut menu, _, _| {
-                for (label, v) in &options {
+                for (label, v, enabled) in &options {
                     let handle = shell.clone();
                     let picked = v.clone();
                     let selected = *v == value;
-                    menu = menu.item(menu_label(label).checked(selected).on_click(
-                        move |_, w, cx| {
-                            let _ = handle.update(cx, |s, cx| {
-                                if selected {
-                                    return;
-                                }
-                                change(s, picked.clone(), w, cx);
-                                cx.notify();
-                            });
-                        },
-                    ));
+                    menu = menu.item(
+                        menu_label(label)
+                            .checked(selected)
+                            .disabled(!*enabled)
+                            .on_click(move |_, w, cx| {
+                                let _ = handle.update(cx, |s, cx| {
+                                    if selected {
+                                        return;
+                                    }
+                                    change(s, picked.clone(), w, cx);
+                                    cx.notify();
+                                });
+                            }),
+                    );
                 }
                 menu.scrollable(true).max_h(px(280.)).min_w(px(width))
             },

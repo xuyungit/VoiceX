@@ -12,6 +12,7 @@ use crate::inputs::SecretKey;
 use crate::tts::aliyun;
 use gpui_kit::{
     Entity,
+    component::IconName,
     component::input::{InputEvent, InputState, TextareaState},
 };
 use voicex_core::settings::SeedTtsModel;
@@ -56,6 +57,8 @@ pub(crate) struct Form {
     voice_key: String,
     instruction: Option<Entity<InputState>>,
     region: Option<Entity<InputState>>,
+    seed_resource: Option<Entity<InputState>>,
+    advanced: bool,
     custom: Option<[Entity<InputState>; 2]>,
 }
 impl Form {
@@ -73,6 +76,10 @@ impl Form {
             .as_deref()
             .map(|v| input(v, tr("留空使用默认风格")));
         let region = (read.engine == Some(Engine::Azure)).then(|| input(&read.region, "eastus"));
+        let seed_resource = read
+            .seed_resource
+            .as_deref()
+            .map(|id| input(id, voicex_core::settings::DEFAULT_RESOURCE_ID));
         let custom = (read.engine == Some(Engine::Aliyun)
             && read.aliyun == aliyun::MODEL_COSYVOICE_V35)
             .then(|| {
@@ -121,6 +128,8 @@ impl Form {
             save: Default::default(),
             key,
             region,
+            seed_resource,
+            advanced: false,
             voice_key: read.voice_key.clone(),
             instruction,
             custom,
@@ -142,6 +151,7 @@ impl Form {
     fn fields(&self) -> impl Iterator<Item = &Entity<InputState>> {
         std::iter::once(&self.key.field)
             .chain(self.region.iter())
+            .chain(self.seed_resource.iter())
             .chain(self.instruction.iter())
             .chain(self.custom.iter().flatten())
     }
@@ -156,6 +166,7 @@ impl Form {
             voice_key: self.voice_key.clone(),
             key: self.key.draft(cx),
             region: self.region.as_ref().map(value),
+            seed_resource: self.seed_resource.as_ref().map(value),
             instruction: self.instruction.as_ref().map(value),
             custom: self.custom.as_ref().map(|[v, t]| (value(v), value(t))),
         }
@@ -770,20 +781,62 @@ impl Shell {
                 ))
             })
             .child(option(
-                "copy-selection",
-                tr("无法直接取词时尝试模拟复制"),
-                tr("应用不支持直接读取选区时，尝试通过复制获取选中文字。"),
-                plan.copy,
-                Edit::CopySelection(!plan.copy),
-            ))
-            .child(option(
                 "read-clipboard",
                 tr("没有可读选区时朗读剪贴板"),
                 tr("没有选中文字时，使用剪贴板中的文本作为朗读内容。"),
                 plan.clipboard,
                 Edit::ReadClipboard(!plan.clipboard),
             ));
-        let prompts = &self.speech_form.as_ref().unwrap().prompts;
+        let form = self.speech_form.as_ref().unwrap();
+        let mut advanced = panel(cx).child(
+            Button::new("read-advanced")
+                .w_full()
+                .ghost()
+                .accessibility_label(tr("高级"))
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.flush_form(cx);
+                    if let Some(f) = &mut s.speech_form {
+                        f.advanced = !f.advanced;
+                    }
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Icon::new(if form.advanced {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .xsmall(),
+                        )
+                        .child(tr("高级")),
+                ),
+        );
+        if form.advanced {
+            if let Some(field) = &form.seed_resource {
+                let help = tr("仅在火山引擎为项目指定了其他资源 ID 时修改。留空恢复默认值。");
+                advanced = advanced.child(
+                    setting(cx, tr("Seed-TTS 2.0 资源 ID"), help, true).child(
+                        div()
+                            .w(px(inputs::FIELD_WIDTH))
+                            .child(inputs::input(field).id("seed-resource").disabled(locked)),
+                    ),
+                );
+            }
+            advanced = advanced.child(option(
+                "copy-selection",
+                tr("无法直接取词时尝试模拟复制"),
+                tr("应用不支持直接读取选区时，尝试通过复制获取选中文字。"),
+                plan.copy,
+                Edit::CopySelection(!plan.copy),
+            ));
+        }
+        let prompts = &form.prompts;
         let template = prompts.summary.read(cx).value();
         let markers = template.matches(crate::tts::summary::DETAIL).count();
         let linked = markers == 1;
@@ -837,28 +890,48 @@ impl Shell {
                 .pb(px(8.)),
             )
             .child(self.prompt_row(Prompt::Summary, &prompts.summary, true, locked, cx));
+        let languages = || {
+            LANGUAGES.iter().map(|&(code, _)| {
+                let name = match code {
+                    "zh-CN" => tr("简体中文"),
+                    "zh-TW" => tr("繁体中文"),
+                    _ => {
+                        let (zh, en, _) = super::voices::language(code);
+                        if crate::i18n::english() { en } else { zh }
+                    }
+                };
+                (name.to_owned(), code.to_owned())
+            })
+        };
         let translate = panel(cx)
+            .child(
+                setting(
+                    cx,
+                    tr("源语言"),
+                    tr("默认自动检测。中日文或简繁体容易混淆时，可以指定原文的语言。"),
+                    false,
+                )
+                .child(selection(
+                    "translate-source",
+                    locked,
+                    std::iter::once((tr("自动检测").to_owned(), "auto".to_owned()))
+                        .chain(languages()),
+                    read.source.clone(),
+                    |s, code, _, cx| s.speech_change(Edit::SourceLanguage(code), cx),
+                    cx,
+                )),
+            )
             .child(
                 setting(
                     cx,
                     tr("翻译目标语言"),
                     tr("选中文字进行翻译朗读时使用的语言，独立于听写翻译。"),
-                    false,
+                    true,
                 )
                 .child(selection(
                     "translate-target",
                     locked,
-                    LANGUAGES.iter().map(|&(code, _)| {
-                        let name = match code {
-                            "zh-CN" => tr("简体中文"),
-                            "zh-TW" => tr("繁体中文"),
-                            _ => {
-                                let (zh, en, _) = super::voices::language(code);
-                                if crate::i18n::english() { en } else { zh }
-                            }
-                        };
-                        (name.to_owned(), code.to_owned())
-                    }),
+                    languages(),
                     read.target.clone(),
                     |s, target, _, cx| s.speech_change(Edit::Target(target), cx),
                     cx,
@@ -907,5 +980,6 @@ impl Shell {
             .child(group(tr("概要朗读"), processing))
             .child(group(tr("朗读译文"), translate))
             .child(group(tr("朗读前整理"), preprocess))
+            .child(advanced)
     }
 }

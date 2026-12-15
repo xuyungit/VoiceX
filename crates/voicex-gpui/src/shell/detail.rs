@@ -142,7 +142,7 @@ fn date(value: &str) -> String {
         .unwrap_or_else(|_| value.to_owned())
 }
 
-fn translation(r: &HistoryRecord) -> bool {
+pub(super) fn translation(r: &HistoryRecord) -> bool {
     r.mode == HISTORY_MODE_TRANSLATE_READ || r.mode.starts_with(HISTORY_MODE_TRANSLATE_PREFIX)
 }
 

@@ -47,7 +47,8 @@ pub enum Job {
         inputs::SecretKey,
         tokio::sync::oneshot::Sender<Option<String>>,
     ),
-    Provider(Box<crate::polish::Request>),
+    Provider(Box<crate::polish::Request>, Sender<Job>),
+    CacheModels(crate::polish::catalog::Update),
     AsrSample(crate::asr::Sample),
     Delete(String),
     Library(crate::library::Request),
@@ -348,7 +349,16 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                     .map(|r| r.text)
                     .map_err(|e| e.to_string())
                 }),
-                Job::Provider(request) => request.start(prefs.as_ref().ok()),
+                Job::Provider(request, jobs) => {
+                    request.start(prefs.as_ref().ok(), db.as_ref().ok().map(|db| (db, jobs)))
+                }
+                Job::CacheModels(update) => {
+                    if let Ok(db) = &db
+                        && let Err(e) = update.store(db)
+                    {
+                        log::warn!("Unable to save model cache: {e}");
+                    }
+                }
                 Job::Reveal(key, reply) => {
                     let _ = reply.send(prefs.as_ref().ok().and_then(|s| key.read(s)));
                 }
@@ -939,6 +949,7 @@ mod tests {
             Edit::Provider(Engine::Edge),
             Edit::Voice(Engine::Edge, "synthetic-voice".into()),
             Edit::TranslateVoice("translated-voice".into()),
+            Edit::SourceLanguage("zh-TW".into()),
             Edit::Target("ja".into()),
             Edit::Preprocess(true),
             Edit::Detail(Detail::Detailed),
@@ -1050,6 +1061,7 @@ mod tests {
         assert_eq!(input.read.llm_key, "openai");
         assert!(input.read.llm_resolved);
         assert_eq!(input.read.detail, Detail::Detailed);
+        assert_eq!(input.read.source, "zh-TW");
         assert_eq!(input.read.target, "ja");
         assert_eq!(
             input.read.voice_override.as_deref(),
