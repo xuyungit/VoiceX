@@ -29,12 +29,7 @@ pub(crate) fn extract_ns_window(window: &Window) -> Option<Retained<NSWindow>> {
 /// Configure GPUI's `WindowKind::PopUp` (`GPUIPanel` / `NSPanel` subclass) to behave
 /// identically to VoiceX's production HUD: non-activating, click-through, borderless,
 /// shadowless, floating above full-screen apps (`level = 999`) across all Spaces.
-pub fn configure_hud_panel(window: &Window) {
-    let Some(ns_win) = extract_ns_window(window) else {
-        log::warn!("Cannot configure HUD without its NSPanel");
-        return;
-    };
-
+pub fn configure_hud_panel(ns_win: Retained<NSWindow>) {
     ns_win.setOpaque(false);
     ns_win.setBackgroundColor(Some(&NSColor::clearColor()));
     ns_win.setHasShadow(false);
@@ -78,6 +73,7 @@ pub fn position_hud_panel(
     width_spec: HudWidth,
     height: f64,
     follow_cursor: bool,
+    cx: &gpui_kit::App,
 ) -> f32 {
     let (Some(ns_win), Some(mtm)) = (extract_ns_window(window), MainThreadMarker::new()) else {
         log::warn!("Cannot position HUD without a main-thread window");
@@ -137,17 +133,23 @@ pub fn position_hud_panel(
     let pos_changed =
         (current.origin.x - x).abs() > 0.5 || (current.origin.y - bottom_y).abs() > 0.5;
 
-    if size_changed {
-        ns_win.setFrame_display(
-            NSRect::new(NSPoint::new(x, bottom_y), NSSize::new(width, height)),
-            true,
-        );
-    } else if pos_changed {
-        ns_win.setFrameTopLeftPoint(NSPoint::new(x, bottom_y + height));
-    }
-
     ns_win.setLevel(999);
     ns_win.setIgnoresMouseEvents(true);
+    if size_changed || pos_changed {
+        // AppKit synchronously calls GPUI's resize/move handlers. Perform the
+        // native operation on the main thread after releasing Window::update.
+        cx.spawn(async move |_| {
+            if size_changed {
+                ns_win.setFrame_display(
+                    NSRect::new(NSPoint::new(x, bottom_y), NSSize::new(width, height)),
+                    true,
+                );
+            } else {
+                ns_win.setFrameTopLeftPoint(NSPoint::new(x, bottom_y + height));
+            }
+        })
+        .detach();
+    }
     work_area.size.width as f32
 }
 

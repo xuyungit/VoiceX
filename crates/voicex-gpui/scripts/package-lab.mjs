@@ -71,7 +71,7 @@ try {
   }
   const profile = join(temp, 'profile')
   mkdirSync(profile)
-  const isolated = { ...env, HOME: profile, LOCALAPPDATA: profile, TMP: temp, TEMP: temp, TMPDIR: temp }
+  const isolated = { ...env, RUST_LOG: 'info', HOME: profile, LOCALAPPDATA: profile, TMP: temp, TEMP: temp, TMPDIR: temp }
   run(join(unpacked, exe), ['--check-package'], { env: isolated, cwd: temp, timeout: 30000 })
   const logs = join(profile, mac ? 'Library/Application Support' : '', 'com.voicex.gpui-lab')
   const trace = readFileSync(join(logs, 'logs', 'voicex.log'), 'utf8')

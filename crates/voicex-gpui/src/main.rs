@@ -368,7 +368,8 @@ impl Lab {
             }
             st.visual_style = self.style;
             st.translucent = translucent;
-            platform::configure_hud_window(w);
+            #[cfg(windows)]
+            platform::windows::configure_hud_window(w);
             st.screen_width = platform::locate(w, true, cx);
             st.start_enter();
             trace::mark(id, "ui_submit");
@@ -1711,8 +1712,19 @@ fn main() -> anyhow::Result<()> {
                     }
                     tray::watch_taskbar_theme(bus.clone());
                 }
+                // Changing the NSPanel style can synchronously notify GPUI
+                // about a resize. Release the App borrow before calling AppKit.
+                #[cfg(target_os = "macos")]
+                if let Some(panel) =
+                    hud.update(cx, |_, w, _| platform::macos::extract_ns_window(w))?
+                {
+                    platform::macos::configure_hud_panel(panel);
+                } else {
+                    log::warn!("Cannot configure HUD without its NSPanel");
+                }
                 hud.update(cx, |v, w, cx| {
-                    platform::configure_hud_window(w);
+                    #[cfg(windows)]
+                    platform::windows::configure_hud_window(w);
                     v.state.screen_width = platform::locate(w, false, cx);
                     platform::window::hide_window_to_tray(w);
                     trace::mark(

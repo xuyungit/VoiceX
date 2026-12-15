@@ -12,11 +12,15 @@ const exe = fileURLToPath(new URL(mac
   ? '../target/VoiceX Lab.app/Contents/MacOS/voicex-gpui'
   : '../target/release/voicex-gpui.exe', import.meta.url))
 const root = mkdtempSync(join(tmpdir(), 'voicex-hud-'))
-const env = { ...process.env, [mac ? 'HOME' : 'LOCALAPPDATA']: root }
+const env = { ...process.env, RUST_LOG: 'info', VOICEX_TRACE_FRAMES: '1', [mac ? 'HOME' : 'LOCALAPPDATA']: root }
 const dir = join(root, mac ? 'Library/Application Support' : '', 'com.voicex.gpui-lab')
 const app = spawnSync(exe, ['--hud-retry-test', '--hidden'], { env, timeout: 30000, stdio: 'inherit' })
 if (app.error) throw app.error
 assert.equal(app.status, 0, `Lab failed, see ${dir}`)
+if (mac) {
+  const log = readFileSync(join(dir, 'logs', 'voicex.log'), 'utf8')
+  assert.doesNotMatch(log, /handling (?:resize|move) for window .*RefCell already borrowed/)
+}
 const file = join(dir, readdirSync(dir).find(f => f.endsWith(`-${app.pid}.tsv`)))
 const rows = readFileSync(file, 'utf8').trim().split(/\r?\n/).map(line => line.split('\t'))
 // Paint callbacks can fire even if the bottom-aligned HUD is outside the client area.

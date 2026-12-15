@@ -31,39 +31,6 @@ impl HudWidth {
 pub const MAX_HUD_WINDOW_WIDTH: HudWidth = HudWidth::ScreenShare(0.8);
 pub const MAX_HUD_WINDOW_HEIGHT: f64 = 152.0;
 
-/// Configure the HUD window to be a non-activating, click-through, always-on-top panel.
-pub fn configure_hud_window(window: &Window) {
-    #[cfg(target_os = "macos")]
-    macos::configure_hud_panel(window);
-    #[cfg(target_os = "windows")]
-    windows::configure_hud_window(window);
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let _ = window;
-}
-
-/// Position the HUD window at the bottom center of either the cursor's monitor (`follow_cursor = true`)
-/// or the monitor the HUD currently resides on (`follow_cursor = false`).
-pub fn position_hud_window(
-    window: &Window,
-    width: HudWidth,
-    height: f64,
-    follow_cursor: bool,
-) -> f32 {
-    #[cfg(target_os = "macos")]
-    {
-        macos::position_hud_panel(window, width, height, follow_cursor)
-    }
-    #[cfg(target_os = "windows")]
-    {
-        windows::position_hud_window(window, width, height, follow_cursor)
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = (window, width, height, follow_cursor);
-        1440.0
-    }
-}
-
 /// Order the HUD window front without activating the app or stealing focus.
 pub fn show_hud_non_activating(window: &Window) {
     #[cfg(target_os = "macos")]
@@ -86,11 +53,30 @@ fn previous_screen_width(window: &Window) -> f32 {
         as f32
 }
 
-pub fn locate(window: &mut Window, follow: bool, _cx: &mut gpui_kit::App) -> f32 {
-    let width = position_hud_window(window, MAX_HUD_WINDOW_WIDTH, MAX_HUD_WINDOW_HEIGHT, follow);
-    // Both setFrame and SetWindowPos can send a resize while the GPUI
-    // window is borrowed. Refresh its viewport before laying out the HUD.
-    window.bounds_changed(_cx);
+pub fn locate(window: &mut Window, follow: bool, cx: &mut gpui_kit::App) -> f32 {
+    #[cfg(target_os = "macos")]
+    let width = macos::position_hud_panel(
+        window,
+        MAX_HUD_WINDOW_WIDTH,
+        MAX_HUD_WINDOW_HEIGHT,
+        follow,
+        cx,
+    );
+    #[cfg(windows)]
+    let width = {
+        let width = windows::position_hud_window(
+            window,
+            MAX_HUD_WINDOW_WIDTH,
+            MAX_HUD_WINDOW_HEIGHT,
+            follow,
+        );
+        // SetWindowPos can synchronously resize a borrowed GPUI window.
+        // Refresh the viewport before laying out the HUD, especially over RDP.
+        window.bounds_changed(cx);
+        width
+    };
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let width = 1440.0;
     let viewport = window.viewport_size();
     let client = window.bounds().size;
     crate::trace::mark(

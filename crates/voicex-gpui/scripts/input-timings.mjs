@@ -1,22 +1,22 @@
-// Usage: node scripts/input-timings.mjs [trace-*.tsv]. Print only fixed events,
+// Usage: node scripts/input-timings.mjs [voicex.log|trace-*.tsv]. Print only fixed events,
 // stage codes, PIDs and elapsed times. No clipboard, database or remote access.
-import { createReadStream, readdirSync } from 'node:fs'
+import { createReadStream } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 
-function latestTrace() {
+function labLog() {
   const base = process.platform === 'win32' ? process.env.LOCALAPPDATA : join(homedir(), 'Library/Application Support')
-  const dir = join(base, 'com.voicex.gpui-lab')
-  const file = readdirSync(dir).filter(s => /^trace-\d+-\d+\.tsv$/.test(s)).sort().at(-1)
-  if (!file) throw new Error('No Lab trace found')
-  return join(dir, file)
+  return join(base, 'com.voicex.gpui-lab', 'logs', 'voicex.log')
 }
 
 const sessions = new Map()
-const input = createReadStream(process.argv[2] || latestTrace())
+const input = createReadStream(process.argv[2] || labLog())
 for await (const line of createInterface({ input, crlfDelay: Infinity })) {
-  const [stamp, id, event] = line.split('\t', 3)
+  const row = /^\[[^\]]+ voicex_gpui::stage\] session=(\d+) \+(\d+)us (.+)$/.exec(line)
+  const [stamp, id, event] = row ? [row[2], row[1], row[3]] : line.split('\t', 3)
+  // Monotonic timestamps and session IDs restart with each launch.
+  if (id === '0' && event?.startsWith('build version=')) sessions.clear()
   if (!/^\d+$/.test(stamp) || !/^[1-9]\d*$/.test(id) || !event) continue
   const [key, code] = event.split(' ', 2)
   if (!/^(key_up|stop|stop_request|stream_dropped|asr_result|correction_started|correction_done|correction_failed|text_ready|input_stage|input_result|input_target|input_native_start|input_native_end|input_sent|injection_failed|injection_clipboard_refused)$/.test(key)) continue
