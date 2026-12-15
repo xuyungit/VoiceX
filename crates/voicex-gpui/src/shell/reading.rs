@@ -956,7 +956,7 @@ impl Shell {
             })
             .child(option(
                 "translate-history",
-                tr("原文和译文保存到 Lab 历史"),
+                tr("原文和译文保存到历史"),
                 tr("保存翻译朗读的原文和译文，方便回看。"),
                 read.save_translation,
                 Edit::TranslateHistory(!read.save_translation),

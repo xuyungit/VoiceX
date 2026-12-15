@@ -1,6 +1,6 @@
 [package]
 name = "voicex-gpui"
-version = "0.37.4"
+version = "0.38.0"
 edition = "2024"
 
 [target.'cfg(windows)'.build-dependencies]
@@ -14,6 +14,8 @@ voicex-desktop = { path = "../voicex-desktop", features = ["test-support"] }
 tokio = { version = "1", features = ["test-util"] }
 
 [features]
+# Only signed/staged daily builds opt into the installed profile.
+daily = []
 settings-ui-tests = ["gpui-kit/test-support"]
 provider-audit = ["voicex-desktop/provider-audit"]
 download-integration-tests = ["voicex-desktop/download-integration-tests"]

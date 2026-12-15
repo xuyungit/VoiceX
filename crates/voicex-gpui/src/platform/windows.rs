@@ -316,13 +316,13 @@ pub fn memory() -> String {
 }
 
 // One auto-reset event per interactive session. A second ordinary launch
-// signals the existing Lab even when its only visible UI is the tray icon.
+// signals the existing instance even when its only visible UI is the tray icon.
 pub struct ReopenEvent(std::os::windows::io::OwnedHandle);
 impl ReopenEvent {
     pub fn new() -> std::io::Result<Self> {
         use std::os::windows::io::FromRawHandle;
         use windows_sys::Win32::System::Threading::CreateEventW;
-        let name: Vec<u16> = "Local\\com.voicex.gpui-lab.reopen\0"
+        let name: Vec<u16> = format!("Local\\{}.reopen\0", crate::profile::ID)
             .encode_utf16()
             .collect();
         let handle = unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) };
@@ -349,7 +349,7 @@ impl ReopenEvent {
             System::Threading::{INFINITE, WaitForSingleObject},
         };
         std::thread::Builder::new()
-            .name("lab-reopen".into())
+            .name("voicex-reopen".into())
             .spawn(move || {
                 loop {
                     if unsafe { WaitForSingleObject(self.0.as_raw_handle(), INFINITE) }

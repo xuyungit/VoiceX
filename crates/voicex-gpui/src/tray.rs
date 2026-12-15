@@ -162,7 +162,7 @@ pub fn install(bus: Bus, interactive: bool, sync_lab: bool) -> anyhow::Result<Tr
         .with_tooltip(if sync_lab {
             "VoiceX Lab · Sync"
         } else {
-            "VoiceX Lab"
+            crate::profile::NAME
         });
     #[cfg(target_os = "macos")]
     let builder = builder.with_icon_templated(template()?);

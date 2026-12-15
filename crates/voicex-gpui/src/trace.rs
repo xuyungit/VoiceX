@@ -60,19 +60,19 @@ fn prune_traces(dir: &std::path::Path) -> std::io::Result<()> {
 pub fn init(
     restarting: bool,
     trace_requested: bool,
-    temporary_base: Option<&std::path::Path>,
+    paths: &crate::profile::Paths,
 ) -> anyhow::Result<(Logger, std::path::PathBuf)> {
     START.set(Instant::now()).unwrap();
-    #[cfg(target_os = "macos")]
-    let base = std::path::PathBuf::from(std::env::var("HOME")?).join("Library/Application Support");
-    #[cfg(windows)]
-    let base = std::path::PathBuf::from(std::env::var("LOCALAPPDATA")?);
-    let base = temporary_base.unwrap_or(&base);
-    let dir = base.join("com.voicex.gpui-lab");
-    fs::create_dir_all(&dir)?;
+    let crate::profile::Paths { root: dir, logs } = paths;
+    fs::create_dir_all(dir)?;
     anyhow::ensure!(
-        dir.canonicalize()? == base.canonicalize()?.join("com.voicex.gpui-lab"),
-        "unexpected lab directory"
+        dir.canonicalize()?
+            == dir
+                .parent()
+                .unwrap()
+                .canonicalize()?
+                .join(crate::profile::ID),
+        "Unexpected profile directory"
     );
     let lock = File::options()
         .create(true)
@@ -81,13 +81,17 @@ pub fn init(
         .write(true)
         .open(dir.join("instance.lock"))?;
     acquire_instance(&lock, restarting)?;
-    let logs = crate::storage::private_dir(&dir, "logs")?;
-    voicex_desktop::diagnostics::init(&logs).map_err(|err| anyhow::anyhow!("{err}"))?;
+    if crate::profile::DAILY {
+        fs::create_dir_all(logs)?;
+    } else {
+        crate::storage::private_dir(dir, "logs")?;
+    }
+    voicex_desktop::diagnostics::init(logs).map_err(|err| anyhow::anyhow!("{err}"))?;
     CURRENT_FILE
         .set(logs.join(voicex_desktop::diagnostics::LOG_FILE_NAME))
         .expect("diagnostics initialized once");
     let writer = if trace_requested || all_frames() || std::env::var_os("VOICEX_TRACE").is_some() {
-        Some(start_trace(&dir)?)
+        Some(start_trace(dir)?)
     } else {
         None
     };
@@ -100,13 +104,20 @@ pub fn init(
             std::env::consts::ARCH
         ),
     );
-    mark(0, "sync=auto-loopback db=lab-only");
+    mark(
+        0,
+        if crate::profile::DAILY {
+            "sync=configured db=voicex"
+        } else {
+            "sync=auto-loopback db=lab-only"
+        },
+    );
     Ok((
         Logger {
             _instance: lock,
             writer,
         },
-        dir,
+        dir.clone(),
     ))
 }
 fn start_trace(
@@ -185,7 +196,7 @@ fn record(time: Instant, id: u64, mut event: String, frame: bool) {
     }
 }
 // A user-requested relaunch starts the same executable after workers shut
-// down. The old logger keeps the Lab lock until the process actually exits.
+// down. The old logger keeps the lock until log shutdown finishes.
 fn acquire_instance(lock: &File, restarting: bool) -> anyhow::Result<()> {
     use std::{fs::TryLockError, time::Duration};
     let start = Instant::now();
@@ -218,7 +229,8 @@ fn only_a_requested_restart_waits_for_the_previous_instance() {
 #[ignore = "run separately: installs the process logger and raises a caught synthetic panic"]
 fn isolated_diagnostics_record_worker_panics_and_escape_tsv() {
     let root = tempfile::tempdir().unwrap();
-    let (logger, dir) = init(false, true, Some(root.path())).unwrap();
+    let paths = crate::profile::Paths::resolve(Some(root.path())).unwrap();
+    let (logger, dir) = init(false, true, &paths).unwrap();
     log::warn!("synthetic warning");
     frame(0, || "shell visible=true".into());
     mark(7, "stage\twith\nbreak");

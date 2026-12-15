@@ -36,7 +36,7 @@ impl Request {
             return;
         }
         let task = match db
-            .ok_or_else(|| tr("无法读取 Lab 设置").to_owned())
+            .ok_or_else(|| tr("无法读取设置").to_owned())
             .and_then(|db| prepare(db, action))
         {
             Ok(task) => task,

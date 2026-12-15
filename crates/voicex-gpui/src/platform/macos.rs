@@ -11,6 +11,54 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::{HUD_CAPSULE_GAP, HUD_SHADOW_PAD, HudWidth};
 
+// LaunchServices delivers on_reopen for the same bundle. A dev build launched
+// directly from a terminal needs to reach the already running Release as well.
+pub fn show_existing(logs: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::net::UnixDatagram;
+    let socket = UnixDatagram::unbound()?;
+    let path = logs.join("reopen.sock");
+    for attempt in 0..=20 {
+        match socket.send_to(b"show", &path) {
+            Ok(_) => break,
+            Err(e)
+                if attempt < 20
+                    && matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                    ) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(50))
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+pub fn listen_for_reopen(logs: &std::path::Path, bus: crate::Bus) -> std::io::Result<()> {
+    use std::os::unix::{fs::FileTypeExt, net::UnixDatagram};
+    let path = logs.join("reopen.sock");
+    // Only the instance holding the profile lock may reclaim a stale socket.
+    if path
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_socket())
+    {
+        std::fs::remove_file(&path)?;
+    }
+    let socket = UnixDatagram::bind(path)?;
+    std::thread::Builder::new()
+        .name("voicex-reopen".into())
+        .spawn(move || {
+            let mut buf = [0; 5];
+            while let Ok(n) = socket.recv(&mut buf) {
+                if &buf[..n] == b"show" && bus.try_send(crate::Event::Show).is_err() {
+                    break;
+                }
+            }
+        })?;
+    Ok(())
+}
+
 pub(crate) fn extract_ns_window(window: &Window) -> Option<Retained<NSWindow>> {
     let handle = HasWindowHandle::window_handle(window).ok()?;
     let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {

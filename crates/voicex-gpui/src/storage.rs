@@ -1,4 +1,4 @@
-//! The icon cache and observer share a connection to the validated Lab directory.
+//! The icon cache and observer share a connection to the selected profile directory.
 //! Neither needs the dictation worker to persist background updates.
 use crate::{
     Bus, Event, app_icons,
@@ -55,19 +55,19 @@ pub fn capture(db: &Database) -> Result<Option<Vec<RecentTargetApp>>, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Writable Lab files must never alias a different profile.
+/// Writable files must never alias a different profile.
 pub fn private_dir(root: &std::path::Path, name: &str) -> anyhow::Result<std::path::PathBuf> {
     let dir = root.join(name);
     std::fs::create_dir_all(&dir)?;
     anyhow::ensure!(
         dir.canonicalize()? == root.canonicalize()?.join(name),
-        "Unexpected Lab subdirectory: {name}"
+        "Unexpected profile subdirectory: {name}"
     );
     for entry in std::fs::read_dir(&dir)? {
         let entry = entry?;
         anyhow::ensure!(
             !entry.file_type()?.is_symlink(),
-            "Link in Lab subdirectory: {name}"
+            "Link in profile subdirectory: {name}"
         );
         #[cfg(unix)]
         {
@@ -75,7 +75,7 @@ pub fn private_dir(root: &std::path::Path, name: &str) -> anyhow::Result<std::pa
             let meta = entry.metadata()?;
             anyhow::ensure!(
                 !meta.is_file() || meta.nlink() == 1,
-                "Hard link in Lab subdirectory: {name}"
+                "Hard link in profile subdirectory: {name}"
             );
         }
         #[cfg(windows)]
@@ -91,7 +91,7 @@ pub fn private_dir(root: &std::path::Path, name: &str) -> anyhow::Result<std::pa
             let meta = entry.metadata()?;
             anyhow::ensure!(
                 meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0,
-                "Link in Lab subdirectory: {name}"
+                "Link in profile subdirectory: {name}"
             );
             if meta.is_file() {
                 let file = std::fs::File::open(entry.path())?;
@@ -101,7 +101,7 @@ pub fn private_dir(root: &std::path::Path, name: &str) -> anyhow::Result<std::pa
                 }
                 anyhow::ensure!(
                     info.nNumberOfLinks == 1,
-                    "Hard link in Lab subdirectory: {name}"
+                    "Hard link in profile subdirectory: {name}"
                 );
             }
         }

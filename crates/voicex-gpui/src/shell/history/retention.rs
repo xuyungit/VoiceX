@@ -86,7 +86,9 @@ impl Shell {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(tr("保留期设置")),
             )
-            .child(line().child(tr("保存听写录音")).child(toggle))
+            .when(!crate::profile::DAILY, |d| {
+                d.child(line().child(tr("保存听写录音")).child(toggle))
+            })
             .child(line().child(tr("文字")).child(select(
                 "keep-text",
                 prefs.text_days,
@@ -99,7 +101,11 @@ impl Shell {
             )))
             .child(hint(
                 cx,
-                tr("缩短保留期会清理过期内容。关闭录音保存只影响新听写。"),
+                tr(if crate::profile::DAILY {
+                    "缩短保留期会清理过期内容。"
+                } else {
+                    "缩短保留期会清理过期内容。关闭录音保存只影响新听写。"
+                }),
             ))
     }
 }

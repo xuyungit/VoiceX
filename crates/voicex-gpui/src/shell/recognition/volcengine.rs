@@ -102,7 +102,7 @@ impl Fields {
         toggle(
             cx,
             tr("此服务使用热词 / 词典"),
-            tr("识别时将 Lab 用户词典作为即时热词发送给火山引擎。测试识别不发送用户词典。"),
+            tr("识别时将用户词典作为即时热词发送给火山引擎。测试识别不发送用户词典。"),
             self.dictionary,
             locked,
             |f, v| f.volc.dictionary = v,
@@ -157,7 +157,7 @@ impl Fields {
                 setting(
                     cx,
                     "Access key",
-                    tr("对应应用的 Access key。仅保存在 Lab 本机库中。"),
+                    tr("对应应用的 Access key。仅保存在本机库中。"),
                     true,
                 )
                 .child(div().w(px(FIELD_WIDTH)).child(self.access.input(

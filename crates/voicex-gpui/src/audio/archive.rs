@@ -12,6 +12,10 @@ use voicex_core::storage::{
 const SAVE: &str = "lab_save_recordings";
 
 pub fn selected(db: &Database) -> Result<Option<PathBuf>> {
+    // Tauri always archives dictation. Only Lab has a separate opt-in.
+    if crate::profile::DAILY {
+        return Ok(Some(db.recordings_dir().to_owned()));
+    }
     Ok(
         (get_user_config_value_in(db.connection(), SAVE)?.as_deref() == Some("1"))
             .then(|| db.recordings_dir().to_owned()),
@@ -19,6 +23,7 @@ pub fn selected(db: &Database) -> Result<Option<PathBuf>> {
 }
 
 pub fn set_enabled(db: &Database, save: bool) -> Result<Option<PathBuf>> {
+    ensure!(!crate::profile::DAILY, "Recording opt-in is Lab only");
     if save {
         directory(db.recordings_dir())?;
     }
@@ -138,7 +143,6 @@ impl Pending {
         Ok(None)
     }
 
-    #[cfg(test)]
     pub fn attach(self, row: &mut HistoryRecord) -> Result<()> {
         self.attach_or_yield(
             row,

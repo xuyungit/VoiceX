@@ -1,5 +1,5 @@
 //! Host bindings for the original managed model catalogues. All paths are
-//! relative to the isolated Lab root or to the signed application bundle.
+//! relative to the selected profile or to the signed application bundle.
 use super::model_manager::{LocalModel, ModelManager, Status};
 pub use super::model_manager::{ModelStatus, Phase};
 use super::{

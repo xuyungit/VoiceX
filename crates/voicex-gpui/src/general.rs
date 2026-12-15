@@ -86,14 +86,12 @@ pub fn can_change(state: AutostartState) -> bool {
 }
 
 fn startup(change: Option<bool>) -> Result<AutostartState, String> {
-    // SMAppService acts on the main bundle. A loose cargo binary has no Lab identity.
+    // SMAppService acts on the main bundle. A loose cargo binary has no bundle identity.
     #[cfg(target_os = "macos")]
     if objc2_foundation::NSBundle::mainBundle()
         .bundleIdentifier()
         .as_deref()
-        != Some(&*objc2_foundation::NSString::from_str(
-            "com.voicex.gpui-lab",
-        ))
+        != Some(&*objc2_foundation::NSString::from_str(crate::profile::ID))
     {
         return Ok(AutostartState::Unsupported);
     }

@@ -4,6 +4,14 @@
 #define VX_STRING(x) VX_STRING_INNER(x)
 #define VX_VERSION VX_STRING(VX_MAJOR) "." VX_STRING(VX_MINOR) "." VX_STRING(VX_PATCH)
 
+#if VX_DAILY
+#define VX_NAME "VoiceX"
+#define VX_EXE "VoiceX.exe"
+#else
+#define VX_NAME "VoiceX Lab"
+#define VX_EXE "voicex-gpui.exe"
+#endif
+
 1 VERSIONINFO
 FILEVERSION VX_MAJOR,VX_MINOR,VX_PATCH,0
 PRODUCTVERSION VX_MAJOR,VX_MINOR,VX_PATCH,0
@@ -14,10 +22,10 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "FileDescription", "VoiceX Lab"
+            VALUE "FileDescription", VX_NAME
             VALUE "FileVersion", VX_VERSION
-            VALUE "OriginalFilename", "voicex-gpui.exe"
-            VALUE "ProductName", "VoiceX Lab"
+            VALUE "OriginalFilename", VX_EXE
+            VALUE "ProductName", VX_NAME
             VALUE "ProductVersion", VX_VERSION
         END
     END

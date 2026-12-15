@@ -58,7 +58,7 @@ impl Shell {
                                         div()
                                             .text_size(px(20.))
                                             .font_weight(FontWeight::BOLD)
-                                            .child("VoiceX Lab"),
+                                            .child(crate::profile::NAME),
                                     )
                                     .child(
                                         div()
@@ -145,7 +145,7 @@ impl Shell {
             .child(hero)
             .child(group(tr("软件更新"),section(cx)
                 .child(tr("仅正式发布版本会检查更新。"))
-                .child(hint(cx,tr("设置和历史保存在独立的本机数据库中。可在「历史」设置录音保存，Lab 不连接正式同步服务。")))))
+                .when(!crate::profile::DAILY, |d| d.child(hint(cx,tr("设置和历史保存在独立的本机数据库中。可在「历史」设置录音保存，Lab 不连接正式同步服务。"))))))
             .child(group(tr("构建信息"), build))
             .child(group(tr("诊断"),logs))
             .child(line().justify_end().child(self.button("quit",tr("退出 VoiceX Lab"),|| Event::Quit)))

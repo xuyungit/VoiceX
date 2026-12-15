@@ -5,8 +5,9 @@ use crate::i18n::tr;
 use voicex_desktop::app_icons;
 mod asr;
 mod audio;
+mod profile;
 mod storage;
-const AUTOSTART_VALUE_NAME: &str = "VoiceX Lab";
+const AUTOSTART_VALUE_NAME: &str = profile::NAME;
 use voicex_desktop::audio::cue;
 use voicex_desktop::autostart;
 mod dictation;
@@ -1419,7 +1420,7 @@ fn main_options(interactive: bool, cx: &App) -> WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(initial)),
         window_min_size: Some(minimum.min(&initial.size)),
         titlebar: Some(gpui_kit::TitlebarOptions {
-            title: Some("VoiceX Lab".into()),
+            title: Some(profile::NAME.into()),
             ..Default::default()
         }),
         ..Default::default()
@@ -1428,6 +1429,7 @@ fn main_options(interactive: bool, cx: &App) -> WindowOptions {
 fn main() -> anyhow::Result<()> {
     let _ = voicex_desktop::input_host::INJECTION_STAGE.set(output::injection_stage);
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    profile::validate_args(&args)?;
     #[cfg(target_os = "macos")]
     if args == ["--tray-test"] {
         #[cfg(feature = "settings-ui-tests")]
@@ -1437,13 +1439,17 @@ fn main() -> anyhow::Result<()> {
     }
     let sync_lab = args.iter().any(|arg| arg == "--sync-lab");
     anyhow::ensure!(!sync_lab || args.len() == 1, "Run --sync-lab on its own");
-    let sandbox = sync_lab.then(tempfile::tempdir).transpose()?;
+    let sandbox = (sync_lab || (profile::DAILY && args == ["--check-package"]))
+        .then(tempfile::tempdir)
+        .transpose()?;
+    let paths = profile::Paths::resolve(sandbox.as_ref().map(|d| d.path()))?;
+    let restarting = args == ["--restart-lab"] || args == ["--restart"];
     #[cfg(windows)]
     let reopen_event = (!sync_lab)
         .then(platform::windows::ReopenEvent::new)
         .transpose()?;
     let profile = trace::init(
-        args == ["--restart-lab"],
+        restarting,
         args.iter().any(|s| {
             s.ends_with("-test")
                 || matches!(
@@ -1451,21 +1457,29 @@ fn main() -> anyhow::Result<()> {
                     "--compare" | "--smoke" | "--cycles" | "--editor-mic" | "--live"
                 )
         }),
-        sandbox.as_ref().map(|d| d.path()),
+        &paths,
     );
-    #[cfg(windows)]
-    if args.is_empty()
+    if !restarting
         && let Err(error) = &profile
         && matches!(
             error.downcast_ref::<std::fs::TryLockError>(),
             Some(std::fs::TryLockError::WouldBlock)
         )
-        && let Some(event) = &reopen_event
     {
-        event.show_existing()?;
-        return Ok(());
+        if args == [autostart::AUTOSTART_ARG] {
+            return Ok(());
+        }
+        if args.is_empty() {
+            #[cfg(windows)]
+            if let Some(event) = &reopen_event {
+                event.show_existing()?;
+            }
+            #[cfg(target_os = "macos")]
+            platform::macos::show_existing(&paths.logs)?;
+            return Ok(());
+        }
     }
-    let (log, lab_dir) = profile?;
+    let (log, app_dir) = profile?;
     if args == ["--check-package"] {
         // Exercise the packaged binary without entering the desktop event loop.
         let result = dictation::check_package();
@@ -1497,7 +1511,7 @@ fn main() -> anyhow::Result<()> {
         anyhow::bail!("Repeated visible HUD changes require --allow-visible-cycles");
     }
     let live = has("--live") || has("--live-test");
-    let hidden = has("--hidden");
+    let hidden = has("--hidden") || has(autostart::AUTOSTART_ARG);
     let scroll = has("--scroll") || has("--list-test");
     let mode = args
         .iter()
@@ -1538,7 +1552,7 @@ fn main() -> anyhow::Result<()> {
             double_tap_test,
         )?;
     }
-    let root = test_dir.as_ref().map_or(lab_dir, |dir| dir.path().into());
+    let root = test_dir.as_ref().map_or(app_dir, |dir| dir.path().into());
     let mut test_speech = if testing {
         Some(PathBuf::from(std::env::var("LAB_SPEECH")?))
     } else {
@@ -1571,6 +1585,10 @@ fn main() -> anyhow::Result<()> {
         format!("launch {mode} hidden={hidden} scroll={scroll} live={live}"),
     );
     let (bus, rx) = async_channel::unbounded();
+    #[cfg(target_os = "macos")]
+    if sandbox.is_none() && (args.is_empty() || restarting || args == [autostart::AUTOSTART_ARG]) {
+        platform::macos::listen_for_reopen(&paths.logs, bus.clone())?;
+    }
     let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
     #[cfg(windows)]
     if let Some(event) = reopen_event {
@@ -1842,7 +1860,7 @@ fn main() -> anyhow::Result<()> {
                             drop(state);
                             let _ = done.recv_blocking();
                         } else {
-                            log::error!("Native quit reentered the Lab event handler");
+                            log::error!("Native quit reentered the event handler");
                         }
                         finish_native();
                         std::future::ready(())
@@ -1899,13 +1917,11 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             if !sync_lab && matches!(result, Ok(true)) {
-                if let Err(e) = std::env::current_exe().and_then(|path| {
-                    std::process::Command::new(path)
-                        .arg("--restart-lab")
-                        .spawn()
-                }) {
+                if let Err(e) = std::env::current_exe()
+                    .and_then(|path| std::process::Command::new(path).arg("--restart").spawn())
+                {
                     trace::mark(0, format!("restart_error {e}"));
-                    eprintln!("VoiceX Lab restart failed: {e}");
+                    eprintln!("VoiceX restart failed: {e}");
                 }
             }
             finish();

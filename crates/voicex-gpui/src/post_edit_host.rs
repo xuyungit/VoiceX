@@ -1,17 +1,27 @@
-//! Connect the original observer to the Lab's private database and GPUI event loop.
+//! Connect the original observer to the selected database and GPUI event loop.
 use crate::{Bus, Event, post_edit::records, storage};
 use std::sync::OnceLock;
 use voicex_core::storage::StorageError;
 use voicex_core::storage::edits::ObservedEditScope;
-pub(crate) const OBSERVED_EDIT_SCOPE: ObservedEditScope = ObservedEditScope::DeviceOnly;
+fn observation_scope(daily: bool) -> ObservedEditScope {
+    if daily {
+        ObservedEditScope::FollowSyncSettings
+    } else {
+        ObservedEditScope::DeviceOnly
+    }
+}
 
 static BUS: OnceLock<Bus> = OnceLock::new();
 
 pub fn init(bus: &Bus) -> Result<(), StorageError> {
+    init_for(bus, crate::profile::DAILY)
+}
+
+fn init_for(bus: &Bus, daily: bool) -> Result<(), StorageError> {
     let _ = BUS.set(bus.clone());
     let _ = crate::post_edit::diagnostics::NOTIFY.set(status_changed);
     crate::post_edit::records::init(crate::post_edit::records::ObserverHost {
-        scope: OBSERVED_EDIT_SCOPE,
+        scope: observation_scope(daily),
         changed,
         history_changed,
     })?;
@@ -88,10 +98,20 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "Run separately. Installs an isolated Lab database and the process-wide observation policy."]
     fn private_observation_round_trip() {
+        observation_round_trip(false);
+    }
+
+    #[test]
+    #[ignore = "Run separately. Installs the daily observation policy on a temporary database."]
+    fn daily_observation_round_trip() {
+        observation_round_trip(true);
+    }
+
+    fn observation_round_trip(daily: bool) {
         let dir = tempfile::tempdir().unwrap();
         let (tx, _rx) = async_channel::unbounded();
         storage::attach(dir.path(), &tx).unwrap();
-        init(&tx).unwrap();
+        init_for(&tx, daily).unwrap();
         let db = Database::open(dir.path()).unwrap();
         let c = db.connection();
         let device = db.get_or_create_device_id().unwrap();
@@ -149,9 +169,28 @@ pub(crate) mod tests {
         assert_eq!(page.rows.len(), 1);
         let history = || db.history_record(&row.id).unwrap();
         assert_eq!(history().edited_text.as_ref(), Some(&edit.edited_text));
-        assert_eq!(queued(), original_queue);
+        assert_eq!(queued(), original_queue + i64::from(daily));
         let (private,metadata):(bool,String)=c.query_row("SELECT v.is_shared=0 AND v.space_id IS NULL,p.payload FROM history_edit_versions v JOIN post_edit_record p ON v.edit_id=p.id",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-        assert!(private && !metadata.contains("支座"));
+        assert_eq!(private, !daily);
+        assert!(!metadata.contains("支座"));
+        if daily {
+            voicex_core::sync_v2::controls::update_scope(c, "fixture", true, false).unwrap();
+            assert_eq!(queued(), original_queue);
+            let second =
+                voicex_core::local_asr::dictation_record("支座返力".into(), 100, "fixture".into());
+            db.persist_record(second.clone()).unwrap();
+            let before = queued();
+            records::save(ticket, &sample_edit(&second.id)).unwrap();
+            assert_eq!(
+                db.history_record(&second.id)
+                    .unwrap()
+                    .edited_text
+                    .as_deref(),
+                Some("支座反力")
+            );
+            assert_eq!(queued(), before);
+            db.delete_history_record(&second.id).unwrap();
+        }
         assert!(matches!(
             Request::Edit {
                 id: row.id.clone(),

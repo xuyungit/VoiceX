@@ -1,4 +1,4 @@
-//! Settings actions for the isolated Lab. This module has no GPUI dependency so
+//! Settings actions for VoiceX and the isolated Lab. This module has no GPUI dependency so
 //! the loopback suite can drive the same commands against a real server.
 use anyhow::{Result, bail, ensure};
 use std::{net::SocketAddrV4, sync::Arc};
@@ -71,6 +71,11 @@ pub struct Reply {
 pub const LOOPBACK_ONLY: &str = "Lab only accepts http://127.0.0.1:PORT";
 
 fn transport(url: &str) -> Result<SelfHostTransport> {
+    // The standalone loopback test harness includes this module directly.
+    #[cfg(not(test))]
+    if crate::profile::DAILY {
+        return Ok(SelfHostTransport::new(url, env!("CARGO_PKG_VERSION"))?);
+    }
     let Some(address) = url
         .strip_prefix("http://")
         .and_then(|s| s.trim_end_matches('/').parse::<SocketAddrV4>().ok())
@@ -113,7 +118,7 @@ impl Worker {
         let (requests, rx) = mpsc::unbounded_channel();
         let (cancel, quit) = oneshot::channel();
         let thread = std::thread::Builder::new()
-            .name("lab-sync".into())
+            .name("voicex-sync".into())
             .spawn(move || {
                 runtime.block_on(async move {
                     tokio::select! {

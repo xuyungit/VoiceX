@@ -254,7 +254,7 @@ impl Route {
         // The legacy defaults name Volcengine even in a fresh, credential-free Lab.
         let route = match s.asr_provider_type.as_str() {
             "volcengine"
-                if !volc.has_app && !volc.has_access && {
+                if !crate::profile::DAILY && !volc.has_app && !volc.has_access && {
                     let fresh = AppSettings::default();
                     volc.url == fresh.asr_ws_url
                         && volc.resource == fresh.asr_resource_id

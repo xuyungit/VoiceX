@@ -1,24 +1,41 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cargo build --locked --release --bin voicex-gpui
-output="${1:-target/VoiceX Lab.app}"
+name="VoiceX Lab"
+identifier=com.voicex.gpui-lab
+build=release
+exe=voicex-gpui
+target="${CARGO_TARGET_DIR:-target}"
+options=(--release)
+case "${1:-}" in
+    --dev|--release)
+        name="VoiceX"
+        identifier=com.voicex.app
+        exe=VoiceX
+        options=(--features daily)
+        if [[ $1 == --dev ]]; then build=debug; else options+=(--release); fi
+        shift
+        output="$target/$build/VoiceX.app"
+        ;;
+    *) output="${1:-$target/VoiceX Lab.app}" ;;
+esac
+cargo build --locked "${options[@]}" --bin voicex-gpui
 if [[ -e "$output" || -L "$output" ]]; then
-    if [[ $# -gt 0 || -L "$output" ]] || [[ $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$output/Contents/Info.plist") != com.voicex.gpui-lab ]]; then
+    if [[ $# -gt 0 || -L "$output" ]] || [[ $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$output/Contents/Info.plist") != "$identifier" ]]; then
         echo "Output already exists: $output" >&2
         exit 1
     fi
 fi
 # Stage a fresh bundle so renamed libraries and developer weights cannot
-# survive a rebuild. Keep the previous Lab intact until verification succeeds.
+# survive a rebuild. Keep the previous build intact until verification succeeds.
 parent=$(dirname "$output")
 mkdir -p "$parent"
 stage=$(mktemp -d "$parent/.voicex-build.XXXXXX")
 trap 'if [[ ! -e "$stage/previous.app" ]]; then rm -rf "$stage"; fi' EXIT
-app="$stage/VoiceX Lab.app"
+app="$stage/$name.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp ../voicex-desktop/icons/icon.icns "$app/Contents/Resources/"
-cp "${CARGO_TARGET_DIR:-target}/release/voicex-gpui" "$app/Contents/MacOS/"
+cp "$target/$build/voicex-gpui" "$app/Contents/MacOS/$exe"
 node scripts/prepare-local.mjs --app "$app"
 identity="${LAB_SIGN_IDENTITY:-VoiceX Local Code Signing}"
 if [[ $(uname -m) == arm64 ]]; then
@@ -35,9 +52,9 @@ build_number=$((major * 10000 + minor * 100 + patch))
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>com.voicex.gpui-lab</string>
-<key>CFBundleName</key><string>VoiceX Lab</string>
-<key>CFBundleExecutable</key><string>voicex-gpui</string>
+<key>CFBundleIdentifier</key><string>$identifier</string>
+<key>CFBundleName</key><string>$name</string>
+<key>CFBundleExecutable</key><string>$exe</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>icon.icns</string>
 <key>CFBundleVersion</key><string>$build_number</string>

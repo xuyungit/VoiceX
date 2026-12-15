@@ -844,13 +844,7 @@ impl Shell {
                 ),
             );
         }
-        group = group.child(
-            hint(
-                cx,
-                tr("密钥明文保存在 Lab 本机库中。离开输入框时自动保存。"),
-            )
-            .py_2(),
-        );
+        group = group.child(hint(cx, tr("密钥明文保存在本机库中。离开输入框时自动保存。")).py_2());
         div()
             .flex()
             .flex_col()
@@ -898,7 +892,7 @@ impl Shell {
             .child(toggle(
                 "context",
                 tr("包含最近输入历史"),
-                tr("开启后会把近期 Lab 听写记录作为纠错上下文发送给模型。"),
+                tr("开启后会把近期听写记录作为纠错上下文发送给模型。"),
                 form.context,
                 |f, v| f.context = v,
             ))
@@ -913,7 +907,7 @@ impl Shell {
                 super::inputs::hint(
                     cx,
                     tr_format!(
-                        "{}超过 {} 个字符才纠错。开启历史后，最多附带 {} 条 Lab 记录。", "{} Only correct text over {} characters. Include up to {} recent Lab entries if history is enabled.",
+                        "{}超过 {} 个字符才纠错。开启历史后，最多附带 {} 条记录。", "{} Only correct text over {} characters. Include up to {} recent entries if history is enabled.",
                         prefs.timing.translation_hint(form.translation),
                         voicex_core::llm::MIN_CORRECTION_CHARS,
                         voicex_core::llm::LLM_HISTORY_LIMIT

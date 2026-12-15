@@ -666,7 +666,7 @@ impl Shell {
                 let enabled = other.profile.dictionary;
                 d.child(dictionary(
                     cx,
-                    tr("按模型能力使用 Lab 用户词典。测试识别不会附带词典。"),
+                    tr("按模型能力使用用户词典。测试识别不会附带词典。"),
                     other.profile.engine.dictionary_hint(),
                     enabled.unwrap_or(false),
                     locked || enabled.is_none(),
@@ -679,7 +679,7 @@ impl Shell {
             .when(form.service == Service::Qwen, |d| {
                 d.child(dictionary(
                     cx,
-                    tr("将 Lab 用户词典用于当前识别服务。关闭时也不发送预编译词表 ID。"),
+                    tr("将用户词典用于当前识别服务。关闭时也不发送预编译词表 ID。"),
                     tr("按所选模型使用原生热词参数或提示词。实时、批处理与录音后精修共用此开关。"),
                     form.options.dictionary,
                     locked,

@@ -6,6 +6,11 @@ fn main() {
         println!("cargo:rerun-if-changed=voicex.rc");
         println!("cargo:rerun-if-changed=../voicex-desktop/icons/icon.ico");
         let version = [
+            if cfg!(feature = "daily") {
+                "VX_DAILY=1"
+            } else {
+                "VX_DAILY=0"
+            },
             concat!("VX_MAJOR=", env!("CARGO_PKG_VERSION_MAJOR")),
             concat!("VX_MINOR=", env!("CARGO_PKG_VERSION_MINOR")),
             concat!("VX_PATCH=", env!("CARGO_PKG_VERSION_PATCH")),

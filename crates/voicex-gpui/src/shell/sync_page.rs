@@ -31,7 +31,14 @@ impl Form {
             })
         };
         Self {
-            server: field("http://127.0.0.1:8787", false),
+            server: field(
+                if crate::profile::DAILY {
+                    "https://sync.example.com"
+                } else {
+                    "http://127.0.0.1:8787"
+                },
+                false,
+            ),
             pairing: field("VXP2-XXXX-XXXX-XXXX-XXXX", true),
             invite: field("粘贴来自其他设备的 VXSYNC2-... 同步码", true),
             name: field("例如：MacBook Pro", false),
@@ -301,7 +308,11 @@ impl Shell {
             (
                 "sync-edits",
                 "同步修改稿",
-                "同步之后的手动编辑和恢复原文操作。Lab 自动检测到的修改只保存在本机，可手动导入。",
+                if crate::profile::DAILY {
+                    "同步之后的手动编辑、恢复原文和自动检测到的修改。"
+                } else {
+                    "同步之后的手动编辑和恢复原文操作。Lab 自动检测到的修改只保存在本机，可手动导入。"
+                },
                 edits,
                 true,
             ),
@@ -387,7 +398,11 @@ impl Shell {
                     setting(
                         cx,
                         tr("服务器地址"),
-                        tr("例如 http://127.0.0.1:8787"),
+                        tr(if crate::profile::DAILY {
+                            "例如 https://sync.example.com"
+                        } else {
+                            "例如 http://127.0.0.1:8787"
+                        }),
                         false,
                     )
                     .child(field(&f.server, false)),
@@ -767,7 +782,11 @@ impl Shell {
             .text_size(px(inputs::FONT));
         let mut intro = div().flex().flex_col().gap(px(5.)).child(hint(
             cx,
-            tr("Lab 仅连接本机测试服务。配对后自动同步新增内容，配对前的本机历史不会上传。"),
+            tr(if crate::profile::DAILY {
+                "配对后自动同步新增内容，配对前的本机历史不会上传。"
+            } else {
+                "Lab 仅连接本机测试服务。配对后自动同步新增内容，配对前的本机历史不会上传。"
+            }),
         ));
         if self.sync_sandbox {
             intro = intro.child(

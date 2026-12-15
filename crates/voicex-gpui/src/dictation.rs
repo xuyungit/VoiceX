@@ -88,12 +88,25 @@ pub fn check_package() -> anyhow::Result<()> {
     let runtime = resources()?;
     voicex_core::local_asr::verify_runtime(&runtime)?;
     let temp = tempfile::tempdir()?;
-    let db = open_lab(temp.path())?;
+    let db = open_profile(temp.path())?;
     let mut settings = db.get_settings()?;
+    let prefs = inputs::Settings::load(&settings, &db).map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(prefs.recordings.is_some() == crate::profile::DAILY);
+    anyhow::ensure!(temp.path().join("voicex.db").is_file() == crate::profile::DAILY);
+    if let Some(dir) = prefs.recordings {
+        let (request, pending) = crate::audio::archive::pair(dir);
+        let mut writer = request.start(16000);
+        writer.append(&[7; 1600]);
+        writer.finish();
+        let mut row = voicex_core::local_asr::dictation_record("test".into(), 100, "local".into());
+        pending.attach(&mut row)?;
+        db.persist_record(row.clone())?;
+        anyhow::ensure!(db.history_recording(&row.id)?.is_file());
+    }
     settings.tts_summary_prompt_template = Some("Package {{DETAIL}}".to_owned());
     db.save_settings(&settings)?;
     db.close()?;
-    let db = open_lab(temp.path())?;
+    let db = open_profile(temp.path())?;
     anyhow::ensure!(
         db.get_settings()?.tts_summary_prompt_template == settings.tts_summary_prompt_template
     );
@@ -102,10 +115,8 @@ pub fn check_package() -> anyhow::Result<()> {
     Ok(())
 }
 
-// The caller passes the already verified Lab directory. No setting or CLI
-// argument can override this location. Never follow a linked DB or WAL.
-fn open_lab(root: &Path) -> anyhow::Result<Database> {
-    let dir = crate::storage::private_dir(root, "dictation")?;
+fn open_profile(root: &Path) -> anyhow::Result<Database> {
+    let dir = crate::profile::database_dir(root)?;
     Ok(Database::open(&dir)?)
 }
 fn snapshot(db: &Database, scope: OverviewScope) -> anyhow::Result<History> {
@@ -136,7 +147,7 @@ fn snapshot(db: &Database, scope: OverviewScope) -> anyhow::Result<History> {
 
 // Only the synthetic audio modes pass a newly allocated, empty tempdir here.
 pub fn prepare_polish_fixture(root: &Path, port: u16, translate: bool) -> anyhow::Result<()> {
-    let db = open_lab(root)?;
+    let db = open_profile(root)?;
     let mut settings = db.get_settings()?;
     settings.enable_llm_correction = !translate;
     if translate {
@@ -153,7 +164,7 @@ pub fn prepare_polish_fixture(root: &Path, port: u16, translate: bool) -> anyhow
 }
 
 pub fn verify_fixture(root: &Path, injected: bool) -> anyhow::Result<()> {
-    let db = open_lab(root)?;
+    let db = open_profile(root)?;
     let history = snapshot(&db, OverviewScope::Local)?;
     let expected = std::env::var("LAB_EXPECT")?;
     anyhow::ensure!(
@@ -317,7 +328,7 @@ pub fn worker(
         let send = |event| {
             let _ = bus.try_send(event);
         };
-        let db = open_lab(&root);
+        let db = open_profile(&root);
         let mut prefs = db
             .as_ref()
             .map_err(|e| e.to_string())
@@ -342,8 +353,8 @@ pub fn worker(
         });
         if let Err(error) = &prefs {
             send(Event::StorageError(tr_format!(
-                "无法加载 Lab 设置 · {error}",
-                "Could not load Lab settings · {error}"
+                "无法加载设置 · {error}",
+                "Could not load settings · {error}"
             )));
         }
         let mut scope = OverviewScope::All;
@@ -372,7 +383,7 @@ pub fn worker(
             let notify = bus.clone();
             let started = bus.clone();
             crate::sync::Worker::start(
-                open_lab(&root)?,
+                open_profile(&root)?,
                 &crate::machine::current_machine_fingerprint(),
                 move || {
                     let _ = started.try_send(Event::SyncStarted);
@@ -482,8 +493,12 @@ pub fn worker(
                 }
                 Job::Refresh => changed(None),
                 Job::AttachTargets => {
-                    if db.is_ok() {
-                        match crate::storage::attach(&root.join("dictation"), &bus) {
+                    if let Ok(db) = &db {
+                        let dir = db
+                            .recordings_dir()
+                            .parent()
+                            .expect("recordings belong to database");
+                        match crate::storage::attach(dir, &bus) {
                             Ok(()) => {
                                 let events = bus.clone();
                                 crate::audio::output_mute::init(move |status| {
@@ -801,7 +816,7 @@ mod tests {
         };
         use voicex_sync_protocol::SyncDomain;
         let root = tempfile::tempdir().unwrap();
-        let db = open_lab(root.path()).unwrap();
+        let db = open_profile(root.path()).unwrap();
         let c = db.connection();
         let identity = voicex_core::sync_v2::device::reconcile_startup_device_identity_in(
             c,
@@ -868,7 +883,7 @@ mod tests {
         }
         jobs.send(Job::Quit).unwrap();
         assert!(matches!(next(), Event::DictationReleased));
-        let db = open_lab(root.path()).unwrap();
+        let db = open_profile(root.path()).unwrap();
         let saved = db.get_settings().unwrap();
         assert_eq!(saved.dictionary_text, "VoiceX");
         assert_eq!(saved.replacement_rules, rules.rules);
@@ -1013,7 +1028,7 @@ mod tests {
         assert!(matches!(next(), Event::InputSaved(Ok(_))));
         send(Job::Quit);
         assert!(matches!(next(), Event::DictationReleased));
-        let db = open_lab(root.path()).unwrap();
+        let db = open_profile(root.path()).unwrap();
         assert_eq!(archive::selected(&db).unwrap(), Some(dir));
         let saved = db.get_settings().unwrap();
         assert_eq!(
@@ -1051,7 +1066,7 @@ mod tests {
     fn reveal_and_delete_use_the_committed_node_in_an_isolated_lab() {
         use crate::inputs::{Edit, SecretKey};
         let root = tempfile::tempdir().unwrap();
-        let db = open_lab(root.path()).unwrap();
+        let db = open_profile(root.path()).unwrap();
         let mut initial = db.get_settings().unwrap();
         initial.llm_provider_type = "custom".into();
         initial.llm_active_custom_endpoint_id = "fixture".into();
@@ -1090,7 +1105,7 @@ mod tests {
         assert!(reveal().is_none());
         jobs.send(Job::Quit).unwrap();
         assert!(matches!(next(), Event::DictationReleased));
-        let db = open_lab(root.path()).unwrap();
+        let db = open_profile(root.path()).unwrap();
         let saved = db.get_settings().unwrap();
         assert!(
             saved.llm_custom_endpoints.is_empty() && saved.llm_active_custom_endpoint_id.is_empty()
@@ -1104,7 +1119,7 @@ mod tests {
     fn input_edits_survive_reopen_without_resetting_other_fields() {
         use crate::inputs::Edit;
         let root = tempfile::tempdir().unwrap();
-        let db = open_lab(root.path()).unwrap();
+        let db = open_profile(root.path()).unwrap();
         let mut initial = db.get_settings().unwrap();
         initial.max_recording_minutes = 4;
         initial.llm_openai_api_key = "lab-synthetic-value".into();
@@ -1227,7 +1242,7 @@ mod tests {
         assert!(matches!(next(), Event::History(_)));
         jobs.send(Job::Quit).unwrap();
         assert!(matches!(next(), Event::DictationReleased));
-        let db = open_lab(root.path()).unwrap();
+        let db = open_profile(root.path()).unwrap();
         let saved = db.get_settings().unwrap();
         let input = inputs::Settings::try_from(&saved).unwrap();
         assert!(
@@ -1376,11 +1391,11 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let sentinel = root.path().join("voicex.db");
         std::fs::write(&sentinel, b"untouched").unwrap();
-        let db = open_lab(root.path()).unwrap();
+        let db = open_profile(root.path()).unwrap();
         assert!(snapshot(&db, OverviewScope::Local).unwrap().rows.is_empty());
         db.set_hud_visual_style("classic").unwrap();
         db.close().unwrap();
-        let db = open_lab(root.path()).unwrap();
+        let db = open_profile(root.path()).unwrap();
         assert_eq!(db.hud_visual_style().unwrap().as_deref(), Some("classic"));
         db.close().unwrap();
         assert_eq!(std::fs::read(sentinel).unwrap(), b"untouched");
@@ -1398,11 +1413,11 @@ mod tests {
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&sentinel, &db).unwrap();
-            assert!(open_lab(root.path()).is_err());
+            assert!(open_profile(root.path()).is_err());
             std::fs::remove_file(&db).unwrap();
         }
         std::fs::hard_link(&sentinel, &db).unwrap();
-        assert!(open_lab(root.path()).is_err());
+        assert!(open_profile(root.path()).is_err());
         assert_eq!(std::fs::read(sentinel).unwrap(), b"fixture");
     }
 }
