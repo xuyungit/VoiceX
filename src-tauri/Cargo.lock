@@ -6015,7 +6015,6 @@ dependencies = [
  "base64 0.22.1",
  "block2",
  "bytemuck",
- "chacha20poly1305",
  "chrono",
  "core-foundation 0.10.1",
  "core-graphics 0.25.0",
@@ -6026,7 +6025,6 @@ dependencies = [
  "flate2",
  "futures-util",
  "hex",
- "hkdf",
  "hmac",
  "ipnet",
  "libc",
@@ -6057,7 +6055,6 @@ dependencies = [
  "sha1 0.10.6",
  "sha2 0.10.9",
  "symphonia",
- "sys-locale",
  "system-configuration",
  "tauri",
  "tauri-build",
@@ -6079,9 +6076,38 @@ dependencies = [
  "unicode-segmentation",
  "urlencoding",
  "uuid",
+ "voicex-core",
  "voicex-sync-protocol",
  "windows 0.61.3",
  "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "voicex-core"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chacha20poly1305",
+ "chrono",
+ "hex",
+ "hkdf",
+ "libloading 0.8.9",
+ "log",
+ "rand 0.8.5",
+ "regex",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sys-locale",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "unicode-segmentation",
+ "urlencoding",
+ "uuid",
+ "voicex-sync-protocol",
 ]
 
 [[package]]

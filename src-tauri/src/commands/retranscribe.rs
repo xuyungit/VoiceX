@@ -17,7 +17,7 @@ use crate::injector::{
 use crate::llm::LLMClient;
 use crate::services::{
     history_service::HistoryService,
-    llm_service::{build_llm_config_from_settings, CorrectionRequest},
+    llm_service::{build_llm_config_from_settings, correction_request},
     post_processing_service::PostProcessingService,
     text_injection_service::InjectionOptions,
 };
@@ -389,7 +389,7 @@ async fn run_llm_correction(
 
     let client = LLMClient::new(build_llm_config_from_settings(settings));
 
-    let request = CorrectionRequest::new(settings, asr_text, intent);
+    let request = correction_request(settings, asr_text, intent);
     let llm_model_name = HistoryService::resolve_llm_model_name(settings);
     match request.send(&client).await {
         Ok(Ok(corrected)) => (Some(corrected), llm_model_name),

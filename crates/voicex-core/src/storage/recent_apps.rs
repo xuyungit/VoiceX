@@ -1,16 +1,30 @@
 //! Local-only target list shared by the two desktop hosts.
 use super::{get_user_config_value_in, set_user_config_value_in, StorageError};
-use crate::foreground_app::RecentTargetApp;
 use chrono::DateTime;
 use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentTargetApp {
+    pub platform: String,
+    pub app_name: String,
+    pub match_kind: String,
+    pub match_value: String,
+    pub display_name: Option<String>,
+    pub process_name: Option<String>,
+    pub bundle_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_user_model_id: Option<String>,
+    pub executable_path: Option<String>,
+    pub last_seen_at: String,
+}
 
 const RECENT_TARGET_APPS_KEY: &str = "recent_target_apps";
 const MAX_RECENT_TARGET_APPS: usize = 5;
 
-pub(crate) fn get_recent_target_apps_in(
-    conn: &Connection,
-) -> Result<Vec<RecentTargetApp>, StorageError> {
+pub fn get_recent_target_apps_in(conn: &Connection) -> Result<Vec<RecentTargetApp>, StorageError> {
     let Some(json) = get_user_config_value_in(conn, RECENT_TARGET_APPS_KEY)? else {
         return Ok(Vec::new());
     };
@@ -27,7 +41,7 @@ pub(crate) fn get_recent_target_apps_in(
     }
 }
 
-pub(crate) fn remember_recent_target_app_in(
+pub fn remember_recent_target_app_in(
     conn: &Connection,
     app: &RecentTargetApp,
 ) -> Result<(), StorageError> {

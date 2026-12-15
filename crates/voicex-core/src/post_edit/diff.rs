@@ -141,7 +141,7 @@ pub fn analyze(before: &str, after: &str) -> Result<NetEdits, DiffError> {
     compute(before, after).map(|(counts, _)| counts)
 }
 
-pub(crate) fn within_text_budget(text: &str) -> bool {
+pub fn within_text_budget(text: &str) -> bool {
     text.encode_utf16().nth(16_384).is_none()
 }
 
@@ -156,7 +156,7 @@ fn compute(before: &str, after: &str) -> Result<(NetEdits, Vec<Change>), DiffErr
 
 /// The observer aligns graphemes. The history view uses the same bounded
 /// algorithm on word boundaries so a spelling correction marks the whole word.
-pub(crate) fn align(a: &[&str], b: &[&str]) -> Result<(NetEdits, Vec<Change>), DiffError> {
+pub fn align(a: &[&str], b: &[&str]) -> Result<(NetEdits, Vec<Change>), DiffError> {
     let mut counts = NetEdits {
         baseline_graphemes: a.len(),
         ..Default::default()

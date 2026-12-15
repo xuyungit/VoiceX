@@ -1,25 +1,19 @@
-//! VoiceX local dictation and persistence. Callers supply the data directory and own the
-//! database lifetime. No desktop runtime or default user path. Network correction
-//! requires the optional polish feature and an explicit settings opt-in.
+//! Shared VoiceX settings, dictation, history, post-edit tracking and Sync V2.
+//! Hosts supply storage paths and own the desktop runtime. Network correction and
+//! synchronization require the respective features and explicit host requests.
 pub mod dictation;
 pub mod local_asr;
+pub mod post_edit;
 pub mod settings;
 pub mod storage;
 pub mod sync_v2;
 pub mod ui_locale;
+pub mod wav;
+pub mod work_gate;
 
 #[cfg(feature = "polish")]
-#[path = "../../../src-tauri/src/gemini.rs"]
-#[allow(
-    dead_code,
-    reason = "Model catalog filtering belongs to the settings UI."
-)]
-mod gemini;
-#[cfg(feature = "polish")]
-#[path = "../../../src-tauri/src/state/gesture.rs"]
+pub mod gemini;
 pub mod gesture;
 #[cfg(feature = "polish")]
 pub mod llm;
-#[cfg(feature = "polish")]
-#[path = "../../../src-tauri/src/logging/preview.rs"]
-mod logging;
+pub mod logging;

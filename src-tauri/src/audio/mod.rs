@@ -12,7 +12,7 @@ mod opus;
 pub mod output_mute;
 mod recording_meter;
 pub(crate) mod resample;
-pub(crate) mod wav;
+pub(crate) use voicex_core::wav;
 #[cfg(any(target_os = "windows", test))]
 mod windows_input;
 

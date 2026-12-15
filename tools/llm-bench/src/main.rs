@@ -16,7 +16,7 @@ mod quick;
 mod quick_judge;
 mod quick_standings;
 
-#[path = "../../../src-tauri/src/gemini.rs"]
+#[path = "../../../crates/voicex-core/src/gemini.rs"]
 mod gemini;
 use gemini::ThinkingConfig as GeminiThinkingConfig;
 
@@ -2083,7 +2083,7 @@ fn build_judge(http: &Client, provider: Provider, eval: &EvalConfig) -> Judge {
 }
 
 // ── App timeout ─────────────────────────────────────────────────────────────
-// Mirrors src-tauri/src/llm/timeout.rs: 10 s for up to 120 characters, half as
+// Mirrors crates/voicex-core/src/llm/timeout.rs: 10 s for up to 120 characters, half as
 // long again per doubling of the text, 60 s at most. Past it the app pastes the
 // raw transcript, so here the call fails: every site missed, no speed credit.
 

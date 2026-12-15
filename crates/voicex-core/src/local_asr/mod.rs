@@ -1,8 +1,7 @@
 //! Local, in-memory dictation. The host owns the runtime directory and worker.
 mod native;
-mod wav;
 
-use crate::storage::HistoryRecord;
+use crate::{storage::HistoryRecord, wav};
 use serde::Deserialize;
 use std::{
     io::Read,

@@ -337,10 +337,9 @@ mod tests {
     fn openai_service_tier_only_reaches_official_chat_requests() {
         use crate::llm::{dictation::build_llm_config_from_settings, AppSettings};
 
-        let settings: AppSettings = serde_json::from_str(
-            r#"{"llmProviderType":"openai","llmOpenaiServiceTier":"fast"}"#,
-        )
-        .unwrap();
+        let settings: AppSettings =
+            serde_json::from_str(r#"{"llmProviderType":"openai","llmOpenaiServiceTier":"fast"}"#)
+                .unwrap();
         let mut config = build_llm_config_from_settings(&settings);
         for url in ["https://api.openai.com/v1", "https://eu.api.openai.com/v1/"] {
             config.base_url = url.into();
@@ -385,7 +384,10 @@ mod tests {
         let mut config = config_for(LLMProviderType::Gemini, ReasoningChoice::Lowest);
         config.model_name = "gemini-3.8-flash".to_string();
         let req = GeminiProvider.build_chat_request(user_message(), &config);
-        assert_eq!(req["generation_config"]["thinkingConfig"]["thinkingLevel"], "LOW");
+        assert_eq!(
+            req["generation_config"]["thinkingConfig"]["thinkingLevel"],
+            "LOW"
+        );
         assert!(req.get("thinkingConfig").is_none());
         assert!(req["generation_config"].get("maxOutputTokens").is_none());
     }
@@ -552,16 +554,28 @@ mod tests {
         ];
         let req = AnthropicProvider.build_chat_request(messages, &config);
         assert_eq!(req["system"], "sys");
-        assert_eq!(req["messages"], serde_json::json!([{ "role": "user", "content": "hi" }]));
+        assert_eq!(
+            req["messages"],
+            serde_json::json!([{ "role": "user", "content": "hi" }])
+        );
         assert_eq!(req["max_tokens"], ANTHROPIC_MAX_TOKENS);
         assert_eq!(req["thinking"], serde_json::json!({ "type": "disabled" }));
-        for field in ["temperature", "top_p", "top_k", "reasoning_effort", "output_config"] {
+        for field in [
+            "temperature",
+            "top_p",
+            "top_k",
+            "reasoning_effort",
+            "output_config",
+        ] {
             assert!(req.get(field).is_none(), "{field}");
         }
 
         config.model_name = "claude-opus-5-5".to_string();
         let opus = AnthropicProvider.build_chat_request(user_message(), &config);
-        assert_eq!(opus["output_config"], serde_json::json!({ "effort": "low" }));
+        assert_eq!(
+            opus["output_config"],
+            serde_json::json!({ "effort": "low" })
+        );
         assert!(opus.get("thinking").is_none());
         assert!(opus.get("system").is_none());
     }

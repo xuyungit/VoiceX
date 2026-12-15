@@ -1,11 +1,8 @@
 //! The shared, v0.23.0-compatible settings document. GPUI-only preferences
 //! are separate user_config entries and are never serialized here.
-pub(crate) mod asr;
-mod hotkey;
-#[cfg(not(feature = "polish"))]
-mod llm;
-#[cfg(feature = "polish")]
-use crate::llm::config as llm;
+pub mod asr;
+pub mod hotkey;
+pub mod llm;
 
 use llm::LLMApiMode;
 pub use llm::OpenAiServiceTier;
@@ -78,7 +75,6 @@ pub enum Detail {
     Standard,
     Detailed,
 }
-#[path = "../../../../src-tauri/src/tts/seed_model.rs"]
 pub mod seed_model;
 pub use seed_model::{SeedTtsModel, DEFAULT_RESOURCE_ID};
 
@@ -1235,3 +1231,67 @@ pub fn normalize_text_injection_overrides(settings: &mut AppSettings) {
     normalized.reverse();
     settings.text_injection_overrides = normalized;
 }
+
+pub fn normalize_elevenlabs_settings(settings: &mut AppSettings) {
+    let recognition_mode = match settings.elevenlabs_recognition_mode.as_str() {
+        "batch" => "batch",
+        _ => "realtime",
+    };
+    settings.elevenlabs_recognition_mode = recognition_mode.to_string();
+
+    let refine_mode = match settings.elevenlabs_post_recording_refine.as_str() {
+        "batch_refine" => "batch_refine",
+        _ => "off",
+    };
+    settings.elevenlabs_post_recording_refine = if recognition_mode == "batch" {
+        "off".to_string()
+    } else {
+        refine_mode.to_string()
+    };
+}
+
+pub fn normalize_llm_settings(settings: &mut AppSettings) {
+    for endpoint in &mut settings.llm_custom_endpoints {
+        let mode = LLMApiMode::from_str(&endpoint.api_mode).as_str();
+        if endpoint.api_mode != mode {
+            endpoint.api_mode = mode.to_owned();
+        }
+    }
+
+    // Ensure the active endpoint id points to an existing endpoint; otherwise fall
+    // back to the first one (or empty when there are none).
+    let active_valid = settings
+        .llm_custom_endpoints
+        .iter()
+        .any(|endpoint| endpoint.id == settings.llm_active_custom_endpoint_id);
+    if !active_valid {
+        settings.llm_active_custom_endpoint_id = settings
+            .llm_custom_endpoints
+            .first()
+            .map(|endpoint| endpoint.id.clone())
+            .unwrap_or_default();
+    }
+}
+
+pub fn normalize_qwen_settings(settings: &mut AppSettings) {
+    let recognition_mode = match settings.qwen_asr_recognition_mode.as_str() {
+        "batch" => "batch",
+        _ => "realtime",
+    };
+    settings.qwen_asr_recognition_mode = recognition_mode.to_string();
+
+    if recognition_mode == "batch" {
+        settings.qwen_asr_post_recording_refine = false;
+    }
+
+    settings.qwen_asr_hotword_weight = match settings.qwen_asr_hotword_weight {
+        1..=5 | 50 => settings.qwen_asr_hotword_weight,
+        _ => 4,
+    };
+    settings.qwen_asr_max_sentence_silence_ms =
+        settings.qwen_asr_max_sentence_silence_ms.clamp(200, 6000);
+    settings.qwen_asr_workspace_id = settings.qwen_asr_workspace_id.trim().to_string();
+}
+
+#[cfg(test)]
+mod tests;

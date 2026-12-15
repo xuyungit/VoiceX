@@ -122,7 +122,7 @@ impl RealClient {
             "#,
         )
         .unwrap();
-        voicex_lib::post_edit::records::create_schema(&conn).unwrap();
+        voicex_core::storage::edits::create_schema(&conn).unwrap();
         conn.execute(
             "INSERT INTO user_config (key, value) VALUES ('sync_device_id', ?1)",
             params![device_id],
@@ -257,7 +257,7 @@ async fn real_tcp_two_clients_sse_e2ee_conflict_delete_and_cli_revoke() {
     assert!(ready, "voicex-sync-server failed to become ready on {server_url}");
 
     // 3. Pair Mac + Windows over real HTTP with E2EE recovery key
-    let transport = SelfHostTransport::new(&server_url).unwrap();
+    let transport = SelfHostTransport::new(&server_url, env!("CARGO_PKG_VERSION")).unwrap();
     let mac = RealClient::new("mac-real-1");
     let win = RealClient::new("win-real-1");
 
@@ -319,7 +319,7 @@ async fn real_tcp_two_clients_sse_e2ee_conflict_delete_and_cli_revoke() {
     assert!(!win_pair.generated_new_recovery_key);
     assert_eq!(win_pair.space_id, mac_pair.space_id);
 
-    let other = SelfHostTransport::new("http://127.0.0.1:0").unwrap();
+    let other = SelfHostTransport::new("http://127.0.0.1:0", env!("CARGO_PKG_VERSION")).unwrap();
     assert!(matches!(
         sync_once(|f| win.with_db(f), &win.creds, &other, 0).await,
         Err(SyncEngineError::Transport(TransportError::BadRequest(_)))
@@ -537,7 +537,7 @@ async fn knowledge_merges_existing_devices_and_recovers_offline_versions() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let transport = SelfHostTransport::new(&url).unwrap();
+    let transport = SelfHostTransport::new(&url, env!("CARGO_PKG_VERSION")).unwrap();
     let devices = [
         RealClient::new("mac"),
         RealClient::new("win-a"),

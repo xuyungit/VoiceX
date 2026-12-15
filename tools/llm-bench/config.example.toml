@@ -140,7 +140,7 @@ Midas
 # [provider.extra] can inject arbitrary fields into the request body.
 #
 # Correction / translation should use the lowest thinking the model accepts,
-# and the same knob the main app sends (src-tauri/src/llm/reasoning.rs; probe
+# and the same knob the main app sends (crates/voicex-core/src/llm/reasoning.rs; probe
 # results in docs/llm-reasoning-knobs-2026-09-20.md).
 #   volcengine: omit reasoning_effort and the code sends thinking = disabled,
 #     the one spelling every Ark model honors ("minimal" is ignored by

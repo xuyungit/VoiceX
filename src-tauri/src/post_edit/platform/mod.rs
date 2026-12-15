@@ -46,28 +46,7 @@ pub enum ReadError {
     StaleGeneration,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CompositionState {
-    #[default]
-    Unknown,
-    Inactive,
-    Active,
-}
-
-#[derive(Debug)]
-pub struct OwnedSnapshot {
-    pub target: u64,
-    pub process_id: u32,
-    pub text: String,
-    pub selection_utf16: Option<Range<usize>>,
-    pub read_at: Instant,
-    pub event_driven: bool,
-    pub composition: CompositionState,
-    /// The reader can positively identify a reset to non-editable display
-    /// text for this target, and would report it as `FieldCleared`.
-    pub reset_detection: bool,
-}
+pub use voicex_core::post_edit::{CompositionState, OwnedSnapshot};
 
 /// A value-only control can imply a caret position only when it is empty.
 fn selection_for_value_only(is_empty: bool) -> Option<Range<usize>> {

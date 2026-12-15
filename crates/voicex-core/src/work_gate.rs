@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Default)]
-pub(crate) struct WorkGate {
+pub struct WorkGate {
     inner: Arc<Mutex<State>>,
 }
 
@@ -14,11 +14,11 @@ struct State {
     installing: bool,
 }
 
-pub(crate) struct WorkPermit(WorkGate);
-pub(crate) struct InstallPermit(WorkGate);
+pub struct WorkPermit(WorkGate);
+pub struct InstallPermit(WorkGate);
 
 impl WorkGate {
-    pub(crate) fn try_work(&self) -> Option<WorkPermit> {
+    pub fn try_work(&self) -> Option<WorkPermit> {
         let mut state = self.inner.lock().unwrap();
         if state.installing {
             return None;
@@ -27,7 +27,7 @@ impl WorkGate {
         Some(WorkPermit(self.clone()))
     }
 
-    pub(crate) fn try_install(&self) -> Option<InstallPermit> {
+    pub fn try_install(&self) -> Option<InstallPermit> {
         let mut state = self.inner.lock().unwrap();
         if state.installing || state.workers != 0 {
             return None;

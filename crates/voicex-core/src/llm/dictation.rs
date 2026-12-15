@@ -194,7 +194,7 @@ fn non_empty(value: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
-pub(crate) fn eligible(settings: &AppSettings, text: &str, intent: ProcessingIntent) -> bool {
+pub fn eligible(settings: &AppSettings, text: &str, intent: ProcessingIntent) -> bool {
     let enabled = match intent {
         ProcessingIntent::Assistant => settings.enable_llm_correction,
         ProcessingIntent::TranslateEn => settings.translation_enabled,
@@ -215,17 +215,17 @@ pub(crate) fn eligible(settings: &AppSettings, text: &str, intent: ProcessingInt
 
 /// The caller selects the endpoint and decides whether to run correction.
 /// Translation must never inherit the dictation dictionary or recent text.
-pub(crate) struct CorrectionRequest<'a> {
-    pub(crate) text: &'a str,
+pub struct CorrectionRequest<'a> {
+    pub text: &'a str,
     prompt: &'a str,
     dictionary: &'a str,
     history: Option<Vec<String>>,
     options: PromptBuildOptions,
-    pub(crate) timeout: std::time::Duration,
+    pub timeout: std::time::Duration,
 }
 
 impl<'a> CorrectionRequest<'a> {
-    pub(crate) fn with_history(
+    pub fn with_history(
         settings: &'a AppSettings,
         text: &'a str,
         intent: ProcessingIntent,
@@ -261,7 +261,7 @@ impl<'a> CorrectionRequest<'a> {
         }
     }
 
-    pub(crate) async fn send(
+    pub async fn send(
         &self,
         client: &LLMClient,
     ) -> Result<Result<String, crate::llm::LLMError>, tokio::time::error::Elapsed> {

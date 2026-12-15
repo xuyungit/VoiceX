@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 const WARM_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub(super) async fn warm(client: Client, config: &LLMConfig, reason: &str) {
+pub async fn warm(client: Client, config: &LLMConfig, reason: &str) {
     let Some(origin) = origin(&config.base_url) else {
         return;
     };

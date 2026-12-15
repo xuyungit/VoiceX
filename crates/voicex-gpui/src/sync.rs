@@ -80,6 +80,7 @@ fn transport(url: &str) -> Result<SelfHostTransport> {
     };
     Ok(SelfHostTransport::with_client_builder(
         &format!("http://{address}"),
+        env!("CARGO_PKG_VERSION"),
         || {
             reqwest::Client::builder()
                 .no_proxy()

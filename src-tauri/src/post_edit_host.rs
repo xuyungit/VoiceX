@@ -1,7 +1,8 @@
 //! Tauri lifecycle and notifications for the shared observer.
 use crate::post_edit::records::{cleanup, load_policy};
 use crate::storage::{self, StorageError};
-pub(crate) use crate::sync_v2::store::on_local_edit_applied_tx as on_observed_edit_tx;
+use voicex_core::storage::edits::ObservedEditScope;
+pub(crate) const OBSERVED_EDIT_SCOPE: ObservedEditScope = ObservedEditScope::FollowSyncSettings;
 use std::sync::OnceLock;
 use tauri::Emitter;
 static APP: OnceLock<tauri::AppHandle> = OnceLock::new();

@@ -1,10 +1,10 @@
 //! PCM16 RIFF/WAVE files used for recordings and ASR input.
 
-pub(crate) fn is_wave(bytes: &[u8]) -> bool {
+pub fn is_wave(bytes: &[u8]) -> bool {
     bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE")
 }
 
-pub(crate) struct Pcm16<'a> {
+pub struct Pcm16<'a> {
     pub sample_rate: u32,
     pub channels: u16,
     pub data: &'a [u8],
@@ -38,7 +38,7 @@ fn parse_format(fmt: &[u8]) -> Result<(u32, u16), String> {
     Ok((rate, channels))
 }
 
-pub(crate) fn parse_pcm16(bytes: &[u8]) -> Result<Pcm16<'_>, String> {
+pub fn parse_pcm16(bytes: &[u8]) -> Result<Pcm16<'_>, String> {
     if !is_wave(bytes) {
         return Err("Not a RIFF/WAVE file".into());
     }
@@ -77,13 +77,9 @@ pub(crate) fn parse_pcm16(bytes: &[u8]) -> Result<Pcm16<'_>, String> {
 
 // The RIFF size field excludes the first eight bytes and includes 36 bytes
 // of WAVE, fmt and data headers before the samples.
-pub(super) const MAX_DATA_LEN: usize = u32::MAX as usize - 36;
+pub const MAX_DATA_LEN: usize = u32::MAX as usize - 36;
 
-pub(super) fn pcm16_header(
-    sample_rate: u32,
-    channels: u16,
-    len: usize,
-) -> Result<[u8; 44], String> {
+pub fn pcm16_header(sample_rate: u32, channels: u16, len: usize) -> Result<[u8; 44], String> {
     let align = channels
         .checked_mul(2)
         .filter(|&v| v != 0)
@@ -115,7 +111,7 @@ pub(super) fn pcm16_header(
     Ok(header)
 }
 
-pub(crate) fn encode_mono_16k(pcm: &[u8]) -> Result<Vec<u8>, String> {
+pub fn encode_mono_16k(pcm: &[u8]) -> Result<Vec<u8>, String> {
     let header = pcm16_header(16_000, 1, pcm.len())?;
     Ok([header.as_slice(), pcm].concat())
 }

@@ -1,11 +1,8 @@
 //! Tauri owns the process-wide history readers. Lab owns one instance per database.
-use super::database::{count_history_in, search_history_in};
 use super::{HistoryRecord, HistoryRecordType, StorageError};
 use std::{path::Path, sync::OnceLock};
 
-#[path = "../../../crates/voicex-core/src/storage/history_search.rs"]
-mod shared;
-use shared::SearchReaders;
+use voicex_core::storage::history_search::SearchReaders;
 
 static READERS: OnceLock<SearchReaders> = OnceLock::new();
 

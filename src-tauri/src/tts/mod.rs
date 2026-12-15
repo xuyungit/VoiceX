@@ -33,17 +33,9 @@ pub mod volcengine;
 mod piece;
 mod read_session;
 pub(crate) mod reading;
-mod seed_model;
+pub use voicex_core::settings::{seed_model, Detail};
 mod text_stage;
 use crate::{llm, ui_locale};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Detail {
-    Brief,
-    Standard,
-    Detailed,
-}
 
 use crate::commands::settings::AppSettings;
 use crate::storage::TtsCounters;

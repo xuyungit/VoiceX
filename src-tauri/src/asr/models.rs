@@ -1,149 +1,6 @@
-//! Shared with the settings UI: known incompatibilities must fail explicitly.
+//! Apply the shared catalog to the active capture pipeline.
 use super::{AsrConfig, AsrProviderType};
-include!("model_catalog.rs");
-
-/// Migrate only exact IDs in their designated built-in settings fields. The
-/// catalog intentionally omits migrations that would require a provider switch.
-pub fn migrate_known_model_settings(value: &mut serde_json::Value) -> bool {
-    let Some(object) = value.as_object_mut() else {
-        return false;
-    };
-    let mut changed = false;
-    let mut replace = |field: &str, previous: &str, replacement: &str| {
-        if object.get(field).and_then(serde_json::Value::as_str) == Some(previous) {
-            object.insert(field.to_string(), replacement.into());
-            changed = true;
-        }
-    };
-    for model in &catalog().retired {
-        for field in &model.settings_fields {
-            replace(field, &model.id, &model.replacement);
-        }
-    }
-    for model in &catalog().replaced_models {
-        replace(&model.field, &model.previous, &model.replacement);
-    }
-    if object
-        .get("asrProviderType")
-        .and_then(serde_json::Value::as_str)
-        == Some("gemini-live")
-    {
-        object.insert("asrProviderType".into(), "gemini".into());
-        object.insert("geminiRecognitionMode".into(), "realtime".into());
-        changed = true;
-    }
-    changed
-}
-
-pub fn migrate_default_model_settings(value: &mut serde_json::Value) -> bool {
-    let Some(object) = value.as_object_mut() else {
-        return false;
-    };
-    let mut changed = false;
-    for migration in &catalog().default_migrations {
-        if object
-            .get(&migration.field)
-            .and_then(serde_json::Value::as_str)
-            == Some(&migration.previous)
-        {
-            object.insert(
-                migration.field.clone(),
-                migration.replacement.clone().into(),
-            );
-            changed = true;
-        }
-    }
-    changed
-}
-
-fn provider_model(provider: &str, id: &str) -> Option<&'static Model> {
-    catalog()
-        .models
-        .iter()
-        .filter(|model| model.provider == provider && model.matches_id(id))
-        .max_by_key(|model| model.id.len())
-}
-
-pub fn supports_delay(provider: &str, id: &str) -> bool {
-    provider_model(provider, id).is_some_and(|model| model.delay)
-}
-
-pub fn max_recording_minutes(provider: &str, id: &str) -> Option<u32> {
-    provider_model(provider, id).and_then(|model| model.max_recording_minutes)
-}
-
-pub(super) fn gemini_transcription(provider: &str, id: &str) -> Option<&'static GeminiTranscription> {
-    provider_model(provider, id)?.gemini_transcription.as_ref()
-}
-
-fn tencent_model(id: &str) -> Option<&'static Model> {
-    catalog()
-        .models
-        .iter()
-        .find(|model| model.provider == "tencent" && model.id == id)
-}
-
-pub(crate) fn tencent_sentence_mode(id: &str) -> Option<bool> {
-    tencent_model(id)
-        .map(|model| model.tencent_sentence_mode)
-}
-
-pub(crate) fn tencent_max_hotwords(id: &str) -> Option<usize> {
-    tencent_model(id).and_then(|model| model.max_hotwords)
-}
-
-/// A local catalogue error has a safe, actionable explanation and full diagnostics.
-#[derive(Debug)]
-pub(crate) struct ModelSelectionError {
-    pub technical_message: String,
-    pub display_message: String,
-}
-
-pub fn validate_model(provider: &str, id: &str, mode: &str) -> Result<(), String> {
-    validate_model_details(provider, id, mode).map_err(|error| error.technical_message)
-}
-
-fn validate_model_details(provider: &str, id: &str, mode: &str) -> Result<(), ModelSelectionError> {
-    if id.trim().is_empty() {
-        return Err(ModelSelectionError {
-            technical_message: format!("{provider}: 请选择识别模型 / Select a model (mode={mode})"),
-            display_message: "请选择识别模型。".into(),
-        });
-    }
-    if let Some(model) = catalog().retired.iter().find(|model| {
-        (model.provider == provider
-            || (provider.starts_with("gemini") && model.provider.starts_with("gemini")))
-            && model.id == id.trim()
-    }) {
-        return Err(ModelSelectionError {
-            technical_message: format!(
-                "{provider}: 模型 {} 已于 {} 停止服务。请选择 {} 或其他可用模型；原配置已保留。 / Model {} was shut down on {}. Select {} or another available model; your saved value is preserved. (mode={mode})",
-                model.id, model.shutdown_date, model.replacement,
-                model.id, model.shutdown_date, model.replacement
-            ),
-            display_message: format!("模型 {} 已停止服务，请改用 {} 或其他可用模型。", model.id, model.replacement),
-        });
-    }
-    if let Some(model) = catalog()
-        .models
-        .iter()
-        .filter(|m| {
-            (m.provider == provider
-                || (provider.starts_with("gemini") && m.provider.starts_with("gemini")))
-                && m.matches_id(id)
-        })
-        .max_by_key(|m| m.id.len())
-    {
-        if model.provider != provider || !model.modes.iter().any(|m| m == mode) {
-            return Err(ModelSelectionError {
-                technical_message: format!("{provider}: 模型 {id} 不支持当前 {mode} 模式 / Model is not supported in this mode"),
-                display_message: format!("模型 {id} 不支持当前 {mode} 模式，请切换模型或识别模式。"),
-            });
-        }
-    }
-    // Unknown IDs remain available for custom endpoints and future snapshots.
-    Ok(())
-}
+pub use voicex_core::settings::asr::*;
 
 impl AsrConfig {
     pub fn validate_model_selection(&self) -> Result<(), String> {
@@ -181,12 +38,12 @@ impl AsrConfig {
             }
             FunAsr => validate_model_details("funasr", &self.funasr_model, "realtime"),
             Soniox => validate_model_details("soniox", &self.soniox_model, "realtime"),
-            Tencent => tencent_sentence_mode(&self.tencent_asr_model).map(|_| ()).ok_or_else(|| {
-                ModelSelectionError {
+            Tencent => tencent_sentence_mode(&self.tencent_asr_model)
+                .map(|_| ())
+                .ok_or_else(|| ModelSelectionError {
                     technical_message: "Unsupported Tencent Cloud realtime ASR model".into(),
                     display_message: "请在下拉列表中选择腾讯云实时识别模型。".into(),
-                }
-            }),
+                }),
             Cohere => validate_model_details("cohere", &self.cohere_model, "batch"),
             StepAudio => validate_model_details("stepaudio", &self.stepaudio_model, "batch"),
             Mimo => validate_model_details("mimo", &self.mimo_model, "batch"),
@@ -219,64 +76,6 @@ impl AsrConfig {
 mod tests {
     use super::*;
     #[test]
-    fn known_model_settings_migrate_exact_ids_to_supported_same_provider_models_once() {
-        let modes = [
-            ("qwenAsrModel", "realtime"),
-            ("qwenAsrBatchModel", "batch"),
-            ("funasrModel", "realtime"),
-        ];
-        for model in &catalog().retired {
-            for field in &model.settings_fields {
-                let mode = modes.iter().find(|(key, _)| *key == field).unwrap().1;
-                assert!(validate_model(&model.provider, &model.id, mode).is_err());
-                assert!(validate_model(&model.provider, &model.replacement, mode).is_ok());
-                let mut raw = serde_json::json!({
-                    "asrProviderType": model.provider,
-                    "qwenAsrRecognitionMode": "realtime_refine",
-                    "qwenAsrWsUrl": "wss://custom.example/realtime",
-                    "llmCustomEndpoints": [{"model": model.id}]
-                });
-                raw[field] = model.id.clone().into();
-                let mut expected = raw.clone();
-                expected[field] = model.replacement.clone().into();
-                assert!(migrate_known_model_settings(&mut raw));
-                assert_eq!(raw, expected);
-                assert!(!migrate_known_model_settings(&mut raw));
-            }
-        }
-    }
-
-    #[test]
-    fn gemini_live_default_migration_preserves_custom_models_and_other_fields() {
-        let mut raw = serde_json::json!({"geminiLiveModel":"gemini-3.1-flash-live-preview", "geminiModel":"gemini-3.1-flash-live-preview"});
-        assert!(migrate_default_model_settings(&mut raw));
-        assert_eq!(raw["geminiLiveModel"], "gemini-3.8-live");
-        assert_eq!(raw["geminiModel"], "gemini-3.1-flash-live-preview");
-        assert!(!migrate_default_model_settings(&mut raw));
-        for id in [
-            "my-deployment",
-            "gemini-3.1-flash-live-preview-custom",
-            "",
-            "  ",
-        ] {
-            let mut raw = serde_json::json!({"geminiLiveModel":id,"qwenAsrModel":id,"qwenAsrBatchModel":id,"funasrModel":id});
-            let original = raw.clone();
-            assert!(!migrate_known_model_settings(&mut raw));
-            assert!(!migrate_default_model_settings(&mut raw));
-            assert_eq!(raw, original);
-        }
-    }
-
-    #[test]
-    fn replaced_gemini_live_model_migrates_even_after_prior_default_migration() {
-        let mut raw = serde_json::json!({"modelDefaultsVersion":1,"geminiLiveModel":"gemini-3.1-flash-live-preview","geminiModel":"gemini-3.1-flash-live-preview"});
-        assert!(migrate_known_model_settings(&mut raw));
-        assert_eq!(raw["geminiLiveModel"], "gemini-3.8-live");
-        assert_eq!(raw["geminiModel"], "gemini-3.1-flash-live-preview");
-        assert!(!migrate_known_model_settings(&mut raw));
-    }
-
-    #[test]
     fn gemini_provider_migration_preserves_existing_modes_and_models() {
         let mut live = serde_json::json!({"asrProviderType":"gemini-live", "geminiLiveModel":"custom-live", "geminiModel":"custom-batch", "geminiApiKey":"key"});
         assert!(migrate_known_model_settings(&mut live));
@@ -289,23 +88,9 @@ mod tests {
         let mut batch =
             serde_json::json!({"asrProviderType":"gemini", "geminiModel":"custom-batch"});
         assert!(!migrate_known_model_settings(&mut batch));
-        let restored: crate::asr::AppSettings =
-            serde_json::from_value(batch).unwrap();
+        let restored: crate::asr::AppSettings = serde_json::from_value(batch).unwrap();
         assert_eq!(restored.gemini_recognition_mode, "batch");
         assert_eq!(restored.gemini_model, "custom-batch");
-    }
-
-    #[test]
-    fn asynchronous_filetrans_snapshot_is_blocked_without_a_cross_protocol_migration() {
-        let id = "qwen3-asr-flash-filetrans-2025-11-17";
-        let mut raw = serde_json::json!({"qwenAsrBatchModel":id});
-        let original = raw.clone();
-        assert!(!migrate_known_model_settings(&mut raw));
-        assert_eq!(raw, original);
-        let error = validate_model("qwen", id, "batch").unwrap_err();
-        assert!(error.contains("2026-10-10"));
-        assert!(error.contains("your saved value is preserved"));
-        assert!(validate_model("custom", id, "batch").is_ok());
     }
 
     #[test]
@@ -340,44 +125,6 @@ mod tests {
     }
 
     #[test]
-    fn retirement_does_not_claim_unknown_ids_or_other_providers() {
-        assert!(validate_model("custom", "gemini-3.1-flash-lite-preview", "batch").is_ok());
-        assert!(validate_model(
-            "gemini",
-            "gemini-3.1-flash-lite-preview-my-deployment",
-            "batch"
-        )
-        .is_ok());
-    }
-
-    #[test]
-    fn retired_ids_are_not_presets_or_defaults() {
-        for retired in &catalog().retired {
-            assert!(!catalog()
-                .models
-                .iter()
-                .any(|model| model.provider == retired.provider && model.id == retired.id));
-            assert!(!catalog().defaults.values().any(|id| id == &retired.id));
-        }
-    }
-    #[test]
-    fn modes_reject_known_mismatches_but_keep_custom_ids() {
-        assert!(validate_model("openai", "gpt-live-transcribe", "batch").is_err());
-        assert!(validate_model("openai", "gpt-transcribe", "realtime").is_ok());
-        assert!(validate_model("qwen", "qwen-audio-3.0-asr-flash-filetrans", "batch").is_err());
-        assert!(validate_model("soniox", "stt-async-v5", "realtime").is_err());
-        assert!(validate_model("openai", "my-custom-deployment", "batch").is_ok());
-        assert!(validate_model("gemini", "gemini-3.5-transcribe-live", "batch").is_err());
-        assert!(validate_model("gemini", "gemini-transcribe-live-1", "batch").is_err());
-        assert!(validate_model("gemini-live", "gemini-transcribe-1", "realtime").is_err());
-        assert!(validate_model("gemini-live", "gemini-4-live", "realtime").is_ok());
-        assert!(validate_model("gemini", "gemini-4-live", "batch").is_err());
-        assert!(validate_model("gemini-live", "gemini-4-live-translate", "realtime").is_err());
-        assert!(
-            validate_model("gemini-live", "gemini-3.1-flash-live-preview", "realtime").is_err()
-        );
-    }
-    #[test]
     fn refinement_uses_its_own_model_without_mutating_live_config() {
         let mut config = AsrConfig::default();
         config.openai_asr_model = "gpt-live-transcribe".into();
@@ -387,12 +134,5 @@ mod tests {
             "gpt-4o-transcribe"
         );
         assert_eq!(config.openai_asr_model, "gpt-live-transcribe");
-    }
-    #[test]
-    fn catalog_ids_are_unique_per_provider() {
-        let mut seen = std::collections::HashSet::new();
-        for m in &catalog().models {
-            assert!(seen.insert((&m.provider, &m.id)));
-        }
     }
 }

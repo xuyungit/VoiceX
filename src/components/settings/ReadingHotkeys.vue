@@ -14,7 +14,7 @@ const { t } = useI18n()
 const store = useSettingsStore()
 const message = useMessage()
 
-// Highest priority first. Defaults match hotkey/config.rs. A summary without
+// Highest priority first. Defaults match crates/voicex-core/src/settings/hotkey.rs. A summary without
 // a binding stays available from the tray and reserves no key.
 const bindings = [
   {

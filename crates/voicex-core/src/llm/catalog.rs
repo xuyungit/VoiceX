@@ -5,7 +5,7 @@ use std::time::Duration;
 
 /// The Models API lists IDs without endpoint capability metadata. Prefer
 /// stable aliases for general-purpose text models as picker suggestions.
-pub(crate) fn is_openai_text_model_alias(id: &str) -> bool {
+pub fn is_openai_text_model_alias(id: &str) -> bool {
     static TEXT_ALIAS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(concat!(
             r"^gpt-[56](?:\.[0-9]+)?(?:-(?:astra|sol|terra|luna|mini|nano))?$",
@@ -51,7 +51,7 @@ async fn fetch_model_list<T: serde::de::DeserializeOwned>(
 
 /// Bailian publishes a separate, paginated catalog on the same regional host.
 /// Custom gateways and plan-specific paths use their own `/models` route.
-pub(crate) fn qwen_catalog_url(base: &reqwest::Url) -> Option<reqwest::Url> {
+pub fn qwen_catalog_url(base: &reqwest::Url) -> Option<reqwest::Url> {
     let host = base.host_str()?;
     let dashscope = matches!(
         host,
@@ -71,7 +71,7 @@ pub(crate) fn qwen_catalog_url(base: &reqwest::Url) -> Option<reqwest::Url> {
     Some(endpoint)
 }
 
-pub(crate) async fn list_qwen_models(
+pub async fn list_qwen_models(
     client: &reqwest::Client,
     endpoint: reqwest::Url,
     api_key: &str,
@@ -243,7 +243,7 @@ pub async fn list_llm_models(
 /// filtered to `gemini-*` text models suitable for dictation polishing and
 /// correction; custom relay URLs skip the strict official filter so custom
 /// aliases remain visible.
-pub(crate) async fn list_gemini_models(
+pub async fn list_gemini_models(
     base_url: Option<String>,
     api_key: String,
 ) -> Result<Vec<String>, String> {

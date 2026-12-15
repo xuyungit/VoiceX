@@ -78,10 +78,15 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: |
+            src-tauri
+            crates/voicex-core
 
       - name: Cargo check all targets
         run: pnpm check:rust --locked
+
+      - name: Run shared Core unit tests
+        run: pnpm test:core --locked
 
       - name: Compile Rust unit test binaries
         shell: bash

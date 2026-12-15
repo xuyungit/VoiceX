@@ -10,11 +10,12 @@ use crate::sync_v2::engine::{
     resolve_edit_conflict_with_parents_in, sync_once, DeviceInviteResult, PairSuccessResult,
     SyncV2Service, SyncV2StatusSnapshot,
 };
+use crate::sync_v2::self_host_transport;
 use crate::sync_v2::store::{
     ack_sync_scope_version_tx, active_space_in, list_edit_conflict_alternatives_in,
     EditConflictAlternative,
 };
-use crate::sync_v2::transport::{SelfHostTransport, SyncTransport, TransportError};
+use crate::sync_v2::transport::{SyncTransport, TransportError};
 use tauri::{AppHandle, Emitter, State};
 use voicex_sync_protocol::DeviceUpdateRequest;
 
@@ -56,7 +57,7 @@ pub async fn sync_v2_pair(
     let _guard = sync_lock.lock().await;
     let data_dir = sync_v2.data_dir()?;
     let creds = sync_v2.credential_store()?;
-    let transport = SelfHostTransport::new(&server_url).map_err(|e| e.to_string())?;
+    let transport = self_host_transport(&server_url).map_err(|e| e.to_string())?;
     let device_id =
         tauri::async_runtime::spawn_blocking(move || resolve_pairing_device_identity(&data_dir))
             .await
@@ -96,7 +97,7 @@ pub async fn sync_v2_create_device_invite(
     .map_err(|e| e.to_string())??
     .ok_or_else(|| "No active Sync v2 space configured".to_string())?;
 
-    let transport = SelfHostTransport::new(&space.server_url).map_err(|e| e.to_string())?;
+    let transport = self_host_transport(&space.server_url).map_err(|e| e.to_string())?;
     create_device_invite(|f| storage::with_db(f), &creds, &transport, Some(15))
         .await
         .map_err(|e| e.to_string())
@@ -172,10 +173,10 @@ pub async fn sync_v2_update_scope(
     // If offline or failed, `scope_version > acked_scope_version` stays pending and is pushed
     // automatically on reconnect before any envelopes are sent.
     if let Ok(Some(space_creds)) = creds.get(&space.space_id) {
-        if let Ok(transport) = SelfHostTransport::new(&space.server_url) {
+        if let Ok(transport) = self_host_transport(&space.server_url) {
             let name = match device_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(name) => name.to_string(),
-                None => storage::with_db(|conn| crate::sync_v2::store::device_name_in(conn, &space))
+                None => storage::with_db(|conn| crate::sync_v2::engine::device_name_in(conn, &space))
                     .map_err(|e| e.to_string())?,
             };
             let platform = if cfg!(target_os = "macos") {
@@ -260,17 +261,16 @@ pub async fn sync_v2_sync_now(
     .map_err(|e| e.to_string())??
     .ok_or_else(|| "No active Sync v2 space configured".to_string())?;
 
-    let transport = SelfHostTransport::new(&space.server_url).map_err(|e| e.to_string())?;
+    let transport = self_host_transport(&space.server_url).map_err(|e| e.to_string())?;
     let retention_days = storage::get_settings_cached()
         .map(|s| s.text_retention_days)
         .unwrap_or(0);
-    use crate::sync_v2::engine::KNOWLEDGE_GENERATION;
-    use std::sync::atomic::Ordering;
-    let generation = KNOWLEDGE_GENERATION.load(Ordering::Relaxed);
+    use crate::sync_v2::engine::knowledge_generation;
+    let generation = knowledge_generation();
     let result = sync_once(|f| storage::with_db(f), &creds, &transport, retention_days).await;
     drop(_guard);
 
-    if generation != KNOWLEDGE_GENERATION.load(Ordering::Relaxed) {
+    if generation != knowledge_generation() {
         crate::commands::settings::knowledge_changed(&app);
     }
     if matches!(
@@ -320,7 +320,7 @@ pub async fn sync_v2_remove_device(
         .get(&space_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "Missing local sync credentials".to_string())?;
-    let transport = SelfHostTransport::new(&space.server_url).map_err(|e| e.to_string())?;
+    let transport = self_host_transport(&space.server_url).map_err(|e| e.to_string())?;
     transport
         .remove_device(&creds.device_token, &device_id)
         .await

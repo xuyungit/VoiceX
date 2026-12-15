@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub(crate) mod gesture;
+pub(crate) use voicex_core::gesture;
 use gesture::{PressState, Release};
 pub use gesture::{HotkeySessionState, ProcessingIntent, RecordingStyle, TranslationTriggerMode};
 

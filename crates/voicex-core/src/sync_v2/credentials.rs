@@ -270,3 +270,75 @@ impl DeviceIdentityStore {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_save_get_remove_and_unix_permissions() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = CredentialStore::in_data_dir(dir.path());
+        assert_eq!(store.get("space-1").unwrap(), None);
+
+        let creds = SpaceCredentials {
+            device_token: "vxd2_secret_token".into(),
+            recovery_key: "VXK2-AAAAA-BBBBB".into(),
+        };
+        store.save("space-1", &creds).unwrap();
+        assert_eq!(store.get("space-1").unwrap(), Some(creds.clone()));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(store.path()).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let proof = store.pairing_proof("http://local", "device").unwrap();
+        store.remove("space-1", "http://local", "device").unwrap();
+        assert_ne!(
+            proof,
+            store.pairing_proof("http://local", "device").unwrap()
+        );
+        assert_eq!(store.get("space-1").unwrap(), None);
+    }
+
+    #[test]
+    fn device_identity_store_adopts_existing_id_and_rotates_on_cloned_machine() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = DeviceIdentityStore::in_data_dir(dir.path());
+
+        // First run adopts the DB device_id on machine A
+        let r1 = store
+            .resolve_for_machine(Some("existing-dev-a"), "fp-machine-a")
+            .unwrap();
+        assert_eq!(r1.device_id, "existing-dev-a");
+        assert!(!r1.rotated_for_new_install);
+        assert!(!r1.existed_on_disk);
+
+        // Same machine, same DB -> stable and already bound on disk
+        let r2 = store
+            .resolve_for_machine(Some("existing-dev-a"), "fp-machine-a")
+            .unwrap();
+        assert_eq!(r2.device_id, "existing-dev-a");
+        assert!(!r2.rotated_for_new_install);
+        assert!(r2.existed_on_disk);
+
+        // Cloned DB from another device dropped into machine A -> keeps machine A's own ID
+        let r3 = store
+            .resolve_for_machine(Some("cloned-other-dev"), "fp-machine-a")
+            .unwrap();
+        assert_eq!(r3.device_id, "existing-dev-a");
+        assert!(r3.rotated_for_new_install);
+        assert!(r3.existed_on_disk);
+
+        // Whole data directory copied to machine B (different fingerprint) -> mints fresh ID!
+        let r4 = store
+            .resolve_for_machine(Some("existing-dev-a"), "fp-machine-b")
+            .unwrap();
+        assert_ne!(r4.device_id, "existing-dev-a");
+        assert!(r4.rotated_for_new_install);
+        assert!(!r4.existed_on_disk);
+    }
+}

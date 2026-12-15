@@ -4,7 +4,7 @@ use crate::i18n::tr;
 use crate::{
     Event, Lab,
     dictation::Job,
-    hotkey::Binding,
+    hotkey::{Binding, bindings_overlap},
     hud::state::{HudMode, HudPresentation, HudSharedState, ReadingSource},
     input_host::AppHandle,
     selection::SelectionTarget,
@@ -371,13 +371,13 @@ impl Preferences {
         let Some(key) = self.key(kind).filter(|_| self.modes.enabled(kind)) else {
             return false;
         };
-        key.overlaps(dictation)
+        bindings_overlap(key, dictation)
             || ReadKind::ALL
                 .into_iter()
                 .take_while(|k| *k != kind)
                 .filter(|k| self.modes.enabled(*k))
                 .filter_map(|k| self.key(k))
-                .any(|prior| key.overlaps(prior))
+                .any(|prior| bindings_overlap(key, prior))
     }
 
     pub fn has_conflict(&self, dictation: &Binding) -> bool {

@@ -10,23 +10,10 @@ use crate::state::{ProcessingIntent, RecordingStyle};
 use crate::storage;
 use crate::storage::HistoryRecord;
 
-pub const HISTORY_ERROR_NONE: i32 = 0;
-pub const HISTORY_ERROR_ASR_FAILED: i32 = 1;
-
-/// History `mode` of a translate-and-read record: the translation is the
-/// text, the selection is the original, and there is no audio. Rows with this
-/// mode never leave the machine or contribute to dictation counters.
-pub const HISTORY_MODE_TRANSLATE_READ: &str = "translate_read";
-
-/// History `mode` prefix of a translated dictation (`translate_en`,
-/// `translate_en_hands_free`, ...), from [`ProcessingIntent::TranslateEn`].
-pub const HISTORY_MODE_TRANSLATE_PREFIX: &str = "translate_en";
-
-/// Failed recordings and translate-and-read rows stay local and uncounted.
-/// Counting translations would inflate characters per minute with zero-duration text.
-pub(crate) fn is_successful_dictation(mode: &str, error_code: i32) -> bool {
-    error_code == HISTORY_ERROR_NONE && mode != HISTORY_MODE_TRANSLATE_READ
-}
+pub use voicex_core::storage::{
+    is_successful_dictation, HISTORY_ERROR_NONE, HISTORY_ERROR_ASR_FAILED,
+    HISTORY_MODE_TRANSLATE_READ, HISTORY_MODE_TRANSLATE_PREFIX,
+};
 
 #[derive(Clone, Default)]
 pub struct HistoryService;

@@ -7,7 +7,7 @@
 use serde::Serialize;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
-pub(crate) struct ThinkingConfig {
+pub struct ThinkingConfig {
     #[serde(rename = "thinkingLevel", skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<String>,
     #[serde(rename = "thinkingBudget", skip_serializing_if = "Option::is_none")]
@@ -149,12 +149,12 @@ fn support(model: &str) -> Support {
 }
 
 #[allow(dead_code)] // Used by the app reasoning preview.
-pub(crate) fn is_known_model(model: &str) -> bool {
+pub fn is_known_model(model: &str) -> bool {
     !matches!(support(model), Support::Unknown)
 }
 
 /// Supported UI reasoning-effort choices for a recognized Gemini model.
-pub(crate) fn supported_efforts(model: &str) -> Vec<&'static str> {
+pub fn supported_efforts(model: &str) -> Vec<&'static str> {
     match support(model) {
         Support::Budget { off: true, .. } => vec!["none", "low", "medium", "high"],
         Support::Budget { off: false, .. } => vec!["low", "medium", "high"],
@@ -185,7 +185,7 @@ pub(crate) fn supported_efforts(model: &str) -> Vec<&'static str> {
 /// Map a user-selected logical effort (`"none"`, `"minimal"`, `"low"`, `"medium"`,
 /// `"high"`, `"xhigh"`) into the model's `thinkingConfig`. Returns `None` when
 /// the model does not support explicit control or the effort is incompatible with it.
-pub(crate) fn thinking_config_for_effort(model: &str, effort: &str) -> Option<ThinkingConfig> {
+pub fn thinking_config_for_effort(model: &str, effort: &str) -> Option<ThinkingConfig> {
     let effort = effort.trim().to_ascii_lowercase();
     match support(model) {
         Support::Budget { min, max, off, .. } => {
@@ -222,7 +222,7 @@ pub(crate) fn thinking_config_for_effort(model: &str, effort: &str) -> Option<Th
 /// Filter official `models.list` entries to Gemini text models suitable for
 /// dictation polishing and correction (excluding specialized modalities,
 /// legacy 1.x generations, experimental snapshots, and dated/numbered builds).
-pub(crate) fn is_suitable_polishing_model(id: &str) -> bool {
+pub fn is_suitable_polishing_model(id: &str) -> bool {
     let model = normalized_model(id);
     if !model.starts_with("gemini-") {
         return false;
@@ -270,14 +270,14 @@ pub(crate) fn is_suitable_polishing_model(id: &str) -> bool {
 
 /// Retain VoiceX's sampling only for recognized pre-3 models. Gemini 3.x
 /// should use server defaults; future models and aliases are not guessed.
-pub(crate) fn temperature(model: &str) -> Option<f64> {
+pub fn temperature(model: &str) -> Option<f64> {
     match support(model) {
         Support::Budget { .. } | Support::NoThinking => Some(0.2),
         _ => None,
     }
 }
 
-pub(crate) fn lowest_thinking_config(model: &str) -> Option<ThinkingConfig> {
+pub fn lowest_thinking_config(model: &str) -> Option<ThinkingConfig> {
     match support(model) {
         // Flash-Lite defaults to its minimum already. Omit the control.
         Support::Budget {
@@ -302,7 +302,7 @@ pub(crate) fn lowest_thinking_config(model: &str) -> Option<ThinkingConfig> {
 
 /// Explicit benchmark choices must be compatible, never silently replaced.
 #[allow(dead_code)] // Used by llm-bench; the app offers only automatic controls.
-pub(crate) fn validate_thinking_config(model: &str, config: &ThinkingConfig) -> Result<(), String> {
+pub fn validate_thinking_config(model: &str, config: &ThinkingConfig) -> Result<(), String> {
     if config.thinking_level.is_some() && config.thinking_budget.is_some() {
         return Err("Use only one of thinking_level and thinking_budget".into());
     }
@@ -313,11 +313,13 @@ pub(crate) fn validate_thinking_config(model: &str, config: &ThinkingConfig) -> 
         Support::Budget { min, max, off, .. } => config.thinking_budget.is_some_and(|budget| {
             budget == -1 || (off && budget == 0) || (min..=max).contains(&budget)
         }),
-        Support::Levels { minimal, xhigh, .. } => config.thinking_level.as_deref().is_some_and(|level| {
-            matches!(level, "LOW" | "MEDIUM" | "HIGH")
-                || (minimal && level == "MINIMAL")
-                || (xhigh && level == "XHIGH")
-        }),
+        Support::Levels { minimal, xhigh, .. } => {
+            config.thinking_level.as_deref().is_some_and(|level| {
+                matches!(level, "LOW" | "MEDIUM" | "HIGH")
+                    || (minimal && level == "MINIMAL")
+                    || (xhigh && level == "XHIGH")
+            })
+        }
         _ => false,
     };
     if valid {

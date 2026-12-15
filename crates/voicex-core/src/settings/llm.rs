@@ -1,3 +1,5 @@
+//! LLM configuration
+
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
@@ -7,6 +9,7 @@ struct ModelDefaults {
     volcengine_default_model: String,
     volcengine_retired_default_model: String,
     openai_base_url: String,
+    openai_regional_base_urls: Vec<String>,
     openai_default_model: String,
     qwen_default_model: String,
     deepseek_base_url: String,
@@ -45,6 +48,15 @@ pub fn default_qwen_model() -> &'static str {
     &model_defaults().qwen_default_model
 }
 
+pub fn is_official_openai_base_url(base_url: &str) -> bool {
+    let base_url = base_url.trim().trim_end_matches('/');
+    base_url == default_openai_base_url()
+        || model_defaults()
+            .openai_regional_base_urls
+            .iter()
+            .any(|url| url == base_url)
+}
+
 pub fn default_deepseek_base_url() -> &'static str {
     &model_defaults().deepseek_base_url
 }
@@ -77,6 +89,47 @@ pub fn replacement_for_previous_openai_default(model: &str) -> Option<&'static s
         .any(|previous| previous == model)
         .then(default_openai_model)
 }
+
+/// LLM provider type
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LLMProviderType {
+    #[default]
+    Volcengine, // 火山引擎 (Doubao)
+    Openai,    // OpenAI
+    Qwen,      // 阿里云千问
+    Deepseek,  // DeepSeek official API
+    Gemini,    // Google Gemini
+    Anthropic, // Anthropic Claude (native Messages API)
+    Custom,    // 自定义 OpenAI 兼容
+}
+
+impl LLMProviderType {
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "openai" => Self::Openai,
+            "qwen" => Self::Qwen,
+            "deepseek" => Self::Deepseek,
+            "gemini" => Self::Gemini,
+            "anthropic" => Self::Anthropic,
+            "custom" => Self::Custom,
+            _ => Self::Volcengine,
+        }
+    }
+
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            Self::Volcengine => "Volcengine Doubao",
+            Self::Openai => "OpenAI",
+            Self::Qwen => "Qwen",
+            Self::Deepseek => "DeepSeek",
+            Self::Gemini => "Google Gemini",
+            Self::Anthropic => "Anthropic",
+            Self::Custom => "Custom",
+        }
+    }
+}
+
 /// API protocol mode for OpenAI-compatible and custom endpoints.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "snake_case")]

@@ -10,7 +10,7 @@ pub mod autostart;
 const AUTOSTART_VALUE_NAME: &str = "VoiceX";
 pub mod commands;
 pub mod foreground_app;
-mod gemini;
+use voicex_core::gemini;
 pub mod hotkey;
 pub mod hud;
 pub mod i18n;
@@ -39,9 +39,9 @@ pub mod sync_v2;
 pub mod tray;
 mod tray_menu;
 pub mod tts;
-pub mod ui_locale;
+pub use voicex_core::ui_locale;
 pub mod updater;
-mod work_gate;
+use voicex_core::work_gate;
 #[cfg(any(target_os = "windows", test))]
 mod win_clipboard;
 

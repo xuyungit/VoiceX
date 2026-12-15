@@ -6,11 +6,8 @@ use crate::{Bus, Event, runtime, trace};
 use voicex_core::{
     local_asr::{Audio, Cancel},
     settings::AppSettings,
+    wav,
 };
-
-#[path = "../../../../src-tauri/src/audio/wav.rs"]
-#[allow(dead_code)]
-mod wav;
 
 pub(super) fn config(s: &AppSettings) -> QwenBatchConfig {
     super::AsrConfig::from(s).into()

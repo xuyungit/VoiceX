@@ -1,6 +1,6 @@
 //! Hotkey management module
 
-mod config;
+use voicex_core::settings::hotkey as config;
 mod keys;
 #[cfg(target_os = "macos")]
 mod quartz;

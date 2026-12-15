@@ -1,5 +1,8 @@
 //! Public client API. No background service is started by opening a database.
 pub use super::cycle::*;
+pub use super::device::{
+    get_status_snapshot_in, reconcile_startup_device_identity_in, SyncV2StatusSnapshot,
+};
 use super::{credentials::CredentialStore, transport::SyncTransport};
 use crate::storage::StorageError;
 use rusqlite::Connection;
@@ -27,8 +30,11 @@ where
     F: Fn(&dyn Fn(&Connection) -> Result<(), StorageError>) -> Result<(), StorageError>,
     T: SyncTransport,
 {
-    super::cycle::sync_once(with_conn, creds, transport, text_retention_days, |conn| {
+    sync_once_with_cleanup(with_conn, creds, transport, text_retention_days, |conn| {
         super::store::flush_pending_audio_deletes_in(conn, recordings)
     })
     .await
 }
+
+#[cfg(test)]
+mod tests;

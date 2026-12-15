@@ -2,7 +2,8 @@
 use crate::{Bus, Event, post_edit::records, storage};
 use std::sync::OnceLock;
 use voicex_core::storage::StorageError;
-pub(crate) use voicex_core::sync_v2::store::on_device_edit_tx as on_observed_edit_tx;
+use voicex_core::storage::edits::ObservedEditScope;
+pub(crate) const OBSERVED_EDIT_SCOPE: ObservedEditScope = ObservedEditScope::DeviceOnly;
 
 static BUS: OnceLock<Bus> = OnceLock::new();
 

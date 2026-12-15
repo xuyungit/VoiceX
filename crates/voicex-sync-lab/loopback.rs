@@ -105,7 +105,7 @@ async fn round_trip() {
         .await
         .unwrap()
     });
-    let http = SelfHostTransport::with_client_builder(&url, || {
+    let http = SelfHostTransport::with_client_builder(&url, env!("CARGO_PKG_VERSION"), || {
         reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())

@@ -9,13 +9,13 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 pub(crate) mod audio_delete;
-mod diff;
 mod history_query;
-pub use history_query::HistoryRecordType;
-use history_query::{count_history_in, search_history_in};
+use history_query::count_history_in;
+pub use history_query::{search_history_in, HistoryRecordType};
 pub mod edits;
 #[cfg(feature = "history-search")]
 pub mod history_search;
+pub mod recent_apps;
 pub const HISTORY_ERROR_NONE: i32 = 0;
 pub const HISTORY_ERROR_ASR_FAILED: i32 = 1;
 
@@ -30,7 +30,7 @@ pub const HISTORY_MODE_TRANSLATE_PREFIX: &str = "translate_en";
 
 /// Failed recordings and translate-and-read rows stay local and uncounted.
 /// Counting translations would inflate characters per minute with zero-duration text.
-pub(crate) fn is_successful_dictation(mode: &str, error_code: i32) -> bool {
+pub fn is_successful_dictation(mode: &str, error_code: i32) -> bool {
     error_code == HISTORY_ERROR_NONE && mode != HISTORY_MODE_TRANSLATE_READ
 }
 const DAILY_USAGE_BACKFILL_KEY: &str = "daily_usage_backfilled_v1";
@@ -64,7 +64,10 @@ fn write_user_version(conn: &Connection, version: i32) -> Result<(), StorageErro
 /// once and advance to `CURRENT_SCHEMA_VERSION`. Databases from a newer app version
 /// (`user_version > CURRENT_SCHEMA_VERSION`) are rejected so an older build cannot
 /// silently overwrite newer schema data.
-fn migrate_schema(conn: &Connection) -> Result<(), StorageError> {
+pub fn migrate_schema_with(
+    conn: &Connection,
+    seed_icons: impl FnOnce(&Connection) -> Result<(), StorageError>,
+) -> Result<(), StorageError> {
     let version = read_user_version(conn)?;
     if version == CURRENT_SCHEMA_VERSION {
         return Ok(());
@@ -77,6 +80,7 @@ fn migrate_schema(conn: &Connection) -> Result<(), StorageError> {
 
     if version < 1 {
         migrate_to_v1(conn)?;
+        seed_icons(conn)?;
         write_user_version(conn, 1)?;
     }
 
@@ -86,6 +90,39 @@ fn migrate_schema(conn: &Connection) -> Result<(), StorageError> {
         CURRENT_SCHEMA_VERSION
     );
     Ok(())
+}
+
+/// Open an explicitly selected database. A host with native app metadata
+/// can seed its icon index before the schema version is advanced.
+pub fn open_connection(
+    path: &Path,
+    seed_icons: impl FnOnce(&Connection) -> Result<(), StorageError>,
+) -> Result<Connection, StorageError> {
+    let mut conn =
+        Connection::open(path).map_err(|e| StorageError::ConnectionFailed(e.to_string()))?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    // Explicit transactions on this connection read before writing. In WAL mode
+    // a concurrent sync commit would make that snapshot impossible to upgrade.
+    // Reserve the writer at BEGIN, while normal history readers stay concurrent.
+    conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
+    // Keep the journal mode used by the old application's history readers.
+    let current_journal: String = conn
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .map_err(|e| StorageError::ConnectionFailed(e.to_string()))?;
+    if !current_journal.eq_ignore_ascii_case("wal") {
+        let journal: String = conn
+            .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+            .map_err(|e| StorageError::ConnectionFailed(e.to_string()))?;
+        if !journal.eq_ignore_ascii_case("wal") {
+            return Err(StorageError::ConnectionFailed(format!(
+                "Expected WAL journal mode, got {journal}"
+            )));
+        }
+    }
+
+    migrate_schema_with(&conn, seed_icons)?;
+
+    Ok(conn)
 }
 
 pub struct Database {
@@ -100,30 +137,7 @@ impl Database {
             .canonicalize()
             .map_err(|e| StorageError::ConnectionFailed(e.to_string()))?;
         let path = dir.join("voicex.db");
-        let mut conn =
-            Connection::open(path).map_err(|e| StorageError::ConnectionFailed(e.to_string()))?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        // Explicit transactions on this connection read before writing. In WAL mode
-        // a concurrent sync commit would make that snapshot impossible to upgrade.
-        // Reserve the writer at BEGIN, while normal history readers stay concurrent.
-        conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
-        // Keep the journal mode used by the old application's history readers.
-        let current_journal: String = conn
-            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
-            .map_err(|e| StorageError::ConnectionFailed(e.to_string()))?;
-        if !current_journal.eq_ignore_ascii_case("wal") {
-            let journal: String = conn
-                .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
-                .map_err(|e| StorageError::ConnectionFailed(e.to_string()))?;
-            if !journal.eq_ignore_ascii_case("wal") {
-                return Err(StorageError::ConnectionFailed(format!(
-                    "Expected WAL journal mode, got {journal}"
-                )));
-            }
-        }
-
-        migrate_schema(&conn)?;
-
+        let conn = open_connection(&path, |_| Ok(()))?;
         Ok(Self {
             conn,
             recordings: dir.join("recordings"),
@@ -156,22 +170,7 @@ impl Database {
         settings: &AppSettings,
         base: Option<KnowledgeFields>,
     ) -> Result<AppSettings, StorageError> {
-        let mut settings = serde_json::to_value(settings)
-            .and_then(decode_settings)
-            .map_err(|e| StorageError::SerializeFailed(e.to_string()))?;
-        let tx = self.conn.unchecked_transaction()?;
-        let latest = read_settings_for_update(&tx)?;
-        let mut before = base.unwrap_or_else(|| KnowledgeFields::from(&latest));
-        // A queued full UI snapshot must not overwrite a newer synced dictionary.
-        if settings.dictionary_text == before.dictionary_text {
-            settings.dictionary_text = latest.dictionary_text;
-            before.dictionary_text.clone_from(&settings.dictionary_text);
-        }
-        crate::sync_v2::knowledge::capture(&tx, &before, &mut settings)?;
-        write_settings_in(&tx, &settings)?;
-
-        tx.commit()?;
-        Ok(settings)
+        save_settings_from_base_in(&self.conn, settings, base)
     }
 
     /// Keep opaque IDs so a settings save never overwrites an unknown HUD style.
@@ -243,7 +242,7 @@ impl Database {
         get_local_usage_stats_conn(&self.conn, id)
     }
     pub fn record_tts_usage(&self, id: &str, delta: &TtsCounters) -> Result<(), StorageError> {
-        record_tts_usage_in(&self.conn, id, &delta.clamped())
+        record_tts_usage_in(&self.conn, id, delta)
     }
     pub fn history_record(&self, id: &str) -> Result<HistoryRecord, StorageError> {
         self.conn
@@ -283,14 +282,9 @@ impl Database {
     }
 
     pub fn delete_history_record(&self, id: &str) -> Result<(), StorageError> {
-        let tx = self.conn.unchecked_transaction()?;
-        audio_delete::enqueue(&tx, id, |path| check_recording_path(&self.recordings, path))?;
-        delete_history_record_in(&tx, id, true)?;
-        tx.commit()?;
-        if let Err(err) = self.flush_pending_audio_deletes() {
-            log::warn!("History deleted, audio cleanup pending: {err}");
-        }
-        Ok(())
+        delete_record_in(&self.conn, id, |path| {
+            check_recording_path(&self.recordings, path)
+        })
     }
 
     pub fn cleanup_history_retention(
@@ -334,10 +328,14 @@ pub struct RetentionPlan<'a> {
 impl RetentionPlan<'_> {
     pub fn execute(self) -> Result<(), StorageError> {
         for batch in self.candidates.chunks(8) {
-            let ready = eligible_recordings(&self.db.recordings, batch);
+            let ready = eligible_recordings(
+                |path| check_recording_path(&self.db.recordings, path),
+                batch,
+            );
             if !ready.is_empty() {
-                apply_retention_batch(&self.db.conn, &ready)?;
-                self.db.flush_pending_audio_deletes()?;
+                apply_retention_batch(&self.db.conn, &ready, |path| {
+                    check_recording_path(&self.db.recordings, path)
+                })?;
             }
         }
         Ok(())
@@ -550,7 +548,7 @@ fn migrate_settings(value: &mut serde_json::Value) -> Vec<&'static str> {
 
 /// Persist upgrades once to stabilize generated endpoint IDs and drop legacy fields.
 /// Failure leaves the original blob in place. Reads still migrate it in memory.
-fn migrate_settings_blob(conn: &Connection) {
+pub fn migrate_settings_blob(conn: &Connection) {
     let json = match get_user_config_value_in(conn, "app_settings") {
         Ok(Some(json)) => json,
         Ok(None) => return,
@@ -787,7 +785,7 @@ impl UsageStats {
     }
 }
 
-fn insert_local_history_record_in(
+pub fn insert_local_history_record_in(
     conn: &Connection,
     record: &HistoryRecord,
 ) -> Result<bool, StorageError> {
@@ -824,6 +822,29 @@ fn insert_local_history_record_in(
     }
     tx.commit()?;
     Ok(inserted == 1)
+}
+
+/// File boundary checks are supplied by the owner of the recording directory.
+pub fn delete_record_in(
+    conn: &Connection,
+    id: &str,
+    validate: impl Fn(&str) -> Result<(), StorageError>,
+) -> Result<(), StorageError> {
+    let tx = conn.unchecked_transaction()?;
+    audio_delete::enqueue(&tx, id, &validate)?;
+    delete_history_record_in(&tx, id, true)?;
+    tx.commit()?;
+    if let Err(err) = audio_delete::flush(conn, validate) {
+        log::warn!("History deleted, audio cleanup pending: {err}");
+    }
+    Ok(())
+}
+
+pub fn flush_pending_audio_deletes_in(
+    conn: &Connection,
+    validate: impl Fn(&str) -> Result<(), StorageError>,
+) -> Result<usize, StorageError> {
+    audio_delete::flush(conn, validate)
 }
 
 fn delete_history_record_in(
@@ -951,7 +972,7 @@ pub(crate) fn read_device_usage_stats_in(
         .map_err(StorageError::from)
 }
 
-fn get_local_usage_stats_conn(
+pub fn get_local_usage_stats_conn(
     conn: &Connection,
     device_id: &str,
 ) -> Result<UsageStats, StorageError> {
@@ -963,7 +984,7 @@ fn get_local_usage_stats_conn(
 
 // An expired text removes its recording too. Audio-only expiry keeps the
 // transcript, except for failed dictations that can no longer be retried.
-struct RetentionCandidate {
+pub struct RetentionCandidate {
     id: String,
     timestamp: String,
     audio_path: Option<String>,
@@ -971,7 +992,7 @@ struct RetentionCandidate {
     purge_row: bool,
 }
 
-fn retention_candidates(
+pub fn retention_candidates(
     conn: &Connection,
     text_before: Option<&str>,
     audio_before: Option<&str>,
@@ -1001,15 +1022,15 @@ fn retention_candidates(
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn eligible_recordings<'a>(
-    root: &Path,
+pub fn eligible_recordings<'a>(
+    validate: impl Fn(&str) -> Result<(), StorageError>,
     batch: &'a [RetentionCandidate],
 ) -> Vec<&'a RetentionCandidate> {
     batch
         .iter()
         .filter(|row| {
             if let Some(path) = row.audio_path.as_deref().filter(|p| !p.trim().is_empty()) {
-                if let Err(err) = check_recording_path(root, path) {
+                if let Err(err) = validate(path) {
                     log::warn!("Cannot validate recording id={}: {}", row.id, err);
                     return false;
                 }
@@ -1023,10 +1044,12 @@ fn eligible_recordings<'a>(
         .collect()
 }
 
-fn apply_retention_batch(
+pub fn apply_retention_batch(
     conn: &Connection,
     rows: &[&RetentionCandidate],
-) -> Result<(), StorageError> {
+    validate: impl Fn(&str) -> Result<(), StorageError>,
+) -> Result<bool, StorageError> {
+    let mut deleted = false;
     let tx = conn.unchecked_transaction()?;
     // Only change a matching snapshot. If a clip has since been replaced,
     // the post-commit cleanup checks for remaining references to the old path.
@@ -1048,11 +1071,13 @@ fn apply_retention_batch(
                 clear.execute(snapshot)?;
             } else if matches.exists(snapshot)? {
                 delete_history_record_in(&tx, &row.id, false)?;
+                deleted = true;
             }
         }
     }
     tx.commit()?;
-    Ok(())
+    audio_delete::flush(conn, validate)?;
+    Ok(deleted)
 }
 
 fn increment_usage_stats_conn(
@@ -1135,11 +1160,12 @@ pub(crate) fn set_summary_count_in(
     Ok(())
 }
 
-fn record_tts_usage_in(
+pub fn record_tts_usage_in(
     conn: &Connection,
     device_id: &str,
     d: &TtsCounters,
 ) -> Result<(), StorageError> {
+    let d = d.clamped();
     let tx = conn.unchecked_transaction()?;
     // A first read must not bypass the one-time dictation backfill.
     seed_device_usage_stats_if_missing_conn(&tx, device_id, None)?;
@@ -1252,7 +1278,7 @@ pub(crate) fn local_history_date(timestamp: &str) -> Option<String> {
     local_date_from_rfc3339(timestamp.trim())
 }
 
-pub(crate) fn get_or_create_device_id_conn(conn: &Connection) -> Result<String, StorageError> {
+pub fn get_or_create_device_id_conn(conn: &Connection) -> Result<String, StorageError> {
     if let Some(id) =
         get_user_config_value_in(conn, "sync_device_id")?.filter(|s| !s.trim().is_empty())
     {
@@ -1478,7 +1504,31 @@ fn increment_local_usage_stats_for_record_conn(
     )?;
     crate::sync_v2::store::on_local_history_inserted_tx(conn, record, &local_date)
 }
-fn decode_settings(mut raw: serde_json::Value) -> serde_json::Result<AppSettings> {
+/// Commit a full form against its original knowledge snapshot.
+pub fn save_settings_from_base_in(
+    conn: &Connection,
+    settings: &AppSettings,
+    base: Option<KnowledgeFields>,
+) -> Result<AppSettings, StorageError> {
+    let mut settings = serde_json::to_value(settings)
+        .and_then(decode_settings)
+        .map_err(|e| StorageError::SerializeFailed(e.to_string()))?;
+    let tx = conn.unchecked_transaction()?;
+    let latest = read_settings_for_update(&tx)?;
+    let mut before = base.unwrap_or_else(|| KnowledgeFields::from(&latest));
+    // A queued full UI snapshot must not overwrite a newer synced dictionary.
+    if settings.dictionary_text == before.dictionary_text {
+        settings.dictionary_text = latest.dictionary_text;
+        before.dictionary_text.clone_from(&settings.dictionary_text);
+    }
+    crate::sync_v2::knowledge::capture(&tx, &before, &mut settings)?;
+    write_settings_in(&tx, &settings)?;
+
+    tx.commit()?;
+    Ok(settings)
+}
+
+pub fn decode_settings(mut raw: serde_json::Value) -> serde_json::Result<AppSettings> {
     migrate_settings(&mut raw);
     let mut settings = serde_json::from_value::<AppSettings>(raw)?;
     crate::settings::normalize_text_injection_overrides(&mut settings);
@@ -1495,10 +1545,7 @@ pub fn read_settings_for_update(conn: &Connection) -> Result<AppSettings, Storag
         .map_err(|e| StorageError::SerializeFailed(e.to_string()))
 }
 
-pub(crate) fn write_settings_in(
-    conn: &Connection,
-    settings: &AppSettings,
-) -> Result<(), StorageError> {
+pub fn write_settings_in(conn: &Connection, settings: &AppSettings) -> Result<(), StorageError> {
     let payload = serde_json::to_string(settings)
         .map_err(|e| StorageError::SerializeFailed(e.to_string()))?;
     set_user_config_value_in(conn, "app_settings", &payload)
@@ -1587,7 +1634,7 @@ impl From<rusqlite::Error> for StorageError {
         Self::QueryFailed(error.to_string())
     }
 }
-fn create_icon_schema(conn: &Connection) -> Result<(), StorageError> {
+pub fn create_icon_schema(conn: &Connection) -> Result<(), StorageError> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS app_icon_index (
             platform TEXT NOT NULL,
@@ -1643,3 +1690,6 @@ fn rejected_history_delete_keeps_audio_and_discards_cleanup_intent() {
     db.delete_history_record(&id).unwrap();
     assert!(!file.exists());
 }
+
+#[cfg(test)]
+mod tests;

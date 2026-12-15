@@ -11,13 +11,11 @@ use std::{
 };
 use voicex_core::storage::{Database, get_user_config_value_in, set_user_config_value_in};
 pub(crate) use voicex_core::storage::{
-    StorageError, UNTRACKED_APP_KEY, ensure_column,
-    read_settings_for_update as read_settings_from_connection,
+    StorageError, UNTRACKED_APP_KEY, read_settings_for_update as read_settings_from_connection,
 };
 
-#[path = "../../../src-tauri/src/storage/recent_apps.rs"]
-mod recent_apps;
 pub(crate) use recent_apps::get_recent_target_apps_in;
+use voicex_core::storage::recent_apps;
 
 static BACKGROUND_DB: OnceLock<Mutex<Database>> = OnceLock::new();
 

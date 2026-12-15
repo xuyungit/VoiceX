@@ -13,7 +13,7 @@ pub struct LlmService {
 }
 
 pub use crate::llm::dictation::build_llm_config_from_settings;
-pub(crate) use crate::llm::dictation::CorrectionRequest;
+use crate::llm::dictation::CorrectionRequest;
 #[cfg(test)]
 use crate::llm::{LLMApiMode, LLMProviderType, ReasoningChoice};
 
@@ -37,12 +37,14 @@ pub struct LlmCorrectionResult {
     pub changed: bool,
 }
 
-impl<'a> CorrectionRequest<'a> {
-    pub(crate) fn new(settings: &'a AppSettings, text: &'a str, intent: ProcessingIntent) -> Self {
-        Self::with_history(settings, text, intent, |limit| {
-            HistoryService::new().get_recent_history(limit)
-        })
-    }
+pub(crate) fn correction_request<'a>(
+    settings: &'a AppSettings,
+    text: &'a str,
+    intent: ProcessingIntent,
+) -> CorrectionRequest<'a> {
+    CorrectionRequest::with_history(settings, text, intent, |limit| {
+        HistoryService::new().get_recent_history(limit)
+    })
 }
 
 impl LlmService {
@@ -63,7 +65,7 @@ impl LlmService {
             build_llm_config_from_settings(&self.settings),
             crate::llm::warm::session_client(),
         );
-        let request = CorrectionRequest::new(&self.settings, text, intent);
+        let request = correction_request(&self.settings, text, intent);
         let started_at = std::time::Instant::now();
         let input_chars = request.text.chars().count();
         let result = request.send(&client).await;

@@ -67,9 +67,9 @@ impl LLMClient {
     /// system has a proxy. Other hosts keep the platform proxy settings.
     pub fn http_builder(config: &LLMConfig) -> reqwest::ClientBuilder {
         let builder = Client::builder();
-        if reqwest::Url::parse(&config.base_url).is_ok_and(|url| {
-            matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
-        }) {
+        if reqwest::Url::parse(&config.base_url)
+            .is_ok_and(|url| matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")))
+        {
             builder.no_proxy()
         } else {
             builder
@@ -179,9 +179,7 @@ impl LLMClient {
                 self.correct_with_responses(system_prompt, user_message)
                     .await
             }
-            LLMApiMode::Gemini => {
-                self.correct_with_gemini(system_prompt, user_message).await
-            }
+            LLMApiMode::Gemini => self.correct_with_gemini(system_prompt, user_message).await,
         }
     }
 }
@@ -246,8 +244,13 @@ impl LLMClient {
         if responses_reply_truncated(&parsed) {
             return Err(LLMError::Truncated);
         }
-        let usage = parsed.usage.as_ref().map(responses_usage).unwrap_or_default();
-        let text = extract_responses_output(parsed.output.as_deref()).ok_or(LLMError::EmptyResponse)?;
+        let usage = parsed
+            .usage
+            .as_ref()
+            .map(responses_usage)
+            .unwrap_or_default();
+        let text =
+            extract_responses_output(parsed.output.as_deref()).ok_or(LLMError::EmptyResponse)?;
         Ok(LlmCompletion { text, usage })
     }
 
@@ -258,7 +261,11 @@ impl LLMClient {
     ) -> Result<LlmCompletion, LLMError> {
         let model = self.config.model_name.trim();
         let model = model.strip_prefix("models/").unwrap_or(model);
-        let url = format!("{}/{}:generateContent", gemini_models_url(&self.config.base_url), model);
+        let url = format!(
+            "{}/{}:generateContent",
+            gemini_models_url(&self.config.base_url),
+            model
+        );
 
         let payload = self.chat_payload(system_prompt, user_message);
         let bytes = self.send_json_request(&url, payload).await?;
@@ -483,7 +490,11 @@ fn parse_retry_after(
         return Some(std::time::Duration::from_secs(seconds));
     }
     let date = chrono::DateTime::parse_from_rfc2822(value).ok()?;
-    Some((date.with_timezone(&chrono::Utc) - now).to_std().unwrap_or_default())
+    Some(
+        (date.with_timezone(&chrono::Utc) - now)
+            .to_std()
+            .unwrap_or_default(),
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -652,9 +663,7 @@ fn anthropic_reply_text(parsed: AnthropicResponse) -> Result<String, LLMError> {
 /// Malformed text is a configuration error, not something to skip quietly.
 pub fn gemini_models_url(base_url: &str) -> String {
     let base_url = base_url.trim().trim_end_matches('/');
-    if base_url.ends_with("/v1beta")
-        || base_url.ends_with("/v1")
-        || base_url.ends_with("/v1alpha")
+    if base_url.ends_with("/v1beta") || base_url.ends_with("/v1") || base_url.ends_with("/v1alpha")
     {
         format!("{base_url}/models")
     } else {
@@ -662,7 +671,10 @@ pub fn gemini_models_url(base_url: &str) -> String {
     }
 }
 
-pub(crate) fn merge_extra_body(payload: &mut Value, extra_body: Option<&str>) -> Result<(), LLMError> {
+pub(crate) fn merge_extra_body(
+    payload: &mut Value,
+    extra_body: Option<&str>,
+) -> Result<(), LLMError> {
     let Some(raw) = extra_body.map(str::trim).filter(|raw| !raw.is_empty()) else {
         return Ok(());
     };
@@ -893,7 +905,8 @@ fn parse_responses_sse_with_usage(body: &str) -> Result<(Option<String>, LlmUsag
 
         if let Some(response) = event_json.get("response") {
             if let Some(usage_val) = response.get("usage") {
-                if let Ok(parsed_usage) = serde_json::from_value::<ResponsesUsage>(usage_val.clone())
+                if let Ok(parsed_usage) =
+                    serde_json::from_value::<ResponsesUsage>(usage_val.clone())
                 {
                     *usage = responses_usage(&parsed_usage);
                 }

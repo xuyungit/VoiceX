@@ -185,7 +185,7 @@ impl ActionBinding {
     /// refuse another.
     fn is_active_binding(&self, cfg: &HotkeyConfiguration) -> bool {
         self.is_enabled()
-            && cfg.overlaps(&HotkeyConfiguration::new(
+            && bindings_overlap(cfg, &HotkeyConfiguration::new(
                 self.key_code.load(Ordering::SeqCst),
                 self.modifiers.load(Ordering::SeqCst),
                 self.uses_fn.load(Ordering::SeqCst),
@@ -994,7 +994,7 @@ impl HotkeyManager {
         if !self.active_enabled.load(Ordering::SeqCst) {
             return false;
         }
-        cfg.overlaps(&HotkeyConfiguration::new(
+        bindings_overlap(cfg, &HotkeyConfiguration::new(
             self.active_key_code.load(Ordering::SeqCst),
             self.active_modifiers.load(Ordering::SeqCst),
             self.active_uses_fn.load(Ordering::SeqCst),

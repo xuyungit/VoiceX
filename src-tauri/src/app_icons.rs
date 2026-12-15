@@ -84,42 +84,8 @@ impl<'a> From<&'a ForegroundAppInfo> for SourceHints<'a> {
     }
 }
 
-pub(crate) fn create_schema(conn: &Connection) -> Result<(), StorageError> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS app_icon_index (
-            platform TEXT NOT NULL,
-            app_key TEXT NOT NULL,
-            app_name TEXT NOT NULL,
-            bundle_id TEXT,
-            executable_path TEXT,
-            app_user_model_id TEXT,
-            icon_file TEXT,
-            source_path TEXT,
-            source_mtime_secs INTEGER,
-            updated_at TEXT NOT NULL,
-            last_accessed_at TEXT NOT NULL DEFAULT '',
-            last_seen_at INTEGER,
-            PRIMARY KEY (platform, app_key)
-        );
-        CREATE INDEX IF NOT EXISTS app_icon_index_name_idx
-            ON app_icon_index(app_name COLLATE NOCASE);",
-    )
-    .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
-    storage::ensure_column(
-        conn,
-        "app_icon_index",
-        "last_accessed_at",
-        "TEXT NOT NULL DEFAULT ''",
-    )?;
-    storage::ensure_column(conn, "app_icon_index", "last_seen_at", "INTEGER")?;
-    storage::ensure_column(conn, "app_icon_index", "app_user_model_id", "TEXT")?;
-    conn.execute(
-        "UPDATE app_icon_index SET last_accessed_at = updated_at WHERE last_accessed_at = ''",
-        [],
-    )
-    .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
-    Ok(())
-}
+#[cfg(test)]
+pub(crate) use voicex_core::storage::create_icon_schema as create_schema;
 
 /// Initialize the on-disk icon cache directory (`<app_data_dir>/app_icons`)
 /// and schedule background cache eviction.

@@ -1,11 +1,11 @@
 use std::time::{Duration, Instant};
 
 use super::diff::{self, NetEdits};
-use super::platform::CompositionState;
 use super::range::{RangeError, RangeTracker, Snapshot};
+use super::CompositionState;
 
-pub(crate) const STABLE_FOR: Duration = Duration::from_millis(400);
-pub(super) const MAX_READS: usize = 120;
+pub const STABLE_FOR: Duration = Duration::from_millis(400);
+pub const MAX_READS: usize = 120;
 const MIN_REPLACED_GRAPHEMES: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,7 +190,7 @@ impl Observation {
     pub fn sample_read(
         &mut self,
         generation: u64,
-        snapshot: &super::platform::OwnedSnapshot,
+        snapshot: &super::OwnedSnapshot,
     ) -> Result<(), SampleError> {
         if generation != self.generation {
             return Err(SampleError::StaleGeneration);
@@ -201,7 +201,7 @@ impl Observation {
         {
             return Err(SampleError::OutOfOrder);
         }
-        if snapshot.composition == super::platform::CompositionState::Active {
+        if snapshot.composition == super::CompositionState::Active {
             self.unresolved_input();
             return Err(SampleError::CompositionActive);
         }
@@ -356,12 +356,8 @@ mod tests {
         )
     }
 
-    fn read(
-        text: &str,
-        at: Instant,
-        reset_detection: bool,
-    ) -> super::super::platform::OwnedSnapshot {
-        super::super::platform::OwnedSnapshot {
+    fn read(text: &str, at: Instant, reset_detection: bool) -> super::super::OwnedSnapshot {
+        super::super::OwnedSnapshot {
             target: 1,
             process_id: 1,
             text: text.into(),

@@ -21,7 +21,7 @@ if (args.has('--legacy-only') && args.has('--core-only')) throw Error('Choose on
 // transfer can preserve mtimes older than the last build on the receiving host.
 function stageInputs(dest) {
   const files = ['scripts/test-storage-compat.mjs', 'crates/voicex-core/Cargo.toml',
-    'crates/voicex-core/Cargo.lock', 'sync-protocol/Cargo.toml', 'src-tauri/src/tts/seed_model.rs']
+    'crates/voicex-core/Cargo.lock', 'sync-protocol/Cargo.toml']
   for (const dir of ['crates/voicex-core/src', 'crates/voicex-core/tests', 'sync-protocol/src', 'src/shared']) {
     for (const entry of readdirSync(join(root, dir), { recursive: true })) {
       if (/\.(rs|json)$/.test(entry)) files.push(dir + '/' + entry.replaceAll('\\', '/'))

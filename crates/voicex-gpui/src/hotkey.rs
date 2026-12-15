@@ -18,9 +18,7 @@ use std::{
     time::Instant,
 };
 
-#[path = "../../../src-tauri/src/hotkey/config.rs"]
-#[allow(dead_code)]
-mod config;
+use voicex_core::settings::hotkey as config;
 #[path = "../../../src-tauri/src/hotkey/keys.rs"]
 #[allow(dead_code)]
 mod keys;
@@ -31,6 +29,7 @@ mod menu_mask;
 #[path = "../../../src-tauri/src/hotkey/quartz.rs"]
 mod quartz;
 pub use config::HotkeyConfiguration as Binding;
+pub(crate) use keys::bindings_overlap;
 use keys::{HotkeySnapshot, ModifierState};
 
 #[derive(Clone)]

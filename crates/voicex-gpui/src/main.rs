@@ -20,8 +20,7 @@ mod general;
 mod hotkey;
 mod hud;
 mod inputs;
-#[path = "../../../src-tauri/src/logging/preview.rs"]
-mod logging;
+use voicex_core::logging;
 mod output;
 #[cfg(target_os = "macos")]
 mod permission_guide;
@@ -67,22 +66,19 @@ use asr::ogg_decoder;
 #[allow(dead_code)]
 #[path = "../../../src-tauri/src/services/asr_debug_service.rs"]
 pub(crate) mod asr_debug_service;
-#[path = "../../../src-tauri/src/gemini.rs"]
-mod gemini;
-#[path = "../../../src-tauri/src/work_gate.rs"]
-mod work_gate;
+use voicex_core::gemini;
+use voicex_core::work_gate;
 mod services {
     pub(crate) use crate::asr_debug_service;
 }
+#[path = "../../../src-tauri/src/sync_v2/machine.rs"]
+mod machine;
 mod platform;
 mod polish;
 #[allow(dead_code)]
 #[path = "../../../src-tauri/src/post_edit/mod.rs"]
 mod post_edit;
 mod post_edit_host;
-use voicex_core::sync_v2;
-#[path = "../../../src-tauri/src/sync_v2/machine.rs"]
-mod machine;
 mod reading;
 mod replay;
 #[path = "../../../src-tauri/src/selection/mod.rs"]

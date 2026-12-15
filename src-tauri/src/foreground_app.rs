@@ -16,39 +16,9 @@ pub struct ForegroundAppInfo {
     pub is_self: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct TextInjectionAppOverride {
-    pub platform: String,
-    pub app_name: String,
-    pub match_kind: String,
-    pub match_value: String,
-    pub mode: String,
-    /// Keep the injected text on the clipboard after pasting instead of
-    /// restoring the previous content. Only meaningful in pasteboard mode,
-    /// and only intended for targets that bridge the clipboard over a
-    /// variable-latency channel (e.g. remote-desktop clients), where a timed
-    /// restore can race the bridge and is not safe to perform. Defaults to
-    /// false: ordinary apps get the backup → paste → restore behavior.
-    #[serde(default)]
-    pub skip_clipboard_restore: bool,
-}
+pub use voicex_core::settings::TextInjectionAppOverride;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct RecentTargetApp {
-    pub platform: String,
-    pub app_name: String,
-    pub match_kind: String,
-    pub match_value: String,
-    pub display_name: Option<String>,
-    pub process_name: Option<String>,
-    pub bundle_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub app_user_model_id: Option<String>,
-    pub executable_path: Option<String>,
-    pub last_seen_at: String,
-}
+pub use voicex_core::storage::recent_apps::RecentTargetApp;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

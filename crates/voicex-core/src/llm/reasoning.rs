@@ -431,7 +431,10 @@ mod tests {
     #[test]
     fn a_blank_setting_asks_for_the_lowest() {
         assert_eq!(ReasoningChoice::from_setting(None), ReasoningChoice::Lowest);
-        assert_eq!(ReasoningChoice::from_setting(Some("  ")), ReasoningChoice::Lowest);
+        assert_eq!(
+            ReasoningChoice::from_setting(Some("  ")),
+            ReasoningChoice::Lowest
+        );
         assert_eq!(
             ReasoningChoice::from_setting(Some("server_default")),
             ReasoningChoice::ServerDefault
@@ -450,10 +453,17 @@ mod tests {
             "https://api.deepseek.com",
             "https://api.xiaomimimo.com/v1",
         ] {
-            assert_eq!(custom(base_url, "m"), Some(thinking_off.clone()), "{base_url}");
+            assert_eq!(
+                custom(base_url, "m"),
+                Some(thinking_off.clone()),
+                "{base_url}"
+            );
         }
         assert_eq!(
-            custom("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen3.8-flash"),
+            custom(
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                "qwen3.8-flash"
+            ),
             Some(fields(json!({ "enable_thinking": false })))
         );
         assert_eq!(
@@ -479,7 +489,8 @@ mod tests {
 
     #[test]
     fn openai_floor_follows_the_model_line() {
-        let openai = |model| lowest_knob(&LLMProviderType::Openai, "https://api.openai.com/v1", model);
+        let openai =
+            |model| lowest_knob(&LLMProviderType::Openai, "https://api.openai.com/v1", model);
         assert_eq!(openai("gpt-5.6-luna"), Some(LowestKnob::Effort("none")));
         assert_eq!(openai("gpt-5.4-mini"), Some(LowestKnob::Effort("none")));
         assert_eq!(openai("gpt-5-mini"), Some(LowestKnob::Effort("minimal")));
@@ -512,7 +523,13 @@ mod tests {
 
     #[test]
     fn anthropic_floor_follows_the_model() {
-        let anthropic = |model| lowest_knob(&LLMProviderType::Anthropic, "https://api.anthropic.com", model);
+        let anthropic = |model| {
+            lowest_knob(
+                &LLMProviderType::Anthropic,
+                "https://api.anthropic.com",
+                model,
+            )
+        };
         assert_eq!(
             anthropic("claude-haiku-5-5"),
             Some(fields(json!({ "thinking": { "type": "disabled" } })))
@@ -521,10 +538,19 @@ mod tests {
             anthropic("claude-sonnet-5-5"),
             Some(fields(json!({ "thinking": { "type": "between_tools" } })))
         );
-        assert_eq!(anthropic("claude-opus-5-5"), Some(LowestKnob::Effort("low")));
-        assert_eq!(anthropic("claude-fable-5-1"), Some(LowestKnob::Effort("low")));
+        assert_eq!(
+            anthropic("claude-opus-5-5"),
+            Some(LowestKnob::Effort("low"))
+        );
+        assert_eq!(
+            anthropic("claude-fable-5-1"),
+            Some(LowestKnob::Effort("low"))
+        );
         assert_eq!(anthropic("claude-opus-5"), Some(LowestKnob::Effort("low")));
-        assert_eq!(anthropic("claude-haiku-4-5-20251001"), Some(LowestKnob::NotNeeded));
+        assert_eq!(
+            anthropic("claude-haiku-4-5-20251001"),
+            Some(LowestKnob::NotNeeded)
+        );
         assert_eq!(anthropic("claude-opus-4-8"), Some(LowestKnob::NotNeeded));
         assert_eq!(anthropic("claude-sonnet-6"), None);
         assert_eq!(anthropic("glm-5.3"), None);
@@ -565,7 +591,11 @@ mod tests {
         assert_eq!(silent.source, ReasoningSource::Chosen);
     }
 
-    fn config(provider_type: LLMProviderType, base_url: &str, reasoning: ReasoningChoice) -> LLMConfig {
+    fn config(
+        provider_type: LLMProviderType,
+        base_url: &str,
+        reasoning: ReasoningChoice,
+    ) -> LLMConfig {
         LLMConfig {
             provider_type,
             base_url: base_url.to_string(),
@@ -613,7 +643,10 @@ mod tests {
 
         responses.reasoning = ReasoningChoice::Effort("high".to_string());
         let chosen = plan(&responses);
-        assert_eq!(Value::Object(chosen.fields), json!({ "reasoning": { "effort": "high" } }));
+        assert_eq!(
+            Value::Object(chosen.fields),
+            json!({ "reasoning": { "effort": "high" } })
+        );
         assert_eq!(chosen.source, ReasoningSource::Chosen);
     }
 
@@ -625,7 +658,10 @@ mod tests {
             ReasoningChoice::Lowest,
         );
         let qwen = plan(&qwen_cfg);
-        assert_eq!(Value::Object(qwen.fields), json!({ "enable_thinking": false }));
+        assert_eq!(
+            Value::Object(qwen.fields),
+            json!({ "enable_thinking": false })
+        );
         assert_eq!(qwen.source, ReasoningSource::Lowest);
 
         qwen_cfg.reasoning = ReasoningChoice::ServerDefault;

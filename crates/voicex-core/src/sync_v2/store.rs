@@ -985,10 +985,9 @@ pub fn ensure_legacy_edit_seeded_tx(
     Ok(true)
 }
 
-#[cfg(feature = "sync-v2")]
-#[path = "legacy_edits.rs"]
+#[cfg(any(feature = "sync-v2", test))]
 mod legacy_edits;
-#[cfg(feature = "sync-v2")]
+#[cfg(any(feature = "sync-v2", test))]
 pub use legacy_edits::{import_existing_edits_tx, seed_all_legacy_local_edits_tx};
 
 fn project_resolved_edits_to_history_tx(
@@ -2297,3 +2296,6 @@ pub fn get_overview_devices_in(
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
 }
+
+#[cfg(test)]
+mod tests;

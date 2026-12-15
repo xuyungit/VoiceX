@@ -26,11 +26,11 @@ pub struct LlmProviderProbeResult {
     pub reasoning_applied: String,
 }
 
-pub(crate) fn duration_ms(duration: Duration) -> u64 {
+pub fn duration_ms(duration: Duration) -> u64 {
     duration.as_millis().min(u64::MAX as u128) as u64
 }
 
-pub(crate) fn generation_rate(tokens: Option<u32>, elapsed: Duration) -> Option<f64> {
+pub fn generation_rate(tokens: Option<u32>, elapsed: Duration) -> Option<f64> {
     let tokens = tokens.filter(|&n| n > 0)?;
     if elapsed.is_zero() {
         return None;

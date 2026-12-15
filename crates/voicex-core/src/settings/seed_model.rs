@@ -40,7 +40,7 @@ impl SeedTtsModel {
     // /docs/doubao-voice/voice-list-3-0-1 (3.0) on docs.volcengine.com.
     pub fn speakers(self) -> &'static [[&'static str; 3]] {
         static CATALOG: LazyLock<HashMap<SeedTtsModel, Vec<[&str; 3]>>> = LazyLock::new(|| {
-            serde_json::from_str(include_str!("../../../src/shared/volcTtsVoices.json"))
+            serde_json::from_str(include_str!("../../../../src/shared/volcTtsVoices.json"))
                 .expect("bundled Seed-TTS voices must be valid")
         });
         &CATALOG[&self]

@@ -68,7 +68,7 @@ fn history_filter(
     (sql, values)
 }
 
-pub(crate) fn search_history_in(
+pub fn search_history_in(
     conn: &Connection,
     limit: u32,
     offset: u32,

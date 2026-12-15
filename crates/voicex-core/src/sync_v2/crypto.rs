@@ -295,9 +295,9 @@ pub fn encode_sync_invite(invite: &SyncInvite) -> Result<String, CryptoError> {
 
 pub fn decode_sync_invite(input: &str) -> Result<SyncInvite, CryptoError> {
     let compact: String = input.chars().filter(|c| !c.is_whitespace()).collect();
-    let body = compact.strip_prefix(INVITE_PREFIX).ok_or_else(|| {
-        CryptoError::InvalidInvite(format!("expected prefix {INVITE_PREFIX}..."))
-    })?;
+    let body = compact
+        .strip_prefix(INVITE_PREFIX)
+        .ok_or_else(|| CryptoError::InvalidInvite(format!("expected prefix {INVITE_PREFIX}...")))?;
     let bytes = BASE64_URL
         .decode(body)
         .map_err(|e| CryptoError::InvalidInvite(format!("invalid base64: {e}")))?;

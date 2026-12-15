@@ -1,24 +1,13 @@
-//! VoiceX Sync v2 core modules (pure logic, crypto, merge, scope, and future
-//! storage/transport/engine integration).
-
-#[path = "../../../crates/voicex-core/src/sync_v2/background.rs"]
-pub mod background;
-#[path = "../../../crates/voicex-core/src/sync_v2/controls.rs"]
-pub mod controls;
+//! Tauri owns scheduling and native device identification.
 pub mod credentials;
-pub mod crypto;
-#[path = "../../../crates/voicex-core/src/sync_v2/cycle.rs"]
-mod cycle;
-#[path = "../../../crates/voicex-core/src/sync_v2/edit_resolution.rs"]
-mod edit_resolution;
-#[path = "../../../crates/voicex-core/src/sync_v2/outbox.rs"]
-mod outbox;
 pub mod engine;
-pub mod hlc;
-pub mod knowledge;
-pub mod merge;
-pub mod payloads;
-pub mod scope;
-mod stats_baseline;
-pub mod store;
-pub mod transport;
+mod machine;
+pub use voicex_core::sync_v2::{
+    background, controls, crypto, hlc, knowledge, merge, payloads, scope, store, transport,
+};
+
+pub(crate) fn self_host_transport(
+    server_url: &str,
+) -> Result<transport::SelfHostTransport, transport::TransportError> {
+    transport::SelfHostTransport::new(server_url, env!("CARGO_PKG_VERSION"))
+}

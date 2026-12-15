@@ -24,8 +24,8 @@ use crate::sync_v2::store::{
     ack_sync_scope_version_tx, active_space_in, apply_remote_history_op_tx,
     apply_remote_stats_daily_month_tx, apply_remote_stats_totals_tx,
     build_local_daily_month_shard_in, build_local_totals_shard_in, bump_local_stats_shard_tx,
-    get_overview_devices_in, import_existing_edits_tx, seed_all_legacy_local_edits_tx,
-    upsert_sync_space_tx, OverviewDeviceSyncInfo, SyncSpaceRecord,
+    import_existing_edits_tx, seed_all_legacy_local_edits_tx, upsert_sync_space_tx,
+    SyncSpaceRecord,
 };
 use crate::sync_v2::transport::{SyncTransport, TransportError};
 
@@ -48,27 +48,6 @@ pub enum SyncEngineError {
     Transport(#[from] TransportError),
     #[error("{0}")]
     InvalidState(String),
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncV2StatusSnapshot {
-    pub configured: bool,
-    pub space_id: Option<String>,
-    pub server_url: Option<String>,
-    pub account_id: Option<String>,
-    pub device_id: String,
-    pub device_name: String,
-    pub status: String,
-    pub last_error: Option<String>,
-    pub last_sync_at: Option<String>,
-    pub scope_history: bool,
-    pub scope_edits: bool,
-    pub scope_sync_pending: bool,
-    pub pending_ops_count: i64,
-    pub pending_stats_count: i64,
-    pub has_credentials: bool,
-    pub devices: Vec<OverviewDeviceSyncInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -99,10 +78,7 @@ pub struct SyncCycleSummary {
     pub knowledge_pulled: usize,
 }
 
-pub(crate) fn device_name_in(
-    conn: &Connection,
-    space: &SyncSpaceRecord,
-) -> Result<String, StorageError> {
+pub fn device_name_in(conn: &Connection, space: &SyncSpaceRecord) -> Result<String, StorageError> {
     let name: Option<String> = conn
         .query_row(
             "SELECT device_name FROM sync_devices WHERE space_id = ?1 AND device_id = ?2",
@@ -128,10 +104,6 @@ fn current_platform_name() -> &'static str {
     {
         "linux"
     }
-}
-
-fn app_version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
 }
 
 /// The sync API borrows a synchronous connection through a unit-returning
@@ -201,7 +173,7 @@ where
             device_id: device_id.trim().to_string(),
             device_name: device_name.trim().to_string(),
             platform: current_platform_name().to_string(),
-            app_version: app_version().to_string(),
+            app_version: transport.app_version().to_string(),
             installation_proof: Some(proof),
             previous_device_token,
         })
@@ -255,7 +227,7 @@ where
                 knowledge_scopes: Some(grants),
                 device_name: device_name.trim().to_string(),
                 platform: current_platform_name().to_string(),
-                app_version: app_version().to_string(),
+                app_version: transport.app_version().to_string(),
                 allow_stats: true,
                 allow_history: scope_history,
                 allow_edits: effective_edits,
@@ -302,7 +274,7 @@ where
                 dev_id_owned,
                 device_name_clean,
                 current_platform_name(),
-                app_version(),
+                transport.app_version(),
                 now
             ],
         )?;
@@ -442,7 +414,7 @@ where
 }
 
 /// Run one complete push + pull synchronization cycle for the active sync space.
-pub(super) async fn sync_once<F, T>(
+pub async fn sync_once_with_cleanup<F, T>(
     with_conn: F,
     creds: &CredentialStore,
     transport: &T,
@@ -660,7 +632,7 @@ where
                     knowledge_scopes: Some(knowledge_scopes),
                     device_name,
                     platform: current_platform_name().to_string(),
-                    app_version: app_version().to_string(),
+                    app_version: transport.app_version().to_string(),
                     allow_stats: true,
                     allow_history: space.scope_history,
                     allow_edits: effective_edits,
@@ -1278,82 +1250,3 @@ pub fn resolve_edit_conflict_in(
 }
 
 pub use super::edit_resolution::resolve_edit_conflict_with_parents_in;
-
-pub fn get_status_snapshot_in(
-    conn: &Connection,
-    creds: &CredentialStore,
-    device_id: &str,
-) -> Result<SyncV2StatusSnapshot, StorageError> {
-    let space = active_space_in(conn)?;
-    let Some(space) = space else {
-        return Ok(SyncV2StatusSnapshot {
-            configured: false,
-            space_id: None,
-            server_url: None,
-            account_id: None,
-            device_id: device_id.to_string(),
-            device_name: String::new(),
-            status: "disabled".to_string(),
-            last_error: None,
-            last_sync_at: None,
-            scope_history: false,
-            scope_edits: false,
-            scope_sync_pending: false,
-            pending_ops_count: 0,
-            pending_stats_count: 0,
-            has_credentials: false,
-            devices: vec![],
-        });
-    };
-
-    let pending_ops_count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM sync_outbox_ops o WHERE o.space_id = ?1 AND
-               (o.op_type != 'knowledge.change' OR EXISTS (SELECT 1 FROM knowledge_scope k
-                WHERE k.space=o.space_id AND k.domain=o.domain AND k.enabled=1))",
-        params![space.space_id],
-        |r| r.get(0),
-    )?;
-    let pending_stats_count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM sync_stats_shards
-             WHERE space_id = ?1 AND device_id = ?2 AND local_revision > acked_revision",
-        params![space.space_id, space.device_id],
-        |r| r.get(0),
-    )?;
-
-    let devices = if space.scope_config().enabled {
-        get_overview_devices_in(conn, device_id)?
-    } else {
-        vec![]
-    };
-    let device_name = devices
-        .iter()
-        .find(|d| d.is_local)
-        .map(|d| d.device_name.clone())
-        .filter(|n| !n.trim().is_empty())
-        .unwrap_or_default();
-
-    let has_credentials = creds
-        .get(&space.space_id)
-        .map(|opt| opt.is_some())
-        .unwrap_or(false);
-    let scope_sync_pending = space.scope_version > space.acked_scope_version;
-
-    Ok(SyncV2StatusSnapshot {
-        configured: true,
-        space_id: Some(space.space_id),
-        server_url: Some(space.server_url),
-        account_id: Some(space.account_id),
-        device_id: space.device_id,
-        device_name,
-        status: space.status,
-        last_error: space.last_error,
-        last_sync_at: space.last_sync_at,
-        scope_history: space.scope_history,
-        scope_edits: space.scope_edits,
-        scope_sync_pending,
-        pending_ops_count,
-        pending_stats_count,
-        has_credentials,
-        devices,
-    })
-}

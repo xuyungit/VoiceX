@@ -135,7 +135,10 @@ impl RangeTracker {
     pub fn from_post_anchored(after: &Snapshot<'_>, injected: &str) -> Result<Self, RangeError> {
         check_size(after.text)?;
         check_size(injected)?;
-        let selection = after.selection_utf16.as_ref().ok_or(RangeError::Ambiguous)?;
+        let selection = after
+            .selection_utf16
+            .as_ref()
+            .ok_or(RangeError::Ambiguous)?;
         if selection.start != selection.end {
             return Err(RangeError::Ambiguous);
         }
@@ -491,17 +494,17 @@ mod tests {
         let tail_edit =
             RangeTracker::from_before_after(&snap("", 0..0), &snap("支座返利", 4..4), "支座返利")
                 .unwrap();
-        assert_eq!(
-            tail_edit.slice(&snap("支座反力。", 5..5)),
-            Ok("支座反力。")
-        );
+        assert_eq!(tail_edit.slice(&snap("支座反力。", 5..5)), Ok("支座反力。"));
         assert_eq!(
             tail_edit.slice(&snap("支座反力继续写", 7..7)),
             Err(RangeError::Ambiguous)
         );
-        let punctuated =
-            RangeTracker::from_before_after(&snap("", 0..0), &snap("今天开会。", 5..5), "今天开会。")
-                .unwrap();
+        let punctuated = RangeTracker::from_before_after(
+            &snap("", 0..0),
+            &snap("今天开会。", 5..5),
+            "今天开会。",
+        )
+        .unwrap();
         assert_eq!(
             punctuated.slice(&snap("今天开会，我们讨论", 9..9)),
             Err(RangeError::Ambiguous)

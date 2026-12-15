@@ -44,6 +44,8 @@ pub enum TransportError {
 }
 
 pub trait SyncTransport: Send + Sync {
+    /// The desktop version advertised to peers, independent of the Core crate version.
+    fn app_version(&self) -> &str;
     fn server_url(&self) -> &str;
 
     fn check_server_url(&self, expected: &str) -> Result<(), TransportError> {
@@ -96,17 +98,19 @@ pub trait SyncTransport: Send + Sync {
 #[derive(Clone)]
 pub struct SelfHostTransport {
     base_url: String,
+    app_version: &'static str,
     client: reqwest::Client,
     sse_client: reqwest::Client,
 }
 
 impl SelfHostTransport {
-    pub fn new(server_url: &str) -> Result<Self, TransportError> {
-        Self::with_client_builder(server_url, reqwest::Client::builder)
+    pub fn new(server_url: &str, app_version: &'static str) -> Result<Self, TransportError> {
+        Self::with_client_builder(server_url, app_version, reqwest::Client::builder)
     }
 
     pub fn with_client_builder(
         server_url: &str,
+        app_version: &'static str,
         build_client: impl Fn() -> reqwest::ClientBuilder,
     ) -> Result<Self, TransportError> {
         let base_url = server_url.trim().trim_end_matches('/').to_string();
@@ -124,6 +128,7 @@ impl SelfHostTransport {
             .map_err(|e| TransportError::Network(e.to_string()))?;
         Ok(Self {
             base_url,
+            app_version,
             client,
             sse_client,
         })
@@ -217,7 +222,10 @@ async fn parse_error_response(resp: reqwest::Response) -> TransportError {
     }
 
     let message = if body.trim().is_empty() {
-        status.canonical_reason().unwrap_or("request failed").to_string()
+        status
+            .canonical_reason()
+            .unwrap_or("request failed")
+            .to_string()
     } else {
         body
     };
@@ -236,6 +244,10 @@ async fn parse_error_response(resp: reqwest::Response) -> TransportError {
 }
 
 impl SyncTransport for SelfHostTransport {
+    fn app_version(&self) -> &str {
+        self.app_version
+    }
+
     fn server_url(&self) -> &str {
         &self.base_url
     }

@@ -5,9 +5,12 @@
 //! `history_record.edited_text` (final version), so the two history views
 //! cannot disagree and an entry lives exactly as long as its dictation.
 use crate::storage::{self, StorageError};
-use chrono::{SecondsFormat, Utc};
+use chrono::{Duration, SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+// Tombstones only need to outlive observers still running for a deleted
+// entry; writes older than this are rejected so expired tombstones are safe.
+const TOMBSTONE_DAYS: i64 = 30;
 const SETTINGS_KEY: &str = "post_edit_settings";
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -171,15 +174,37 @@ pub fn set_final_text_with_parents(
     text: &str,
     expected_parent_edit_ids: Option<Vec<String>>,
 ) -> Result<FinalText, StorageError> {
+    let policy = read_policy(conn)?;
+    commit_final_text(conn, source_id, text, expected_parent_edit_ids, policy.mode)
+}
+
+pub fn read_policy(conn: &Connection) -> Result<Settings, StorageError> {
+    Ok(storage::get_user_config_value_in(conn, SETTINGS_KEY)?
+        .map(|s| serde_json::from_str(&s).map_err(json))
+        .transpose()?
+        .unwrap_or_default())
+}
+
+pub fn save_policy(conn: &Connection, settings: &Settings) -> Result<(), StorageError> {
+    storage::set_user_config_value_in(
+        conn,
+        SETTINGS_KEY,
+        &serde_json::to_string(settings).map_err(json)?,
+    )
+}
+
+/// Desktop hosts pass the policy held under their capture lock.
+pub fn commit_final_text(
+    conn: &Connection,
+    source_id: &str,
+    text: &str,
+    expected_parent_edit_ids: Option<Vec<String>>,
+    mode: Mode,
+) -> Result<FinalText, StorageError> {
     if text.trim().is_empty() {
         return Err(StorageError::InvalidInput("text is empty".into()));
     }
-
-    let policy: Settings = storage::get_user_config_value_in(conn, SETTINGS_KEY)?
-        .map(|s| serde_json::from_str(&s).map_err(json))
-        .transpose()?
-        .unwrap_or_default();
-    let records_enabled = policy.mode == Mode::Records;
+    let records_enabled = mode == Mode::Records;
     let now = Utc::now();
     let tx = conn.unchecked_transaction()?;
     let result = apply_final_text(&tx, source_id, text, records_enabled, now)?;
@@ -294,7 +319,7 @@ fn apply_final_text(
             }
         }
     };
-    let counts = super::diff::analyze(&output, text).ok();
+    let counts = crate::post_edit::diff::analyze(&output, text).ok();
     record.source = Source::Manual;
     record.complete = true;
     record.stable = true;
@@ -355,3 +380,196 @@ fn delete_comparison(
     }
     Ok(())
 }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListedRecord {
+    #[serde(flatten)]
+    pub record: Record,
+    pub active_edit_id: Option<String>,
+    pub target_app_platform: Option<String>,
+    pub target_app_key: Option<String>,
+}
+
+/// Entries follow their dictation's retention (deleted with it), so only
+/// tombstones expire here.
+pub fn cleanup(conn: &Connection) -> Result<(), StorageError> {
+    let cutoff = timestamp(Utc::now() - Duration::days(TOMBSTONE_DAYS));
+    conn.execute(
+        "DELETE FROM post_edit_deleted WHERE timestamp < ?1",
+        [&cutoff],
+    )?;
+    Ok(())
+}
+
+/// Stores an observed edit and makes it the dictation's final text. Requires
+/// the dictation row, with the observed text as its output, and skips
+/// dictations the user already edited by hand.
+pub fn insert(conn: &Connection, record: &Record) -> Result<bool, StorageError> {
+    if record.source != Source::Observed
+        || !record.stable
+        || (record.complete && record.has_newer_unconfirmed_input)
+        || record.composition == CompositionState::Active
+        || record.original_text == record.edited_text
+        || record.timestamp < timestamp(Utc::now() - Duration::days(TOMBSTONE_DAYS))
+    {
+        return Ok(false);
+    }
+    let payload = metadata(record)?;
+    // A superseded injection of the same dictation typed different text; its
+    // edit does not apply to the output the dictation kept.
+    let count = conn.execute(
+        "INSERT INTO post_edit_record(id,source_id,timestamp,payload)
+         SELECT ?1,?2,?3,?4 WHERE NOT EXISTS (
+            SELECT 1 FROM post_edit_deleted WHERE (kind='record' AND id=?1) OR (kind='source' AND id=?2)
+         ) AND NOT EXISTS (
+            SELECT 1 FROM history_edit_versions WHERE record_id=?2 AND edit_kind IN ('manual', 'manual_restore')
+         ) AND EXISTS (
+            SELECT 1 FROM history_record WHERE id=?2 AND text=?5
+                AND (edit_source IS NULL OR edit_source='observed')
+         ) ON CONFLICT(source_id) DO UPDATE SET
+            id=excluded.id, timestamp=excluded.timestamp, payload=excluded.payload
+            WHERE excluded.timestamp > post_edit_record.timestamp AND post_edit_record.manual = 0",
+        params![record.id, record.record_id, record.timestamp, payload, record.original_text],
+    )?;
+    if count > 0 {
+        conn.execute(
+            "UPDATE history_record SET edited_text=?2, edit_source='observed', edited_at=?3 WHERE id=?1",
+            params![record.record_id, record.edited_text, record.last_observed_at],
+        )?;
+    }
+    Ok(count > 0)
+}
+
+pub fn list_in(
+    conn: &Connection,
+    limit: u32,
+    offset: u32,
+) -> Result<Vec<ListedRecord>, StorageError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT p.payload, h.text, h.edited_text, h.target_app_platform, h.target_app_key, h.active_edit_id
+             FROM post_edit_record p
+             JOIN history_record h ON h.id = p.source_id
+             WHERE h.edited_text IS NOT NULL
+             ORDER BY p.timestamp DESC, p.id DESC LIMIT ?1 OFFSET ?2",
+        )?;
+    let rows = stmt.query_map(params![limit.clamp(1, 100), offset], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            r.get(4)?,
+            r.get(5)?,
+        ))
+    })?;
+    rows.map(|row| {
+        let (payload, original, edited, target_app_platform, target_app_key, active_edit_id) = row?;
+        let mut record: Record = serde_json::from_str(&payload).map_err(json)?;
+        record.original_text = original;
+        record.edited_text = edited;
+        Ok(ListedRecord {
+            record,
+            active_edit_id,
+            target_app_platform,
+            target_app_key,
+        })
+    })
+    .collect()
+}
+
+fn discard_edit(
+    conn: &Connection,
+    id: &str,
+    source: Option<&str>,
+) -> Result<Option<String>, StorageError> {
+    let source = match source {
+        Some(source) => Some(source.to_string()),
+        None => conn
+            .query_row(
+                "SELECT source_id FROM post_edit_record WHERE id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?,
+    };
+    if let Some(source) = &source {
+        conn.execute(
+            "UPDATE history_record SET edited_text=NULL, edit_source=NULL, edited_at=NULL WHERE id=?1",
+            [source],
+        )?;
+    }
+    delete_comparison(conn, id, source.as_deref())?;
+    Ok(source)
+}
+
+/// The isolated Lab keeps observed edits local. The original host uses
+/// the active space's sharing scope. Both persist the same edit version.
+#[derive(Clone, Copy)]
+pub enum ObservedEditScope {
+    DeviceOnly,
+    FollowSyncSettings,
+}
+
+pub fn save_observation(
+    conn: &Connection,
+    record: &Record,
+    scope: ObservedEditScope,
+) -> Result<bool, StorageError> {
+    use crate::sync_v2::store::{on_device_edit_tx, on_local_edit_applied_tx};
+    let on_observed_edit_tx = match scope {
+        ObservedEditScope::DeviceOnly => on_device_edit_tx,
+        ObservedEditScope::FollowSyncSettings => on_local_edit_applied_tx,
+    };
+    let tx = conn.unchecked_transaction()?;
+    cleanup(&tx)?;
+    let inserted = insert(&tx, record)?;
+    if inserted {
+        let meta = crate::sync_v2::payloads::EditMetadataPayload {
+            complete: record.complete,
+            end_reason: Some(record.end_reason.clone()),
+            insertions: record.insertions,
+            deletions: record.deletions,
+            substitutions: record.substitutions,
+        };
+        on_observed_edit_tx(
+            &tx,
+            &record.record_id,
+            &record.id,
+            voicex_sync_protocol::EditKind::Observed,
+            Some(&record.edited_text),
+            &record.last_observed_at,
+            Some(meta),
+        )?;
+    }
+    tx.commit()?;
+    Ok(inserted)
+}
+
+pub fn delete_record_in(
+    conn: &Connection,
+    id: &str,
+    source: Option<&str>,
+) -> Result<Option<String>, StorageError> {
+    let tx = conn.unchecked_transaction()?;
+    let source = discard_edit(&tx, id, source)?;
+    if let Some(ref source_id) = source {
+        let edit_id = uuid::Uuid::new_v4().to_string();
+        let edited_at = timestamp(Utc::now());
+        crate::sync_v2::store::on_local_edit_applied_tx(
+            &tx,
+            source_id,
+            &edit_id,
+            voicex_sync_protocol::EditKind::ManualRestore,
+            None,
+            &edited_at,
+            None,
+        )?;
+    }
+    tx.commit()?;
+    Ok(source)
+}
+
+#[cfg(test)]
+mod tests;

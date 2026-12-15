@@ -1,43 +1,26 @@
-//! Optional correction pipeline. Both hosts compile the original protocol code.
+//! Correction and model protocols shared by both desktop clients.
 use crate::settings::{AppSettings, CustomLlmEndpoint, ReplacementRule};
 
-#[path = "../../../../src-tauri/src/llm/catalog.rs"]
-mod catalog;
-#[path = "../../../../src-tauri/src/llm/client.rs"]
-#[allow(
-    dead_code,
-    reason = "Some retry and document rendering APIs are only used by the original host."
-)]
+pub mod catalog;
 mod client;
-#[path = "../../../../src-tauri/src/llm/config.rs"]
-pub(crate) mod config;
-#[path = "../../../../src-tauri/src/llm/dictation.rs"]
-mod dictation;
-#[path = "../../../../src-tauri/src/services/post_processing_service.rs"]
-#[allow(
-    dead_code,
-    reason = "Dictation uses the precompiled variant of the shared processor."
-)]
-mod post_processing;
-#[path = "../../../../src-tauri/src/llm/probe.rs"]
-mod probe;
-#[path = "../../../../src-tauri/src/llm/provider.rs"]
+mod config;
+pub mod dictation;
+pub mod post_processing;
+pub mod probe;
 mod provider;
-#[path = "../../../../src-tauri/src/llm/reasoning.rs"]
-mod reasoning;
-#[path = "../../../../src-tauri/src/llm/timeout.rs"]
+pub mod provider_test;
+pub mod reasoning;
 mod timeout;
 
-#[path = "../../../../src-tauri/src/llm/provider_test.rs"]
-mod provider_test;
 pub use catalog::list_llm_models;
-use client::{anthropic_api_url, gemini_models_url, PromptBuildOptions, ANTHROPIC_VERSION};
-pub use config::{default_gemini_base_url, LLMApiMode, LLMConfig, LLMProviderType};
-pub use config::{is_official_gemini_base_url, is_official_openai_base_url};
+use client::{anthropic_api_url, ANTHROPIC_VERSION};
+pub use client::{gemini_models_url, LlmUsage, PromptBuildOptions};
+pub use config::*;
 pub use dictation::{
     active_custom_endpoint, build_llm_config_for_key, build_llm_config_from_settings,
     settings_for_llm_key, validate_llm_provider_key, LLM_PROVIDER_FOLLOW,
 };
+pub use provider::{create_provider, create_provider_for_config, LLMProvider, Message};
 pub use provider_test::{
     probe_provider, probe_provider_with_error, LlmProviderProbeResult, ProbeError,
 };

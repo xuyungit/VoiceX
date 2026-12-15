@@ -106,10 +106,9 @@ impl Write for DiagnosticWriter {
     }
 }
 
-mod preview;
-pub use preview::preview;
+pub use voicex_core::logging::preview;
 #[cfg(test)]
-use preview::PREVIEW_CHARS;
+use voicex_core::logging::PREVIEW_CHARS;
 
 #[cfg(test)]
 mod tests {

@@ -13,7 +13,7 @@ Only the two hotkey fields are extracted, through sqlite's json_extract — the
 settings row also holds API keys, and nothing here ever selects the row itself.
 
 Storage format is "keyCode|modifiers|usesFn"; the key code space is laid out at
-the top of src-tauri/src/hotkey/config.rs. Special keys are stored as their
+the top of crates/voicex-core/src/settings/hotkey.rs. Special keys are stored as their
 macOS virtual keycode, which is what CGEvent wants. Letters are stored as ASCII
 and digits as tagged ASCII (0x100 | '0'..'9'), so both are mapped back to their
 ANSI keycode. Modifier-only and Fn bindings are refused: cgevent_key.py presses

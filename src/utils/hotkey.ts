@@ -11,7 +11,7 @@ const MAC_KEY_TAG = 0x10000;
 const macKeyNames: Record<number, string> = macHotkeyNames;
 
 // With no saved dictation hotkey the backend listens for its default,
-// HotkeyConfiguration::default_primary in src-tauri/src/hotkey/config.rs:
+// HotkeyConfiguration::default_primary in crates/voicex-core/src/settings/hotkey.rs:
 // Right Command on macOS, Ctrl + Alt + Win + Space elsewhere.
 // A Rust test there pins these storage strings.
 export const DEFAULT_DICTATION_HOTKEY = isMacOS ? '54|0|0' : '49|6400|0';
@@ -71,7 +71,7 @@ function keyName(code: number): string {
   if (code === 56) return 'Shift';
   if (code >= 65 && code <= 90) return String.fromCharCode(code);
   // Digits are tagged ASCII: plain 48..57 belongs to the special keys above
-  // (the key code space is laid out in src-tauri/src/hotkey/config.rs).
+  // (the key code space is laid out in crates/voicex-core/src/settings/hotkey.rs).
   const digit = code - DIGIT_KEY_CODE_TAG;
   if (digit >= 48 && digit <= 57) return String.fromCharCode(digit);
   if (isMacOS && macKeyNames[code]) return macKeyNames[code];

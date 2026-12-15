@@ -779,8 +779,7 @@ mod tests {
     }
 }
 
-#[path = "../../../../src-tauri/src/audio/wav.rs"]
-pub(crate) mod wav;
+pub(crate) use voicex_core::wav;
 
 pub fn write_temp_wav(rate: u32, channels: u16, pcm: &[u8]) -> Result<std::path::PathBuf, String> {
     use std::io::Write;
