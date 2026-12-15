@@ -2,3 +2,6 @@
 # local builds leave a new set of .rcgu.o files beside the linked binary.
 [target.'cfg(target_os = "macos")']
 rustflags = ["-Csplit-debuginfo=packed"]
+
+[alias]
+xtask = "run --quiet --locked --manifest-path crates/voicex-xtask/Cargo.toml --"

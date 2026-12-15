@@ -2,11 +2,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { prepareRuntime, runtimeFiles } from './prepare-local.mjs'
+import { runtimeFiles } from './prepare-local.mjs'
 
 const project = fileURLToPath(new URL('../', import.meta.url))
 const target = resolve(project, process.env.CARGO_TARGET_DIR || 'target')
@@ -24,18 +24,17 @@ const app = join(output, bundle)
 const exe = mac ? 'Contents/MacOS/voicex-gpui' : 'voicex-gpui.exe'
 const runtime = mac ? 'Contents/Resources/transcribe-cpp' : 'transcribe-cpp'
 const archive = join(output, name + '.zip')
+run('cargo', ['xtask', 'lab', '--build-only'], { cwd: resolve(project, '..', '..') })
+cpSync(join(target, bundle), app, { recursive: true })
 const expected = [exe, ...runtimeFiles().map(f => runtime + '/' + f)]
 if (mac) {
-  run('/bin/bash', ['scripts/package-mac.sh', app])
   expected.push('Contents/Info.plist', 'Contents/_CodeSignature/CodeResources',
-    'Contents/Resources/icon.icns', 'Contents/MacOS/qwen-asr')
+    'Contents/Resources/icon.icns', 'Contents/MacOS/qwen-asr', 'Contents/Resources/THIRD_PARTY_LICENSES')
 } else {
-  run('cargo', ['build', '--release', '--locked', '--offline', '--bin', 'voicex-gpui'])
-  mkdirSync(app)
-  copyFileSync(join(target, 'release', exe), join(app, exe))
-  const { stageWindowsVcRuntime } = await import('../../../scripts/prepare-windows-vc-runtime.mjs')
-  expected.push(...stageWindowsVcRuntime(app))
-  prepareRuntime(join(app, runtime))
+  expected.push('THIRD_PARTY_LICENSES', 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')
+  for (const dll of ['msvcp140_1.dll', 'msvcp140_2.dll']) {
+    if (existsSync(join(app, dll))) expected.push(dll)
+  }
 }
 
 function inventory(dir, prefix = '') {

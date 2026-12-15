@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQyOTkyOUYyODYwMDI2QjAKUldTd0pnQ0c4aW1aMHQ3OTcvQ3hLT2dEY3Y4WmswRGlLZmtrTmFqTEhVRncvYng3Ylp1REFOd0kK";
+const PUBLIC_KEY: &str = include_str!("../../../../src/shared/updater.pub");
 const TOKEN: &str = "x-voicex-install-token";
 const MAX_METADATA: usize = 2 * 1024 * 1024;
 pub(super) const MAX_PACKAGE: usize = 512 * 1024 * 1024;
@@ -282,7 +282,7 @@ impl<'a> Service<'a> {
 }
 
 fn decode(value: &str) -> Result<String, Failure> {
-    let raw = STANDARD.decode(value).map_err(|_| Failure::Signature)?;
+    let raw = STANDARD.decode(value.trim()).map_err(|_| Failure::Signature)?;
     String::from_utf8(raw).map_err(|_| Failure::Signature)
 }
 

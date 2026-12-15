@@ -1,0 +1,157 @@
+use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use minisign::{KeyAlgorithm, KeyPair, PublicKey, SecretKeyBox};
+use serde_json::{Value, json};
+
+const PUBLIC_KEY: &str = include_str!("../../../src/shared/updater.pub");
+pub const REPO: &str = "xuyungit/VoiceX";
+
+fn decode(value: &str) -> Result<String> {
+    Ok(String::from_utf8(STANDARD.decode(value.trim())?)?)
+}
+
+fn credential(var: &str, file: &str) -> Result<String> {
+    if let Ok(s) = env::var(var) {
+        return Ok(s);
+    }
+    let home = env::var("HOME").with_context(|| format!("set {var}"))?;
+    Ok(
+        fs::read_to_string(Path::new(&home).join(".tauri").join(file))?
+            .trim_end_matches(['\r', '\n'])
+            .to_owned(),
+    )
+}
+
+fn official_key() -> Result<KeyPair> {
+    let encoded = credential("TAURI_SIGNING_PRIVATE_KEY", "voicex-updater.key")?;
+    let password = credential(
+        "TAURI_SIGNING_PRIVATE_KEY_PASSWORD",
+        "voicex-updater.password",
+    )?;
+    let sk = SecretKeyBox::from_string(&decode(&encoded)?)?.into_secret_key(Some(password))?;
+    let pk = PublicKey::from_secret_key(&sk)?;
+    ensure!(
+        pk == PublicKey::from_box(minisign::PublicKeyBox::from_string(&decode(PUBLIC_KEY)?)?)?,
+        "wrong updater signing key"
+    );
+    Ok(KeyPair { pk, sk })
+}
+
+fn names(v: &Version, windows: bool) -> ([&'static str; 2], String) {
+    if windows {
+        (
+            ["windows-x86_64", "windows-x86_64-nsis"],
+            format!("VoiceX_{v}_x64-setup.exe"),
+        )
+    } else {
+        (
+            ["darwin-aarch64", "darwin-aarch64-app"],
+            format!("VoiceX_{v}_aarch64.app.tar.gz"),
+        )
+    }
+}
+
+pub fn filename(v: &Version) -> String {
+    names(v, cfg!(windows)).1
+}
+
+fn url(v: &Version, file: &str, official: bool) -> String {
+    if official {
+        format!("https://github.com/{REPO}/releases/download/v{v}/{file}")
+    } else {
+        format!("https://example.invalid/{file}")
+    }
+}
+
+pub fn sign(dir: &Path, v: &Version, official: bool, notes: &str) -> Result<()> {
+    let key = if official {
+        official_key()?
+    } else {
+        let key = KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519)?;
+        fs::write(
+            dir.join("test.pub"),
+            STANDARD.encode(key.pk.to_box()?.to_bytes()),
+        )?;
+        key
+    };
+    let (platforms, name) = names(v, cfg!(windows));
+    let now = chrono::Utc::now();
+    let comment = format!("timestamp:{}\tfile:{name}\tversion:{v}", now.timestamp());
+    let sig = minisign::sign(
+        Some(&key.pk),
+        &key.sk,
+        fs::File::open(dir.join(&name))?,
+        Some(&comment),
+        None,
+    )?;
+    let encoded = STANDARD.encode(sig.to_bytes());
+    fs::write(dir.join(format!("{name}.sig")), &encoded)?;
+    let entry = json!({"signature":encoded,"url":url(v,&name,official)});
+    let mut manifest =
+        json!({"version":v.to_string(),"notes":notes,"pub_date":now.to_rfc3339(),"platforms":{}});
+    for platform in platforms {
+        manifest["platforms"][platform] = entry.clone();
+    }
+    fs::write(
+        dir.join("latest.json"),
+        serde_json::to_vec_pretty(&manifest)?,
+    )?;
+    verify_directory(dir, v, official)
+}
+
+pub fn verify_directory(dir: &Path, v: &Version, official: bool) -> Result<()> {
+    let key = if official {
+        PUBLIC_KEY.to_owned()
+    } else {
+        fs::read_to_string(dir.join("test.pub"))?
+    };
+    let pk = minisign_verify::PublicKey::decode(&decode(&key)?)?;
+    let manifest: Value = serde_json::from_slice(&fs::read(dir.join("latest.json"))?)?;
+    ensure!(
+        manifest["version"] == v.to_string(),
+        "wrong manifest version"
+    );
+    let (platforms, file) = names(v, cfg!(windows));
+    let encoded = fs::read_to_string(dir.join(format!("{file}.sig")))?;
+    for platform in platforms {
+        let entry = &manifest["platforms"][platform];
+        ensure!(
+            entry["url"] == url(v, &file, official) && entry["signature"] == encoded,
+            "invalid manifest entry for {platform}"
+        );
+    }
+    let sig = minisign_verify::Signature::decode(&decode(&encoded)?)?;
+    pk.verify(&fs::read(dir.join(&file))?, &sig, true)?;
+    ensure!(
+        sig.trusted_comment()
+            .ends_with(&format!("\tfile:{file}\tversion:{v}")),
+        "wrong artifact or version"
+    );
+    println!("Verified {file}");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn updater_rejects_changed_payload_or_alias() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        let v = Version::new(1, 2, 3);
+        let file = dir.join(filename(&v));
+        fs::write(&file, b"fixture")?;
+        sign(dir, &v, false, "test")?;
+        assert!(verify_directory(dir, &v, true).is_err());
+        fs::write(&file, b"tampered")?;
+        assert!(verify_directory(dir, &v, false).is_err());
+        fs::write(&file, b"fixture")?;
+        let path = dir.join("latest.json");
+        let mut manifest: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        manifest["platforms"][names(&v, cfg!(windows)).0[1]] = Value::Null;
+        fs::write(path, serde_json::to_vec(&manifest)?)?;
+        assert!(verify_directory(dir, &v, false).is_err());
+        Ok(())
+    }
+}

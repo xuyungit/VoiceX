@@ -24,7 +24,7 @@ pub fn validate_args(args: &[String]) -> anyhow::Result<()> {
         if cfg!(debug_assertions) {
             anyhow::ensure!(
                 std::env::var_os("VOICEX_DATA_DIR").is_none_or(|v| v.is_empty()),
-                "VOICEX_DATA_DIR is set. Use pnpm gpui lab for isolated development."
+                "VOICEX_DATA_DIR is set. Use cargo xtask lab for isolated development."
             );
         }
     }

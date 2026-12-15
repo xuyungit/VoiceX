@@ -21,7 +21,7 @@
     "test:integration:downloads": "pnpm test:desktop --features download-integration-tests download_integration:: && cargo test --manifest-path src-tauri/Cargo.toml --features download-integration-tests --lib download_integration::",
     "check": "pnpm build && pnpm test:unit && pnpm check:rust && pnpm test:rust && pnpm test:core && pnpm test:desktop",
     "preview": "vite preview",
-    "gpui": "node scripts/gpui.mjs",
+    "gpui": "cargo xtask",
     "tauri": "node scripts/tauri.mjs",
     "mac:setup-signing": "bash ./scripts/setup-macos-local-signing.sh",
     "mac:build-local": "bash ./scripts/build-macos-local-release.sh",

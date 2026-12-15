@@ -202,10 +202,10 @@ The built-in feature does things VoiceX does not: word-by-word highlighting, and
 
 ```bash
 # Use Edge online speech directly, without an LLM
-cargo run --manifest-path src-tauri/Cargo.toml --bin voicex-tts -- notes.md --tts edge --no-llm
+cargo run --manifest-path crates/voicex-gpui/Cargo.toml --bin voicex-tts -- notes.md --tts edge --no-llm
 
 # Translate to English with the configured reading LLM and save the prepared text
-cargo run --manifest-path src-tauri/Cargo.toml --bin voicex-tts -- notes.md --translate --to en --save-text notes.en.txt -o notes.en.mp3
+cargo run --manifest-path crates/voicex-gpui/Cargo.toml --bin voicex-tts -- notes.md --translate --to en --save-text notes.en.txt -o notes.en.mp3
 ```
 
 The output defaults to the input filename plus `.mp3` (such as `notes.md.mp3`); see `--help` for all options. If the desktop app uses the system voice, export uses Edge instead. DeepSeek does not yet support MP3 export; select another engine with `--tts`. The target file is replaced only after synthesis succeeds, so a failed export keeps any existing file.

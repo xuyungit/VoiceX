@@ -17,6 +17,7 @@ concurrency:
 
 jobs:
   frontend:
+    if: github.ref != 'refs/heads/feat/gpui' || github.event_name != 'push'
     name: Frontend build & checks
     runs-on: ubuntu-latest
     steps:
@@ -42,6 +43,7 @@ jobs:
         run: pnpm test:unit
 
   rust:
+    if: github.ref != 'refs/heads/feat/gpui' || github.event_name != 'push'
     name: Rust checks & tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
@@ -118,8 +120,13 @@ jobs:
         with:
           workspaces: |
             crates/voicex-gpui
+            crates/voicex-core
+            crates/voicex-desktop
             crates/voicex-sync-lab
-      - name: Run GPUI and settings tests
-        run: cargo test --locked --manifest-path crates/voicex-gpui/Cargo.toml --bin voicex-gpui --features settings-ui-tests
-      - name: Run isolated two-device sync
-        run: cargo test --locked --manifest-path crates/voicex-sync-lab/Cargo.toml --test loopback
+            crates/voicex-xtask
+      - name: Check native desktop dependencies
+        run: cargo xtask check
+      - name: Run offline tests
+        run: cargo xtask test
+      - name: Run desktop integrations and isolated two-device sync
+        run: cargo xtask integration
