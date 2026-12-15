@@ -1523,6 +1523,11 @@ pub fn apply_remote_stats_daily_month_tx(
     space_id: &str,
     payload: &StatsDailyMonthPayload,
 ) -> Result<bool, StorageError> {
+    if !payload.valid_dates() {
+        return Err(StorageError::InvalidInput(
+            "Invalid daily statistics shard date".into(),
+        ));
+    }
     let shard_key = format!("daily:{}", payload.month);
     let current_rev: i64 = conn
         .query_row(
@@ -1807,48 +1812,15 @@ pub fn apply_remote_history_op_tx(
     }
 }
 
-/// Remove local audio files queued by remote delete tombstones (S8).
+/// Remove local audio files queued by local or remote deletion (S8).
 /// Files that cannot be removed right now remain queued for retry on later cycles.
 pub(crate) fn flush_pending_audio_deletes_in(
     conn: &Connection,
     root: &std::path::Path,
 ) -> Result<usize, StorageError> {
-    let paths: Vec<String> = {
-        let mut stmt =
-            conn.prepare("SELECT path FROM sync_pending_audio_deletes ORDER BY created_at ASC")?;
-        let rows = stmt
-            .query_map([], |r| r.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        rows
-    };
-
-    let mut deleted = 0usize;
-    for path in paths {
-        crate::storage::check_recording_path(root, &path)?;
-        match std::fs::remove_file(&path) {
-            Ok(()) => {
-                conn.execute(
-                    "DELETE FROM sync_pending_audio_deletes WHERE path = ?1",
-                    params![path],
-                )?;
-                deleted += 1;
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                conn.execute(
-                    "DELETE FROM sync_pending_audio_deletes WHERE path = ?1",
-                    params![path],
-                )?;
-            }
-            Err(err) => {
-                log::warn!(
-                    "Deferred audio cleanup failed for {} (will retry): {}",
-                    path,
-                    err
-                );
-            }
-        }
-    }
-    Ok(deleted)
+    crate::storage::audio_delete::flush(conn, |path| {
+        crate::storage::check_recording_path(root, path)
+    })
 }
 
 /// Return recoverable concurrent manual edit alternatives for a history record.

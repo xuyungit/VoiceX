@@ -169,3 +169,42 @@ pub struct StatsDailyMonthPayload {
     pub app_rows: Vec<DailyAppStatPayload>,
     pub model_rows: Vec<DailyModelStatPayload>,
 }
+
+impl StatsDailyMonthPayload {
+    /// Only a canonical month may select rows for replacement. Every incoming
+    /// row must belong to this same shard, even if its key is otherwise valid.
+    pub fn valid_dates(&self) -> bool {
+        let valid = |day: &str| {
+            day.len() == 10
+                && day.starts_with(&self.month)
+                && day.as_bytes()[7] == b'-'
+                && day
+                    .parse::<chrono::NaiveDate>()
+                    .is_ok_and(|d| d.to_string() == day)
+        };
+        self.month.len() == 7
+            && valid(&format!("{}-01", self.month))
+            && self.app_rows.iter().all(|r| valid(&r.local_date))
+            && self.model_rows.iter().all(|r| valid(&r.local_date))
+    }
+}
+
+#[test]
+fn daily_shard_keys_are_canonical_calendar_months() {
+    let valid = |month: &str| {
+        StatsDailyMonthPayload {
+            schema: PAYLOAD_SCHEMA_V1,
+            device_id: "fixture".into(),
+            month: month.into(),
+            revision: 1,
+            updated_at: String::new(),
+            app_rows: vec![],
+            model_rows: vec![],
+        }
+        .valid_dates()
+    };
+    assert!(valid("2026-09"));
+    for bad in ["%", "2026-0_", "2026-13", "2026-2", "2026-02-01"] {
+        assert!(!valid(bad));
+    }
+}

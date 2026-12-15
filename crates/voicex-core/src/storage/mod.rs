@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+pub(crate) mod audio_delete;
 mod diff;
 mod history_query;
 pub use history_query::HistoryRecordType;
@@ -101,6 +102,7 @@ impl Database {
         let path = dir.join("voicex.db");
         let mut conn =
             Connection::open(path).map_err(|e| StorageError::ConnectionFailed(e.to_string()))?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         // Explicit transactions on this connection read before writing. In WAL mode
         // a concurrent sync commit would make that snapshot impossible to upgrade.
         // Reserve the writer at BEGIN, while normal history readers stay concurrent.
@@ -281,12 +283,13 @@ impl Database {
     }
 
     pub fn delete_history_record(&self, id: &str) -> Result<(), StorageError> {
-        if let Some(path) = self.audio_path(id)? {
-            remove_audio_file_if_needed(&self.recordings, &path)?;
-        }
         let tx = self.conn.unchecked_transaction()?;
+        audio_delete::enqueue(&tx, id, |path| check_recording_path(&self.recordings, path))?;
         delete_history_record_in(&tx, id, true)?;
         tx.commit()?;
+        if let Err(err) = self.flush_pending_audio_deletes() {
+            log::warn!("History deleted, audio cleanup pending: {err}");
+        }
         Ok(())
     }
 
@@ -331,9 +334,10 @@ pub struct RetentionPlan<'a> {
 impl RetentionPlan<'_> {
     pub fn execute(self) -> Result<(), StorageError> {
         for batch in self.candidates.chunks(8) {
-            let ready = prune_recordings(&self.db.recordings, batch);
+            let ready = eligible_recordings(&self.db.recordings, batch);
             if !ready.is_empty() {
                 apply_retention_batch(&self.db.conn, &ready)?;
+                self.db.flush_pending_audio_deletes()?;
             }
         }
         Ok(())
@@ -876,22 +880,6 @@ fn is_link(m: &std::fs::Metadata) -> bool {
     m.is_symlink()
 }
 
-fn remove_audio_file_if_needed(root: &Path, path: &str) -> Result<(), StorageError> {
-    if path.trim().is_empty() {
-        return Ok(());
-    }
-
-    check_recording_path(root, path)?;
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(StorageError::FileOpFailed(format!(
-            "Failed to delete audio file {}: {}",
-            path, err
-        ))),
-    }
-}
-
 fn seed_device_usage_stats_if_missing_conn(
     conn: &Connection,
     device_id: &str,
@@ -1013,16 +1001,20 @@ fn retention_candidates(
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn prune_recordings<'a>(
+fn eligible_recordings<'a>(
     root: &Path,
     batch: &'a [RetentionCandidate],
 ) -> Vec<&'a RetentionCandidate> {
     batch
         .iter()
         .filter(|row| {
-            if let Some(path) = &row.audio_path {
-                if let Err(err) = remove_audio_file_if_needed(root, path) {
-                    log::warn!("Failed to prune recording id={}: {}", row.id, err);
+            if let Some(path) = row.audio_path.as_deref().filter(|p| !p.trim().is_empty()) {
+                if let Err(err) = check_recording_path(root, path) {
+                    log::warn!("Cannot validate recording id={}: {}", row.id, err);
+                    return false;
+                }
+                if std::path::Path::new(path).is_dir() {
+                    log::warn!("Expected a recording file for id={}", row.id);
                     return false;
                 }
             }
@@ -1036,8 +1028,8 @@ fn apply_retention_batch(
     rows: &[&RetentionCandidate],
 ) -> Result<(), StorageError> {
     let tx = conn.unchecked_transaction()?;
-    // File removal happens without the DB mutex. Only modify the exact
-    // snapshot we pruned, including NULL paths and the ASR failure state.
+    // Only change a matching snapshot. If a clip has since been replaced,
+    // the post-commit cleanup checks for remaining references to the old path.
     {
         let mut matches = tx.prepare_cached(
             "SELECT 1 FROM history_record
@@ -1048,6 +1040,9 @@ fn apply_retention_batch(
              WHERE id = ?1 AND timestamp = ?2 AND audio_path IS ?3 AND error_code IS ?4",
         )?;
         for row in rows {
+            if let Some(path) = row.audio_path.as_deref().filter(|p| !p.trim().is_empty()) {
+                audio_delete::enqueue_path(&tx, path)?;
+            }
             let snapshot = params![row.id, row.timestamp, row.audio_path, row.error_code];
             if !row.purge_row {
                 clear.execute(snapshot)?;
@@ -1627,4 +1622,24 @@ fn create_icon_schema(conn: &Connection) -> Result<(), StorageError> {
     )
     .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
     Ok(())
+}
+
+#[test]
+fn rejected_history_delete_keeps_audio_and_discards_cleanup_intent() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Database::open(root.path()).unwrap();
+    std::fs::create_dir(db.recordings_dir()).unwrap();
+    let file = db.recordings_dir().join("dictation.ogg");
+    std::fs::write(&file, b"test").unwrap();
+    let mut row = crate::local_asr::dictation_record("test".into(), 500, "fixture".into());
+    row.audio_path = Some(file.to_string_lossy().into_owned());
+    let id = row.id.clone();
+    db.persist_record(row).unwrap();
+    db.conn.execute_batch("CREATE TRIGGER deny_delete BEFORE DELETE ON history_record BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+    assert!(db.delete_history_record(&id).is_err());
+    assert!(db.history_record(&id).is_ok() && file.is_file());
+    assert_eq!(db.flush_pending_audio_deletes().unwrap(), 0);
+    db.conn.execute_batch("DROP TRIGGER deny_delete").unwrap();
+    db.delete_history_record(&id).unwrap();
+    assert!(!file.exists());
 }

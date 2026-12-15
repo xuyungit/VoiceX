@@ -124,3 +124,8 @@ fn check_replay(count: usize) {
     assert_eq!(count, 2);
     eprintln!("KNOWN legacy callback reports 2 confirmations for 0 removed rows");
 }
+
+// Frozen v0.23.0 removed the file before the failing transaction.
+fn check_failed_retention(path: &Path) {
+    assert!(!path.exists());
+}

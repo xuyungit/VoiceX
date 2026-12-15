@@ -940,7 +940,7 @@ fn audio_case(db: &Database, scenario: &str, step: &str) {
                 audio("blocked");
                 c.execute_batch("CREATE TRIGGER reject_retention BEFORE DELETE ON history_record BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
                 assert!(db.cleanup_history_retention(30, 90).is_err());
-                assert!(!location("blocked").exists());
+                super::check_failed_retention(&location("blocked"));
                 assert!(row(db, "blocked").unwrap().edited_text.as_deref() == Some("final"));
                 c.execute_batch("DROP TRIGGER reject_retention").unwrap();
             }

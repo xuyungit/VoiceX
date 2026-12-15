@@ -669,16 +669,14 @@ pub fn history_audio_path(id: &str) -> Result<Option<String>, StorageError> {
 }
 
 pub fn delete_history_record(id: &str) -> Result<(), StorageError> {
-    let audio_path = history_audio_path(id)?;
-
-    if let Some(path) = audio_path.as_deref() {
-        remove_audio_file_if_needed(path)?;
-    }
-
     with_db(|conn| {
         let tx = conn.unchecked_transaction()?;
+        super::audio_delete::enqueue(&tx, id, |_| Ok(()))?;
         delete_history_record_in(&tx, id, true)?;
         tx.commit()?;
+        if let Err(err) = crate::sync_v2::store::flush_pending_audio_deletes_in(conn) {
+            log::warn!("History deleted, audio cleanup pending: {err}");
+        }
         Ok(())
     })?;
     crate::post_edit::records::changed();
@@ -699,21 +697,6 @@ fn delete_history_record_in(
         log::warn!("History delete: record not found id={}", id);
     }
     Ok(())
-}
-
-fn remove_audio_file_if_needed(path: &str) -> Result<(), StorageError> {
-    if path.trim().is_empty() {
-        return Ok(());
-    }
-
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(StorageError::FileOpFailed(format!(
-            "Failed to delete audio file {}: {}",
-            path, err
-        ))),
-    }
 }
 
 fn seed_device_usage_stats_if_missing_conn(
@@ -848,13 +831,13 @@ fn retention_candidates(
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn prune_recordings(batch: &[RetentionCandidate]) -> Vec<&RetentionCandidate> {
+fn eligible_recordings(batch: &[RetentionCandidate]) -> Vec<&RetentionCandidate> {
     batch
         .iter()
         .filter(|row| {
-            if let Some(path) = &row.audio_path {
-                if let Err(err) = remove_audio_file_if_needed(path) {
-                    log::warn!("Failed to prune recording id={}: {}", row.id, err);
+            if let Some(path) = row.audio_path.as_deref().filter(|p| !p.trim().is_empty()) {
+                if std::path::Path::new(path).is_dir() {
+                    log::warn!("Expected a recording file for id={}", row.id);
                     return false;
                 }
             }
@@ -869,8 +852,8 @@ fn apply_retention_batch(
 ) -> Result<bool, StorageError> {
     let tx = conn.unchecked_transaction()?;
     let mut deleted = false;
-    // File removal happens without the DB mutex. Only modify the exact
-    // snapshot we pruned, including NULL paths and the ASR failure state.
+    // Only change a matching snapshot. If a clip has since been replaced,
+    // the post-commit cleanup checks for remaining references to the old path.
     {
         let mut matches = tx.prepare_cached(
             "SELECT 1 FROM history_record
@@ -881,6 +864,9 @@ fn apply_retention_batch(
              WHERE id = ?1 AND timestamp = ?2 AND audio_path IS ?3 AND error_code IS ?4",
         )?;
         for row in rows {
+            if let Some(path) = row.audio_path.as_deref().filter(|p| !p.trim().is_empty()) {
+                super::audio_delete::enqueue_path(&tx, path)?;
+            }
             let snapshot = params![row.id, row.timestamp, row.audio_path, row.error_code];
             if !row.purge_row {
                 clear.execute(snapshot)?;
@@ -891,10 +877,11 @@ fn apply_retention_batch(
         }
     }
     tx.commit()?;
+    crate::sync_v2::store::flush_pending_audio_deletes_in(conn)?;
     Ok(deleted)
 }
 
-/// Apply local retention without holding the writer across filesystem I/O.
+/// Apply local retention in small batches, deleting files only after commit.
 pub fn cleanup_history_retention(
     text_retention_days: u32,
     audio_retention_days: u32,
@@ -915,7 +902,7 @@ pub fn cleanup_history_retention(
     let mut result = Ok(());
     const BATCH_SIZE: usize = 8;
     for batch in candidates.chunks(BATCH_SIZE) {
-        let ready = prune_recordings(batch);
+        let ready = eligible_recordings(batch);
         if ready.is_empty() {
             continue;
         }
@@ -2311,7 +2298,7 @@ mod tests {
         assert_eq!(candidates(audio_cutoff, text).len(), 5);
         let batch = candidates(text, audio_cutoff);
         assert_eq!(batch.len(), 4);
-        assert!(apply_retention_batch(&conn, &prune_recordings(&batch)).unwrap());
+        assert!(apply_retention_batch(&conn, &eligible_recordings(&batch)).unwrap());
         assert!(!old.exists() && !audio.exists());
         let mut stmt = conn
             .prepare("SELECT id, audio_path IS NULL FROM history_record ORDER BY id")
@@ -2353,7 +2340,7 @@ mod tests {
             [replacement.to_str().unwrap()],
         )
         .unwrap();
-        let ready = prune_recordings(&batch);
+        let ready = eligible_recordings(&batch);
         assert_eq!(ready.len(), 3);
         assert!(!apply_retention_batch(&conn, &ready).unwrap());
         assert_eq!(std::fs::read(&replacement).unwrap(), b"new");
@@ -2372,7 +2359,7 @@ mod tests {
         .unwrap();
         std::fs::remove_dir(&blocked).unwrap();
         std::fs::write(&blocked, b"retry").unwrap();
-        assert!(apply_retention_batch(&conn, &prune_recordings(&pending())).unwrap());
+        assert!(apply_retention_batch(&conn, &eligible_recordings(&pending())).unwrap());
         assert!(!blocked.exists());
         assert!(pending().is_empty());
     }
@@ -2402,7 +2389,7 @@ mod tests {
         ).unwrap();
         let cleanup = || {
             let rows = retention_candidates(&conn, Some("9999"), None).unwrap();
-            apply_retention_batch(&conn, &prune_recordings(&rows))
+            apply_retention_batch(&conn, &eligible_recordings(&rows))
         };
         let counts = || -> (i64, i64, i64, i64, i64, i64) {
             conn.query_row(
@@ -2414,10 +2401,11 @@ mod tests {
             ).unwrap()
         };
         assert!(cleanup().is_err());
-        assert!(!file.exists());
+        assert!(file.is_file());
         assert_eq!(counts(), (1, 1, 1, 0, 0, 0));
         conn.execute_batch("DROP TRIGGER reject_delete").unwrap();
         assert!(cleanup().unwrap());
+        assert!(!file.exists());
         assert_eq!(counts(), (0, 0, 0, 1, 0, 0));
         assert_eq!(recording_totals(&conn), totals);
         assert_eq!(usage(), baseline);

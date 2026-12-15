@@ -42,3 +42,7 @@ use sync_v2::device;
 fn check_replay(count: usize) {
     assert_eq!(count, 0, "replayed confirmations must not be counted again");
 }
+
+fn check_failed_retention(path: &std::path::Path) {
+    assert!(path.is_file(), "rollback must preserve the recording");
+}
