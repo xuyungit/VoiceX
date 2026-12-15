@@ -1,10 +1,9 @@
 #[cfg(target_os = "macos")]
 use crate::i18n::tr;
 #[cfg(target_os = "macos")]
-#[path = "../../../src-tauri/src/hotkey/permissions.rs"]
-mod permissions;
-#[cfg(target_os = "macos")]
 pub use permissions::HotkeyPermissionStatus;
+#[cfg(target_os = "macos")]
+use voicex_desktop::hotkey::permissions;
 
 use crate::tts::reading::ReadKind;
 use crate::{Bus, Event, trace};
@@ -18,19 +17,15 @@ use std::{
     time::Instant,
 };
 
-use voicex_core::settings::hotkey as config;
-#[path = "../../../src-tauri/src/hotkey/keys.rs"]
-#[allow(dead_code)]
-mod keys;
-#[cfg(windows)]
-#[path = "../../../src-tauri/src/hotkey/menu_mask.rs"]
-mod menu_mask;
-#[cfg(target_os = "macos")]
-#[path = "../../../src-tauri/src/hotkey/quartz.rs"]
-mod quartz;
 pub use config::HotkeyConfiguration as Binding;
 pub(crate) use keys::bindings_overlap;
 use keys::{HotkeySnapshot, ModifierState};
+use voicex_core::settings::hotkey as config;
+use voicex_desktop::hotkey::keys;
+#[cfg(windows)]
+use voicex_desktop::hotkey::menu_mask;
+#[cfg(target_os = "macos")]
+use voicex_desktop::hotkey::quartz;
 
 #[derive(Clone)]
 pub struct Hotkey {

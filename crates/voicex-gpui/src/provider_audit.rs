@@ -335,7 +335,9 @@ async fn language_models() {
 #[tokio::test]
 #[ignore = "billable: synthetic speech with saved Lab voices"]
 async fn cloud_reading() {
-    use crate::tts::{self, aliyun, controller, decode, piece::RENDER_SAMPLE_RATE, volcengine};
+    use crate::tts::{
+        self, aliyun, decode, piece::RENDER_SAMPLE_RATE, voice as controller, volcengine,
+    };
     use voicex_core::settings::SeedTtsModel;
     let mut s = settings();
     s.aliyun_tts_instruction.clear();

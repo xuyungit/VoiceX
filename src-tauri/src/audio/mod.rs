@@ -4,17 +4,16 @@
 //! muting the system output while it records.
 
 mod capture;
-mod chunker;
-pub mod cue;
-mod device;
-mod input;
-mod opus;
-pub mod output_mute;
-mod recording_meter;
-pub(crate) mod resample;
+use voicex_desktop::audio::chunker;
+pub use voicex_desktop::audio::cue;
+use voicex_desktop::audio::device;
+use voicex_desktop::audio::input;
+use voicex_desktop::audio::opus;
+pub use voicex_desktop::audio::output_mute;
+use voicex_desktop::audio::recording_meter;
 pub(crate) use voicex_core::wav;
 #[cfg(any(target_os = "windows", test))]
-mod windows_input;
+use voicex_desktop::audio::windows_input;
 
 use std::{path::PathBuf, sync::Mutex};
 

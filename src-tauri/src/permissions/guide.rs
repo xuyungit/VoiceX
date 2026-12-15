@@ -12,8 +12,7 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
-#[path = "guide_native.rs"]
-mod native;
+use voicex_desktop::permissions::guide_native as native;
 use native::{app_path, origin, system_settings_frame, Rect, DRAG_ICON, HEIGHT, WIDTH};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, LogicalPosition, Manager, WebviewUrl, WebviewWindowBuilder};

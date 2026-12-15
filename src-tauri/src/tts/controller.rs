@@ -27,7 +27,7 @@ use crate::services::history_service::{HistoryService, HISTORY_MODE_TRANSLATE_RE
 use crate::services::hud_service::{HudPresentation, HudService, ReadingPhase};
 use crate::services::llm_service::settings_for_llm_key;
 
-mod voice;
+use voicex_desktop::tts::voice;
 use voice::{apply_translate_voice_override, is_cloud_provider};
 pub use voice::{
     provider_voice_slot, translate_voice_key, voice_request, PROVIDER_ALIYUN, PROVIDER_AZURE,
@@ -139,7 +139,7 @@ impl TtsController {
         #[cfg(target_os = "macos")]
         {
             let backend: Arc<dyn TtsBackend> =
-                Arc::new(super::mac_system::MacSystemBackend::new(app.clone()));
+                Arc::new(super::mac_system::MacSystemBackend::new(crate::input_host::main_thread(&app)));
             if let Ok(mut slot) = self.inner.system.lock() {
                 *slot = Some(backend);
             }
@@ -800,7 +800,7 @@ impl TtsController {
             .name("voicex-tts-read".to_string())
             .spawn(move || {
                 let result = plan.run(
-                    app.clone(),
+                    crate::input_host::main_thread(&app),
                     target,
                     &token,
                     backend.as_ref(),

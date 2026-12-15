@@ -149,6 +149,10 @@ impl Database {
         &self.recordings
     }
 
+    pub fn into_connection(self) -> Connection {
+        self.conn
+    }
+
     pub fn connection(&self) -> &Connection {
         &self.conn
     }

@@ -2,48 +2,40 @@
 //!
 //! This is the main library module that exports all functionality to Tauri.
 
-pub mod app_icons;
+pub use voicex_desktop::app_icons;
 pub mod asr;
 pub mod audio;
-pub mod autostart;
-#[cfg(windows)]
+pub use voicex_desktop::autostart;
 const AUTOSTART_VALUE_NAME: &str = "VoiceX";
 pub mod commands;
-pub mod foreground_app;
-use voicex_core::gemini;
+pub use voicex_desktop::foreground_app;
 pub mod hotkey;
 pub mod hud;
-pub mod i18n;
-pub mod injector;
+pub use voicex_desktop::i18n;
+pub use voicex_desktop::injector;
 mod input_host;
 pub mod llm;
 mod logging;
+#[cfg(all(test, target_os = "macos"))]
+mod mac_modifiers_test;
 #[cfg(target_os = "macos")]
-mod mac_ax;
-#[cfg(any(target_os = "macos", test))]
-mod mac_main_thread;
-#[cfg(target_os = "macos")]
-mod mac_modifiers;
-#[cfg(target_os = "macos")]
-mod mac_pasteboard;
-mod network;
+use voicex_desktop::mac_modifiers;
+use voicex_desktop::network;
 pub mod permissions;
-pub mod post_edit;
+pub use voicex_desktop::post_edit;
 mod post_edit_host;
-pub mod selection;
+pub use voicex_desktop::selection;
 pub mod services;
 pub mod session;
 pub mod state;
 pub mod storage;
 pub mod sync_v2;
 pub mod tray;
-mod tray_menu;
+use voicex_desktop::tray_menu;
 pub mod tts;
 pub use voicex_core::ui_locale;
 pub mod updater;
 use voicex_core::work_gate;
-#[cfg(any(target_os = "windows", test))]
-mod win_clipboard;
 
 use crate::audio::AudioService;
 use crate::commands::settings::AppSettings;
@@ -133,6 +125,7 @@ pub(crate) fn debug_data_dir_override() -> Option<std::path::PathBuf> {
 
 /// Initialize the application state and services
 pub fn init_app(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    voicex_desktop::runtime::use_host(tauri::async_runtime::handle().inner().clone());
     logging::init(&app.path().app_log_dir()?)?;
     log::info!("VoiceX starting...");
 
@@ -144,8 +137,7 @@ pub fn init_app(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         app.path().app_data_dir()?
     };
     std::fs::create_dir_all(&app_data_dir)?;
-    asr::managed_models::ManagedModels::init(app.handle())?;
-    asr::transcribe_models::TranscribeModels::init(app.handle())?;
+    asr::init_models(app.handle())?;
 
     let db_path = app_data_dir.join("voicex.db");
     log::info!("Database path: {:?}", db_path);
@@ -155,7 +147,7 @@ pub fn init_app(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     if let Err(err) = app_icons::init(&app_data_dir) {
         log::warn!("Application icons are unavailable: {err}");
     }
-    post_edit::records::init(app.handle())?;
+    post_edit_host::init(app.handle())?;
     let handle = app.handle().clone();
     audio::output_mute::init(move |status| {
         use tauri::Emitter;
@@ -282,7 +274,9 @@ pub fn init_app(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     if persisted_settings.tts_summary_enabled {
         manager.set_summary_selection_config(
-            persisted_settings.tts_summary_hotkey_config.as_deref()
+            persisted_settings
+                .tts_summary_hotkey_config
+                .as_deref()
                 .and_then(HotkeyConfiguration::from_storage),
         );
     }
@@ -368,7 +362,7 @@ pub fn run() {
             // injector (pasteboard focus round-trip).
             #[cfg(target_os = "macos")]
             {
-                let _ = injector::MAIN_THREAD_APP.set(app.handle().clone());
+                let _ = injector::MAIN_THREAD_APP.set(input_host::main_thread(app.handle()));
                 hud::register_display_change_observer(app.handle());
             }
 
@@ -395,7 +389,7 @@ pub fn run() {
                 }
             }
 
-            autostart::repair_registration();
+            autostart::repair_registration(AUTOSTART_VALUE_NAME);
             // The main window starts hidden (tauri.conf.json); a login launch
             // leaves it that way and VoiceX waits in the menu bar / tray.
             log::info!("Launched at login: {launched_at_login}");

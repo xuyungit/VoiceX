@@ -976,7 +976,7 @@ const enUS = {
     transcribeLocalSourceHelp: 'HF Mirror is optimized for mainland China and Hugging Face is the upstream source. Both serve identical GGUF files verified by SHA-256; pause to switch sources and resume.',
     transcribeLocalSourceHfMirror: 'HF Mirror (China mirror)',
     transcribeLocalEngineHelp: 'Uses the bundled transcribe.cpp libraries automatically; no path or GPU driver setup is needed. Updated with VoiceX while keeping downloaded models.',
-    transcribeLocalDevEngineMissing: 'Development transcribe.cpp libraries are missing under src-tauri/vendor/transcribe-cpp.',
+    transcribeLocalDevEngineMissing: 'Development transcribe.cpp libraries are missing under crates/voicex-desktop/vendor/transcribe-cpp.',
     transcribeLocalUnsupported: 'Local ASR (transcribe.cpp) is not supported on this platform. Choose another recognition provider.',
     qwenLocalConfiguration: 'Qwen3-ASR local configuration',
     qwenLocalConfigurationSub: 'Offline recognition, with text after you release the hotkey. Downloading needs a connection; recognition keeps audio on this device.',

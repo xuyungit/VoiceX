@@ -64,19 +64,8 @@ pub mod providers;
 use providers::{Engine, Profile};
 pub(crate) use qwen_batch::qwen_audio_flash_batch_model as needs_workspace;
 
-#[allow(dead_code)]
-#[path = "../../../src-tauri/src/audio/chunker.rs"]
-mod chunker;
-include!("../../../src-tauri/src/asr/shared.rs");
-#[cfg(test)]
-use config::{ElevenLabsRecognitionMode, PostRecordingBatchRefineMode, QwenRecognitionMode};
-use protocol::AsrFailureKind;
-const RESOURCE_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../src-tauri");
-use crate::runtime::spawn;
-fn recent_history() -> Vec<String> {
-    // File probes are never given session history. Live streams use the worker's Lab DB.
-    Vec::new()
-}
+pub use voicex_desktop::asr::*;
+use voicex_desktop::audio::chunker;
 pub fn batch_models() -> impl Iterator<Item = &'static str> {
     models::choices("qwen", "batch")
 }
@@ -828,15 +817,18 @@ mod tests {
             assert_eq!(prefs.options.model, model);
             assert_eq!(s.qwen_asr_api_key, "fixture");
             match Realtime::new(&s, None) {
-                Realtime::Inference(c, history) => {
+                Realtime::Inference(mut c, history) => {
                     assert!(
                         history.is_empty()
-                            && c.config.hotwords.is_empty()
-                            && c.config.qwen_vocabulary_id.is_empty()
+                            && c.config().hotwords.is_empty()
+                            && c.config().qwen_vocabulary_id.is_empty()
                     );
-                    assert_eq!(c.endpoint.unwrap(), q.endpoints().unwrap()[0].1);
-                    assert_eq!(c.config.qwen_max_sentence_silence_ms, 900);
-                    assert!(c.config.qwen_native_polish);
+                    assert_eq!(
+                        c.fixture_endpoint().as_ref().unwrap().as_str(),
+                        q.endpoints().unwrap()[0].1
+                    );
+                    assert_eq!(c.config().qwen_max_sentence_silence_ms, 900);
+                    assert!(c.config().qwen_native_polish);
                 }
                 Realtime::Volcengine(..) | Realtime::Shared(..) => panic!(),
                 Realtime::Legacy(c) => assert!(c.hotwords.is_empty() && model == MODEL),

@@ -36,8 +36,17 @@ impl AsrManager {
         let provider = config.provider_type;
         let result = if let Some(client) = StreamClient::select(&config) {
             log_stream_start(client, &config, sample_rate, channels);
+            let history = crate::asr::recent_history(&config);
             client
-                .run(config, sample_rate, channels, rx, cancel.clone(), on_event)
+                .run_with_history(
+                    config,
+                    sample_rate,
+                    channels,
+                    rx,
+                    cancel.clone(),
+                    history,
+                    on_event,
+                )
                 .await
         } else {
             log::warn!(

@@ -4,46 +4,14 @@ use crate::{
     Bus, Event, app_icons,
     foreground_app::{self, RecentTargetApp},
 };
-use rusqlite::Connection;
-use std::{
-    path::Path,
-    sync::{Mutex, OnceLock},
-};
-use voicex_core::storage::{Database, get_user_config_value_in, set_user_config_value_in};
-pub(crate) use voicex_core::storage::{
-    StorageError, UNTRACKED_APP_KEY, read_settings_for_update as read_settings_from_connection,
-};
-
-pub(crate) use recent_apps::get_recent_target_apps_in;
-use voicex_core::storage::recent_apps;
-
-static BACKGROUND_DB: OnceLock<Mutex<Database>> = OnceLock::new();
-
-pub fn with_db<T>(
-    f: impl FnOnce(&Connection) -> Result<T, StorageError>,
-) -> Result<T, StorageError> {
-    let db = BACKGROUND_DB
-        .get()
-        .ok_or(StorageError::NotInitialized)?
-        .lock()
-        .map_err(|e| StorageError::ConnectionFailed(e.to_string()))?;
-    f(db.connection())
-}
-
-pub(crate) fn get_output_mute_recovery() -> Result<Option<String>, StorageError> {
-    with_db(|conn| get_user_config_value_in(conn, "output_mute_recovery"))
-}
-
-pub(crate) fn save_output_mute_recovery(json: &str) -> Result<(), StorageError> {
-    with_db(|conn| set_user_config_value_in(conn, "output_mute_recovery", json))
-}
+use std::path::Path;
+use voicex_core::storage::{Database, recent_apps, recent_apps::get_recent_target_apps_in};
+pub use voicex_desktop::storage::with_db;
 
 pub fn attach(dir: &Path, bus: &Bus) -> anyhow::Result<()> {
     let db = Database::open(dir)?;
     let recent = get_recent_target_apps_in(db.connection())?;
-    BACKGROUND_DB
-        .set(Mutex::new(db))
-        .map_err(|_| anyhow::anyhow!("Lab database already attached"))?;
+    voicex_desktop::storage::attach(db.into_connection())?;
     app_icons::init(dir)?;
     let icons = dir.join("app_icons");
     let (tx, rx) = crossbeam_channel::unbounded();
@@ -72,7 +40,7 @@ pub fn attach(dir: &Path, bus: &Bus) -> anyhow::Result<()> {
 }
 
 pub fn capture(db: &Database) -> Result<Option<Vec<RecentTargetApp>>, String> {
-    let app = foreground_app::detect_foreground_app(&crate::output::AppHandle)?;
+    let app = foreground_app::detect_foreground_app(&crate::output::MainThread::Native)?;
     if app.is_self {
         return Ok(None);
     }

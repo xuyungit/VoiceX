@@ -342,7 +342,7 @@ impl Shell {
         };
         setting(
             cx,
-            kind.label(),
+            crate::reading::kind_label(kind),
             match kind {
                 ReadKind::Read => tr("按热键朗读选中的文字，再按一次或 Esc 停止。"),
                 ReadKind::Translate => tr("翻译选中文字后，用目标语言的音色朗读。"),
@@ -396,7 +396,7 @@ impl Shell {
                     )))
                     .small()
                     .checked(enabled)
-                    .accessibility_label(kind.label())
+                    .accessibility_label(crate::reading::kind_label(kind))
                     .disabled(locked || capturing)
                     .on_change(move |value, _, _| {
                         let _ = bus.try_send(Event::Inputs(Action::Save(Edit::ReadingEnabled(

@@ -1,5 +1,5 @@
-use super::AppHandle;
-use crate::{injector, mac_modifiers::WaitSamples, trace};
+use super::MainThread;
+use crate::injector;
 use core_graphics::event::CGEvent;
 use objc2::rc::Retained;
 use objc2_app_kit::NSPasteboard;
@@ -12,18 +12,21 @@ pub(crate) fn install(editor: Option<u32>) {
     if let Some(pid) = editor {
         TEST_EDITOR.set(pid).expect("duplicate input test");
     }
-    assert!(injector::MAIN_THREAD_APP.set(AppHandle).is_ok());
+    use voicex_desktop::input_host::{InputTarget, TARGET};
+    assert!(
+        TARGET
+            .set(InputTarget {
+                pasteboard,
+                post_event
+            })
+            .is_ok()
+    );
+    assert!(injector::MAIN_THREAD_APP.set(MainThread::Native).is_ok());
 }
 
 // Only the process-scoped test editor with its own pasteboard can opt in.
 pub(super) fn test_bridge(pid: u32) -> bool {
     TEST_EDITOR.get() == Some(&pid) && std::env::var_os("LAB_TEST_RDP").is_some()
-}
-
-impl WaitSamples {
-    pub(crate) fn report(&self, stage: &str, _: Option<uuid::Uuid>) {
-        trace::mark(0, format!("modifier_blocked {stage} polls={}", self.polls));
-    }
 }
 
 // The two-editor integration test uses only its own named pasteboard and PID.
@@ -70,6 +73,7 @@ mod tests {
     #[test]
     #[ignore = "Run alone. Uses a private AppKit pasteboard and posts only to this test PID."]
     fn consecutive_pastes_restore_the_original_copy_on_shutdown() {
+        install(None);
         objc2::rc::autoreleasepool(|_| {
             let board = pasteboard();
             let ty = unsafe { NSPasteboardTypeString };

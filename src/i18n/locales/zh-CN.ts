@@ -976,7 +976,7 @@ const zhCN = {
     transcribeLocalSourceHelp: 'HF Mirror 适合国内直连，Hugging Face 为官方源；两个源提供完全相同的 GGUF 文件并做 SHA-256 校验，暂停后可切源续传。',
     transcribeLocalSourceHfMirror: 'HF Mirror（国内镜像）',
     transcribeLocalEngineHelp: '自动使用随应用打包的 transcribe.cpp 动态库，无需配置路径或显卡驱动。引擎随 VoiceX 更新，已下载模型会保留。',
-    transcribeLocalDevEngineMissing: '开发引擎缺失，请确认 src-tauri/vendor/transcribe-cpp 目录完整。',
+    transcribeLocalDevEngineMissing: '开发引擎缺失，请确认 crates/voicex-desktop/vendor/transcribe-cpp 目录完整。',
     transcribeLocalUnsupported: '本地模型（transcribe.cpp）暂不支持当前平台，请选择其他识别服务。',
     qwenLocalConfiguration: 'Qwen3-ASR 本地配置',
     qwenLocalConfigurationSub: '在本机离线识别，松开热键后出字。下载模型需要联网，识别时音频不离开设备。',

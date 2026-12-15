@@ -349,7 +349,7 @@ mod tests {
         let dir = root.path().join("recordings");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("synthetic.opus");
-        let bytes = include_bytes!("../../../src-tauri/provider-probe.ogg");
+        let bytes = voicex_desktop::asr::file_stream::PROBE_AUDIO;
         std::fs::write(&path, bytes).unwrap();
         let mut row =
             HistoryRecord::translated_reading("原文".into(), "听写".into(), "模型".into());

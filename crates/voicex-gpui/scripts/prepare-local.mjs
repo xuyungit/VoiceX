@@ -10,7 +10,7 @@ const root = resolve(project, '../..')
 const cache = join(project, 'target/lab-assets')
 const platform = { 'darwin-arm64': 'macos-aarch64', 'win32-x64': 'windows-x86_64' }[process.platform + '-' + process.arch]
 if (!platform) throw Error('VoiceX Lab supports macOS arm64 and Windows x64')
-const vendor = join(root, 'src-tauri/vendor/transcribe-cpp')
+const vendor = join(root, 'crates/voicex-desktop/vendor/transcribe-cpp')
 const engine = join(vendor, platform)
 const catalog = JSON.parse(readFileSync(join(root, 'src/shared/transcribeAsrModels.json')))
 const model = catalog.models[0]

@@ -538,7 +538,7 @@ const defaultSettings: AppSettings = {
     aliyunTtsVoiceQwenAudio31: 'anxiaolan_v3.1',
     aliyunTtsVoiceCosyVoice: 'longanyang',
     aliyunTtsVoiceCosyVoiceV35: '',
-    // Keep in step with DEFAULT_INSTRUCTION in src-tauri/src/tts/aliyun.rs.
+    // Keep in step with DEFAULT_INSTRUCTION in crates/voicex-desktop/src/tts/aliyun.rs.
     aliyunTtsInstruction: '语调平和，语速均匀，音量稳定，客观陈述，不夸张不起伏',
     aliyunTtsRate: 0.5,
     aliyunTtsVolume: 1,

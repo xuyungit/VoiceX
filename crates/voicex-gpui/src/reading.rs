@@ -6,7 +6,7 @@ use crate::{
     dictation::Job,
     hotkey::{Binding, bindings_overlap},
     hud::state::{HudMode, HudPresentation, HudSharedState, ReadingSource},
-    input_host::AppHandle,
+    input_host::MainThread,
     selection::SelectionTarget,
     tts::{
         self, SessionSlot, SpeechProgress, TtsBackend, TtsStatus,
@@ -95,11 +95,11 @@ impl Engine {
             #[cfg(target_os = "macos")]
             Self::System => "system",
             Self::Edge => PROVIDER_EDGE,
-            Self::Volcengine => tts::controller::PROVIDER_VOLCENGINE,
-            Self::Aliyun => tts::controller::PROVIDER_ALIYUN,
-            Self::Mimo => tts::controller::PROVIDER_MIMO,
-            Self::DeepSeek => tts::controller::PROVIDER_DEEPSEEK,
-            Self::Azure => tts::controller::PROVIDER_AZURE,
+            Self::Volcengine => tts::voice::PROVIDER_VOLCENGINE,
+            Self::Aliyun => tts::voice::PROVIDER_ALIYUN,
+            Self::Mimo => tts::voice::PROVIDER_MIMO,
+            Self::DeepSeek => tts::voice::PROVIDER_DEEPSEEK,
+            Self::Azure => tts::voice::PROVIDER_AZURE,
         }
     }
     fn backend(self, s: &AppSettings, _default_voice: bool) -> Arc<dyn TtsBackend> {
@@ -107,9 +107,8 @@ impl Engine {
             #[cfg(target_os = "macos")]
             Self::System if _default_voice => Arc::new(tts::mac_say::MacSayBackend::new()),
             #[cfg(target_os = "macos")]
-            Self::System => Arc::new(tts::mac_system::MacSystemBackend::new(AppHandle)),
-            _ => tts::controller::cloud_backend(self.id(), Some(s))
-                .expect("registered cloud backend"),
+            Self::System => Arc::new(tts::mac_system::MacSystemBackend::new(MainThread::Native)),
+            _ => tts::voice::cloud_backend(self.id(), Some(s)).expect("registered cloud backend"),
         }
     }
 }
@@ -157,7 +156,7 @@ pub(crate) fn prompt_error(value: &str, summary: bool) -> Option<&'static str> {
 
 impl SpeechFields {
     pub fn apply(self, s: &mut AppSettings) -> Result<(), String> {
-        if tts::controller::translate_voice_key(s) != self.voice_key {
+        if tts::voice::translate_voice_key(s) != self.voice_key {
             return Err(tr("朗读模型已切换，请重新编辑").into());
         }
         for (text, summary) in [
@@ -219,20 +218,18 @@ impl SpeechFields {
             self.key.trim().clone_into(key);
         }
         if let Some((ordinary, translated)) = self.custom {
-            *tts::controller::provider_voice_slot(s) = ordinary;
+            *tts::voice::provider_voice_slot(s) = ordinary;
             crate::inputs::Edit::TranslateVoice(translated).apply(s)?;
         }
         Ok(())
     }
 }
 
-impl ReadKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Read => tr("普通朗读"),
-            Self::Translate => tr("翻译朗读"),
-            Self::Summary => tr("概要朗读"),
-        }
+pub fn kind_label(kind: ReadKind) -> &'static str {
+    match kind {
+        ReadKind::Read => tr("普通朗读"),
+        ReadKind::Translate => tr("翻译朗读"),
+        ReadKind::Summary => tr("概要朗读"),
     }
 }
 
@@ -292,7 +289,7 @@ impl Preferences {
             key => key,
         };
         let engine = Engine::from_settings(s);
-        let voice_key = tts::controller::translate_voice_key(s);
+        let voice_key = tts::voice::translate_voice_key(s);
         Ok(Self {
             modes: s.into(),
             binding: key(&s.tts_hotkey_config)?.unwrap_or_else(Binding::default_read_selection),
@@ -322,7 +319,7 @@ impl Preferences {
             plan: ReadPlan::new(
                 ReadKind::Read,
                 Some(s),
-                tts::controller::voice_request(s, String::new()),
+                tts::voice::voice_request(s, String::new()),
             ),
             preprocess: s.tts_preprocess_enabled,
             source: s.tts_translate_source_language.clone(),
@@ -461,12 +458,12 @@ pub struct Request {
 
 fn plan_for(kind: ReadKind, settings: &mut AppSettings) -> ReadPlan {
     if kind == ReadKind::Translate {
-        tts::controller::apply_translate_voice_override(settings);
+        tts::voice::apply_translate_voice_override(settings);
     }
     ReadPlan::new(
         kind,
         Some(settings),
-        tts::controller::voice_request(settings, String::new()),
+        tts::voice::voice_request(settings, String::new()),
     )
 }
 
@@ -526,7 +523,7 @@ impl Request {
                     .backend
                     .get_or_init(|| engine.backend(&settings, plan.request.voice.is_none()));
                 let Some(target) = self.target else {
-                    let request = tts::controller::voice_request(
+                    let request = tts::voice::voice_request(
                         &settings,
                         tr("你好，这是一段语音合成测试。").into(),
                     );
@@ -540,7 +537,7 @@ impl Request {
                 };
                 validate_read_settings(kind, Some(&settings)).map_err(ReadError::Stage)?;
                 plan.run(
-                    AppHandle,
+                    MainThread::Native,
                     target,
                     &self.token,
                     backend.as_ref(),
@@ -793,7 +790,7 @@ impl Lab {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tts::read_session::{StagedText, tests::Speech};
+    use crate::tts::read_session::{StagedText, test_support::Speech};
 
     #[test]
     fn summary_progress_is_local_to_each_reading_and_can_include_the_clipboard() {
@@ -1026,7 +1023,7 @@ mod tests {
         };
         let draft = SpeechFields {
             prompts: Prompts::from_settings(&s),
-            voice_key: tts::controller::translate_voice_key(&s),
+            voice_key: tts::voice::translate_voice_key(&s),
             key: String::new(),
             instruction: Some("style".into()),
             region: None,

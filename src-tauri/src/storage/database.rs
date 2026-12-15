@@ -1,4 +1,4 @@
-//! Tauri owns the process-wide connection, cache and desktop notifications.
+//! Tauri selects the database path and owns settings cache and notifications.
 //! Schema, SQL transactions and sync changes are shared with the GPUI host.
 use crate::commands::settings::AppSettings;
 use crate::foreground_app::RecentTargetApp;
@@ -6,7 +6,7 @@ use crate::sync_v2::knowledge::KnowledgeFields;
 use chrono::{Duration, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 use uuid::Uuid;
 #[cfg(test)]
 pub(crate) use voicex_core::storage::write_settings_in;
@@ -29,7 +29,7 @@ pub(crate) use voicex_core::storage::recent_apps::{
     get_recent_target_apps_in, remember_recent_target_app_in,
 };
 
-static DB: std::sync::OnceLock<Mutex<Connection>> = std::sync::OnceLock::new();
+pub(crate) use voicex_desktop::storage::with_db;
 static SETTINGS_CACHE: SettingsCache = SettingsCache::new();
 const UPDATER_CLIENT_ID_KEY: &str = "updater_client_id";
 
@@ -87,30 +87,13 @@ impl SettingsCache {
 pub fn init_database(path: &Path) -> Result<(), StorageError> {
     let conn = core_db::open_connection(path, crate::app_icons::seed_known_apps_in)?;
     super::history_search::init(path)?;
-    if DB.set(Mutex::new(conn)).is_ok() {
-        if let Err(err) = get_settings_cached() {
-            log::warn!("Could not preload settings cache: {}", err);
-        }
+    voicex_desktop::storage::attach(conn)?;
+    if let Err(err) = get_settings_cached() {
+        log::warn!("Could not preload settings cache: {}", err);
     }
     log::info!("Database initialized at {:?}", path);
     Ok(())
 }
-pub(crate) fn with_db<T, F>(f: F) -> Result<T, StorageError>
-where
-    F: FnOnce(&Connection) -> Result<T, StorageError>,
-{
-    let db = DB.get().ok_or(StorageError::NotInitialized)?;
-    // A panic while the lock was held unwinds through any open transaction,
-    // which rolls it back, so the connection is still consistent. Refusing it
-    // would instead fail every later save until the app restarts.
-    let conn = db.lock().unwrap_or_else(|poisoned| {
-        log::warn!("Database lock was poisoned by a panic; recovering");
-        db.clear_poison();
-        poisoned.into_inner()
-    });
-    f(&conn)
-}
-
 pub fn search_history(
     limit: u32,
     offset: u32,
@@ -321,13 +304,6 @@ fn get_or_create_updater_client_id_in(conn: &Connection) -> Result<String, Stora
 
 /// Local device recovery obligations. These are intentionally outside
 /// app_settings, which includes shared dictionary and correction rules.
-pub(crate) fn get_output_mute_recovery() -> Result<Option<String>, StorageError> {
-    get_user_config_value("output_mute_recovery")
-}
-
-pub(crate) fn save_output_mute_recovery(json: &str) -> Result<(), StorageError> {
-    set_user_config_value("output_mute_recovery", json)
-}
 
 /// Machine-local cache of fetched LLM model lists (`user_config`, outside `app_settings`).
 pub fn get_llm_model_cache() -> Result<Option<String>, StorageError> {
@@ -627,7 +603,7 @@ mod tests {
                  );",
             )
             .unwrap();
-        crate::app_icons::create_schema(&retry_conn).unwrap();
+        voicex_core::storage::create_icon_schema(&retry_conn).unwrap();
         retry_conn
             .execute_batch(
                 "CREATE TRIGGER fail_icon_seed BEFORE INSERT ON app_icon_index

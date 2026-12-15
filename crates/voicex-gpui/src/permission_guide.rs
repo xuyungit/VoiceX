@@ -1,6 +1,5 @@
 //! GPUI host for the original macOS drag-to-authorize flow.
-#[path = "../../../src-tauri/src/permissions/guide_native.rs"]
-mod native;
+use voicex_desktop::permissions::guide_native as native;
 
 use crate::{
     Bus, Event, Lab,

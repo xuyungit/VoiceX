@@ -9358,6 +9358,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "voicex-build"
+version = "0.1.0"
+
+[[package]]
 name = "voicex-core"
 version = "0.1.0"
 dependencies = [
@@ -9386,12 +9390,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "voicex-gpui"
-version = "0.37.1"
+name = "voicex-desktop"
+version = "0.1.0"
 dependencies = [
- "anyhow",
  "arboard",
- "async-channel",
  "base64 0.22.1",
  "block2 0.6.2",
  "bytemuck",
@@ -9399,18 +9401,12 @@ dependencies = [
  "core-foundation 0.10.1",
  "core-graphics 0.25.0",
  "cpal",
- "crossbeam-channel",
  "dispatch2",
- "drag",
- "embed-resource",
  "enigo",
- "env_logger",
  "flate2",
  "futures-util",
- "gpui-kit",
  "hex",
  "hmac",
- "image",
  "ipnet",
  "libc",
  "libloading 0.8.9",
@@ -9428,7 +9424,6 @@ dependencies = [
  "prost-types",
  "protoc-bin-vendored",
  "rand 0.8.8",
- "raw-window-handle",
  "rdev",
  "regex",
  "reqwest",
@@ -9439,7 +9434,6 @@ dependencies = [
  "serde_json",
  "sha1 0.10.6",
  "sha2 0.10.9",
- "smallvec",
  "symphonia",
  "system-configuration 0.5.1",
  "tempfile",
@@ -9453,11 +9447,62 @@ dependencies = [
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
- "tray-icon",
  "unicode-segmentation",
  "urlencoding",
  "uuid",
  "voicex-core",
+ "windows 0.62.2",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "voicex-gpui"
+version = "0.37.1"
+dependencies = [
+ "anyhow",
+ "arboard",
+ "async-channel",
+ "base64 0.22.1",
+ "block2 0.6.2",
+ "chrono",
+ "core-foundation 0.10.1",
+ "core-graphics 0.25.0",
+ "cpal",
+ "crossbeam-channel",
+ "dispatch2",
+ "drag",
+ "embed-resource",
+ "env_logger",
+ "flate2",
+ "futures-util",
+ "gpui-kit",
+ "image",
+ "libc",
+ "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-avf-audio",
+ "objc2-foundation 0.3.2",
+ "opusic-c",
+ "raw-window-handle",
+ "rdev",
+ "regex",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "system-configuration 0.5.1",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+ "tray-icon",
+ "unicode-segmentation",
+ "uuid",
+ "voicex-build",
+ "voicex-core",
+ "voicex-desktop",
  "voicex-sync-protocol",
  "windows 0.62.2",
  "windows-sys 0.59.0",

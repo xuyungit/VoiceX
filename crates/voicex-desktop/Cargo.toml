@@ -1,0 +1,123 @@
+[package]
+name = "voicex-desktop"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[features]
+test-support = []
+download-integration-tests = []
+provider-audit = []
+
+[build-dependencies]
+tonic-prost-build = "0.14"
+protoc-bin-vendored = "3"
+serde_json = "1"
+
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+mp3lame-encoder = "0.2.4"
+
+[dev-dependencies]
+http = "1"
+env_logger = { version = "0.11", default-features = false }
+tokio = { version = "1", features = ["test-util"] }
+
+[dependencies]
+rusqlite = { version = "0.43", features = ["bundled"] }
+png = "0.18"
+tonic = { version = "0.14", features = ["tls-aws-lc", "tls-native-roots", "transport"] }
+tonic-prost = "0.14"
+prost = "0.14"
+prost-types = "0.14"
+tokio-stream = "0.1"
+ring = "0.17"
+hmac = "0.12"
+sha1 = "0.10"
+sha2 = "0.10"
+rand = "0.8"
+libloading = "0.8"
+arboard = "3.7"
+flate2 = "1"
+regex = "1"
+tokio-util = { version = "0.7", features = ["rt"] }
+voicex-core = { path = "../voicex-core", features = ["polish", "history-search", "sync-v2"] }
+chrono = "0.4"
+tempfile = "3"
+rdev = { version = "0.5", features = ["unstable_grab"] }
+symphonia = { version = "0.6", default-features = false, features = ["mp3"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util", "process", "fs"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+tokio-socks = "0.5"
+tokio-native-tls = "0.3"
+native-tls = "0.2"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "rustls-no-provider", "system-proxy", "json", "multipart", "form", "http2", "query", "stream"] }
+futures-util = "0.3"
+hex = "0.4"
+ipnet = "2"
+urlencoding = "2.1"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-segmentation = "1"
+log = "0.4"
+uuid = { version = "1", features = ["v4"] }
+thiserror = "1"
+enigo = "0.6"
+
+cpal = "0.18"
+ogg = "0.9"
+bytemuck = "1.24"
+opusic-c = "1.6.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+system-configuration = "0.5"
+objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVSpeechSynthesis"] }
+core-graphics = { version = "0.25", features = ["elcapitan"] }
+dispatch2 = "0.3"
+libc = "0.2"
+objc2 = "0.6"
+block2 = "0.6"
+objc2-app-kit = { version = "0.3", features = [
+    "NSApplication", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphics", "NSGraphicsContext",
+    "NSColor",
+    "NSWorkspace",
+    "NSRunningApplication",
+    "NSEvent",
+    "NSPasteboard", "NSPasteboardItem", "libc",
+    "NSPanel",
+    "NSResponder",
+    "NSScreen",
+    "NSView",
+    "NSWindow",
+] }
+objc2-foundation = { version = "0.3", features = [
+    "NSBundle", "NSDictionary", "NSArray", "NSURL", "NSData", "NSString", "NSProcessInfo",
+    "NSGeometry",
+    "NSObject",
+] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_Networking_WinHttp", "Win32_Security", "Win32_System_RemoteDesktop", "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging", "Win32_UI_Accessibility", "Win32_Foundation",
+    "Win32_System_Threading", "Win32_System_DataExchange", "Win32_System_Memory",
+    "Win32_Graphics_Gdi", "Win32_Storage_Packaging_Appx", "Win32_UI_Shell", "Win32_System_Diagnostics_Debug"] }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Devices_FunctionDiscovery",
+    "Win32_UI_Shell_PropertiesSystem", "Win32_System_Com_StructuredStorage",
+    "Win32_System_Com", "Win32_UI_Accessibility", "Win32_System_Variant", "Win32_System_Ole",
+    "Win32_Graphics_Dwm", "Win32_UI_Shell", "Win32_UI_Shell_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[patch.crates-io]
+rdev = { path = "vendor/rdev" }

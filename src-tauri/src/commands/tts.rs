@@ -169,7 +169,7 @@ pub async fn diagnose_selection(
 
     let report = tauri::async_runtime::spawn_blocking(move || {
         crate::selection::read_selection_reporting(crate::selection::SelectionRequest {
-            app,
+            app: crate::input_host::main_thread(&app),
             // The countdown has the user switch back to the target first.
             target: crate::selection::SelectionTarget::Foreground,
             allow_clipboard_fallback,

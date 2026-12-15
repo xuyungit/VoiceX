@@ -81,6 +81,7 @@ jobs:
           workspaces: |
             src-tauri
             crates/voicex-core
+            crates/voicex-desktop
 
       - name: Cargo check all targets
         run: pnpm check:rust --locked
@@ -90,7 +91,9 @@ jobs:
 
       - name: Compile Rust unit test binaries
         shell: bash
-        run: pnpm --silent test:rust --locked --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/voicex-rust-tests.jsonl"
+        run: |
+          pnpm --silent test:rust --locked --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/voicex-rust-tests.jsonl"
+          pnpm --silent test:desktop --locked --no-run --message-format=json-render-diagnostics >> "$RUNNER_TEMP/voicex-rust-tests.jsonl"
 
       - name: Run Rust unit tests
         timeout-minutes: 3

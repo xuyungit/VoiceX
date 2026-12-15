@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
+import { dirname } from 'node:path'
 
 const artifactLog = process.argv[2]
 const binaries = readFileSync(artifactLog, 'utf8')
@@ -10,10 +11,10 @@ const binaries = readFileSync(artifactLog, 'utf8')
 
 if (binaries.length === 0) throw new Error('Cargo produced no unit test binaries')
 
-for (const { target, executable } of binaries) {
+for (const { target, executable, manifest_path } of binaries) {
   console.log(`Running Rust unit tests for ${target.name}`)
   const { status, error, signal } = spawnSync(executable, {
-    cwd: new URL('../src-tauri/', import.meta.url),
+    cwd: dirname(manifest_path),
     stdio: 'inherit'
   })
   if (error) throw error

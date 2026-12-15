@@ -6,7 +6,4 @@
 #[cfg(target_os = "macos")]
 pub mod guide;
 
-mod access;
-#[cfg(target_os = "macos")]
-use access::macos;
-pub use access::*;
+pub use voicex_desktop::permissions::*;

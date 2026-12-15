@@ -157,7 +157,7 @@ mod tests {
     #[test]
     fn runtime_without_weights_uses_the_managed_installation() {
         use asr::{
-            model_storage::stage_files,
+            stage_files,
             transcribe_models::{catalog, main_library_name},
         };
         let temp = tempfile::tempdir().unwrap();

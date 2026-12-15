@@ -50,7 +50,7 @@ impl Realtime {
             }
             Self::Shared(_, _, name) => name,
             Self::Legacy(c) => &c.qwen_model,
-            Self::Inference(c, _) => &c.config.model,
+            Self::Inference(c, _) => c.model(),
         }
     }
     pub async fn stream(

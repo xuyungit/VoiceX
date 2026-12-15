@@ -323,7 +323,7 @@ impl AudioCaptureWorker {
 
         if let Some(sink) = self.sink.as_mut() {
             if let Err(error) = sink.write(mono) {
-                let path = sink.path.clone();
+                let path = sink.path().to_owned();
                 log::error!("Failed to write recording {}: {}", path.display(), error);
                 drop(self.sink.take());
                 remove_incomplete_recording(&path);
@@ -349,7 +349,7 @@ impl AudioCaptureWorker {
 
 fn cleanup_unused_sinks(file_sink: Option<OggOpusSink>, wav_sink: Option<WavSink>) {
     if let Some(sink) = file_sink {
-        let path = sink.path.clone();
+        let path = sink.path().to_owned();
         drop(sink);
         remove_incomplete_recording(&path);
     }
@@ -357,16 +357,6 @@ fn cleanup_unused_sinks(file_sink: Option<OggOpusSink>, wav_sink: Option<WavSink
         let path = wav.path.clone();
         drop(wav);
         remove_incomplete_recording(&path);
-    }
-}
-
-impl OggOpusSink {
-    fn create(dir: &Path, sample_rate: u32) -> Result<Self, AudioCaptureError> {
-        std::fs::create_dir_all(dir).map_err(|e| {
-            AudioCaptureError::StartFailed(format!("Failed to create recording dir: {}", e))
-        })?;
-
-        Self::new(dir, sample_rate, |path| File::create_new(path))
     }
 }
 
@@ -536,7 +526,7 @@ impl AudioCaptureService {
         let (level_tx, level_rx) = mpsc::channel(64);
         let (raw_tx, raw_rx) = std_mpsc::channel();
         let stop_tx = raw_tx.clone();
-        let file_path = file_sink.as_ref().map(|sink| sink.path.clone());
+        let file_path = file_sink.as_ref().map(|sink| sink.path().to_owned());
         let debug_wav_path = wav_sink.as_ref().map(|wav| wav.path.clone());
         let callback_state = Arc::new(CallbackState::new(config.sample_rate));
         let (producer, opening_silence) =
@@ -675,7 +665,7 @@ impl AudioCaptureService {
         let mut refinement_path = None;
 
         if let Some(sink) = sink {
-            let sink_path = sink.path.clone();
+            let sink_path = sink.path().to_owned();
             match sink.finish() {
                 Ok((p, bytes)) => {
                     path = Some(p);

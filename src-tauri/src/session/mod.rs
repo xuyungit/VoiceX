@@ -1369,7 +1369,7 @@ impl SessionController {
         let app = self
             .app_handle()
             .ok_or_else(|| "App handle is not initialized".to_string())?;
-        crate::foreground_app::detect_foreground_app(&app)
+        crate::foreground_app::detect_foreground_app(&crate::input_host::main_thread(&app))
     }
 
     fn handle_audio_started_state(

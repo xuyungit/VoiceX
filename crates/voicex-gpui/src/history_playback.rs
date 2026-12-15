@@ -154,7 +154,9 @@ mod tests {
     #[test]
     #[ignore = "opens the default output device with zero gain"]
     fn recording_drains_at_zero_gain() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src-tauri/provider-probe.ogg");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("probe.ogg");
+        std::fs::write(&path, voicex_desktop::asr::file_stream::PROBE_AUDIO).unwrap();
         play(&path, &SessionSlot::default().claim(), 0.).unwrap();
     }
 }

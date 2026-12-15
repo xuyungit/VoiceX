@@ -91,8 +91,8 @@ async fn message_uses_inference_frames_and_commits_only_confirmed_speech() {
         select(&mut settings,Some(draft)).unwrap();
         let mut config=Realtime::new(&settings,None);
         let Realtime::Inference(ref mut client,_)=config else{panic!()};
-        assert_eq!(client.endpoint.as_deref().unwrap(),"wss://fixture-space.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference");
-        client.endpoint=Ok(format!("ws://{}/api-ws/v1/inference",listener.local_addr().unwrap()));
+        assert_eq!(client.fixture_endpoint().as_deref().unwrap(),"wss://fixture-space.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference");
+        *client.fixture_endpoint()=Ok(format!("ws://{}/api-ws/v1/inference",listener.local_addr().unwrap()));
         let (bus,events)=async_channel::unbounded();
         let (tx,jobs)=crossbeam_channel::unbounded();
         let (_live,request)=begin(tx,Route::Qwen(Mode::Realtime));
@@ -179,7 +179,7 @@ async fn interim_revisions_continue_after_one_sentence_and_release_flushes_the_t
 #[tokio::test]
 #[ignore = "isolated Soniox loopback with the real finalization timeout"]
 async fn soniox_faults_never_commit_a_partial_and_allow_the_next_session() {
-    use crate::asr_debug_service::{AsrDebugService, SonioxMockScenario::*};
+    use voicex_desktop::services::asr_debug_service::{AsrDebugService, SonioxMockScenario::*};
     let mock = AsrDebugService::default();
     mock.install_global();
     let settings = AppSettings {

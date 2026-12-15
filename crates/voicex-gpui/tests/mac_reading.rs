@@ -1,23 +1,15 @@
 //! The real AVSpeech delegate needs the main run loop. Use a test process
 //! with its own main thread and zero utterance volume. No system volume changes.
 #[cfg(target_os = "macos")]
-#[path = "../src/output/handle.rs"]
-mod input_host;
-#[cfg(target_os = "macos")]
-#[path = "../../../src-tauri/src/tts/mac_system.rs"]
-mod mac_system;
-#[cfg(target_os = "macos")]
-#[allow(dead_code)]
-mod tts {
-    include!("../../../src-tauri/src/tts/backend.rs");
-}
-#[cfg(target_os = "macos")]
-use tts::*;
+use voicex_desktop::{
+    input_host,
+    tts::{mac_system, *},
+};
 
 #[cfg(target_os = "macos")]
 fn exercise() -> anyhow::Result<()> {
     use std::time::{Duration, Instant};
-    let backend = mac_system::MacSystemBackend::new(input_host::AppHandle);
+    let backend = mac_system::MacSystemBackend::new(input_host::MainThread::Native);
     let voices = backend.list_voices()?;
     let voice = voices
         .iter()

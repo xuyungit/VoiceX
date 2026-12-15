@@ -98,8 +98,8 @@ fn startup(change: Option<bool>) -> Result<AutostartState, String> {
         return Ok(AutostartState::Unsupported);
     }
     match change {
-        None => autostart::status(),
-        Some(enabled) => autostart::set_enabled(enabled),
+        None => autostart::status(crate::AUTOSTART_VALUE_NAME),
+        Some(enabled) => autostart::set_enabled(crate::AUTOSTART_VALUE_NAME, enabled),
     }
 }
 

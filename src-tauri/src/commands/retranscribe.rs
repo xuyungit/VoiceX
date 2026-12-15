@@ -172,7 +172,7 @@ pub async fn replay_history_injection(
         }
 
         let target_app =
-            detect_foreground_app(&app).map_err(|err| format!("获取前台应用失败: {err}"))?;
+            detect_foreground_app(&crate::input_host::main_thread(&app)).map_err(|err| format!("获取前台应用失败: {err}"))?;
         if target_app.is_self {
             return Err("请在开始测试后切回目标应用，再试一次".to_string());
         }

@@ -1,24 +1,33 @@
-//! ASR (Automatic Speech Recognition) module
-//!
-//! Handles communication with ASR services (Volcengine, Google Cloud Speech-to-Text,
-//! Qwen realtime ASR, Gemini/Cohere/OpenAI/ElevenLabs audio transcription, and local `coli`
-//! offline ASR.
-
-use crate::commands::settings::AppSettings;
+//! Tauri bindings for the shared speech engines.
+pub use voicex_desktop::asr::*;
 mod desktop;
-include!("shared.rs");
-pub use coli_client::{is_ffmpeg_available, probe_coli_status, ColiAsrStatus};
-pub use config::{
-    AsrProviderCapabilities, ElevenLabsRecognitionMode, PostRecordingBatchRefineMode,
-    QwenRecognitionMode,
-};
-pub use protocol::{is_empty_asr_result_message, AsrFailureKind};
-pub use transcription::AsrTranscriptionOutcome;
+pub(crate) use desktop::init_models;
 
-const RESOURCE_ROOT: &str = env!("CARGO_MANIFEST_DIR");
-fn spawn(task: impl std::future::Future<Output = ()> + Send + 'static) {
-    tauri::async_runtime::spawn(task);
+use std::path::PathBuf;
+use tokio_util::sync::CancellationToken;
+
+pub(crate) fn recent_history(config: &AsrConfig) -> Vec<String> {
+    if config.enable_context {
+        crate::services::history_service::HistoryService::new().get_recent_history(3)
+    } else {
+        Vec::new()
+    }
 }
-fn recent_history() -> Vec<String> {
-    crate::services::history_service::HistoryService::new().get_recent_history(3)
+
+pub async fn transcribe_audio_path(
+    path: &PathBuf,
+    config: &mut AsrConfig,
+    cancel: CancellationToken,
+) -> Result<String, String> {
+    transcribe_audio_path_detailed(path, config, cancel)
+        .await
+        .map(|outcome| outcome.text)
+}
+
+pub async fn transcribe_audio_path_detailed(
+    path: &PathBuf,
+    config: &mut AsrConfig,
+    cancel: CancellationToken,
+) -> Result<AsrTranscriptionOutcome, String> {
+    transcribe_with_history(path, config, cancel, recent_history).await
 }

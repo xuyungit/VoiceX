@@ -30,11 +30,12 @@ with (root / 'ledger.tsv').open('w') as stream:
     for path in sorted(Path('src/shared').glob('*.json')):
         row(path, 'voicex-core/resources', '逐字节校验、Rust 构建和反序列化')
     for name,owner,test in [
-        ("src-tauri/provider-probe.ogg","voicex-core/resources","样音解码与加载"),
-        ('src-tauri/build.rs','voicex-core/build.rs','proto 和四模板'),
-        ('src-tauri/proto','voicex-core/proto','重新生成和编译'),
+        ("crates/voicex-desktop/provider-probe.ogg","voicex-core/resources","样音解码与加载"),
+        ('src-tauri/build.rs','src-tauri/build.rs','旧版构建和听写模板'),
+        ('crates/voicex-desktop/build.rs','voicex-desktop/build.rs','proto 和朗读模板'),
+        ('crates/voicex-desktop/proto','voicex-desktop/proto','重新生成和编译'),
         ('src-tauri/icons','voicex-gpui/resources','安装与托盘加载'),
-        ('src-tauri/vendor','voicex-core/vendor','锁文件、双端链接与权限'),
+        ('crates/voicex-desktop/vendor','voicex-desktop/vendor','锁文件、双端链接与权限'),
         ('src-tauri/resources','voicex-core/resources','运行时定位、探测和动态装载'),
         ('src-tauri/binaries','voicex-core/resources','签名、无开发环境执行'),
         ('src-tauri/tauri.conf.json','voicex-gpui/packaging','身份、打包和回退'),
@@ -46,8 +47,8 @@ with (root / 'ledger.tsv').open('w') as stream:
         ('src/permission-guide','voicex-gpui/permission_window','撤权和重启'),
         ('src-tauri/src/lib.rs','voicex-gpui/main','启动、单实例、退出与托盘就绪'),
         ('src-tauri/src/hotkey','voicex-core/hotkey','按下、松开、IME 及失焦'),
-        ('src-tauri/src/selection','voicex-core/selection','取消、迟到恢复和权限丢失'),
-        ('src-tauri/src/injector','voicex-core/injector','目标变化、剪贴板归属和拒绝粘贴'),
+        ('crates/voicex-desktop/src/selection','voicex-desktop/selection','取消、迟到恢复和权限丢失'),
+        ('crates/voicex-desktop/src/injector','voicex-desktop/injector','目标变化、剪贴板归属和拒绝粘贴'),
         ('src-tauri/src/services','voicex-core/services','消息顺序、设备释放及关闭'),
         ('src-tauri/src/hud','voicex-gpui/platform','隐藏、唤醒、焦点与透传'),
         ('src/hud','voicex-gpui/hud','会话、错误、电平与字幕回放'),

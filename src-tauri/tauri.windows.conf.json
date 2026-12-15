@@ -9,8 +9,8 @@
     },
     "resources": {
       "../THIRD_PARTY_LICENSES": "THIRD_PARTY_LICENSES",
-      "vendor/transcribe-cpp/windows-x86_64/*": "transcribe-cpp/",
-      "vendor/transcribe-cpp/silero-vad-v6.2-F32.gguf": "transcribe-cpp/silero-vad-v6.2-F32.gguf"
+      "../crates/voicex-desktop/vendor/transcribe-cpp/windows-x86_64/*": "transcribe-cpp/",
+      "../crates/voicex-desktop/vendor/transcribe-cpp/silero-vad-v6.2-F32.gguf": "transcribe-cpp/silero-vad-v6.2-F32.gguf"
     }
   }
 }

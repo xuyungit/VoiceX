@@ -1,5 +1,5 @@
 //! Map Lab edits into the legacy settings fields. Saved keys never enter the UI.
-use super::{custom_endpoint, provider::AsrPipelineMode};
+use super::{AsrPipelineMode, custom_endpoint};
 use crate::i18n::tr;
 use voicex_core::settings::AppSettings;
 

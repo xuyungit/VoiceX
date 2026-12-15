@@ -12,12 +12,10 @@ use voicex_core::{local_asr::Cancel, settings::AppSettings, storage::HistoryReco
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{install, pasteboard, post_event};
+pub(crate) use macos::install;
 
-mod handle;
-pub(crate) use handle::AppHandle;
+pub(crate) use voicex_desktop::input_host::MainThread;
 
-pub(crate) use crate::post_edit::coordinator::dispatch_boundary;
 use crate::post_edit::{coordinator, diagnostics::Reason};
 
 pub(crate) fn injection_stage(epoch: u64, name: &'static str) {
@@ -57,7 +55,7 @@ pub fn deliver(
     settings: &Settings,
 ) -> InjectionOutcome {
     deliver_with(epoch, row, cancel, settings, || {
-        detect_foreground_app(&AppHandle)
+        detect_foreground_app(&MainThread::Native)
     })
 }
 
@@ -335,7 +333,7 @@ mod observation_tests {
         let db = voicex_core::storage::Database::open(root.path()).unwrap();
         let (tx, _rx) = async_channel::unbounded();
         storage::attach(root.path(), &tx).unwrap();
-        records::init(&tx).unwrap();
+        crate::post_edit_host::init(&tx).unwrap();
         records::set_mode(records::Mode::Records).unwrap();
         let mut fixture =
             Command::new(std::env::var_os("VOICEX_POST_EDIT_SESSION_FIXTURE").unwrap())

@@ -1004,7 +1004,13 @@ fn select_batch_audio_path(state: &AppState, config: &AsrConfig) -> Option<PathB
     }
 }
 
-impl PostRecordingRefineProvider {
+trait RefinementAudio {
+    fn audio_path(self, state: &AppState) -> Option<PathBuf>;
+    fn missing_audio_message(self) -> String;
+    fn failure_message_for_reason(self, state: &AppState, reason: &str) -> String;
+    fn failure_message(self, state: &AppState) -> &'static str;
+}
+impl RefinementAudio for PostRecordingRefineProvider {
     fn audio_path(self, state: &AppState) -> Option<PathBuf> {
         match self {
             Self::Coli => state
@@ -1121,6 +1127,7 @@ fn build_batch_asr_hud_message(provider: Option<AsrProviderType>, reason: &str) 
 
 #[cfg(test)]
 mod tests {
+    use super::RefinementAudio;
     #[tokio::test(start_paused = true)]
     async fn cloud_file_jobs_time_out_even_if_the_provider_never_replies() {
         use super::*;

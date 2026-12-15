@@ -2,102 +2,58 @@
 #[macro_use]
 mod i18n;
 use crate::i18n::tr;
-#[allow(dead_code)]
-#[path = "../../../src-tauri/src/app_icons.rs"]
-mod app_icons;
+use voicex_desktop::app_icons;
 mod asr;
 mod audio;
 mod storage;
-#[cfg(windows)]
 const AUTOSTART_VALUE_NAME: &str = "VoiceX Lab";
-#[path = "../../../src-tauri/src/autostart/mod.rs"]
-#[allow(dead_code)]
-mod autostart;
-#[path = "../../../src-tauri/src/audio/cue.rs"]
-mod cue;
+use voicex_desktop::audio::cue;
+use voicex_desktop::autostart;
 mod dictation;
 mod general;
 mod hotkey;
 mod hud;
 mod inputs;
-use voicex_core::logging;
 mod output;
 #[cfg(target_os = "macos")]
 mod permission_guide;
-#[path = "../../../src-tauri/src/permissions/access.rs"]
-#[allow(dead_code)]
-mod permissions;
+use voicex_desktop::permissions;
 #[cfg(all(test, feature = "provider-audit"))]
 mod provider_audit;
-mod runtime;
-use output as input_host;
-#[path = "../../../src-tauri/src/foreground_app.rs"]
-#[allow(dead_code, unused_imports)]
-mod foreground_app;
 use voicex_core::gesture::{self, ProcessingIntent};
+use voicex_desktop::foreground_app;
+use voicex_desktop::runtime;
 mod changes;
 mod history_playback;
 mod history_task;
-#[path = "../../../src-tauri/src/injector/mod.rs"]
-#[allow(dead_code, unused_imports)]
-mod injector;
+use voicex_desktop::injector;
 mod library;
 #[cfg(target_os = "macos")]
-#[path = "../../../src-tauri/src/mac_ax.rs"]
-#[allow(dead_code)]
-mod mac_ax;
+use voicex_desktop::mac_ax;
 #[cfg(target_os = "macos")]
-#[path = "../../../src-tauri/src/mac_main_thread.rs"]
-mod mac_main_thread;
-#[cfg(target_os = "macos")]
-#[path = "../../../src-tauri/src/mac_modifier_sample.rs"]
-#[allow(dead_code)]
-mod mac_modifiers;
-#[cfg(target_os = "macos")]
-#[path = "../../../src-tauri/src/mac_pasteboard.rs"]
-#[allow(dead_code)]
-mod mac_pasteboard;
-#[path = "../../../src-tauri/src/network/mod.rs"]
-mod network;
+use voicex_desktop::mac_modifiers;
 #[cfg(test)]
 #[path = "network.rs"]
 mod network_tests;
 use asr::ogg_decoder;
-#[allow(dead_code)]
-#[path = "../../../src-tauri/src/services/asr_debug_service.rs"]
-pub(crate) mod asr_debug_service;
-use voicex_core::gemini;
 use voicex_core::work_gate;
-mod services {
-    pub(crate) use crate::asr_debug_service;
-}
-#[path = "../../../src-tauri/src/sync_v2/machine.rs"]
-mod machine;
+use voicex_desktop::sync_v2::machine;
 mod platform;
 mod polish;
-#[allow(dead_code)]
-#[path = "../../../src-tauri/src/post_edit/mod.rs"]
-mod post_edit;
+use voicex_desktop::post_edit;
 mod post_edit_host;
 mod reading;
 mod replay;
-#[path = "../../../src-tauri/src/selection/mod.rs"]
-#[allow(dead_code)]
-mod selection;
+use voicex_desktop::selection;
 mod session;
 mod shell;
 mod sync;
 mod theme;
 mod trace;
 mod tray;
-#[path = "../../../src-tauri/src/tray_menu.rs"]
-mod tray_menu;
-use voicex_core::{settings::AppSettings, ui_locale};
-mod tts;
-#[cfg(any(windows, test))]
-#[path = "../../../src-tauri/src/win_clipboard.rs"]
-#[allow(dead_code)]
-mod win_clipboard;
+use voicex_desktop::input_host;
+use voicex_desktop::tray_menu;
+use voicex_desktop::tts;
 
 use audio::Command;
 use dictation::{History, Input, Job};
@@ -1460,6 +1416,7 @@ fn main_options(interactive: bool, cx: &App) -> WindowOptions {
     }
 }
 fn main() -> anyhow::Result<()> {
+    let _ = voicex_desktop::input_host::INJECTION_STAGE.set(output::injection_stage);
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     #[cfg(target_os = "macos")]
     if args == ["--tray-test"] {

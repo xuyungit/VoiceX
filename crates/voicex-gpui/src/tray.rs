@@ -6,8 +6,7 @@ use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
 
-#[path = "../../../src-tauri/src/i18n.rs"]
-mod labels;
+use voicex_desktop::i18n as labels;
 
 fn decode(bytes: &[u8]) -> anyhow::Result<image::RgbaImage> {
     Ok(image::load_from_memory_with_format(bytes, image::ImageFormat::Png)?.into_rgba8())
@@ -244,9 +243,10 @@ pub fn watch_taskbar_theme(bus: Bus) {
 // the event bus, before opening the Lab database or registering any hotkeys.
 #[cfg(all(target_os = "macos", feature = "settings-ui-tests"))]
 pub fn probe() -> anyhow::Result<()> {
-    use crate::{AppSettings, selection::SelectionTarget};
+    use crate::selection::SelectionTarget;
     use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSMenu, NSWorkspace};
     use tray_icon::menu::ContextMenu;
+    use voicex_core::settings::AppSettings;
     let mtm = objc2::MainThreadMarker::new().unwrap();
     let app = NSApplication::sharedApplication(mtm);
     restore_macos_activation_policy(&app);
@@ -267,8 +267,8 @@ pub fn probe() -> anyhow::Result<()> {
     };
     tray.settings_changed(ReadingModes::from(&settings));
     for locale in [
-        crate::ui_locale::LOCALE_ZH_CN,
-        crate::ui_locale::LOCALE_EN_US,
+        voicex_core::ui_locale::LOCALE_ZH_CN,
+        voicex_core::ui_locale::LOCALE_EN_US,
     ] {
         i18n::apply(locale);
         tray.settings_changed(ReadingModes::from(&settings));
@@ -321,7 +321,8 @@ pub fn probe() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AppSettings, selection::SelectionTarget};
+    use crate::selection::SelectionTarget;
+    use voicex_core::settings::AppSettings;
 
     #[test]
     fn selection_commands_use_the_previous_window_and_stop_replaces_all_reads() {

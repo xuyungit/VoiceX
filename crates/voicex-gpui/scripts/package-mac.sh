@@ -17,7 +17,7 @@ stage=$(mktemp -d "$parent/.voicex-build.XXXXXX")
 trap 'if [[ ! -e "$stage/previous.app" ]]; then rm -rf "$stage"; fi' EXIT
 app="$stage/VoiceX Lab.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp ../../src-tauri/icons/icon.icns "$app/Contents/Resources/"
+cp ../voicex-desktop/icons/icon.icns "$app/Contents/Resources/"
 cp "${CARGO_TARGET_DIR:-target}/release/voicex-gpui" "$app/Contents/MacOS/"
 node scripts/prepare-local.mjs --app "$app"
 identity="${LAB_SIGN_IDENTITY:-VoiceX Local Code Signing}"

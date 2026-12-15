@@ -89,7 +89,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-### rdev (src-tauri/vendor/rdev/)
+### rdev (crates/voicex-desktop/vendor/rdev/)
 
 License: MIT
 
@@ -115,7 +115,7 @@ SOFTWARE.
 
 ---
 
-### Google Cloud Speech-to-Text Proto Definitions (src-tauri/proto/google/)
+### Google Cloud Speech-to-Text Proto Definitions (crates/voicex-desktop/proto/google/)
 
 License: Apache License 2.0
 
@@ -134,7 +134,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 
-### msedge-tts v2 token algorithm (src-tauri/src/tts/edge/drm.rs)
+### msedge-tts v2 token algorithm (crates/voicex-desktop/src/tts/edge/drm.rs)
 
 Adapted from msedge-tts 0.4.1, src/tts/drm.rs.
 Source: https://github.com/hs-CN/msedge-tts

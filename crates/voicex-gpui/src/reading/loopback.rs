@@ -2,7 +2,7 @@
 //! recorder. No access to the system selection, clipboard, key store or audio.
 use super::*;
 use crate::inputs::Edit;
-use crate::tts::read_session::tests::Speech;
+use crate::tts::read_session::test_support::Speech;
 use serde_json::json;
 use std::{net::TcpListener, thread};
 #[path = "../../tests/support/llm.rs"]

@@ -1,4 +1,4 @@
-1 ICON "../../src-tauri/icons/icon.ico"
+1 ICON "../voicex-desktop/icons/icon.ico"
 
 #define VX_STRING_INNER(x) #x
 #define VX_STRING(x) VX_STRING_INNER(x)

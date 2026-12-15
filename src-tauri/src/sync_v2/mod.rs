@@ -1,7 +1,7 @@
 //! Tauri owns scheduling and native device identification.
 pub mod credentials;
 pub mod engine;
-mod machine;
+use voicex_desktop::sync_v2::machine;
 pub use voicex_core::sync_v2::{
     background, controls, crypto, hlc, knowledge, merge, payloads, scope, store, transport,
 };

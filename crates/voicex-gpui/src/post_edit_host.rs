@@ -10,7 +10,11 @@ static BUS: OnceLock<Bus> = OnceLock::new();
 pub fn init(bus: &Bus) -> Result<(), StorageError> {
     let _ = BUS.set(bus.clone());
     let _ = crate::post_edit::diagnostics::NOTIFY.set(status_changed);
-    records::load_policy()?;
+    crate::post_edit::records::init(crate::post_edit::records::ObserverHost {
+        scope: OBSERVED_EDIT_SCOPE,
+        changed,
+        history_changed,
+    })?;
     if let Err(err) = storage::with_db(records::cleanup) {
         log::warn!("Post-edit tombstone cleanup failed: {err}");
     }

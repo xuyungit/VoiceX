@@ -364,7 +364,7 @@ impl Edit {
             Self::TranslateHistory(on) => settings.tts_translate_save_history = on,
             Self::TranslateCopy(on) => settings.tts_translate_copy_to_clipboard = on,
             Self::TranslateVoice(voice) => {
-                let key = crate::tts::controller::translate_voice_key(settings);
+                let key = crate::tts::voice::translate_voice_key(settings);
                 if voice.is_empty() {
                     settings.tts_translate_voice_overrides.remove(&key);
                 } else {
@@ -378,7 +378,7 @@ impl Edit {
                 if engine.id() != settings.tts_provider_type {
                     return Err(tr("朗读模型已切换，请重新编辑").into());
                 }
-                *crate::tts::controller::provider_voice_slot(settings) = id;
+                *crate::tts::voice::provider_voice_slot(settings) = id;
             }
             Self::Speech(change) => change.apply(settings)?,
             Self::Seed(model) => settings.volc_tts_model = model,

@@ -8,7 +8,7 @@ use std::sync::{Arc, LazyLock};
 static ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
     Arc::new(Image::from_bytes(
         ImageFormat::Png,
-        include_bytes!("../../../../src-tauri/icons/128x128@2x.png").to_vec(),
+        include_bytes!("../../../voicex-desktop/icons/128x128@2x.png").to_vec(),
     ))
 });
 

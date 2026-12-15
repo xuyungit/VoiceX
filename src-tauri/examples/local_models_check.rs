@@ -28,7 +28,7 @@ async fn main() -> Result<(), String> {
                 .suffix(".ogg")
                 .tempfile()
                 .map_err(|e| e.to_string())?;
-            std::fs::write(audio.path(), include_bytes!("../provider-probe.ogg"))
+            std::fs::write(audio.path(), include_bytes!("../../crates/voicex-desktop/provider-probe.ogg"))
                 .map_err(|e| e.to_string())?;
             let mut config = AsrConfig::default();
             config.qwen_local_model = id.to_string();

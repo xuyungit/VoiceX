@@ -7,16 +7,18 @@ use crate::autostart::{self, AutostartState};
 
 #[tauri::command]
 pub async fn autostart_status() -> Result<AutostartState, String> {
-    tokio::task::spawn_blocking(autostart::status)
+    tokio::task::spawn_blocking(|| autostart::status(crate::AUTOSTART_VALUE_NAME))
         .await
         .map_err(|e| format!("Failed to read launch-at-login status: {e}"))?
 }
 
 #[tauri::command]
 pub async fn autostart_set(enabled: bool) -> Result<AutostartState, String> {
-    tokio::task::spawn_blocking(move || autostart::set_enabled(enabled))
-        .await
-        .map_err(|e| format!("Failed to update launch-at-login status: {e}"))?
+    tokio::task::spawn_blocking(move || {
+        autostart::set_enabled(crate::AUTOSTART_VALUE_NAME, enabled)
+    })
+    .await
+    .map_err(|e| format!("Failed to update launch-at-login status: {e}"))?
 }
 
 /// Open System Settings → Login Items (macOS) or Settings → Startup apps (Windows).

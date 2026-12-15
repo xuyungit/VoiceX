@@ -1,5 +1,5 @@
 //! Tauri lifecycle and notifications for the shared observer.
-use crate::post_edit::records::{cleanup, load_policy};
+use crate::post_edit::records::cleanup;
 use crate::storage::{self, StorageError};
 use voicex_core::storage::edits::ObservedEditScope;
 pub(crate) const OBSERVED_EDIT_SCOPE: ObservedEditScope = ObservedEditScope::FollowSyncSettings;
@@ -8,7 +8,11 @@ use tauri::Emitter;
 static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 pub fn init(app: &tauri::AppHandle) -> Result<(), StorageError> {
     let _ = APP.set(app.clone());
-    load_policy()?;
+    crate::post_edit::records::init(crate::post_edit::records::ObserverHost {
+        scope: OBSERVED_EDIT_SCOPE,
+        changed,
+        history_changed,
+    })?;
     // Tombstone expiration is housekeeping and does not need to block startup.
     tauri::async_runtime::spawn(async {
         tokio::time::sleep(std::time::Duration::from_secs(10)).await;

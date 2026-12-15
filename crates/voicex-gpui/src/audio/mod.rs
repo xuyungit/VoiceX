@@ -1,36 +1,22 @@
 use crate::i18n::tr;
 pub mod archive;
-#[path = "../../../../src-tauri/src/audio/device.rs"]
-#[allow(dead_code)]
-pub mod device;
-#[path = "../../../../src-tauri/src/audio/input.rs"]
-mod input;
 pub mod meter;
-#[path = "../../../../src-tauri/src/audio/output_mute/mod.rs"]
-pub mod output_mute;
-use output_mute::RecordingMute;
-#[path = "../../../../src-tauri/src/audio/opus.rs"]
-mod opus;
-#[path = "../../../../src-tauri/src/audio/resample.rs"]
-#[allow(dead_code)]
-pub mod resample;
-use voicex_core::local_asr::Audio;
-#[cfg(windows)]
-#[path = "../../../../src-tauri/src/audio/windows_input.rs"]
-mod windows_input;
-// Reuse the exact production FFT, hop size, first-buffer and long-callback policy.
-#[path = "../../../../src-tauri/src/audio/recording_meter.rs"]
-mod spectrum;
 use crate::{Bus, Event, asr, gesture::COUNTDOWN_THRESHOLD_SECS, trace};
 use cpal::{Stream, traits::StreamTrait};
 use crossbeam_channel::{Receiver, Sender, select_biased};
 use input::Opening;
 use meter::{MeterSnapshot, RecordingLevelMeter, Signal};
+use output_mute::RecordingMute;
 pub use spectrum::MicrophoneLevel;
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+use voicex_core::local_asr::Audio;
+#[cfg(windows)]
+use voicex_desktop::audio::windows_input;
+pub use voicex_desktop::audio::{device, output_mute};
+use voicex_desktop::audio::{input, opus, recording_meter as spectrum};
 
 #[derive(Default, Clone)]
 pub struct Levels(Arc<Mutex<Option<(Instant, Signal, bool)>>>);
@@ -668,7 +654,7 @@ mod tests {
         assert!(active.recording && active.recovery_error.is_none());
         assert_eq!(during, (true, before.1));
         assert_eq!(
-            crate::storage::get_output_mute_recovery()
+            voicex_desktop::storage::get_output_mute_recovery()
                 .unwrap()
                 .as_deref(),
             Some("{}")
@@ -777,19 +763,4 @@ mod tests {
         assert!(!start.observe(1, true, 48000));
         assert!(!start.observe(240000, false, 48000));
     }
-}
-
-pub(crate) use voicex_core::wav;
-
-pub fn write_temp_wav(rate: u32, channels: u16, pcm: &[u8]) -> Result<std::path::PathBuf, String> {
-    use std::io::Write;
-    let mut temp = tempfile::Builder::new()
-        .suffix(".wav")
-        .tempfile()
-        .map_err(|e| e.to_string())?;
-    let header = wav::pcm16_header(rate, channels, pcm.len())?;
-    temp.write_all(&header)
-        .and_then(|_| temp.write_all(pcm))
-        .map_err(|e| e.to_string())?;
-    temp.into_temp_path().keep().map_err(|e| e.to_string())
 }

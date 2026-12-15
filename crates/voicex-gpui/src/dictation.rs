@@ -480,7 +480,7 @@ pub fn worker(bus: Bus, root: PathBuf, resources: PathBuf) -> Sender<Job> {
                             ))),
                         }
                     }
-                    let enabled = crate::post_edit::records::init(&bus)
+                    let enabled = crate::post_edit_host::init(&bus)
                         .map(|_| crate::post_edit::diagnostics::enabled())
                         .map_err(|e| e.to_string());
                     send(Event::Library(crate::library::Reply::Tracking(enabled)));
