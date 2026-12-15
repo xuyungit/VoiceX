@@ -19,6 +19,19 @@ if (app.error) throw app.error
 assert.equal(app.status, 0, `Lab failed, see ${dir}`)
 const file = join(dir, readdirSync(dir).find(f => f.endsWith(`-${app.pid}.tsv`)))
 const rows = readFileSync(file, 'utf8').trim().split(/\r?\n/).map(line => line.split('\t'))
+// Paint callbacks can fire even if the bottom-aligned HUD is outside the client area.
+if (process.platform === 'win32') {
+  const placements = rows.filter(([, , event]) => event.startsWith('placement '))
+  assert.ok(placements.length >= 5, 'Expected prewarm and four HUD placements')
+  for (const [, , event] of placements) {
+    const fields = Object.fromEntries(event.split(' ').slice(1).map(pair => pair.split('=')))
+    assert.ok(fields.viewport && fields.client, event)
+    assert.equal(fields.viewport, fields.client, `Stale GPUI viewport: ${event}`)
+    const [w, h] = fields.viewport.split('x').map(Number)
+    assert.ok(w > 0 && Math.abs(h - 152) * Number(fields.scale) <= 1, event)
+  }
+}
+
 let cursor = 0
 function expect(epoch, pattern) {
   while (cursor < rows.length) {

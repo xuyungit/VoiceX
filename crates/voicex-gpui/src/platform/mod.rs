@@ -79,14 +79,25 @@ pub use macos::{setup, target, visible};
 #[cfg(windows)]
 pub use windows::{setup, target, visible};
 
-pub fn locate(window: &Window, follow: bool) -> f32 {
+pub fn locate(window: &mut Window, follow: bool, _cx: &mut gpui_kit::App) -> f32 {
     let width = position_hud_window(window, MAX_HUD_WINDOW_WIDTH, MAX_HUD_WINDOW_HEIGHT, follow);
+    // SetWindowPos sends WM_SIZE synchronously. GPUI's resize callback cannot
+    // re-enter this window update. Read the new size and DPI before laying
+    // out the capsule against the bottom of the viewport.
+    #[cfg(windows)]
+    window.bounds_changed(_cx);
+    let viewport = window.viewport_size();
+    let client = window.bounds().size;
     crate::trace::mark(
         0,
         format!(
-            "placement width={width} scale={} visible={}",
+            "placement width={width} scale={} visible={} viewport={}x{} client={}x{}",
             window.scale_factor(),
-            visible(window)
+            visible(window),
+            f32::from(viewport.width),
+            f32::from(viewport.height),
+            f32::from(client.width),
+            f32::from(client.height),
         ),
     );
     width

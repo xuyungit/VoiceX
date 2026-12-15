@@ -397,7 +397,7 @@ impl Lab {
             st.visual_style = self.style;
             st.translucent = translucent;
             platform::configure_hud_window(w);
-            st.screen_width = platform::locate(w, true);
+            st.screen_width = platform::locate(w, true, cx);
             st.start_enter();
             trace::mark(id, "ui_submit");
             platform::show_hud_non_activating(w);
@@ -1442,7 +1442,7 @@ fn main() -> anyhow::Result<()> {
                     None,
                     size(
                         px(platform::MAX_HUD_WINDOW_WIDTH.resolve(width as f64) as f32),
-                        px(152.),
+                        px(platform::MAX_HUD_WINDOW_HEIGHT as f32),
                     ),
                     cx,
                 ))),
@@ -1543,9 +1543,9 @@ fn main() -> anyhow::Result<()> {
                     foreground_app::track_user_foreground();
                     tray::watch_taskbar_theme(bus.clone());
                 }
-                hud.update(cx, |v, w, _| {
+                hud.update(cx, |v, w, cx| {
                     platform::configure_hud_window(w);
-                    v.state.screen_width = platform::locate(w, false);
+                    v.state.screen_width = platform::locate(w, false, cx);
                     platform::window::hide_window_to_tray(w);
                     trace::mark(
                         0,
@@ -1560,7 +1560,7 @@ fn main() -> anyhow::Result<()> {
                     cx.observe_displays(move |_, cx| {
                         if let Err(e) = hud.update(cx, |v, w, cx| {
                             if v.state.visible {
-                                v.state.screen_width = platform::locate(w, false);
+                                v.state.screen_width = platform::locate(w, false, cx);
                                 cx.notify()
                             }
                         }) {
