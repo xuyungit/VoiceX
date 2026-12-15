@@ -1,7 +1,10 @@
 [package]
 name = "voicex-gpui"
-version = "0.30.1"
+version = "0.31.0"
 edition = "2024"
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
 
 [build-dependencies]
 tonic-prost-build = "0.14"
@@ -85,7 +88,7 @@ ogg = "0.9"
 bytemuck = "1.24"
 opusic-c = "1.6.1"
 crossbeam-channel = "0.5"
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
 raw-window-handle = "0.6"
 smallvec = "1"
 

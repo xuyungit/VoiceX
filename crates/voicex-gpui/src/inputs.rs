@@ -219,6 +219,7 @@ pub enum Edit {
     Theme(Appearance),
     Language(&'static str),
     Hotkey(Shortcut, Option<Binding>),
+    ReadingEnabled(ReadKind, bool),
     Provider(Engine),
     Voice(Engine, String),
     Rate(Engine, f32),
@@ -258,6 +259,11 @@ impl Edit {
         match self {
             Self::TextDays(n) => settings.text_retention_days = n,
             Self::AudioDays(n) => settings.audio_retention_days = n,
+            Self::ReadingEnabled(kind, on) => match kind {
+                ReadKind::Read => settings.tts_enabled = on,
+                ReadKind::Translate => settings.tts_translate_enabled = on,
+                ReadKind::Summary => settings.tts_summary_enabled = on,
+            },
             Self::Hotkey(which, value) => {
                 let stored = value.map(|k| k.to_storage());
                 match which {
@@ -521,7 +527,6 @@ impl Lab {
             .is_none_or(|old| old.language != settings.language)
             && crate::i18n::apply(&settings.language)
         {
-            self.tray.localize();
             let shell = self.shell.clone();
             if let Err(err) = self.main.update(cx, |_, w, cx| {
                 shell.update(cx, |s, cx| {
@@ -533,6 +538,7 @@ impl Lab {
             }
             cx.refresh_windows();
         }
+        self.tray.settings_changed(settings.read.modes);
         if settings.appearance != self.shell.read(cx).inputs.appearance() {
             theme::apply_voicex_theme(
                 settings.appearance.resolve(cx.window_appearance()),

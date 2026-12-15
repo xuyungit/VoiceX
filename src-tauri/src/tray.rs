@@ -20,6 +20,7 @@ use tauri::{AppHandle, Emitter, Manager, Wry};
 
 use crate::commands::settings::AppSettings;
 use crate::i18n::tray_label;
+use crate::tray_menu::*;
 use crate::tts::controller::ReadKind;
 use crate::tts::TtsController;
 use crate::ui_locale::resolve_ui_locale;
@@ -27,27 +28,10 @@ use crate::updater::UpdateService;
 
 const TRAY_ID: &str = "main";
 
-const READ_SELECTION: &str = "read_selection";
-const TRANSLATE_SELECTION: &str = "translate_selection";
-const SUMMARY_SELECTION: &str = "summary_selection";
-const STOP_READING: &str = "stop_reading";
-const COPY_LAST_DICTATION: &str = "copy_last_dictation";
-const SHOW_MAIN_WINDOW: &str = "show_main_window";
-const QUIT_APP: &str = "quit_app";
-const UPDATE_AVAILABLE: &str = "update_available";
-
-/// Reading needs a selection reader, which exists on macOS and Windows only.
-const SELECTION_READING_SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
-
-/// The settings the menu is built from.
 #[derive(Clone)]
 struct MenuSpec {
     locale: String,
-    /// Whether each read is offered; a read that is switched off is left out
-    /// of the menu, the way its hotkey is left unbound.
-    read: bool,
-    translate: bool,
-    summary: bool,
+    modes: ReadingModes,
 }
 
 struct MenuState {
@@ -61,13 +45,11 @@ static MENU_STATE: Mutex<Option<MenuState>> = Mutex::new(None);
 
 #[cfg(target_os = "macos")]
 pub fn apply_macos_icon_size(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    const ICON_HEIGHT_PT: f64 = 18.0;
-
     let tray = app
         .tray_by_id(TRAY_ID)
         .ok_or_else(|| format!("Tray icon '{TRAY_ID}' not found"))?;
-    let image = tauri::image::Image::from_bytes(include_bytes!("../icons/trayTemplate.png"))?;
-    let scale_factor = f64::from(image.height()) / ICON_HEIGHT_PT;
+    let image = tauri::image::Image::from_bytes(MAC_TEMPLATE)?;
+    let scale_factor = f64::from(image.height()) / MAC_ICON_HEIGHT_PT;
     let icon = tray_icon::Icon::from_rgba_with_scale(
         image.rgba().to_vec(),
         image.width(),
@@ -92,9 +74,7 @@ pub fn apply_menu(app: &AppHandle, settings: &AppSettings) -> Result<(), String>
     }
     let spec = MenuSpec {
         locale: resolve_ui_locale(&settings.ui_language),
-        read: SELECTION_READING_SUPPORTED && settings.tts_enabled,
-        translate: SELECTION_READING_SUPPORTED && settings.tts_translate_enabled,
-        summary: SELECTION_READING_SUPPORTED && settings.tts_summary_enabled,
+        modes: ReadingModes::from(settings),
     };
     {
         let mut slot = MENU_STATE.lock().map_err(|err| err.to_string())?;
@@ -156,18 +136,7 @@ fn attach_menu(app: &AppHandle, spec: &MenuSpec, reading_active: bool) -> Result
         builder = builder.item(&item(UPDATE_AVAILABLE, &text)?).separator();
     }
 
-    let reading_ids: Vec<&str> = if reading_active {
-        vec![STOP_READING]
-    } else {
-        [
-            (spec.read, READ_SELECTION),
-            (spec.translate, TRANSLATE_SELECTION),
-            (spec.summary, SUMMARY_SELECTION),
-        ]
-            .into_iter()
-            .filter_map(|(offered, id)| offered.then_some(id))
-            .collect()
-    };
+    let reading_ids = spec.modes.reading_ids(reading_active);
     if !reading_ids.is_empty() {
         for id in reading_ids {
             builder = builder.item(&item(id, label(id))?);
@@ -189,36 +158,6 @@ fn attach_menu(app: &AppHandle, spec: &MenuSpec, reading_active: bool) -> Result
     tray.set_menu(Some(menu)).map_err(|err| err.to_string())
 }
 
-/// The keys an item answers to while the menu is open: a Command shortcut on
-/// macOS, shown at the right of the item the way menus show them, and an
-/// access key on Windows — underlined, pressed on its own — since a tray
-/// menu there does not act on accelerators.
-struct ItemKey {
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    macos_accelerator: &'static str,
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-    windows_access_key: char,
-}
-
-fn item_key(id: &str) -> Option<ItemKey> {
-    let (macos_accelerator, windows_access_key) = match id {
-        READ_SELECTION => ("Cmd+R", 'R'),
-        TRANSLATE_SELECTION => ("Cmd+T", 'T'),
-        SUMMARY_SELECTION => ("Cmd+Y", 'Y'),
-        // ⌘. is how macOS stops things.
-        STOP_READING => ("Cmd+Period", 'S'),
-        COPY_LAST_DICTATION => ("Cmd+C", 'C'),
-        SHOW_MAIN_WINDOW => ("Cmd+O", 'O'),
-        QUIT_APP => ("Cmd+Q", 'Q'),
-        UPDATE_AVAILABLE => ("Cmd+U", 'U'),
-        _ => return None,
-    };
-    Some(ItemKey {
-        macos_accelerator,
-        windows_access_key,
-    })
-}
-
 fn menu_item(app: &AppHandle, id: &str, text: &str) -> Result<MenuItem<Wry>, String> {
     let key = item_key(id);
 
@@ -236,22 +175,6 @@ fn menu_item(app: &AppHandle, id: &str, text: &str) -> Result<MenuItem<Wry>, Str
     };
 
     MenuItem::with_id(app, id, text, true, accelerator).map_err(|err| err.to_string())
-}
-
-/// Mark `key` as the access key of `text`: its first occurrence is
-/// underlined when it appears in the text, as in English labels; otherwise
-/// it is added after the text in parentheses, the Windows convention for
-/// Chinese labels.
-#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
-fn with_access_key(text: &str, key: char) -> String {
-    let escaped = text.replace('&', "&&");
-    match escaped
-        .char_indices()
-        .find(|(_, c)| c.eq_ignore_ascii_case(&key))
-    {
-        Some((index, _)) => format!("{}&{}", &escaped[..index], &escaped[index..]),
-        None => format!("{escaped}(&{key})"),
-    }
 }
 
 /// Runs on the main thread, from the menu's event handler.

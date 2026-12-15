@@ -91,6 +91,9 @@ mod shell;
 mod theme;
 mod trace;
 mod tray;
+#[path = "../../../src-tauri/src/tray_menu.rs"]
+mod tray_menu;
+use voicex_core::{settings::AppSettings, ui_locale};
 mod tts;
 #[cfg(any(windows, test))]
 #[path = "../../../src-tauri/src/win_clipboard.rs"]
@@ -133,7 +136,10 @@ enum Event {
     AppImages(std::collections::HashMap<String, Vec<u8>>),
     Toggle,
     TestSpeech(PathBuf),
-    ReadSelection(tts::reading::ReadKind),
+    ReadSelection(tts::reading::ReadKind, selection::SelectionTarget),
+    StopReading,
+    #[cfg(windows)]
+    TaskbarTheme(bool),
     ReadStarted(u64, reading::Started),
     ReadTick(u64),
     Captured(u64, Audio),
@@ -726,7 +732,10 @@ impl Lab {
             }
             Event::Preview => self.start(Instant::now(), Source::Preview, cx)?,
             Event::Probe => self.start(Instant::now(), Source::Meter, cx)?,
-            Event::ReadSelection(kind) => self.toggle_reading(kind, cx)?,
+            Event::ReadSelection(kind, target) => self.toggle_reading(kind, target, cx)?,
+            Event::StopReading if self.reader.is_some() => self.stop(id, cx)?,
+            #[cfg(windows)]
+            Event::TaskbarTheme(light) => self.tray.refresh_icon(light),
             Event::ReadStarted(seq, started) => self.read_tick(seq, Some(started), cx)?,
             Event::ReadTick(seq) if self.session.accepts(seq) => self.read_tick(seq, None, cx)?,
             Event::Press(at)
@@ -1311,6 +1320,13 @@ fn exercise(bus: Bus, mode: String, scroll: bool) {
 
 fn main() -> anyhow::Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    #[cfg(target_os = "macos")]
+    if args == ["--tray-test"] {
+        #[cfg(feature = "settings-ui-tests")]
+        return tray::probe();
+        #[cfg(not(feature = "settings-ui-tests"))]
+        anyhow::bail!("--tray-test requires --features settings-ui-tests");
+    }
     let (log, lab_dir) = trace::init(args == ["--restart-lab"])?;
     let has = |v: &str| args.iter().any(|a| a == v);
     #[cfg(target_os = "macos")]
@@ -1521,7 +1537,12 @@ fn main() -> anyhow::Result<()> {
                 if !manual && !hidden {
                     main.update(cx, |_, w, _| platform::macos::order_front_regardless(w))?;
                 }
-                let tray = tray::install(bus.clone(), interactive)?;
+                let tray = tray::install(bus.clone(), interactive && !testing)?;
+                #[cfg(windows)]
+                if interactive && !testing {
+                    foreground_app::track_user_foreground();
+                    tray::watch_taskbar_theme(bus.clone());
+                }
                 hud.update(cx, |v, w, _| {
                     platform::configure_hud_window(w);
                     v.state.screen_width = platform::locate(w, false);

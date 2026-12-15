@@ -1,4 +1,13 @@
 fn main() {
+    #[cfg(windows)]
+    {
+        // GPUI loads icon group 1 from the executable for its window class.
+        println!("cargo:rerun-if-changed=voicex.rc");
+        println!("cargo:rerun-if-changed=../../src-tauri/icons/icon.ico");
+        embed_resource::compile_for("voicex.rc", &["voicex-gpui"], embed_resource::NONE)
+            .manifest_required()
+            .expect("Windows application icon");
+    }
     let root = std::path::Path::new("../../src-tauri/proto");
     println!("cargo:rerun-if-changed={}", root.display());
     let mut config = tonic_prost_build::Config::new();

@@ -1,143 +1,180 @@
-use crate::i18n::tr;
-use crate::{Bus, Event};
+//! The native icon lives on the UI thread. Menu clicks only enqueue commands;
+//! selection, synthesis and playback use the same worker as the hotkeys.
+use crate::{Bus, Event, i18n, tray_menu::*, tts::reading::ReadKind};
 use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder,
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
-/// Builds a crisp 32x32 procedural RGBA icon for the system tray.
-///
-/// - macOS: monochrome white ring + 3 voice bars rendered as a template icon so macOS
-///   automatically adapts it to light/dark menu bars.
-/// - Windows: deep obsidian circular badge with luminous sky-blue waveform bars.
-fn build_tray_icon() -> Icon {
-    const SIZE: u32 = 32;
-    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
-    let cx = (SIZE as f32 - 1.0) * 0.5;
-    let cy = (SIZE as f32 - 1.0) * 0.5;
 
-    let bars: [(f32, f32); 3] = [(-5.5, 4.5), (0.0, 7.8), (5.5, 4.5)];
+#[path = "../../../src-tauri/src/i18n.rs"]
+mod labels;
 
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let fx = x as f32;
-            let fy = y as f32;
-            let dx = fx - cx;
-            let dy = fy - cy;
-            let r = (dx * dx + dy * dy).sqrt();
+const HIDE: &str = "hide_lab";
 
-            // 3 vertical pill bars representing VoiceX waveform
-            let mut bar_alpha: f32 = 0.0;
-            for (bx, half_h) in bars {
-                let bdx = (dx - bx).abs();
-                let bdy = (dy.abs() - (half_h - 1.5)).max(0.0);
-                let dist = (bdx * bdx + bdy * bdy).sqrt() - 1.55;
-                let a = (0.8 - dist).clamp(0.0, 1.0);
-                bar_alpha = bar_alpha.max(a);
-            }
+fn decode(bytes: &[u8]) -> anyhow::Result<image::RgbaImage> {
+    Ok(image::load_from_memory_with_format(bytes, image::ImageFormat::Png)?.into_rgba8())
+}
 
-            let idx = ((y * SIZE + x) * 4) as usize;
+#[cfg(target_os = "macos")]
+fn template() -> anyhow::Result<Icon> {
+    let image = decode(MAC_TEMPLATE)?;
+    let (w, h) = image.dimensions();
+    Ok(Icon::from_rgba_with_scale(
+        image.into_raw(),
+        w,
+        h,
+        f64::from(h) / MAC_ICON_HEIGHT_PT,
+    )?)
+}
 
+#[cfg(windows)]
+fn taskbar_icon(light: bool) -> anyhow::Result<Icon> {
+    let image = decode(select_windows_tray_icon_bytes(light))?;
+    let (w, h) = image.dimensions();
+    Ok(Icon::from_rgba(image.into_raw(), w, h)?)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MenuSpec {
+    locale: &'static str,
+    modes: ReadingModes,
+    active: bool,
+    interactive: bool,
+}
+
+impl MenuSpec {
+    fn build(self) -> anyhow::Result<Menu> {
+        let menu = Menu::new();
+        let append = |id: &'static str| -> anyhow::Result<()> {
+            let label = match id {
+                SHOW_MAIN_WINDOW => i18n::tr("打开 VoiceX Lab"),
+                HIDE => i18n::tr("隐藏主窗口"),
+                QUIT_APP => i18n::tr("退出 VoiceX Lab"),
+                _ => labels::tray_label(self.locale, id),
+            };
+            let key = item_key(id);
+            #[cfg(windows)]
+            let label = key.map_or_else(
+                || label.to_owned(),
+                |k| with_access_key(label, k.windows_access_key),
+            );
             #[cfg(target_os = "macos")]
-            {
-                // Outer crisp ring (r in 11.2..13.6) + 3 inner bars, all black/white alpha template
-                let ring_dist = (r - 12.6).abs() - 1.25;
-                let ring_alpha = (0.75 - ring_dist).clamp(0.0, 1.0);
-                let alpha = ring_alpha.max(bar_alpha);
-                rgba[idx] = 255;
-                rgba[idx + 1] = 255;
-                rgba[idx + 2] = 255;
-                rgba[idx + 3] = (alpha * 255.0).round() as u8;
-            }
-
+            let accelerator = key.map(|k| k.macos_accelerator.parse()).transpose()?;
             #[cfg(not(target_os = "macos"))]
-            {
-                // Rounded dark slate badge with luminous cyan-indigo rim and bright white/sky bars
-                let disc_alpha = (14.8 - r).clamp(0.0, 1.0);
-                if disc_alpha > 0.0 {
-                    let rim = (1.0 - ((r - 13.4).abs() / 1.4)).clamp(0.0, 1.0);
-                    let mut cr = 24.0 + rim * 76.0;
-                    let mut cg = 28.0 + rim * 140.0;
-                    let mut cb = 40.0 + rim * 215.0;
-
-                    if bar_alpha > 0.0 {
-                        cr = cr * (1.0 - bar_alpha) + 232.0 * bar_alpha;
-                        cg = cg * (1.0 - bar_alpha) + 244.0 * bar_alpha;
-                        cb = cb * (1.0 - bar_alpha) + 255.0 * bar_alpha;
-                    }
-
-                    rgba[idx] = cr.clamp(0.0, 255.0) as u8;
-                    rgba[idx + 1] = cg.clamp(0.0, 255.0) as u8;
-                    rgba[idx + 2] = cb.clamp(0.0, 255.0) as u8;
-                    rgba[idx + 3] = (disc_alpha * 255.0).round() as u8;
+            let accelerator = None;
+            menu.append(&MenuItem::with_id(id, label, true, accelerator))?;
+            Ok(())
+        };
+        if self.interactive {
+            let reads = self.modes.reading_ids(self.active);
+            if !reads.is_empty() {
+                for id in reads {
+                    append(id)?;
                 }
+                menu.append(&PredefinedMenuItem::separator())?;
             }
+            append(COPY_LAST_DICTATION)?;
+            menu.append(&PredefinedMenuItem::separator())?;
         }
+        append(SHOW_MAIN_WINDOW)?;
+        append(HIDE)?;
+        append(QUIT_APP)?;
+        Ok(menu)
     }
+}
 
-    Icon::from_rgba(rgba, SIZE, SIZE).expect("valid 32x32 RGBA tray icon")
+fn command(id: &str) -> Option<Event> {
+    if let Some(kind) = ReadKind::ALL.into_iter().find(|kind| kind.action() == id) {
+        return Some(Event::ReadSelection(
+            kind,
+            crate::selection::SelectionTarget::BeforeTrayMenu,
+        ));
+    }
+    Some(match id {
+        STOP_READING => Event::StopReading,
+        COPY_LAST_DICTATION => Event::CopyLatest,
+        SHOW_MAIN_WINDOW => Event::Show,
+        HIDE => Event::Hide,
+        QUIT_APP => Event::Quit,
+        _ => return None,
+    })
 }
 
 pub struct Tray {
-    _icon: TrayIcon,
-    items: [MenuItem; 4],
+    icon: TrayIcon,
+    spec: MenuSpec,
+    #[cfg(windows)]
+    light: bool,
 }
 
 impl Tray {
-    pub fn localize(&self) {
-        for (item, label) in self.items.iter().zip(labels()) {
-            item.set_text(label);
+    pub fn settings_changed(&mut self, modes: ReadingModes) {
+        self.refresh(modes, self.spec.active);
+    }
+
+    pub fn reading_changed(&mut self, active: bool) {
+        self.refresh(self.spec.modes, active);
+    }
+
+    fn refresh(&mut self, modes: ReadingModes, active: bool) {
+        let next = MenuSpec {
+            modes,
+            active,
+            locale: i18n::locale(),
+            ..self.spec
+        };
+        if next == self.spec {
+            return;
+        }
+        match next.build() {
+            Ok(menu) => {
+                self.icon.set_menu(Some(Box::new(menu)));
+                self.spec = next;
+            }
+            Err(e) => log::warn!("Cannot update tray menu: {e}"),
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn refresh_icon(&mut self, light: bool) {
+        if self.light != light {
+            match taskbar_icon(light).and_then(|icon| Ok(self.icon.set_icon(Some(icon))?)) {
+                Ok(()) => self.light = light,
+                Err(e) => log::warn!("Cannot update tray icon: {e}"),
+            }
         }
     }
 }
 
-fn labels() -> [&'static str; 4] {
-    [
-        tr("打开 VoiceX Lab"),
-        tr("隐藏主窗口"),
-        tr("复制上次听写"),
-        tr("退出 VoiceX Lab"),
-    ]
-}
-pub fn install(bus: Bus, dictation: bool) -> anyhow::Result<Tray> {
-    let menu = Menu::new();
-    let [open, hide, copy, quit] = labels().map(|label| MenuItem::new(label, true, None));
-    menu.append_items(&[&open, &hide])?;
-    if dictation {
-        menu.append(&copy)?;
-    }
-    menu.append_items(&[&PredefinedMenuItem::separator(), &quit])?;
-    let items = [open.clone(), hide.clone(), copy.clone(), quit.clone()];
-    let copy = copy.id().clone();
-    let (open, hide, quit) = (open.id().clone(), hide.id().clone(), quit.id().clone());
+pub fn install(bus: Bus, interactive: bool) -> anyhow::Result<Tray> {
+    let spec = MenuSpec {
+        locale: i18n::locale(),
+        modes: ReadingModes::default(),
+        active: false,
+        interactive,
+    };
     let tx = bus.clone();
     MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
-        let cmd = if event.id == open {
-            Event::Show
-        } else if event.id == hide {
-            Event::Hide
-        } else if event.id == copy {
-            Event::CopyLatest
-        } else if event.id == quit {
-            Event::Quit
-        } else {
-            return;
-        };
-        let _ = tx.try_send(cmd);
+        if let Some(cmd) = command(event.id.as_ref()) {
+            let _ = tx.try_send(cmd);
+        }
     })));
     let builder = TrayIconBuilder::new()
-        .with_menu(Box::new(menu))
+        .with_menu(Box::new(spec.build()?))
         .with_tooltip("VoiceX Lab");
     #[cfg(target_os = "macos")]
-    let builder = builder.with_icon_templated(build_tray_icon());
+    let builder = builder.with_icon_templated(template()?);
+    #[cfg(windows)]
+    let light = windows_taskbar_uses_light_theme().unwrap_or(false);
     #[cfg(windows)]
     let builder = {
         use tray_icon::{MouseButton, TrayIconEvent};
         let builder = builder
-            .with_icon(build_tray_icon())
+            .with_icon(taskbar_icon(light)?)
             .with_menu_on_left_click(false);
         let id = builder.id().clone();
         TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
-            if matches!(event,TrayIconEvent::DoubleClick{id:ref clicked,button:MouseButton::Left,..} if *clicked==id)
+            if matches!(event, TrayIconEvent::DoubleClick {id:ref clicked,button:MouseButton::Left,..} if *clicked==id)
             {
                 let _ = bus.try_send(Event::Show);
             }
@@ -145,8 +182,10 @@ pub fn install(bus: Bus, dictation: bool) -> anyhow::Result<Tray> {
         builder
     };
     Ok(Tray {
-        _icon: builder.build()?,
-        items,
+        icon: builder.build()?,
+        spec,
+        #[cfg(windows)]
+        light,
     })
 }
 
@@ -155,5 +194,158 @@ pub(crate) fn restore_macos_activation_policy(app: &objc2_app_kit::NSApplication
     let policy = objc2_app_kit::NSApplicationActivationPolicy::Accessory;
     if app.activationPolicy() != policy && !app.setActivationPolicy(policy) {
         crate::trace::mark(0, "failed to restore accessory policy");
+    }
+}
+
+// Windows can switch the taskbar independently of the app/window theme.
+// Sleep on registry notifications instead of polling on the UI thread.
+#[cfg(windows)]
+pub fn watch_taskbar_theme(bus: Bus) {
+    use windows_sys::Win32::{Foundation::ERROR_SUCCESS, System::Registry::*};
+    let watcher = std::thread::Builder::new()
+        .name("voicex-taskbar".into())
+        .spawn(move || {
+            let path: Vec<_> = WINDOWS_THEME_KEY.encode_utf16().chain([0]).collect();
+            let mut key = std::ptr::null_mut();
+            let status =
+                unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_NOTIFY, &mut key) };
+            if status != ERROR_SUCCESS {
+                log::warn!("Cannot watch Windows theme settings: {status}");
+                return;
+            }
+            loop {
+                let status = unsafe {
+                    RegNotifyChangeKeyValue(
+                        key,
+                        0,
+                        REG_NOTIFY_CHANGE_LAST_SET,
+                        std::ptr::null_mut(),
+                        0,
+                    )
+                };
+                if status != ERROR_SUCCESS {
+                    log::warn!("Taskbar theme watcher stopped: {status}");
+                    break;
+                }
+                if let Some(light) = windows_taskbar_uses_light_theme()
+                    && bus.try_send(Event::TaskbarTheme(light)).is_err()
+                {
+                    break;
+                }
+            }
+            unsafe {
+                RegCloseKey(key);
+            }
+        });
+    if let Err(err) = watcher {
+        log::warn!("Cannot start taskbar theme watcher: {err}");
+    }
+}
+
+// AppKit menus must be exercised on the main thread. This process stops at
+// the event bus, before opening the Lab database or registering any hotkeys.
+#[cfg(all(target_os = "macos", feature = "settings-ui-tests"))]
+pub fn probe() -> anyhow::Result<()> {
+    use crate::{AppSettings, selection::SelectionTarget};
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSMenu, NSWorkspace};
+    use tray_icon::menu::ContextMenu;
+    let mtm = objc2::MainThreadMarker::new().unwrap();
+    let app = NSApplication::sharedApplication(mtm);
+    restore_macos_activation_policy(&app);
+    let foreground = || {
+        NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .map(|a| a.processIdentifier())
+    };
+    let before = foreground();
+    let (bus, rx) = async_channel::unbounded();
+    let mut tray = install(bus, true)?;
+    let item = tray.icon.ns_status_item().unwrap();
+    let image = item.button(mtm).unwrap().image().unwrap();
+    anyhow::ensure!(image.isTemplate() && image.size().height == MAC_ICON_HEIGHT_PT);
+    let settings = AppSettings {
+        tts_summary_enabled: true,
+        ..Default::default()
+    };
+    tray.settings_changed(ReadingModes::from(&settings));
+    for locale in [
+        crate::ui_locale::LOCALE_ZH_CN,
+        crate::ui_locale::LOCALE_EN_US,
+    ] {
+        i18n::apply(locale);
+        tray.settings_changed(ReadingModes::from(&settings));
+        for kind in ReadKind::ALL {
+            for active in [false, true] {
+                tray.reading_changed(active);
+                let menu = tray.spec.build()?;
+                // The native reference stays borrowed from the live menu.
+                let native = unsafe { &*menu.ns_menu().cast::<NSMenu>() };
+                let id = if active { STOP_READING } else { kind.action() };
+                let label = labels::tray_label(locale, id);
+                let index =
+                    native.indexOfItemWithTitle(&objc2_foundation::NSString::from_str(label));
+                anyhow::ensure!(index >= 0, "Missing {label}");
+                let item = native.itemAtIndex(index).unwrap();
+                anyhow::ensure!(!item.keyEquivalent().is_empty());
+                native.performActionForItemAtIndex(index);
+                let event = rx.try_recv()?;
+                let correct = match event {
+                    Event::ReadSelection(k, SelectionTarget::BeforeTrayMenu) => {
+                        !active && k == kind
+                    }
+                    Event::StopReading => active,
+                    _ => false,
+                };
+                anyhow::ensure!(correct && rx.is_empty(), "Unexpected action for {label}");
+                println!("{label} ⌘{}", item.keyEquivalent());
+            }
+        }
+    }
+    anyhow::ensure!(app.activationPolicy() == NSApplicationActivationPolicy::Accessory);
+    anyhow::ensure!(foreground() == before && app.keyWindow().is_none());
+    println!("Accessory, unchanged foreground, 18 pt template");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AppSettings, selection::SelectionTarget};
+
+    #[test]
+    fn selection_commands_use_the_previous_window_and_stop_replaces_all_reads() {
+        let mut s = AppSettings::default();
+        assert_eq!(
+            ReadingModes::from(&s).reading_ids(false),
+            [READ_SELECTION, TRANSLATE_SELECTION]
+        );
+        s.tts_summary_enabled = true;
+        let modes = ReadingModes::from(&s);
+        assert_eq!(
+            modes.reading_ids(false),
+            [READ_SELECTION, TRANSLATE_SELECTION, SUMMARY_SELECTION]
+        );
+        for (id, kind) in modes.reading_ids(false).into_iter().zip(ReadKind::ALL) {
+            assert!(
+                matches!(command(id), Some(Event::ReadSelection(k, SelectionTarget::BeforeTrayMenu)) if k == kind)
+            );
+            assert!(item_key(id).is_some());
+        }
+        assert_eq!(modes.reading_ids(true), [STOP_READING]);
+        assert!(matches!(command(STOP_READING), Some(Event::StopReading)));
+        assert!(ReadingModes::default().reading_ids(false).is_empty());
+        assert_eq!(ReadingModes::default().reading_ids(true), [STOP_READING]);
+    }
+
+    #[test]
+    fn taskbar_variants_and_windows_menu_keys_follow_the_original_assets() {
+        let light = decode(select_windows_tray_icon_bytes(true)).unwrap();
+        let dark = decode(select_windows_tray_icon_bytes(false)).unwrap();
+        assert_eq!(light.dimensions(), (64, 64));
+        assert_eq!(dark.dimensions(), (64, 64));
+        assert_ne!(light.as_raw(), dark.as_raw());
+        let key = item_key(SUMMARY_SELECTION).unwrap().windows_access_key;
+        assert_eq!(with_access_key("朗读概要", key), "朗读概要(&Y)");
+        assert_eq!(with_access_key("Read Summary", key), "Read Summar&y");
     }
 }

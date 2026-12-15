@@ -4,7 +4,7 @@ use crate::i18n::tr;
 use crate::{
     hotkey,
     inputs::{Action, Edit, Shortcut},
-    reading::{Engine, KINDS, Preferences},
+    reading::{Engine, Preferences},
     tts::{Detail, llm_stage::LANGUAGES, reading::ReadKind},
 };
 
@@ -256,6 +256,8 @@ impl Shell {
         cx: &App,
     ) -> gpui_kit::Div {
         let pane = &self.inputs;
+        let enabled = read.modes.enabled(kind);
+        let bus = self.bus.clone();
         let which = Shortcut::Reading(kind);
         let capturing = pane.capture.is_some_and(|(_, key)| key == which);
         let binding = read.key(kind);
@@ -264,7 +266,7 @@ impl Shell {
         } else {
             binding
                 .map(hotkey::label)
-                .unwrap_or_else(|| tr("未设置").into())
+                .unwrap_or_else(|| tr("仅托盘菜单").into())
         };
         let conflict = pane
             .settings
@@ -308,7 +310,7 @@ impl Shell {
                         },
                         move || Event::Inputs(Action::Capture(which)),
                     )
-                    .disabled(locked && !capturing),
+                    .disabled(!enabled || (locked && !capturing)),
                 )
                 .child(
                     self.edit(
@@ -321,9 +323,24 @@ impl Shell {
                         Edit::Hotkey(which, None),
                     )
                     .ghost()
-                    .disabled(locked || reset),
+                    .disabled(!enabled || locked || reset),
                 )
-                .when(conflict, |row| row.child(hint(cx, tr("热键冲突")))),
+                .when(conflict, |row| row.child(hint(cx, tr("热键冲突"))))
+                .child(
+                    Switch::new(gpui_kit::SharedString::from(format!(
+                        "enable-{}",
+                        kind.as_str()
+                    )))
+                    .small()
+                    .checked(enabled)
+                    .accessibility_label(kind.label())
+                    .disabled(locked || capturing)
+                    .on_change(move |value, _, _| {
+                        let _ = bus.try_send(Event::Inputs(Action::Save(Edit::ReadingEnabled(
+                            kind, *value,
+                        ))));
+                    }),
+                ),
         )
     }
 
@@ -336,7 +353,7 @@ impl Shell {
         let pane = &self.inputs;
         let shortcuts = panel(cx)
             .children(
-                KINDS
+                ReadKind::ALL
                     .into_iter()
                     .map(|kind| self.read_shortcut(locked, read, kind, cx)),
             )
@@ -346,7 +363,7 @@ impl Shell {
             .child(
                 hint(
                     cx,
-                    tr("切到其他应用选中文字后按热键，再按或 Esc 停止。请与正式版错开热键。"),
+                    tr("选中文字后按热键或从托盘菜单朗读。再按热键、Esc 或选择「停止朗读」即可停止。"),
                 )
                 .pb(px(10.)),
             );

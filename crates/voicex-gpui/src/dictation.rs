@@ -912,6 +912,7 @@ mod tests {
                 prompt: initial.llm_prompt_template.clone(),
                 translation_prompt: initial.translation_prompt_template.clone(),
             })),
+            Edit::ReadingEnabled(ReadKind::Summary, true),
             Edit::Hotkey(Shortcut::Reading(ReadKind::Summary), Some(summary.clone())),
             Edit::Hotkey(Shortcut::Reading(ReadKind::Read), Some(read.clone())),
             Edit::Provider(Engine::Edge),

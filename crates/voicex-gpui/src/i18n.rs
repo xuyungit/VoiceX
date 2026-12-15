@@ -885,6 +885,8 @@ fn english_text(text: &str) -> &str {
         "未能开始拖动。请点系统设置中的“+”选择 VoiceX Lab。" => "Could not start dragging. Click + in System Settings and select VoiceX Lab.",
         "如系统要求，请用触控 ID 或密码确认，并确保开关已打开。" => "Confirm with Touch ID or your password if asked. Make sure the switch is on.",
         "关闭权限引导" => "Close permission guide",
+        "仅托盘菜单" => "Tray menu only",
+        "选中文字后按热键或从托盘菜单朗读。再按热键、Esc 或选择「停止朗读」即可停止。" => "Select text and use a shortcut or the tray menu to read it. Press the shortcut again, press Esc, or choose Stop Reading to stop.",
         "全部听写" => "All dictations",
         "修改记录" => "Edits",
         "暂无修改记录" => "No edits yet",

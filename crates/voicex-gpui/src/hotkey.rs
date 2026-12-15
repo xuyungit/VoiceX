@@ -356,7 +356,7 @@ pub fn install(tx: Bus, gate: Hotkey, exclusive: bool) -> bool {
                         }
                     }
                     if let Action::Read(kind) = action {
-                        Event::ReadSelection(kind)
+                        Event::ReadSelection(kind, crate::selection::SelectionTarget::Foreground)
                     } else {
                         Event::Press(Instant::now())
                     }
@@ -445,6 +445,7 @@ mod tests {
             tts_provider_type: Engine::Edge.id().into(),
             tts_hotkey_config: stored(F9),
             tts_translate_hotkey_config: stored(F10),
+            tts_summary_enabled: true,
             tts_summary_hotkey_config: stored(F11),
             ..Default::default()
         };

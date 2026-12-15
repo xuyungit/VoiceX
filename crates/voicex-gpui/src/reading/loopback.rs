@@ -19,7 +19,7 @@ fn speak(
     validate_read_settings(kind, Some(&settings)).map_err(ReadError::Stage)?;
     assert!(!settings.tts_translate_copy_to_clipboard);
     let request = Request {
-        preview: false,
+        target: Some(SelectionTarget::Foreground),
         id: 1,
         progress,
         token: slot.claim(),
@@ -173,7 +173,7 @@ fn summary_uses_the_clipboard_once_after_an_eligible_selection_miss() {
     let backend = Arc::new(Speech::default());
     let slot = SessionSlot::default();
     let request = Request {
-        preview: false,
+        target: Some(SelectionTarget::Foreground),
         id: 1,
         progress: Progress::new(kind),
         token: slot.claim(),
@@ -272,7 +272,7 @@ fn summary_bypasses_prose_and_merges_all_parts_after_a_context_rejection() {
 
 #[test]
 fn escape_during_processing_keeps_the_speaker_and_history_idle() {
-    for kind in KINDS {
+    for kind in ReadKind::ALL {
         let (listener, mut s) = server::setup();
         s.tts_preprocess_enabled = true;
         let slot = SessionSlot::default();

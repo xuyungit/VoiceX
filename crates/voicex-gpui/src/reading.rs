@@ -176,10 +176,10 @@ impl ReadKind {
         }
     }
 }
-pub const KINDS: [ReadKind; 3] = [ReadKind::Read, ReadKind::Translate, ReadKind::Summary];
 
 #[derive(Clone)]
 pub struct Preferences {
+    pub modes: crate::tray_menu::ReadingModes,
     pub binding: Binding,
     translate: Binding,
     summary: Option<Binding>,
@@ -228,6 +228,7 @@ impl Preferences {
         let engine = Engine::from_settings(s);
         let voice_key = tts::controller::translate_voice_key(s);
         Ok(Self {
+            modes: s.into(),
             binding: key(&s.tts_hotkey_config)?.unwrap_or_else(Binding::default_read_selection),
             translate: key(&s.tts_translate_hotkey_config)?
                 .unwrap_or_else(Binding::default_translate_selection),
@@ -278,29 +279,38 @@ impl Preferences {
         }
     }
 
+    fn accepts(&self, kind: ReadKind, target: SelectionTarget, dictation: &Binding) -> bool {
+        self.modes.enabled(kind)
+            && (target == SelectionTarget::BeforeTrayMenu
+                || (self.key(kind).is_some() && !self.conflicts(kind, dictation)))
+    }
+
     pub fn keys(&self, dictation: &Binding) -> Vec<(ReadKind, Binding)> {
-        KINDS
+        ReadKind::ALL
             .into_iter()
-            .filter(|kind| self.engine.is_some() && !self.conflicts(*kind, dictation))
+            .filter(|kind| {
+                self.engine.is_some() && self.accepts(*kind, SelectionTarget::Foreground, dictation)
+            })
             .filter_map(|kind| Some((kind, self.key(kind)?.clone())))
             .collect()
     }
 
     // A conflicting saved shortcut disables only the lower-priority action.
     pub fn conflicts(&self, kind: ReadKind, dictation: &Binding) -> bool {
-        let Some(key) = self.key(kind) else {
+        let Some(key) = self.key(kind).filter(|_| self.modes.enabled(kind)) else {
             return false;
         };
         key.overlaps(dictation)
-            || KINDS
+            || ReadKind::ALL
                 .into_iter()
                 .take_while(|k| *k != kind)
+                .filter(|k| self.modes.enabled(*k))
                 .filter_map(|k| self.key(k))
                 .any(|prior| key.overlaps(prior))
     }
 
     pub fn has_conflict(&self, dictation: &Binding) -> bool {
-        KINDS
+        ReadKind::ALL
             .into_iter()
             .any(|kind| self.conflicts(kind, dictation))
     }
@@ -369,7 +379,8 @@ impl Progress {
 
 // The DB worker supplies a snapshot, never a live connection or a key to the UI.
 pub struct Request {
-    preview: bool,
+    // Voice previews never read a selection.
+    target: Option<SelectionTarget>,
     id: u64,
     progress: Progress,
     token: tts::CancelToken,
@@ -443,7 +454,7 @@ impl Request {
                 let backend = self
                     .backend
                     .get_or_init(|| engine.backend(&settings, plan.request.voice.is_none()));
-                if self.preview {
+                let Some(target) = self.target else {
                     let request = tts::controller::voice_request(
                         &settings,
                         tr("你好，这是一段语音合成测试。").into(),
@@ -455,11 +466,11 @@ impl Request {
                         .start(request, self.token.clone())
                         .map_err(ReadError::Engine)?;
                     return Ok(Started::Preview);
-                }
+                };
                 validate_read_settings(kind, Some(&settings)).map_err(ReadError::Stage)?;
                 plan.run(
                     AppHandle,
-                    SelectionTarget::Foreground,
+                    target,
                     &self.token,
                     backend.as_ref(),
                     |request| {
@@ -468,7 +479,10 @@ impl Request {
                             Ok(outcome) => outcome.source.as_str(),
                             Err(err) => err.code(),
                         };
-                        crate::trace::mark(id, format_args!("selection result={method}"));
+                        crate::trace::mark(
+                            id,
+                            format_args!("selection target={} result={method}", target.as_str()),
+                        );
                         result
                     },
                     |source, text| self.stage(&settings, source, text),
@@ -546,16 +560,26 @@ impl Reader {
 }
 
 impl Lab {
-    pub fn toggle_reading(&mut self, kind: ReadKind, cx: &mut App) -> anyhow::Result<()> {
-        self.begin_reading(kind, false, cx)
+    pub fn toggle_reading(
+        &mut self,
+        kind: ReadKind,
+        target: SelectionTarget,
+        cx: &mut App,
+    ) -> anyhow::Result<()> {
+        self.begin_reading(kind, Some(target), cx)
     }
     pub(crate) fn preview_voice(&mut self, cx: &mut App) -> anyhow::Result<()> {
         self.flush_settings(cx)?;
-        self.begin_reading(ReadKind::Read, true, cx)
+        self.begin_reading(ReadKind::Read, None, cx)
     }
-    fn begin_reading(&mut self, kind: ReadKind, preview: bool, cx: &mut App) -> anyhow::Result<()> {
+    fn begin_reading(
+        &mut self,
+        kind: ReadKind,
+        target: Option<SelectionTarget>,
+        cx: &mut App,
+    ) -> anyhow::Result<()> {
         let pane = &self.shell.read(cx).inputs;
-        if !preview && !self.hotkey.enabled() {
+        if target == Some(SelectionTarget::Foreground) && !self.hotkey.enabled() {
             return Ok(());
         }
         let stage = self.session.stage();
@@ -571,7 +595,7 @@ impl Lab {
             return Ok(());
         };
         let prefs = &settings.read;
-        if !preview && (prefs.key(kind).is_none() || prefs.conflicts(kind, &settings.binding)) {
+        if target.is_some_and(|target| !prefs.accepts(kind, target, &settings.binding)) {
             return Ok(());
         }
         let Some(engine) = prefs.engine else {
@@ -596,19 +620,24 @@ impl Lab {
         let id = self.session.epoch();
         let jobs = self.jobs.as_ref().expect("reading needs settings");
         jobs.send(Job::Read(Request {
-            preview,
+            target,
             id,
             progress,
             token,
             backend,
             jobs: jobs.clone(),
         }))?;
+        self.tray.reading_changed(true);
         self.later(HUD_POLL.as_millis() as u64, Event::ReadTick(id), cx);
         Ok(())
     }
 
     pub fn finish_reading(&mut self) -> anyhow::Result<()> {
-        if let Some(delta) = self.reader.take().and_then(Reader::finish) {
+        let Some(reader) = self.reader.take() else {
+            return Ok(());
+        };
+        self.tray.reading_changed(false);
+        if let Some(delta) = reader.finish() {
             self.record_reading(delta)?;
         }
         Ok(())
@@ -707,6 +736,32 @@ mod tests {
     }
 
     #[test]
+    fn menu_needs_no_shortcut_and_disabled_modes_release_their_keys() {
+        use crate::inputs::Edit;
+        use SelectionTarget::{BeforeTrayMenu, Foreground};
+        let mut s = AppSettings::default();
+        let dictation = crate::hotkey::default_binding();
+        Edit::ReadingEnabled(ReadKind::Summary, true)
+            .apply(&mut s)
+            .unwrap();
+        let prefs = Preferences::from_settings(&s).unwrap();
+        assert!(prefs.accepts(ReadKind::Summary, BeforeTrayMenu, &dictation));
+        assert!(!prefs.accepts(ReadKind::Summary, Foreground, &dictation));
+
+        s.tts_summary_hotkey_config = Some(prefs.binding.to_storage());
+        let prefs = Preferences::from_settings(&s).unwrap();
+        assert!(prefs.accepts(ReadKind::Summary, BeforeTrayMenu, &dictation));
+        assert!(!prefs.accepts(ReadKind::Summary, Foreground, &dictation));
+        Edit::ReadingEnabled(ReadKind::Read, false)
+            .apply(&mut s)
+            .unwrap();
+        let prefs = Preferences::from_settings(&s).unwrap();
+        assert!(!prefs.accepts(ReadKind::Read, BeforeTrayMenu, &dictation));
+        assert!(!prefs.accepts(ReadKind::Read, Foreground, &dictation));
+        assert!(prefs.accepts(ReadKind::Summary, Foreground, &dictation));
+    }
+
+    #[test]
     fn summary_has_no_implicit_binding_and_cannot_take_over_translation() {
         let mut s = AppSettings::default();
         let prefs = Preferences::from_settings(&s).unwrap();
@@ -719,12 +774,17 @@ mod tests {
             crate::inputs::Shortcut::Reading(ReadKind::Summary),
             Some(Binding::default_translate_selection()),
         );
+        s.tts_summary_enabled = true;
         assert!(edit.apply(&mut s).is_err());
     }
 
     #[test]
     fn a_saved_conflict_blocks_only_the_lower_priority_shortcut() {
-        let mut prefs = Preferences::from_settings(&AppSettings::default()).unwrap();
+        let mut prefs = Preferences::from_settings(&AppSettings {
+            tts_summary_enabled: true,
+            ..Default::default()
+        })
+        .unwrap();
         prefs.engine = Some(Engine::Edge);
         prefs.summary = Some(prefs.translate.clone());
         let dictation = crate::hotkey::default_binding();

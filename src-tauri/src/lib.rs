@@ -37,6 +37,7 @@ pub mod state;
 pub mod storage;
 pub mod sync_v2;
 pub mod tray;
+mod tray_menu;
 pub mod tts;
 pub mod ui_locale;
 pub mod updater;
@@ -72,58 +73,10 @@ fn enforce_macos_release_install_path() -> Result<(), Box<dyn std::error::Error>
     Err(std::io::Error::new(std::io::ErrorKind::Other, message).into())
 }
 
-#[cfg(any(target_os = "windows", test))]
-const WINDOWS_TRAY_ICON_LIGHT_TASKBAR: &[u8] = include_bytes!("../icons/trayWindowsLight.png");
-#[cfg(any(target_os = "windows", test))]
-const WINDOWS_TRAY_ICON_DARK_TASKBAR: &[u8] = include_bytes!("../icons/trayWindowsDark.png");
-
-#[cfg(any(target_os = "windows", test))]
-fn select_windows_tray_icon_bytes(system_uses_light_theme: bool) -> &'static [u8] {
-    if system_uses_light_theme {
-        WINDOWS_TRAY_ICON_LIGHT_TASKBAR
-    } else {
-        WINDOWS_TRAY_ICON_DARK_TASKBAR
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn windows_taskbar_uses_light_theme() -> Option<bool> {
-    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
-    use windows_sys::Win32::System::Registry::{
-        RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD,
-    };
-
-    let subkey: Vec<u16> =
-        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
-    let value: Vec<u16> = "SystemUsesLightTheme"
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    let mut data: u32 = 0;
-    let mut size = std::mem::size_of::<u32>() as u32;
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            subkey.as_ptr(),
-            value.as_ptr(),
-            RRF_RT_REG_DWORD,
-            std::ptr::null_mut(),
-            (&mut data as *mut u32).cast(),
-            &mut size,
-        )
-    };
-    if status != ERROR_SUCCESS {
-        log::warn!(
-            "Failed to read Windows SystemUsesLightTheme registry value (status {})",
-            status
-        );
-        return None;
-    }
-    Some(data != 0)
-}
+#[cfg(any(windows, test))]
+use tray_menu::select_windows_tray_icon_bytes;
+#[cfg(windows)]
+use tray_menu::windows_taskbar_uses_light_theme;
 
 #[cfg(target_os = "windows")]
 fn apply_windows_tray_icon_for_handle(app: &tauri::AppHandle, configure_click: bool) {

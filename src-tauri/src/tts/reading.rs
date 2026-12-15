@@ -14,10 +14,12 @@ pub enum ReadKind {
 }
 
 impl ReadKind {
+    pub(crate) const ALL: [Self; 3] = [Self::Read, Self::Translate, Self::Summary];
+
     /// The key's name in the log (`hotkey_action`, `speak_start`, …). Named
     /// after the selection because that is what the key reads first; where
     /// the text actually came from is logged as `source`.
-    pub(crate) fn action(self) -> &'static str {
+    pub(crate) const fn action(self) -> &'static str {
         match self {
             ReadKind::Read => "read_selection",
             ReadKind::Translate => "translate_selection",
