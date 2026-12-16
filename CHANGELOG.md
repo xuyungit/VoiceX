@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.23.1] - 2026-12-14
+
+### Fixed
+
+- Prevent the Windows dictation overlay from taking keyboard focus from the target app, even when the main VoiceX window is hidden.
+- Fix a Windows clipboard backup error that could block automatic paste after copying plain text. VoiceX now skips an empty `EnterpriseDataProtectionId` marker when Windows reports no error and retains the existing checks for unreadable data.
+
 ## [0.23.0] - 2026-12-13
 
 ### Added
