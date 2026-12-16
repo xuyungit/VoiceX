@@ -19,7 +19,7 @@ cargo xtask verify target/package/test
 ## 正式发布
 
 1. 确定版本时更新 `crates/voicex-gpui/Cargo.toml` 的版本及根目录的 `Cargo.lock`、CHANGELOG 和需要调整的用户文档。日常开发沿用版本号，以提交号区分构建。完成检查与两端测试，确认旧版升级兼容性。
-2. 保留原 Mac 的 `VoiceX Local Code Signing` 证书和更新密钥。更新私钥与密码来自 `~/.tauri/voicex-updater.key`、`~/.tauri/voicex-updater.password` 或环境变量 `TAURI_SIGNING_PRIVATE_KEY`、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。GitHub 使用同名 secrets。只提交公钥 `src/shared/updater.pub`。本地签名不包含 Apple 公证，Windows 的更新签名也不等同于 Authenticode。
+2. 保留原 Mac 的 `VoiceX Local Code Signing` 证书和更新密钥。更新私钥与密码来自 `~/.tauri/voicex-updater.key`、`~/.tauri/voicex-updater.password` 或环境变量 `TAURI_SIGNING_PRIVATE_KEY`、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。GitHub 使用同名 secrets。只提交公钥 `assets/updater.pub`。本地签名不包含 Apple 公证，Windows 的更新签名也不等同于 Authenticode。
 3. 在准备好的 `main` 提交上创建并推送 `vX.Y.Z` 标签。保持已跟踪文件干净，确认 GitHub CLI 已登录。在该提交上运行以下命令创建草稿。
 
    ```sh

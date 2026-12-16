@@ -9,7 +9,7 @@
 
 > **状态：已接入**（同日）。TTS 新增 `qwen-audio-3.1-tts-flash` 并设为默认模型；
 > ASR 的模型列表新增 `qwen-audio-3.1-asr-flash-streaming`（实时）与 `qwen-audio-3.1-asr-flash`
-> （Batch / 录后精修）。改动与验证见 §5。
+> （Batch / 录后精修）。
 
 **token 折算和成本数字是实测得出的**——文档只给了每百万 token 单价，没给这几个模型的
 音频 token 折算率。实测用的是应用数据库里的百炼 Key（与
@@ -23,7 +23,7 @@
 - **两个模型都能直接接进来，协议不变。** 3.1 TTS 走的端点、请求体、参数名都和 3.0 相同
   （`/api/v1/services/audio/tts/SpeechSynthesizer`，`format` / `sample_rate` / `rate` 等）；
   3.1 实时 ASR 走同一个 `/api-ws/v1/inference` 的 run-task 协议。改动集中在模型名判断和
-  音色表（见 §5）。
+  音色表。
 - **确实降价了，而且降得多。** 计费方式从「按字符 / 按秒」改成「按 token」，折算下来：
   - TTS：同一段文本，3.1 的花费约为 3.0 的 **16%**（便宜约 84%）。
   - 实时 ASR：**不一定更便宜**。每次请求有约 60 token 的固定开销，用户词典（热词 + 上下文）
@@ -193,69 +193,3 @@ TTS 合成的音频比真实麦克风干净得多，近场 / 远场 VAD 哪个�
 方言口音有没有退化，都要用真实录音评估。
 
 ---
-
-## 4. 接入 VoiceX 需要改的地方（调研时的清单，落地见 §5）
-
-TTS（[`src-tauri/src/tts/aliyun.rs`](../src-tauri/src/tts/aliyun.rs)）：
-
-- 新增 `qwen-audio-3.1-tts-flash` 的 `ModelSpec`：端点、参数名与 3.0 的 spec 相同；
-  音色表换成 `_v3.1` 那一套，不含基础音色。
-- `piece_chars` / 单次文本上限：文档没写 3.1 的上限，3.0 用的 9000 要实测后才能沿用。
-- `controller.rs` 里两处按 `MODEL_QWEN_AUDIO` 选音色设置槽位的分支，要给 3.1 单独的槽位，
-  否则切换模型会把 3.0 的音色 id 带过去，直接 400。
-- 前端 `settings.ts` 的 `aliyunTtsModel` 联合类型与默认值。
-- 文本里的方括号：`[sad]`、`[laughing]` 这类片段会被当成情感标签，而不是照字面朗读。
-  朗读用户选中的任意文本时这是一个新的行为差异（实测结论见 §3.4）。
-
-实时 ASR（[`src-tauri/src/asr/funasr_client.rs`](../src-tauri/src/asr/funasr_client.rs)）：
-
-- `qwen_uses_inference_protocol` 目前只认 `qwen-audio-3.0-asr-flash-streaming` 前缀；
-  3.1 要走同一条路径。
-- `model_supports_context` 加上 `qwen-audio-3.1-asr-flash-streaming`。
-- ~~3.1 不发 `max_sentence_silence` / `semantic_punctuation_enabled`，改发 `vad_model`~~：
-  实测这两个参数对 3.1 仍然生效，所以照发不改（§3.4）。
-
-批量 ASR（[`src-tauri/src/asr/qwen_transcription_client.rs`](../src-tauri/src/asr/qwen_transcription_client.rs)）：
-
-- `qwen_audio_flash_batch_model` 目前只认 `qwen-audio-3.0-asr-flash` 前缀，要把 3.1 也纳入。
-- `models.rs` 校验、`AsrQwenSettings.vue` 的模型常量、i18n 里的模型标签。
-
----
-
-## 5. 落地（2026-09-23）
-
-TTS：
-
-- [`aliyun.rs`](../src-tauri/src/tts/aliyun.rs)：
-  - 新增 `MODEL_QWEN_AUDIO_31` 及其 `ModelSpec`：端点、参数写法与 3.0 相同，
-    `max_chars` / `piece_chars` 都是 9000，采样率表也与 3.0 相同。
-  - 音色表 `QWEN_AUDIO_31_VOICES` 收了 41 个，即全部非角色音色；默认 `anxiaolan_v3.1`。
-  - `default_model()` 改为 3.1。
-- 设置新增 `aliyun_tts_voice_qwen_audio31`（前端 `aliyunTtsVoiceQwenAudio31`）。
-  [`controller.rs`](../src-tauri/src/tts/controller.rs) 的朗读音色与翻译朗读音色覆盖都按模型分派到它。
-- 前端 `settings.ts` 默认模型改为 3.1；`ReadingSettings.vue` 增加模型选项与音色槽位。
-- 已有用户的 `aliyunTtsModel` 保持不变，不做迁移。
-
-ASR：
-
-- `asrModels.json` 新增：
-  - `qwen-audio-3.1-asr-flash-streaming`（realtime）
-  - `qwen-audio-3.1-asr-flash`（batch）
-  - `qwen-audio-3.1-asr-flash-filetrans`（unavailable）
-- 两个判断函数由只认 3.0 改为同时认 3.0 / 3.1：
-  - `qwen_uses_inference_protocol`
-  - `qwen_audio_flash_batch_model`：同时排除同前缀的 `-streaming` / `-filetrans` / `-message`
-- `model_supports_context` 加入 3.1 streaming。
-- `AsrQwenSettings.vue` 的判断与后端保持一致；相关文案里的 “Qwen-Audio 3.0” 改为 “3.x”。
-- 默认 ASR 模型不变。Qwen-Audio 系列需要业务空间 ID，默认值仍是免配置的 Qwen3-ASR。
-
-验证：
-
-- `cargo test --lib`：393 个通过；clippy 在改动行上没有新告警；`pnpm build` 通过。
-- 线上测试 `aliyun::tests::voice_table_matches_what_the_service_accepts` 全部通过，
-  3.1 的 41 个音色均有音频。
-- ASR 按应用实际请求重放通过（§3.4）。
-- 没有在应用里实际按热键听写或朗读。
-
-复现脚本没有提交，调研和补测用的是临时 Python 脚本。数字如需复核，可以仿照
-[`scripts/tts/aliyun_probe.py`](../scripts/tts/aliyun_probe.py) 的读 Key 方式重写。

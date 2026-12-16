@@ -9,7 +9,7 @@
 读取应用自己数据库里的 MiMo Key（与 ASR 同一份），跑的就是应用将来要跑的账号。
 
 > **状态：已实现**（同日）。后端在
-> [`src-tauri/src/tts/mimo.rs`](../src-tauri/src/tts/mimo.rs)。
+> [`crates/voicex-desktop/src/tts/mimo.rs`](../crates/voicex-desktop/src/tts/mimo.rs)。
 > 音色表已用 `mimo::tests::voice_table_matches_what_the_service_accepts`
 > 对真实账号逐个验证（9 个全过）；端到端链路用
 > `mimo::tests::live_synthesis_decodes_and_plays` 验证
@@ -108,6 +108,6 @@
 uv run python scripts/tts/mimo_probe.py all
 
 # 后端 live 测试（会出声）
-MIMO_TTS_API_KEY=... cargo test --lib mimo::tests::live -- --ignored --nocapture
-MIMO_TTS_API_KEY=... cargo test --lib mimo::tests::voice_table -- --ignored --nocapture
+MIMO_TTS_API_KEY=... cargo test --locked -p voicex-desktop --lib mimo::tests::live -- --ignored --nocapture
+MIMO_TTS_API_KEY=... cargo test --locked -p voicex-desktop --lib mimo::tests::voice_table -- --ignored --nocapture
 ```

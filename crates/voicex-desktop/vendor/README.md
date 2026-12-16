@@ -4,7 +4,7 @@ This directory contains the patched Cargo dependency and bundled native runtime 
 
 ## rdev
 
-Upstream rdev (0.5) uses `static mut` for global event callbacks, which is unsound in multi-threaded async contexts like Tauri's tokio runtime. Key modifications:
+Upstream rdev (0.5) uses `static mut` for global event callbacks, which is unsound in multi-threaded async runtimes. Key modifications:
 
 - **Thread-safe callbacks**: `GLOBAL_CALLBACK` wrapped in `lazy_static! + Mutex<Option<…>>` on both macOS and Windows.
 - **`Send` bounds**: Added to `listen()` / `grab()` callback closures so they can be safely moved across threads.

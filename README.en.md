@@ -17,7 +17,7 @@ English | [中文](./README.md)
 
 VoiceX is a cross-platform voice workspace for your desktop: dictate, translate, and listen in any app. Press a hotkey and speak; the recognized text (optionally corrected or translated by an LLM) is typed into the app you are using and kept in your history. In the other direction, it reads selected text aloud, optionally translating or summarizing it first.
 
-Screenshots show the current interface. Overview core totals use real cumulative statistics; the 52-week activity grid, app breakdown, history, device names, and other settings are demo data, with no personal dictations or API keys.
+Screenshots are from the 0.23.1 release. Details may differ in the native client. Overview core totals use real cumulative statistics; the 52-week activity grid, app breakdown, history, device names, and other settings are demo data, with no personal dictations or API keys.
 
 ## Highlights
 
@@ -43,8 +43,6 @@ Download the latest version from [GitHub Releases](https://github.com/xuyungit/V
    ```bash
    xattr -dr com.apple.quarantine /Applications/VoiceX.app
    ```
-
-There is no Intel Mac build yet; you can [build from source](./docs/development.md).
 
 **Windows (x64)**
 
@@ -298,7 +296,7 @@ Choose **ASR → Local ASR (transcribe.cpp)**, pick a model and download source,
 
 #### 2. Qwen3-ASR (Local — Apple Silicon Macs only)
 
-Available on **Apple Silicon Macs**. VoiceX bundles the `qwen-asr` engine; no Rust toolchain or CLI installation is needed, and existing system installations are never used. Windows and Intel Macs are not supported.
+VoiceX bundles the `qwen-asr` engine. It runs on Apple Silicon Macs and does not use a system installation.
 
 Choose **ASR → Qwen3-ASR (Local)**, select a model and download source, then download it:
 
@@ -388,7 +386,7 @@ Pair devices under **Settings → Sync** to share end-to-end encrypted statistic
 
 ## Building from source
 
-The native desktop client uses Rust and GPUI. It builds without Node.js, pnpm or the Tauri CLI. Follow the [development guide](./docs/development.md), then run `cargo xtask lab` from the repository root for an isolated profile. Use `cargo xtask dev` to share the installed app's data and sync settings.
+The native desktop client uses Rust and GPUI. Follow the [development guide](./docs/development.md), then run `cargo xtask lab` from the repository root for an isolated profile. Use `cargo xtask dev` to share the installed app's data and sync settings.
 
 ## License
 

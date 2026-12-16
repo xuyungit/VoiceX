@@ -51,7 +51,7 @@ were corrected on 2026-10-07 using the [official thinking table](https://ai.goog
 `thinkingBudget: 0`, 3 / 3.5 / 3.6 Flash use `MINIMAL`, 3.7 / 3.8 Flash
 and 3.1 Pro use `LOW`. Flash-Lite uses its minimum default; unknown models
 omit automatic thinking controls. These are documented rules, not new live probes.
-The app, batch ASR and bench share `src-tauri/src/gemini.rs`. Gemini 3.x
+The app, batch ASR and bench share `crates/voicex-core/src/gemini.rs`. Gemini 3.x
 sampling parameters are omitted per the [3.5 migration guide](https://ai.google.dev/gemini-api/docs/whats-new-gemini-3.5)
 and [latest model guide](https://ai.google.dev/gemini-api/docs/latest-model);
 recognized older models retain their previous LLM temperature. Bench overrides
@@ -99,7 +99,7 @@ Adding `low` to `disabled` changed nothing measurable. Per Anthropic's docs,
 
 ## Where the rules live
 
-- App: `src-tauri/src/llm/reasoning.rs`. "Lowest" is the default choice for
+- App: `crates/voicex-core/src/llm/reasoning.rs`. "Lowest" is the default choice for
   every provider. A blank reasoning setting means Lowest; `server_default`
   sends no reasoning field; any other value is sent as `reasoning_effort`
   (`reasoning.effort` on the Responses API, `output_config.effort` on

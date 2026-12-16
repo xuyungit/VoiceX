@@ -8,7 +8,7 @@
 读取应用自己数据库里的百炼 Key，跑的就是应用将来要跑的账号。
 
 > **状态：已实现**（同日）。后端在
-> [`src-tauri/src/tts/aliyun.rs`](../src-tauri/src/tts/aliyun.rs)，按 §4 的设计落地。
+> [`crates/voicex-desktop/src/tts/aliyun.rs`](../crates/voicex-desktop/src/tts/aliyun.rs)。
 > 音色表已用 `aliyun::tests::voice_table_matches_what_the_service_accepts`
 > 逐个对真实账号验证；端到端链路用 `aliyun::tests::live_synthesis_decodes_and_plays`
 > 验证（两个模型均 48 kHz 出声，约 8 秒音频）。
@@ -37,9 +37,9 @@
 
 **不需要 WebSocket。** 两条 HTTP+SSE 链路都能流式吐 base64 mp3，首包
 400–600 ms，与现有 Volcengine 实现（282–621 ms）同一量级。这意味着
-[`volcengine.rs`](../src-tauri/src/tts/volcengine.rs) 的三线程骨架、
-[`decode.rs`](../src-tauri/src/tts/decode.rs) 的 MP3 管线、
-[`playback.rs`](../src-tauri/src/tts/playback.rs) 全部原样复用，一行解码器都不用新写。
+[`volcengine.rs`](../crates/voicex-desktop/src/tts/volcengine.rs) 的三线程骨架、
+[`decode.rs`](../crates/voicex-desktop/src/tts/decode.rs) 的 MP3 管线、
+[`playback.rs`](../crates/voicex-desktop/src/tts/playback.rs) 全部原样复用，一行解码器都不用新写。
 
 需要**在同一个供应商内部按模型分派**的只有三处：端点路径、三个参数名、音色表。
 
@@ -173,139 +173,11 @@ realtime 链路的事件序列（实测收到）：`session.updated` →
 
 WS 相对 HTTP 的唯一实质好处是文本可增量 `append`、无单次长度上限。我们的
 选中文本在请求发出前就全部已知，用不上——和
-[`volcengine.rs`](../src-tauri/src/tts/volcengine.rs) 开头写的理由一样。
+[`volcengine.rs`](../crates/voicex-desktop/src/tts/volcengine.rs) 开头写的理由一样。
 
 ---
 
-## 4. 落地设计
-
-### 4.1 设置项
-
-```
-ttsProviderType: 'system' | 'volcengine' | 'aliyun'
-aliyunTtsApiKey:     string          // 与 qwenAsrApiKey 同一个百炼 Key，但独立存
-aliyunTtsModel:      'qwen3-tts-flash' | 'qwen-audio-3.0-tts-flash'
-aliyunTtsVoiceQwen3: string          // 默认 'Cherry'
-aliyunTtsVoiceAudio: string          // 默认 'longanfengyue'
-aliyunTtsRate:       number          // 0..1，沿用现有归一化
-aliyunTtsVolume:     number
-```
-
-音色按模型族分开存：ID 不通用，共用一个键会在切模型时发出必然报 400 的请求。
-语速/音量可以共用，两个模型的量纲相同（0.5–2.0 倍率 / 0–100）。
-
-WorkspaceId 不做成设置项：实测旧主机可用，多一个必填框只会挡住用户。等阿里云
-真的下线旧域名再加，届时可以复用 ASR 侧已有的
-[`qwen_workspace_host()`](../src-tauri/src/asr/funasr_client.rs:719)。
-
-### 4.2 后端
-
-新增 `src-tauri/src/tts/aliyun.rs`，照
-[`volcengine.rs:198`](../src-tauri/src/tts/volcengine.rs:198) 的三线程骨架
-（网络 / 解码 / 播放）改写，`CancelToken` 的交接规则一字不改。模型差异集中在
-一个函数里：
-
-```rust
-struct ModelSpec {
-    endpoint: &'static str,   // 两条路径之一
-    rate_key: &'static str,   // "speech_rate" | "rate"
-    format_key: &'static str, // "response_format" | "format"
-    max_chars: usize,         // 5000 | 15000（留出计数差的余量）
-}
-```
-
-一律请求 mp3，SSE 逐行解析取 `output.audio.data` 做 base64 解码，喂给现有的
-`ChunkSource` → `decode_mp3_stream` → `Playback`。末块的 `url` 直接丢弃。
-
-### 4.3 参数映射
-
-VoiceX 存的是 0.0–1.0、以 0.5 为 1x 的归一化语速。
-
-| VoiceX | qwen3-tts-flash | qwen-audio-3.0-tts-flash |
-|---|---|---|
-| `rate` | `parameters.speech_rate` | `parameters.rate` |
-| `volume` | 不发，走本地播放增益 | 同左 |
-| `pitch` | 本期不接（§3.1 语义存疑） | 本期不接 |
-
-`(rate / 0.5).clamp(0.5, 2.0)` 直接给，比 Volcengine 那套 -50..100 干净。
-
-音量维持本地增益的理由和 Volcengine 一致：本地调节即时生效，改音量不需要
-重新合成一次（重新合成要重新计费）。
-
-### 4.4 需要改的现有代码
-
-[`ReadingSettings.vue:479`](../src/views/ReadingSettings.vue:479) 现在用
-`v-if="!isVolcengine"` 藏音调滑块。本期阿里云也不接音调，所以可以先不动；
-但这个判断迟早要换成 `TtsBackend` 上的能力位，写死供应商名的判断不可扩展。
-
----
-
-## 5. 第一阶段范围
-
-- 一个供应商 `aliyun`，模型下拉两项：`qwen3-tts-flash`（默认）、`qwen-audio-3.0-tts-flash`
-- 传输 HTTP + SSE，一律请求 mp3
-- 参数只做 voice / 语速，音量走本地增益
-- 音色内置 allow-list（沿用 Volcengine 的做法），设置页同时允许手填 ID
-- `max_chars`：qwen3 设 5000（实测可过），qwen-audio 设 15000（为 §3.4 的计数差留余量）
-
-**明确推迟**：`instructions` 指令控制、`pitch`、SSML、情感/富语言标签、
-声音复刻（`material_id`）、声音设计（`prompt`）、CosyVoice 全系、MiniMax、
-opus 编码、WebSocket 实时链路、方言音色分组 UI。
-
-每个模型的独占参数确实会组合爆炸，而且 §3.3 证明发错了不报错——所以第一阶段
-一个都不做，等两条主链路跑通再按白名单逐个加。
-
----
-
-## 6. 模型与价格（备查）
-
-百炼 TTS 共四个系列：
-
-- **Qwen3-TTS**：`qwen3-tts-flash`、`qwen3-tts-instruct-flash`、对应 `-realtime` 版本、VC/VD 变体
-- **Qwen-Audio-3.0-TTS**：`qwen-audio-3.0-tts-flash` / `-plus`
-- **CosyVoice**：`v1` / `v2` / `v3-flash` / `v3-plus` / `v3.5-flash` / `v3.5-plus`
-- **MiniMax**：`MiniMax/speech-2.8-hd` 等（转售，仅 HTTP）
-
-CosyVoice 与 Qwen-Audio-3.0-TTS 共用一套 API（§3.3 的 `[cosyvoice:]` 错误前缀
-可证），以后加 CosyVoice 只是往模型下拉里加一行。
-
-价格（国际站美元报价，中国站人民币价以控制台为准），一律按**输入字符**计费：
-
-| 模型 | 单价 | 免费额度 |
-|---|---|---|
-| `qwen3-tts-flash` | $0.1 / 万字符 | 1 万字符 |
-| `qwen-audio-3.0-tts-flash` | $0.15 / 万字符 | 1 万字符 |
-| `qwen-audio-3.0-tts-plus` | $0.2 / 万字符 | 1 万字符 |
-| `cosyvoice-v3-flash` | 1 元 / 万字符 | — |
-
-### 音色
-
-**qwen3-tts-flash**（约 48 个，10 语种 + 9 种中文方言）：
-`Cherry`（芊悦）、`Serena`（苏瑶）、`Ethan`（晨煦）、`Chelsie`（千雪）、
-`Nofish`、`Jennifer`、`Ryan`、`Vincent`（田叔）、`Neil`（新闻腔）…
-方言：`Jada`（上海）、`Dylan`（北京）、`Li`（南京）、`Marcus`（陕西）、
-`Roy`（闽南）、`Peter`（天津）、`Sunny`/`Eric`（四川）、`Rocky`/`Kiki`（粤语）。
-
-**qwen-audio-3.0-tts-flash**（12 个）：
-`longanfengyue`、`longanyuanfei`、`longanlingxi`、`longanxiaoxin`、
-`longanhuan_v3.6`、`longjielidou_v3.6`、`longpaopao_v3.6`、`longhuohuo_v3.6`、
-`longchuanshu_v3.6`、`loongmary`、`loongeva_v3.6`、`loongjohn`。
-plus 档是另一组（`longanlingxin`、`longanlufeng`）。另有 500+ 复刻底模。
-
----
-
-## 7. 遗留未验证
-
-1. **音量参数是否生效**：字节数测不出音量，需要比 RMS。不影响本期（走本地增益）。
-2. **`pitch_rate` 的真实语义**：4.2x 时长对不上朴素重采样，需听感确认。
-3. **免费额度是按模型还是按账号**：1 万字符的口径未验证。
-4. **中国站人民币单价**：~~只拿到国际站美元报价~~ 已核实（见 §8，2026-08-30）。
-5. **旧 `dashscope.aliyuncs.com` 主机的下线时间**：官方说要迁到 workspace 域名，
-   但未给期限，实测仍可用。
-
----
-
-## 8. 补记（2026-08-30）：cosyvoice-v3.5-flash 探测与中国站价格
+## 4. 补记（2026-08-30）：cosyvoice-v3.5-flash 探测与中国站价格
 
 ### 8.1 中国站价格（官方定价页实时核实）
 

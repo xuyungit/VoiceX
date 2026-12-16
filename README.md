@@ -17,7 +17,7 @@
 
 VoiceX 是一个跨平台的桌面语音工作台，在任意应用里说、译、听：按下热键说话，识别结果（可选经大模型纠错或翻译）直接输入到当前应用，并保存到历史记录；反过来，选中的文字也可以直接读出来，或先翻译再朗读。
 
-截图来自当前版本界面：概览核心统计为真实的累计使用数据，活动热力图、应用分布、历史、设备名称和其他设置均为示例数据，不含个人听写内容或 API 密钥。
+截图沿用 0.23.1 版，原生客户端的界面细节可能有所不同。概览核心统计为真实的累计使用数据，活动热力图、应用分布、历史、设备名称和其他设置均为示例数据，不含个人听写内容或 API 密钥。
 
 ## 亮点
 
@@ -43,8 +43,6 @@ VoiceX 是一个跨平台的桌面语音工作台，在任意应用里说、译�
    ```bash
    xattr -dr com.apple.quarantine /Applications/VoiceX.app
    ```
-
-Intel Mac 暂无安装包，可[从源码构建](./docs/development.md)。
 
 **Windows（x64）**
 
@@ -388,7 +386,7 @@ VoiceX 提供两种内置本地离线识别引擎，音频均在本机识别、�
 
 ## 从源码构建
 
-原生桌面版使用 Rust 和 GPUI，无需 Node.js、pnpm 或 Tauri CLI。按[开发指南](./docs/development.md)准备环境后，在仓库根目录运行 `cargo xtask lab` 可隔离试用。运行 `cargo xtask dev` 会使用正式版的数据和同步设置。
+原生桌面版使用 Rust 和 GPUI。按[开发指南](./docs/development.md)准备环境后，在仓库根目录运行 `cargo xtask lab` 可隔离试用。运行 `cargo xtask dev` 会使用正式版的数据和同步设置。
 
 ## License
 
