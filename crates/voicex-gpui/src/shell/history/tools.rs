@@ -237,6 +237,15 @@ impl Render for Panel {
                             })),
                     ),
                 );
+            if self.correct && self.provider.is_empty() {
+                body = body.child(super::super::inputs::hint(
+                    cx,
+                    tr_format!(
+                        "请先选择可用的大语言模型",
+                        "Select an available language model first."
+                    ),
+                ));
+            }
             if self.correct {
                 body = body.child(line().child(tr("大语言模型")).child(inputs::picker(
                     "retry-llm".into(),
@@ -364,6 +373,9 @@ impl Render for Panel {
                 ))
                 .child(
                     Button::new("history-run")
+                        .disabled(
+                            !busy && !self.translate && self.correct && self.provider.is_empty(),
+                        )
                         .label(label)
                         .primary()
                         .on_click(cx.listener(|p, _, _, cx| {

@@ -238,7 +238,7 @@ impl ColiAsrClient {
         let stderr_tail = Arc::new(Mutex::new(VecDeque::with_capacity(8)));
         let stderr_tail_reader = stderr_tail.clone();
 
-        let stdout_task = tokio::spawn(async move {
+        let stdout_task = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             let mut transcript = TranscriptAccumulator::default();
             while let Some(line) = lines.next_line().await? {
@@ -283,9 +283,9 @@ impl ColiAsrClient {
             }
 
             Ok::<(), std::io::Error>(())
-        });
+        }));
 
-        let stderr_task = tokio::spawn(async move {
+        let stderr_task = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
             while let Some(line) = lines.next_line().await? {
                 let trimmed = line.trim();
@@ -301,7 +301,7 @@ impl ColiAsrClient {
             }
 
             Ok::<(), std::io::Error>(())
-        });
+        }));
 
         while let Some(chunk) = tokio::select! {
             _ = cancel.cancelled() => None,
@@ -449,6 +449,7 @@ impl ColiAsrClient {
 
         let output = self
             .asr_command(&invocation, Some(model))
+            .kill_on_drop(true)
             .arg(audio_path)
             .stdin(std::process::Stdio::null())
             .output()

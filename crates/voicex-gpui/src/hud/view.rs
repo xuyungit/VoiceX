@@ -25,7 +25,64 @@ use super::state::{
 use super::text_fit::{fit_hud_text, shape_styled_hud_lines};
 use crate::{Bus, Event, audio::Levels, platform::HUD_SHADOW_PAD, trace};
 
+// Each slot has a fixed font, size and width. Refit only when its content or appearance changes.
+#[derive(Default)]
+struct Label(Option<(String, Hsla, f32, Arc<WrappedLine>)>);
+impl Label {
+    fn shape(
+        &mut self,
+        text: &str,
+        font: &Font,
+        size: f32,
+        width: f32,
+        color: Hsla,
+        window: &Window,
+    ) -> Option<Arc<WrappedLine>> {
+        let scale = window.scale_factor();
+        if let Some((previous, tint, dpi, line)) = &self.0
+            && previous == text
+            && *tint == color
+            && *dpi == scale
+        {
+            return Some(line.clone());
+        }
+        let fitted = fit_hud_text(
+            text,
+            HudPresentation::CompactRead,
+            HudMode::ReadingPrepare,
+            0,
+            font,
+            px(size),
+            14.,
+            width,
+            1,
+            window,
+        );
+        let line = Arc::new(
+            shape_styled_hud_lines(
+                &fitted.display,
+                font,
+                px(size),
+                px(width),
+                color,
+                color,
+                0,
+                None,
+                window,
+            )
+            .into_iter()
+            .next()?,
+        );
+        self.0 = Some((text.into(), color, scale, line.clone()));
+        Some(line)
+    }
+}
+
 pub struct HudView {
+    silence: Label,
+    device: Label,
+    countdown: Label,
+    chip: Label,
     pub state: HudSharedState,
     pub levels: Levels,
     pub(super) epoch: u64,
@@ -60,6 +117,10 @@ impl HudView {
             frame: 0,
             last_frame_at: Instant::now(),
             cache: None,
+            silence: Label::default(),
+            device: Label::default(),
+            countdown: Label::default(),
+            chip: Label::default(),
             static_lines: None,
             spring_w: Spring1D::new(40.0, 320.0, 28.0),
             spring_h: Spring1D::new(40.0, 320.0, 28.0),
@@ -131,15 +192,15 @@ struct PreparedHudFrame {
     text_line_height: f32,
     text_centered: bool,
 
-    silence_label_line: Option<WrappedLine>,
+    silence_label_line: Option<Arc<WrappedLine>>,
     silence_label_w: f32,
-    silence_device_line: Option<WrappedLine>,
+    silence_device_line: Option<Arc<WrappedLine>>,
     silence_device_w: f32,
 
-    countdown_line: Option<WrappedLine>,
+    countdown_line: Option<Arc<WrappedLine>>,
     countdown_w: f32,
 
-    chip_line: Option<WrappedLine>,
+    chip_line: Option<Arc<WrappedLine>>,
     chip_w: f32,
     chip_translate: bool,
 }
@@ -166,7 +227,7 @@ impl Render for HudView {
             }
             return div().size_full().into_any_element();
         }
-        let t_sec = st.enter_at.elapsed().as_secs_f32();
+        let t_sec = now.duration_since(st.enter_at).as_secs_f32();
         self.frame += 1;
         let seq = self.frame;
         let trace_frame = seq <= 3 || seq.is_multiple_of(120) || trace::all_frames();
@@ -202,7 +263,10 @@ impl Render for HudView {
             // Compute enter/exit animation curves
             let (mut opacity, mut translate_y, mut scale) = (1.0f32, 0.0f32, 1.0f32);
             if st.exiting {
-                let elapsed = st.exit_at.map(|t| t.elapsed().as_secs_f32()).unwrap_or(1.0);
+                let elapsed = st
+                    .exit_at
+                    .map(|t| now.duration_since(t).as_secs_f32())
+                    .unwrap_or(1.0);
                 let p = (elapsed * 1000.0 / super::EXIT_MS as f32).clamp(0.0, 1.0);
                 let e = super::physics::cubic_bezier(p, 0., 0., 0.58, 1.);
                 opacity = 1.0 - e;
@@ -212,12 +276,8 @@ impl Render for HudView {
                     st.visible = false;
                 }
             } else {
-                let elapsed = st.enter_at.elapsed().as_secs_f32();
-                let dur = if st.visual_style == VisualStyleMode::Enhanced {
-                    0.26
-                } else {
-                    0.16
-                };
+                let elapsed = t_sec;
+                let dur = st.enter_duration();
                 if elapsed < dur {
                     let p = (elapsed / dur).clamp(0.0, 1.0);
                     let e = if st.visual_style == VisualStyleMode::Enhanced {
@@ -281,112 +341,72 @@ impl Render for HudView {
             let font_semi = Self::hud_font(FontWeight::SEMIBOLD);
 
             // Shape auxiliary chrome pieces (silence notice, countdown, intent chip)
-            let mut silence_label_line = None;
-            let mut silence_label_w = 0.0f32;
-            let mut silence_device_line = None;
-            let mut silence_device_w = 0.0f32;
-            if show_silence {
-                let label = tr("暂未录到声音");
-                let lines = shape_styled_hud_lines(
-                    label,
+            let width = |line: &Option<Arc<WrappedLine>>| {
+                line.as_ref()
+                    .map_or(0., |l| f32::from(l.unwrapped_layout.width).ceil())
+            };
+            let silence_label_line = if show_silence {
+                self.silence.shape(
+                    tr("暂未录到声音"),
                     &font_regular,
-                    px(14.0),
-                    px(220.0),
+                    14.,
+                    220.,
                     fade(rgba(0xffffffef).into()),
-                    fade(rgba(0xffffffef).into()),
-                    0,
-                    None,
                     window,
-                );
-                if let Some(l) = lines.into_iter().next() {
-                    silence_label_w = f32::from(l.unwrapped_layout.width).ceil();
-                    silence_label_line = Some(l);
-                }
-                if let Some(dev) = &st.opening_silence_device
-                    && !dev.is_empty()
-                {
-                    let dev_str = format!("· {dev}");
-                    let fitted = fit_hud_text(
-                        &dev_str,
-                        HudPresentation::Stream,
-                        st.mode,
-                        0,
+                )
+            } else {
+                None
+            };
+            let silence_label_w = width(&silence_label_line);
+            let silence_device_line = st
+                .opening_silence_device
+                .as_ref()
+                .filter(|d| show_silence && !d.is_empty())
+                .and_then(|dev| {
+                    self.device.shape(
+                        &format!("· {dev}"),
                         &font_regular,
-                        px(12.0),
-                        16.0,
-                        120.0,
-                        1,
-                        window,
-                    );
-                    let lines = shape_styled_hud_lines(
-                        &fitted.display,
-                        &font_regular,
-                        px(12.0),
-                        px(120.0),
+                        12.,
+                        120.,
                         fade(rgba(0xffffff9e).into()),
-                        fade(rgba(0xffffff9e).into()),
-                        0,
-                        None,
                         window,
-                    );
-                    if let Some(l) = lines.into_iter().next() {
-                        silence_device_w = f32::from(l.unwrapped_layout.width).ceil();
-                        silence_device_line = Some(l);
-                    }
-                }
-            }
-
-            let mut countdown_line = None;
-            let mut countdown_w = 0.0f32;
-            if let Some((cd_str, urgent)) = st.countdown_text() {
-                let col: Hsla = if urgent {
-                    rgba(0xf5a524ff).into()
-                } else {
-                    rgba(0xffffff9e).into()
-                };
-                let lines = shape_styled_hud_lines(
-                    &cd_str,
+                    )
+                });
+            let silence_device_w = width(&silence_device_line);
+            let countdown_line = st.countdown_text().and_then(|(text, urgent)| {
+                let color = if urgent { 0xf5a524ff } else { 0xffffff9e };
+                self.countdown.shape(
+                    &text,
                     &font_semi,
-                    px(12.0),
-                    px(64.0),
-                    fade(col),
-                    fade(col),
-                    0,
-                    None,
+                    12.,
+                    64.,
+                    fade(rgba(color).into()),
                     window,
-                );
-                if let Some(l) = lines.into_iter().next() {
-                    countdown_w = f32::from(l.unwrapped_layout.width).ceil();
-                    countdown_line = Some(l);
-                }
-            }
-
-            let mut chip_line = None;
-            let mut chip_w = 0.0f32;
-            let mut chip_translate = false;
-            if let Some((chip_str, is_tr)) = st.intent_chip_text() {
-                chip_translate = is_tr;
-                let col: Hsla = if is_tr {
-                    rgba(0xf9d67aff).into()
+                )
+            });
+            let countdown_w = width(&countdown_line);
+            let chip = st.intent_chip_text();
+            let chip_translate = chip.as_ref().is_some_and(|(_, tr)| *tr);
+            let chip_line = chip.and_then(|(text, _)| {
+                let color = if chip_translate {
+                    0xf9d67aff
                 } else {
-                    rgba(0xffffffa8).into()
+                    0xffffffa8
                 };
-                let lines = shape_styled_hud_lines(
-                    &chip_str,
+                self.chip.shape(
+                    &text,
                     &font_semi,
-                    px(10.5),
-                    px(160.0),
-                    fade(col),
-                    fade(col),
-                    0,
-                    None,
+                    10.5,
+                    160.,
+                    fade(rgba(color).into()),
                     window,
-                );
-                if let Some(l) = lines.into_iter().next() {
-                    chip_w = f32::from(l.unwrapped_layout.width).ceil() + 14.0;
-                    chip_line = Some(l);
-                }
-            }
+                )
+            });
+            let chip_w = if chip_line.is_some() {
+                width(&chip_line) + 14.
+            } else {
+                0.
+            };
 
             // Calculate chrome width alongside text
             let mut chrome_w = pad_l + pad_r;
@@ -534,22 +554,41 @@ impl Render for HudView {
                 text_lines = if reusable && let Some(lines) = &self.static_lines {
                     lines.clone()
                 } else {
-                    let lines: Arc<[WrappedLine]> = shape_styled_hud_lines(
-                        &fitted.display,
-                        &font_regular,
-                        px(font_size_f),
-                        px(text_max_w + 1.0),
-                        fade(base_color),
-                        fade(pending_color),
-                        if is_placeholder || is_shimmer {
-                            0
+                    let pending = if is_placeholder || is_shimmer {
+                        0
+                    } else {
+                        fitted.pending_chars
+                    };
+                    let shape = |wave, tail| {
+                        shape_styled_hud_lines(
+                            &fitted.display,
+                            &font_regular,
+                            px(font_size_f),
+                            px(text_max_w),
+                            fade(base_color),
+                            fade(pending_color),
+                            tail,
+                            wave,
+                            window,
+                        )
+                    };
+                    let mut lines = shape(shimmer, pending);
+                    if is_shimmer || pending > 0 {
+                        // GPUI splits font runs on color changes. Keep glyph positions and
+                        // wrapping identical to the measured text as the highlight moves.
+                        let layout = if is_shimmer {
+                            self.static_lines
+                                .get_or_insert_with(|| shape(None, 0).into())
+                                .clone()
                         } else {
-                            fitted.pending_chars
-                        },
-                        shimmer,
-                        window,
-                    )
-                    .into();
+                            // Only cache the final colored lines for streaming text.
+                            shape(None, 0).into()
+                        };
+                        for (colored, measured) in lines.iter_mut().zip(layout.iter()) {
+                            **colored = Arc::clone(measured);
+                        }
+                    }
+                    let lines: Arc<[WrappedLine]> = lines.into();
                     if reusable {
                         self.static_lines = Some(lines.clone());
                     }
@@ -626,7 +665,7 @@ impl Render for HudView {
                 || !self.ease_w.is_settled()
                 || !self.ease_h.is_settled();
 
-            let active_frames = st.needs_animation_frame() || sizes_animating;
+            let active_frames = st.needs_animation_frame(t_sec) || sizes_animating;
             if st.visible && active_frames {
                 window.request_animation_frame();
             }
@@ -725,8 +764,8 @@ impl Render for HudView {
                     Arc::clone(&textures.cool_ring),
                 )
             };
-            let outer_d = (STANDARD_OUTER_CANVAS_PX * outer_scale).max(4.0);
-            let ring_d = (STANDARD_RING_CANVAS_PX * ring_scale).max(4.0);
+            let outer_d = (STANDARD_OUTER_CANVAS_PX * outer_scale * prepared.scale).max(4.0);
+            let ring_d = (STANDARD_RING_CANVAS_PX * ring_scale * prepared.scale).max(4.0);
 
             Some(
                 div()
@@ -762,9 +801,25 @@ impl Render for HudView {
             None
         };
 
+        // Classic uses GPUI images for the halo. Paint them between the surface and the text.
+        let layered = standard_halo_overlay.is_some();
+        let prepared = Arc::new(prepared);
+        let surface = layered.then(|| {
+            let frame = prepared.clone();
+            canvas(
+                move |_, _, _| frame,
+                move |bounds, frame, window, _| {
+                    paint_surface(bounds, &frame, window);
+                },
+            )
+            .absolute()
+            .size_full()
+        });
         div()
             .relative()
             .size_full()
+            .children(surface)
+            .children(standard_halo_overlay)
             .child(
                 canvas(
                     move |_bounds, _window, _cx| prepared,
@@ -772,7 +827,12 @@ impl Render for HudView {
                         if !frame.visible || frame.opacity <= 0.005 {
                             return;
                         }
-                        paint_hud_frame(bounds, &frame, window, cx);
+                        let capsule = if layered {
+                            capsule_bounds(bounds, &frame)
+                        } else {
+                            paint_surface(bounds, &frame, window)
+                        };
+                        paint_hud_frame(capsule, &frame, window, cx);
                         if trace_frame {
                             trace::frame(epoch, || {
                                 format!(
@@ -785,17 +845,11 @@ impl Render for HudView {
                 )
                 .size_full(),
             )
-            .children(standard_halo_overlay)
             .into_any_element()
     }
 }
 
-fn paint_hud_frame(
-    win_bounds: Bounds<Pixels>,
-    f: &PreparedHudFrame,
-    window: &mut Window,
-    cx: &mut gpui_kit::App,
-) {
+fn capsule_bounds(win_bounds: Bounds<Pixels>, f: &PreparedHudFrame) -> Bounds<Pixels> {
     let pad_bottom = HUD_SHADOW_PAD as f32;
     let max_safe_w = (f32::from(win_bounds.size.width) - 2.0 * pad_bottom).max(40.0);
     let scaled_w = (f.capsule_w * f.scale).min(max_safe_w);
@@ -806,10 +860,19 @@ fn paint_hud_frame(
 
     let cap_x = cx_win - scaled_w * 0.5;
     let cap_y = bottom_win - scaled_h + f.translate_y;
-    let capsule_bounds = Bounds::new(
+    Bounds::new(
         point(px(cap_x), px(cap_y)),
         size(px(scaled_w), px(scaled_h)),
-    );
+    )
+}
+
+fn paint_surface(
+    bounds: Bounds<Pixels>,
+    f: &PreparedHudFrame,
+    window: &mut Window,
+) -> Bounds<Pixels> {
+    let capsule_bounds = capsule_bounds(bounds, f);
+    let scaled_h = f32::from(capsule_bounds.size.height);
     let radius = (f.capsule_radius * f.scale).min(scaled_h * 0.5);
 
     // 1. Capsule surface, drop shadows, specular rim & ambient aura
@@ -826,6 +889,19 @@ fn paint_hud_frame(
         window,
     );
 
+    capsule_bounds
+}
+
+fn paint_hud_frame(
+    capsule_bounds: Bounds<Pixels>,
+    f: &PreparedHudFrame,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) {
+    let cap_x = f32::from(capsule_bounds.origin.x);
+    let cap_y = f32::from(capsule_bounds.origin.y);
+    let scaled_w = f32::from(capsule_bounds.size.width);
+    let scaled_h = f32::from(capsule_bounds.size.height);
     // 2. Clip interior contents to capsule bounds so smooth width/height morphing never overflows
     window.with_content_mask(
         Some(ContentMask {

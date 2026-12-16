@@ -12,6 +12,23 @@ use gpui_kit::{
     },
 };
 
+pub(super) fn mask_button(id: &'static str, masked: bool) -> Button {
+    Button::new(id)
+        .icon(if masked {
+            IconName::Eye
+        } else {
+            IconName::EyeOff
+        })
+        .accessibility_label(if masked {
+            tr("显示密钥")
+        } else {
+            tr("隐藏密钥")
+        })
+        .xsmall()
+        .text()
+        .tab_stop(false)
+}
+
 #[derive(Clone)]
 pub(super) struct Secret {
     pub field: Entity<InputState>,
@@ -109,20 +126,7 @@ impl Secret {
         let clear_key = key.clone();
         let secret = self.clone();
         let masked = self.field.read(cx).presentation().is_masked();
-        let button = Button::new(id)
-            .icon(if masked {
-                IconName::Eye
-            } else {
-                IconName::EyeOff
-            })
-            .accessibility_label(if masked {
-                tr("显示密钥")
-            } else {
-                tr("隐藏密钥")
-            })
-            .xsmall()
-            .text()
-            .tab_stop(false)
+        let button = mask_button(id, masked)
             .disabled(disabled || self.state.read(cx).pending.is_some())
             .on_click(cx.listener(move |shell, _, w, cx| {
                 if !secret.field.read(cx).presentation().is_masked() {
@@ -160,7 +164,17 @@ impl Secret {
                 .ghost()
                 .label(label)
                 .disabled(disabled || !self.draft(cx).is_empty())
-                .on_click(cx.listener(move |s, _, _, cx| {
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    if !s.allow_key_clear() {
+                        w.push_notification(
+                            Notification::error(tr_format!(
+                                "请先保存当前设置或修正错误",
+                                "Save changes or fix errors first."
+                            )),
+                            cx,
+                        );
+                        return;
+                    }
                     let confirmed = state.update(cx, |state, _| {
                         let previous = state.confirm_clear;
                         state.confirm_clear = !previous;
@@ -179,6 +193,9 @@ impl Secret {
                         "Clears the DeepSeek key shared by ASR, reading and language models."
                     ));
                 }
+            }
+            if confirm {
+                row = inputs::line().w_full().gap(px(6.));
             }
             row = row.child(remove);
             if confirm {

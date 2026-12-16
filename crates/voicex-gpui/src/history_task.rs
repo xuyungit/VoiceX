@@ -5,7 +5,7 @@ use crate::{
     i18n::tr,
     polish, runtime,
 };
-use std::{path::PathBuf, time::Duration};
+use std::path::PathBuf;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use voicex_core::{gesture::ProcessingIntent, llm, settings::AppSettings, storage::Database};
@@ -51,9 +51,7 @@ impl Request {
             tokio::select! {
                 biased;
                 _=reply.closed()=>(),
-                result=tokio::time::timeout(Duration::from_secs(300), task.run(cancel))=>{
-                    let _=reply.send(result.unwrap_or_else(|_|Err(tr("请求超时，请重试").into())));
-                }
+                result=task.run(cancel)=>{ let _=reply.send(result); }
             }
         });
     }
@@ -61,13 +59,14 @@ impl Request {
 struct Task {
     settings: AppSettings,
     text: String,
-    recording: Option<PathBuf>,
+    recording: Option<(PathBuf, i64)>,
     intent: ProcessingIntent,
     correct: bool,
     recent: Vec<String>,
 }
 fn prepare(db: &Database, action: Action) -> Result<Task, String> {
     let mut settings = db.get_settings().map_err(|e| e.to_string())?;
+    settings.localize_default_prompts();
     match action {
         Action::Translate(text) => {
             if text.trim().is_empty() {
@@ -120,7 +119,7 @@ fn prepare(db: &Database, action: Action) -> Result<Task, String> {
             Ok(Task {
                 settings,
                 text: String::new(),
-                recording: Some(path),
+                recording: Some((path, row.duration_ms)),
                 intent,
                 correct: llm_key.is_some(),
                 recent,
@@ -131,19 +130,21 @@ fn prepare(db: &Database, action: Action) -> Result<Task, String> {
 impl Task {
     async fn run(mut self, cancel: CancellationToken) -> Result<Output, String> {
         let s = &self.settings;
-        let transcript = if let Some(path) = self.recording {
+        let transcript = if let Some((path, duration_ms)) = self.recording {
             let mut cfg = asr::AsrConfig::from(s);
             cfg.validate_for_recognition(asr::AsrPhase::Finalizing)
                 .map_err(asr::failure_text)?;
-            let result = asr::transcribe_audio_path_detailed(&path, &mut cfg, cancel)
-                .await
-                .map_err(|e| {
-                    asr::failure_text(asr::AsrFailure::from_raw_reason(
-                        cfg.provider_type,
-                        asr::AsrPhase::Finalizing,
-                        &e,
-                    ))
-                })?;
+            let timeout =
+                asr::file_request::file_asr_timeout(cfg.provider_type, duration_ms.try_into().ok());
+            let provider = cfg.provider_type;
+            let result = asr::file_request::wait_for_file_asr(
+                cancel.cancelled(),
+                timeout,
+                asr::transcribe_audio_path_detailed(&path, &mut cfg, cancel.clone()),
+            )
+            .await
+            .ok_or_else(|| tr("请求超时，请重试").to_owned())?
+            .map_err(|e| asr::display_error(provider, &e))?;
             if result.text.trim().is_empty() {
                 return Err(tr("没有检测到语音").into());
             }
@@ -247,7 +248,7 @@ mod tests {
             )
             .is_err_and(|e| e.contains("removed"))
         );
-        let path = retry().unwrap().recording.unwrap();
+        let (path, _) = retry().unwrap().recording.unwrap();
         assert!(path.exists());
         assert_eq!(db.history_record(&id).unwrap().text, "draft");
         let device = db.get_or_create_device_id().unwrap();

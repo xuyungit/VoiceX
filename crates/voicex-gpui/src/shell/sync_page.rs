@@ -24,11 +24,25 @@ struct Form {
 impl Form {
     fn new(w: &mut Window, cx: &mut Context<Shell>) -> Self {
         let mut field = |placeholder: &'static str, secret: bool| {
-            cx.new(|cx| {
+            let field = cx.new(|cx| {
                 InputState::new(w, cx)
                     .masked(secret)
                     .placeholder(tr(placeholder))
-            })
+            });
+            if secret {
+                cx.subscribe_in(
+                    &field,
+                    w,
+                    |_, field, event: &gpui_kit::component::input::InputEvent, w, cx| {
+                        if matches!(event, gpui_kit::component::input::InputEvent::Blur) {
+                            field.update(cx, |input, cx| input.set_masked(true, w, cx));
+                            cx.notify();
+                        }
+                    },
+                )
+                .detach();
+            }
+            field
         };
         Self {
             server: field(
@@ -81,6 +95,7 @@ pub(super) struct Panel {
     knowledge: Option<knowledge::Status>,
     busy: bool,
     syncing: bool,
+    pub(super) background_error: Option<String>,
     hide_reply: bool,
     error: Option<String>,
     note: Option<String>,
@@ -107,6 +122,7 @@ impl Panel {
         *self = Self {
             busy: self.busy,
             syncing: self.syncing,
+            background_error: self.background_error.take(),
             hide_reply: self.busy,
             ..Default::default()
         };
@@ -188,6 +204,16 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.sync.syncing = false;
+        self.sync.background_error = match &reply {
+            Err(e) => Some(problem(e)),
+            Ok(r) => r
+                .sync_error
+                .as_ref()
+                .or(r.result.as_ref().err())
+                .map(|e| problem(e))
+                .or_else(|| (r.status.status == "revoked").then(|| tr("凭证已吊销").to_owned())),
+        };
+        cx.notify();
         if self.inputs.page != Page::Sync || self.sync.busy {
             return;
         }
@@ -196,7 +222,7 @@ impl Shell {
                 let p = &mut self.sync;
                 p.status = Some(r.status);
                 p.knowledge = Some(r.knowledge);
-                p.error = r.sync_error.map(|s| problem(&s));
+                p.error = r.sync_error.or(r.result.err()).map(|s| problem(&s));
                 if !p.connected() {
                     p.invite = None;
                     p.key = None;
@@ -218,6 +244,18 @@ impl Shell {
     ) {
         let p = &mut self.sync;
         p.busy = false;
+        if let Ok(r) = &reply
+            && matches!(
+                r.result,
+                Ok(Outcome::Synced
+                    | Outcome::Paired(_)
+                    | Outcome::Disconnected
+                    | Outcome::Imported(_))
+            )
+        {
+            p.background_error = r.sync_error.as_deref().map(problem);
+            cx.notify();
+        }
         if self.inputs.page != Page::Sync {
             return;
         }
@@ -289,7 +327,7 @@ impl Shell {
             .disabled(locked)
     }
 
-    fn sync_scope(&self, body: Div, locked: bool, cx: &mut Context<Self>) -> Div {
+    fn sync_scope(&self, body: Div, locked: bool, cx: &Context<Self>) -> Div {
         let (history, edits) = if let Some(f) = &self.sync.form {
             (f.history, f.edits)
         } else {
@@ -387,12 +425,28 @@ impl Shell {
                     cx,
                 ),
             );
-        let field = |state: &Field, secret: bool| {
-            div().w(px(FIELD_WIDTH)).child(
-                input(state)
-                    .disabled(locked)
-                    .when(secret, |i| i.mask_toggle()),
-            )
+        let secret = |state: &Field, id| {
+            let field = state.clone();
+            let masked = field.read(cx).presentation().is_masked();
+            let toggle = secret::mask_button(id, masked)
+                .disabled(locked)
+                .on_click(cx.listener(move |_, _, w, cx| {
+                    field.update(cx, |input, cx| {
+                        let reveal = input.presentation().is_masked();
+                        if reveal {
+                            input.focus(w, cx);
+                        }
+                        input.set_masked(!reveal, w, cx);
+                    });
+                    cx.notify();
+                }));
+            input(state).disabled(locked).suffix(toggle)
+        };
+        let field = |state: &Field, id| {
+            div().w(px(FIELD_WIDTH)).child(match id {
+                Some(id) => secret(state, id),
+                None => input(state).disabled(locked),
+            })
         };
         let mut body = panel(cx);
         if f.setup {
@@ -408,7 +462,7 @@ impl Shell {
                         }),
                         false,
                     )
-                    .child(field(&f.server, false)),
+                    .child(field(&f.server, None)),
                 )
                 .child(
                     setting(
@@ -417,7 +471,7 @@ impl Shell {
                         tr("在服务端运行 admin create-pairing-code 生成，单次有效"),
                         true,
                     )
-                    .child(field(&f.pairing, true)),
+                    .child(field(&f.pairing, Some("sync-pairing-mask"))),
                 );
         } else {
             body = body.child(
@@ -427,12 +481,11 @@ impl Shell {
                     .gap(px(6.))
                     .py(px(10.))
                     .child(tr("同步码"))
-                    .child(input(&f.invite).mask_toggle().disabled(locked)),
+                    .child(secret(&f.invite, "sync-invite-mask")),
             );
         }
         body = body.child(
-            setting(cx, tr("设备名称"), tr("将显示在历史记录中"), true)
-                .child(field(&f.name, false)),
+            setting(cx, tr("设备名称"), tr("将显示在历史记录中"), true).child(field(&f.name, None)),
         );
         body = self.sync_scope(body, locked, cx);
         if f.setup && f.advanced {
@@ -443,7 +496,7 @@ impl Shell {
                     tr("仅当所有已同步设备全部丢失、需要从空白设备恢复云端数据时才需填写"),
                     true,
                 )
-                .child(field(&f.recovery, true)),
+                .child(field(&f.recovery, Some("sync-recovery-mask"))),
             );
         }
         let mut footer = row_base(cx, true).justify_end();
@@ -458,8 +511,10 @@ impl Shell {
                     } else {
                         "所有旧设备都已丢失？使用应急恢复密钥找回"
                     }))
-                    .on_click(cx.listener(|s, _, _, cx| {
+                    .on_click(cx.listener(|s, _, w, cx| {
                         if let Some(f) = s.sync.form.as_mut() {
+                            f.recovery
+                                .update(cx, |input, cx| input.set_masked(true, w, cx));
                             f.advanced = !f.advanced;
                             cx.notify();
                         }
@@ -510,7 +565,11 @@ impl Shell {
         }
         for (index, conflict) in state.conflicts.iter().enumerate() {
             body = body
-                .child(row_base(cx, true).child(conflict.key.clone()))
+                .child(row_base(cx, true).child(tr_format!(
+                    "冲突版本 {}",
+                    "Conflict {}",
+                    index + 1
+                )))
                 .child(hint(
                     cx,
                     tr(if conflict.domain == SyncDomain::Rules {
@@ -528,7 +587,11 @@ impl Shell {
                                 "{} → {} · {} {}",
                                 r.rule.keyword,
                                 r.rule.replacement,
-                                r.rule.match_mode,
+                                super::rules::MODES
+                                    .iter()
+                                    .find(|(id, _)| *id == r.rule.match_mode)
+                                    .map(|(_, label)| tr(label))
+                                    .unwrap_or_else(|| tr("替换规则")),
                                 if r.rule.enabled { "" } else { tr("已停用") }
                             )
                         })
@@ -806,10 +869,15 @@ impl Shell {
                     .text_color(cx.theme().warning),
             );
         }
-        if let Some(error) = &self.sync.error {
-            intro = intro.child(hint(cx, error.clone()).text_color(cx.theme().danger));
-        } else if self.sync.busy {
+        if self.sync.busy {
             intro = intro.child(hint(cx, tr("处理中…")).text_color(cx.theme().primary));
+        } else if let Some(error) = self
+            .sync
+            .error
+            .as_ref()
+            .or(self.sync.background_error.as_ref())
+        {
+            intro = intro.child(hint(cx, error.clone()).text_color(cx.theme().danger));
         } else if let Some(note) = &self.sync.note {
             intro = intro.child(hint(cx, note.clone()).text_color(cx.theme().success));
         }
@@ -838,7 +906,7 @@ fn secret_text(value: &str) -> Div {
 #[cfg(all(test, feature = "settings-ui-tests"))]
 mod tests {
     use super::*;
-    use gpui_kit::{self as gpui, AppContext, TestAppContext, test::TestWindowExt};
+    use gpui_kit::{self as gpui, AppContext, Focusable, TestAppContext, test::TestWindowExt};
 
     #[gpui::test]
     async fn sync_form_scopes_and_private_fields(cx: &mut TestAppContext) {
@@ -865,6 +933,24 @@ mod tests {
             .unwrap();
             cx.run_until_parked();
         };
+        handle.update(cx, |_, w, _| w.activate_window()).unwrap();
+        cx.run_until_parked();
+        click(cx, "sync-invite-mask");
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            let f = shell.read(cx).sync.form.as_ref().unwrap();
+            assert!(w.is_window_active());
+            assert!(f.invite.read(cx).focus_handle(cx).is_focused(w));
+            assert!(!f.invite.read(cx).presentation().is_masked());
+            f.name.clone().update(cx, |input, cx| input.focus(w, cx));
+            w.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let f = shell.read(cx).sync.form.as_ref().unwrap();
+            assert!(f.invite.read(cx).presentation().is_masked());
+        });
         click(cx, "sync-setup");
         let Event::SyncMode(mode) = rx.try_recv().unwrap() else {
             panic!()

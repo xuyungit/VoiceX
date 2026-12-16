@@ -114,12 +114,18 @@ pub async fn refresh(old: Hud, request: Request, cx: &mut AsyncApp) -> anyhow::R
     })?;
     // GPUI closes the native window asynchronously. Suppress AppKit's
     // separate fade-out so the previous capsule cannot overlap the new one.
-    old.update(cx, |_, w, _| {
-        if let Some(panel) = platform::macos::extract_ns_window(w) {
+    // The transfer has committed. Cleanup failure cannot roll it back.
+    match old.update(cx, |_, w, _| {
+        let panel = platform::macos::extract_ns_window(w);
+        w.remove_window();
+        panel
+    }) {
+        Ok(Some(panel)) => {
             panel.setAnimationBehavior(NSWindowAnimationBehavior::None);
             panel.orderOut(None);
         }
-        w.remove_window();
-    })?;
+        Ok(None) => log::warn!("No native panel for retired HUD"),
+        Err(e) => log::warn!("Cannot retire previous HUD: {e}"),
+    }
     Ok(next)
 }

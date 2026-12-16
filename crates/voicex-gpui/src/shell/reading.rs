@@ -55,6 +55,7 @@ pub(crate) struct Form {
     pub(super) key: super::secret::Secret,
     prompts: Prompts<Entity<TextareaState>>,
     voice_key: String,
+    pub(super) switch_after_save: Option<Edit>,
     instruction: Option<Entity<InputState>>,
     region: Option<Entity<InputState>>,
     seed_resource: Option<Entity<InputState>>,
@@ -108,6 +109,9 @@ impl Form {
         };
         for field in [&prompts.summary, &prompts.translate, &prompts.preprocess] {
             cx.subscribe_in(field, w, |s, field, e: &InputEvent, _, cx| {
+                if matches!(e, InputEvent::PressEnter { .. }) && field.read(cx).is_composing() {
+                    return;
+                }
                 if s.inputs.page == Page::Reading
                     && s.speech_form.as_ref().is_some_and(|f| {
                         [
@@ -131,11 +135,15 @@ impl Form {
             seed_resource,
             advanced: false,
             voice_key: read.voice_key.clone(),
+            switch_after_save: None,
             instruction,
             custom,
         };
         for field in form.fields() {
             cx.subscribe_in(field, w, |s, i, e: &InputEvent, _, cx| {
+                if matches!(e, InputEvent::PressEnter { .. }) && i.read(cx).is_composing() {
+                    return;
+                }
                 if s.inputs.page == Page::Reading
                     && s.speech_form
                         .as_ref()
@@ -260,6 +268,17 @@ impl Form {
 impl Shell {
     fn speech_change(&mut self, edit: Edit, cx: &App) {
         self.flush_form(cx);
+        if matches!(
+            edit,
+            Edit::Provider(_) | Edit::Seed(_) | Edit::AliyunModel(_)
+        ) && let Some(f) = &mut self.speech_form
+            && !f.save.clean()
+        {
+            if f.save.saving() {
+                f.switch_after_save = Some(edit);
+            }
+            return;
+        }
         let _ = self.bus.try_send(Event::Inputs(Action::Save(edit)));
     }
     fn speech_value(
@@ -293,7 +312,7 @@ impl Shell {
                 .child(
                     div()
                         .text_size(px(inputs::FONT))
-                        .w(px(66.))
+                        .w(px(if crate::i18n::english() { 78. } else { 86. }))
                         .text_center()
                         .child(label),
                 )

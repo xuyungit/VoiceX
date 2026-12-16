@@ -14,8 +14,8 @@ runs:
       shell: pwsh
       run: |
         $zip = Join-Path $env:RUNNER_TEMP nsis.zip
-        curl.exe -fsSL --retry 3 -o $zip 'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip'
+        curl.exe --disable -fsSL --proto '=https' --retry 3 -o $zip 'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip'
         if ($LASTEXITCODE -ne 0) { throw 'NSIS download failed' }
         if ((Get-FileHash $zip).Hash -ne 'ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8') { throw 'NSIS digest mismatch' }
-        Expand-Archive $zip $env:RUNNER_TEMP
+        Expand-Archive $zip $env:RUNNER_TEMP -Force
         "MAKENSIS=$env:RUNNER_TEMP\nsis-3.13\makensis.exe" >> $env:GITHUB_ENV

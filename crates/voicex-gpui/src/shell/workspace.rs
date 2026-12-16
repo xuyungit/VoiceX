@@ -174,6 +174,25 @@ impl Shell {
                     .child(glyph(symbol).when(selected, |i| i.text_color(theme.primary))),
             )
             .child(label)
+            .when(
+                page == Some(Page::Sync) && self.sync.background_error.is_some(),
+                |d| {
+                    d.child(
+                        div()
+                            .size(px(7.))
+                            .rounded_full()
+                            .bg(theme.warning)
+                            .id("sync-attention")
+                            .tooltip(|w, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(tr_format!(
+                                    "同步异常，请查看同步设置",
+                                    "Sync error. Check sync settings."
+                                ))
+                                .build(w, cx)
+                            }),
+                    )
+                },
+            )
             .when(page == Some(Page::About) && self.updates.available(), |d| {
                 d.child(
                     div()

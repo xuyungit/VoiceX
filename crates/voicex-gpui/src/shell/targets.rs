@@ -7,13 +7,17 @@ use crate::{
     injector::TextInjectionMode,
     inputs::{Action, Edit, same_target},
 };
-use gpui_kit::{Global, Image, ImageFormat, component::checkbox::Checkbox, img};
-use std::{cell::RefCell, collections::HashMap, sync::Arc};
+use gpui_kit::{Global, RenderImage, component::checkbox::Checkbox, img};
+use std::{cell::RefCell, collections::HashMap, sync::Arc, time::Instant};
 use voicex_core::settings::TextInjectionAppOverride as Rule;
 
+struct IconEntry {
+    image: Option<Arc<RenderImage>>,
+    last_used: Instant,
+}
 pub(crate) struct AppImages {
     requests: crossbeam_channel::Sender<Request>,
-    entries: RefCell<HashMap<String, Option<Arc<Image>>>>,
+    entries: RefCell<HashMap<String, IconEntry>>,
 }
 impl Global for AppImages {}
 impl AppImages {
@@ -27,25 +31,50 @@ impl AppImages {
     // Revalidate against the bounded disk cache when a page is revisited.
     pub fn invalidate(cx: &mut App) {
         if let Some(cache) = cx.try_global::<Self>() {
-            cache.entries.borrow_mut().clear();
-        }
-    }
-    pub fn insert(&mut self, images: HashMap<String, Vec<u8>>) {
-        for (key, data) in images {
-            if let Some(image) = self.entries.get_mut().get_mut(&key) {
-                *image = Some(Arc::new(Image::from_bytes(ImageFormat::Png, data)));
+            let entries = cache.entries.take();
+            for image in entries.into_values().filter_map(|entry| entry.image) {
+                cx.drop_image(image, None);
             }
         }
     }
-    fn image(&self, req: Request) -> Option<Arc<Image>> {
+    pub fn insert(images: HashMap<String, Arc<RenderImage>>, cx: &mut App) {
+        for (key, image) in images {
+            let entries = cx.global_mut::<Self>().entries.get_mut();
+            if let Some(entry) = entries.get_mut(&key)
+                && let Some(old) = entry.image.replace(image)
+            {
+                cx.drop_image(old, None);
+            }
+        }
+    }
+    fn image(&self, req: Request, cx: &App) -> Option<Arc<RenderImage>> {
         let mut entries = self.entries.borrow_mut();
-        entries
-            .entry(req.request_key.clone())
-            .or_insert_with(|| {
-                let _ = self.requests.send(req);
-                None
-            })
-            .clone()
+        let now = Instant::now();
+        if let Some(entry) = entries.get_mut(&req.request_key) {
+            entry.last_used = now;
+            return entry.image.clone();
+        }
+        // Include pending and negative lookups in the limit.
+        const CAPACITY: usize = 256;
+        if entries.len() >= CAPACITY
+            && let Some(oldest) = entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| key.clone())
+            && let Some(old) = entries.remove(&oldest).and_then(|entry| entry.image)
+        {
+            cx.spawn(async move |cx| cx.update(|cx| cx.drop_image(old, None)))
+                .detach();
+        }
+        entries.insert(
+            req.request_key.clone(),
+            IconEntry {
+                image: None,
+                last_used: now,
+            },
+        );
+        let _ = self.requests.send(req);
+        None
     }
 }
 fn request(platform: Option<&str>, key: Option<&str>, name: &str) -> Request {
@@ -72,7 +101,7 @@ fn icon(req: Request, size: f32, cx: &App) -> Div {
         .justify_center();
     match cx
         .try_global::<AppImages>()
-        .and_then(|cache| cache.image(req))
+        .and_then(|cache| cache.image(req, cx))
     {
         Some(image) => frame.child(img(image).size(px(size))),
         None => frame.child(

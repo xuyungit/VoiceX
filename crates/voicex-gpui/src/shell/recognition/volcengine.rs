@@ -39,6 +39,9 @@ impl Fields {
         };
         for field in fields.inputs() {
             cx.subscribe_in(field, w, |s, i, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) && i.read(cx).is_composing() {
+                    return;
+                }
                 if s.inputs.page != Page::Recognition {
                     return;
                 }

@@ -100,7 +100,7 @@ enum Event {
     ObservationChanged,
     AppCache(crossbeam_channel::Sender<app_icons::AppIconLookupRequest>),
     RecentApps(Vec<foreground_app::RecentTargetApp>),
-    AppImages(std::collections::HashMap<String, Vec<u8>>),
+    AppImages(std::collections::HashMap<String, std::sync::Arc<gpui_kit::RenderImage>>),
     TestSpeech(PathBuf),
     ReadSelection(tts::reading::ReadKind, selection::SelectionTarget),
     StopReading,
@@ -152,9 +152,12 @@ enum Event {
     Countdown(u64, u32),
     Ready(u64, Option<tokio_util::sync::CancellationToken>),
     Failed(u64, String),
+    HookReady,
     HookError(String),
     #[cfg(target_os = "macos")]
     HookInterrupted(bool),
+    #[cfg(windows)]
+    SessionInterrupted,
     Cue(u64, Step),
     Reading(u64, f32),
     End(u64),
@@ -178,9 +181,10 @@ struct Lab {
     jobs: Option<crossbeam_channel::Sender<Job>>,
     workers: Vec<std::thread::JoinHandle<()>>,
     shutdown: Option<async_channel::Receiver<()>>,
+    hook_requested: bool,
     hook_installed: bool,
     restart: bool,
-    installation: Option<work_gate::InstallPermit>,
+    installation: Option<(work_gate::InstallPermit, updates::Prepared)>,
     #[cfg(target_os = "macos")]
     guide: Option<WindowHandle<permission_guide::Guide>>,
     #[cfg(target_os = "macos")]
@@ -267,7 +271,7 @@ impl Lab {
             .unwrap_or_default();
         let config_error = prefs
             .filter(|_| live && source.keeps_samples())
-            .and_then(|p| p.asr.config_error.clone());
+            .and_then(|p| p.asr.preflight_error());
         let streaming = route.streaming();
         let device = prefs.and_then(|p| p.device.clone());
         let translucent = prefs.is_some_and(|p| p.hud_transparent);
@@ -498,7 +502,6 @@ impl Lab {
             trace::mark(id, "recording_limit");
             self.show_recognizing(cx)?;
         }
-        self.prewarm = None;
         Ok(self.session.input_closed(id))
     }
     fn finish_stream(&mut self, seq: u64, cx: &mut App) -> anyhow::Result<()> {
@@ -707,6 +710,7 @@ impl Lab {
             }
             other => other,
         };
+        let pressed = matches!(event, Event::Press(_));
         match event {
             Event::Update(action) => return self.update_action(action, cx),
             Event::Quit | Event::Restart => {
@@ -733,6 +737,7 @@ impl Lab {
                 if let Some(guide) = self.guide.take() {
                     let _ = guide.update(cx, |_, w, _| w.remove_window());
                 }
+                #[cfg(windows)]
                 self.main.update(cx, |_, w, cx| {
                     platform::window::show_window_from_tray(w, cx)
                 })?;
@@ -755,7 +760,12 @@ impl Lab {
                     jobs.send(Job::Scope(scope))?;
                 }
             }
-            Event::SyncMode(mode) => self.shell.update(cx, |s, cx| s.sync_mode(mode, cx)),
+            Event::SyncMode(mode) => self.main.update(cx, |_, w, cx| {
+                self.shell.update(cx, |s, cx| {
+                    s.hide_keys(w, cx);
+                    s.sync_mode(mode, cx)
+                })
+            })?,
             Event::Sync(action) => {
                 if let Some(jobs) = &self.jobs
                     && let Some(request) = self.shell.update(cx, |s, cx| s.start_sync(action, cx))
@@ -772,7 +782,7 @@ impl Lab {
                 }
                 if automatic {
                     if let Err(error) = &result {
-                        log::warn!("Background sync stopped: {error}");
+                        log::warn!("Background sync error: {error}");
                     }
                     self.shell.update(cx, |s, cx| s.sync_update(result, cx));
                 } else {
@@ -945,6 +955,7 @@ impl Lab {
                 }
             }
             Event::BatchDone(seq, result) if self.session.recognition(seq).is_some() => {
+                self.prewarm = None;
                 trace::mark(seq, "batch_result");
                 self.refine_notice = result.notice;
                 if self.route.refine() {
@@ -1074,7 +1085,7 @@ impl Lab {
                 cx.notify();
             }),
             Event::AppImages(images) => {
-                cx.global_mut::<shell::AppImages>().insert(images);
+                shell::AppImages::insert(images, cx);
                 cx.refresh_windows();
             }
             Event::Library(reply) => self.shell.update(cx, |s, cx| s.library_reply(reply, cx)),
@@ -1186,10 +1197,30 @@ impl Lab {
                     cx,
                 );
             }
+            #[cfg(windows)]
+            Event::SessionInterrupted => {
+                self.cancel_capture(cx);
+                // Only a gesture still waiting for key-up can be stranded.
+                // Don't discard an unrelated hands-free recording or device test.
+                if self.session.stage() == Stage::Active(Source::Hold)
+                    && self
+                        .dictation_key
+                        .as_ref()
+                        .is_some_and(session::DictationKey::awaiting_release)
+                {
+                    self.stop(id, cx)?;
+                    self.status(tr("监听已恢复，请重新按热键"), cx);
+                }
+            }
+            Event::HookReady => {
+                self.hook_installed = true;
+                self.general_action(general::Action::Check, cx);
+            }
             Event::HookError(reason) => {
                 self.cancel_capture(cx);
                 trace::mark(id, "hook_failed");
                 self.hotkey.enable(false);
+                self.hook_requested = false;
                 self.hook_installed = false;
                 if !self.shell.read(cx).general.poll_pending {
                     self.general_action(general::Action::Check, cx);
@@ -1284,6 +1315,7 @@ impl Lab {
         }
         self.hotkey.cancellable(
             self.reader.is_some() || (self.hotkey.enabled() && self.session.stage() != Stage::Idle),
+            pressed,
         );
         Ok(false)
     }
@@ -1397,6 +1429,12 @@ fn exercise(bus: Bus, mode: String, scroll: bool) {
                     pause(2800);
                     send(Event::Preview);
                     pause(500);
+                    #[cfg(target_os = "macos")]
+                    {
+                        // Exercise the display-change handoff while the retry is visible.
+                        send(Event::RefreshHud(hud::recovery::Request::Displays));
+                        pause(500);
+                    }
                     send(Event::Cancel);
                     pause(650);
                 }
@@ -1635,6 +1673,8 @@ fn main() -> anyhow::Result<()> {
     if let Some(event) = reopen_event {
         event.listen(bus.clone())?;
     }
+    #[cfg(target_os = "macos")]
+    let app = app.with_windowing(gpui_kit::WindowingRequest::Headless);
     let reopen = bus.clone();
     app.on_reopen(move |_| {
         let _ = reopen.try_send(Event::Show);
@@ -1653,6 +1693,9 @@ fn main() -> anyhow::Result<()> {
         }
     };
     let on_return = finish.clone();
+    // quit() requests termination. Keep admission closed until the event loop exits.
+    let install_guard = std::rc::Rc::new(std::cell::Cell::new(None));
+    let install_permit = install_guard.clone();
     app.run(move |cx| {
         gpui_kit::init(cx);
         i18n::apply("system");
@@ -1726,20 +1769,21 @@ fn main() -> anyhow::Result<()> {
             },
         );
         cx.spawn(async move |cx| {
-            let result: anyhow::Result<bool> = async {
+            let result: anyhow::Result<_> = async {
                 let hud = hud.await?;
                 let (main, shell) = main.await?;
                 // A fully occluded test window does not redraw on macOS. Bring only
                 // the requested load fixture forward, without making it key.
                 #[cfg(target_os = "macos")]
-                if !manual && !hidden {
-                    main.update(cx, |_, w, _| platform::macos::order_front_regardless(w))?;
+                if !manual && !hidden && let Some(native) = main.update(cx, |_, w, _| platform::macos::extract_ns_window(w))? {
+                    native.orderFrontRegardless();
                 }
                 let tray =
                     tray::install(bus.clone(), interactive && !testing && !sync_lab, sync_lab)?;
                 #[cfg(windows)]
                 if interactive && !testing {
                     if !sync_lab {
+                        autostart::repair_registration(AUTOSTART_VALUE_NAME);
                         foreground_app::track_user_foreground();
                     }
                     tray::watch_taskbar_theme(bus.clone());
@@ -1812,6 +1856,7 @@ fn main() -> anyhow::Result<()> {
                     testing,
                     test_audio,
                     allow_injection: !testing || input_test,
+                    hook_requested: live,
                     hook_installed: live,
                     restart: false,
                     installation: None,
@@ -1841,6 +1886,11 @@ fn main() -> anyhow::Result<()> {
                     refine_notice: None,
                     route: Default::default(),
                 };
+                #[cfg(windows)]
+                let _session_watch = if interactive && !testing && !sync_lab {
+                    main.update(cx, |_, w, _| platform::windows::extract_hwnd(w))?
+                        .map(|hwnd| hotkey::watch_session(hwnd, &lab.hotkey, bus.clone()))
+                } else { None };
                 if updates::ENABLED && interactive && !testing {
                     cx.update(|cx| lab.later(15_000, Event::Update(updates::Action::Tick), cx));
                 }
@@ -1873,6 +1923,8 @@ fn main() -> anyhow::Result<()> {
                             let _ = done.recv_blocking();
                         } else {
                             log::error!("Native quit reentered the event handler");
+                            audio::output_mute::release_before_exit(Duration::from_secs(2));
+                            return std::future::ready(());
                         }
                         finish_native();
                         std::future::ready(())
@@ -1901,6 +1953,8 @@ fn main() -> anyhow::Result<()> {
                         scroll_on_release = false;
                         scroll_list(bus.clone());
                     }
+                    #[cfg(target_os = "macos")]
+                    let show = matches!(event, Event::Show);
                     match cx.update(|cx| lab.borrow_mut().handle(event, cx)) {
                         Ok(true) => break,
                         Ok(false) => (),
@@ -1909,11 +1963,21 @@ fn main() -> anyhow::Result<()> {
                             break;
                         }
                     }
+                    // Activation can synchronously request another GPUI frame. Release
+                    // both the Lab and the App borrow before calling AppKit.
+                    #[cfg(target_os = "macos")]
+                    if show {
+                        match main.update(cx, |_, w, _| platform::macos::extract_ns_window(w)) {
+                            Ok(Some(native)) => platform::window::show_window_from_tray(&native),
+                            _ => log::error!("Cannot access main window for activation"),
+                        }
+                    }
                 }
                 let done = cx.update(|cx| lab.borrow_mut().shutdown(cx));
                 let _ = done.recv().await;
                 result?;
-                Ok(lab.borrow().restart)
+                let mut state = lab.borrow_mut();
+                Ok((state.restart, state.installation.take()))
             }
             .await;
             if let Err(err) = &result {
@@ -1939,7 +2003,19 @@ fn main() -> anyhow::Result<()> {
                     }
                 }
             }
-            if !sync_lab && matches!(result, Ok(true)) {
+            // Release the profile lock only after shutdown. AppKit may never return from quit().
+            finish();
+            if let Ok((_, Some((permit, prepared)))) = result {
+                install_permit.set(Some(permit));
+                if let Err(e) = prepared.launch() {
+                    log::error!("Update launch failed: {e}");
+                    eprintln!("VoiceX update failed: {e}");
+                    platform::window::update_failed(&tr_format!(
+                        "VoiceX 更新未能启动。请重新打开应用并重试，或手动安装最新版本。",
+                        "VoiceX could not start the update. Reopen the app and retry, or install the latest version manually."
+                    ));
+                }
+            } else if !sync_lab && matches!(result, Ok((true, None))) {
                 if let Err(e) = std::env::current_exe()
                     .and_then(|path| std::process::Command::new(path).arg("--restart").spawn())
                 {
@@ -1947,11 +2023,11 @@ fn main() -> anyhow::Result<()> {
                     eprintln!("VoiceX restart failed: {e}");
                 }
             }
-            finish();
             cx.update(|cx| cx.quit());
         })
         .detach();
     });
     on_return();
+    drop(install_guard);
     Ok(())
 }

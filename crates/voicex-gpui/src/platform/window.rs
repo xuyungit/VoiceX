@@ -1,4 +1,6 @@
-use gpui_kit::{App, Window};
+#[cfg(windows)]
+use gpui_kit::App;
+use gpui_kit::Window;
 
 #[cfg(target_os = "macos")]
 fn accessory_app() -> objc2::rc::Retained<objc2_app_kit::NSApplication> {
@@ -6,6 +8,30 @@ fn accessory_app() -> objc2::rc::Retained<objc2_app_kit::NSApplication> {
         objc2_app_kit::NSApplication::sharedApplication(objc2::MainThreadMarker::new().unwrap());
     crate::tray::restore_macos_activation_policy(&app);
     app
+}
+
+pub fn update_failed(message: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::NSString;
+        let alert = objc2_app_kit::NSAlert::new(objc2::MainThreadMarker::new().unwrap());
+        alert.setMessageText(&NSString::from_str("VoiceX"));
+        alert.setInformativeText(&NSString::from_str(message));
+        alert.runModal();
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+        let text: Vec<_> = message.encode_utf16().chain([0]).collect();
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                windows_sys::w!("VoiceX"),
+                MB_OK | MB_ICONERROR,
+            );
+        }
+    }
 }
 
 pub fn hide_window_to_tray(window: &mut Window) {
@@ -23,19 +49,19 @@ pub fn hide_window_to_tray(window: &mut Window) {
     }
 }
 
-pub fn show_window_from_tray(window: &mut Window, cx: &mut App) {
-    #[cfg(target_os = "macos")]
-    if let Some(native) = super::macos::extract_ns_window(window) {
-        let app = accessory_app();
-        crate::tray_menu::prepare_main_window_for_active_space(&native);
-        if native.isMiniaturized() {
-            native.deminiaturize(None);
-        }
-        native.makeKeyAndOrderFront(None);
-        crate::tray_menu::activate_macos_app(&app);
-        return;
+#[cfg(target_os = "macos")]
+pub fn show_window_from_tray(native: &objc2_app_kit::NSWindow) {
+    let app = accessory_app();
+    crate::tray_menu::prepare_main_window_for_active_space(native);
+    if native.isMiniaturized() {
+        native.deminiaturize(None);
     }
-    #[cfg(windows)]
+    native.makeKeyAndOrderFront(None);
+    crate::tray_menu::activate_macos_app(&app);
+}
+
+#[cfg(windows)]
+pub fn show_window_from_tray(window: &mut Window, cx: &mut App) {
     if let Some(hwnd) = super::windows::extract_hwnd(window) {
         use windows::Win32::UI::WindowsAndMessaging::{
             IsIconic, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
@@ -51,7 +77,9 @@ pub fn show_window_from_tray(window: &mut Window, cx: &mut App) {
                 },
             );
             fit_to_work_area(window, cx);
-            let _ = SetForegroundWindow(hwnd);
+            if !SetForegroundWindow(hwnd).as_bool() {
+                log::warn!("Windows declined foreground activation");
+            }
             // GPUI activate_window can replay the original hidden placement.
             return;
         }

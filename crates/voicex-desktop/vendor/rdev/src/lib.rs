@@ -328,12 +328,12 @@ pub use crate::linux::grab as _grab;
 #[cfg(target_os = "macos")]
 pub use crate::macos::grab as _grab;
 #[cfg(all(feature = "unstable_grab", target_os = "macos"))]
-pub use crate::macos::grab_with_tap_status;
+pub use crate::macos::{grab_with_ready, grab_with_tap_status};
 #[cfg(target_os = "macos")]
 pub use crate::macos::{macos_key_from_code, macos_virtual_keycode};
 #[cfg(feature = "unstable_grab")]
 #[cfg(target_os = "windows")]
-pub use crate::windows::grab as _grab;
+pub use crate::windows::{grab as _grab, grab_with_ready, windows_virtual_keycode};
 #[cfg(any(feature = "unstable_grab"))]
 /// Grabbing global events. In the callback, returning None ignores the event
 /// and returning the event let's it pass. There is no modification of the event

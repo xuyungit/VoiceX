@@ -11,10 +11,13 @@ fn decode(value: &str) -> Result<String> {
 }
 
 fn credential(var: &str, file: &str) -> Result<String> {
-    if let Ok(s) = env::var(var) {
+    if let Ok(s) = env::var(var)
+        && !s.is_empty()
+    {
         return Ok(s);
     }
-    let home = env::var("HOME").with_context(|| format!("set {var}"))?;
+    let home = env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .with_context(|| format!("set {var}"))?;
     Ok(
         fs::read_to_string(Path::new(&home).join(".tauri").join(file))?
             .trim_end_matches(['\r', '\n'])
@@ -37,7 +40,7 @@ fn official_key() -> Result<KeyPair> {
     Ok(KeyPair { pk, sk })
 }
 
-fn names(v: &Version, windows: bool) -> ([&'static str; 2], String) {
+pub(super) fn names(v: &Version, windows: bool) -> ([&'static str; 2], String) {
     if windows {
         (
             ["windows-x86_64", "windows-x86_64-nsis"],
@@ -100,18 +103,28 @@ pub fn sign(dir: &Path, v: &Version, official: bool, notes: &str) -> Result<()> 
 }
 
 pub fn verify_directory(dir: &Path, v: &Version, official: bool) -> Result<()> {
+    let manifest: Value = serde_json::from_slice(&fs::read(dir.join("latest.json"))?)?;
+    verify_artifact(dir, &manifest, v, official, cfg!(windows))
+}
+
+pub(super) fn verify_artifact(
+    dir: &Path,
+    manifest: &Value,
+    v: &Version,
+    official: bool,
+    windows: bool,
+) -> Result<()> {
     let key = if official {
         PUBLIC_KEY.to_owned()
     } else {
         fs::read_to_string(dir.join("test.pub"))?
     };
     let pk = minisign_verify::PublicKey::decode(&decode(&key)?)?;
-    let manifest: Value = serde_json::from_slice(&fs::read(dir.join("latest.json"))?)?;
     ensure!(
         manifest["version"] == v.to_string(),
         "wrong manifest version"
     );
-    let (platforms, file) = names(v, cfg!(windows));
+    let (platforms, file) = names(v, windows);
     let encoded = fs::read_to_string(dir.join(format!("{file}.sig")))?;
     for platform in platforms {
         let entry = &manifest["platforms"][platform];
@@ -149,7 +162,11 @@ mod tests {
         fs::write(&file, b"fixture")?;
         let path = dir.join("latest.json");
         let mut manifest: Value = serde_json::from_slice(&fs::read(&path)?)?;
-        manifest["platforms"][names(&v, cfg!(windows)).0[1]] = Value::Null;
+        let [primary, alias] = names(&v, cfg!(windows)).0;
+        let mut wrong_url = manifest.clone();
+        wrong_url["platforms"][primary]["url"] = json!("https://example.invalid/other");
+        assert!(verify_artifact(dir, &wrong_url, &v, false, cfg!(windows)).is_err());
+        manifest["platforms"][alias] = Value::Null;
         fs::write(path, serde_json::to_vec(&manifest)?)?;
         assert!(verify_directory(dir, &v, false).is_err());
         Ok(())

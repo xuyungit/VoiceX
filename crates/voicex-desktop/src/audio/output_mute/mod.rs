@@ -260,6 +260,7 @@ impl<B: Backend> Muter<B> {
             Ok(DeviceMute::Settable { muted: false }) => {
                 // Persist intent before changing global state. If the OS reports
                 // a failed write after applying it, restoration is still owned.
+                let already_owned = self.muted_here.contains_key(&device.id);
                 self.muted_here
                     .entry(device.id.clone())
                     .or_insert(MutedDevice {
@@ -271,6 +272,9 @@ impl<B: Backend> Muter<B> {
                         next_restore_attempt: None,
                     });
                 if !self.persist() {
+                    if !already_owned {
+                        self.muted_here.remove(&device.id);
+                    }
                     return;
                 }
                 match self.backend.set_mute(&device.id, true) {
@@ -898,6 +902,7 @@ mod tests {
         m.engage();
         assert_eq!(muted(&m, "speakers"), Some(false));
         assert!(m.status().recovery_error.is_some());
+        assert!(m.muted_here.is_empty());
     }
 
     #[test]

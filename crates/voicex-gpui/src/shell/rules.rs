@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 use voicex_core::settings::ReplacementRule;
 
-const MODES: [(&str, &str); 3] = [
+pub(super) const MODES: [(&str, &str); 3] = [
     ("exact", "完全匹配"),
     ("contains", "包含"),
     ("regex", "正则"),

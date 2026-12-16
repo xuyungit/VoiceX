@@ -45,6 +45,10 @@ pub fn begin_correction(state: &mut HudSharedState, text: &str) {
 
 pub fn end_correction(state: &mut HudSharedState, text: &str) {
     // Only update an already-open capsule. Never expand on dispatch.
+    if state.presentation == state::HudPresentation::Batch && !state.batch_preview_visible {
+        state.mode = HudMode::Recognizing;
+        return;
+    }
     state.mode = HudMode::Idle;
     if state.presentation == state::HudPresentation::Stream {
         transcript(state, crate::asr::AsrEvent::committed(text.to_owned()));
@@ -139,6 +143,9 @@ mod tests {
             state.batch_preview_visible = visible;
             assert_eq!(state.has_visible_text(), visible);
             end_correction(&mut state, "结果");
+            if !visible {
+                assert_eq!(state.mode, HudMode::Recognizing);
+            }
             finish_dictation(&mut state, InjectionOutcome::Dispatched, "结果");
             assert!(state.exiting);
             assert_eq!(state.has_visible_text(), visible);

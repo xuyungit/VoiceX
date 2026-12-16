@@ -448,7 +448,8 @@ pub fn worker(
             match job {
                 Job::Quit => {
                     incoming = crossbeam_channel::never();
-                    deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
+                    deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(1));
+                    crate::injector::TextInjector::finish_pending_restore();
                 }
                 Job::Update(request) => {
                     let id = db
@@ -671,16 +672,28 @@ pub fn worker(
                         continue;
                     }
                     let committed = row.id.clone();
+                    let audio = row.audio_path.clone();
                     match db
                         .as_ref()
                         .map_err(|e| e.to_string())
                         .and_then(|db| db.persist_record(*row).map_err(|e| e.to_string()))
                     {
-                        Ok(_) => changed(Some(committed)),
-                        Err(e) => send(Event::StorageError(tr_format!(
-                            "记录未保存，请先复制结果 · {e}",
-                            "Could not save record. Copy the result first. {e}"
-                        ))),
+                        Ok(true) => changed(Some(committed)),
+                        other => {
+                            if let (Some(path), Ok(db)) = (audio, &db)
+                                && let Err(error) = db.discard_unreferenced_recording(&path)
+                            {
+                                log::warn!("Could not clean up uncommitted recording: {error}");
+                            }
+                            if let Err(e) = other {
+                                send(Event::StorageError(tr_format!(
+                                    "记录未保存，请先复制结果 · {e}",
+                                    "Could not save record. Copy the result first. {e}"
+                                )));
+                            } else {
+                                changed(Some(committed));
+                            }
+                        }
                     }
                 }
                 Job::HistoryTask(task) => task.start(db.as_ref().ok()),

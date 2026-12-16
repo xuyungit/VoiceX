@@ -300,7 +300,10 @@ impl Shell {
                 let _ = self.bus.try_send(Event::Query(Request::Tracking(enabled)));
             }
             EditTab(open) => {
-                if self.browser.draft.is_some() || self.browser.edits.open == open {
+                if self.browser.draft.is_some()
+                    || self.browser.edits.deleting
+                    || self.browser.edits.open == open
+                {
                     return;
                 }
                 self.confirm_delete = None;
@@ -394,13 +397,13 @@ impl Shell {
                         })
                         && !m.shift
                         && !m.alt
+                        && s.browser.draft.is_none()
+                        && !s.browser.edits.deleting
                         && let Some(input) = s.browser.input.clone()
                         && !input.read(cx).is_composing()
                     {
                         if s.browser.edits.open {
-                            s.browser.edits.open = false;
-                            s.library_navigation();
-                            cx.notify();
+                            s.change_view(View::EditTab(false), cx);
                         }
                         input.update(cx, |i, cx| {
                             i.focus(window, cx);

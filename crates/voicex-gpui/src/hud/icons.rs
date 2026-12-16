@@ -272,36 +272,35 @@ pub fn paint_wait_spinner(
     // Two opposing luminous comet arcs (180 degrees apart)
     let segments = if enhanced { 22 } else { 16 };
     let arc_span = 2.05f32; // ~118 degrees each pole
-    for pole in 0..2 {
-        let pole_offset = phase + pole as f32 * PI;
-        for i in 0..segments {
-            let f0 = i as f32 / segments as f32;
-            let f1 = (i + 1) as f32 / segments as f32;
-            let f_mid = 0.5 * (f0 + f1);
-            // Smooth bell peaking near 70deg of each 180deg lobe (head-heavy comet in Enhanced)
-            let intensity = if enhanced {
-                f_mid.powf(1.85)
-            } else {
-                (PI * f_mid).sin().max(0.0).powf(1.3)
-            };
+    for i in 0..segments {
+        let f0 = i as f32 / segments as f32;
+        let f1 = (i + 1) as f32 / segments as f32;
+        let f_mid = 0.5 * (f0 + f1);
+        // Smooth bell peaking near 70deg of each 180deg lobe (head-heavy comet in Enhanced)
+        let intensity = if enhanced {
+            f_mid.powf(1.85)
+        } else {
+            (PI * f_mid).sin().max(0.0).powf(1.3)
+        };
 
+        let col = Hsla {
+            h: bright_color.h,
+            s: base_color.s + (bright_color.s - base_color.s) * intensity,
+            l: base_color.l + (bright_color.l - base_color.l) * intensity,
+            a: (0.08 + 0.88 * intensity) * opacity,
+        };
+
+        let width = if enhanced {
+            1.2 + 1.15 * intensity
+        } else {
+            1.85
+        };
+
+        let mut seg = PathBuilder::default().with_style(stroke_round(width));
+        // Opposite arcs share the stroke and color.
+        for pole_offset in [phase, phase + PI] {
             let a0 = pole_offset + f0 * arc_span;
             let a1 = pole_offset + f1 * arc_span;
-
-            let col = Hsla {
-                h: bright_color.h,
-                s: base_color.s + (bright_color.s - base_color.s) * intensity,
-                l: base_color.l + (bright_color.l - base_color.l) * intensity,
-                a: (0.08 + 0.88 * intensity) * opacity,
-            };
-
-            let width = if enhanced {
-                1.2 + 1.15 * intensity
-            } else {
-                1.85
-            };
-
-            let mut seg = PathBuilder::default().with_style(stroke_round(width));
             seg.move_to(point(
                 center.x + px(radius * a0.cos()),
                 center.y + px(radius * a0.sin()),
@@ -310,11 +309,13 @@ pub fn paint_wait_spinner(
                 center.x + px(radius * a1.cos()),
                 center.y + px(radius * a1.sin()),
             ));
-            if let Ok(path) = seg.build() {
-                window.paint_path(path, col);
-            }
         }
+        if let Ok(path) = seg.build() {
+            window.paint_path(path, col);
+        }
+    }
 
+    for pole_offset in [phase, phase + PI] {
         // Crisp specular spark at comet head in Enhanced mode
         if enhanced {
             let head_a = pole_offset + arc_span;

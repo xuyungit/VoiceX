@@ -13,7 +13,7 @@ fn copy(src: impl AsRef<Path>, dst: &Path) -> Result<()> {
     Ok(())
 }
 
-fn stage_runtime(resources: &Path) -> Result<()> {
+fn stage_runtime(resources: &Path, official: bool) -> Result<()> {
     let runtime = resources.join("transcribe-cpp");
     fs::create_dir_all(&runtime)?;
     copy(
@@ -33,7 +33,7 @@ fn stage_runtime(resources: &Path) -> Result<()> {
             let dst = runtime.join(file.file_name());
             copy(file.path(), &dst)?;
             if MAC {
-                codesign(&dst)?;
+                codesign(&dst, official)?;
             }
         }
     }
@@ -48,6 +48,17 @@ fn stage_runtime(resources: &Path) -> Result<()> {
         "missing transcribe.cpp runtime"
     );
     Ok(())
+}
+
+fn redist_version(name: &str) -> Option<[u32; 4]> {
+    let mut parts = name.split('.');
+    let version = [
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next().unwrap_or("0").parse().ok()?,
+    ];
+    parts.next().is_none().then_some(version)
 }
 
 fn stage_crt(dst: &Path) -> Result<()> {
@@ -69,38 +80,33 @@ fn stage_crt(dst: &Path) -> Result<()> {
         ensure!(!vs.is_empty(), "MSVC Build Tools not found");
         fs::read_dir(Path::new(&vs).join("VC/Redist/MSVC"))?
             .filter_map(Result::ok)
-            .filter_map(|f| {
-                Some((
-                    Version::parse(&f.file_name().to_string_lossy()).ok()?,
-                    f.path(),
-                ))
-            })
+            .filter_map(|f| Some((redist_version(&f.file_name().to_string_lossy())?, f.path())))
             .max()
             .context("missing VC redistributables")?
             .1
     };
+    const REQUIRED: [&str; 3] = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"];
     let crt = fs::read_dir(redist.join("x64"))?
         .filter_map(Result::ok)
         .map(|f| f.path())
-        .find(|p| p.join("msvcp140.dll").is_file())
+        .find(|p| REQUIRED.iter().all(|file| p.join(file).is_file()))
         .context("missing x64 VC CRT")?;
-    for file in [
-        "msvcp140.dll",
-        "vcruntime140.dll",
-        "vcruntime140_1.dll",
-        "msvcp140_1.dll",
-        "msvcp140_2.dll",
-    ] {
-        if file.starts_with("msvcp140_") && !crt.join(file).exists() {
-            continue;
-        }
+    for file in REQUIRED.into_iter().chain(
+        ["msvcp140_1.dll", "msvcp140_2.dll"]
+            .into_iter()
+            .filter(|f| crt.join(f).is_file()),
+    ) {
         copy(crt.join(file), &dst.join(file))?;
     }
     Ok(())
 }
 
-fn codesign(path: &Path) -> Result<()> {
-    let id = env::var("LAB_SIGN_IDENTITY").unwrap_or_else(|_| "VoiceX Local Code Signing".into());
+fn codesign(path: &Path, official: bool) -> Result<()> {
+    let id = (!official)
+        .then(|| env::var("LAB_SIGN_IDENTITY").ok())
+        .flatten()
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or_else(|| "VoiceX Local Code Signing".into());
     run(Command::new("codesign")
         .args(["--force", "--sign", &id, "--timestamp=none"])
         .arg(path))
@@ -117,7 +123,7 @@ fn sha256(file: &Path) -> Result<String> {
 }
 
 #[cfg(target_os = "macos")]
-fn stage_qwen(cache: &Path, dst: &Path) -> Result<()> {
+fn stage_qwen(cache: &Path, dst: &Path, official: bool) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let models: serde_json::Value =
         serde_json::from_str(include_str!("../../../src/shared/localAsrModels.json"))?;
@@ -157,7 +163,7 @@ fn stage_qwen(cache: &Path, dst: &Path) -> Result<()> {
     }
     copy(exe, dst)?;
     fs::set_permissions(dst, fs::Permissions::from_mode(0o755))?;
-    codesign(dst)
+    codesign(dst, official)
 }
 
 fn plist(name: &str, id: &str, exe: &str, v: &Version) -> String {
@@ -172,11 +178,60 @@ fn plist(name: &str, id: &str, exe: &str, v: &Version) -> String {
 <key>CFBundleIconFile</key><string>icon.icns</string>
 <key>CFBundleVersion</key><string>{build}</string>
 <key>CFBundleShortVersionString</key><string>{v}</string>
+<key>LSMinimumSystemVersion</key><string>11.0</string>
+<key>NSInputMonitoringUsageDescription</key><string>VoiceX 需要监听全局热键来启动和停止录音。</string>
+<key>NSAppleEventsUsageDescription</key><string>VoiceX 需要辅助功能权限以模拟键盘输入和粘贴文本。</string>
 <key>LSUIElement</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>默认在本机听写。选择云端识别后会将音频发送至所选的语音识别服务。使用全局热键可将文字输入当前应用。</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>"#
     )
+}
+
+// macOS allows a running bundle to be moved and deleted, which can leave
+// its process receiving silent microphone input after a rebuild.
+#[cfg(target_os = "macos")]
+fn ensure_app_idle(exe: &Path) -> Result<()> {
+    if !exe.try_exists()? {
+        return Ok(());
+    }
+    // Match the actual executable, not another build with the same bundle ID.
+    let check = Command::new("/usr/sbin/lsof")
+        .args(["-w", "-nP", "-a", "-d", "txt", "-Fp", "--"])
+        .arg(exe)
+        .output()
+        .context("checking whether the previous app is running")?;
+    ensure!(
+        check.stdout.is_empty(),
+        "{} is running. Quit it before rebuilding this app.",
+        exe.display()
+    );
+    // lsof returns 1 with no output for a path with no open references.
+    ensure!(
+        check.status.code() == Some(1) && check.stderr.is_empty(),
+        "cannot check {}: {} {}",
+        exe.display(),
+        check.status,
+        String::from_utf8_lossy(&check.stderr)
+    );
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn only_the_running_executable_blocks_bundle_replacement() {
+    let current = env::current_exe().unwrap();
+    assert!(
+        ensure_app_idle(&current)
+            .unwrap_err()
+            .to_string()
+            .contains("is running")
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let other = dir.path().join(current.file_name().unwrap());
+    ensure_app_idle(&other).unwrap();
+    fs::write(&other, b"inactive").unwrap();
+    ensure_app_idle(&other).unwrap();
 }
 
 // Swap only generated outputs, after validating the new build.
@@ -230,9 +285,6 @@ impl Project {
         if out.is_some() {
             build.args(["--bin", "voicex-tts"]);
         }
-        run(&mut build)?;
-        fs::create_dir_all(parent)?;
-        let tmp = tempdir_in(parent)?;
         let (name, id, exe) = if daily {
             ("VoiceX", "com.voicex.app", "VoiceX")
         } else {
@@ -243,12 +295,18 @@ impl Project {
         } else {
             name.to_owned()
         };
-        let root = tmp.path().join(&folder);
         let relative = if MAC {
             format!("Contents/MacOS/{exe}")
         } else {
             format!("{exe}.exe")
         };
+        let dest = parent.join(&folder);
+        #[cfg(target_os = "macos")]
+        ensure_app_idle(&dest.join(&relative))?;
+        run(&mut build)?;
+        fs::create_dir_all(parent)?;
+        let tmp = tempdir_in(parent)?;
+        let root = tmp.path().join(&folder);
         let bin = root.join(&relative);
         let bindir = bin.parent().unwrap();
         fs::create_dir_all(bindir)?;
@@ -264,30 +322,38 @@ impl Project {
             let cli = if MAC { "voicex-tts" } else { "voicex-tts.exe" };
             copy(profile.join(cli), &bindir.join(cli))?;
             if MAC {
-                codesign(&bindir.join(cli))?;
+                codesign(&bindir.join(cli), official)?;
             }
         }
         if MAC {
             let res = root.join("Contents/Resources");
-            stage_runtime(&res)?;
+            stage_runtime(&res, official)?;
             copy(
                 "crates/voicex-desktop/icons/icon.icns",
                 &res.join("icon.icns"),
             )?;
             #[cfg(target_os = "macos")]
-            stage_qwen(&self.target, &bindir.join("qwen-asr"))?;
+            stage_qwen(&self.target, &bindir.join("qwen-asr"), official)?;
             fs::write(
                 root.join("Contents/Info.plist"),
                 plist(name, id, exe, &self.version),
             )?;
-            codesign(&root)?;
+            codesign(&root, official)?;
             verify_mac(&root)?;
         } else {
             stage_crt(&root)?;
-            stage_runtime(&root)?;
+            stage_runtime(&root, official)?;
         }
-        let dest = parent.join(folder);
+        // The previous build may have been opened during compilation.
+        #[cfg(target_os = "macos")]
+        ensure_app_idle(&dest.join(&relative))?;
         replace_dir(&root, &dest, &relative)?;
         Ok(dest.join(relative))
     }
+}
+#[test]
+fn redist_versions_sort_numerically() {
+    assert!(redist_version("14.40.12345.10") > redist_version("14.40.12345.9"));
+    assert_eq!(redist_version("14.40.12345"), Some([14, 40, 12345, 0]));
+    assert_eq!(redist_version("14.40.12345.preview"), None);
 }

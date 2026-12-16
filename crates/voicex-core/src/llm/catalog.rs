@@ -17,6 +17,19 @@ pub fn is_openai_text_model_alias(id: &str) -> bool {
     TEXT_ALIAS.is_match(id)
 }
 
+fn catalog_client() -> Result<reqwest::Client, String> {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.without_url().to_string())?;
+    Ok(CLIENT.get_or_init(|| client).clone())
+}
+
 fn model_list_provider_error(provider: &str, error: &serde_json::Value) -> String {
     // A gateway can echo credentials in its error body.
     let code = error
@@ -140,11 +153,7 @@ pub async fn list_llm_models(
     let base_url = base_url.trim();
     let api_key = api_key.trim();
     let mut endpoint = reqwest::Url::parse(base_url).map_err(|_| "Invalid model list base URL")?;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|e| e.without_url().to_string())?;
+    let client = catalog_client()?;
     if provider == LLMProviderType::Qwen {
         if let Some(catalog) = qwen_catalog_url(&endpoint) {
             return list_qwen_models(&client, catalog, api_key).await;
@@ -254,11 +263,7 @@ pub async fn list_gemini_models(
         .unwrap_or_else(|| super::default_gemini_base_url());
     let official = super::is_official_gemini_base_url(resolved_base);
     let endpoint = super::gemini_models_url(resolved_base);
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(20))
-        .build()
-        .map_err(|e| e.without_url().to_string())?;
+    let client = catalog_client()?;
 
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]

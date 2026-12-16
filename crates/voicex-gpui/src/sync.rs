@@ -200,7 +200,10 @@ impl<D: std::borrow::Borrow<Database>> Client<D> {
         else {
             return Ok(());
         };
-        ensure!(space.device_id == self.id, "Active sync device changed");
+        if space.device_id != self.id {
+            log::warn!("Active sync device changed");
+            return Ok(());
+        }
         let http = transport(&space.server_url)?;
         let creds = self
             .creds
@@ -215,19 +218,36 @@ impl<D: std::borrow::Borrow<Database>> Client<D> {
         Ok(())
     }
 
+    fn active_transport(&self, space: &str, url: &str) -> Result<SelfHostTransport> {
+        if let Some(link) = self.link.as_ref().filter(|l| l.space == space) {
+            return Ok(link.http.clone());
+        }
+        transport(url)
+    }
+
     async fn serve(
         mut self,
         mut rx: mpsc::UnboundedReceiver<Request>,
         started: &mut impl FnMut(),
         emit: &mut impl FnMut(bool, Result<Reply>),
     ) {
-        if let Err(e) = self.connect() {
-            emit(true, Err(e));
-        }
+        let mut reconnect = Some(tokio::time::Instant::now());
+        let mut delay = 2;
         loop {
             let (automatic, req) = tokio::select! {
                 biased;
                 request=rx.recv()=>match request {Some(r)=>(false,r),None=>break},
+                _ = async { if let Some(at) = reconnect { tokio::time::sleep_until(at).await; } }, if reconnect.is_some() => {
+                    match self.connect() {
+                        Ok(()) => reconnect = None,
+                        Err(e) => {
+                            emit(true, Err(e));
+                            reconnect = Some(tokio::time::Instant::now() + std::time::Duration::from_secs(delay));
+                            delay = (delay * 2).min(60);
+                        }
+                    }
+                    continue;
+                },
                 space=async{
                     let Some(link)=&self.link else {return std::future::pending().await};
                     link.schedule.wait().await;
@@ -238,15 +258,31 @@ impl<D: std::borrow::Borrow<Database>> Client<D> {
                 started();
             }
             let result = self.execute(req, automatic).await;
-            if let Ok(r) = &result {
-                if !r.status.configured
-                    || matches!(r.status.status.as_str(), "revoked" | "disabled")
+            match &result {
+                Ok(r)
+                    if !r.status.configured
+                        || matches!(r.status.status.as_str(), "revoked" | "disabled") =>
                 {
                     self.link = None;
+                    reconnect = None;
+                    delay = 2;
                 }
-            } else if automatic {
-                // A broken store cannot supply a cursor. Do not spin on an expired deadline.
-                self.link = None;
+                Ok(r) if self.link.is_some() && (!automatic || r.result.is_ok()) => {
+                    reconnect = None;
+                    delay = 2;
+                }
+                _ if automatic
+                    || self.link.is_none()
+                        && result.as_ref().is_ok_and(|r| r.sync_error.is_some()) =>
+                {
+                    // No completed schedule tick (e.g. SQLITE_BUSY). Re-read the
+                    // active identity before retrying, without blocking manual actions.
+                    self.link = None;
+                    reconnect =
+                        Some(tokio::time::Instant::now() + std::time::Duration::from_secs(delay));
+                    delay = (delay * 2).min(60);
+                }
+                _ => {}
             }
             emit(automatic, result);
         }
@@ -406,7 +442,7 @@ impl<D: std::borrow::Borrow<Database>> Client<D> {
             Import => return Ok(Outcome::Imported(engine::import_existing_edits_in(conn)?)),
             Reveal => return Ok(Outcome::Key(credentials()?.recovery_key)),
             Invite => {
-                let http = transport(&space.server_url)?;
+                let http = self.active_transport(id, &space.server_url)?;
                 return Ok(Outcome::Invite(
                     engine::create_device_invite(|f| self.with_db(f), &self.creds, &http, None)
                         .await?,
@@ -414,7 +450,7 @@ impl<D: std::borrow::Borrow<Database>> Client<D> {
             }
             Remove(device) => {
                 ensure!(device != self.id, "Use disconnect on this device");
-                transport(&space.server_url)?
+                self.active_transport(id, &space.server_url)?
                     .remove_device(&credentials()?.device_token, &device)
                     .await?;
                 controls::record_removal(conn, id, &device)?;
@@ -432,6 +468,7 @@ impl<D: std::borrow::Borrow<Database>> Client<D> {
 }
 
 #[cfg(test)]
+#[allow(dead_code)] // Used by the separate sync-lab test harness.
 pub async fn execute(db: &Database, fingerprint: &str, request: Request) -> Result<Reply> {
     Client::new(db, fingerprint)?.execute(request, false).await
 }

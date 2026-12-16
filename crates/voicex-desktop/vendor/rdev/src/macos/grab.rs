@@ -81,6 +81,18 @@ where
     T: FnMut(Event) -> Option<Event> + Send + 'static,
     S: Fn(&'static str, bool) + Send + 'static,
 {
+    grab_with_ready(callback, tap_disabled, || {})
+}
+
+pub fn grab_with_ready<T, S>(
+    callback: T,
+    tap_disabled: S,
+    ready: impl FnOnce(),
+) -> Result<(), GrabError>
+where
+    T: FnMut(Event) -> Option<Event> + Send + 'static,
+    S: Fn(&'static str, bool) + Send + 'static,
+{
     autoreleasepool(|_| unsafe {
         if let Ok(mut guard) = GLOBAL_CALLBACK.lock() {
             *guard = Some(Box::new(callback));
@@ -109,6 +121,10 @@ where
         CFRunLoopAddSource(current_loop, _loop, kCFRunLoopCommonModes);
 
         CGEventTapEnable(tap, true);
+        if !CGEventTapIsEnabled(tap) {
+            return Err(GrabError::EventTapError);
+        }
+        ready();
         CFRunLoopRun();
         TAP_DISABLED.with(|slot| *slot.borrow_mut() = None);
         Ok(())

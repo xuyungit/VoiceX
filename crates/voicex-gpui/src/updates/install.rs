@@ -78,10 +78,20 @@ pub(super) fn prepare(package: &Package, path: Cache) -> Result<Prepared, Failur
     let result = platform::stage(&data, &package.version);
     #[cfg(windows)]
     let result = platform::stage(path, file, &package.version);
-    result.map_err(|_| Failure::Install)
+    result.map_err(|error| {
+        log::error!("Update preparation failed: {error:#}");
+        #[cfg(windows)]
+        return Failure::Signature;
+        #[cfg(target_os = "macos")]
+        if error.is::<platform::InvalidBundle>() {
+            Failure::Signature
+        } else {
+            Failure::Install
+        }
+    })
 }
 
-pub(super) use platform::Prepared;
+pub use platform::Prepared;
 
 #[cfg(target_os = "macos")]
 mod platform {
@@ -118,6 +128,14 @@ mod platform {
         Ok(())
     }
 
+    #[derive(Debug)]
+    pub(super) struct InvalidBundle;
+    impl std::fmt::Display for InvalidBundle {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("invalid VoiceX bundle")
+        }
+    }
+
     pub(super) fn stage(bytes: &[u8], version: &Version) -> Result<Prepared> {
         let exe = std::env::current_exe()?;
         let installed = exe.ancestors().nth(3).unwrap_or(Path::new(""));
@@ -131,30 +149,40 @@ mod platform {
             .tempdir_in(installed.parent().unwrap())?;
         unpack(bytes, stage.path())?;
         let bundle = stage.path().join("VoiceX.app");
+        validate(&bundle, version).map_err(|e| e.context(InvalidBundle))?;
+        Ok(Prepared {
+            stage,
+            installed: installed.to_owned(),
+        })
+    }
+
+    fn validate(bundle: &Path, version: &Version) -> Result<()> {
         let plist = bundle.join("Contents/Info.plist");
         let field = |name: &str| -> Result<String> {
             let output = Command::new("/usr/bin/plutil")
                 .args(["-extract", name, "raw", "-o", "-"])
                 .arg(&plist)
                 .output()?;
-            ensure!(output.status.success());
+            ensure!(
+                output.status.success(),
+                "plutil failed reading {name}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
             Ok(String::from_utf8(output.stdout)?.trim().to_owned())
         };
         ensure!(field("CFBundleIdentifier")? == crate::profile::ID);
         ensure!(field("CFBundleExecutable")? == "VoiceX");
         ensure!(field("CFBundleShortVersionString")? == version.to_string());
+        let check = Command::new("/usr/bin/codesign")
+            .args(["--verify", "--strict", "--deep"])
+            .arg(bundle)
+            .output()?;
         ensure!(
-            Command::new("/usr/bin/codesign")
-                .args(["--verify", "--strict", "--deep"])
-                .arg(&bundle)
-                .output()?
-                .status
-                .success()
+            check.status.success(),
+            "codesign: {}",
+            String::from_utf8_lossy(&check.stderr)
         );
-        Ok(Prepared {
-            stage,
-            installed: installed.to_owned(),
-        })
+        Ok(())
     }
 
     fn swap(a: &Path, b: &Path) -> io::Result<()> {

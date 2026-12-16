@@ -48,28 +48,58 @@ fn macos(root: &Path, dir: &Path, file: &Path, version: &Version) -> Result<()> 
     check_payload(&app.join("Contents/MacOS/VoiceX"))
 }
 
+fn uninstall_files(payload: &Path, dir: &Path) -> Result<String> {
+    let mut script = String::new();
+    for item in fs::read_dir(dir)? {
+        let item = item?;
+        let path = item.path();
+        let relative = path
+            .strip_prefix(payload)?
+            .display()
+            .to_string()
+            .replace('/', "\\");
+        ensure!(
+            !relative.contains(['$', '"', '\n', '\r']),
+            "invalid payload path"
+        );
+        if item.file_type()?.is_dir() {
+            script.push_str(&uninstall_files(payload, &path)?);
+            script.push_str(&format!("RMDir \"$INSTDIR\\{relative}\"\nClearErrors\n"));
+        } else {
+            ensure!(item.file_type()?.is_file(), "unexpected payload entry");
+            script.push_str(&format!(
+                "Delete \"$INSTDIR\\{relative}\"\n!insertmacro CheckErrors\n"
+            ));
+        }
+    }
+    Ok(script)
+}
+
+#[test]
+fn uninstall_manifest_deletes_nested_files_before_their_directories() {
+    let root = tempfile::tempdir().unwrap();
+    let nested = root.path().join("models").join("data");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join("engine.dll"), b"fixture").unwrap();
+    let script = uninstall_files(root.path(), root.path()).unwrap();
+    assert!(script.starts_with(r#"Delete "$INSTDIR\models\data\engine.dll""#));
+    assert!(script.contains(r#"RMDir "$INSTDIR\models\data""#));
+    assert!(!script.contains("/r "));
+}
+
 fn windows(root: &Path, file: &Path, version: &Version) -> Result<()> {
     let payload = root.join("VoiceX");
     let files = root.join("files.nsh");
-    let mut uninstall = String::new();
-    for dir in [&payload, &payload.join("transcribe-cpp")] {
-        for item in fs::read_dir(dir)? {
-            let path = item?.path();
-            if path.is_file() {
-                let relative = path
-                    .strip_prefix(&payload)?
-                    .display()
-                    .to_string()
-                    .replace('/', "\\");
-                uninstall.push_str(&format!("Delete \"$INSTDIR\\{relative}\"\n"));
-            }
-        }
-    }
-    fs::write(&files, uninstall)?;
+    fs::write(&files, uninstall_files(&payload, &payload)?)?;
     let makensis = env::var_os("MAKENSIS").unwrap_or_else(|| "makensis.exe".into());
     let icon = env::current_dir()?.join("crates/voicex-desktop/icons/icon.ico");
     run(Command::new(makensis)
         .arg("/V2")
+        .args(["/INPUTCHARSET", "UTF8"])
+        .arg(format!(
+            "/DPRODUCT_VERSION={}.{}.{}.0",
+            version.major, version.minor, version.patch
+        ))
         .arg(format!("/DVERSION={version}"))
         .arg(format!("/DOUTPUT={}", file.display()))
         .arg(format!("/DPAYLOAD={}", payload.display()))
@@ -161,39 +191,56 @@ impl Project {
             .arg(dir.join(&filename))
             .arg(dir.join(format!("{filename}.sig")));
         if let Some(path) = notes_file {
-            run(gh("create").args([
-                "--verify-tag",
-                "--draft",
-                "--title",
-                tag,
-                "--notes-file",
-                path,
-            ]))?;
+            let existing = gh("view")
+                .args(["--json", "isDraft", "--jq", ".isDraft"])
+                .output()?;
+            if existing.status.success() {
+                ensure!(
+                    String::from_utf8(existing.stdout)?.trim() == "true",
+                    "release already published"
+                );
+                run(gh("edit").args(["--notes-file", path]))?;
+            } else {
+                run(gh("create").args([
+                    "--verify-tag",
+                    "--draft",
+                    "--title",
+                    tag,
+                    "--notes-file",
+                    path,
+                ]))?;
+            }
             upload.arg(dir.join(format!("VoiceX_{}_aarch64.dmg", self.version)));
         } else {
             let temp = tempfile::tempdir()?;
+            let mac = signing::names(&self.version, false).1;
             run(gh("download")
-                .args(["--pattern", "latest.json", "--dir"])
+                .args([
+                    "--pattern",
+                    "latest.json",
+                    "--pattern",
+                    &mac,
+                    "--pattern",
+                    &format!("{mac}.sig"),
+                    "--dir",
+                ])
                 .arg(temp.path()))?;
             let mut original: Value =
                 serde_json::from_slice(&fs::read(temp.path().join("latest.json"))?)?;
             let new: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
-            ensure!(
-                original["version"] == new["version"]
-                    && original["platforms"]["darwin-aarch64"]["signature"].is_string(),
-                "unexpected Mac manifest"
-            );
+            signing::verify_artifact(temp.path(), &original, &self.version, true, false)?;
             original["platforms"]
                 .as_object_mut()
                 .context("platforms")?
                 .extend(new["platforms"].as_object().unwrap().clone());
             fs::write(&manifest, serde_json::to_vec_pretty(&original)?)?;
-            upload.arg("--clobber");
+            signing::verify_directory(&dir, &self.version, true)?;
         }
+        upload.arg("--clobber");
         run(&mut upload)?;
         run(gh("upload").arg(&manifest).arg("--clobber"))?;
         if publish {
-            run(gh("edit").arg("--draft=false"))?;
+            run(gh("edit").args(["--draft=false", "--latest"]))?;
         }
         Ok(())
     }

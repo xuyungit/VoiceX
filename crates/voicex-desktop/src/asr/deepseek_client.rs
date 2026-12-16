@@ -21,7 +21,7 @@ impl DeepSeekTranscriptionClient {
     pub fn new(api_key: String) -> Self {
         Self {
             api_key,
-            http: reqwest::Client::new(),
+            http: super::upload_client(),
         }
     }
 

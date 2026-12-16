@@ -44,9 +44,10 @@ impl Hotkey {
     pub fn enable(&self, enabled: bool) {
         self.enabled.store(enabled, Ordering::Release);
     }
-    pub fn cancellable(&self, active: bool) {
-        if self.cancelling.swap(active, Ordering::AcqRel) && !active {
-            #[cfg(windows)]
+    pub fn cancellable(&self, active: bool, pressed: bool) {
+        let previous = self.cancelling.swap(active, Ordering::AcqRel);
+        // A rejected press owns a key even if recording never started.
+        if !active && (previous || pressed) {
             let _ = self.control.0.send(Control::Idle);
         }
     }
@@ -65,8 +66,8 @@ impl Default for Hotkey {
 enum Control {
     Bind(Option<Binding>, Vec<(ReadKind, Binding)>),
     Capture(Option<u64>),
-    #[cfg(any(windows, test))]
     Idle,
+    Interrupted,
 }
 impl Hotkey {
     pub fn bind(&self, dictation: Option<Binding>, reading: Vec<(ReadKind, Binding)>) {
@@ -192,18 +193,17 @@ impl Keys {
                 self.binding = binding;
                 self.reading = reading;
             }
-            #[cfg(any(windows, test))]
-            Control::Idle => {
-                // A secure desktop or RDP switch may swallow a key-up.
-                // Do not retain ownership into the next session.
-                self.active = None;
-                self.held.retain(|_, owner| *owner != Owner::Lab);
-            }
+            Control::Idle => self.active = None,
+            Control::Interrupted => self.reset(),
             Control::Capture(id) => {
                 self.capture = id;
                 self.candidate = None;
             }
         }
+    }
+    fn idle(&mut self, down: impl Fn(Key, Owner) -> bool) {
+        self.active = None;
+        self.held.retain(|key, owner| down(*key, *owner));
     }
     fn route(
         &mut self,
@@ -309,15 +309,12 @@ pub fn install(tx: Bus, gate: Hotkey, exclusive: bool) -> bool {
         #[cfg(windows)]
         let mask = exclusive.then(menu_mask::Injector::spawn);
         let input = tx.clone();
-        let reset = Arc::new(AtomicBool::new(false));
-        let interrupted = reset.clone();
+        #[cfg(target_os = "macos")]
+        let control = gate.control.0.clone();
         let handle = move |key: rdev::Event| {
             let Ok(mut keys) = keys.try_borrow_mut() else {
                 return Some(key);
             };
-            if interrupted.swap(false, Ordering::AcqRel) {
-                keys.reset();
-            }
             let edge = match key.event_type {
                 EventType::KeyPress(k) | EventType::KeyRelease(k) => k,
                 _ => return Some(key),
@@ -327,9 +324,28 @@ pub fn install(tx: Bus, gate: Hotkey, exclusive: bool) -> bool {
                 return Some(key);
             }
             for update in gate.control.1.try_iter() {
-                #[cfg(windows)]
-                if matches!(update, Control::Bind(..)) && !gate.cancelling.load(Ordering::Acquire) {
-                    keys.apply(Control::Idle);
+                if matches!(update, Control::Idle) {
+                    keys.idle(|held, _owner| {
+                        // The hook runs before the OS updates async state. A consumed
+                        // key-down may not be reflected even on its own repeat.
+                        if held == edge {
+                            return true;
+                        }
+                        // Suppressed Windows presses never reach the async key state.
+                        // A release or a desktop/session interruption ends ownership.
+                        #[cfg(windows)]
+                        if _owner != Owner::Other {
+                            return true;
+                        }
+                        #[cfg(windows)]
+                        return rdev::windows_virtual_keycode(held).is_some_and(|vk| unsafe {
+                            windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(
+                                i32::from(vk),
+                            ) < 0
+                        });
+                        #[cfg(target_os = "macos")]
+                        crate::mac_modifiers::key_down(held)
+                    });
                 }
                 keys.apply(update);
             }
@@ -379,23 +395,30 @@ pub fn install(tx: Bus, gate: Hotkey, exclusive: bool) -> bool {
             };
             input.try_send(event).err().map(|_| key)
         };
+        let ready = || {
+            let _ = tx.try_send(Event::HookReady);
+        };
         let result = if exclusive {
             #[cfg(target_os = "macos")]
             {
                 let notify = tx.clone();
-                rdev::grab_with_tap_status(handle, move |reason, recovered| {
-                    reset.store(true, Ordering::Release);
-                    trace::mark(
-                        0,
-                        format!("hook_interrupted {reason} recovered={recovered}"),
-                    );
-                    let _ = notify.try_send(Event::HookInterrupted(recovered));
-                })
+                rdev::grab_with_ready(
+                    handle,
+                    move |reason, recovered| {
+                        let _ = control.send(Control::Interrupted);
+                        trace::mark(
+                            0,
+                            format!("hook_interrupted {reason} recovered={recovered}"),
+                        );
+                        let _ = notify.try_send(Event::HookInterrupted(recovered));
+                    },
+                    ready,
+                )
                 .map_err(|e| format!("{e:?}"))
             }
             #[cfg(windows)]
             {
-                rdev::grab(handle).map_err(|e| format!("{e:?}"))
+                rdev::grab_with_ready(handle, ready).map_err(|e| format!("{e:?}"))
             }
         } else {
             // The Phase 0B meter remains a passive listener.
@@ -411,6 +434,19 @@ pub fn install(tx: Bus, gate: Hotkey, exclusive: bool) -> bool {
         )));
     });
     true
+}
+
+#[cfg(windows)]
+pub fn watch_session(
+    hwnd: windows::Win32::Foundation::HWND,
+    gate: &Hotkey,
+    bus: Bus,
+) -> crate::platform::windows::SessionWatch {
+    let control = gate.control.0.clone();
+    crate::platform::windows::SessionWatch::new(hwnd, move || {
+        let _ = control.send(Control::Interrupted);
+        let _ = bus.try_send(Event::SessionInterrupted);
+    })
 }
 
 #[cfg(test)]
@@ -579,6 +615,7 @@ mod tests {
             keys.route(KeyPress(ControlLeft), &ctrl, true, false),
             Swallow
         );
+        keys.apply(Control::Bind(Some(default_binding()), vec![]));
         let hidden_ctrl = keys.windows_press(Num7, 0);
         assert_eq!(
             keys.route(KeyPress(Num7), &hidden_ctrl, true, false),
@@ -647,11 +684,29 @@ mod tests {
         );
     }
     #[test]
+    fn rejected_start_and_desktop_change_release_hotkey_ownership() {
+        let gate = Hotkey::default();
+        let mut keys = Keys::default();
+        let mods = ModifierState::default();
+        assert_eq!(keys.route(KeyPress(F8), &mods, true, false), Start);
+        gate.cancellable(false, true);
+        keys.apply(gate.control.1.try_recv().unwrap());
+        assert_eq!(keys.route(KeyPress(Escape), &mods, true, false), Pass);
+        assert_eq!(keys.route(KeyPress(F8), &mods, true, false), Swallow);
+        keys.apply(Control::Interrupted);
+        assert_eq!(keys.route(KeyPress(F8), &mods, true, false), Start);
+        keys.apply(Control::Bind(None, vec![]));
+        assert_eq!(keys.route(KeyRelease(F8), &mods, true, true), Finish);
+    }
+
+    #[test]
     fn missing_release_does_not_own_the_next_session() {
         let mut keys = Keys::default();
         let mods = ModifierState::default();
         assert_eq!(keys.route(KeyPress(F8), &mods, true, false), Start);
-        keys.apply(Control::Idle);
+        keys.idle(|key, _| key == F8);
+        assert_eq!(keys.route(KeyPress(F8), &mods, true, false), Swallow);
+        keys.idle(|_, _| false);
         assert_eq!(keys.route(KeyPress(Escape), &mods, true, false), Pass);
         keys.route(KeyRelease(Escape), &mods, true, false);
         assert_eq!(keys.route(KeyPress(Escape), &mods, false, true), Cancel);

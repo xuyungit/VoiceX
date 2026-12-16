@@ -506,6 +506,26 @@ impl Playback {
         true
     }
 
+    /// Pace a file decoder to one second ahead, allowing larger startup buffers.
+    pub fn push_paced(&self, samples: &[f32], token: &CancelToken) -> bool {
+        let ahead = || {
+            self.shared
+                .pushed
+                .load(Ordering::Relaxed)
+                .saturating_sub(self.shared.played.load(Ordering::Relaxed))
+        };
+        // The producer must be able to fill the resume buffer before it waits.
+        let limit =
+            u64::from(self.sample_rate()).max(self.shared.gate_resume.load(Ordering::Relaxed));
+        while ahead() >= limit {
+            if token.is_cancelled() || self.shared.stopped.load(Ordering::SeqCst) || self.failed() {
+                return false;
+            }
+            thread::sleep(POLL_INTERVAL);
+        }
+        !token.is_cancelled() && self.push(samples)
+    }
+
     /// Mark that the samples pushed from now on belong to the next piece of
     /// the request. Called by the producer before it decodes a piece, so the
     /// recorded start is exactly the previous piece's end.
@@ -1013,7 +1033,10 @@ mod tests {
 
         push(&shared, &[1.0, 1.0, 1.0]);
         drain_into::<f32>(&shared, &mut local, 4, 1); // drains dry: underrun
-        assert!(shared.gated.load(Ordering::Relaxed), "underrun must re-gate");
+        assert!(
+            shared.gated.load(Ordering::Relaxed),
+            "underrun must re-gate"
+        );
 
         push(&shared, &[1.0]);
         let out = drain_into::<f32>(&shared, &mut local, 1, 1);

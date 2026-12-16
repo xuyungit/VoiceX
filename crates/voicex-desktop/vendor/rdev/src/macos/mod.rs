@@ -9,7 +9,7 @@ mod simulate;
 
 pub use crate::macos::display::display_size;
 #[cfg(feature = "unstable_grab")]
-pub use crate::macos::grab::{grab, grab_with_tap_status};
+pub use crate::macos::grab::{grab, grab_with_ready, grab_with_tap_status};
 pub use crate::macos::keyboard::Keyboard;
 pub use crate::macos::keycodes::{
     code_from_key as macos_virtual_keycode, key_from_code as macos_key_from_code,

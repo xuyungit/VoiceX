@@ -382,14 +382,22 @@ impl HudSharedState {
         }
     }
 
-    pub fn needs_animation_frame(&self) -> bool {
+    pub fn enter_duration(&self) -> f32 {
+        if self.visual_style == VisualStyleMode::Enhanced {
+            0.26
+        } else {
+            0.16
+        }
+    }
+
+    pub fn needs_animation_frame(&self, elapsed: f32) -> bool {
         if !self.visible {
             return false;
         }
         if self.exiting {
             return true;
         }
-        if self.enter_at.elapsed().as_secs_f32() < 0.26 {
+        if elapsed < self.enter_duration() {
             return true;
         }
         if self.is_caption()

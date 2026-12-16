@@ -24,8 +24,10 @@
     "gpui": "cargo xtask",
     "tauri": "node scripts/tauri.mjs",
     "mac:setup-signing": "bash ./scripts/setup-macos-local-signing.sh",
-    "mac:build-local": "bash ./scripts/build-macos-local-release.sh",
-    "mac:release": "bash ./scripts/release-macos.sh"
+    "mac:build-local": "cargo xtask release --build-only",
+    "mac:release": "cargo xtask publish",
+    "tauri:mac:build-local": "bash ./scripts/build-macos-local-release.sh",
+    "tauri:mac:release": "bash ./scripts/release-macos.sh"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",

@@ -270,7 +270,7 @@ pub fn shape_styled_hud_lines(
             font_size,
             &runs,
             Some(max_width),
-            Some(2),
+            None,
         )
         .map(|small| small.into_vec())
         .unwrap_or_default()

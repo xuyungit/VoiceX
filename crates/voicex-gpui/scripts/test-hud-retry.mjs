@@ -52,7 +52,13 @@ for (const [i, style] of ['Classic', 'Classic', 'Enhanced', 'Enhanced'].entries(
   const [, , , , width, height] = expect(epoch, /^paint /).split(' ')
   assert.equal(width, height, `Expected the round recording icon in ${file}`)
   if (mac) {
-    expect(epoch, /^hud_space .*shown=true active_space=true exposed=true frames=[1-9]\d* key=false$/)
+    const visible = /^hud_space .*shown=true active_space=true exposed=true frames=[1-9]\d* key=false$/
+    const first = expect(epoch, visible)
+    if (epoch % 2 === 0) {
+      expect(epoch, /^hud_replaced resume=true$/)
+      const next = expect(epoch, visible)
+      assert.notEqual(first.split(' ')[1], next.split(' ')[1], 'Expected a new HUD panel')
+    }
   }
   if (epoch % 2) {
     expect(epoch, /^session_error$/)

@@ -80,6 +80,10 @@ impl DictationKey {
     pub fn press_again(&mut self, at: Instant) {
         self.press = PressState::down(self.phase, at, self.upgrade_deadline);
     }
+    #[cfg(any(windows, test))]
+    pub fn awaiting_release(&self) -> bool {
+        self.press != PressState::Up
+    }
     pub fn hold_elapsed(&mut self) -> bool {
         if !self.press.held_in(self.phase) {
             return false;
@@ -144,7 +148,9 @@ mod tests {
         let at = Instant::now();
         let mut key = DictationKey::new(at, Timing::from(&AppSettings::default()));
         let tap = at + Duration::from_millis(90);
+        assert!(key.awaiting_release());
         assert_eq!(key.release(tap), Release::HandsFree);
+        assert!(!key.awaiting_release());
         assert!(!key.hold_elapsed());
         assert_eq!(key.release(tap), Release::Ignore);
         key.press_again(at + Duration::from_secs(2));

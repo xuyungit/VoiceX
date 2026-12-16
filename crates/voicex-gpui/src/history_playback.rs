@@ -104,26 +104,31 @@ pub(crate) fn play_ogg(
     let rates = [Hz48000, Hz24000, Hz16000, Hz12000, Hz8000];
     let rate = negotiate_sample_rate_among(&rates.map(|r| r as u32))?;
     let opus_rate = rates.into_iter().find(|r| *r as u32 == rate).unwrap();
-    let bytes = ogg_decoder::decode_ogg_opus(file, opus_rate, || token.is_cancelled())
-        .inspect_err(|e| log::warn!("Recording decode failed: {e}"))
-        .map_err(|_| anyhow::anyhow!("{}", tr("无法解码录音文件")))?;
+    let output = Playback::open(rate, gain, 0)?;
+    let mut samples = Vec::with_capacity(4096);
+    let mut empty = true;
+    ogg_decoder::stream_ogg_opus(
+        file,
+        opus_rate,
+        || token.is_cancelled(),
+        |bytes| {
+            for chunk in bytes.as_chunks::<2>().0.chunks(4096) {
+                empty = false;
+                samples.clear();
+                samples.extend(chunk.iter().map(|&s| i16::from_le_bytes(s) as f32 / 32768.));
+                if !output.push_paced(&samples, token) {
+                    return false;
+                }
+            }
+            true
+        },
+    )
+    .inspect_err(|e| log::warn!("Recording decode failed: {e}"))
+    .map_err(|_| anyhow::anyhow!("{}", tr("无法解码录音文件")))?;
     if token.is_cancelled() {
         return Ok(());
     }
-    anyhow::ensure!(!bytes.is_empty(), tr("录音文件为空"));
-    let output = Playback::open(rate, gain, 0)?;
-    let mut samples = Vec::with_capacity(4096);
-    for chunk in bytes.as_chunks::<2>().0.chunks(4096) {
-        samples.clear();
-        samples.extend(
-            chunk
-                .iter()
-                .map(|&sample| i16::from_le_bytes(sample) as f32 / 32768.),
-        );
-        if token.is_cancelled() || !output.push(&samples) {
-            break;
-        }
-    }
+    anyhow::ensure!(!empty, tr("录音文件为空"));
     output.mark_end_of_stream();
     output.wait_until_drained(token)?;
     Ok(())

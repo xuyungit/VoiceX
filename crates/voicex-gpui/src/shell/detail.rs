@@ -15,7 +15,6 @@ use voicex_core::storage::{HISTORY_MODE_TRANSLATE_PREFIX, HISTORY_MODE_TRANSLATE
 
 #[derive(Default)]
 pub(super) struct Dialogs {
-    key: u64,
     active: Option<WeakEntity<Panel>>,
 }
 
@@ -24,10 +23,9 @@ impl Dialogs {
         if w.has_active_dialog(cx) {
             return;
         }
-        self.key += 1;
-        let key = self.key;
+
         let panel = cx.new(|_| Panel {
-            key,
+            key: 0,
             id,
             bus,
             data: None,
@@ -53,10 +51,11 @@ impl Dialogs {
     }
 
     pub fn loaded(&self, key: u64, result: Result<Box<Detail>, String>, cx: &mut App) {
-        if key == self.key
-            && let Some(view) = self.active.as_ref().and_then(WeakEntity::upgrade)
-        {
+        if let Some(view) = self.active.as_ref().and_then(WeakEntity::upgrade) {
             view.update(cx, |p, cx| {
+                if key != p.key {
+                    return;
+                }
                 match result {
                     Ok(data) => {
                         p.saved = p.saving && data.alternatives.is_empty();
@@ -86,6 +85,8 @@ impl Panel {
         if self.saving {
             return;
         }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        self.key = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.saving = choice.is_some();
         self.error = None;
         let _ = self.bus.try_send(Event::Query(Request::Detail(

@@ -37,10 +37,7 @@ pub struct Guide {
 
 // Core Graphics uses a top-left origin, AppKit uses bottom-left relative
 // to the primary display. Keep coordinates in points even on mixed-DPI Macs.
-fn position(w: &Window, target: Option<Rect>) {
-    let Some(panel) = extract_ns_window(w) else {
-        return;
-    };
+fn position(panel: &objc2_app_kit::NSWindow, target: Option<Rect>) {
     let displays = NSScreen::screens(MainThreadMarker::new().unwrap());
     let Some(primary) = displays.iter().next() else {
         return;
@@ -92,19 +89,6 @@ impl Lab {
                 ..Default::default()
             },
             move |w, cx| {
-                if let Some(panel) = extract_ns_window(w) {
-                    panel.setStyleMask(
-                        NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
-                    );
-                    panel.setHidesOnDeactivate(false);
-                    panel.setCollectionBehavior(
-                        NSWindowCollectionBehavior::CanJoinAllSpaces
-                            | NSWindowCollectionBehavior::FullScreenAuxiliary
-                            | NSWindowCollectionBehavior::IgnoresCycle,
-                    );
-                    panel.setHasShadow(false);
-                    panel.setLevel(3);
-                }
                 let bus = close.clone();
                 w.on_window_should_close(cx, move |_, _| {
                     let _ = close.try_send(Event::Show);
@@ -118,6 +102,20 @@ impl Lab {
             let handle = result.as_ref().ok().copied();
             let _ = tx.try_send(Event::General(Action::GuideOpened(request, result)));
             let Some(handle) = handle else { return };
+            if let Ok(Some(panel)) = handle.update(cx, |_, w, _| extract_ns_window(w)) {
+                panel.setStyleMask(
+                    NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
+                );
+                panel.setHidesOnDeactivate(false);
+                panel.setCollectionBehavior(
+                    NSWindowCollectionBehavior::CanJoinAllSpaces
+                        | NSWindowCollectionBehavior::FullScreenAuxiliary
+                        | NSWindowCollectionBehavior::IgnoresCycle,
+                );
+                panel.setHasShadow(false);
+                panel.setLevel(3);
+            }
+
             let start = Instant::now();
             let mut shown = false;
             let mut previous = None;
@@ -134,18 +132,19 @@ impl Lab {
                         )
                     })
                     .await;
-                let updated = handle.update(cx, |_, w, _| {
-                    if granted {
-                        let _ = tx.try_send(Event::Show);
-                    } else if (target.is_some() && target != previous)
-                        || (!shown && start.elapsed() >= Duration::from_secs(3))
-                    {
-                        position(w, target);
-                        previous = target;
-                        shown = true;
-                    }
-                });
-                if updated.is_err() || granted {
+                let Ok(Some(panel)) = handle.update(cx, |_, w, _| extract_ns_window(w)) else {
+                    break;
+                };
+                if granted {
+                    let _ = tx.try_send(Event::Show);
+                } else if (target.is_some() && target != previous)
+                    || (!shown && start.elapsed() >= Duration::from_secs(3))
+                {
+                    position(&panel, target);
+                    previous = target;
+                    shown = true;
+                }
+                if granted {
                     break;
                 }
             }

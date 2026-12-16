@@ -181,12 +181,15 @@ them across rebuilds:
 # One-time setup: create a local code-signing identity in your Keychain
 pnpm mac:setup-signing
 
-# Build, sign, and install to /Applications
+# Build the signed GPUI release locally without installing it
 pnpm mac:build-local
+
+# Build and install the legacy Tauri shell in /Applications
+pnpm tauri:mac:build-local
 ```
 
 `mac:setup-signing` creates a self-signed certificate named "VoiceX Local Code
-Signing" in your login keychain (once). `mac:build-local` builds a release,
+Signing" in your login keychain (once). `tauri:mac:build-local` builds a Tauri release,
 signs it with that identity, and installs it to `/Applications` with the
 quarantine flag removed. To produce only a DMG without installing, run
 `pnpm tauri build --bundles dmg`.

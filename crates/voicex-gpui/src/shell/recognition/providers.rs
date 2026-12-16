@@ -46,6 +46,9 @@ impl Fields {
                             .default_value(profile.values[f.id].clone())
                     });
                     cx.subscribe_in(&state, w, |s, i, e: &InputEvent, _, cx| {
+                        if matches!(e, InputEvent::PressEnter { .. }) && i.read(cx).is_composing() {
+                            return;
+                        }
                         if s.inputs.page != Page::Recognition {
                             return;
                         }
@@ -90,6 +93,9 @@ impl Fields {
                 _ => continue,
             };
             cx.subscribe_in(&field, w, move |s, i, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) && i.read(cx).is_composing() {
+                    return;
+                }
                 if s.inputs.page != Page::Recognition {
                     return;
                 }

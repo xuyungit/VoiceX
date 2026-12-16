@@ -57,6 +57,9 @@ impl Fields {
                 .default_value(config.extra_body.clone().unwrap_or_default())
         });
         cx.subscribe_in(&extra, w, |s, i, e: &InputEvent, _, cx| {
+            if matches!(e, InputEvent::PressEnter { .. }) && i.read(cx).is_composing() {
+                return;
+            }
             if s.inputs.page != Page::Polish {
                 return;
             }
@@ -74,6 +77,9 @@ impl Fields {
         .detach();
         for field in [&key.field, &model, &name].into_iter().chain(url.as_ref()) {
             cx.subscribe_in(field, w, |s, i, e: &InputEvent, w, cx| {
+                if matches!(e, InputEvent::PressEnter { .. }) && i.read(cx).is_composing() {
+                    return;
+                }
                 if s.inputs.page != Page::Polish {
                     return;
                 }
@@ -254,6 +260,9 @@ impl Form {
         };
         for field in [&form.prompt, &form.translation_prompt] {
             cx.subscribe_in(field, w, |s, i, e: &InputEvent, _, cx| {
+                if matches!(e, InputEvent::PressEnter { .. }) && i.read(cx).is_composing() {
+                    return;
+                }
                 if s.inputs.page == Page::Polish
                     && s.polish_form
                         .as_ref()
@@ -684,7 +693,9 @@ impl Shell {
         if form.confirm_forget {
             group = group.child(
                 super::inputs::line()
-                    .child(hint(cx, tr("清除密钥会同时关闭 AI 纠错和翻译模式。")))
+                    .child(hint(cx, if f.endpoint.provider == "deepseek" {
+                        tr_format!("清除密钥会关闭 AI 纠错和翻译模式，也会影响共用此密钥的识别和朗读。", "Clearing this key disables correction and translation and affects ASR and reading that share it.")
+                    } else { tr("清除密钥会同时关闭 AI 纠错和翻译模式。").to_string() }))
                     .child(
                         Button::new("cancel-forget")
                             .ghost()

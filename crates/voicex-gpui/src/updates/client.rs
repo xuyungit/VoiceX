@@ -147,7 +147,7 @@ async fn bytes(
     if total.is_some_and(|n| n > limit as u64) {
         return None;
     }
-    let mut data = Vec::with_capacity(total.unwrap_or_default() as usize);
+    let mut data = Vec::with_capacity(total.unwrap_or_default().min(1024 * 1024) as usize);
     let mut last = Instant::now();
     while let Some(chunk) = response.chunk().await.ok()? {
         if chunk.len() > limit - data.len() {
@@ -159,7 +159,12 @@ async fn bytes(
             last = Instant::now();
         }
     }
-    (!data.is_empty()).then_some(data)
+    let received = data.len() as u64;
+    if received == 0 || total.is_some_and(|n| n != received) {
+        return None;
+    }
+    progress(received, Some(received));
+    Some(data)
 }
 
 async fn metadata(request: reqwest::RequestBuilder) -> Option<Vec<u8>> {
@@ -282,7 +287,9 @@ impl<'a> Service<'a> {
 }
 
 fn decode(value: &str) -> Result<String, Failure> {
-    let raw = STANDARD.decode(value.trim()).map_err(|_| Failure::Signature)?;
+    let raw = STANDARD
+        .decode(value.trim())
+        .map_err(|_| Failure::Signature)?;
     String::from_utf8(raw).map_err(|_| Failure::Signature)
 }
 

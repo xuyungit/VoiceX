@@ -1,9 +1,7 @@
 //! macOS modifier evidence. Only ModifierSample::held decides whether input is
 //! safe. The history is process-wide context, never a per-session key state.
 use core_graphics::event::{CGEventFlags as Flags, KeyCode};
-use core_graphics::event_source::CGEventSourceStateID::{
-    CombinedSessionState, HIDSystemState,
-};
+use core_graphics::event_source::CGEventSourceStateID::{CombinedSessionState, HIDSystemState};
 use rdev::Key;
 use std::{
     collections::VecDeque,
@@ -17,8 +15,13 @@ use std::{
 
 #[path = "mac_modifier_sample.rs"]
 mod sample;
-pub use sample::{fn_key_down, ModifierSample, WaitSamples};
 use sample::{flags, CGEventSourceKeyState};
+pub use sample::{fn_key_down, ModifierSample, WaitSamples};
+
+pub fn key_down(key: Key) -> bool {
+    rdev::macos_virtual_keycode(key)
+        .is_some_and(|code| unsafe { CGEventSourceKeyState(HIDSystemState, code) })
+}
 
 fn family(key: Key) -> Option<Flags> {
     Some(match key {
@@ -471,5 +474,4 @@ mod tests {
         assert_eq!(wait.first.unwrap().1, SHIFT);
         assert_eq!(wait.last.held(), Flags::CGEventFlagControl);
     }
-
 }

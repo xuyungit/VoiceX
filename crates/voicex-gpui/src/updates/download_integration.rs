@@ -59,6 +59,10 @@ async fn mirror_token_is_absent_from_redirects_fallback_notes_and_packages() {
                         String::new()
                     }
                     "/bytes" => "artifact".into(),
+                    "/truncated" => {
+                        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nshort").await.unwrap();
+                        continue;
+                    }
                     _ => panic!("unexpected request to {path}"),
                 }
             };
@@ -86,10 +90,20 @@ async fn mirror_token_is_absent_from_redirects_fallback_notes_and_packages() {
         panic!()
     };
     offer.package.url = format!("{base}/pkg");
+    let mut last = None;
     assert_eq!(
-        service.download(&offer.package, |_, _| {}).await.unwrap(),
+        service
+            .download(&offer.package, |n, total| last = Some((n, total)))
+            .await
+            .unwrap(),
         b"artifact"
     );
+    assert_eq!(last, Some((8, Some(8))));
+    offer.package.url = format!("{base}/truncated");
+    assert!(matches!(
+        service.download(&offer.package, |_, _| {}).await,
+        Err(Failure::Download)
+    ));
     assert!(matches!(service.check(None).await, Ok(Report::Waiting(_))));
     assert!(matches!(
         service.check(Some(&offer.package)).await,

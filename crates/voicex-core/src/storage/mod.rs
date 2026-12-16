@@ -324,6 +324,11 @@ impl Database {
             candidates,
         })
     }
+    pub fn discard_unreferenced_recording(&self, path: &str) -> Result<(), StorageError> {
+        audio_delete::enqueue_path(&self.conn, path)?;
+        self.flush_pending_audio_deletes().map(|_| ())
+    }
+
     pub fn flush_pending_audio_deletes(&self) -> Result<usize, StorageError> {
         crate::sync_v2::store::flush_pending_audio_deletes_in(&self.conn, &self.recordings)
     }
@@ -1729,6 +1734,25 @@ pub fn create_icon_schema(conn: &Connection) -> Result<(), StorageError> {
     )
     .map_err(|e| StorageError::QueryFailed(e.to_string()))?;
     Ok(())
+}
+
+#[test]
+fn cleanup_after_failed_record_save_only_removes_unreferenced_audio() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Database::open(root.path()).unwrap();
+    std::fs::create_dir(db.recordings_dir()).unwrap();
+    let retained = db.recordings_dir().join("saved.opus");
+    let orphan = db.recordings_dir().join("unsaved.opus");
+    std::fs::write(&retained, b"saved").unwrap();
+    std::fs::write(&orphan, b"orphan").unwrap();
+    let mut row = crate::local_asr::dictation_record("test".into(), 500, "fixture".into());
+    row.audio_path = Some(retained.to_string_lossy().into_owned());
+    db.persist_record(row).unwrap();
+    db.discard_unreferenced_recording(retained.to_str().unwrap())
+        .unwrap();
+    db.discard_unreferenced_recording(orphan.to_str().unwrap())
+        .unwrap();
+    assert!(retained.exists() && !orphan.exists());
 }
 
 #[test]

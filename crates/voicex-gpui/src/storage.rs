@@ -25,6 +25,26 @@ pub fn attach(dir: &Path, bus: &Bus) -> anyhow::Result<()> {
                     .collect::<Vec<_>>();
                 match app_icons::resolve_pngs_in_dir(&icons, &batch) {
                     Ok(images) => {
+                        let images: std::collections::HashMap<_, _> = images
+                            .into_iter()
+                            .filter_map(|(key, png)| {
+                                let mut pixels = image::load_from_memory_with_format(
+                                    &png,
+                                    image::ImageFormat::Png,
+                                )
+                                .inspect_err(|e| log::warn!("Icon decode failed: {e}"))
+                                .ok()?
+                                .into_rgba8();
+                                for pixel in pixels.chunks_exact_mut(4) {
+                                    pixel.swap(0, 2);
+                                }
+                                let frame = image::Frame::new(pixels);
+                                Some((
+                                    key,
+                                    std::sync::Arc::new(gpui_kit::RenderImage::new([frame])),
+                                ))
+                            })
+                            .collect();
                         if !images.is_empty() && notify.try_send(Event::AppImages(images)).is_err()
                         {
                             break;
@@ -200,8 +220,8 @@ mod tests {
         let Event::AppImages(images) = result else {
             panic!()
         };
-        let image = image::load_from_memory(&images["test"]).unwrap();
-        assert_eq!((image.width(), image.height()), (64, 64));
-        assert!(image.to_rgba8().pixels().any(|p| p.0[3] > 0));
+        let data = images["test"].as_bytes(0).unwrap();
+        assert_eq!(data.len(), 64 * 64 * 4);
+        assert!(data.chunks_exact(4).any(|p| p[3] > 0));
     }
 }

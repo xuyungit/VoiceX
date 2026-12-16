@@ -160,6 +160,8 @@ fn configure(theme: &mut Theme, mode: ThemeMode) {
         c.danger = danger;
         c.danger_foreground = white;
         c.button_danger = danger;
+        c.button_danger_hover = rgb(0xd62d36).into();
+        c.button_danger_active = rgb(0xb91c1c).into();
         c.button_danger_foreground = white;
         c.info = accent;
         c.info_foreground = white;
@@ -247,6 +249,10 @@ fn configure(theme: &mut Theme, mode: ThemeMode) {
         c.danger = rgb(0xdc2626).into();
         c.danger_foreground = white;
         c.button_danger = rgb(0xdc2626).into();
+        c.button_danger_hover = rgb(0xb91c1c).into();
+        c.button_danger_active = rgb(0x991b1b).into();
+        c.button_secondary_hover = rgb(0xe5e7eb).into();
+        c.button_secondary_active = rgb(0xd1d5db).into();
         c.button_danger_foreground = white;
         c.info = accent;
         c.info_foreground = white;

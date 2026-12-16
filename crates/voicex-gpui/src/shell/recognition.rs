@@ -14,9 +14,15 @@ use gpui_kit::{
     component::input::{InputEvent, InputState},
 };
 
+pub(super) enum AsrSwitch {
+    Service(Service),
+    Region(Region),
+}
+
 pub(crate) struct Form {
     pub(super) save: super::autosave::Draft,
     service: Service,
+    pub(super) switch_after_save: Option<AsrSwitch>,
     volc: volcengine::Fields,
     other: Option<providers::Fields>,
     coli: coli::Detection,
@@ -75,8 +81,8 @@ impl Form {
         }
         cx.notify();
     }
-    fn new(p: &Preferences, w: &mut Window, cx: &mut Context<Shell>) -> Self {
-        let service = match p.route.service() {
+    fn new(p: &Preferences, service: Service, w: &mut Window, cx: &mut Context<Shell>) -> Self {
+        let service = match service {
             Service::Local => Service::Provider(Engine::Transcribe),
             v => v,
         };
@@ -96,6 +102,7 @@ impl Form {
             pending: None,
             result: None,
             service,
+            switch_after_save: None,
             other: providers::Fields::new(service, p, w, cx),
             volc: volcengine::Fields::new(&p.volc, w, cx),
             region: p.region,
@@ -133,6 +140,7 @@ impl Form {
         }
     }
     pub(super) fn leave(&mut self) {
+        self.switch_after_save = None;
         self.invalidate();
         self.stop_preview();
     }
@@ -177,6 +185,9 @@ impl Form {
     }
     fn watch(input: &Entity<InputState>, w: &mut Window, cx: &mut Context<Shell>) {
         cx.subscribe_in(input, w, |s, field, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) && field.read(cx).is_composing() {
+                return;
+            }
             if s.inputs.page != Page::Recognition {
                 return;
             }
@@ -318,12 +329,18 @@ impl Form {
             )
             .child(mode),
         );
-        let model = |id: &'static str| (id.to_string(), id.to_string());
+        fn models(ids: impl Iterator<Item = &'static str>, current: &str) -> Vec<(String, String)> {
+            let mut choices: Vec<_> = ids.map(|id| (id.to_string(), id.to_string())).collect();
+            if !current.is_empty() && !choices.iter().any(|(_, id)| id == current) {
+                choices.push((current.into(), current.into()));
+            }
+            choices
+        }
         if self.mode != Mode::Batch {
             let realtime = selection(
                 "asr-realtime-model",
                 locked,
-                asr::realtime_models().map(model),
+                models(asr::realtime_models(), &self.options.model),
                 self.options.model.clone(),
                 |s, m, _, _| {
                     if let Some(f) = &mut s.asr_form {
@@ -379,7 +396,7 @@ impl Form {
             let batch = selection(
                 "asr-batch-model",
                 locked,
-                asr::batch_models().map(model),
+                models(asr::batch_models(), &self.batch_model),
                 self.batch_model.clone(),
                 |s, m, _, _| {
                     if let Some(f) = &mut s.asr_form {
@@ -404,29 +421,13 @@ impl Form {
     fn configuration(&self, has_words: bool, locked: bool, cx: &Context<Shell>) -> Div {
         let q = self.draft(cx);
         let o = &q.options;
-        let region = selection(
-            "asr-region",
+        let region = inputs::picker(
+            "asr-region".into(),
+            FIELD_WIDTH,
             locked,
             self.region.choices(),
             self.region,
-            |s, region, w, cx| {
-                s.flush_form(cx);
-                if let Some(f) = &mut s.asr_form
-                    && f.region != region
-                {
-                    let p = &s.inputs.settings.as_ref().unwrap().asr;
-                    f.key.reset(
-                        p.has_key
-                            && region == p.region
-                            && (region != Region::Custom
-                                || p.options.endpoint == f.options.endpoint),
-                        w,
-                        cx,
-                    );
-                    f.invalidate();
-                    f.region = region;
-                }
-            },
+            |s, region, w, cx| s.switch_asr(AsrSwitch::Region(region), w, cx),
             cx,
         );
         let field = |state: &Entity<InputState>| {
@@ -581,6 +582,39 @@ impl Form {
 }
 
 impl Shell {
+    fn switch_asr(&mut self, target: AsrSwitch, w: &mut Window, cx: &mut Context<Self>) {
+        self.flush_form(cx);
+        if let Some(f) = &mut self.asr_form {
+            f.switch_after_save = (f.save.clean() || f.save.saving()).then_some(target);
+        }
+        self.resume_asr_switch(w, cx);
+    }
+    pub(super) fn resume_asr_switch(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(f) = &mut self.asr_form else { return };
+        if !f.save.clean() {
+            return;
+        }
+        let p = &self.inputs.settings.as_ref().unwrap().asr;
+        match f.switch_after_save.take() {
+            Some(AsrSwitch::Service(service)) if service != f.service => {
+                f.hide_keys(w, cx);
+                self.asr_form = Some(Form::new(p, service, w, cx));
+            }
+            Some(AsrSwitch::Region(region)) if f.service == Service::Qwen && f.region != region => {
+                f.key.reset(
+                    p.has_key
+                        && region == p.region
+                        && (region != Region::Custom || p.options.endpoint == f.options.endpoint),
+                    w,
+                    cx,
+                );
+                f.invalidate();
+                f.region = region;
+            }
+            _ => return,
+        }
+        self.commit_choice(cx);
+    }
     pub(super) fn recognition_section(
         &mut self,
         locked: bool,
@@ -588,32 +622,16 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Div {
         let prefs = &self.inputs.settings.as_ref().unwrap().asr;
-        let form = self.asr_form.get_or_insert_with(|| Form::new(prefs, w, cx));
+        let form = self
+            .asr_form
+            .get_or_insert_with(|| Form::new(prefs, prefs.route.service(), w, cx));
         let provider = inputs::picker_with_availability(
             "asr-provider".into(),
             FIELD_WIDTH,
             locked,
             Service::all().map(|service| form.coli.item(service, form.service)),
             form.service,
-            |s, service, w, cx| {
-                s.flush_form(cx);
-                if let Some(f) = &mut s.asr_form {
-                    let p = &s.inputs.settings.as_ref().unwrap().asr;
-                    f.key.reset(
-                        p.has_key
-                            && f.region == p.region
-                            && (f.region != Region::Custom
-                                || p.options.endpoint == f.options.endpoint),
-                        w,
-                        cx,
-                    );
-                    f.volc.clear_keys(&p.volc, w, cx);
-                    f.invalidate();
-                    f.other = providers::Fields::new(service, p, w, cx);
-                    f.service = service;
-                }
-                s.commit_choice(cx);
-            },
+            |s, service, w, cx| s.switch_asr(AsrSwitch::Service(service), w, cx),
             cx,
         );
         let common = panel(cx)
@@ -734,5 +752,74 @@ impl Shell {
                 d.child(form.coli.panel(cx))
             })
             .child(details)
+    }
+}
+
+#[cfg(all(test, feature = "settings-ui-tests"))]
+mod tests {
+    use super::*;
+    use crate::inputs::{Action, Edit, Settings};
+    use gpui_kit::{AppContext, TestAppContext, test::TestWindowExt};
+    use voicex_core::settings::AppSettings;
+
+    #[gpui_kit::test]
+    async fn service_switch_waits_for_the_draft_and_cancels_on_error(cx: &mut TestAppContext) {
+        let settings = AppSettings {
+            asr_provider_type: "qwen".into(),
+            ..Default::default()
+        };
+        let (handle, shell, rx) =
+            super::super::settings_tests::mount(cx, Page::Recognition, &settings);
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            shell.update(cx, |s, cx| {
+                for fail in [true, false] {
+                    s.commit_choice(cx);
+                    if !fail {
+                        s.commit_choice(cx);
+                    }
+                    s.switch_asr(AsrSwitch::Service(Service::Volcengine), w, cx);
+                    let Event::Inputs(Action::SaveForm(
+                        Edit::Asr(asr::Change::Qwen(_)),
+                        generation,
+                        _,
+                    )) = rx.try_recv().unwrap()
+                    else {
+                        panic!()
+                    };
+                    if !fail {
+                        assert!(matches!(rx.try_recv(), Ok(Event::Inputs(Action::SaveForm(_, id, _))) if id == generation));
+                        s.form_saved(Page::Recognition, generation, Err("older".into()), w, cx);
+                        assert!(s.save_error(Page::Recognition).is_none());
+                    }
+                    assert!(rx.is_empty());
+                    assert_eq!(s.asr_form.as_ref().unwrap().service, Service::Qwen);
+                    let result = if fail {
+                        Err("invalid".to_owned())
+                    } else {
+                        Ok(Settings::try_from(&settings).unwrap())
+                    };
+                    s.form_saved(Page::Recognition, generation, result, w, cx);
+                    if fail {
+                        let old = s.asr_form.as_ref().unwrap().region;
+                        let other = if old == Region::Beijing { Region::Singapore } else { Region::Beijing };
+                        s.switch_asr(AsrSwitch::Region(other), w, cx);
+                        assert_eq!(s.asr_form.as_ref().unwrap().region, old);
+                        assert_eq!(s.save_error(Page::Recognition), Some("invalid"));
+                        assert!(rx.is_empty());
+                        assert!(s.asr_form.as_ref().unwrap().switch_after_save.is_none());
+                    }
+                }
+                assert!(matches!(
+                    rx.try_recv(),
+                    Ok(Event::Inputs(Action::SaveForm(
+                        Edit::Asr(asr::Change::Volcengine(_)),
+                        ..
+                    )))
+                ));
+                assert!(rx.is_empty());
+            });
+        })
+        .unwrap();
     }
 }

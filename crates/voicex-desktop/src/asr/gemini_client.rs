@@ -131,7 +131,7 @@ fn parse_transcribe_response(body: &[u8]) -> Result<String, AsrError> {
 
 pub struct GeminiTranscriptionClient {
     config: AsrConfig,
-    http: Result<reqwest::Client, reqwest::Error>,
+    http: Result<reqwest::Client, &'static reqwest::Error>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -226,10 +226,7 @@ struct PreparedUpload {
 
 impl GeminiTranscriptionClient {
     pub fn new(config: AsrConfig) -> Self {
-        // A custom API-key header must not follow an HTTP redirect to another host.
-        let http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build();
+        let http = super::try_upload_client();
         Self { config, http }
     }
 

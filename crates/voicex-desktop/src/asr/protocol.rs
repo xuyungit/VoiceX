@@ -241,6 +241,11 @@ impl AsrFailure {
         }
     }
 
+    pub fn is_proxy_error(&self) -> bool {
+        self.kind != AsrFailureKind::AudioFile
+            && proxy_error(&self.technical_message.to_lowercase())
+    }
+
     pub fn from_raw_reason(provider: AsrProviderType, phase: AsrPhase, reason: &str) -> Self {
         let technical_message = reason.to_string();
         let lower = technical_message.to_lowercase();
@@ -283,6 +288,10 @@ fn is_empty_result_lower(lower: &str) -> bool {
     )
 }
 
+fn proxy_error(lower: &str) -> bool {
+    lower.contains("proxy") || lower.contains("macos pac")
+}
+
 fn format_display_message(
     provider: AsrProviderType,
     phase: AsrPhase,
@@ -296,7 +305,7 @@ fn format_display_message(
             "录音文件无法解码或格式不受支持，请重新录音或转换音频格式。".to_string()
         };
     }
-    if lower.contains("proxy") || lower.contains("macos pac") {
+    if proxy_error(lower) {
         if http_status(lower) == Some(407) || lower.contains("authentication") {
             "系统代理要求认证，请检查代理账号配置后重试。".to_string()
         } else if kind == AsrFailureKind::Config {
@@ -925,13 +934,14 @@ mod tests {
         for reason in [
             "Unsupported WAV audio format: 3",
             "Qwen ASR 失败: Protocol error: Unsupported WAV audio format: 3",
-            "Failed to read wav file /tmp/500_test.wav: permission denied",
+            "Failed to read wav file /tmp/proxy/500_test.wav: permission denied",
             "Failed to read OGG OpusHead packet: Invalid capture pattern",
             "音频文件解码后为空",
         ] {
             let failure =
                 AsrFailure::from_raw_reason(AsrProviderType::Qwen, AsrPhase::Finalizing, reason);
             assert_eq!(failure.kind, AsrFailureKind::AudioFile, "{reason}");
+            assert!(!failure.is_proxy_error());
             assert!(!failure.retryable);
             assert!(!failure.display_message.contains("Qwen"));
             assert_eq!(failure.technical_message, reason);

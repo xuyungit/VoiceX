@@ -49,11 +49,19 @@ pub fn grab<T>(callback: T) -> Result<(), GrabError>
 where
     T: FnMut(Event) -> Option<Event> + 'static,
 {
+    grab_with_ready(callback, || {})
+}
+
+pub fn grab_with_ready<T>(callback: T, ready: impl FnOnce()) -> Result<(), GrabError>
+where
+    T: FnMut(Event) -> Option<Event> + 'static,
+{
     unsafe {
         GLOBAL_CALLBACK = Some(Box::new(callback));
         set_key_hook(raw_callback)?;
         set_mouse_hook(raw_callback)?;
 
+        ready();
         GetMessageA(null_mut(), null_mut(), 0, 0);
     }
     Ok(())

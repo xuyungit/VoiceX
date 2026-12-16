@@ -7,7 +7,10 @@ use tokio::sync::mpsc;
 use tokio_util::sync::{CancellationToken, DropGuard};
 use voicex_core::{local_asr::Audio, settings::AppSettings};
 pub mod batch;
-fn display_error(provider: AsrProviderType, reason: &str) -> String {
+pub(crate) fn display_error(provider: AsrProviderType, reason: &str) -> String {
+    if file_request::timed_out(reason) {
+        return tr("请求超时，请重试").into();
+    }
     failure_text(AsrFailure::from_raw_reason(
         provider,
         AsrPhase::Finalizing,
@@ -25,7 +28,7 @@ pub(crate) fn failure_text(failure: AsrFailure) -> String {
         provider => provider.display_name(),
     };
     let connecting = matches!(failure.phase, AsrPhase::Connect | AsrPhase::Handshake);
-    let detail = if failure.display_message.starts_with("系统代理") {
+    let detail = if failure.is_proxy_error() {
         "Check your system proxy settings and authentication."
     } else {
         match failure.kind {
@@ -381,6 +384,7 @@ pub struct Preferences {
     pub profiles: Vec<Profile>,
     pub active_model: String,
     pub config_error: Option<String>,
+    local_model: Option<String>,
     pub options: Options,
     pub has_words: bool,
     pub mode: Mode,
@@ -392,12 +396,42 @@ pub struct Preferences {
     pub region: Region,
     pub language: String,
 }
+impl Preferences {
+    pub fn preflight_error(&self) -> Option<String> {
+        if self.config_error.is_some() {
+            return self.config_error.clone();
+        }
+        let id = self.local_model.as_ref()?;
+        let qwen = matches!(self.route, Route::Provider(Engine::QwenLocal, _));
+        let result = if qwen {
+            managed_models::ManagedModels::global().and_then(|m| m.check_ready(id))
+        } else {
+            transcribe_models::TranscribeModels::global().and_then(|m| m.check_ready(id))
+        };
+        result.err().map(|e| {
+            if crate::i18n::english() {
+                "Local ASR is not ready. Check the selected model and engine.".into()
+            } else if qwen {
+                managed_models::recognition_error_message(&e)
+            } else {
+                transcribe_models::recognition_error_message(&e)
+            }
+        })
+    }
+}
 impl From<&AppSettings> for Preferences {
     fn from(s: &AppSettings) -> Self {
         let (route, mode, region, volc, has_key) = Route::resolve(s);
         Self {
             profiles: Engine::ALL.iter().map(|e| Profile::read(*e, s)).collect(),
             config_error: route.validate(s).err(),
+            local_model: match route {
+                Route::Local | Route::Provider(Engine::Transcribe, _) => {
+                    Some(s.transcribe_local_model.clone())
+                }
+                Route::Provider(Engine::QwenLocal, _) => Some(s.qwen_local_model.clone()),
+                _ => None,
+            },
             active_model: if route == Route::Local {
                 voicex_core::local_asr::model_label().to_owned()
             } else {
@@ -481,7 +515,7 @@ impl Qwen {
         let invalid =
             |_: AsrError| tr("请填写百炼业务空间 ID，只能包含英文、数字和连字符。").to_owned();
         if self.mode != Mode::Batch {
-            if !realtime_models().any(|m| m == self.options.model) {
+            if models::validate_model("qwen", &self.options.model, "realtime").is_err() {
                 return Err(tr("请选择千问实时识别模型").into());
             }
             if self.audio_realtime() {
@@ -489,7 +523,7 @@ impl Qwen {
             }
         }
         if self.mode != Mode::Realtime {
-            if !batch_models().any(|m| m == self.batch_model) {
+            if models::validate_model("qwen", &self.batch_model, "batch").is_err() {
                 return Err(tr("请选择千问批处理模型").into());
             }
             qwen_batch::qwen_batch_endpoint(&base, self.audio_batch().then_some(workspace))
@@ -687,7 +721,6 @@ impl Connection {
             let (route, _, _, _, has_key) = Route::resolve(s);
             route.streaming()
                 && self.route == route
-                && route.validate(s).is_ok()
                 && (route.service() != Service::Qwen || has_key)
         }) else {
             let _ = bus.try_send(Event::Failed(
@@ -696,10 +729,8 @@ impl Connection {
             ));
             return;
         };
-        if matches!(self.route, Route::Provider(..))
-            && let Err(failure) = AsrConfig::from(s).validate_for_recognition(AsrPhase::Connect)
-        {
-            let _ = bus.try_send(Event::Failed(self.id, failure_text(failure)));
+        if let Err(message) = self.route.validate(s) {
+            let _ = bus.try_send(Event::Failed(self.id, message));
             return;
         }
         let config = Realtime::new(s, db);
@@ -759,6 +790,19 @@ impl Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_qwen_ids_follow_shared_validation_and_timeouts_use_the_ui_language() {
+        let mut q = Qwen::default();
+        q.options.model = "custom-realtime-snapshot".into();
+        q.batch_model = "custom-batch-snapshot".into();
+        q.mode = Mode::Refine;
+        q.validate_endpoints().unwrap();
+        assert_eq!(
+            display_error(AsrProviderType::Qwen, "ASR request timed out after 90s"),
+            tr("请求超时，请重试")
+        );
+    }
 
     #[test]
     fn batch_models_are_scoped_to_their_workspace_and_realtime_is_opt_in() {

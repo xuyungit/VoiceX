@@ -224,7 +224,7 @@ async fn exchange_sa_jwt(sa_json: &str) -> Result<String, AsrError> {
         "Google STT: exchanging SA JWT for access token (iss={})",
         client_email
     );
-    let http = reqwest::Client::new();
+    let http = super::upload_client();
     let resp = http
         .post(token_uri)
         .form(&[
@@ -458,7 +458,7 @@ impl GoogleSttClient {
         }
 
         let cancel_writer = cancel.clone();
-        let writer_handle = tokio::spawn(async move {
+        let writer_handle = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
             let mut audio_rx = audio_rx;
             let mut chunk_count: u32 = 0;
             while let Some(chunk) = tokio::select! {
@@ -489,7 +489,7 @@ impl GoogleSttClient {
                 chunk_count
             );
             // tx is dropped here, signalling end of request stream
-        });
+        }));
 
         // Start the bidirectional stream.
         // The request_stream will drain config + any already-buffered audio chunks.

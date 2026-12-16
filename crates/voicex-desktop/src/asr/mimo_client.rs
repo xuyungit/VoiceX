@@ -92,10 +92,7 @@ struct PreparedAudio {
 
 impl MimoTranscriptionClient {
     pub fn new(config: AsrConfig) -> Self {
-        let http = reqwest::Client::builder()
-            .timeout(REQUEST_TIMEOUT)
-            .build()
-            .unwrap_or_default();
+        let http = super::upload_client();
         Self { config, http }
     }
 
@@ -145,6 +142,7 @@ impl MimoTranscriptionClient {
         let response = self
             .http
             .post(endpoint)
+            .timeout(REQUEST_TIMEOUT)
             .bearer_auth(&self.config.mimo_api_key)
             .json(&request)
             .send()
@@ -365,6 +363,51 @@ fn normalize_language(language: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{content_to_text, extract_text, normalize_language, MimoAsrResponse};
+
+    #[cfg(feature = "integration-tests")]
+    #[tokio::test]
+    async fn upload_does_not_follow_redirects() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = super::AsrConfig {
+            provider_type: crate::asr::AsrProviderType::Mimo,
+            mimo_api_key: "fixture".into(),
+            mimo_base_url: format!("http://{}", listener.local_addr().unwrap()),
+            ..Default::default()
+        };
+        let file = tempfile::Builder::new().suffix(".mp3").tempfile().unwrap();
+        std::fs::write(file.path(), b"fixture").unwrap();
+        let client = super::MimoTranscriptionClient::new(config);
+        let serve = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut length = None;
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = Some(value.trim().parse::<usize>().unwrap());
+                }
+            }
+            reader
+                .read_exact(&mut vec![0; length.unwrap()])
+                .await
+                .unwrap();
+            stream.write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            drop(listener);
+        };
+        let (result, _) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(client.transcribe_file(file.path()), serve)
+        })
+        .await
+        .unwrap();
+        assert!(
+            matches!(result, Err(super::AsrError::ServerError(message)) if message.contains("MiMo HTTP 307"))
+        );
+    }
 
     fn parse(body: &str) -> MimoAsrResponse {
         serde_json::from_str(body).unwrap()

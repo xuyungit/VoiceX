@@ -15,7 +15,7 @@ pub const ENABLED: bool =
     crate::profile::DAILY && cfg!(all(feature = "official-updater", not(debug_assertions)));
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const HOUR: u64 = 3600;
-pub use install::cleanup;
+pub use install::{Prepared, cleanup};
 pub static GATE: LazyLock<WorkGate> = LazyLock::new(WorkGate::default);
 
 #[derive(Clone, PartialEq, Eq)]
@@ -290,20 +290,11 @@ impl State {
     }
 }
 
-fn handoff(
-    gate: &WorkGate,
-    busy: bool,
-    launch: impl FnOnce() -> std::io::Result<()>,
-) -> Result<crate::work_gate::InstallPermit, Failure> {
+fn handoff(gate: &WorkGate, busy: bool) -> Result<crate::work_gate::InstallPermit, Failure> {
     if busy {
         return Err(Failure::Busy);
     }
-    let permit = gate.try_install().ok_or(Failure::Busy)?;
-    launch().map_err(|e| {
-        log::error!("Update handoff failed: {:?}", e.kind());
-        Failure::Install
-    })?;
-    Ok(permit)
+    gate.try_install().ok_or(Failure::Busy)
 }
 
 impl Lab {
@@ -359,9 +350,9 @@ impl Lab {
         if let Some(prepared) = prepared {
             // Audio work may have started during the network check or staging.
             // No UI event can slip in between this check and normal shutdown.
-            let failure = match handoff(&GATE, busy, || prepared.launch()) {
+            let failure = match handoff(&GATE, busy) {
                 Ok(permit) => {
-                    self.installation = Some(permit);
+                    self.installation = Some((permit, prepared));
                     return Ok(true);
                 }
                 Err(e) => e,
@@ -382,24 +373,14 @@ mod tests {
     #[test]
     fn final_handoff_rechecks_audio_and_model_work_and_reopens_on_failure() {
         let gate = WorkGate::default();
-        assert!(matches!(
-            handoff(&gate, true, || panic!()),
-            Err(Failure::Busy)
-        ));
+        assert!(matches!(handoff(&gate, true), Err(Failure::Busy)));
         let download = gate.try_work().unwrap();
-        assert!(matches!(
-            handoff(&gate, false, || panic!()),
-            Err(Failure::Busy)
-        ));
+        assert!(matches!(handoff(&gate, false), Err(Failure::Busy)));
         drop(download);
-        assert!(matches!(
-            handoff(&gate, false, || Err(
-                std::io::ErrorKind::PermissionDenied.into()
-            )),
-            Err(Failure::Install)
-        ));
-        let _permit = handoff(&gate, false, || Ok(())).unwrap();
+        let permit = handoff(&gate, false).unwrap();
         assert!(gate.try_work().is_none());
+        drop(permit);
+        assert!(gate.try_work().is_some());
     }
 
     fn offer(package: Package) -> Report {
@@ -412,6 +393,21 @@ mod tests {
             package,
             releases: vec![release],
         })
+    }
+
+    #[test]
+    fn invalid_package_is_discarded_but_installation_failure_is_retryable() {
+        for failure in [Failure::Install, Failure::Signature, Failure::Cache] {
+            let mut state = State {
+                phase: Phase::Preparing,
+                cache: Some(std::sync::Arc::new(
+                    tempfile::NamedTempFile::new().unwrap().into_temp_path(),
+                )),
+                ..Default::default()
+            };
+            state.finish(state.generation, Err(failure));
+            assert_eq!(state.cache.is_some(), failure == Failure::Install);
+        }
     }
 
     #[test]

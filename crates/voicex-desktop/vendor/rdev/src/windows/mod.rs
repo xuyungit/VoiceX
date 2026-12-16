@@ -11,7 +11,8 @@ mod simulate;
 
 pub use crate::windows::display::display_size;
 #[cfg(feature = "unstable_grab")]
-pub use crate::windows::grab::grab;
+pub use crate::windows::grab::{grab, grab_with_ready};
 pub use crate::windows::keyboard::Keyboard;
 pub use crate::windows::listen::listen;
 pub use crate::windows::simulate::simulate;
+pub use keycodes::code_from_key as windows_virtual_keycode;

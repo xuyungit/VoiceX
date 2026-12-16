@@ -13,10 +13,53 @@ use super::{HUD_CAPSULE_GAP, HUD_SHADOW_PAD, HudWidth};
 
 // LaunchServices delivers on_reopen for the same bundle. A dev build launched
 // directly from a terminal needs to reach the already running Release as well.
+fn reopen_path(logs: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    use sha2::{Digest, Sha256};
+    let path = logs.join("reopen.sock");
+    if path.as_os_str().len() < 104 {
+        return Ok(path);
+    }
+    let digest = Sha256::digest(logs.as_os_str().as_encoded_bytes());
+    // LaunchServices and terminal sessions can have different TMPDIR values.
+    use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+    let mut buf = [0u8; libc::PATH_MAX as usize];
+    let n = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+        )
+    };
+    if n <= 1 || n > buf.len() {
+        return Err(std::io::Error::other(
+            "Cannot resolve Darwin user temp directory",
+        ));
+    }
+    let dir = std::path::Path::new(std::ffi::OsStr::from_bytes(&buf[..n - 1]));
+    let meta = dir.symlink_metadata()?;
+    if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+        return Err(std::io::Error::other(
+            "Expected a private user temp directory",
+        ));
+    }
+    Ok(dir.join(format!(
+        "vx-{:x}.sock",
+        u64::from_le_bytes(digest[..8].try_into().unwrap())
+    )))
+}
+
+#[test]
+fn long_profile_socket_is_short_and_profile_specific() {
+    let root = std::path::PathBuf::from("长".repeat(60));
+    let path = reopen_path(&root).unwrap();
+    assert!(path.as_os_str().len() < 104);
+    assert_ne!(path, reopen_path(&root.join("lab")).unwrap());
+}
+
 pub fn show_existing(logs: &std::path::Path) -> std::io::Result<()> {
     use std::os::unix::net::UnixDatagram;
     let socket = UnixDatagram::unbound()?;
-    let path = logs.join("reopen.sock");
+    let path = reopen_path(logs)?;
     for attempt in 0..=20 {
         match socket.send_to(b"show", &path) {
             Ok(_) => break,
@@ -37,7 +80,7 @@ pub fn show_existing(logs: &std::path::Path) -> std::io::Result<()> {
 
 pub fn listen_for_reopen(logs: &std::path::Path, bus: crate::Bus) -> std::io::Result<()> {
     use std::os::unix::{fs::FileTypeExt, net::UnixDatagram};
-    let path = logs.join("reopen.sock");
+    let path = reopen_path(logs)?;
     // Only the instance holding the profile lock may reclaim a stale socket.
     if path
         .symlink_metadata()
@@ -100,12 +143,6 @@ pub fn configure_hud_panel(ns_win: Retained<NSWindow>) {
     // Must come AFTER setFloatingPanel(true), which resets level to 3.
     // Level 999 floats above native full-screen apps and just under screensavers.
     ns_win.setLevel(999);
-}
-
-pub fn order_front_regardless(window: &Window) {
-    if let Some(ns_win) = extract_ns_window(window) {
-        ns_win.orderFrontRegardless();
-    }
 }
 
 fn hud_bottom_margin(reserved_bottom: f64, work_height: f64, height: f64) -> f64 {
@@ -186,7 +223,20 @@ pub fn position_hud_panel(
     if size_changed || pos_changed || follow_cursor {
         // AppKit synchronously calls GPUI's resize/move handlers. Perform the
         // native operation on the main thread after releasing Window::update.
-        cx.spawn(async move |_| {
+        let handle = window
+            .window_handle()
+            .downcast::<crate::hud::view::HudView>();
+        cx.spawn(async move |cx| {
+            // A display change may have retired the panel while this task waited.
+            let Some(handle) = handle else { return };
+            let Ok(Some(ns_win)) = handle.update(cx, |view, w, _| {
+                if follow_cursor && (!view.state.visible || view.state.exiting) {
+                    return None;
+                }
+                extract_ns_window(w)
+            }) else {
+                return;
+            };
             if size_changed {
                 ns_win.setFrame_display(
                     NSRect::new(NSPoint::new(x, bottom_y), NSSize::new(width, height)),
@@ -207,7 +257,11 @@ pub fn position_hud_panel(
 pub fn setup() {
     use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
     let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
-    assert!(app.setActivationPolicy(NSApplicationActivationPolicy::Accessory));
+    if app.activationPolicy() != NSApplicationActivationPolicy::Accessory
+        && !app.setActivationPolicy(NSApplicationActivationPolicy::Accessory)
+    {
+        log::error!("Cannot set accessory activation policy");
+    }
     crate::trace::mark(
         0,
         format!(

@@ -52,6 +52,9 @@ impl Draft {
         }
         self.error.is_none()
     }
+    pub(super) fn saving(&self) -> bool {
+        self.pending > 0
+    }
     pub(super) fn clean(&self) -> bool {
         !self.dirty && self.pending == 0 && self.error.is_none()
     }
@@ -189,6 +192,13 @@ impl Shell {
         }?;
         Some(Action::SaveForm(edit, generation, self.form_writes(page)))
     }
+    pub(super) fn allow_key_clear(&self) -> bool {
+        match self.inputs.page {
+            Page::Reading => self.speech_form.as_ref().is_some_and(|f| f.save.clean()),
+            Page::Recognition => self.asr_form.as_ref().is_some_and(|f| f.save.clean()),
+            _ => false,
+        }
+    }
     pub(super) fn clear_speech_key(
         &mut self,
         key: crate::inputs::SecretKey,
@@ -232,8 +242,13 @@ impl Shell {
                     }
                 }
             }
-            Page::Reading if self.speech_form.as_ref().is_some_and(|f| f.save.clean()) => {
-                self.speech_form = None
+            Page::Reading => {
+                if let Some(f) = &mut self.speech_form {
+                    f.switch_after_save = None;
+                    if f.save.clean() {
+                        self.speech_form = None;
+                    }
+                }
             }
             Page::Polish => {
                 if let Some(f) = &mut self.polish_form {
@@ -256,6 +271,12 @@ impl Shell {
     ) {
         let error = match result {
             Ok(settings) => {
+                // A shared credential may have changed on a different page.
+                for other in [Page::Recognition, Page::Reading, Page::Polish] {
+                    if page != other && self.draft_mut(other).is_some_and(|d| d.clean()) {
+                        self.leave_form(other);
+                    }
+                }
                 self.inputs.settings = Some(settings);
                 None
             }
@@ -268,15 +289,30 @@ impl Shell {
             cx.notify();
             return;
         }
-        if error.is_some()
-            && page == Page::Polish
-            && let Some(form) = &mut self.polish_form
-        {
-            form.cancel_forget();
-        }
         let settled = self
             .draft_mut(page)
             .is_some_and(|state| state.finish(error));
+        // Only the final reply can reject the draft and its queued switch.
+        if self.save_error(page).is_some() {
+            match page {
+                Page::Recognition => {
+                    if let Some(f) = &mut self.asr_form {
+                        f.switch_after_save = None;
+                    }
+                }
+                Page::Reading => {
+                    if let Some(f) = &mut self.speech_form {
+                        f.switch_after_save = None;
+                    }
+                }
+                Page::Polish => {
+                    if let Some(form) = &mut self.polish_form {
+                        form.cancel_forget();
+                    }
+                }
+                _ => {}
+            }
+        }
         if self.inputs.page != page
             || (settled && self.draft_mut(page).is_some_and(|d| d.refresh_after_save))
         {
@@ -288,6 +324,7 @@ impl Shell {
                     if let Some(f) = &mut self.asr_form {
                         f.saved(&settings.asr, w, cx);
                     }
+                    self.resume_asr_switch(w, cx);
                 }
                 Page::Reading => {
                     if let Some(f) = &self.speech_form
@@ -296,6 +333,13 @@ impl Shell {
                         f.key.reset(saved, w, cx);
                     }
                     self.voice_pickers = None;
+                    if let Some(edit) = self
+                        .speech_form
+                        .as_mut()
+                        .and_then(|f| f.switch_after_save.take())
+                    {
+                        let _ = self.bus.try_send(Event::Inputs(Action::Save(edit)));
+                    }
                 }
                 Page::Polish => {
                     if let Some(f) = &mut self.polish_form {

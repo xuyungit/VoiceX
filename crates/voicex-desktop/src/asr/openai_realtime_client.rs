@@ -160,83 +160,85 @@ impl OpenAIRealtimeClient {
         let stream_end_started_at_reader = stream_end_started_at.clone();
         let pending_audio_bytes = Arc::new(Mutex::new(0usize));
         let pending_audio_bytes_reader = pending_audio_bytes.clone();
-        let mut reader_handle = tokio::spawn(async move {
-            let mut transcript = OpenAITranscriptAccumulator::default();
-            let mut last_relevant_event_at = Instant::now();
+        let mut reader_handle = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
+            async move {
+                let mut transcript = OpenAITranscriptAccumulator::default();
+                let mut last_relevant_event_at = Instant::now();
 
-            loop {
-                let msg = tokio::select! {
-                    _ = cancel_reader.cancelled() => None,
-                    v = tokio::time::timeout(Duration::from_millis(200), ws_read.next()) => {
-                        match v {
-                            Ok(msg) => msg,
-                            Err(_) => {
-                                let stream_end_started_at = stream_end_started_at_reader
-                                    .lock()
-                                    .ok()
-                                    .and_then(|guard| guard.as_ref().cloned());
-                                if let Some(stream_end_started_at) = stream_end_started_at {
-                                    let idle_since = if last_relevant_event_at > stream_end_started_at {
-                                        last_relevant_event_at
-                                    } else {
-                                        stream_end_started_at
-                                    };
-                                    let waiting_for_first_item = transcript.order.is_empty()
-                                        && *pending_audio_bytes_reader.lock().unwrap()
-                                            >= OPENAI_MIN_COMMIT_AUDIO_BYTES;
-                                    if !waiting_for_first_item && transcript.all_items_complete()
-                                        && idle_since.elapsed() >= Duration::from_millis(OPENAI_IDLE_AFTER_COMMIT_MS)
-                                    {
-                                        break;
+                loop {
+                    let msg = tokio::select! {
+                        _ = cancel_reader.cancelled() => None,
+                        v = tokio::time::timeout(Duration::from_millis(200), ws_read.next()) => {
+                            match v {
+                                Ok(msg) => msg,
+                                Err(_) => {
+                                    let stream_end_started_at = stream_end_started_at_reader
+                                        .lock()
+                                        .ok()
+                                        .and_then(|guard| guard.as_ref().cloned());
+                                    if let Some(stream_end_started_at) = stream_end_started_at {
+                                        let idle_since = if last_relevant_event_at > stream_end_started_at {
+                                            last_relevant_event_at
+                                        } else {
+                                            stream_end_started_at
+                                        };
+                                        let waiting_for_first_item = transcript.order.is_empty()
+                                            && *pending_audio_bytes_reader.lock().unwrap()
+                                                >= OPENAI_MIN_COMMIT_AUDIO_BYTES;
+                                        if !waiting_for_first_item && transcript.all_items_complete()
+                                            && idle_since.elapsed() >= Duration::from_millis(OPENAI_IDLE_AFTER_COMMIT_MS)
+                                        {
+                                            break;
+                                        }
                                     }
+                                    continue;
                                 }
-                                continue;
+                            }
+                        },
+                    };
+
+                    let Some(msg) = msg else {
+                        break;
+                    };
+
+                    match msg {
+                        Ok(Message::Text(text)) => {
+                            let payload = parse_json_message(Message::Text(text), "runtime")?;
+                            let stop = handle_runtime_payload(
+                                &payload,
+                                &mut transcript,
+                                &on_event_reader,
+                                diagnostics_enabled,
+                                &stream_end_started_at_reader,
+                                &pending_audio_bytes_reader,
+                                &mut last_relevant_event_at,
+                            )?;
+                            if stop {
+                                break;
                             }
                         }
-                    },
-                };
-
-                let Some(msg) = msg else {
-                    break;
-                };
-
-                match msg {
-                    Ok(Message::Text(text)) => {
-                        let payload = parse_json_message(Message::Text(text), "runtime")?;
-                        let stop = handle_runtime_payload(
-                            &payload,
-                            &mut transcript,
-                            &on_event_reader,
-                            diagnostics_enabled,
-                            &stream_end_started_at_reader,
-                            &pending_audio_bytes_reader,
-                            &mut last_relevant_event_at,
-                        )?;
-                        if stop {
+                        Ok(Message::Close(frame)) => {
+                            log::debug!("OpenAI Realtime closed by server: {:?}", frame);
                             break;
                         }
-                    }
-                    Ok(Message::Close(frame)) => {
-                        log::debug!("OpenAI Realtime closed by server: {:?}", frame);
-                        break;
-                    }
-                    Ok(other) => {
-                        log::debug!("OpenAI Realtime received non-text frame: {:?}", other);
-                    }
-                    Err(e) => {
-                        return Err(AsrError::ConnectionFailed(format!(
-                            "OpenAI Realtime read failed: {e}"
-                        )));
+                        Ok(other) => {
+                            log::debug!("OpenAI Realtime received non-text frame: {:?}", other);
+                        }
+                        Err(e) => {
+                            return Err(AsrError::ConnectionFailed(format!(
+                                "OpenAI Realtime read failed: {e}"
+                            )));
+                        }
                     }
                 }
-            }
 
-            if let Some(text) = transcript.finalize_if_needed() {
-                on_event_reader(AsrEvent::committed(text));
-            }
+                if let Some(text) = transcript.finalize_if_needed() {
+                    on_event_reader(AsrEvent::committed(text));
+                }
 
-            Ok::<(), AsrError>(())
-        });
+                Ok::<(), AsrError>(())
+            },
+        ));
 
         let resample_needed = sample_rate != stream_rate;
         if resample_needed {
@@ -309,7 +311,8 @@ impl OpenAIRealtimeClient {
                     json!({
                         "type": "input_audio_buffer.commit",
                     })
-                    .to_string().into(),
+                    .to_string()
+                    .into(),
                 ))
                 .await
                 .map_err(|e| {
@@ -709,7 +712,6 @@ impl OpenAITranscriptAccumulator {
             .to_string()
     }
 }
-
 
 #[cfg(test)]
 mod tests {

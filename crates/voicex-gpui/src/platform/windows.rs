@@ -74,7 +74,7 @@ fn disable_dwm_accent_backdrop(hwnd: HWND) {
     }
 }
 
-pub(super) fn extract_hwnd(window: &Window) -> Option<HWND> {
+pub(crate) fn extract_hwnd(window: &Window) -> Option<HWND> {
     let handle = HasWindowHandle::window_handle(window).ok()?;
     let RawWindowHandle::Win32(win32) = handle.as_raw() else {
         return None;
@@ -336,6 +336,13 @@ impl ReopenEvent {
 
     pub fn show_existing(&self) -> std::io::Result<()> {
         use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+        if unsafe { AllowSetForegroundWindow(ASFW_ANY) } == 0 {
+            log::warn!(
+                "Cannot delegate foreground activation: {}",
+                std::io::Error::last_os_error()
+            );
+        }
         if unsafe { windows_sys::Win32::System::Threading::SetEvent(self.0.as_raw_handle()) } == 0 {
             return Err(std::io::Error::last_os_error());
         }
@@ -366,3 +373,147 @@ impl ReopenEvent {
         Ok(())
     }
 }
+
+// Both callbacks run on the thread that owns the main window. A swallowed
+// key-down is invisible to GetAsyncKeyState, so use explicit loss of input
+// instead of guessing whether a subsequent down is auto-repeat.
+mod session_watch {
+    use std::cell::{Cell, RefCell};
+    use windows_sys::Win32::{
+        Foundation::HWND,
+        System::RemoteDesktop::{
+            NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification,
+            WTSUnRegisterSessionNotification,
+        },
+        UI::{
+            Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
+            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+            WindowsAndMessaging::*,
+        },
+    };
+
+    const SUBCLASS_ID: usize = 1;
+
+    thread_local! {
+        static INTERRUPT: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+        static SESSION_WINDOW: Cell<Option<HWND>> = const { Cell::new(None) };
+    }
+
+    // The main window and its watcher can be destroyed in either order.
+    // Take the registration before calling Win32, which may re-enter us.
+    fn detach_window() {
+        if let Some(hwnd) = SESSION_WINDOW.take() {
+            unsafe {
+                if RemoveWindowSubclass(hwnd, Some(session), SUBCLASS_ID) == 0 {
+                    log::warn!("Cannot remove session window subclass");
+                }
+            }
+            unregister_session(hwnd);
+        }
+    }
+
+    fn unregister_session(hwnd: HWND) {
+        if unsafe { WTSUnRegisterSessionNotification(hwnd) } == 0 {
+            log::warn!(
+                "Cannot unregister session notifications: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+    }
+
+    fn interrupt() {
+        INTERRUPT.with_borrow(|handler| {
+            if let Some(handler) = handler {
+                handler()
+            }
+        });
+    }
+
+    unsafe extern "system" fn desktop(
+        _: HWINEVENTHOOK,
+        _: u32,
+        _: HWND,
+        _: i32,
+        _: i32,
+        _: u32,
+        _: u32,
+    ) {
+        interrupt();
+    }
+
+    unsafe extern "system" fn session(
+        hwnd: HWND,
+        msg: u32,
+        w: usize,
+        l: isize,
+        _: usize,
+        _: usize,
+    ) -> isize {
+        if msg == WM_NCDESTROY && SESSION_WINDOW.get() == Some(hwnd) {
+            detach_window();
+        } else if msg == WM_WTSSESSION_CHANGE
+            && matches!(
+                w as u32,
+                WTS_SESSION_LOCK
+                    | WTS_SESSION_UNLOCK
+                    | WTS_CONSOLE_CONNECT
+                    | WTS_CONSOLE_DISCONNECT
+                    | WTS_REMOTE_CONNECT
+                    | WTS_REMOTE_DISCONNECT
+            )
+        {
+            interrupt();
+        }
+        unsafe { DefSubclassProc(hwnd, msg, w, l) }
+    }
+
+    pub struct SessionWatch {
+        hook: HWINEVENTHOOK,
+    }
+
+    impl SessionWatch {
+        pub fn new(window: windows::Win32::Foundation::HWND, handler: impl Fn() + 'static) -> Self {
+            INTERRUPT.set(Some(Box::new(handler)));
+            let hwnd = window.0;
+            unsafe {
+                let hook = SetWinEventHook(
+                    EVENT_SYSTEM_DESKTOPSWITCH,
+                    EVENT_SYSTEM_DESKTOPSWITCH,
+                    std::ptr::null_mut(),
+                    Some(desktop),
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT,
+                );
+                if hook.is_null() {
+                    log::warn!("Cannot monitor desktop switches");
+                }
+                if WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) == 0 {
+                    log::warn!(
+                        "Cannot monitor Windows session changes: {}",
+                        std::io::Error::last_os_error()
+                    );
+                } else if SetWindowSubclass(hwnd, Some(session), SUBCLASS_ID, 0) == 0 {
+                    log::warn!("Cannot install session window subclass");
+                    unregister_session(hwnd);
+                } else {
+                    SESSION_WINDOW.set(Some(hwnd));
+                }
+                Self { hook }
+            }
+        }
+    }
+
+    impl Drop for SessionWatch {
+        fn drop(&mut self) {
+            INTERRUPT.set(None);
+            detach_window();
+            unsafe {
+                if !self.hook.is_null() {
+                    UnhookWinEvent(self.hook);
+                }
+            }
+        }
+    }
+}
+pub use session_watch::SessionWatch;

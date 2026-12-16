@@ -15,23 +15,68 @@ pub(super) fn config(s: &AppSettings) -> QwenBatchConfig {
 
 // Original batch clients consume a path. Own a private file for exactly the
 // lifetime of the request, including errors, timeout and cancellation.
-pub(super) fn file(ext: &str, bytes: &[u8]) -> Result<tempfile::TempPath, String> {
-    use std::io::Write;
+pub(super) struct Upload(tempfile::TempPath);
+
+impl Upload {
+    pub(super) fn to_path_buf(&self) -> std::path::PathBuf {
+        self.0.to_path_buf()
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Upload {
+    fn drop(&mut self) {
+        // TerminateProcess is asynchronous. Retry sharing violations off the
+        // runtime while the cancelled CLI or a blocking reader releases the file.
+        if let Err(e) = std::fs::remove_file(&self.0) {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                return;
+            }
+            let path = self.0.to_path_buf();
+            runtime::spawn_blocking(move || {
+                for delay in [10, 30, 100, 300, 1000] {
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                    match std::fs::remove_file(&path) {
+                        Ok(()) => return,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+                        Err(e) if delay == 1000 => {
+                            log::error!("Temporary ASR audio cleanup failed: {e}")
+                        }
+                        _ => {}
+                    }
+                }
+            });
+        }
+    }
+}
+
+pub(super) fn file(
+    ext: &str,
+    write: impl FnOnce(&mut std::fs::File) -> Result<(), String>,
+) -> Result<Upload, String> {
     let mut f = tempfile::Builder::new()
         .suffix(&format!(".{ext}"))
         .tempfile()
         .map_err(|e| e.to_string())?;
-    f.write_all(bytes).map_err(|e| e.to_string())?;
-    Ok(f.into_temp_path())
+    write(f.as_file_mut())?;
+    Ok(Upload(f.into_temp_path()))
 }
 
-fn encode(audio: Audio) -> Result<Vec<u8>, String> {
+// Path-based clients can write the recording directly without another full PCM allocation.
+fn encode(audio: Audio, mut out: impl std::io::Write) -> Result<(), String> {
     let (rate, samples) = audio.pcm16();
     let len = std::mem::size_of_val(samples);
-    let mut data = Vec::with_capacity(44 + len);
-    data.extend_from_slice(&wav::pcm16_header(rate, 1, len)?);
-    data.extend(samples.iter().flat_map(|sample| sample.to_le_bytes()));
-    Ok(data)
+    out.write_all(&wav::pcm16_header(rate, 1, len)?)
+        .map_err(|e| e.to_string())?;
+    let mut buffer = [0u8; 8192];
+    for chunk in samples.chunks(buffer.len() / 2) {
+        let bytes = &mut buffer[..std::mem::size_of_val(chunk)];
+        for (dst, sample) in bytes.chunks_exact_mut(2).zip(chunk) {
+            dst.copy_from_slice(&sample.to_le_bytes());
+        }
+        out.write_all(bytes).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 pub struct Request {
@@ -55,12 +100,17 @@ pub(super) async fn transcribe(
     mime: &str,
     bytes: &[u8],
 ) -> Result<String, String> {
-    static CLIENT: std::sync::LazyLock<reqwest::Client> =
-        std::sync::LazyLock::new(reqwest::Client::new);
     config
-        .transcribe(&CLIENT, filename, mime, bytes)
+        .transcribe(&super::upload_client(), filename, mime, bytes)
         .await
         .map_err(|err| super::failure_text(AsrFailure::from_error(AsrProviderType::Qwen, &err)))
+}
+fn localize_timeout(reason: String) -> String {
+    if file_request::timed_out(&reason) {
+        tr("请求超时，请重试").into()
+    } else {
+        reason
+    }
 }
 impl Request {
     pub fn start(
@@ -138,7 +188,6 @@ impl Request {
         let timeout =
             file_request::file_asr_timeout(config.provider_type, Some(duration_ms as u64));
         let token = tokio_util::sync::CancellationToken::new();
-        let _guard = token.clone().drop_guard();
         let first = ModelName::initial_asr_model(&config).unwrap_or_default();
         let provider = config.provider_type;
         if let Err(e) = config.validate_for_recognition(super::AsrPhase::Finalizing) {
@@ -146,7 +195,9 @@ impl Request {
         }
 
         let task = async {
-            let audio = runtime::blocking(move || file("wav", &encode(self.audio)?)).await?;
+            let audio =
+                runtime::blocking(move || file("wav", |out| encode(self.audio, out))).await?;
+            let _guard = token.clone().drop_guard();
             let path = audio.to_path_buf();
             if let Some(provider) = PostRecordingRefineProvider::from_config(&config) {
                 let model = provider.target_model_name(&config);
@@ -222,7 +273,7 @@ impl Request {
                 },
             ),
             Ok(_) => Event::Failed(id, tr("没有检测到语音，请重试").into()),
-            Err(e) => Event::Failed(id, e),
+            Err(e) => Event::Failed(id, localize_timeout(e)),
         })
     }
 
@@ -242,7 +293,15 @@ impl Request {
         let timeout =
             file_request::file_asr_timeout(AsrProviderType::Qwen, Some(duration_ms as u64));
         let task = async {
-            let data = runtime::blocking(move || encode(audio)).await?;
+            let data = runtime::blocking(move || {
+                let mut bytes = Vec::new();
+                bytes
+                    .try_reserve_exact(44 + std::mem::size_of_val(audio.pcm16().1))
+                    .map_err(|e| e.to_string())?;
+                encode(audio, &mut bytes)?;
+                Ok(bytes)
+            })
+            .await?;
             transcribe(&config, "recording.wav", "audio/wav", &data).await
         };
         let result = file_request::wait_for_file_asr(cancel.cancelled(), timeout, task).await?;
@@ -267,6 +326,7 @@ impl Request {
                 let Some(text) = realtime.filter(|text| !text.trim().is_empty()) else {
                     let message = failure
                         .err()
+                        .map(localize_timeout)
                         .unwrap_or_else(|| tr("没有检测到语音，请重试").into());
                     return Some(Event::Failed(id, message));
                 };
@@ -289,4 +349,24 @@ impl Request {
             },
         ))
     }
+}
+
+#[test]
+fn wav_upload_preserves_partial_final_chunk_and_is_removed_on_drop() {
+    let samples: Vec<_> = (-5000i16..5001).collect();
+    let mut audio = Audio::new(48000).unwrap();
+    audio.append(&samples).unwrap();
+    let upload = file("wav", |out| encode(audio, out)).unwrap();
+    let path = upload.to_path_buf();
+    let bytes = std::fs::read(&path).unwrap();
+    let wav = wav::parse_pcm16(&bytes).unwrap();
+    assert_eq!(wav.sample_rate, 48000);
+    assert!(
+        wav.data
+            .iter()
+            .copied()
+            .eq(samples.into_iter().flat_map(i16::to_le_bytes))
+    );
+    drop(upload);
+    assert!(!path.exists());
 }

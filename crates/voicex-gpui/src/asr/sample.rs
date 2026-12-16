@@ -43,7 +43,11 @@ impl Sample {
                     .validate_for_recognition(super::AsrPhase::Connect)
                     .map_err(super::failure_text)?;
                 let sample = crate::runtime::blocking(|| {
-                    super::batch::file("ogg", file_stream::PROBE_AUDIO)
+                    super::batch::file("ogg", |out| {
+                        use std::io::Write;
+                        out.write_all(file_stream::PROBE_AUDIO)
+                            .map_err(|e| e.to_string())
+                    })
                 })
                 .await?;
                 let cancel = CancellationToken::new();
@@ -112,5 +116,7 @@ pub(super) async fn recognize_pcm(config: Realtime, pcm: Vec<u8>) -> Result<Stri
         .stream(16000, rx, cancel.clone(), move |event| output.record(event))
         .await
         .map_err(|err| super::failure_text(super::AsrFailure::from_error(provider, &err)))?;
-    transcript.finish(&cancel, Ok(()))
+    transcript
+        .finish(&cancel, Ok(()))
+        .map_err(|_| tr("没有检测到语音，请重试").to_owned())
 }

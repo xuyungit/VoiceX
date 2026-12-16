@@ -206,7 +206,12 @@ async fn run_streaming_asr(
             .await
             .map_err(|e| e.to_string())?
     } else {
-        crate::asr::ogg_decoder::decode_ogg_opus_to_pcm16k(path)?
+        let path = path.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::asr::ogg_decoder::decode_ogg_opus_to_pcm16k(&path)
+        })
+        .await
+        .map_err(|e| e.to_string())??
     };
     if pcm_data.is_empty() {
         return Err("音频文件解码后为空".into());

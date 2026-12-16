@@ -20,7 +20,7 @@ impl OpenAITranscriptionClient {
     pub fn new(config: AsrConfig) -> Self {
         Self {
             config,
-            http: reqwest::Client::new(),
+            http: super::upload_client(),
         }
     }
 

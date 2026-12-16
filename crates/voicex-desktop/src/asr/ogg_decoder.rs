@@ -23,6 +23,23 @@ pub fn decode_ogg_opus(
     rate: OpusSampleRate,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<u8>, String> {
+    let mut pcm = Vec::new();
+    let completed = stream_ogg_opus(source, rate, cancelled, |chunk| {
+        pcm.extend_from_slice(chunk);
+        true
+    })?;
+    Ok(if completed { pcm } else { Vec::new() })
+}
+
+/// Deliver one Ogg page at a time. Keep the last packet until EOS so that
+/// legacy empty EOS packets can still trim the padding of the previous page.
+pub fn stream_ogg_opus(
+    source: impl Read + Seek,
+    rate: OpusSampleRate,
+    cancelled: impl Fn() -> bool,
+    mut consume: impl FnMut(&[u8]) -> bool,
+) -> Result<bool, String> {
+    let mut emitted = 0;
     // OpusHead pre-skip and Ogg granules always use a 48 kHz clock (RFC 7845 §4).
     let granules_per_sample = 48_000 / rate as u64;
     let mut reader = PacketReader::new(source);
@@ -74,7 +91,7 @@ pub fn decode_ogg_opus(
         .map_err(|e| format!("Failed to read OGG audio packet: {}", e))?
     {
         if cancelled() {
-            return Ok(Vec::new());
+            return Ok(false);
         }
         // Older VoiceX files may have a separate empty EOS packet.
         if !packet.data.is_empty() {
@@ -103,19 +120,20 @@ pub fn decode_ogg_opus(
                 .checked_sub(start)
                 .and_then(|end| end.checked_sub(pre_skip))
                 .ok_or("Invalid Opus end granule before pre-skip")?;
-            pcm_bytes.truncate(duration.div_ceil(granules_per_sample) as usize * 2);
+            let total = (duration.div_ceil(granules_per_sample) as usize).saturating_mul(2);
+            pcm_bytes.truncate(total.saturating_sub(emitted));
             break;
         }
+        let available = pcm_bytes.len().saturating_sub(MAX_FRAME_SAMPLES * 2);
+        if available > 0 {
+            if !consume(&pcm_bytes[..available]) {
+                return Ok(false);
+            }
+            emitted += available;
+            pcm_bytes.drain(..available);
+        }
     }
-
-    log::info!(
-        "OGG decode complete: {} PCM bytes at {} Hz mono ({:.1}s)",
-        pcm_bytes.len(),
-        rate as u32,
-        pcm_bytes.len() as f64 / (rate as u32 as f64 * 2.0),
-    );
-
-    Ok(pcm_bytes)
+    Ok(pcm_bytes.is_empty() || consume(&pcm_bytes))
 }
 
 #[cfg(test)]
@@ -165,6 +183,26 @@ mod tests {
 
         // The probe's last granule is 184906, including 312 samples of pre-skip.
         assert_eq!(pcm.len() / 2, (184_906usize - 312).div_ceil(3));
+        let mut chunks = Vec::new();
+        assert!(stream_ogg_opus(
+            File::open(&path).unwrap(),
+            OpusSampleRate::Hz16000,
+            || false,
+            |chunk| {
+                chunks.push(chunk.to_vec());
+                true
+            }
+        )
+        .unwrap());
+        assert!(chunks.len() > 1);
+        assert_eq!(chunks.concat(), pcm);
+        assert!(!stream_ogg_opus(
+            File::open(path).unwrap(),
+            OpusSampleRate::Hz16000,
+            || false,
+            |_| false
+        )
+        .unwrap());
         let mut samples = pcm
             .as_chunks::<2>()
             .0

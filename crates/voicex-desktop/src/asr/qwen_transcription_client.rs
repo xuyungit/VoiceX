@@ -15,7 +15,7 @@ impl QwenTranscriptionClient {
         Self {
             valid: config.is_valid(),
             config: config.into(),
-            http: reqwest::Client::new(),
+            http: super::upload_client(),
         }
     }
 

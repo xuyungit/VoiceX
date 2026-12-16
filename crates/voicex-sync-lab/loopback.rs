@@ -519,7 +519,14 @@ async fn automatic_sync_survives_network_loss_and_process_restart() {
         drop(second);
         a.db.delete_history_record(&id).unwrap();
         assert!(a.status().pending_ops_count > 0);
+        // A transient local read failure at startup must not disable auto sync.
+        let credentials = a.creds.path();
+        let held = a_dir.path().join("temporarily-unavailable");
+        std::fs::rename(credentials, &held).unwrap();
         let mut first = Running::start(a_dir.path());
+        let (automatic, failure) = first.events.recv().await.unwrap();
+        assert!(automatic && failure.is_err());
+        std::fs::rename(held, credentials).unwrap();
         first
             .until(|r| r.status.pending_ops_count == 0 && r.sync_error.is_none())
             .await;

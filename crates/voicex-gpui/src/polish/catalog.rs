@@ -74,16 +74,7 @@ fn official(provider: &str, base: &str) -> bool {
     match provider {
         "gemini" => llm::is_official_gemini_base_url(base),
         "openai" => llm::is_official_openai_base_url(base),
-        "qwen" => {
-            path == "/compatible-mode/v1"
-                && (matches!(
-                    host,
-                    "dashscope.aliyuncs.com"
-                        | "dashscope-intl.aliyuncs.com"
-                        | "dashscope-us.aliyuncs.com"
-                        | "cn-hongkong.dashscope.aliyuncs.com"
-                ) || host.ends_with(".maas.aliyuncs.com"))
-        }
+        "qwen" => llm::catalog::qwen_catalog_url(&url).is_some(),
         "volcengine" => {
             path == "/api/v3"
                 && host

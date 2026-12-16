@@ -583,7 +583,7 @@ impl Panel {
     pub fn saving(&self) -> bool {
         self.writes
             .iter()
-            .any(|write| !matches!(write, Write::Form(..)))
+            .any(|write| !matches!(write, Write::Form(..) | Write::Interval(_)))
     }
     fn navigate(&mut self, page: Page) {
         self.page = page;
@@ -639,21 +639,21 @@ pub enum Action {
 
 impl Lab {
     pub(crate) fn ensure_hook(&mut self, cx: &mut App) -> bool {
-        if !self.hook_installed {
+        if !self.hook_requested {
             #[cfg(target_os = "macos")]
             if !crate::platform::macos::accessibility_allowed() {
                 trace::mark(0, "hotkey_unavailable accessibility");
                 self.status(tr("请在「通用」为 VoiceX Lab 开启辅助功能"), cx);
                 return false;
             }
-            self.hook_installed = hotkey::install(self.bus.clone(), self.hotkey.clone(), true);
-            if self.hook_installed && self.auto_hotkeys {
+            self.hook_requested = hotkey::install(self.bus.clone(), self.hotkey.clone(), true);
+            if self.hook_requested && self.auto_hotkeys {
                 self.hotkey.enable(true);
                 trace::mark(0, "exclusive_hotkey true");
                 self.status("", cx);
             }
         }
-        self.hook_installed
+        self.hook_requested
     }
 
     pub fn settings_saved(&mut self, result: Result<Settings, String>, cx: &mut App) {
@@ -748,7 +748,7 @@ impl Lab {
             .is_none_or(|p| p.read.voice_key != settings.read.voice_key);
         self.shell.update(cx, |s, cx| {
             if engine_changed {
-                s.speech_form = None;
+                s.leave_form(Page::Reading);
                 s.inputs.voices = None;
                 s.inputs.voice_language.clear();
                 s.inputs.voice_error = None;
@@ -935,7 +935,9 @@ impl Lab {
                     cx.notify();
                 });
                 if page == Page::About && crate::updates::ENABLED {
-                    let _ = self.bus.try_send(Event::Update(crate::updates::Action::Visit));
+                    let _ = self
+                        .bus
+                        .try_send(Event::Update(crate::updates::Action::Visit));
                 } else if page == Page::Sync {
                     let _ = self.bus.try_send(Event::Sync(crate::sync::Action::Status));
                 } else if page == Page::Input {

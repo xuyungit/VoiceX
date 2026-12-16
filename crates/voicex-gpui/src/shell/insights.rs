@@ -436,8 +436,9 @@ impl Shell {
         let range = RANGES.iter().position(|r| *r == v.range).unwrap();
         let apps = section()
             .child(
-                line().child(title(tr("应用使用分布"))).child(
+                line().flex_wrap().child(title(tr("应用使用分布"))).child(
                     line()
+                        .flex_wrap()
                         .child(self.compact(
                             "range",
                             [tr("今天"), tr("本周"), tr("本月"), tr("全部")],

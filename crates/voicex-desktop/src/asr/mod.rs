@@ -6,6 +6,23 @@
 
 use crate::runtime::spawn;
 use voicex_core::settings::AppSettings;
+
+/// Reuse connections for uploads. Never follow redirects with provider credentials.
+pub fn upload_client() -> reqwest::Client {
+    try_upload_client().expect("ASR HTTP client")
+}
+
+fn try_upload_client() -> Result<reqwest::Client, &'static reqwest::Error> {
+    static CLIENT: std::sync::LazyLock<Result<reqwest::Client, reqwest::Error>> =
+        std::sync::LazyLock::new(|| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .build()
+        });
+    CLIENT.as_ref().cloned()
+}
+
 mod audio_upload;
 pub mod audio_utils;
 pub mod baidu_client;

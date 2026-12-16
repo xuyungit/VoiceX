@@ -221,7 +221,7 @@ impl Shell {
             .iter()
             .find(|(_, active, _)| *active)
             .map(|(name, _, _)| name.clone())
-            .unwrap_or_else(|| tr("选择输入设备").into());
+            .unwrap_or_else(|| tr_format!("请选择", "Select…").into());
         let bus = self.bus.clone();
         dropdown_frame(cx, width, disabled).child(
             dropdown(cx, id, width, name, disabled).dropdown_menu_with_anchor(
@@ -489,17 +489,23 @@ impl Shell {
     ) -> Div {
         let name = tr("最长录音时长");
         let help = tr("达到时长后自动结束录音。选择「不限制」仍需遵守当前识别服务的时长上限。");
-        let row = match timing.provider_limit {
-            Some(minutes) if timing.minutes == 0 || timing.minutes > minutes => setting_status(
-                cx,
-                name,
-                help,
-                status(cx).text_color(cx.theme().warning).child(tr_format!(
+        let limit = timing
+            .provider_limit
+            .filter(|&n| timing.minutes == 0 || timing.minutes > n);
+        let row = if timing.minutes == 0 || limit.is_some() {
+            let mut details = status(cx);
+            if let Some(minutes) = limit {
+                details = details.child(div().text_color(cx.theme().warning).child(tr_format!(
                     "当前模式单次录音最长 {minutes} 分钟，接近上限时会自动停止。",
                     "This mode stops automatically near its {minutes}-minute limit."
-                )),
-            ),
-            _ => setting(cx, name, help, true),
+                )));
+            }
+            if timing.minutes == 0 {
+                details = details.child(tr("整段识别和录后精修会占用更多内存，长录音建议分段。"));
+            }
+            setting_status(cx, name, help, details)
+        } else {
+            setting(cx, name, help, true)
         };
         let mut minutes = vec![0, 1, 5, 10, 30];
         // Keep a previously saved custom duration visible until the user changes it.
@@ -893,7 +899,7 @@ where
         .iter()
         .find(|(_, v, _)| *v == value)
         .map(|(label, _, _)| label.clone())
-        .unwrap_or_default();
+        .unwrap_or_else(|| tr_format!("请选择", "Select…"));
     let shell = cx.entity().downgrade();
     dropdown_frame(cx, width, disabled).child(
         dropdown(cx, id, width, title, disabled).dropdown_menu_with_anchor(
