@@ -47,6 +47,8 @@ pub enum Job {
     Recognize(Turn, Input),
     Save(Box<HistoryRecord>, Option<crate::audio::archive::Pending>),
     Read(crate::reading::Request),
+    Voices(crate::reading::voices::Request, Sender<Job>),
+    VoiceResult(crate::reading::voices::ResultMessage),
     ReadUsage(voicex_core::storage::TtsCounters),
     Style(&'static str),
     SetInput(inputs::Edit, Option<inputs::FormWrites>),
@@ -333,6 +335,7 @@ pub fn worker(
             crate::updates::cleanup(&root);
         }
         let db = open_profile(&root);
+        let mut voices = crate::reading::voices::Catalog::default();
         let mut prefs = db
             .as_ref()
             .map_err(|e| e.to_string())
@@ -651,6 +654,10 @@ pub fn worker(
                     }
                 }
                 Job::Read(request) => request.start(bus.clone(), prefs.as_ref().ok().cloned()),
+                Job::Voices(request, jobs) => {
+                    voices.start(request, &bus, prefs.as_ref().ok(), db.as_ref().ok(), jobs);
+                }
+                Job::VoiceResult(result) => voices.finish(result, &bus, db.as_ref().ok()),
                 Job::ReadUsage(delta) => {
                     if let Ok(db) = &db {
                         match db

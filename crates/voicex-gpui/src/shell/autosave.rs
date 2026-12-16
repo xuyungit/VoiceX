@@ -61,6 +61,15 @@ impl Draft {
 }
 
 impl Shell {
+    pub(crate) fn install_settings(&mut self, settings: Settings) {
+        if self.inputs.replace_settings(settings) {
+            self.voice_pickers = None;
+            if self.inputs.page == Page::Reading {
+                let _ = self.bus.try_send(Event::Inputs(Action::LoadVoices));
+            }
+        }
+    }
+
     pub(crate) fn language_changed(&mut self) {
         // Rebuild localized placeholders only when no draft could be lost.
         for page in [
@@ -127,7 +136,7 @@ impl Shell {
                 self.leave_form(page);
             }
         }
-        self.inputs.settings = Some(settings);
+        self.install_settings(settings);
     }
 
     fn draft_mut(&mut self, page: Page) -> Option<&mut Draft> {
@@ -277,7 +286,7 @@ impl Shell {
                         self.leave_form(other);
                     }
                 }
-                self.inputs.settings = Some(settings);
+                self.install_settings(settings);
                 None
             }
             Err(error) => Some(error),

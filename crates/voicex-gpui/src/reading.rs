@@ -1,6 +1,7 @@
 //! The UI owns the HUD generation. Native selection and backend startup may
 //! dispatch to the main thread, so neither can run on the event loop.
 use crate::i18n::tr;
+pub(crate) mod voices;
 use crate::{
     Event, Lab,
     dictation::Job,
@@ -247,6 +248,7 @@ pub struct Preferences {
     pub summary_unassigned: bool,
     summary: Option<Binding>,
     pub engine: Option<Engine>,
+    pub catalog_scope: Option<tts::catalog::Scope>,
     pub voice_key: String,
     pub seed: voicex_core::settings::SeedTtsModel,
     pub aliyun: String,
@@ -269,7 +271,7 @@ pub struct Preferences {
     pub llm_resolved: bool,
 }
 impl Preferences {
-    // A catalog never needs credentials. System voice enumeration must use
+    // Presets never need credentials. System voice enumeration must use
     // AVSpeech even when the default voice will speak via say.
     pub fn catalog(&self, engine: Engine) -> Arc<dyn TtsBackend> {
         engine.backend(
@@ -303,6 +305,7 @@ impl Preferences {
             summary_unassigned: s.tts_summary_hotkey_config.is_none(),
             summary,
             engine,
+            catalog_scope: tts::catalog::Query::from_settings(s).map(|q| q.scope()),
             region: s.azure_tts_region.clone(),
             seed: s.volc_tts_model,
             aliyun: s.aliyun_tts_model.clone(),

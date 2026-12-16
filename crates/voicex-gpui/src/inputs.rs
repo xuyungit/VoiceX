@@ -625,10 +625,52 @@ impl Panel {
         self.page = page;
         self.request += 1;
         self.devices = None;
-        self.voices = None;
+        if self
+            .settings
+            .as_ref()
+            .is_none_or(|s| s.read.catalog_scope.is_none())
+        {
+            self.voices = None;
+        }
         self.voice_language.clear();
         self.voice_error = None;
         self.loading = None;
+    }
+    pub(crate) fn replace_settings(&mut self, settings: Settings) -> bool {
+        let changed = self.settings.as_ref().is_none_or(|old| {
+            old.read.voice_key != settings.read.voice_key
+                || old.read.catalog_scope != settings.read.catalog_scope
+        });
+        self.settings = Some(settings);
+        if changed {
+            self.request += 1;
+            self.voices = None;
+            self.voice_language.clear();
+            self.voice_error = None;
+            self.loading = None;
+        }
+        changed
+    }
+    fn finish_voices(&mut self, result: Result<Vec<TtsVoice>, String>) -> bool {
+        self.loading = None;
+        match result {
+            Ok(items) => {
+                self.voice_error = None;
+                self.show_voices(items)
+            }
+            Err(msg) => {
+                self.voice_error = Some(msg);
+                false
+            }
+        }
+    }
+
+    fn show_voices(&mut self, items: Vec<TtsVoice>) -> bool {
+        if self.voices.as_ref() == Some(&items) {
+            return false;
+        }
+        self.voices = Some(items);
+        true
     }
     fn accepts(&self, page: Page, request: u64) -> bool {
         self.page == page && self.request == request
@@ -663,7 +705,9 @@ pub enum Action {
     Capture(Shortcut),
     ResolveShortcut(u64, Decision),
     PreviewVoice,
+    LoadVoices,
     RefreshVoices,
+    CachedVoices(u64, Engine, Vec<TtsVoice>),
     Voices(u64, Engine, Result<Vec<TtsVoice>, String>),
     Timeout(u64),
     Save(Edit),
@@ -722,7 +766,7 @@ impl Lab {
             self.shell.update(cx, |s, cx| {
                 // Rebuild from the committed selection, never from a shifted row index.
                 s.polish_form = None;
-                s.inputs.settings = Some(settings);
+                s.install_settings(settings);
                 cx.notify();
             });
             return;
@@ -786,19 +830,11 @@ impl Lab {
         self.shell.update(cx, |s, cx| {
             if engine_changed {
                 s.leave_form(Page::Reading);
-                s.inputs.voices = None;
-                s.inputs.voice_language.clear();
-                s.inputs.voice_error = None;
-                s.inputs.loading = None;
-                s.inputs.request += 1;
             }
             s.voice_pickers = None;
-            s.inputs.settings = Some(settings);
+            s.install_settings(settings);
             cx.notify();
         });
-        if engine_changed {
-            self.load_voices(cx);
-        }
         if saving.is_none() {
             self.general_action(crate::general::Action::Check, cx);
         }
@@ -933,15 +969,17 @@ impl Lab {
         });
     }
 
-    fn load_voices(&self, cx: &mut App) {
+    fn load_voices(&self, force: bool, cx: &mut App) {
         let pane = &self.shell.read(cx).inputs;
         if pane.page != Page::Reading || pane.loading.is_some() {
             return;
         }
-        let Some(engine) = pane.settings.as_ref().and_then(|p| p.read.engine) else {
+        let Some(read) = pane.settings.as_ref().map(|p| &p.read) else {
             return;
         };
-        let catalog = pane.settings.as_ref().unwrap().read.catalog(engine);
+        let Some(engine) = read.engine else { return };
+        let catalog = (engine != Engine::Edge).then(|| read.catalog(engine));
+        let scope = read.catalog_scope;
         let request = self.shell.update(cx, |s, cx| {
             s.inputs.request += 1;
             s.inputs.loading = Some(engine);
@@ -950,6 +988,48 @@ impl Lab {
             s.inputs.request
         });
         let bus = self.bus.clone();
+        let fail = || {
+            let _ = bus.try_send(Event::Inputs(Action::Voices(
+                request,
+                engine,
+                Err(tr("无法加载音色列表，请刷新重试").into()),
+            )));
+        };
+        if let Some(scope) = scope {
+            // Edge has no local list. Calling its backend synchronously would
+            // block the UI on the network before the cache is even checked.
+            let presets = match catalog.map(|backend| backend.list_voices()) {
+                None => Vec::new(),
+                Some(Ok(items)) => items,
+                Some(Err(_)) => return fail(),
+            };
+            if !presets.is_empty() {
+                self.shell.update(cx, |s, cx| {
+                    if s.inputs.voices.is_none() {
+                        s.inputs.voices = Some(presets.clone());
+                        s.voice_pickers = None;
+                        cx.notify();
+                    }
+                });
+            }
+            let Some(jobs) = &self.jobs else {
+                return fail();
+            };
+            let lookup = crate::reading::voices::Request {
+                id: request,
+                engine,
+                scope,
+                force,
+                presets,
+            };
+            if jobs.send(Job::Voices(lookup, jobs.clone())).is_err() {
+                fail();
+            }
+            return;
+        }
+        let Some(catalog) = catalog else {
+            return fail();
+        };
         std::thread::spawn(move || {
             let result = catalog
                 .list_voices()
@@ -1016,7 +1096,7 @@ impl Lab {
                     self.refresh_devices(cx);
                     crate::audio::output_mute::refresh();
                 } else if page == Page::Reading {
-                    self.load_voices(cx);
+                    self.load_voices(false, cx);
                 } else if page == Page::General {
                     self.general_action(crate::general::Action::Refresh, cx);
                 }
@@ -1030,16 +1110,24 @@ impl Lab {
             }
             Blur => self.leave_controls(cx)?,
             PreviewVoice if idle && pane.page == Page::Reading => self.preview_voice(cx)?,
-            RefreshVoices if idle => self.load_voices(cx),
+            LoadVoices => self.load_voices(false, cx),
+            RefreshVoices => self.load_voices(true, cx),
+            CachedVoices(request, engine, items)
+                if pane.accepts(Page::Reading, request) && pane.loading == Some(engine) =>
+            {
+                self.shell.update(cx, |s, cx| {
+                    if s.inputs.show_voices(items) {
+                        s.voice_pickers = None;
+                        cx.notify();
+                    }
+                });
+            }
             Voices(request, engine, result)
                 if pane.accepts(Page::Reading, request) && pane.loading == Some(engine) =>
             {
                 self.shell.update(cx, |s, cx| {
-                    s.inputs.loading = None;
-                    s.voice_pickers = None;
-                    match result {
-                        Ok(items) => s.inputs.voices = Some(items),
-                        Err(msg) => s.inputs.voice_error = Some(msg),
+                    if s.inputs.finish_voices(result) {
+                        s.voice_pickers = None;
                     }
                     cx.notify();
                 });
@@ -1286,6 +1374,63 @@ mod tests {
         assert_eq!(super::double_tap_ms("249", 400), 250);
         assert_eq!(super::double_tap_ms("430", 400), 430);
         assert_eq!(super::double_tap_ms("999", 400), 700);
+    }
+
+    #[test]
+    fn failed_refresh_retains_the_previous_list_but_allows_retry() {
+        let s = AppSettings {
+            tts_provider_type: "azure".into(),
+            azure_tts_api_key: "saved".into(),
+            ..Default::default()
+        };
+        let mut panel = Panel::default();
+        panel.replace_settings(Settings::try_from(&s).unwrap());
+        panel.navigate(Page::Reading);
+        panel.finish_voices(Ok(vec![TtsVoice {
+            id: "one".into(),
+            name: "One".into(),
+            language: "en-US".into(),
+        }]));
+        panel.navigate(Page::General);
+        panel.navigate(Page::Reading);
+        assert!(panel.voices.is_some());
+        panel.finish_voices(Err("offline".into()));
+        assert!(panel.loading.is_none());
+        assert_eq!(panel.voice_error.as_deref(), Some("offline"));
+        assert_eq!(panel.voices.unwrap()[0].id, "one");
+    }
+
+    #[test]
+    fn only_the_same_voice_account_region_and_model_keep_results() {
+        let mut settings = AppSettings {
+            tts_provider_type: "azure".into(),
+            azure_tts_api_key: "first".into(),
+            azure_tts_region: "eastus".into(),
+            ..Default::default()
+        };
+        let mut panel = Panel::default();
+        panel.navigate(Page::Reading);
+        let mut change = |s: &AppSettings| {
+            let request = panel.request;
+            panel.voices = Some(vec![]);
+            assert!(panel.replace_settings(Settings::try_from(s).unwrap()));
+            assert!(panel.voices.is_none() && !panel.accepts(Page::Reading, request));
+        };
+        change(&settings);
+        settings.azure_tts_api_key = "second".into();
+        change(&settings);
+        settings.azure_tts_region = "eastasia".into();
+        change(&settings);
+        settings.tts_provider_type = "aliyun".into();
+        settings.aliyun_tts_api_key = "key".into();
+        settings.aliyun_tts_model = crate::tts::aliyun::MODEL_COSYVOICE.into();
+        change(&settings);
+        settings.aliyun_tts_model = crate::tts::aliyun::MODEL_COSYVOICE_V35.into();
+        change(&settings);
+        settings.aliyun_tts_api_key.clear();
+        change(&settings);
+        settings.aliyun_tts_voice_cosy_voice_v35 = "manual".into();
+        assert!(!panel.replace_settings(Settings::try_from(&settings).unwrap()));
     }
 
     #[test]
