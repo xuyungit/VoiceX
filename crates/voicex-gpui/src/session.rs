@@ -241,10 +241,8 @@ mod tests {
             durations: Vec<(u32, u32)>,
             settings: Vec<AppSettings>,
         }
-        let cases: Vec<Cases> = serde_json::from_str(include_str!(
-            "../../../src/shared/recordingLimits.spec.json"
-        ))
-        .unwrap();
+        let cases: Vec<Cases> =
+            serde_json::from_str(include_str!("../fixtures/recording_limits.json")).unwrap();
         assert_eq!(Timing::from(&AppSettings::default()).seconds, 300);
         for group in cases {
             for mut settings in group.settings {

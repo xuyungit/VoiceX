@@ -250,7 +250,7 @@ Choose an engine and model and adjust its parameters on the **ASR** page; each p
 
 ### Built-in ASR model presets
 
-The table lists the selectable presets in the [VoiceX model catalog](src/shared/asrModels.json) by recognition mode.
+The table lists the selectable presets in the [VoiceX model catalog](assets/config/asr/models.json) by recognition mode.
 
 | Engine | Recognition mode | Default model | Other presets |
 |---|---|---|---|

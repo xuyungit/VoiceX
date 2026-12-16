@@ -200,7 +200,7 @@ fn coverage_includes_every_online_service_and_selectable_model() {
         assert!(all.iter().any(|(key, _)| key.starts_with(prefix)));
     }
     let catalog: serde_json::Value =
-        serde_json::from_str(include_str!("../../../src/shared/asrModels.json")).unwrap();
+        serde_json::from_str(include_str!("../../../assets/config/asr/models.json")).unwrap();
     for model in catalog["models"].as_array().unwrap() {
         let provider = match model["provider"].as_str().unwrap() {
             "gemini-live" => "gemini",

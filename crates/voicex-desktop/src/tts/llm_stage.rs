@@ -97,15 +97,11 @@ mod tests {
     #[test]
     fn every_listed_language_has_a_distinct_code_and_name() {
         let mut codes: Vec<&str> = LANGUAGES.iter().map(|(code, _)| *code).collect();
-        let options: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../src/shared/readingOptions.json"))
-                .unwrap();
-        let picker = options["languages"].as_array().unwrap();
-        assert!(
-            codes
-                .iter()
-                .copied()
-                .eq(picker.iter().map(|row| row[0].as_str().unwrap()))
+        assert_eq!(
+            codes,
+            [
+                "zh-CN", "zh-TW", "en", "ja", "ko", "fr", "de", "es", "ru", "pt"
+            ]
         );
         codes.sort_unstable();
         codes.dedup();
@@ -123,10 +119,11 @@ mod tests {
     }
 
     #[test]
-    fn fresh_settings_match_the_frontend_reset_prompts() {
-        let defaults: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../src/shared/defaultPrompts.json"))
-                .unwrap();
+    fn fresh_settings_match_the_bundled_reset_prompts() {
+        let defaults: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../assets/config/llm/default_prompts.json"
+        ))
+        .unwrap();
         let settings = voicex_core::settings::AppSettings::default();
         assert_eq!(defaults["assistant"]["zh"], settings.llm_prompt_template);
         assert_eq!(
@@ -145,7 +142,7 @@ mod tests {
 
     #[test]
     fn error_codes_match_what_the_hud_maps() {
-        // `hud.ts` maps these literally.
+        // The HUD resolves these exact error codes.
         assert_eq!(LlmStageError::NotConfigured.code(), "llm_not_configured");
         assert_eq!(
             LlmStageError::TooLong {

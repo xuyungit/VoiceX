@@ -2,11 +2,9 @@
 //!
 //! # The key code space
 //!
-//! `key_code` is VoiceX's own numbering, not a platform keycode. The hook
-//! produces it from rdev keys on every platform (`key_code_from_key` in
-//! `manager.rs`), storage persists it ("keyCode|modifiers|usesFn"), and
-//! `src/utils/hotkey.ts` and `scripts/tts/hotkey_env.py` read it back. The
-//! ranges are disjoint, and the first two are frozen by stored settings:
+//! `key_code` uses VoiceX numbering across platforms. Settings persist it as
+//! `keyCode|modifiers|usesFn`. The ranges are disjoint, and the first two
+//! are frozen by stored settings:
 //!
 //! - special keys: their macOS virtual keycode — Return 36, Tab 48, Space 49,
 //!   Delete 51, Escape 53, the modifier keys 54..=62, Fn 63;
@@ -32,8 +30,10 @@ pub const MAC_KEY_TAG: u32 = 0x10000;
 fn mac_key_name(native: u32) -> Option<String> {
     use std::{collections::HashMap, sync::LazyLock};
     static NAMES: LazyLock<HashMap<u32, String>> = LazyLock::new(|| {
-        serde_json::from_str(include_str!("../../../../src/shared/macHotkeyNames.json"))
-            .expect("invalid macOS hotkey names")
+        serde_json::from_str(include_str!(
+            "../../../../assets/config/mac_hotkey_names.json"
+        ))
+        .expect("invalid macOS hotkey names")
     });
     NAMES.get(&native).cloned()
 }
@@ -337,9 +337,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_dictation_hotkey_matches_the_frontend_constant() {
-        // DEFAULT_DICTATION_HOTKEY in src/utils/hotkey.ts shows this as the
-        // active hotkey when none is saved; keep the two in step.
+    fn platform_and_legacy_dictation_defaults_are_stable() {
         let expected = if cfg!(target_os = "macos") {
             "54|0|0"
         } else {
@@ -386,7 +384,7 @@ mod tests {
             "on Windows the reading keys share the dictation default's chord"
         );
         // The stored forms the settings page falls back to when nothing is
-        // stored (`DEFAULT_*_HOTKEY` in ReadingSettings.vue).
+        // stored.
         let windows = reading_default_modifiers(true);
         assert_eq!(
             HotkeyConfiguration::new('R' as u32, windows, false).to_storage(),

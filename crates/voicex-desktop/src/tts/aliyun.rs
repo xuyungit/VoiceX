@@ -75,7 +75,6 @@ pub fn default_model() -> &'static str {
     // 12.5 per second, instead of per input character — measured 2026-09-23,
     // docs/qwen-audio-3.1-research-2026-09-23.md). 3.0 keeps the ~600 "basic"
     // voices 3.1 does not have; Qwen3 remains the pick for its dialect voices.
-    // Keep the frontend store default (settings.ts) in step with this.
     MODEL_QWEN_AUDIO_31
 }
 
@@ -991,38 +990,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn settings_picker_matches_the_native_model_and_voice_fields() {
+    fn each_model_preserves_its_voice_setting_and_instruction_support() {
         use crate::tts::AppSettings;
         use crate::tts::voice::{
             PROVIDER_ALIYUN, provider_voice_slot, translate_voice_key, voice_request,
         };
 
-        let options: Value =
-            serde_json::from_str(include_str!("../../../../src/shared/readingOptions.json"))
-                .unwrap();
-        let models = options["aliyunModels"].as_object().unwrap();
+        let models = [
+            (MODEL_QWEN3, "aliyunTtsVoiceQwen3", false),
+            (MODEL_QWEN_AUDIO, "aliyunTtsVoiceQwenAudio", true),
+            (MODEL_QWEN_AUDIO_31, "aliyunTtsVoiceQwenAudio31", true),
+            (MODEL_COSYVOICE, "aliyunTtsVoiceCosyVoice", false),
+            (MODEL_COSYVOICE_V35, "aliyunTtsVoiceCosyVoiceV35", true),
+        ];
         assert_eq!(models.len(), SPECS.len());
         let mut settings = AppSettings {
             tts_provider_type: PROVIDER_ALIYUN.into(),
             ..AppSettings::default()
         };
-        for spec in &SPECS {
-            let option = &models[spec.id];
-            assert_eq!(option["instruction"], spec.accepts_instruction);
-            settings.aliyun_tts_model = spec.id.to_string();
-            *provider_voice_slot(&mut settings) = format!("voice-{}", spec.id);
-            let key = option["voice"].as_str().unwrap();
+        for (id, key, instruction) in models {
+            assert_eq!(supports_instruction(id), instruction);
+            settings.aliyun_tts_model = id.into();
+            *provider_voice_slot(&mut settings) = format!("voice-{id}");
             assert_eq!(
                 serde_json::to_value(&settings).unwrap()[key],
-                format!("voice-{}", spec.id)
+                format!("voice-{id}")
             );
-            assert_eq!(
-                translate_voice_key(&settings),
-                format!("aliyun:{}", spec.id)
-            );
+            assert_eq!(translate_voice_key(&settings), format!("aliyun:{id}"));
         }
-        for id in models.keys() {
-            settings.aliyun_tts_model = id.clone();
+        for spec in &SPECS {
+            let id = spec.id;
+            settings.aliyun_tts_model = id.into();
             assert_eq!(
                 voice_request(&settings, String::new()).voice,
                 Some(format!("voice-{id}"))

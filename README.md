@@ -250,7 +250,7 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save
 
 ### 内置 ASR 模型预设
 
-下表按识别模式列出 [VoiceX 模型目录](src/shared/asrModels.json) 中的可选预设。
+下表按识别模式列出 [VoiceX 模型目录](assets/config/asr/models.json) 中的可选预设。
 
 | 引擎 | 识别模式 | 默认模型 | 其他可选模型 |
 |---|---|---|---|

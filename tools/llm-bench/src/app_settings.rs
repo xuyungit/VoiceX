@@ -15,7 +15,7 @@ pub struct AppPrompt {
     pub history_context: bool,
 }
 
-/// `VOICEX_DB`, or `voicex.db` in the app's data directory (Tauri `app_data_dir` for `com.voicex.app`).
+/// `VOICEX_DB`, or `voicex.db` in the app's data directory (profile for `com.voicex.app`).
 pub fn default_db() -> Result<PathBuf, String> {
     if let Ok(path) = std::env::var("VOICEX_DB") {
         return Ok(PathBuf::from(path));

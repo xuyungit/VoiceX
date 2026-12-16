@@ -436,7 +436,7 @@ mod tests {
             let judge = Judge {
                 name: "judge".into(),
                 backend,
-                http: Client::new(),
+                http: Client::builder().no_proxy().build().unwrap(),
                 url: backend.endpoint(""),
                 api_key: String::new(),
                 model: "model".into(),

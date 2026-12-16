@@ -126,7 +126,7 @@ fn sha256(file: &Path) -> Result<String> {
 fn stage_qwen(cache: &Path, dst: &Path, official: bool) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let models: serde_json::Value =
-        serde_json::from_str(include_str!("../../../src/shared/localAsrModels.json"))?;
+        serde_json::from_str(include_str!("../../../assets/config/asr/qwen_local.json"))?;
     let engine = &models["engine"];
     let exe = cache.join("qwen-asr");
     if !exe.exists() || sha256(&exe)? != engine["executableSha256"] {

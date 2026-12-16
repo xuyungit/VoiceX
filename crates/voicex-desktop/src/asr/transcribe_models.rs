@@ -34,7 +34,7 @@ pub struct ModelSpec {
 pub fn catalog() -> &'static Catalog {
     CATALOG.get_or_init(|| {
         serde_json::from_str(include_str!(
-            "../../../../src/shared/transcribeAsrModels.json"
+            "../../../../assets/config/asr/transcribe_cpp.json"
         ))
         .expect("bundled transcribe.cpp model catalog")
     })

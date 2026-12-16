@@ -22,7 +22,7 @@ struct ModelDefaults {
 fn model_defaults() -> &'static ModelDefaults {
     static DEFAULTS: OnceLock<ModelDefaults> = OnceLock::new();
     DEFAULTS.get_or_init(|| {
-        serde_json::from_str(include_str!("../../../../src/shared/llmModels.json"))
+        serde_json::from_str(include_str!("../../../../assets/config/llm/models.json"))
             .expect("bundled LLM model defaults must be valid")
     })
 }

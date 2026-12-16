@@ -77,7 +77,7 @@ static MODEL: LazyLock<Model> = LazyLock::new(|| {
         models: Vec<Model>,
     }
     let catalog: Catalog = serde_json::from_str(include_str!(
-        "../../../../src/shared/transcribeAsrModels.json"
+        "../../../../assets/config/asr/transcribe_cpp.json"
     ))
     .expect("local ASR catalog");
     catalog

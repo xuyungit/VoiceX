@@ -3,7 +3,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use minisign::{KeyAlgorithm, KeyPair, PublicKey, SecretKeyBox};
 use serde_json::{Value, json};
 
-const PUBLIC_KEY: &str = include_str!("../../../src/shared/updater.pub");
+const PUBLIC_KEY: &str = include_str!("../../../assets/updater.pub");
 pub const REPO: &str = "xuyungit/VoiceX";
 
 fn decode(value: &str) -> Result<String> {

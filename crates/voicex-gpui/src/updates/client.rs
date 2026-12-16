@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PUBLIC_KEY: &str = include_str!("../../../../src/shared/updater.pub");
+const PUBLIC_KEY: &str = include_str!("../../../../assets/updater.pub");
 const TOKEN: &str = "x-voicex-install-token";
 const MAX_METADATA: usize = 2 * 1024 * 1024;
 pub(super) const MAX_PACKAGE: usize = 512 * 1024 * 1024;

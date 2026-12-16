@@ -8,7 +8,7 @@ struct DictionaryPolicy {
 static DICTIONARY_POLICIES: std::sync::LazyLock<
     std::collections::BTreeMap<String, DictionaryPolicy>,
 > = std::sync::LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../../../src/shared/asrDictionary.json"))
+    serde_json::from_str(include_str!("../../../../assets/config/asr/dictionary.json"))
         .expect("valid shared ASR dictionary policies")
 });
 

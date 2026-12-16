@@ -51,7 +51,7 @@ fn sources() -> Result<(notify::RecommendedWatcher, Receiver<()>)> {
     // Watch parent directories so editors can replace files by rename.
     // Never recurse into target, logs, test output or the rest of the repo.
     use RecursiveMode::{NonRecursive, Recursive};
-    for root in [".", ".cargo"] {
+    for root in [".", ".cargo", "assets"] {
         watcher.watch(Path::new(root), NonRecursive)?;
     }
     for root in CRATES {
@@ -60,7 +60,7 @@ fn sources() -> Result<(notify::RecommendedWatcher, Receiver<()>)> {
         watcher.watch(&dir.join("src"), Recursive)?;
     }
     for root in [
-        "src/shared",
+        "assets/config",
         "crates/voicex-desktop/icons",
         "crates/voicex-desktop/proto",
     ] {
@@ -150,6 +150,8 @@ fn source_filter_ignores_editor_artifacts_and_notes() {
         "src/main.rs",
         "Cargo.lock",
         "Cargo.toml",
+        "assets/config/asr/models.json",
+        "assets/updater.pub",
         "voice_locales.json",
         "speech.proto",
     ] {

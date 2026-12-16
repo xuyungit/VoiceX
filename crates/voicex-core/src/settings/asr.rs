@@ -66,7 +66,7 @@ impl Model {
 fn catalog() -> &'static Catalog {
     static CATALOG: OnceLock<Catalog> = OnceLock::new();
     CATALOG.get_or_init(|| {
-        serde_json::from_str(include_str!("../../../../src/shared/asrModels.json"))
+        serde_json::from_str(include_str!("../../../../assets/config/asr/models.json"))
             .expect("bundled ASR model catalog must be valid")
     })
 }
@@ -99,7 +99,7 @@ pub fn qwen_audio_protocol(id: &str) -> Option<QwenAudioProtocol> {
     })
 }
 
-/// Use the same history label for native and Tauri sessions.
+/// Keep model labels stable across stored history records.
 pub fn qwen_batch_history_model(realtime: Option<&str>, batch: &str) -> String {
     match realtime {
         Some(model) => format!("Qwen / {model} + batch refine({batch})"),

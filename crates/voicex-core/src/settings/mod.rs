@@ -13,8 +13,10 @@ use std::{
 };
 pub(crate) static DEFAULT_PROMPTS: LazyLock<BTreeMap<String, BTreeMap<String, String>>> =
     LazyLock::new(|| {
-        serde_json::from_str(include_str!("../../../../src/shared/defaultPrompts.json"))
-            .expect("bundled prompts")
+        serde_json::from_str(include_str!(
+            "../../../../assets/config/llm/default_prompts.json"
+        ))
+        .expect("bundled prompts")
     });
 
 pub fn is_builtin_prompt(key: &str, value: &str) -> bool {
@@ -35,7 +37,7 @@ pub fn default_prompt(key: &str, ui_language: &str) -> &'static str {
 }
 
 impl AppSettings {
-    /// Follow the original sidebar. Never translate user-edited prompts.
+    /// Never translate user-edited prompts.
     pub fn localize_default_prompts(&mut self) {
         for (key, value) in [
             ("assistant", &mut self.llm_prompt_template),
@@ -86,8 +88,10 @@ struct ReadingLimits {
     default_summary_max_chars: usize,
 }
 static LIMITS: LazyLock<ReadingLimits> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../../../src/shared/readingLimits.json"))
-        .expect("reading limits")
+    serde_json::from_str(include_str!(
+        "../../../../assets/config/reading/limits.json"
+    ))
+    .expect("reading limits")
 });
 
 fn first_local_model(catalog: &str) -> String {
@@ -347,8 +351,7 @@ pub struct AppSettings {
     /// no translation). Off by default: it adds a round trip before speech.
     pub tts_preprocess_enabled: bool,
     pub tts_preprocess_prompt_template: String,
-    /// Captions during a read. Persisted from M1 on; the HUD acts on it from
-    /// M3 (translate-read requirements, docs/).
+    /// Show captions during reading.
     pub tts_captions_enabled: bool,
 
     // TTS Provider: macOS system voice
@@ -391,14 +394,14 @@ pub struct AppSettings {
     /// `qwen-audio-3.1-tts-flash` rejects every 3.0 id, so it gets its own.
     /// Serializes as `aliyunTtsVoiceQwenAudio31`.
     pub aliyun_tts_voice_qwen_audio31: String,
-    /// Underscore before `voice` so serde camelCase matches the frontend key
+    /// Underscore before `voice` so serde camelCase matches the persisted key
     /// `aliyunTtsVoiceCosyVoice`. `cosyvoice` as one word serializes as
     /// `Cosyvoice` and the picker writes a field the backend never reads —
     /// every request then falls back to the default speaker.
     pub aliyun_tts_voice_cosy_voice: String,
     /// Designed or cloned voice id for `cosyvoice-v3.5-flash`. Same serde
     /// spelling trap as the v3 field: `cosy_voice_v35` keeps the `V` capital
-    /// so the frontend key is `aliyunTtsVoiceCosyVoiceV35`.
+    /// so the persisted key is `aliyunTtsVoiceCosyVoiceV35`.
     pub aliyun_tts_voice_cosy_voice_v35: String,
     /// Natural-language style instruction, sent to the models that accept one
     /// (Qwen-Audio 3.x, CosyVoice v3.5). Empty sends none.
@@ -454,8 +457,7 @@ pub struct AppSettings {
     pub mute_output_while_recording: bool,
     pub text_injection_mode: String, // "pasteboard" or "typing"
     pub text_injection_overrides: Vec<TextInjectionAppOverride>,
-    /// Overlay see-through. macOS uses `NSWindow::setAlphaValue`; Windows
-    /// uses CSS alpha on a composition-transparent WebView2 window.
+    /// Enable HUD transparency.
     pub hud_transparent: bool,
 
     // Retention
@@ -512,11 +514,13 @@ pub struct ReplacementRule {
 impl Default for AppSettings {
     fn default() -> Self {
         static QWEN: LazyLock<String> = LazyLock::new(|| {
-            first_local_model(include_str!("../../../../src/shared/localAsrModels.json"))
+            first_local_model(include_str!(
+                "../../../../assets/config/asr/qwen_local.json"
+            ))
         });
         static TRANSCRIBE: LazyLock<String> = LazyLock::new(|| {
             first_local_model(include_str!(
-                "../../../../src/shared/transcribeAsrModels.json"
+                "../../../../assets/config/asr/transcribe_cpp.json"
             ))
         });
         Self {

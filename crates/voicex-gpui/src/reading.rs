@@ -412,10 +412,10 @@ impl Preferences {
     }
 }
 
-/// The Vue HUD and GPUI resolve the same stable codes.
+/// Resolve stable reading error codes to HUD messages.
 fn error_message(kind: ReadKind, err: &ReadError) -> String {
     static MESSAGES: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
-        serde_json::from_str(include_str!("../../../src/shared/readingErrors.json"))
+        serde_json::from_str(include_str!("../../../assets/config/reading/errors.json"))
             .expect("bundled reading messages")
     });
     let messages = &MESSAGES[crate::i18n::locale()];

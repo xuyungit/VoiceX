@@ -33,8 +33,10 @@ struct Language {
 }
 
 static PROMPTS: LazyLock<Prompts> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../../../src/shared/summaryReading.json"))
-        .expect("bundled summary prompts must be valid")
+    serde_json::from_str(include_str!(
+        "../../../../assets/config/reading/summary_prompts.json"
+    ))
+    .expect("bundled summary prompts must be valid")
 });
 
 fn language(ui_language: &str) -> &'static Language {

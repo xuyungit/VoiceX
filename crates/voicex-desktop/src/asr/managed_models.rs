@@ -30,8 +30,10 @@ pub struct ModelSpec {
 
 pub fn catalog() -> &'static Catalog {
     CATALOG.get_or_init(|| {
-        serde_json::from_str(include_str!("../../../../src/shared/localAsrModels.json"))
-            .expect("bundled model catalog")
+        serde_json::from_str(include_str!(
+            "../../../../assets/config/asr/qwen_local.json"
+        ))
+        .expect("bundled model catalog")
     })
 }
 
@@ -46,7 +48,7 @@ pub fn supported() -> bool {
 pub fn recognition_error_message(error: &str) -> String {
     match error {
         "unsupported_platform" => "本地识别仅支持 Apple Silicon Mac，请选择其他识别服务。 / Local recognition requires an Apple Silicon Mac; select another provider.".into(),
-        "bundled_engine_missing" if cfg!(debug_assertions) => "开发引擎缺失，请用 pnpm tauri dev 重新启动。 / The development engine is missing; restart with pnpm tauri dev.".into(),
+        "bundled_engine_missing" if cfg!(debug_assertions) => "开发引擎缺失，请用 cargo xtask dev 重新启动。 / The development engine is missing; restart with cargo xtask dev.".into(),
         "bundled_engine_missing" => "内置识别引擎缺失，请重新安装完整的 VoiceX。 / The bundled engine is missing; reinstall the complete VoiceX app.".into(),
         "model_in_use" => "本地模型正在切换，请稍后重试。 / The local model is being replaced; try again shortly.".into(),
         "model_not_installed" => "本地模型尚未安装，请在 ASR 设置中下载模型。 / Download the local model in ASR settings.".into(),

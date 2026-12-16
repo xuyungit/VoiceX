@@ -1,8 +1,8 @@
 use std::{sync::OnceLock, time::Duration};
 
-use super::llm::{LLMClient, LLMConfig, LLMError, correction_timeout_for_text};
+use super::llm::{correction_timeout_for_text, LLMClient, LLMConfig, LLMError};
 
-use super::{CancelToken, log_event};
+use super::{log_event, CancelToken};
 
 /// Shared with the settings UI. Zero means unlimited for all reading modes.
 #[derive(serde::Deserialize)]
@@ -23,7 +23,7 @@ impl ReadingLimits {
 pub fn reading_limits() -> &'static ReadingLimits {
     static LIMITS: OnceLock<ReadingLimits> = OnceLock::new();
     LIMITS.get_or_init(|| {
-        serde_json::from_str(include_str!("../../../../src/shared/readingLimits.json"))
+        serde_json::from_str(include_str!("../../../../assets/config/reading/limits.json"))
             .expect("bundled reading limits must be valid")
     })
 }
@@ -39,10 +39,7 @@ pub const TARGET_PLACEHOLDER: &str = "{{TARGET_LANGUAGE}}";
 /// The languages the settings page offers, paired with the name the prompt
 /// receives. English name plus native name, so the model recognises the
 /// language whichever way its training labelled it and so a user reading the
-/// prompt sees both. `src/views/ReadingSettings.vue` lists the same codes with
-/// localised labels; a code added here without a label there is a picker
-/// entry that cannot be chosen, and the reverse is a stored value the prompt
-/// cannot name.
+/// prompt sees both.
 pub const LANGUAGES: &[(&str, &str)] = &[
     ("zh-CN", "Simplified Chinese (简体中文)"),
     ("zh-TW", "Traditional Chinese (繁體中文)"),
