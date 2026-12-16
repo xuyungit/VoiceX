@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.24.0] - 2026-12-16
+
+### Changed
+
+- **Lower CPU and memory use with GPUI.** VoiceX now renders its desktop interface and overlays natively in Rust with GPUI, replacing Tauri and WebView. In our tests on one Mac and one Windows PC, **average CPU and memory use each fell by more than 50%** during both live dictation and reading aloud. Live dictation used about 59% less CPU on both machines.
+
+  We compared the first 40 seconds of each task on the same device using 0.23.1 and GPUI build `28fc637`. Measurements included WebView helper processes. Memory means physical footprint on macOS and private committed memory on Windows. Results vary with hardware, workload and cached models.
+
+- Preview the Classic and Enhanced overlays under **General → Overlay** without recording or typing into another app. The Enhanced waveform shows your microphone level and turns gold during translation.
+- With **Include recent input history** enabled, VoiceX asks the correction model to use earlier text to resolve names and homophones while avoiding earlier headings, prefixes, suffixes and formatting.
+- Fetch available Azure voices for your region and custom Alibaba Cloud voices for the selected model. VoiceX caches these lists and the Edge voice list for 24 hours across restarts. You can still select a cached voice during background refreshes.
+- VoiceX warns about detectable conflicts with system or registered shortcuts when you set a hotkey. Dictation defaults to F8 if no hotkey is saved.
+- Optimized release builds and installer compression on macOS and Windows to reduce download size.
+
+### Fixed
+
+- Type long, multi-paragraph text in supported local macOS apps without sending a Return keystroke for each line break. On Windows, retry clipboard reads when another app is still preparing the data and wait for clipboard readers before pasting.
+- Resample speech to match the active output device, improving playback compatibility across headphones and speakers.
+- Keep verified updates available for offline installation when the next release is still waiting for a package for this platform.
+
 ## [0.23.1] - 2026-12-14
 
 ### Fixed

@@ -20,7 +20,7 @@ These screenshots show the native macOS app. The first image uses real dictation
 
 ## Highlights
 
-- **Cross-platform** — macOS and Windows, with the interface, HUD, and tray menu in English and Chinese, and light, dark, or system appearance.
+- **Native desktop UI** — Built with Rust and GPUI for macOS and Windows. The interface, HUD and tray menu support English and Chinese. Choose light, dark or system appearance.
 - **More than a dozen speech recognition engines** — switch between cloud and local engines to balance accuracy, latency, language coverage, and privacy.
 - **One hotkey, three gestures** — tap for hands-free dictation, hold for push-to-talk, double-tap to translate.
 - **Two HUD styles** — Enhanced shows a waveform and Classic uses a strip of light to indicate volume. In a live transcript, white words are confirmed and gray words may still change.
@@ -36,7 +36,7 @@ Download the latest version from [GitHub Releases](https://github.com/xuyungit/V
 
 **macOS (Apple Silicon)**
 
-1. Open `VoiceX_x.y.z_aarch64.dmg` and drag VoiceX into Applications. VoiceX must run from `/Applications`; it will not start from anywhere else.
+1. Open `VoiceX_x.y.z_aarch64.dmg`, drag VoiceX into Applications and launch it from there.
 2. The app is signed with a local certificate and not notarized by Apple, so macOS blocks the first launch. Click **Open Anyway** under **System Settings → Privacy & Security**, or run:
 
    ```bash
@@ -49,7 +49,9 @@ Run `VoiceX_x.y.z_x64-setup.exe`. If SmartScreen warns about an unrecognized app
 
 **In-app updates**
 
-Official builds can check for and install updates from About or the tray menu. Updates prefer the download mirror and verify package signatures. Installation checks that dictation, reading and history processing have finished. Bundled local recognition engines update with the app; downloaded models are kept.
+Check for updates in About or the tray menu. Official builds try the download mirror first. Once VoiceX has verified the package signature, you can install the update offline. Installation checks that dictation, reading and history processing have finished. Bundled local recognition engines update with the app. Downloaded models are kept.
+
+When upgrading from 0.23.1, the GPUI app uses your existing settings, history and recording folder. Quit the old app before opening the new one. If you never set a recording hotkey, check **Input → Hotkeys**. VoiceX uses **F8** when no shortcut is saved.
 
 ## First launch
 
@@ -389,7 +391,7 @@ On the **Hotwords** page, type a term and press Enter to add it. Click × next t
 
 - Browse every dictation by date: click a row to view details, replay audio, copy, and compare the original recognition with the LLM-corrected text.
 - Search all history stored on this device, including source text, output, and your edits. Space-separated keywords must all match; English matching is case-insensitive. Filter by dictation, translated dictation, translate-and-read, failed recognition, or target app. Matches are highlighted and the usual record actions remain available.
-- Edit the final text directly; edited entries are marked "Edited" and copying uses your edit. Edits stay on this device.
+- Edit the final text directly. VoiceX marks the entry as "Edited" and copies your edit. To share edits across devices, turn on both **Also sync dictation history** and **Sync edited versions** in **Sync**.
 - Turn on **Track edits after dictation** under Input to briefly watch for your follow-up edits in supported apps and compare both versions under **History → Edits** (off by default).
 - Translate an entry into English and copy the translation.
 - Re-transcribe any recording with another engine to compare results, or type the result into the current app again.
