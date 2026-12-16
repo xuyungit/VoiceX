@@ -137,6 +137,39 @@ pub(crate) fn click(cx: &mut TestAppContext, handle: gpui::WindowHandle<Root>, i
 }
 
 #[gpui_kit::test]
+async fn shortcut_review_routes_each_choice_on_both_settings_pages(cx: &mut TestAppContext) {
+    use crate::inputs::{Decision, Shortcut, ShortcutCapture};
+    use crate::tts::reading::ReadKind;
+    for (page, which) in [
+        (Page::Input, Shortcut::Dictation),
+        (Page::Reading, Shortcut::Reading(ReadKind::Translate)),
+    ] {
+        let (window, shell, rx) = mount(cx, page, &fixture());
+        cx.simulate_window_resize(window.into(), size(px(800.), px(600.)));
+        shell.update(cx, |s, cx| {
+            s.inputs.capture = Some(ShortcutCapture::Review {
+                id: 7,
+                which,
+                binding: crate::hotkey::Binding::new(49, 0x1b00, false),
+                message: crate::i18n::tr("系统已使用此热键，可能影响原有功能。"),
+            });
+            assert!(s.inputs.blocked() && s.inputs.recording().is_none());
+            cx.notify();
+        });
+        for (button, decision) in [
+            ("shortcut-keep", Decision::Keep),
+            ("shortcut-retry", Decision::Retry),
+            ("shortcut-cancel", Decision::Cancel),
+        ] {
+            click(cx, window, button);
+            assert!(
+                matches!(rx.try_recv(), Ok(Event::Inputs(Action::ResolveShortcut(7, d))) if d == decision)
+            );
+        }
+    }
+}
+
+#[gpui_kit::test]
 async fn short_work_area_keeps_the_last_page_reachable(cx: &mut TestAppContext) {
     let (handle, _, rx) = mount(cx, Page::Input, &fixture());
     cx.simulate_window_resize(handle.into(), size(px(800.), px(480.)));

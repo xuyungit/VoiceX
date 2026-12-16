@@ -3,7 +3,7 @@ use crate::i18n::tr;
 use crate::{
     audio::device::SYSTEM_DEFAULT_UID,
     hotkey,
-    inputs::{Action, Edit, Shortcut},
+    inputs::{Action, Decision, Edit, Shortcut, ShortcutCapture},
 };
 use gpui_kit::component::input::{Input, InputState};
 
@@ -312,6 +312,75 @@ impl Shell {
             .child(self::input(input).suffix("ms").disabled(disabled))
     }
 
+    pub(super) fn shortcut_review(&self, target: Shortcut, cx: &App) -> Option<Div> {
+        let ShortcutCapture::Review {
+            id,
+            which,
+            binding,
+            message,
+        } = self.inputs.capture.as_ref()?
+        else {
+            return None;
+        };
+        if *which != target {
+            return None;
+        }
+        let (title, divider) = match target {
+            Shortcut::Dictation => (tr("录音热键"), false),
+            Shortcut::Reading(kind) => (
+                crate::reading::kind_label(kind),
+                kind != crate::tts::reading::ReadKind::Read,
+            ),
+        };
+        let id = *id;
+        let action = |name: &'static str, label: &'static str, decision| {
+            self.button(name, label, move || {
+                Event::Inputs(Action::ResolveShortcut(id, decision))
+            })
+            .small()
+        };
+        let candidate = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x_2()
+            .gap_y(px(3.))
+            .text_size(px(FONT))
+            .child(title)
+            .child(
+                div()
+                    .max_w_full()
+                    .rounded(px(5.))
+                    .px(px(6.))
+                    .py(px(1.))
+                    .bg(cx.theme().warning.opacity(0.13))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(hotkey::label(binding)),
+            );
+        Some(
+            row_base(cx, divider)
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.))
+                        .child(candidate)
+                        .child(hint(cx, *message)),
+                )
+                .child(
+                    line()
+                        .flex_shrink_0()
+                        .gap_1()
+                        .child(action("shortcut-cancel", tr("取消"), Decision::Cancel).ghost())
+                        .child(action("shortcut-keep", tr("仍然使用"), Decision::Keep))
+                        .child(action("shortcut-retry", tr("重新录制"), Decision::Retry).primary()),
+                ),
+        )
+    }
+
     pub(super) fn hotkey_section(
         &mut self,
         locked: bool,
@@ -320,7 +389,7 @@ impl Shell {
     ) -> Div {
         let pane = &self.inputs;
         let prefs = pane.settings.as_ref().unwrap();
-        let capturing = matches!(pane.capture, Some((_, Shortcut::Dictation)));
+        let capturing = matches!(pane.recording(), Some((_, Shortcut::Dictation)));
         let shortcut = if capturing {
             tr("请按下热键…").into()
         } else {
@@ -393,13 +462,16 @@ impl Shell {
         let double = self.interval_field(locked || !active, w, cx);
         let body = panel(cx)
             .child(
-                row_base(cx, false)
-                    .child(label(
-                        cx,
-                        tr("录音热键"),
-                        tr("单击开始听写，再次单击结束。长按时松开结束。"),
-                    ))
-                    .child(controls),
+                self.shortcut_review(Shortcut::Dictation, cx)
+                    .unwrap_or_else(|| {
+                        row_base(cx, false)
+                            .child(label(
+                                cx,
+                                tr("录音热键"),
+                                tr("单击开始听写，再次单击结束。长按时松开结束。"),
+                            ))
+                            .child(controls)
+                    }),
             )
             .child(self.hold_settings(timing.hold_ms as u32, locked, cx))
             .child(

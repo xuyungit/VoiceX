@@ -23,6 +23,7 @@ use voicex_core::{
     dictation::{Source, Stage},
     settings::{AppSettings, ReplacementRule},
 };
+use voicex_desktop::hotkey::conflict::{self, Conflict};
 
 /// Blank edits retain the saved interval. Use the production input range.
 pub fn double_tap_ms(raw: &str, saved: u32) -> u32 {
@@ -254,6 +255,37 @@ pub enum Shortcut {
     Reading(ReadKind),
 }
 
+pub enum ShortcutCapture {
+    Recording(u64, Shortcut),
+    Review {
+        id: u64,
+        which: Shortcut,
+        binding: Binding,
+        message: &'static str,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Decision {
+    Retry,
+    Keep,
+    Cancel,
+}
+
+impl Settings {
+    fn check_shortcuts(&self, proposed: Option<(Shortcut, &Binding)>) -> Result<(), &'static str> {
+        let (dictation, reading) = match proposed {
+            Some((Shortcut::Dictation, key)) => (Some(key), None),
+            Some((Shortcut::Reading(kind), key)) => (self.binding.as_ref(), Some((kind, key))),
+            None => (self.binding.as_ref(), None),
+        };
+        if self.read.has_conflict(dictation, reading) {
+            return Err(tr("听写和各朗读模式请使用不同热键"));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub enum SecretKey {
     Llm(&'static str, Option<String>),
@@ -416,10 +448,7 @@ impl Edit {
                         settings.tts_summary_hotkey_config = stored
                     }
                 }
-                let updated = Settings::try_from(&*settings)?;
-                if updated.read.has_conflict(updated.binding.as_ref()) {
-                    return Err(tr("听写和各朗读模式请使用不同热键").into());
-                }
+                Settings::try_from(&*settings)?.check_shortcuts(None)?;
             }
             Self::Dictionary(words) => settings.dictionary_text = words.join("\n"),
             Self::Rules(text) => text.apply(settings)?,
@@ -565,7 +594,7 @@ pub struct Panel {
     pub devices: Option<Vec<AudioDevice>>,
     pub meter: Option<Levels>,
     pub mute_status: Option<crate::audio::output_mute::OutputMuteStatus>,
-    pub capture: Option<(u64, Shortcut)>,
+    pub capture: Option<ShortcutCapture>,
     pub voices: Option<Vec<TtsVoice>>,
     pub voice_language: String,
     pub voice_error: Option<String>,
@@ -574,6 +603,13 @@ pub struct Panel {
     request: u64,
 }
 impl Panel {
+    pub fn recording(&self) -> Option<(u64, Shortcut)> {
+        match self.capture {
+            Some(ShortcutCapture::Recording(id, which)) => Some((id, which)),
+            _ => None,
+        }
+    }
+
     pub fn appearance(&self) -> Appearance {
         self.settings
             .as_ref()
@@ -625,6 +661,7 @@ pub enum Action {
     Refresh,
     Devices(u64, Vec<AudioDevice>),
     Capture(Shortcut),
+    ResolveShortcut(u64, Decision),
     PreviewVoice,
     RefreshVoices,
     Voices(u64, Engine, Result<Vec<TtsVoice>, String>),
@@ -781,36 +818,71 @@ impl Lab {
             );
         }
     }
-    pub fn cancel_capture(&self, cx: &mut App) {
+    fn end_capture(&self, message: &'static str, cx: &mut App) {
         if self.shell.read(cx).inputs.capture.is_some() {
             self.hotkey.capture(None);
             self.shell.update(cx, |s, cx| {
                 s.inputs.capture = None;
+                s.status = message.into();
                 cx.notify();
             });
-            self.status(tr("已取消热键录制"), cx);
         }
+    }
+    pub fn cancel_capture(&self, cx: &mut App) {
+        self.end_capture(tr("已取消热键录制"), cx);
     }
     pub fn captured(
         &mut self,
         id: u64,
-        config: Option<Binding>,
+        sample: Option<hotkey::HotkeySnapshot>,
         cx: &mut App,
     ) -> anyhow::Result<()> {
-        let Some((request, which)) = self.shell.read(cx).inputs.capture else {
+        let pane = &self.shell.read(cx).inputs;
+        let Some((request, which)) = pane.recording() else {
             return Ok(());
         };
         if request != id {
             return Ok(());
         }
-        self.cancel_capture(cx);
-        if let Some(cfg) = config {
-            if supported(&cfg) {
-                self.input_action(Action::Save(Edit::Hotkey(which, Some(cfg))), cx)?;
-            } else {
-                self.status(tr("这个按键无法单独识别，请重新录制"), cx);
-            }
+        let Some(sample) = sample else {
+            self.cancel_capture(cx);
+            return Ok(());
+        };
+        let binding = sample.to_config();
+        if !supported(&binding) {
+            self.end_capture(tr("这个按键无法单独识别，请重新录制"), cx);
+            return Ok(());
         }
+        if let Some(settings) = &pane.settings
+            && let Err(message) = settings.check_shortcuts(Some((which, &binding)))
+        {
+            self.end_capture(message, cx);
+            return Ok(());
+        }
+        // The hook has stopped recording. Keep the current binding installed
+        // until the user decides and the worker commits the edit.
+        let message = match conflict::check(&sample) {
+            Ok(None) => {
+                self.end_capture("", cx);
+                return self.input_action(Action::Save(Edit::Hotkey(which, Some(binding))), cx);
+            }
+            Ok(Some(Conflict::System)) => tr("系统已使用此热键，可能影响原有功能。"),
+            Ok(Some(Conflict::Registered)) => tr("此热键已被注册，可能与其他功能冲突。"),
+            Err(error) => {
+                log::warn!("Shortcut check failed: {error}");
+                tr("无法检查此热键是否被占用。")
+            }
+        };
+        self.shell.update(cx, |s, cx| {
+            s.inputs.capture = Some(ShortcutCapture::Review {
+                id,
+                which,
+                binding,
+                message,
+            });
+            s.status.clear();
+            cx.notify();
+        });
         Ok(())
     }
     pub(crate) fn flush_settings(&mut self, cx: &mut App) -> anyhow::Result<()> {
@@ -979,7 +1051,8 @@ impl Lab {
                 }
                 let request = self.shell.update(cx, |s, cx| {
                     s.inputs.next_capture += 1;
-                    s.inputs.capture = Some((s.inputs.next_capture, which));
+                    s.inputs.capture =
+                        Some(ShortcutCapture::Recording(s.inputs.next_capture, which));
                     cx.notify();
                     s.inputs.next_capture
                 });
@@ -987,9 +1060,29 @@ impl Lab {
                 self.later(15000, Event::Inputs(Timeout(request)), cx);
                 self.status(tr("按下想使用的热键或组合键，松开保存 · Esc 取消"), cx);
             }
-            Timeout(request) if pane.capture.is_some_and(|(id, _)| id == request) => {
-                self.cancel_capture(cx);
-                self.status(tr("热键录制超时，保留原设置"), cx);
+            ResolveShortcut(request, decision) => {
+                let Some(ShortcutCapture::Review {
+                    id, which, binding, ..
+                }) = &pane.capture
+                else {
+                    return Ok(());
+                };
+                if *id != request {
+                    return Ok(());
+                }
+                let next = match decision {
+                    Decision::Keep => Save(Edit::Hotkey(*which, Some(binding.clone()))),
+                    Decision::Retry => Capture(*which),
+                    Decision::Cancel => {
+                        self.cancel_capture(cx);
+                        return Ok(());
+                    }
+                };
+                self.end_capture("", cx);
+                self.input_action(next, cx)?;
+            }
+            Timeout(request) if pane.recording().is_some_and(|(id, _)| id == request) => {
+                self.end_capture(tr("热键录制超时，保留原设置"), cx);
             }
             Reveal(key, reply) => {
                 if let Some(jobs) = &self.jobs {
@@ -1043,6 +1136,30 @@ impl Lab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcut_review_checks_the_proposed_binding_against_each_enabled_mode() {
+        let saved = AppSettings {
+            tts_enabled: true,
+            tts_translate_enabled: true,
+            tts_summary_enabled: true,
+            tts_summary_hotkey_config: Some(Binding::new(83, 0x1000, false).to_storage()),
+            ..Default::default()
+        };
+        let settings = Settings::try_from(&saved).unwrap();
+        for kind in ReadKind::ALL {
+            let key = settings.read.key(kind).unwrap();
+            assert!(
+                settings
+                    .check_shortcuts(Some((Shortcut::Dictation, key)))
+                    .is_err()
+            );
+            for target in ReadKind::ALL {
+                let result = settings.check_shortcuts(Some((Shortcut::Reading(target), key)));
+                assert_eq!(result.is_ok(), kind == target);
+            }
+        }
+    }
 
     #[test]
     fn reading_limits_round_trip_independently_and_reject_unknown_values() {

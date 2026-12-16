@@ -122,7 +122,7 @@ impl ModifierState {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct HotkeySnapshot {
     pub key: Key,
     pub modifiers: u32,

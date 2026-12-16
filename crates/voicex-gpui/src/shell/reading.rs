@@ -341,7 +341,10 @@ impl Shell {
         let enabled = read.modes.enabled(kind);
         let bus = self.bus.clone();
         let which = Shortcut::Reading(kind);
-        let capturing = pane.capture.is_some_and(|(_, key)| key == which);
+        if let Some(review) = self.shortcut_review(which, cx) {
+            return review;
+        }
+        let capturing = pane.recording().is_some_and(|(_, key)| key == which);
         let binding = read.key(kind);
         let invalid = binding.is_none() && !(kind == ReadKind::Summary && read.summary_unassigned);
         let label = if capturing {

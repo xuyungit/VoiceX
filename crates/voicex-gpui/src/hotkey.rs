@@ -18,8 +18,9 @@ use std::{
 };
 
 pub use config::HotkeyConfiguration as Binding;
+pub use keys::HotkeySnapshot;
+use keys::ModifierState;
 pub(crate) use keys::bindings_overlap;
-use keys::{HotkeySnapshot, ModifierState};
 use voicex_core::settings::hotkey as config;
 use voicex_desktop::hotkey::keys;
 #[cfg(windows)]
@@ -132,7 +133,7 @@ enum Action {
     Read(ReadKind),
     Finish,
     Cancel,
-    Recorded(u64, Option<Binding>),
+    Recorded(u64, Option<HotkeySnapshot>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -150,7 +151,7 @@ struct Keys {
     held: HashMap<Key, Owner>,
     active: Option<Key>,
     capture: Option<u64>,
-    candidate: Option<Binding>,
+    candidate: Option<HotkeySnapshot>,
 }
 impl Default for Keys {
     fn default() -> Self {
@@ -266,7 +267,7 @@ impl Keys {
                 self.candidate = None;
                 Recorded(id, None)
             } else {
-                self.candidate = sample.map(|s| s.to_config());
+                self.candidate = sample;
                 Swallow
             }
         } else if key == Key::Escape {
@@ -625,6 +626,7 @@ mod tests {
         else {
             panic!()
         };
+        let config = config.to_config();
         assert_eq!(config.to_storage(), "311|4096|0");
         keys.apply(Control::Bind(Some(config), vec![]));
         assert_eq!(keys.route(KeyRelease(Num7), &none, true, false), Swallow);
@@ -776,6 +778,7 @@ mod tests {
         else {
             panic!()
         };
+        let binding = binding.to_config();
         assert_eq!(binding.to_storage(), "60|0|0");
         keys.apply(Control::Bind(Some(binding), vec![]));
         assert_eq!(keys.route(KeyPress(ShiftLeft), &mods, true, false), Pass);

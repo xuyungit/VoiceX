@@ -44,7 +44,7 @@ pub fn event_modifiers(
     mods
 }
 
-fn has_intrinsic_fn_flag(key: Key) -> bool {
+pub(super) fn has_intrinsic_fn_flag(key: Key) -> bool {
     matches!(
         rdev::macos_virtual_keycode(key),
         Some(

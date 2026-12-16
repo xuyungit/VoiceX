@@ -376,7 +376,20 @@ impl Preferences {
 
     // A conflicting saved shortcut disables only the lower-priority action.
     pub fn conflicts(&self, kind: ReadKind, dictation: Option<&Binding>) -> bool {
-        let Some(key) = self.key(kind).filter(|_| self.modes.enabled(kind)) else {
+        self.conflicts_with(kind, dictation, None)
+    }
+
+    fn conflicts_with(
+        &self,
+        kind: ReadKind,
+        dictation: Option<&Binding>,
+        proposed: Option<(ReadKind, &Binding)>,
+    ) -> bool {
+        let key_for = |k| match proposed {
+            Some((target, binding)) if target == k => Some(binding),
+            _ => self.key(k),
+        };
+        let Some(key) = key_for(kind).filter(|_| self.modes.enabled(kind)) else {
             return false;
         };
         dictation.is_some_and(|d| bindings_overlap(key, d))
@@ -384,14 +397,18 @@ impl Preferences {
                 .into_iter()
                 .take_while(|k| *k != kind)
                 .filter(|k| self.modes.enabled(*k))
-                .filter_map(|k| self.key(k))
+                .filter_map(key_for)
                 .any(|prior| bindings_overlap(key, prior))
     }
 
-    pub fn has_conflict(&self, dictation: Option<&Binding>) -> bool {
+    pub fn has_conflict(
+        &self,
+        dictation: Option<&Binding>,
+        proposed: Option<(ReadKind, &Binding)>,
+    ) -> bool {
         ReadKind::ALL
             .into_iter()
-            .any(|kind| self.conflicts(kind, dictation))
+            .any(|kind| self.conflicts_with(kind, dictation, proposed))
     }
 }
 

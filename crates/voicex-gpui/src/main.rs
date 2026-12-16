@@ -143,7 +143,7 @@ enum Event {
     Inputs(inputs::Action),
     InputSaved(Result<Box<inputs::Settings>, String>),
     OutputMute(audio::output_mute::OutputMuteStatus),
-    HotkeyRecorded(u64, Option<hotkey::Binding>),
+    HotkeyRecorded(u64, Option<hotkey::HotkeySnapshot>),
     StorageError(String),
     #[cfg(test)]
     DictationReleased,
