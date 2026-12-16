@@ -1,4 +1,5 @@
 mod bundle;
+mod clean;
 mod release;
 mod signing;
 
@@ -14,10 +15,12 @@ const HELP: &str = "\
 Run from the repository root:
   cargo xtask dev|release|lab [--build-only]
   cargo xtask check|test|integration
+  cargo xtask clean [--apply] [--if-over-gib N]
   cargo xtask package [--notes-file PATH]
   cargo xtask verify DIRECTORY
   cargo xtask publish vX.Y.Z --notes-file PATH [--publish]
   cargo xtask upload-windows vX.Y.Z
+Clean previews workspace dev/test artifacts. Only --apply deletes them.
 Package builds are local and signed with a disposable test key.
 Publication requires a clean, tagged main commit. Only --publish makes a draft public.";
 
@@ -52,6 +55,14 @@ fn cargo(op: &str) -> Command {
     cmd
 }
 
+fn metadata() -> Result<serde_json::Value> {
+    Ok(serde_json::from_str(&output(cargo("metadata").args([
+        "--no-deps",
+        "--format-version",
+        "1",
+    ]))?)?)
+}
+
 struct Project {
     version: Version,
     target: PathBuf,
@@ -59,11 +70,7 @@ struct Project {
 
 impl Project {
     fn load() -> Result<Self> {
-        let meta: serde_json::Value = serde_json::from_str(&output(cargo("metadata").args([
-            "--no-deps",
-            "--format-version",
-            "1",
-        ]))?)?;
+        let meta = metadata()?;
         let package = meta["packages"]
             .as_array()
             .context("packages")?
@@ -145,6 +152,7 @@ fn main() -> Result<()> {
         ("check", []) => check(),
         ("test", []) => test(false),
         ("integration", []) => test(true),
+        ("clean", args) => clean::clean(args),
         ("dev" | "release" | "lab", args) if args.is_empty() || args == ["--build-only"] => {
             let exe = Project::load()?.application(action, false, None)?;
             println!("{}", exe.display());

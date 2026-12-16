@@ -46,6 +46,7 @@ No global Cargo plugin is required.
 | `cargo xtask check` | Check the client, official updater, desktop integration targets and dependency tree |
 | `cargo xtask test` | Run fast local tests without listening sockets or OS pasteboard access |
 | `cargo xtask integration` | Run extended suites with local HTTP/WebSocket fixtures, native platform tests and isolated two-device sync |
+| `cargo xtask clean` | Preview workspace dev/test artifacts eligible for cleanup |
 | `cargo xtask package` | Build and validate a test installer without installing it |
 
 Append `--build-only` to `dev`, `release` or `lab` to print the executable path
@@ -64,6 +65,17 @@ data. Launching an installed test package normally will use the daily profile.
 The test package has no automatic updater. See the [release guide](../RELEASE.md)
 for artifact verification, signing and publication. Keep the version unchanged
 between release decisions and identify development builds by Git commit.
+
+### Build cache cleanup
+
+Run `cargo xtask clean` to preview, then `cargo xtask clean --apply` to remove
+the workspace packages' dev/test artifacts, including current builds. Cargo
+will rebuild them on demand. This keeps third-party dependencies, the running
+xtask, release builds, bundled apps, models and installers. Use the same
+`CARGO_TARGET_DIR` as the build. Old per-crate directories are outside its scope.
+
+Use `cargo xtask clean --apply --if-over-gib 12` to clean only when Cargo's
+estimate exceeds 12 GiB. Hard links can make actual savings smaller.
 
 ### Platform prerequisites
 

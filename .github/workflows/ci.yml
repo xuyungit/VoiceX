@@ -119,8 +119,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: .
-          shared-key: gpui-ci
+          shared-key: ${{ runner.os == 'Windows' && 'gpui-ci-aws-lc-first' || 'gpui-ci' }}
           save-if: ${{ github.event_name != 'pull_request' }}
+      # rust-cache restores archives without registry/src. aws-lc-sys tracks an
+      # NTFS short path, so unpack it before aws-lc-rs can take the same alias.
+      - name: Stabilize the aws-lc-sys short path
+        if: runner.os == 'Windows'
+        run: cargo info --locked aws-lc-sys
       - name: Check native desktop dependencies
         run: cargo xtask check
       - name: Run offline tests
