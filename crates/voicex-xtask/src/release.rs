@@ -17,7 +17,7 @@ fn macos(root: &Path, dir: &Path, file: &Path, version: &Version) -> Result<()> 
             "-volname",
             "VoiceX",
             "-format",
-            "UDZO",
+            "ULMO",
             "-srcfolder",
         ])
         .arg(root)
