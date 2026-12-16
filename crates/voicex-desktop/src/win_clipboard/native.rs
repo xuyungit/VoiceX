@@ -233,19 +233,20 @@ impl Drop for OpenClipboardGuard {
 /// Check the size before copying even the first block of a large image.
 unsafe fn copy_global(handle: HANDLE, remaining: usize) -> Result<Vec<u8>, String> {
     let memory = handle as HGLOBAL;
-    let size = GlobalSize(memory);
+    let size = unsafe { GlobalSize(memory) };
     if size == 0 || size > isize::MAX as usize {
         return Err("invalid clipboard memory size".into());
     }
     if size > remaining {
         return Err("clipboard exceeds snapshot size limit".into());
     }
-    let pointer = GlobalLock(memory) as *const u8;
+    let pointer = unsafe { GlobalLock(memory) } as *const u8;
     if pointer.is_null() {
         return Err("GlobalLock failed on clipboard data".into());
     }
-    let bytes = std::slice::from_raw_parts(pointer, size).to_vec();
-    GlobalUnlock(memory);
+    // The clipboard block stays locked until the copy is complete.
+    let bytes = unsafe { std::slice::from_raw_parts(pointer, size) }.to_vec();
+    unsafe { GlobalUnlock(memory) };
     Ok(bytes)
 }
 

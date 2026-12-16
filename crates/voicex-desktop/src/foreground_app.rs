@@ -449,7 +449,7 @@ mod windows {
         _event_thread: u32,
         _event_time: u32,
     ) {
-        remember(hwnd);
+        unsafe { remember(hwnd) };
     }
 
     /// Record `hwnd` unless it is a stop on the way to the tray menu: the
@@ -457,11 +457,11 @@ mod windows {
     /// is never shown. VoiceX's main window is recorded like any other — a
     /// menu read from there ends as `focus_is_self`, as it does on macOS.
     unsafe fn remember(hwnd: HWND) {
-        if hwnd.is_null() || IsWindowVisible(hwnd) == 0 {
+        if hwnd.is_null() || unsafe { IsWindowVisible(hwnd) } == 0 {
             return;
         }
         let mut class = [0u16; 64];
-        let len = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+        let len = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
         let class = String::from_utf16_lossy(&class[..len.max(0) as usize]);
         if is_tray_host_window_class(&class) {
             return;
@@ -509,25 +509,26 @@ mod windows {
     }
 
     unsafe fn focus_restored(thread: u32, hwnd: HWND) -> bool {
-        let mut info: GUITHREADINFO = std::mem::zeroed();
+        let mut info: GUITHREADINFO = unsafe { std::mem::zeroed() };
         info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
-        GetGUIThreadInfo(thread, &mut info) != 0
-            && info.hwndActive == hwnd
-            && !info.hwndFocus.is_null()
+        let ok = unsafe { GetGUIThreadInfo(thread, &mut info) };
+        ok != 0 && info.hwndActive == hwnd && !info.hwndFocus.is_null()
     }
 
     unsafe fn process_path(process: HANDLE) -> Option<String> {
         let mut buffer = vec![0u16; 4096];
         let mut size = buffer.len() as u32;
-        (QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buffer.as_mut_ptr(), &mut size)
-            != 0)
-            .then(|| String::from_utf16_lossy(&buffer[..size as usize]))
+        let ok = unsafe {
+            QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buffer.as_mut_ptr(), &mut size)
+        };
+        (ok != 0).then(|| String::from_utf16_lossy(&buffer[..size as usize]))
     }
 
     unsafe fn process_app_id(process: HANDLE) -> Option<String> {
         let mut buffer = [0u16; APPLICATION_USER_MODEL_ID_MAX_LENGTH as usize + 1];
         let mut size = buffer.len() as u32;
-        let status = GetApplicationUserModelId(process, &mut size, buffer.as_mut_ptr()) as u32;
+        let status =
+            unsafe { GetApplicationUserModelId(process, &mut size, buffer.as_mut_ptr()) } as u32;
         if status == ERROR_SUCCESS {
             let id = String::from_utf16_lossy(&buffer[..size.saturating_sub(1) as usize]);
             return packaged_app_id(&id).map(str::to_owned);
@@ -548,7 +549,7 @@ mod windows {
     // CoreWindow child belongs to the app process with the package identity.
     unsafe extern "system" fn find_hosted_app(hwnd: HWND, state: LPARAM) -> BOOL {
         let mut class = [0u16; 64];
-        let length = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+        let length = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
         if length <= 0
             || !class[..length as usize]
                 .iter()
@@ -558,21 +559,22 @@ mod windows {
             return 1;
         }
         let mut pid = 0;
-        GetWindowThreadProcessId(hwnd, &mut pid);
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if process.is_null() {
             return 1;
         }
-        let app_id = process_app_id(process);
+        let app_id = unsafe { process_app_id(process) };
         let name = app_id
             .as_ref()
-            .and_then(|_| process_path(process))
+            .and_then(|_| unsafe { process_path(process) })
             .as_deref()
             .and_then(process_name_from_path);
-        CloseHandle(process);
+        unsafe { CloseHandle(process) };
 
         if app_id.is_some() {
-            let result = &mut *(state as *mut HostedApp);
+            // EnumChildWindows passes our exclusive HostedApp pointer synchronously.
+            let result = unsafe { &mut *(state as *mut HostedApp) };
             result.app_id = app_id;
             result.process_name = name;
             return 0;

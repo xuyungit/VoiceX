@@ -18,6 +18,9 @@ default-members = [
 ]
 exclude = ["src-tauri", "tools/llm-bench", "crates/voicex-desktop/vendor/rdev"]
 
+[workspace.package]
+edition = "2024"
+
 [patch.crates-io]
 rdev = { path = "crates/voicex-desktop/vendor/rdev" }
 

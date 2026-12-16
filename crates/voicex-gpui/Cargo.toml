@@ -2,7 +2,7 @@
 name = "voicex-gpui"
 # Only change this for a VoiceX release. Development builds use the Git commit.
 version = "0.23.1"
-edition = "2024"
+edition.workspace = true
 default-run = "voicex-gpui"
 
 [[bin]]

@@ -416,7 +416,7 @@ fn request_error(stage: &str, error: reqwest::Error) -> AsrError {
 async fn send(
     request: RequestBuilder,
     stage: &str,
-) -> Result<(HeaderMap, impl AsRef<[u8]>), AsrError> {
+) -> Result<(HeaderMap, impl AsRef<[u8]> + use<>), AsrError> {
     let mut response = request.send().await.map_err(|e| request_error(stage, e))?;
     let status = response.status();
     let headers = std::mem::take(response.headers_mut());

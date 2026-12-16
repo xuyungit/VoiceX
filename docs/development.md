@@ -12,8 +12,10 @@ platform. The GPUI client, TTS CLI and installer tooling build without Node.js,
 pnpm, WebView or the Tauri CLI.
 
 The root [Cargo workspace](../Cargo.toml) shares one `Cargo.lock` and one
-`target/` directory. Its default members are Core, Desktop, GPUI, the sync
-protocol and xtask. Cargo builds the metadata helper as a build dependency.
+`target/` directory. All members inherit the Rust edition from
+`[workspace.package]` with `edition.workspace = true`. The default members are
+Core, Desktop, GPUI, the sync protocol and xtask. Cargo builds the metadata
+helper as a build dependency.
 The sync server is a workspace member. Build it separately with
 `cargo build --locked -p voicex-sync-server`. The legacy Tauri shell and
 `tools/llm-bench` keep their own lockfiles and build directories.

@@ -235,7 +235,7 @@ unsafe extern "C" fn abort_callback_trampoline(user_data: *mut c_void) -> bool {
     if user_data.is_null() {
         return false;
     }
-    let ctx = &*(user_data as *const AbortContext);
+    let ctx = unsafe { &*(user_data as *const AbortContext) };
     ctx.cancel.is_cancelled()
 }
 
@@ -776,7 +776,9 @@ unsafe fn cstr_to_string(ptr: *const c_char) -> String {
     if ptr.is_null() {
         return String::new();
     }
-    CStr::from_ptr(ptr).to_string_lossy().into_owned()
+    unsafe { CStr::from_ptr(ptr) }
+        .to_string_lossy()
+        .into_owned()
 }
 
 pub(super) struct Engine {

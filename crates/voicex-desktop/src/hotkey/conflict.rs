@@ -38,7 +38,7 @@ mod platform {
     }
 
     #[link(name = "Carbon", kind = "framework")]
-    extern "C" {
+    unsafe extern "C" {
         fn CopySymbolicHotKeys(keys: *mut CFArrayRef) -> i32;
         fn GetApplicationEventTarget() -> *mut c_void;
         fn RegisterEventHotKey(
