@@ -37,8 +37,10 @@ Task Manager / Settings → Startup apps switch an entry off by writing a
 12-byte value under `…\Explorer\StartupApproved\Run`; an odd first byte means
 off. VoiceX reports that as `disabledInSystem`. Turning the switch on in VoiceX
 is an explicit choice, so it rewrites the Run entry and deletes the
-StartupApproved value. On every start, an existing Run entry pointing at a
-different `voicex.exe` is rewritten to the running one.
+StartupApproved value. On startup, only official GPUI releases automatically
+repair an existing Run entry pointing at another copy of VoiceX. Local dev
+and release builds share the daily profile and leave the entry alone unless
+the user changes the switch. Lab uses its own entry.
 
 ## Not yet verified
 

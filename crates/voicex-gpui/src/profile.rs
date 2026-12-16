@@ -3,6 +3,9 @@
 use std::path::{Path, PathBuf};
 
 pub const DAILY: bool = cfg!(all(feature = "daily", not(test)));
+// Only release packaging enables this feature. Local dev and release builds
+// share user data but must not take ownership of an existing login entry.
+pub const OFFICIAL: bool = DAILY && cfg!(all(feature = "official-updater", not(debug_assertions)));
 pub const NAME: &str = if DAILY { "VoiceX" } else { "VoiceX Lab" };
 pub const ID: &str = if DAILY {
     "com.voicex.app"

@@ -1,6 +1,7 @@
-#[cfg(windows)]
-use gpui_kit::App;
+#[cfg(target_os = "macos")]
 use gpui_kit::Window;
+#[cfg(windows)]
+use windows::Win32::Foundation::HWND;
 
 #[cfg(target_os = "macos")]
 fn accessory_app() -> objc2::rc::Retained<objc2_app_kit::NSApplication> {
@@ -34,18 +35,19 @@ pub fn update_failed(message: &str) {
     }
 }
 
+#[cfg(target_os = "macos")]
 pub fn hide_window_to_tray(window: &mut Window) {
-    #[cfg(target_os = "macos")]
     if let Some(native) = super::macos::extract_ns_window(window) {
         native.orderOut(None);
         accessory_app();
     }
-    #[cfg(windows)]
-    if let Some(hwnd) = super::windows::extract_hwnd(window) {
-        use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
-        unsafe {
-            let _ = ShowWindow(hwnd, SW_HIDE);
-        }
+}
+
+#[cfg(windows)]
+pub fn hide_window_to_tray(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
     }
 }
 
@@ -61,37 +63,32 @@ pub fn show_window_from_tray(native: &objc2_app_kit::NSWindow) {
 }
 
 #[cfg(windows)]
-pub fn show_window_from_tray(window: &mut Window, cx: &mut App) {
-    if let Some(hwnd) = super::windows::extract_hwnd(window) {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            IsIconic, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
-        };
-        unsafe {
-            fit_to_work_area(window, cx);
-            let _ = ShowWindow(
-                hwnd,
-                if IsIconic(hwnd).as_bool() {
-                    SW_RESTORE
-                } else {
-                    SW_SHOW
-                },
-            );
-            fit_to_work_area(window, cx);
-            if !SetForegroundWindow(hwnd).as_bool() {
-                log::warn!("Windows declined foreground activation");
-            }
-            // GPUI activate_window can replay the original hidden placement.
-            return;
+pub fn show_window_from_tray(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsIconic, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+    };
+    // GPUI activate_window can replay the original hidden placement.
+    unsafe {
+        fit_to_work_area(hwnd);
+        let _ = ShowWindow(
+            hwnd,
+            if IsIconic(hwnd).as_bool() {
+                SW_RESTORE
+            } else {
+                SW_SHOW
+            },
+        );
+        fit_to_work_area(hwnd);
+        if !SetForegroundWindow(hwnd).as_bool() {
+            log::warn!("Windows declined foreground activation");
         }
     }
-    window.activate_window();
-    cx.activate(true);
 }
 
 // Monitor handles and work areas can change while the window is hidden (RDP,
 // unplugging a display). Use physical coordinates for both sides of the clamp.
 #[cfg(windows)]
-pub fn fit_to_work_area(window: &mut Window, cx: &mut App) {
+pub fn fit_to_work_area(hwnd: HWND) {
     use windows::Win32::{
         Foundation::RECT,
         Graphics::Gdi::{
@@ -100,9 +97,6 @@ pub fn fit_to_work_area(window: &mut Window, cx: &mut App) {
         UI::WindowsAndMessaging::{
             GetWindowRect, IsIconic, IsZoomed, SWP_NOACTIVATE, SWP_NOZORDER,
         },
-    };
-    let Some(hwnd) = super::windows::extract_hwnd(window) else {
-        return;
     };
     let mut info = MONITORINFO {
         cbSize: std::mem::size_of::<MONITORINFO>() as u32,
@@ -140,8 +134,6 @@ pub fn fit_to_work_area(window: &mut Window, cx: &mut App) {
             SWP_NOZORDER | SWP_NOACTIVATE,
         ) {
             log::warn!("Cannot move main window into visible work area: {e}");
-        } else {
-            window.bounds_changed(cx);
         }
     }
 }

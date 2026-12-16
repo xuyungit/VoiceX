@@ -11,8 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const ENABLED: bool =
-    crate::profile::DAILY && cfg!(all(feature = "official-updater", not(debug_assertions)));
+pub const ENABLED: bool = crate::profile::OFFICIAL;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const HOUR: u64 = 3600;
 pub use install::{Prepared, cleanup};

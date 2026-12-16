@@ -43,8 +43,8 @@ fn previous_screen_width(window: &Window) -> f32 {
         as f32
 }
 
+#[cfg(target_os = "macos")]
 pub fn locate(window: &mut Window, follow: bool, cx: &mut gpui_kit::App) -> f32 {
-    #[cfg(target_os = "macos")]
     let width = macos::position_hud_panel(
         window,
         MAX_HUD_WINDOW_WIDTH,
@@ -52,21 +52,11 @@ pub fn locate(window: &mut Window, follow: bool, cx: &mut gpui_kit::App) -> f32 
         follow,
         cx,
     );
-    #[cfg(windows)]
-    let width = {
-        let width = windows::position_hud_window(
-            window,
-            MAX_HUD_WINDOW_WIDTH,
-            MAX_HUD_WINDOW_HEIGHT,
-            follow,
-        );
-        // SetWindowPos can synchronously resize a borrowed GPUI window.
-        // Refresh the viewport before laying out the HUD, especially over RDP.
-        window.bounds_changed(cx);
-        width
-    };
-    #[cfg(not(any(target_os = "macos", windows)))]
-    let width = 1440.0;
+    trace_placement(window, width);
+    width
+}
+
+fn trace_placement(window: &Window, width: f32) {
     let viewport = window.viewport_size();
     let client = window.bounds().size;
     crate::trace::mark(
@@ -81,7 +71,6 @@ pub fn locate(window: &mut Window, follow: bool, cx: &mut gpui_kit::App) -> f32 
             f32::from(client.height),
         ),
     );
-    width
 }
 pub fn memory() -> String {
     #[cfg(target_os = "macos")]

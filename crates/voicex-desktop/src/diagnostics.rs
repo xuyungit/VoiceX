@@ -4,6 +4,7 @@
 //! short preview can reveal an entire utterance. Keep such text behind explicit
 //! diagnostics or debug logging. Never log credentials or signed upload URLs.
 
+use log::{Level, Log, Metadata, Record};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -15,13 +16,84 @@ const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
 pub fn init(directory: &Path) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(directory)?;
     let writer = DiagnosticWriter::new(directory.join(LOG_FILE_NAME), MAX_LOG_BYTES)?;
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
-        .write_style(env_logger::WriteStyle::Never)
-        .target(env_logger::Target::Pipe(Box::new(writer)))
-        .try_init()?;
+    let logger =
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+            .write_style(env_logger::WriteStyle::Never)
+            .target(env_logger::Target::Pipe(Box::new(writer)))
+            .build();
+    let max_level = logger.filter();
+    log::set_boxed_logger(Box::new(DiagnosticLogger(logger)))?;
+    log::set_max_level(max_level);
     log::info!("Diagnostic logs: {}", directory.display());
     install_panic_hook();
     Ok(())
+}
+
+// GPUI probes optional capabilities through APIs that log failures. Classify
+// the known probes before env_logger filters records for both stderr and disk.
+struct DiagnosticLogger(env_logger::Logger);
+
+impl Log for DiagnosticLogger {
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        self.0.enabled(metadata)
+    }
+
+    fn log(&self, record: &Record<'_>) {
+        match diagnostic_level(record) {
+            Some(level) if level == record.level() => self.0.log(record),
+            Some(level) => self.0.log(
+                &Record::builder()
+                    .level(level)
+                    .target(record.target())
+                    .module_path(record.module_path())
+                    .file(record.file())
+                    .line(record.line())
+                    .args(*record.args())
+                    .build(),
+            ),
+            None => (),
+        }
+    }
+
+    fn flush(&self) {
+        self.0.flush();
+    }
+}
+
+const DXGI_DEBUG_UNAVAILABLE: &str =
+    "Failed to get DXGI debug interface. DirectX debugging features will be disabled.";
+
+fn diagnostic_level(record: &Record<'_>) -> Option<Level> {
+    let target = record.target();
+    if record.level() == Level::Warn {
+        // gpui-component compares a monospace candidate with a deliberate miss.
+        if target == "gpui::text_system"
+            && record.args().to_string().starts_with(
+                r#"failed to load font Font { family: "gpui-kit-font-that-is-not-installed","#,
+            )
+        {
+            return Some(Level::Debug);
+        }
+        if target == "gpui_d3d11::directx_devices"
+            && record.args().to_string() == DXGI_DEBUG_UNAVAILABLE
+        {
+            return Some(Level::Debug);
+        }
+    }
+    // GPUI's log_err can have an empty target. Match the pinned debug probe
+    // only: device creation in the same file can report the same HRESULT.
+    // On a dependency change, prefer a duplicate to losing a real failure.
+    if record.level() == Level::Error
+        && record.line() == Some(82)
+        && record.file().is_some_and(|file| {
+            file.replace('\\', "/")
+                .ends_with("gpui-pre-d3d11-0.3.16/src/directx_devices.rs")
+        })
+        && record.args().to_string().ends_with("(0x887A002D)")
+    {
+        return None;
+    }
+    Some(record.level())
 }
 
 /// A GUI launch has no terminal, so without this a panic on any thread would
@@ -109,6 +181,48 @@ impl Write for DiagnosticWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_known_gpui_probes_are_quiet() {
+        use Level::{Debug, Error, Warn};
+        let dx = r"C:\registry\gpui-pre-d3d11-0.3.16\src\directx_devices.rs";
+        let probe = |line, message: &str| {
+            diagnostic_level(
+                &Record::builder()
+                    .level(Error)
+                    .file(Some(dx))
+                    .line(Some(line))
+                    .args(format_args!("{message}"))
+                    .build(),
+            )
+        };
+        let missing = "已缺失或不匹配的 SDK 组件。 (0x887A002D)";
+        assert_eq!(probe(82, missing), None);
+        assert_eq!(probe(133, missing), Some(Error));
+        assert_eq!(probe(82, "Device lost (0x887A0005)"), Some(Error));
+        assert_eq!(probe(82, "RefCell already borrowed"), Some(Error));
+
+        let warning = |target: &str, message: &str| {
+            diagnostic_level(
+                &Record::builder()
+                    .level(Warn)
+                    .target(target)
+                    .args(format_args!("{message}"))
+                    .build(),
+            )
+        };
+        let devices = "gpui_d3d11::directx_devices";
+        assert_eq!(warning(devices, DXGI_DEBUG_UNAVAILABLE), Some(Debug));
+        assert_eq!(warning(devices, "Cannot create device"), Some(Warn));
+        let font = |family| {
+            let message = format!(
+                r#"failed to load font Font {{ family: "{family}", features: FontFeatures }}"#
+            );
+            warning("gpui::text_system", &message)
+        };
+        assert_eq!(font("gpui-kit-font-that-is-not-installed"), Some(Debug));
+        assert_eq!(font("Microsoft YaHei UI"), Some(Warn));
+    }
 
     #[test]
     fn file_logs_append_across_launches_and_rotate_without_cutting_errors() {

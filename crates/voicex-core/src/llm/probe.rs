@@ -17,8 +17,8 @@ pub async fn warm(client: Client, config: &LLMConfig, reason: &str) {
         .send()
         .await
     {
-        Ok(response) => log::info!(
-            "LLM connection warmed reason={} host={} status={} elapsed={}ms",
+        Ok(response) => log::debug!(
+            "LLM connection probe method=HEAD authenticated=false reason={} host={} status={} elapsed={}ms",
             reason,
             origin.host_str().unwrap_or_default(),
             response.status().as_u16(),

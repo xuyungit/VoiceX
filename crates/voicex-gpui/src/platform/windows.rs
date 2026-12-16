@@ -1,7 +1,8 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 
-use gpui_kit::Window;
+use crate::hud::view::HudView;
+use gpui_kit::{AnyWindowHandle, AsyncApp, Window, WindowHandle};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Dwm::{
@@ -82,6 +83,76 @@ pub(crate) fn extract_hwnd(window: &Window) -> Option<HWND> {
     Some(HWND(win32.hwnd.get() as *mut c_void))
 }
 
+fn hwnd(handle: AnyWindowHandle, cx: &mut AsyncApp) -> anyhow::Result<HWND> {
+    handle
+        .update(cx, |_, w, _| extract_hwnd(w))?
+        .ok_or_else(|| anyhow::anyhow!("Missing HWND for {:?}", handle.window_id()))
+}
+
+type Hud = WindowHandle<HudView>;
+
+pub enum WindowAction {
+    ShowMain,
+    HideMain,
+    ShowHud,
+    HideHud(u64, Option<(u32, usize)>),
+    DisplaysChanged,
+}
+
+// ShowWindow and SetWindowPos synchronously dispatch move, resize and frame
+// callbacks. Only borrow GPUI to read a handle or commit the final layout.
+impl WindowAction {
+    pub fn apply(self, main: AnyWindowHandle, hud: Hud, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        use super::window;
+        match self {
+            Self::ShowMain => window::show_window_from_tray(hwnd(main, cx)?),
+            Self::HideMain => window::hide_window_to_tray(hwnd(main, cx)?),
+            Self::ShowHud => {
+                let handle = hwnd(hud.into(), cx)?;
+                configure_hud_window(handle);
+                locate(hud, handle, true, cx)?;
+                show_non_activating(handle);
+            }
+            Self::HideHud(seq, target) => {
+                window::hide_window_to_tray(hwnd(hud.into(), cx)?);
+                hud.update(cx, |v, w, _| crate::trace_hidden(seq, target, v.frame, w))?;
+            }
+            Self::DisplaysChanged => {
+                window::fit_to_work_area(hwnd(main, cx)?);
+                if hud.read_with(cx, |v, _| v.state.visible)? {
+                    locate(hud, hwnd(hud.into(), cx)?, false, cx)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn prewarm(main: AnyWindowHandle, hud: Hud, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    super::window::fit_to_work_area(hwnd(main, cx)?);
+    let handle = hwnd(hud.into(), cx)?;
+    configure_hud_window(handle);
+    locate(hud, handle, false, cx)?;
+    super::window::hide_window_to_tray(handle);
+    Ok(())
+}
+
+fn locate(hud: Hud, handle: HWND, follow: bool, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    let width = position_hud_window(
+        handle,
+        super::MAX_HUD_WINDOW_WIDTH,
+        super::MAX_HUD_WINDOW_HEIGHT,
+        follow,
+    );
+    hud.update(cx, |v, w, cx| {
+        // Keep the viewport in sync even when a DPI change adjusts the requested rectangle.
+        w.bounds_changed(cx);
+        v.state.screen_width = width.unwrap_or_else(|| super::previous_screen_width(w));
+        super::trace_placement(w, v.state.screen_width);
+        cx.notify();
+    })
+}
+
 fn apply_click_through_ex_style(hwnd: HWND) {
     unsafe {
         // CRITICAL: On Windows, `WS_EX_TRANSPARENT` only enables cross-process mouse
@@ -107,10 +178,7 @@ fn apply_click_through_ex_style(hwnd: HWND) {
 
 /// Configure GPUI's `WindowKind::PopUp` (DirectComposition transparent window) as a
 /// true crystal-clear, borderless, shadowless, click-through, non-activating HUD overlay.
-pub fn configure_hud_window(window: &Window) {
-    let Some(hwnd) = extract_hwnd(window) else {
-        return;
-    };
+fn configure_hud_window(hwnd: HWND) {
     unsafe {
         // A new session may interrupt an in-flight exit on a still visible window.
         let popup_style = WS_POPUP.0 as isize
@@ -166,10 +234,7 @@ pub fn configure_hud_window(window: &Window) {
     }
 }
 
-pub fn show_non_activating(window: &Window) {
-    let Some(hwnd) = extract_hwnd(window) else {
-        return;
-    };
+fn show_non_activating(hwnd: HWND) {
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         if let Err(err) = SetWindowPos(
@@ -194,17 +259,12 @@ fn hud_bottom_margin(reserved_bottom: f64, work_height: f64, height: f64) -> f64
 /// Place the HUD at the bottom center of either the cursor's monitor (`follow_cursor = true`)
 /// or the monitor the HUD currently lives on (`follow_cursor = false`), using GPUI's exact
 /// scale factor so physical window size and D3D11 logical viewport always match 1:1.
-pub fn position_hud_window(
-    window: &Window,
+fn position_hud_window(
+    hwnd: HWND,
     width_spec: HudWidth,
     height_pts: f64,
     follow_cursor: bool,
-) -> f32 {
-    let Some(hwnd) = extract_hwnd(window) else {
-        crate::trace::mark(0, "monitor_error");
-        return super::previous_screen_width(window);
-    };
-
+) -> Option<f32> {
     unsafe {
         let hmon = if follow_cursor {
             let mut cursor = POINT::default();
@@ -224,18 +284,18 @@ pub fn position_hud_window(
         };
         if !GetMonitorInfoW(hmon, &mut info).as_bool() {
             crate::trace::mark(0, "monitor_error");
-            return super::previous_screen_width(window);
+            return None;
         }
 
         use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
         let (mut dx, mut dy) = (0, 0);
         if let Err(e) = GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) {
             crate::trace::mark(0, format!("dpi_error {hwnd:?} {e}"));
-            return super::previous_screen_width(window);
+            return None;
         }
         if dx == 0 {
             crate::trace::mark(0, "invalid_monitor_dpi");
-            return super::previous_screen_width(window);
+            return None;
         }
         let scale = dx as f64 / 96.;
 
@@ -275,7 +335,7 @@ pub fn position_hud_window(
         apply_click_through_ex_style(hwnd);
         disable_dwm_accent_backdrop(hwnd);
 
-        mon_w_pts as f32
+        Some(mon_w_pts as f32)
     }
 }
 

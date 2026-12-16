@@ -40,6 +40,8 @@ use asr::ogg_decoder;
 use voicex_core::work_gate;
 use voicex_desktop::sync_v2::machine;
 mod platform;
+#[cfg(windows)]
+use platform::windows::WindowAction;
 mod polish;
 use voicex_desktop::post_edit;
 mod post_edit_host;
@@ -106,6 +108,8 @@ enum Event {
     StopReading,
     #[cfg(windows)]
     TaskbarTheme(bool),
+    #[cfg(windows)]
+    DisplaysChanged,
     ReadStarted(u64, reading::Started),
     ReadTick(u64),
     Captured(u64, Audio),
@@ -171,6 +175,8 @@ enum Event {
 }
 
 struct Lab {
+    #[cfg(windows)]
+    window_actions: smallvec::SmallVec<[WindowAction; 1]>,
     tray: tray::Tray,
     main: AnyWindowHandle,
     shell: Entity<Shell>,
@@ -377,13 +383,14 @@ impl Lab {
             }
             st.visual_style = self.style;
             st.translucent = translucent;
-            #[cfg(windows)]
-            platform::windows::configure_hud_window(w);
-            st.screen_width = platform::locate(w, true, cx);
+            #[cfg(target_os = "macos")]
+            {
+                st.screen_width = platform::locate(w, true, cx);
+            }
             st.start_enter();
             trace::detail(id, "ui_submit");
             #[cfg(windows)]
-            platform::windows::show_non_activating(w);
+            self.window_actions.push(WindowAction::ShowHud);
             let target = self.target;
             let hud = self.hud;
             cx.spawn(async move |_, cx| {
@@ -738,13 +745,16 @@ impl Lab {
                     let _ = guide.update(cx, |_, w, _| w.remove_window());
                 }
                 #[cfg(windows)]
-                self.main.update(cx, |_, w, cx| {
-                    platform::window::show_window_from_tray(w, cx)
-                })?;
+                self.window_actions.push(WindowAction::ShowMain);
                 self.general_action(general::Action::Check, cx);
             }
+            #[cfg(windows)]
+            Event::DisplaysChanged => self.window_actions.push(WindowAction::DisplaysChanged),
             Event::Hide => {
                 self.input_action(inputs::Action::Blur, cx)?;
+                #[cfg(windows)]
+                self.window_actions.push(WindowAction::HideMain);
+                #[cfg(target_os = "macos")]
                 self.main
                     .update(cx, |_, w, _| platform::window::hide_window_to_tray(w))?;
             }
@@ -1284,18 +1294,13 @@ impl Lab {
             Event::Dismiss(seq) if self.session.can_hide(seq) => self.clear_hud(seq, cx)?,
             // A new recording can start between the transparent draw and this callback.
             Event::HudCleared(seq) if self.session.can_hide(seq) => {
+                #[cfg(windows)]
+                self.window_actions
+                    .push(WindowAction::HideHud(seq, self.target));
+                #[cfg(target_os = "macos")]
                 self.hud.update(cx, |v, w, _| {
                     platform::window::hide_window_to_tray(w);
-                    trace::mark(
-                        seq,
-                        format!(
-                            "hidden visible={} focus_same={} frames={} {}",
-                            platform::visible(w),
-                            self.target == platform::target(),
-                            v.frame,
-                            platform::memory()
-                        ),
-                    );
+                    trace_hidden(seq, self.target, v.frame, w);
                 })?;
             }
             Event::Cue(seq, step) if self.session.accepts(seq) => {
@@ -1445,6 +1450,19 @@ fn exercise(bus: Bus, mode: String, scroll: bool) {
         send(Event::Measure);
         send(Event::Quit);
     });
+}
+
+fn trace_hidden(seq: u64, target: Option<(u32, usize)>, frames: u64, w: &gpui_kit::Window) {
+    trace::mark(
+        seq,
+        format!(
+            "hidden visible={} focus_same={} frames={} {}",
+            platform::visible(w),
+            target == platform::target(),
+            frames,
+            platform::memory()
+        ),
+    );
 }
 
 fn open_hud(cx: &mut App) -> gpui_kit::Task<anyhow::Result<WindowHandle<HudView>>> {
@@ -1722,12 +1740,15 @@ fn main() -> anyhow::Result<()> {
                 if let Some(native) = platform::macos::extract_ns_window(w) {
                     crate::tray_menu::prepare_main_window_for_active_space(&native);
                 }
-                #[cfg(windows)]
-                platform::window::fit_to_work_area(w, cx);
                 let closing = tx.clone();
-                w.on_window_should_close(cx, move |w, _| {
-                    let _ = closing.try_send(Event::Inputs(inputs::Action::Blur));
-                    platform::window::hide_window_to_tray(w);
+                w.on_window_should_close(cx, move |_w, _| {
+                    #[cfg(windows)]
+                    let _ = closing.try_send(Event::Hide);
+                    #[cfg(target_os = "macos")]
+                    {
+                        let _ = closing.try_send(Event::Inputs(inputs::Action::Blur));
+                        platform::window::hide_window_to_tray(_w);
+                    }
                     false
                 });
                 cx.new(|cx| {
@@ -1783,18 +1804,23 @@ fn main() -> anyhow::Result<()> {
                 #[cfg(windows)]
                 if interactive && !testing {
                     if !sync_lab {
-                        autostart::repair_registration(AUTOSTART_VALUE_NAME);
+                        if profile::OFFICIAL {
+                            autostart::repair_registration(AUTOSTART_VALUE_NAME);
+                        }
                         foreground_app::track_user_foreground();
                     }
                     tray::watch_taskbar_theme(bus.clone());
                 }
                 #[cfg(target_os = "macos")]
                 hud::recovery::configure(hud, cx)?;
-                hud.update(cx, |v, w, cx| {
-                    #[cfg(windows)]
-                    platform::windows::configure_hud_window(w);
-                    v.state.screen_width = platform::locate(w, false, cx);
-                    platform::window::hide_window_to_tray(w);
+                #[cfg(windows)]
+                platform::windows::prewarm(main, hud, cx)?;
+                hud.update(cx, |_v, w, _cx| {
+                    #[cfg(target_os = "macos")]
+                    {
+                        _v.state.screen_width = platform::locate(w, false, _cx);
+                        platform::window::hide_window_to_tray(w);
+                    }
                     trace::mark(
                         0,
                         format!(
@@ -1808,20 +1834,9 @@ fn main() -> anyhow::Result<()> {
                 let _display = cx.update(|cx| hud::recovery::observe_displays(bus.clone(), cx));
                 #[cfg(windows)]
                 let _display = cx.update(|cx| {
-                    cx.observe_displays(move |_, cx| {
-                        if let Err(e) =
-                            main.update(cx, |_, w, cx| platform::window::fit_to_work_area(w, cx))
-                        {
-                            trace::mark(0, format!("main_display_error {e}"));
-                        }
-                        if let Err(e) = hud.update(cx, |v, w, cx| {
-                            if v.state.visible {
-                                v.state.screen_width = platform::locate(w, false, cx);
-                                cx.notify()
-                            }
-                        }) {
-                            trace::mark(0, format!("display_error {e}"))
-                        }
+                    let tx = bus.clone();
+                    cx.observe_displays(move |_, _| {
+                        let _ = tx.try_send(Event::DisplaysChanged);
                     })
                 });
                 if interactive {
@@ -1850,6 +1865,8 @@ fn main() -> anyhow::Result<()> {
                     })
                 });
                 let lab = Lab {
+                    #[cfg(windows)]
+                    window_actions: Default::default(),
                     tray,
                     shutdown: None,
                     jobs,
@@ -1961,6 +1978,17 @@ fn main() -> anyhow::Result<()> {
                         Err(e) => {
                             result = Err(e);
                             break;
+                        }
+                    }
+                    // Flush before the next event (including a new session), after
+                    // releasing both Lab and App so native callbacks can re-enter.
+                    #[cfg(windows)]
+                    {
+                        let actions = std::mem::take(&mut lab.borrow_mut().window_actions);
+                        for action in actions {
+                            if let Err(e) = action.apply(main, hud, cx) {
+                                log::error!("Cannot update Windows window: {e:#}");
+                            }
                         }
                     }
                     // Activation can synchronously request another GPUI frame. Release
