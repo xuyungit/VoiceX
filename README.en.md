@@ -2,6 +2,8 @@
 
 English | [中文](./README.md)
 
+VoiceX is a voice tool for macOS and Windows. Press a hotkey to dictate into any app, with optional AI correction or translation before the text appears at your cursor. Select text to hear the original, a translation or a summary.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en/main-window-dark.png" />
@@ -9,22 +11,19 @@ English | [中文](./README.md)
   </picture>
 </p>
 
-<p align="center">
-  <img src="assets/screenshots/hud-recording.png" alt="VoiceX recording HUD: hollow soft halo expanding with microphone input level" width="80" />
-  <img src="assets/screenshots/en/hud-window.png" alt="VoiceX live dictation HUD: confirmed words in white, pending words in grey, centered bottom acoustic horizon showing live input level (demo text)" width="337" />
-  <img src="assets/screenshots/hud-waiting.png" alt="VoiceX waiting HUD: ice-blue dual-arc soft halo while waiting for recognition" width="80" />
-</p>
+| HUD style | Recording | Live dictation | Waiting |
+| :--- | :---: | :---: | :---: |
+| **Enhanced** | <img src="assets/screenshots/hud-recording.png" alt="Enhanced recording ring" width="93" /> | <img src="assets/screenshots/en/hud-window.png" alt="Enhanced live transcript with confirmed words in white and pending words in gray" width="370" /> | <img src="assets/screenshots/hud-waiting.png" alt="Enhanced recognition indicator" width="93" /> |
+| **Classic** | <img src="assets/screenshots/classic-hud-recording.png" alt="Classic recording ring" width="93" /> | <img src="assets/screenshots/en/classic-hud-window.png" alt="Classic live transcript with confirmed words in white and pending words in gray" width="370" /> | <img src="assets/screenshots/classic-hud-waiting.png" alt="Classic recognition indicator" width="93" /> |
 
-VoiceX is a cross-platform voice workspace for your desktop: dictate, translate, and listen in any app. Press a hotkey and speak; the recognized text (optionally corrected or translated by an LLM) is typed into the app you are using and kept in your history. In the other direction, it reads selected text aloud, optionally translating or summarizing it first.
-
-Screenshots are from the 0.23.1 release. Details may differ in the native client. Overview core totals use real cumulative statistics; the 52-week activity grid, app breakdown, history, device names, and other settings are demo data, with no personal dictations or API keys.
+These screenshots show the native macOS app. The first image uses real dictation and reading totals for all devices and this Mac. App usage, activity, history, devices, settings and HUD text are simulated.
 
 ## Highlights
 
 - **Cross-platform** — macOS and Windows, with the interface, HUD, and tray menu in English and Chinese, and light, dark, or system appearance.
 - **More than a dozen speech recognition engines** — switch between cloud and local engines to balance accuracy, latency, language coverage, and privacy.
 - **One hotkey, three gestures** — tap for hands-free dictation, hold for push-to-talk, double-tap to translate.
-- **Unified luminous HUD** — a compact always-on-top capsule with calm optical feedback: a hollow soft halo expands with your voice while recording, gives way to a centered bottom acoustic horizon once streaming words appear (white for confirmed, grey for pending), shifts to an ice-blue dual-arc halo while waiting for recognition, and fades out cleanly once typed.
+- **Two HUD styles** — Enhanced shows a waveform and Classic uses a strip of light to indicate volume. In a live transcript, white words are confirmed and gray words may still change.
 - **LLM post-processing** — optionally have an LLM correct or translate the result, with customizable prompts that use your dictionary.
 - **Read aloud** — listen to the original, a translation or a summary of text selected in any app, with sentence-by-sentence captions.
 - **Smart text input** — paste through the clipboard (your clipboard is restored afterwards) or simulate typing, configurable per app.
@@ -61,7 +60,7 @@ VoiceX needs system permissions to hear you and type for you. While any are miss
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en/permission-setup-dark.png" />
-    <img src="assets/screenshots/en/permission-setup.png" alt="Overview permission card listing Microphone, Accessibility and Input Monitoring" width="648" />
+    <img src="assets/screenshots/en/permission-setup.png" alt="Overview permission card listing Microphone, Accessibility and Input Monitoring" width="900" />
   </picture>
 </p>
 
@@ -87,12 +86,14 @@ Once the permission is on, the helper closes, VoiceX comes back, and the hotkey 
 
 Windows needs no extra permissions. The card appears only if Windows has turned off microphone access: click **Open Settings** and, under **Settings → Privacy & security → Microphone**, turn on **Microphone access** and **Let desktop apps access your microphone**.
 
-Once permissions are set up, you can review their status anytime under **General** and toggle **Open at login** (macOS Login Items / Windows Startup):
+After setup, you can review permissions and enable **Open at login** under **General**.
+
+Under **General → Overlay**, choose **Classic** or **Enhanced** and optionally turn on **Translucent**. Click **Preview** to see dictation and reading without recording audio or typing into an app.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en/general-settings-dark.png" />
-    <img src="assets/screenshots/en/general-settings.png" alt="VoiceX General settings with Open at login and system permission statuses" width="900" />
+    <img src="assets/screenshots/en/general-settings.png" alt="General settings for startup, HUD style and system permissions" width="900" />
   </picture>
 </p>
 
@@ -102,7 +103,7 @@ On the **ASR** page, pick an engine and enter the credentials it asks for. See [
 
 ### 3. Start dictating
 
-The default dictation hotkey is **Right Command** on macOS (Windows: **Ctrl + Alt + Win + Space**); change it on the **Input** page. Put the cursor in any text field, tap the hotkey, and start speaking.
+Check or change the recording hotkey under **Input → Hotkeys**. The example uses **F8**. Place the cursor in a text field, tap the hotkey to start speaking and tap it again to finish.
 
 ## Interaction modes
 
@@ -116,6 +117,12 @@ One hotkey, three gestures:
 
 The hold threshold and double-tap window are adjustable. Press **Escape** at any time to cancel and discard.
 
+In the Enhanced HUD, a gold waveform tells you that translation mode is active as you speak.
+
+<p align="center">
+  <img src="assets/screenshots/en/hud-translate.png" alt="Translation mode with a gold waveform and Chinese source text" width="203" />
+</p>
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en/input-settings-dark.png" />
@@ -123,7 +130,7 @@ The hold threshold and double-tap window are adjustable. Press **Escape** at any
   </picture>
 </p>
 
-**Mute while recording** (optional, off by default): enable it under Input → Microphone to mute the default system output while you dictate and restore it afterwards. Only the mute switch changes, not the volume, and players keep playing, so music no longer leaks into the microphone. Devices that were already muted are left alone; outputs that cannot be muted by software (such as HDMI on macOS) are flagged on the settings page.
+Enable **Mute while recording** under **Input → Recording** to mute the default system output while you dictate and restore it afterwards. Only the mute switch changes, not the volume, and players keep playing, so music no longer leaks into the microphone. Devices that were already muted are left alone; outputs that cannot be muted by software (such as HDMI on macOS) are flagged on the settings page.
 
 ## Reading, translation and summaries
 
@@ -141,10 +148,11 @@ All three modes prefer the selection. If there is no selection or the app cannot
 
 All three prompt editors start collapsed. Expand **Summary prompt** to edit the full template, preview it or restore the default. Keep `{{DETAIL}}` to include the selected level or remove it to control length yourself. For documents split into parts the template governs the final script. Summary templates stay on this device.
 
-Engines that report progress show each sentence as a large caption:
+Engines that report progress can show a large caption for each sentence. When captions are off or you use the system voice, a compact indicator shows playback.
 
 <p align="center">
-  <img src="assets/screenshots/en/reading-caption.png" alt="VoiceX reading caption with the current sentence in a dark subtitle strip (demo text)" width="846" />
+  <img src="assets/screenshots/en/reading-caption.png" alt="Current sentence during playback" width="645" />
+  <img src="assets/screenshots/hud-speaking.png" alt="Compact reading indicator" width="182" />
 </p>
 
 <p align="center">
@@ -159,7 +167,7 @@ Translation, summaries and tidying share the reading LLM. The caption switch is 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en/translate-reading-settings-dark.png" />
-    <img src="assets/screenshots/en/translate-reading-settings.png" alt="VoiceX translate-and-read settings with language, model, voice, and caption controls" width="900" />
+    <img src="assets/screenshots/en/translate-reading-settings.png" alt="VoiceX reading limits, summary detail and translation voice" width="900" />
   </picture>
 </p>
 
@@ -314,12 +322,21 @@ Force Language defaults to Chinese; auto-detect can switch to English mid-senten
 
 ## LLM
 
-Optionally have an LLM correct or translate the recognized text. Choose a provider and enter its API key on the **LLM** page, with one-click model discovery and selection:
+An LLM can correct or translate dictation. On the **LLM** page, choose a provider, enter an API key and click **Refresh models** to fetch the available models.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en/llm-settings-dark.png" />
     <img src="assets/screenshots/en/llm-settings.png" alt="VoiceX LLM settings with provider configuration, model refresh, reasoning preview, and connection test" width="900" />
+  </picture>
+</p>
+
+In **Model name**, type a model ID directly or open the list and type to filter the choices.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en/model-choices-dark.png" />
+    <img src="assets/screenshots/en/model-choices.png" alt="Editable model name with the list of choices open" width="300" />
   </picture>
 </p>
 
@@ -341,7 +358,16 @@ Optionally have an LLM correct or translate the recognized text. Choose a provid
 
 ## Dictionary and replacement rules
 
-- **Dictionary** — one word per line. Turn on **Use hotwords / dictionary for this provider** on the ASR page to send the dictionary as recognition hints. The switch is saved per engine and starts off for Google Gemini and Tencent Cloud ASR. The switch is unavailable for Baidu ASR, Cohere, Xiaomi MiMo, DeepSeek, and Coli. LLM correction uses the dictionary independently.
+On the **Hotwords** page, type a term and press Enter to add it. Click × next to a term to remove it.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en/dictionary-dark.png" />
+    <img src="assets/screenshots/en/dictionary.png" alt="Example hotwords" width="684" />
+  </picture>
+</p>
+
+- **Dictionary** — Turn on **Use hotwords / dictionary for this provider** on the ASR page to send the dictionary as recognition hints. The switch is saved per engine and starts off for Google Gemini and Tencent Cloud ASR. The switch is unavailable for Baidu ASR, Cohere, Xiaomi MiMo, DeepSeek, and Coli. LLM correction uses the dictionary independently.
 - **Tencent Cloud hotwords** — with the dictionary enabled, Hunyuan ASR sends up to 100 terms per session and the Chinese-English large model 2.0 sends up to 128. Each term can have up to 30 characters, including up to 10 Chinese characters. Terms containing whitespace, commas, or vertical bars are skipped.
 - **Replacement rules** — exact, contains, or regex rules applied to the text before it is typed; exact matches ignore trailing punctuation.
 - **Text formatting** — trailing punctuation is removed from short sentences with an adjustable length threshold, with an option to remove extra blank lines.
@@ -369,7 +395,7 @@ Optionally have an LLM correct or translate the recognized text. Choose a provid
 - Re-transcribe any recording with another engine to compare results, or type the result into the current app again.
 - Recordings whose recognition failed are kept so you can retry later instead of dictating again.
 - Keep text and audio for 7 / 30 / 180 / 365 days or forever.
-- Overview totals dictation and reading (volume, time, speed, and AI calls for your account and for this device); switching to **Activity & Apps** charts 52-week dictation activity alongside usage by target app:
+- In **Overview**, select **All devices** to compare totals with this device, or **This device** to see local usage alone. **Activity & Apps** shows 52 weeks of dictation activity, the app breakdown and model usage.
 
 <p align="center">
   <picture>
@@ -381,6 +407,13 @@ Optionally have an LLM correct or translate the recognized text. Choose a provid
 ## Cross-device sync
 
 Pair devices under **Settings → Sync** to share end-to-end encrypted statistics, dictation history and edits. Dictionary words, replacement rules and custom prompts each have a separate switch, off by default on every device. Enabling a category merges existing content. Conflicting rules for the same input pause until you choose a version in Sync settings. Recordings and API keys stay on the device. [Self-hosting guide](./sync-server/README.md)
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en/sync-settings-dark.png" />
+    <img src="assets/screenshots/en/sync-settings.png" alt="Example sync settings with sync scope, status and two paired devices" width="900" />
+  </picture>
+</p>
 
 ## Known limitations
 
