@@ -31,7 +31,7 @@ local-asr-integration = []
 polish-integration = []
 reading-integration = []
 stream-integration = []
-sync-integration = ["dep:voicex-sync-server", "dep:axum"]
+sync-integration = ["voicex-core/sync-repair", "dep:voicex-sync-server", "dep:axum"]
 reading-llm-integration = []
 integration-tests = [
     "voicex-desktop/integration-tests",

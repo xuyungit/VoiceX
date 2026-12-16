@@ -1,5 +1,5 @@
 //! Shared wire DTOs, domain types, error codes, and canonical AAD construction
-//! for VoiceX Sync v2 (shared by `src-tauri` and `sync-server`).
+//! for VoiceX Sync v2 (shared by `voicex-core` and `sync-server`).
 
 use serde::{Deserialize, Serialize};
 use std::fmt;

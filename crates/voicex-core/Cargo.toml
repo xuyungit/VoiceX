@@ -5,12 +5,18 @@ edition.workspace = true
 license = "MIT"
 publish = false
 
+[[bin]]
+name = "voicex-sync-migrate"
+required-features = ["sync-repair"]
+
 [features]
+sync-repair = ["sync-v2", "dep:same-file", "rusqlite/backup"]
 sync-v2 = ["dep:tokio", "dep:urlencoding", "dep:reqwest", "dep:hkdf", "dep:chacha20poly1305", "dep:base64"]
 history-search = ["dep:tokio", "rusqlite/hooks"]
 polish = ["dep:reqwest", "dep:tokio", "dep:regex"]
 
 [dependencies]
+same-file = { version = "1", optional = true }
 urlencoding = { version = "2", optional = true }
 hkdf = { version = "0.12", optional = true }
 chacha20poly1305 = { version = "0.10", optional = true }

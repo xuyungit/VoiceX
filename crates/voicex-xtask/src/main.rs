@@ -94,12 +94,14 @@ fn check() -> Result<()> {
     // Compile the updater and desktop integration targets without running them.
     run(cargo("check").args([
         "-p",
+        "voicex-core",
+        "-p",
         "voicex-desktop",
         "-p",
         "voicex-gpui",
         "--all-targets",
         "--features",
-        "voicex-gpui/daily,voicex-gpui/official-updater,voicex-gpui/integration-tests",
+        "voicex-core/sync-repair,voicex-gpui/daily,voicex-gpui/official-updater,voicex-gpui/integration-tests",
     ]))?;
     let tree = output(cargo("tree").args([
         "-p",

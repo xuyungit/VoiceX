@@ -78,6 +78,58 @@ async fn encrypted_two_device_round_trip() {
         .unwrap();
 }
 
+// Exercise offline repair against real encrypted envelopes without touching a paired device.
+fn check_repair(root: &Path, db: &Database, id: &str, recovery_key: &str) {
+    use voicex_core::sync_v2::repair::{RepairConfig, run_repair};
+
+    let mut cfg = RepairConfig {
+        server_v2_db: root.join("server.db"),
+        in_device_db: root.join("damaged.db"),
+        out_device_db: root.join("repaired.db"),
+        recovery_key_file: root.join("key"),
+        replay_history_within_retention: true,
+    };
+    db.connection()
+        .execute("VACUUM INTO ?1", [cfg.in_device_db.to_str().unwrap()])
+        .unwrap();
+    let damaged = Connection::open(&cfg.in_device_db).unwrap();
+    for table in ["history_edit_versions", "history_record"] {
+        damaged
+            .execute(&format!("DELETE FROM {table}"), [])
+            .unwrap();
+    }
+    drop(damaged);
+    std::fs::write(
+        &cfg.recovery_key_file,
+        MasterKey::generate().to_recovery_key(),
+    )
+    .unwrap();
+    assert!(matches!(
+        run_repair(&cfg),
+        Err(StorageError::InvalidInput(_))
+    ));
+    assert!(!cfg.out_device_db.exists());
+    std::fs::write(&cfg.recovery_key_file, recovery_key).unwrap();
+    for backfilled in [1, 0] {
+        let report = run_repair(&cfg).unwrap();
+        assert_eq!(report.history_records_backfilled, backfilled);
+        assert_eq!(
+            report.before.local_recording_count,
+            report.after.local_recording_count
+        );
+        let restored = Connection::open(&cfg.out_device_db).unwrap();
+        let text: String = restored
+            .query_row(
+                "SELECT edited_text FROM history_record WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(text, "合并结果");
+        cfg.in_device_db.clone_from(&cfg.out_device_db);
+    }
+}
+
 async fn round_trip() {
     let root = tempfile::tempdir().unwrap();
     let pool = db::open_pool(root.path().join("server.db").to_str().unwrap())
@@ -261,6 +313,7 @@ async fn round_trip() {
     let resolved = a.db.history_record(&id).unwrap();
     assert!(!resolved.has_edit_conflict);
     assert_eq!(resolved.edited_text.as_deref(), Some("合并结果"));
+    check_repair(root.path(), &a.db, &id, &recovery_key);
     b.db.delete_history_record(&id).unwrap();
     b.sync(&http).await.unwrap();
     a.sync(&http).await.unwrap();

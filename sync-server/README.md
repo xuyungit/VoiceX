@@ -42,7 +42,7 @@ Disconnecting in Settings stops sync on that device. Its membership stays visibl
 Use a consistent Sync v2 server snapshot, a copy of the paired device database and that space's recovery key. Keep the originals and choose a new output path. From the repository root, run
 
 ```sh
-cargo run --manifest-path src-tauri/Cargo.toml --bin voicex-sync-migrate -- \
+cargo run --locked -p voicex-core --features sync-repair --bin voicex-sync-migrate -- \
   --repair-device --server-v2 server.db --in-device-db device.db \
   --out-device-db repaired.db --recovery-key-file recovery-key.txt
 ```

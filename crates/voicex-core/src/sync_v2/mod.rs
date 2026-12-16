@@ -17,6 +17,8 @@ pub mod crypto;
 mod cycle;
 #[cfg(feature = "sync-v2")]
 pub mod engine;
+#[cfg(feature = "sync-repair")]
+pub mod repair;
 #[cfg(feature = "sync-v2")]
 mod stats_baseline;
 #[cfg(feature = "sync-v2")]
