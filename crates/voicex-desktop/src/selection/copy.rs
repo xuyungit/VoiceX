@@ -122,6 +122,7 @@ mod tests {
         assert!(!copied.restored);
     }
 
+    #[cfg(feature = "integration-tests")]
     #[test]
     fn a_new_copy_during_the_timeout_focus_check_is_not_a_silent_timeout() {
         let revision = std::cell::Cell::new(7);

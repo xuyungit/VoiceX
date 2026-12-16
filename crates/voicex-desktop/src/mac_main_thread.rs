@@ -110,29 +110,27 @@ mod tests {
         );
         assert!(result.is_err());
         release_tx.send(()).unwrap();
-        cleaned_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        cleaned_rx.recv().unwrap();
     }
 
     #[test]
     fn completed_focus_work_delivers_its_result() {
-        for timeout in [None, Some(Duration::from_secs(1))] {
-            assert_eq!(
-                dispatch_and_wait(
-                    |task| {
-                        std::thread::spawn(task);
-                        Ok(())
-                    },
-                    || 42,
-                    timeout,
-                ),
-                Ok(42)
-            );
-        }
+        assert_eq!(
+            dispatch_and_wait(
+                |task| {
+                    task();
+                    Ok(())
+                },
+                || 42,
+                None,
+            ),
+            Ok(42)
+        );
     }
 
     #[test]
     fn rejected_and_disconnected_dispatches_return_errors_without_work() {
-        for timeout in [None, Some(Duration::from_secs(1))] {
+        for timeout in [None, Some(Duration::ZERO)] {
             let fail = || panic!("work should not run");
             assert_eq!(
                 dispatch_and_wait(|_| Err("closed".into()), fail, timeout),

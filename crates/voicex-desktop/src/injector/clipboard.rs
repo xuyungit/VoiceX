@@ -1884,6 +1884,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     mod bridge_timing {
         use super::*;
+        #[cfg(feature = "integration-tests")]
         use std::sync::{
             atomic::{AtomicBool, Ordering},
             Arc,
@@ -1892,6 +1893,7 @@ mod tests {
         const VOICEX: u32 = 11;
         const REMOTE: u32 = 22;
         const EDITOR: u32 = 33;
+        #[cfg(feature = "integration-tests")]
         const CLEANUP_WINDOW: Duration =
             Duration::from_millis(FOCUS_ROUNDTRIP_REACTIVATE_TIMEOUT_MS);
 
@@ -1939,6 +1941,7 @@ mod tests {
             });
         }
 
+        #[cfg(feature = "integration-tests")]
         #[test]
         fn switching_apps_during_activation_stops_retry_and_returns_late_focus_to_the_editor() {
             let mut activation = BridgeActivation::new(REMOTE);
@@ -1995,6 +1998,7 @@ mod tests {
             ));
         }
 
+        #[cfg(feature = "integration-tests")]
         #[test]
         fn cancellation_before_self_becomes_active_still_completes_the_handover() {
             let cancelled = Arc::new(AtomicBool::new(false));
@@ -2036,6 +2040,7 @@ mod tests {
             ));
         }
 
+        #[cfg(feature = "integration-tests")]
         #[test]
         fn exhausted_activation_restores_accessory_on_the_first_cleanup_sample() {
             let mut activation = BridgeActivation::new(REMOTE);
@@ -2068,6 +2073,7 @@ mod tests {
             assert_eq!(handover, None);
         }
 
+        #[cfg(feature = "integration-tests")]
         #[test]
         fn late_activation_after_timeout_returns_focus_to_the_remote_app() {
             for retry_acknowledged in [true, false] {
@@ -2118,6 +2124,7 @@ mod tests {
             }
         }
 
+        #[cfg(feature = "integration-tests")]
         #[test]
         fn stale_self_active_while_the_editor_is_frontmost_waits_for_the_real_activation() {
             let mut activation = BridgeActivation::new(REMOTE);
@@ -2164,6 +2171,7 @@ mod tests {
             assert_eq!(frontmost.get(), EDITOR);
         }
 
+        #[cfg(feature = "integration-tests")]
         #[test]
         fn finish_recognizes_self_active_before_frontmost_pid_catches_up() {
             let cancelled = Arc::new(AtomicBool::new(false));
@@ -2204,6 +2212,7 @@ mod tests {
             assert!(activation.bounced);
         }
 
+        #[cfg(feature = "integration-tests")]
         #[test]
         fn late_activation_returned_by_policy_restore_stops_polling_and_marks_bounce() {
             let mut activation = BridgeActivation::new(REMOTE);
@@ -2337,6 +2346,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "integration-tests")]
     #[test]
     fn worker_focus_wait_observes_async_transition_timeout_and_cancellation() {
         let self_pid = 35984;

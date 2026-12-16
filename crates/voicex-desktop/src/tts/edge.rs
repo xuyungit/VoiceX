@@ -751,7 +751,7 @@ mod tests {
         assert!(!request_in_window(5, Some(3)));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn stop_releases_a_producer_waiting_for_the_prefetch_window() {
         let slot = SessionSlot::default();
         let token = slot.claim();

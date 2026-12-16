@@ -1689,24 +1689,6 @@ mod tests {
         );
         diagnostics::set_enabled(false);
     }
-    struct Blocked {
-        started: mpsc::Sender<()>,
-        release: mpsc::Receiver<()>,
-    }
-    impl super::super::platform::Reader for Blocked {
-        fn capture(&mut self, _: u64, _: u32, _: usize) -> Result<OwnedSnapshot, ReadError> {
-            self.started.send(()).unwrap();
-            self.release.recv().unwrap();
-            Err(ReadError::NoValue)
-        }
-        fn read(&mut self, _: u64) -> Result<OwnedSnapshot, ReadError> {
-            Err(ReadError::NoValue)
-        }
-        fn clear(&mut self) {}
-        fn reframe(&mut self, _: u64, _: u64, _: usize) -> Result<OwnedSnapshot, ReadError> {
-            Err(ReadError::Unsupported)
-        }
-    }
     #[test]
     fn record_contains_only_latest_injected_slice_and_keeps_partial_evidence() {
         let at = Instant::now();
@@ -1794,56 +1776,37 @@ mod tests {
         let _guard = diagnostics::TEST_LOCK.lock().unwrap();
         diagnostics::set_enabled(true);
         let attempt = begin_attempt();
-        let (started_tx, started_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel();
-        let worker = Arc::new(
-            ObserverWorker::start_with(move || Blocked {
-                started: started_tx,
-                release: release_rx,
-            })
-            .unwrap(),
-        );
-        let native = Arc::clone(&worker);
-        let call = std::thread::spawn(move || native.capture(0, 1, Duration::from_millis(50)));
-        started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
-        assert!(matches!(
-            call.join().unwrap(),
-            Err(ReadError::TimedOut { .. })
-        ));
+        let clock = VirtualClock(Arc::new(Mutex::new(Instant::now())));
+        let stop = Arc::new(Mutex::new(None));
+        let reader = ScriptedReader {
+            clock: clock.clone(),
+            steps: VecDeque::new(),
+            stop: Arc::clone(&stop),
+            events: None,
+            last: None,
+        };
+        let worker = ObserverWorker::start_with(move || reader).unwrap();
+        // A timeout invalidates the current generation before handing off its result.
+        assert_eq!(worker.invalidate(), 1);
         let (tx, rx) = mpsc::channel();
         tx.send(Err(ReadError::TimedOut {
             invalidated_generation: 1,
         }))
         .unwrap();
-        let now = Instant::now();
         run(
             &worker,
             0,
             attempt,
             rx,
-            Arc::new(Mutex::new(None)),
-            InjectionReceipt {
-                session_id: uuid::Uuid::new_v4(),
-                record_id: uuid::Uuid::new_v4(),
-                injection_id: uuid::Uuid::new_v4(),
-                injection_epoch: 1,
-                outcome: DispatchOutcome::CommandsPosted,
-                dispatch_started_at: Some(now),
-                dispatch_finished_at: Some(now),
-                resolved_app: Some(crate::injector::ResolvedApp {
-                    process_id: 1,
-                    remote_bridge: false,
-                    app_name: Some("Fixture".into()),
-                    target_app: None,
-                }),
-            },
+            stop,
+            receipt(clock.now()),
             "synthetic".into(),
             [
                 Duration::from_secs(10),
                 Duration::from_secs(30),
                 Duration::from_secs(60),
             ],
-            &SystemClock,
+            &clock,
         );
         let status = diagnostics::snapshot();
         assert_eq!(
@@ -1867,7 +1830,6 @@ mod tests {
             ),
             None
         );
-        release_tx.send(()).unwrap();
         diagnostics::set_enabled(false);
         assert_eq!(
             (status.status, status.reason),

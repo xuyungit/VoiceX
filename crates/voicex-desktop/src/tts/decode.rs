@@ -347,6 +347,7 @@ mod tests {
         assert_eq!(read_all(source, 8), b"abcd");
     }
 
+    #[cfg(feature = "integration-tests")]
     #[test]
     fn cancelling_releases_a_decoder_waiting_for_more_audio() {
         // Without this the decode thread would sit in recv until the network
@@ -365,14 +366,7 @@ mod tests {
 
     #[test]
     fn a_stop_before_the_first_byte_is_a_clean_end_not_a_decode_error() {
-        // The usual way a stop lands: the request is in flight, no audio yet.
-        // Probing that empty stream would have symphonia log an error and the
-        // player report a decode failure for what was the user's own stop.
-        let slot = SessionSlot::default();
-        let token = slot.claim();
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
-        let source = ChunkSource::new(rx, token);
-
+        let (source, slot) = source_of(vec![]);
         slot.release();
 
         let mut batches = 0;
@@ -382,7 +376,6 @@ mod tests {
         });
         assert_eq!(decoded.unwrap(), 0);
         assert_eq!(batches, 0);
-        drop(tx);
     }
 
     #[test]

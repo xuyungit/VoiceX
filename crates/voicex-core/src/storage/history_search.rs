@@ -142,52 +142,25 @@ mod tests {
             .map_err(|e| StorageError::QueryFailed(e.to_string()))
     }
 
-    #[tokio::test]
-    async fn count_snapshot_does_not_block_writes_or_pages() {
+    #[test]
+    fn count_snapshot_does_not_block_writes_or_pages() {
         let (_dir, writer, readers) = fixture();
-        let id = readers.begin();
-        let (started, ready) = tokio::sync::oneshot::channel();
-        let (release, resume) = std::sync::mpsc::channel();
-        let counter = readers.clone();
-        let count = tokio::spawn(async move {
-            counter
-                .read(counter.counts.clone(), id, move |conn| {
-                    conn.execute_batch("BEGIN").unwrap();
-                    let snapshot = value(conn)?;
-                    started.send(()).unwrap();
-                    resume.recv_timeout(Duration::from_secs(5)).unwrap();
-                    conn.execute_batch("COMMIT").unwrap();
-                    Ok(snapshot)
-                })
-                .await
-        });
-        ready.await.unwrap();
-        // busy_timeout=0: this would fail immediately with a rollback journal.
+        let count = readers.counts.try_lock().unwrap();
+        count.execute_batch("BEGIN").unwrap();
+        assert_eq!(value(&count).unwrap(), 1);
+
+        // A writer with zero busy timeout must commit while the count snapshot is open.
         writer.execute("UPDATE entries SET value=2", []).unwrap();
-        let page = tokio::time::timeout(
-            Duration::from_secs(2),
-            readers.read(readers.pages.clone(), id, value),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(page, 2);
-        release.send(()).unwrap();
-        assert_eq!(count.await.unwrap().unwrap(), 1);
+        let page = readers.pages.try_lock().unwrap();
+        assert_eq!(value(&page).unwrap(), 2);
+        assert_eq!(value(&count).unwrap(), 1);
+        count.execute_batch("COMMIT").unwrap();
+        assert_eq!(value(&count).unwrap(), 2);
+        let error = page.execute("UPDATE entries SET value=3", []).unwrap_err();
         assert_eq!(
-            readers
-                .read(readers.counts.clone(), id, value)
-                .await
-                .unwrap(),
-            2
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::ReadOnly)
         );
-        let write = readers
-            .read(readers.pages.clone(), id, |conn| {
-                conn.execute("UPDATE entries SET value=3", [])
-                    .map_err(|e| StorageError::QueryFailed(e.to_string()))
-            })
-            .await;
-        assert!(write.unwrap_err().contains("readonly"));
     }
 
     #[tokio::test]
@@ -223,36 +196,30 @@ mod tests {
     fn changing_generation_interrupts_sql_and_connection_can_be_reused() {
         let mut conn = Connection::open_in_memory().unwrap();
         let generation = Arc::new(AtomicU64::new(1));
-        let current = generation.clone();
-        let interrupt = conn.get_interrupt_handle();
-        let (started, ready) = std::sync::mpsc::channel();
-        let (done, finished) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            let result = run_query(&mut conn, current.clone(), 1, |conn| {
-                started.send(()).unwrap();
-                conn.query_row(
+        let result = run_query(&mut conn, generation.clone(), 1, |conn| {
+            // Supersede after the initial check. The SQLite progress callback
+            // must interrupt a bounded scan, even without a competing thread.
+            generation.store(2, Ordering::SeqCst);
+            let error = conn
+                .query_row(
                     "WITH RECURSIVE numbers(n) AS (VALUES(0) UNION ALL
-                     SELECT n+1 FROM numbers WHERE n<1000000000)
-                     SELECT sum(n) FROM numbers",
+                 SELECT n+1 FROM numbers WHERE n<1000)
+                 SELECT sum(n) FROM numbers",
                     [],
                     |row| row.get::<_, i64>(0),
                 )
-                .map_err(|e| StorageError::QueryFailed(e.to_string()))
-            });
-            done.send(result).unwrap();
-            run_query(&mut conn, current, 2, |conn| {
-                conn.query_row("SELECT 42", [], |row| row.get::<_, i64>(0))
-                    .map_err(|e| StorageError::QueryFailed(e.to_string()))
-            })
+                .unwrap_err();
+            assert_eq!(
+                error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::OperationInterrupted)
+            );
+            Ok(())
         });
-        ready.recv_timeout(Duration::from_secs(2)).unwrap();
-        generation.store(2, Ordering::SeqCst);
-        let result = finished.recv_timeout(Duration::from_secs(2));
-        // Keep a broken cancellation test from leaving a billion-row scan alive.
-        if result.is_err() {
-            interrupt.interrupt();
-        }
-        assert_eq!(result.unwrap().unwrap_err(), SUPERSEDED);
-        assert_eq!(worker.join().unwrap().unwrap(), 42);
+        assert_eq!(result.unwrap_err(), SUPERSEDED);
+        let answer = run_query(&mut conn, generation, 2, |conn| {
+            conn.query_row("SELECT 42", [], |row| row.get::<_, i64>(0))
+                .map_err(|e| StorageError::QueryFailed(e.to_string()))
+        });
+        assert_eq!(answer.unwrap(), 42);
     }
 }

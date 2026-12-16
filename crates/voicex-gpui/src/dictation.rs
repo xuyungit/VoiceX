@@ -968,32 +968,35 @@ mod tests {
         assert!(matches!(next(), Event::DictationReleased));
     }
 
-    #[tokio::test]
-    async fn settings_can_change_while_failed_capture_is_still_closing() {
+    #[test]
+    fn pending_recording_yields_to_settings_then_attaches_to_the_failed_turn() {
         let root = tempfile::tempdir().unwrap();
-        let (bus, events) = async_channel::unbounded();
-        let (jobs, worker) = worker(bus, root.path().into(), PathBuf::new());
-        let next = || tokio::time::timeout(std::time::Duration::from_secs(2), events.recv());
-        assert!(matches!(next().await, Ok(Ok(Event::InputSaved(Ok(_))))));
-        assert!(matches!(next().await, Ok(Ok(Event::History(_)))));
-        let (request, pending) = crate::audio::archive::pair(
-            root.path()
-                .canonicalize()
-                .unwrap()
-                .join("dictation/recordings"),
-        );
-        let row = HistoryRecord::failed_asr("".into(), "assistant_raw", None, "offline".into());
-        jobs.send(Job::Save(Box::new(row), Some(pending))).unwrap();
+        let (request, pending) = crate::audio::archive::pair(root.path().canonicalize().unwrap());
+        let mut row = HistoryRecord::failed_asr("".into(), "assistant_raw", None, "offline".into());
+        let (jobs, incoming) = crossbeam_channel::bounded(1);
+        let deadline = crossbeam_channel::never();
         jobs.send(Job::SetRecording(true)).unwrap();
-        assert!(matches!(next().await, Ok(Ok(Event::InputSaved(Ok(p)))) if p.recordings.is_some()));
+        assert!(matches!(
+            pending
+                .attach_or_yield(&mut row, &incoming, &deadline)
+                .unwrap(),
+            Some(Job::SetRecording(true))
+        ));
+        assert!(row.audio_path.is_none());
+
         let mut writer = request.start(16000);
         writer.append(&[7; 1600]);
         writer.finish();
         jobs.send(Job::Quit).unwrap();
         assert!(
-            matches!(next().await, Ok(Ok(Event::History(h))) if h.rows[0].audio_path.is_some() && h.rows[0].duration_ms == 100)
+            pending
+                .attach_or_yield(&mut row, &incoming, &deadline)
+                .unwrap()
+                .is_none()
         );
-        worker.join().unwrap();
+        assert_eq!(row.duration_ms, 100);
+        assert!(std::path::Path::new(&row.audio_path.unwrap()).is_file());
+        assert!(matches!(incoming.try_recv(), Ok(Job::Quit)));
     }
 
     #[test]

@@ -32,6 +32,7 @@ polish-integration = []
 reading-integration = []
 stream-integration = []
 reading-llm-integration = []
+integration-tests = ["settings-ui-tests", "stream-integration", "reading-llm-integration", "download-integration-tests"]
 
 [[test]]
 name = "polish"

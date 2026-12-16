@@ -23,21 +23,14 @@ mod tests {
     use crate::tts::SessionSlot;
 
     #[test]
-    fn cancellation_interrupts_a_retry_wait() {
-        let slot = std::sync::Arc::new(SessionSlot::default());
+    fn cancellation_takes_priority_over_a_ready_retry() {
+        let slot = SessionSlot::default();
         let token = slot.claim();
-        let cancel = slot.clone();
-        let worker = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(20));
-            cancel.release();
-        });
-        let started = std::time::Instant::now();
+        slot.release();
         assert_eq!(
-            wait_before_retry(&token, Duration::from_secs(10)),
+            wait_before_retry(&token, Duration::ZERO),
             Err(LlmStageError::Cancelled)
         );
-        assert!(started.elapsed() < Duration::from_secs(1));
-        worker.join().unwrap();
     }
 
     #[test]

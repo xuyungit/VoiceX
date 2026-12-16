@@ -78,11 +78,13 @@ VC installation.
 For a focused change, run Cargo directly, for example
 `cargo test --locked --manifest-path crates/voicex-desktop/Cargo.toml --lib tts::render`.
 Before committing native code, run `cargo xtask check` and `cargo xtask test`.
-The default suite runs without external services once Cargo dependencies are
-cached. Use `cargo xtask integration` separately when the change involves local
-listeners, OS pasteboard access or two-device sync. It reruns shared tests with
-additional features enabled. Tests requiring credentials, real microphones or
-live cloud services stay opt-in.
+Push and pull request CI run the native checks and offline tests. Test timing
+rules with explicit events or a virtual clock. Run `cargo xtask integration`
+separately for real timers, local HTTP/WebSocket listeners, OS pasteboard access
+and two-device sync. The same suite is available through the **integration**
+checkbox on a manual **ci** workflow run. It reruns shared tests with additional
+features enabled and runs the two-device scenarios serially. Tests requiring
+credentials, real microphones or live cloud services stay opt-in.
 
 ## Legacy Tauri client
 

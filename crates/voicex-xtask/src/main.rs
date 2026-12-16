@@ -11,6 +11,8 @@ use std::{
 };
 
 const CLIENT: &str = "crates/voicex-gpui/Cargo.toml";
+const DESKTOP: &str = "crates/voicex-desktop/Cargo.toml";
+const SYNC_LAB: &str = "crates/voicex-sync-lab/Cargo.toml";
 const HELP: &str = "\
 Run from the repository root:
   cargo xtask dev|release|lab [--build-only]
@@ -82,12 +84,14 @@ impl Project {
     }
 
     fn check(&self) -> Result<()> {
+        // Keep opt-in tests compiling on both platforms without opening sockets or devices.
+        run(cargo("check", DESKTOP).args(["--tests", "--features", "integration-tests"]))?;
         run(cargo("check", CLIENT).args([
             "--all-targets",
             "--features",
-            "daily,official-updater,settings-ui-tests",
+            "daily,official-updater,integration-tests",
         ]))?;
-        run(&mut cargo("check", "crates/voicex-sync-lab/Cargo.toml"))?;
+        run(cargo("check", SYNC_LAB).arg("--all-targets"))?;
         let tree = output(cargo("tree", CLIENT).args([
             "--edges",
             "normal,build",
@@ -107,13 +111,14 @@ impl Project {
     }
 
     fn integration(&self) -> Result<()> {
-        run(cargo("test", "crates/voicex-desktop/Cargo.toml").args([
-            "--lib",
+        run(cargo("test", DESKTOP).args(["--lib", "--features", "integration-tests"]))?;
+        run(cargo("test", CLIENT).args([
+            "--bin",
+            "voicex-gpui",
             "--features",
             "integration-tests",
         ]))?;
-        run(cargo("test", CLIENT).args(["--bin", "voicex-gpui", "--features", "settings-ui-tests,stream-integration,reading-llm-integration,download-integration-tests"]))?;
-        run(cargo("test", "crates/voicex-sync-lab/Cargo.toml").args(["--test", "loopback"]))
+        run(cargo("test", SYNC_LAB).args(["--test", "loopback", "--", "--test-threads=1"]))
     }
 
     fn test(&self) -> Result<()> {
@@ -121,7 +126,7 @@ impl Project {
             .arg("--bin")
             .arg("voicex-xtask"))?;
         run(cargo("test", "crates/voicex-core/Cargo.toml").args(["--lib", "--all-features"]))?;
-        run(cargo("test", "crates/voicex-desktop/Cargo.toml").arg("--lib"))?;
+        run(cargo("test", DESKTOP).arg("--lib"))?;
         run(cargo("test", CLIENT).args(["--bins", "--features", "settings-ui-tests"]))
     }
 }

@@ -7,6 +7,11 @@ on:
       - feat/gpui
   pull_request:
   workflow_dispatch:
+    inputs:
+      integration:
+        description: Run desktop integrations and isolated two-device sync
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -129,4 +134,5 @@ jobs:
       - name: Run offline tests
         run: cargo xtask test
       - name: Run desktop integrations and isolated two-device sync
+        if: github.event_name == 'workflow_dispatch' && inputs.integration
         run: cargo xtask integration

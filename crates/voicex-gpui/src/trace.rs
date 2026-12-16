@@ -223,6 +223,7 @@ fn acquire_instance(lock: &File, restarting: bool) -> anyhow::Result<()> {
     }
 }
 
+#[cfg(feature = "integration-tests")]
 #[test]
 fn only_a_requested_restart_waits_for_the_previous_instance() {
     let first = tempfile::NamedTempFile::new().unwrap();

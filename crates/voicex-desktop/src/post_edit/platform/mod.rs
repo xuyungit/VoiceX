@@ -449,11 +449,13 @@ mod tests {
         assert!(!empty_caret_prefix("\u{FEFF}\n今天帮你做些什么？", &(3..3)));
     }
 
+    #[cfg(feature = "integration-tests")]
     struct BlockingReader {
         started: mpsc::Sender<()>,
         release: mpsc::Receiver<()>,
         cleared: mpsc::Sender<()>,
     }
+    #[cfg(feature = "integration-tests")]
     impl Reader for BlockingReader {
         fn capture(
             &mut self,
@@ -485,6 +487,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "integration-tests")]
     #[test]
     fn completed_reads_release_the_worker_before_replying() {
         let (started, _started_rx) = mpsc::channel();
@@ -506,6 +509,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "integration-tests")]
     #[test]
     fn timed_out_native_call_blocks_replacement_and_discards_its_late_result() {
         let (started_tx, started_rx) = mpsc::channel();

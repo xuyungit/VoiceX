@@ -249,7 +249,7 @@ mod tests {
         assert!(service.0.inner.lock().unwrap().downloading(&b.id));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn verified_publication_waits_for_installation_and_can_be_cancelled() {
         for should_cancel in [false, true] {
             let root = tempfile::tempdir().unwrap();
@@ -261,39 +261,24 @@ mod tests {
             staged_files(&service, spec);
             let install = service.0.work_gate.try_install().unwrap();
             let cancel = CancellationToken::new();
-            let task_service = service.clone();
-            let task_cancel = cancel.clone();
-            let task =
-                tokio::spawn(
-                    async move { task_service.publish_when_idle(spec, &task_cancel).await },
-                );
-            tokio::time::timeout(Duration::from_secs(2), async {
-                while service.snapshot().models[0].phase != Phase::WaitingForIdle {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .unwrap();
-            assert!(!task.is_finished());
+            let publish = service.publish_when_idle(spec, &cancel);
+            tokio::pin!(publish);
+            assert!(futures_util::poll!(&mut publish).is_pending());
+            assert_eq!(service.snapshot().models[0].phase, Phase::WaitingForIdle);
             assert!(service.staging(&spec.id).exists());
             if should_cancel {
                 cancel.cancel();
-                assert_eq!(
-                    tokio::time::timeout(Duration::from_secs(2), task)
-                        .await
-                        .unwrap()
-                        .unwrap()
-                        .unwrap_err(),
-                    "cancelled"
-                );
-                assert!(service.staging(&spec.id).exists());
             } else {
                 drop(install);
-                tokio::time::timeout(Duration::from_secs(2), task)
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .unwrap();
+            }
+            let result = tokio::time::timeout(Duration::from_secs(2), publish)
+                .await
+                .unwrap();
+            if should_cancel {
+                assert_eq!(result.unwrap_err(), "cancelled");
+                assert!(service.staging(&spec.id).exists());
+            } else {
+                result.unwrap();
                 assert!(service.installed(spec).unwrap());
                 assert!(!service.staging(&spec.id).exists());
             }
