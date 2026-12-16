@@ -201,7 +201,9 @@ mod tests {
     async fn bundled_q4_or_managed_install_recognizes_the_probe_in_an_isolated_lab() {
         let temp = tempfile::tempdir().unwrap();
         let (bus, events) = async_channel::unbounded();
-        let target = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target");
+        let target = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"));
         let packaged = std::env::var_os("LAB_TEST_UNBUNDLED_RUNTIME");
         let resources = packaged
             .as_ref()

@@ -7,8 +7,8 @@
 差异算法、Unicode 范围、观察状态机、保存许可和删除隔离不需要原生窗口：
 
 ```sh
-cargo test --locked --manifest-path crates/voicex-core/Cargo.toml --lib --all-features post_edit::
-cargo test --locked --manifest-path crates/voicex-desktop/Cargo.toml --lib post_edit::
+cargo test --locked -p voicex-core --lib --all-features post_edit::
+cargo test --locked -p voicex-desktop --lib post_edit::
 ```
 
 提交前按[开发指南](../../docs/development.md#validation)运行 `cargo xtask check` 和 `cargo xtask test`。下列前台用例默认 `ignored`，普通测试不会弹出合成窗口或向目标输入框派发文字。
@@ -20,7 +20,7 @@ cargo test --locked --manifest-path crates/voicex-desktop/Cargo.toml --lib post_
 平台测试已移到 `voicex-desktop`。先编译，再将 Cargo 输出的测试程序绝对路径填入下列环境变量。在同一终端运行需要的用例，检查输出中实际执行的测试数。
 
 ```sh
-cargo test --locked --manifest-path crates/voicex-desktop/Cargo.toml --lib --no-run
+cargo test --locked -p voicex-desktop --lib --no-run
 export VOICEX_POST_EDIT_TEST_BINARY=/absolute/path/to/voicex_desktop-...
 scripts/post-edit/check-macos-sessions.sh
 ```

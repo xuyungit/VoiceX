@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/voicex-build",
+    "crates/voicex-core",
+    "crates/voicex-desktop",
+    "crates/voicex-gpui",
+    "crates/voicex-xtask",
+    "sync-protocol",
+    "sync-server",
+]
+default-members = [
+    "crates/voicex-core",
+    "crates/voicex-desktop",
+    "crates/voicex-gpui",
+    "crates/voicex-xtask",
+    "sync-protocol",
+]
+exclude = ["src-tauri", "tools/llm-bench", "crates/voicex-desktop/vendor/rdev"]
+
+[patch.crates-io]
+rdev = { path = "crates/voicex-desktop/vendor/rdev" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+# Keep function names in Lab panic reports.
+strip = "debuginfo"

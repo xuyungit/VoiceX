@@ -86,24 +86,19 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            src-tauri
-            crates/voicex-core
-            crates/voicex-desktop
+          workspaces: src-tauri
+          save-if: ${{ github.event_name != 'pull_request' }}
 
       - name: Cargo check all targets
         run: pnpm check:rust --locked
 
-      - name: Run shared Core unit tests
-        run: pnpm test:core --locked
-
-      - name: Compile Rust unit test binaries
+      # The native job covers Core, Desktop and the shared voicex-tts binary.
+      - name: Compile Tauri library tests
         shell: bash
         run: |
-          pnpm --silent test:rust --locked --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/voicex-rust-tests.jsonl"
-          pnpm --silent test:desktop --locked --no-run --message-format=json-render-diagnostics >> "$RUNNER_TEMP/voicex-rust-tests.jsonl"
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/voicex-rust-tests.jsonl"
 
-      - name: Run Rust unit tests
+      - name: Run Tauri library tests
         timeout-minutes: 3
         shell: bash
         run: node scripts/run-rust-unit-tests.mjs "$RUNNER_TEMP/voicex-rust-tests.jsonl"
@@ -123,16 +118,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            crates/voicex-gpui
-            crates/voicex-core
-            crates/voicex-desktop
-            crates/voicex-sync-lab
-            crates/voicex-xtask
+          workspaces: .
+          shared-key: gpui-ci
+          save-if: ${{ github.event_name != 'pull_request' }}
       - name: Check native desktop dependencies
         run: cargo xtask check
       - name: Run offline tests
+        if: github.event_name != 'workflow_dispatch' || !inputs.integration
         run: cargo xtask test
-      - name: Run desktop integrations and isolated two-device sync
+      - name: Run tests including desktop integrations and isolated two-device sync
         if: github.event_name == 'workflow_dispatch' && inputs.integration
         run: cargo xtask integration

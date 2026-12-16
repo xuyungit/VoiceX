@@ -11,6 +11,13 @@ Use a full Git checkout and [stable Rust](https://rustup.rs/) on the target
 platform. The GPUI client, TTS CLI and installer tooling build without Node.js,
 pnpm, WebView or the Tauri CLI.
 
+The root [Cargo workspace](../Cargo.toml) shares one `Cargo.lock` and one
+`target/` directory. Its default members are Core, Desktop, GPUI, the sync
+protocol and xtask. Cargo builds the metadata helper as a build dependency.
+The sync server is a workspace member. Build it separately with
+`cargo build --locked -p voicex-sync-server`. The legacy Tauri shell and
+`tools/llm-bench` keep their own lockfiles and build directories.
+
 ### First build
 
 Install the [platform prerequisites](#platform-prerequisites) below. From the
@@ -36,7 +43,7 @@ No global Cargo plugin is required.
 | `cargo xtask dev` | Build and start VoiceX with the installed data profile |
 | `cargo xtask release` | Start an optimized build with the same profile |
 | `cargo xtask lab` | Run the isolated VoiceX Lab profile |
-| `cargo xtask check` | Check the client, official updater, dependency tree and Sync V2 harness |
+| `cargo xtask check` | Check the client, official updater, desktop integration targets and dependency tree |
 | `cargo xtask test` | Run fast local tests without listening sockets or OS pasteboard access |
 | `cargo xtask integration` | Run extended suites with local HTTP/WebSocket fixtures, native platform tests and isolated two-device sync |
 | `cargo xtask package` | Build and validate a test installer without installing it |
@@ -48,7 +55,7 @@ retention. Lab keeps its data separate, but global hotkeys may still overlap.
 
 For debugging, build first and point the debugger at the executable printed by
 xtask so the app can find its runtime files. The default debug paths under
-`crates/voicex-gpui/target/` are `debug/VoiceX.app/Contents/MacOS/VoiceX` on
+`target/` are `debug/VoiceX.app/Contents/MacOS/VoiceX` on
 macOS and `debug/VoiceX/VoiceX.exe` on Windows. The optimized daily build uses
 `release/` in place of `debug/`. A custom `CARGO_TARGET_DIR` changes the base path.
 
@@ -76,15 +83,26 @@ VC installation.
 ### Validation
 
 For a focused change, run Cargo directly, for example
-`cargo test --locked --manifest-path crates/voicex-desktop/Cargo.toml --lib tts::render`.
+`cargo test --locked -p voicex-desktop --lib tts::render`.
 Before committing native code, run `cargo xtask check` and `cargo xtask test`.
 Push and pull request CI run the native checks and offline tests. Test timing
 rules with explicit events or a virtual clock. Run `cargo xtask integration`
 separately for real timers, local HTTP/WebSocket listeners, OS pasteboard access
 and two-device sync. The same suite is available through the **integration**
-checkbox on a manual **ci** workflow run. It reruns shared tests with additional
-features enabled and runs the two-device scenarios serially. Tests requiring
-credentials, real microphones or live cloud services stay opt-in.
+checkbox on a manual **ci** workflow run. That job runs the expanded suite once.
+Only the expanded suite builds the sync server for two-device tests. Tests
+requiring credentials, real microphones or live cloud services stay opt-in.
+Run `cargo test --locked -p voicex-sync-server` for the server's own tests.
+
+CI caches native dependencies from the workspace root. Windows packaging
+and the legacy shell use separate caches. Pull requests only restore caches.
+The first build after switching to the workspace will populate the new target
+directory. Older per-crate targets may still contain Lab models and packages.
+
+For a cutover rehearsal, [rehearse-profile.py](../scripts/rehearse-profile.py)
+builds the pinned Tauri release and the current GPUI test binary offline.
+It runs only on temporary copies of a verified backup. See the script for
+prerequisites and the capture and check commands.
 
 ## Legacy Tauri client
 
@@ -224,7 +242,7 @@ crates/voicex-desktop/   # Desktop adapters, speech services and TTS CLI source
   vendor/                # Patched rdev and transcribe.cpp runtime
 crates/voicex-build/     # Shared build metadata
 crates/voicex-xtask/     # Native development, testing and packaging commands
-crates/voicex-sync-lab/  # Isolated Sync V2 test harness
+sync-protocol/           # Shared Sync V2 wire format
 src/                     # Legacy Vue frontend and shared assets in src/shared/
 src-tauri/               # Legacy Tauri shell and its tests
 sync-server/             # Self-hosted history sync server

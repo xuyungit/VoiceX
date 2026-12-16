@@ -4,4 +4,4 @@
 rustflags = ["-Csplit-debuginfo=packed"]
 
 [alias]
-xtask = "run --quiet --locked --manifest-path crates/voicex-xtask/Cargo.toml --"
+xtask = "run --quiet --locked -p voicex-xtask --"

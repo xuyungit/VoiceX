@@ -2,7 +2,7 @@
 # Use only on an idle test desktop with F8 free. This sends real F8 and Esc events.
 set -eu
 cd "$(dirname "$0")/.."
-app="${LAB_APP:-target/VoiceX Lab.app}/Contents/MacOS/voicex-gpui"
+app="${LAB_APP:-../../target/VoiceX Lab.app}/Contents/MacOS/voicex-gpui"
 : "${LAB_SPEECH:?provide a synthetic PCM16 WAV}" "${LAB_EXPECT:?provide a unique substring}"
 mode=receiver
 gesture=push_to_talk

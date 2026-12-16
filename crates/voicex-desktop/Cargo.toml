@@ -119,6 +119,3 @@ windows = { version = "0.62", features = [
     "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
 ] }
-
-[patch.crates-io]
-rdev = { path = "vendor/rdev" }

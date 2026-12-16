@@ -48,7 +48,6 @@ mod workspace;
 pub use workspace::Page;
 pub struct Shell {
     pub updates: crate::updates::State,
-    pub(crate) sync_sandbox: bool,
     sync: sync_page::Panel,
     pub recent_apps: Vec<crate::foreground_app::RecentTargetApp>,
     dictionary: Option<dictionary::Form>,
@@ -82,7 +81,6 @@ impl Shell {
         Self {
             updates: crate::updates::State::new(crate::updates::ENABLED && interactive),
             recent_apps: vec![],
-            sync_sandbox: false,
             sync: Default::default(),
             general: Default::default(),
             inputs: Default::default(),

@@ -40,10 +40,9 @@ fn server_bin_path() -> PathBuf {
     } else {
         "voicex-sync-server"
     };
-    manifest_dir
-        .join("..")
-        .join("sync-server")
-        .join("target")
+    std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| manifest_dir.join("../target"))
         .join("debug")
         .join(exe)
 }
@@ -212,7 +211,7 @@ async fn real_tcp_two_clients_sse_e2ee_conflict_delete_and_cli_revoke() {
     let bin = server_bin_path();
     assert!(
         bin.exists(),
-        "build sync-server first: `cargo build --manifest-path sync-server/Cargo.toml` (missing {:?})",
+        "build sync-server first: `cargo build --locked -p voicex-sync-server` (missing {:?})",
         bin
     );
 

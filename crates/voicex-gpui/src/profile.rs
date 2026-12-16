@@ -14,6 +14,10 @@ pub const ID: &str = if DAILY {
 };
 
 pub fn validate_args(args: &[String]) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !args.iter().any(|arg| arg == "--sync-lab"),
+        "The temporary sync profile was retired. Use cargo xtask integration."
+    );
     if DAILY {
         anyhow::ensure!(
             args.is_empty()

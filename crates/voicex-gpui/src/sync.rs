@@ -71,8 +71,6 @@ pub struct Reply {
 pub const LOOPBACK_ONLY: &str = "Lab only accepts http://127.0.0.1:PORT";
 
 fn transport(url: &str) -> Result<SelfHostTransport> {
-    // The standalone loopback test harness includes this module directly.
-    #[cfg(not(test))]
     if crate::profile::DAILY {
         return Ok(SelfHostTransport::new(url, env!("CARGO_PKG_VERSION"))?);
     }
@@ -467,8 +465,10 @@ impl<D: std::borrow::Borrow<Database>> Client<D> {
     }
 }
 
-#[cfg(test)]
-#[allow(dead_code)] // Used by the separate sync-lab test harness.
+#[cfg(all(test, feature = "sync-integration"))]
+mod loopback;
+
+#[cfg(all(test, any(feature = "settings-ui-tests", feature = "sync-integration")))]
 pub async fn execute(db: &Database, fingerprint: &str, request: Request) -> Result<Reply> {
     Client::new(db, fingerprint)?.execute(request, false).await
 }
@@ -476,7 +476,7 @@ pub async fn execute(db: &Database, fingerprint: &str, request: Request) -> Resu
 #[cfg(test)]
 mod tests {
     #[test]
-    fn sync_lab_rejects_remote_or_ambiguous_endpoints() {
+    fn lab_rejects_remote_or_ambiguous_endpoints() {
         for url in [
             "https://example.invalid",
             "http://127.0.0.1:9000@host",

@@ -31,8 +31,16 @@ local-asr-integration = []
 polish-integration = []
 reading-integration = []
 stream-integration = []
+sync-integration = ["dep:voicex-sync-server", "dep:axum"]
 reading-llm-integration = []
-integration-tests = ["settings-ui-tests", "stream-integration", "reading-llm-integration", "download-integration-tests"]
+integration-tests = [
+    "voicex-desktop/integration-tests",
+    "settings-ui-tests",
+    "stream-integration",
+    "polish-integration",
+    "reading-llm-integration",
+    "download-integration-tests",
+]
 
 [[test]]
 name = "polish"
@@ -44,6 +52,8 @@ harness = false
 required-features = ["reading-integration"]
 
 [dependencies]
+axum = { version = "0.7", optional = true }
+voicex-sync-server = { path = "../../sync-server", optional = true }
 voicex-desktop = { path = "../voicex-desktop" }
 voicex-sync-protocol = { path = "../../sync-protocol" }
 rusqlite = { version = "0.43", features = ["bundled"] }
@@ -129,15 +139,3 @@ windows = { version = "0.62", features = [
     "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
 ] }
-
-[patch.crates-io]
-rdev = { path = "../voicex-desktop/vendor/rdev" }
-
-[profile.dev]
-debug = "line-tables-only"
-
-[profile.release]
-lto = "thin"
-codegen-units = 1
-# Keep function names in Lab panic reports.
-strip = "debuginfo"

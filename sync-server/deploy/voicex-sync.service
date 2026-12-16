@@ -7,7 +7,7 @@
 #   systemctl daemon-reload && systemctl enable --now voicex-sync
 #
 # Redeploy after a git pull:
-#   cargo build --release && systemctl restart voicex-sync
+#   cargo build --release --locked -p voicex-sync-server && systemctl restart voicex-sync
 #
 # Logs: `journalctl -u voicex-sync -f` (INFO and up, from stdout);
 # WARN and up are also written to ${VOICEX_SYNC_LOG_DIR}/voicex-sync.log.
@@ -22,7 +22,7 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=/root/VoiceX/sync-server
 EnvironmentFile=/etc/voicex-sync/env
-ExecStart=/root/VoiceX/sync-server/target/release/voicex-sync-server
+ExecStart=/root/VoiceX/target/release/voicex-sync-server
 Restart=always
 RestartSec=2s
 LimitNOFILE=65535

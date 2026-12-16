@@ -1,16 +1,14 @@
 //! Opt-in integration test. No application directory, production endpoint or OS device identity.
-#[path = "../voicex-gpui/src/sync.rs"]
-mod settings;
+use super::{Action, Outcome, Reply, Request, Worker, execute, transport};
 use rusqlite::Connection;
-use settings::{Action, Outcome};
 use std::{net::SocketAddr, path::Path, time::Duration};
 use tokio::net::TcpListener;
 use voicex_core::{
     local_asr::dictation_record,
-    storage::{edits, Database, StorageError, TtsCounters},
+    storage::{Database, StorageError, TtsCounters, edits},
     sync_v2::{
         credentials::CredentialStore,
-        crypto::{decrypt_envelope, EnvelopeContext, MasterKey},
+        crypto::{EnvelopeContext, MasterKey, decrypt_envelope},
         engine::{self, SyncEngineError},
         store::{self, OverviewScope},
         transport::{SelfHostTransport, TransportError},
@@ -61,13 +59,11 @@ impl Device {
     }
 
     async fn command(&self, action: Action) -> Outcome {
-        let request = settings::Request {
+        let request = Request {
             space: self.status().space_id,
             action,
         };
-        let reply = settings::execute(&self.db, "synthetic-host", request)
-            .await
-            .unwrap();
+        let reply = execute(&self.db, "synthetic-host", request).await.unwrap();
         assert_eq!(reply.sync_error, None);
         assert_eq!(reply.status.device_id, self.id);
         assert_eq!(reply.knowledge.space_id, reply.status.space_id);
@@ -94,23 +90,13 @@ async fn round_trip() {
     let code = db::create_pairing_code(&pool, &account.account_id, 5)
         .await
         .unwrap();
-    let router = api::build_app(api::AppState::new(pool.clone(), server_id));
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
-        axum::serve(
-            listener,
-            router.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .unwrap()
-    });
-    let http = SelfHostTransport::with_client_builder(&url, env!("CARGO_PKG_VERSION"), || {
-        reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-    })
-    .unwrap();
+    let server = TestServer::start(
+        api::AppState::new(pool.clone(), server_id),
+        "127.0.0.1:0".parse().unwrap(),
+    )
+    .await;
+    let url = format!("http://{}", server.address);
+    let http = transport(&url).unwrap();
 
     let dir_a = tempfile::tempdir_in(root.path()).unwrap();
     let dir_b = tempfile::tempdir_in(root.path()).unwrap();
@@ -232,12 +218,12 @@ async fn round_trip() {
     b.sync(&http).await.unwrap();
     a.sync(&http).await.unwrap();
     assert_eq!(b.status().pending_ops_count, 0);
-    assert!(a
-        .db
-        .get_settings()
-        .unwrap()
-        .dictionary_text
-        .contains("独立词条"));
+    assert!(
+        a.db.get_settings()
+            .unwrap()
+            .dictionary_text
+            .contains("独立词条")
+    );
     assert!(matches!(
         a.db.history_record(&private_id),
         Err(StorageError::NotFound(_))
@@ -256,12 +242,12 @@ async fn round_trip() {
     a.sync(&http).await.unwrap();
     b.sync(&http).await.unwrap();
     a.sync(&http).await.unwrap();
-    assert!(b
-        .db
-        .get_settings()
-        .unwrap()
-        .dictionary_text
-        .contains("合成词条"));
+    assert!(
+        b.db.get_settings()
+            .unwrap()
+            .dictionary_text
+            .contains("合成词条")
+    );
     for d in [&a, &b] {
         assert!(d.db.history_record(&id).unwrap().has_edit_conflict);
     }
@@ -315,10 +301,12 @@ async fn round_trip() {
     .await;
     a.command(Action::Sync).await;
     for d in [&a, &b] {
-        assert!(knowledge::status(d.db.connection())
-            .unwrap()
-            .conflicts
-            .is_empty());
+        assert!(
+            knowledge::status(d.db.connection())
+                .unwrap()
+                .conflicts
+                .is_empty()
+        );
         assert_eq!(d.db.get_settings().unwrap().llm_prompt_template, "自定义乙");
     }
 
@@ -346,12 +334,11 @@ async fn round_trip() {
         Outcome::Paired(None)
     ));
     assert_eq!(a.status().space_id, pair.space_id);
-    server.abort();
-    let _ = server.await;
-    let reply = settings::execute(
+    server.stop();
+    let reply = execute(
         &a.db,
         "synthetic-host",
-        settings::Request {
+        Request {
             space: pair.space_id,
             action: Action::Scope(false, false),
         },
@@ -407,13 +394,13 @@ impl TestServer {
 }
 
 struct Running {
-    worker: settings::Worker,
-    events: tokio::sync::mpsc::UnboundedReceiver<(bool, anyhow::Result<settings::Reply>)>,
+    worker: Worker,
+    events: tokio::sync::mpsc::UnboundedReceiver<(bool, anyhow::Result<Reply>)>,
 }
 impl Running {
     fn start(path: &Path) -> Self {
         let (tx, events) = tokio::sync::mpsc::unbounded_channel();
-        let worker = settings::Worker::start(
+        let worker = Worker::start(
             Database::open(path).unwrap(),
             "synthetic-host",
             || {},
@@ -425,9 +412,7 @@ impl Running {
         Self { worker, events }
     }
     async fn command(&mut self, space: Option<String>, action: Action) -> Outcome {
-        self.worker
-            .send(settings::Request { space, action })
-            .unwrap();
+        self.worker.send(Request { space, action }).unwrap();
         while let Some((auto, result)) = self.events.recv().await {
             let r = result.unwrap();
             if !auto {
@@ -437,7 +422,7 @@ impl Running {
         }
         panic!("worker exited")
     }
-    async fn until(&mut self, check: impl Fn(&settings::Reply) -> bool) {
+    async fn until(&mut self, check: impl Fn(&Reply) -> bool) {
         while let Some((auto, result)) = self.events.recv().await {
             let r = result.unwrap();
             if auto && check(&r) {

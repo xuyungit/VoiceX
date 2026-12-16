@@ -1534,17 +1534,13 @@ fn main() -> anyhow::Result<()> {
         #[cfg(not(feature = "settings-ui-tests"))]
         anyhow::bail!("--tray-test requires --features settings-ui-tests");
     }
-    let sync_lab = args.iter().any(|arg| arg == "--sync-lab");
-    anyhow::ensure!(!sync_lab || args.len() == 1, "Run --sync-lab on its own");
-    let sandbox = (sync_lab || (profile::DAILY && args == ["--check-package"]))
+    let sandbox = (profile::DAILY && args == ["--check-package"])
         .then(tempfile::tempdir)
         .transpose()?;
     let paths = profile::Paths::resolve(sandbox.as_ref().map(|d| d.path()))?;
     let restarting = args == ["--restart-lab"] || args == ["--restart"];
     #[cfg(windows)]
-    let reopen_event = (!sync_lab)
-        .then(platform::windows::ReopenEvent::new)
-        .transpose()?;
+    let reopen_event = platform::windows::ReopenEvent::new()?;
     let profile = trace::init(
         restarting,
         args.iter().any(|s| {
@@ -1568,9 +1564,7 @@ fn main() -> anyhow::Result<()> {
         }
         if args.is_empty() {
             #[cfg(windows)]
-            if let Some(event) = &reopen_event {
-                event.show_existing()?;
-            }
+            reopen_event.show_existing()?;
             #[cfg(target_os = "macos")]
             platform::macos::show_existing(&paths.logs)?;
             return Ok(());
@@ -1638,7 +1632,7 @@ fn main() -> anyhow::Result<()> {
             || (testing && hidden && std::env::var_os("LAB_TEST_POLISH_PORT").is_some()),
         "双击试验需要隐藏的测试实例和本地模拟服务"
     );
-    let auto_hotkeys = interactive && !sync_lab && (!testing || (input_test && !double_tap_test));
+    let auto_hotkeys = interactive && (!testing || (input_test && !double_tap_test));
     let test_dir = testing.then(tempfile::tempdir).transpose()?;
     if let Some(dir) = &test_dir
         && let Some(port) = std::env::var_os("LAB_TEST_POLISH_PORT")
@@ -1688,9 +1682,7 @@ fn main() -> anyhow::Result<()> {
     }
     let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
     #[cfg(windows)]
-    if let Some(event) = reopen_event {
-        event.listen(bus.clone())?;
-    }
+    reopen_event.listen(bus.clone())?;
     #[cfg(target_os = "macos")]
     let app = app.with_windowing(gpui_kit::WindowingRequest::Headless);
     let reopen = bus.clone();
@@ -1783,9 +1775,7 @@ fn main() -> anyhow::Result<()> {
                         })
                         .detach();
                     }
-                    let mut shell = Shell::new(tx, live, interactive);
-                    shell.sync_sandbox = sync_lab;
-                    shell
+                    Shell::new(tx, live, interactive)
                 })
             },
         );
@@ -1799,16 +1789,13 @@ fn main() -> anyhow::Result<()> {
                 if !manual && !hidden && let Some(native) = main.update(cx, |_, w, _| platform::macos::extract_ns_window(w))? {
                     native.orderFrontRegardless();
                 }
-                let tray =
-                    tray::install(bus.clone(), interactive && !testing && !sync_lab, sync_lab)?;
+                let tray = tray::install(bus.clone(), interactive && !testing)?;
                 #[cfg(windows)]
                 if interactive && !testing {
-                    if !sync_lab {
-                        if profile::OFFICIAL {
-                            autostart::repair_registration(AUTOSTART_VALUE_NAME);
-                        }
-                        foreground_app::track_user_foreground();
+                    if profile::OFFICIAL {
+                        autostart::repair_registration(AUTOSTART_VALUE_NAME);
                     }
+                    foreground_app::track_user_foreground();
                     tray::watch_taskbar_theme(bus.clone());
                 }
                 #[cfg(target_os = "macos")]
@@ -1850,10 +1837,7 @@ fn main() -> anyhow::Result<()> {
                     workers.push(thread);
                     jobs
                 });
-                if sync_lab {
-                    let _ =
-                        bus.try_send(Event::Inputs(inputs::Action::Navigate(shell::Page::Sync)));
-                } else if let Some(jobs) = &jobs {
+                if let Some(jobs) = &jobs {
                     jobs.send(Job::AttachTargets)?;
                 }
                 let keys = bus.clone();
@@ -1904,7 +1888,7 @@ fn main() -> anyhow::Result<()> {
                     route: Default::default(),
                 };
                 #[cfg(windows)]
-                let _session_watch = if interactive && !testing && !sync_lab {
+                let _session_watch = if interactive && !testing {
                     main.update(cx, |_, w, _| platform::windows::extract_hwnd(w))?
                         .map(|hwnd| hotkey::watch_session(hwnd, &lab.hotkey, bus.clone()))
                 } else { None };
@@ -2043,7 +2027,7 @@ fn main() -> anyhow::Result<()> {
                         "VoiceX could not start the update. Reopen the app and retry, or install the latest version manually."
                     ));
                 }
-            } else if !sync_lab && matches!(result, Ok((true, None))) {
+            } else if matches!(result, Ok((true, None))) {
                 if let Err(e) = std::env::current_exe()
                     .and_then(|path| std::process::Command::new(path).arg("--restart").spawn())
                 {

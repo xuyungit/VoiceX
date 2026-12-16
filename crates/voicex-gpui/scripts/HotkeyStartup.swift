@@ -11,7 +11,7 @@ let home = files.temporaryDirectory.appendingPathComponent("vx-keys-\(UUID().uui
 let root = home.appendingPathComponent("Library/Application Support/com.voicex.gpui-lab")
 let folder = root.appendingPathComponent("dictation")
 let app = ProcessInfo.processInfo.environment["LAB_APP"] ??
-    URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../target/VoiceX Lab.app").path
+    URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../target/VoiceX Lab.app").path
 
 func seed() throws {
     try files.createDirectory(at: folder, withIntermediateDirectories: true)

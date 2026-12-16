@@ -38,7 +38,6 @@ struct MenuSpec {
     active: bool,
     update: bool,
     interactive: bool,
-    sync_lab: bool,
 }
 
 impl MenuSpec {
@@ -46,8 +45,6 @@ impl MenuSpec {
         let menu = Menu::new();
         let append = |id: &'static str| -> anyhow::Result<()> {
             let label = match id {
-                SHOW_MAIN_WINDOW if self.sync_lab => i18n::tr("打开同步测试窗口"),
-                QUIT_APP if self.sync_lab => i18n::tr("退出同步测试并清除临时数据"),
                 SHOW_MAIN_WINDOW => i18n::tr("打开 VoiceX Lab"),
                 QUIT_APP => i18n::tr("退出 VoiceX Lab"),
                 _ => labels::tray_label(self.locale, id),
@@ -153,14 +150,13 @@ impl Tray {
     }
 }
 
-pub fn install(bus: Bus, interactive: bool, sync_lab: bool) -> anyhow::Result<Tray> {
+pub fn install(bus: Bus, interactive: bool) -> anyhow::Result<Tray> {
     let spec = MenuSpec {
         locale: i18n::locale(),
         modes: ReadingModes::default(),
         active: false,
         update: false,
         interactive,
-        sync_lab,
     };
     let tx = bus.clone();
     MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
@@ -170,11 +166,7 @@ pub fn install(bus: Bus, interactive: bool, sync_lab: bool) -> anyhow::Result<Tr
     })));
     let builder = TrayIconBuilder::new()
         .with_menu(Box::new(spec.build()?))
-        .with_tooltip(if sync_lab {
-            "VoiceX Lab · Sync"
-        } else {
-            crate::profile::NAME
-        });
+        .with_tooltip(crate::profile::NAME);
     #[cfg(target_os = "macos")]
     let builder = builder.with_icon_templated(template()?);
     #[cfg(windows)]
@@ -268,7 +260,7 @@ pub fn probe() -> anyhow::Result<()> {
     };
     let before = foreground();
     let (bus, rx) = async_channel::unbounded();
-    let mut tray = install(bus, true, false)?;
+    let mut tray = install(bus, true)?;
     let item = tray.icon.ns_status_item().unwrap();
     let image = item.button(mtm).unwrap().image().unwrap();
     anyhow::ensure!(image.isTemplate() && image.size().height == MAC_ICON_HEIGHT_PT);
@@ -311,7 +303,6 @@ pub fn probe() -> anyhow::Result<()> {
         }
         let menu = MenuSpec {
             interactive: false,
-            sync_lab: true,
             ..tray.spec
         }
         .build()?;
@@ -321,7 +312,7 @@ pub fn probe() -> anyhow::Result<()> {
         native.performActionForItemAtIndex(1);
         anyhow::ensure!(matches!(rx.try_recv()?, Event::Show));
         anyhow::ensure!(matches!(rx.try_recv()?, Event::Quit) && rx.is_empty());
-        println!("Sync Lab {locale}: show, quit");
+        println!("Minimal menu {locale}: show, quit");
     }
     anyhow::ensure!(app.activationPolicy() == NSApplicationActivationPolicy::Accessory);
     anyhow::ensure!(foreground() == before && app.keyWindow().is_none());

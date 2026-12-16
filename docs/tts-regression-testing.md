@@ -5,8 +5,8 @@
 在仓库根目录运行 `cargo xtask test`。只排查朗读问题时，可先分别检查共享朗读逻辑和 GPUI 朗读状态。
 
 ```sh
-cargo test --locked --manifest-path crates/voicex-desktop/Cargo.toml --lib tts::
-cargo test --locked --manifest-path crates/voicex-gpui/Cargo.toml --bin voicex-gpui --features settings-ui-tests reading::
+cargo test --locked -p voicex-desktop --lib tts::
+cargo test --locked -p voicex-gpui --bin voicex-gpui --features settings-ui-tests reading::
 ```
 
 涉及本地模拟服务或系统剪贴板时，按[开发指南](development.md#validation)另跑 `cargo xtask integration`。热键、取词、实际出声和 HUD 显示需要在目标平台实测。用 `cargo xtask lab` 隔离数据，检查普通、翻译、概要朗读和中途停止，记录平台及未测项。

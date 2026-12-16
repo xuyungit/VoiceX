@@ -14,6 +14,8 @@ dist-ssr
 *.local
 
 # Rust build artifacts
+/target/
+/crates/*/target/
 src-tauri/target
 src-tauri/binaries/
 sync-server/target

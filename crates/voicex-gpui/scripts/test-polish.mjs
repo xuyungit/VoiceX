@@ -7,14 +7,12 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
+import { labExecutable as app } from './lab-paths.mjs'
 
 const mac = process.platform === 'darwin'
 // On a locked desktop macOS may suspend all presentation callbacks.
 const eventsOnly = process.argv.includes('--events-only')
 if (eventsOnly) console.log('SKIP HUD render check, verifying events and storage only')
-const app = fileURLToPath(new URL(mac ? '../target/VoiceX Lab.app/Contents/MacOS/voicex-gpui'
-  : '../target/release/voicex-gpui.exe', import.meta.url))
 const original = process.env.LAB_EXPECT
 assert(original && process.env.LAB_SPEECH, 'Set LAB_SPEECH to a synthetic WAV and LAB_EXPECT to a phrase in it')
 for (const translation of [false, true]) {

@@ -4,28 +4,22 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
+import { bundle, exe, root, targetDir, version } from './lab-paths.mjs'
 import { runtimeFiles } from './prepare-local.mjs'
 
-const project = fileURLToPath(new URL('../', import.meta.url))
-const target = resolve(project, process.env.CARGO_TARGET_DIR || 'target')
 const mac = process.platform === 'darwin'
-const env = { ...process.env, CARGO_NET_OFFLINE: 'true', CARGO_TARGET_DIR: target }
-const run = (cmd, args, options) => execFileSync(cmd, args, { cwd: project, env, stdio: 'inherit', ...options })
-const cargo = JSON.parse(run('cargo', ['metadata', '--locked', '--offline', '--no-deps', '--format-version', '1'], { stdio: 'pipe' }))
-const version = cargo.packages.find(p => p.name === 'voicex-gpui').version
+const env = { ...process.env, CARGO_NET_OFFLINE: 'true' }
+const run = (cmd, args, options) => execFileSync(cmd, args, { cwd: root, env, stdio: 'inherit', ...options })
 const name = 'VoiceX-Lab-' + version + '-' + process.platform + '-' + process.arch
-const packages = join(target, 'lab-packages')
+const packages = join(targetDir, 'lab-packages')
 mkdirSync(packages, { recursive: true })
 const output = mkdtempSync(join(packages, name + '-'))
-const bundle = mac ? 'VoiceX Lab.app' : 'VoiceX Lab'
 const app = join(output, bundle)
-const exe = mac ? 'Contents/MacOS/voicex-gpui' : 'voicex-gpui.exe'
 const runtime = mac ? 'Contents/Resources/transcribe-cpp' : 'transcribe-cpp'
 const archive = join(output, name + '.zip')
-run('cargo', ['xtask', 'lab', '--build-only'], { cwd: resolve(project, '..', '..') })
-cpSync(join(target, bundle), app, { recursive: true })
+run('cargo', ['xtask', 'lab', '--build-only'])
+cpSync(join(targetDir, bundle), app, { recursive: true })
 const expected = [exe, ...runtimeFiles().map(f => runtime + '/' + f)]
 if (mac) {
   expected.push('Contents/Info.plist', 'Contents/_CodeSignature/CodeResources',

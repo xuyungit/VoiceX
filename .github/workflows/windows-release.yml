@@ -43,7 +43,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: windows-gpui-test-${{ github.run_id }}
-          path: crates/voicex-gpui/target/package/test/
+          path: target/package/test/
           if-no-files-found: error
           retention-days: 3
 

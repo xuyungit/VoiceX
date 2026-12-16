@@ -33,9 +33,12 @@ $editor.Font=New-Object Drawing.Font('Consolas',12)
 $editor.Text=(("VoiceX Lab / Synthetic editor sample for focus and click."+[Environment]::NewLine)*12)
 $editor.Add_MouseDown({$script:clicks++})
 $form.Controls.Add($editor)
+$metadata = cargo metadata --locked --offline --no-deps --format-version 1 | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Cannot locate Cargo target directory' }
+$lab = Join-Path $metadata.target_directory 'VoiceX Lab\voicex-gpui.exe'
 $live=$Mode.Contains('--live-test')
 if ($live) {
-  $sample=Start-Process ".\crates\voicex-gpui\target\release\voicex-gpui.exe" -ArgumentList $Mode -PassThru
+  $sample=Start-Process $lab -ArgumentList $Mode -PassThru
   Start-Sleep -Milliseconds 1300
 }
 $form.Show()
@@ -44,7 +47,6 @@ $form.Show()
 $editor.Select(7,3)
 $script:clicks=0
 $original=[Windows.Forms.Cursor]::Position
-$live=$Mode.Contains('--live-test')
 $base=(Get-Location).Path
 $file="$base\$Tag-editor.log"
 "pid=$PID hwnd=$($form.Handle) scale=$scale screens=$([Windows.Forms.Screen]::AllScreens.Count) work=$screen" | Set-Content $file -Encoding utf8
@@ -75,7 +77,7 @@ Wait-Editor 250
 $clock=[Diagnostics.Stopwatch]::StartNew()
 Write-Probe "initial"
 if (!$live) {
- $sample=Start-Process ".\crates\voicex-gpui\target\release\voicex-gpui.exe" -ArgumentList $Mode -PassThru
+ $sample=Start-Process $lab -ArgumentList $Mode -PassThru
  Wait-Editor 1200
 }
 Write-Probe "after-startup"

@@ -5,12 +5,9 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { labExecutable as exe } from './lab-paths.mjs'
 
 const mac = process.platform === 'darwin'
-const exe = fileURLToPath(new URL(mac
-  ? '../target/VoiceX Lab.app/Contents/MacOS/voicex-gpui'
-  : '../target/release/voicex-gpui.exe', import.meta.url))
 const root = mkdtempSync(join(tmpdir(), 'voicex-hud-'))
 const env = { ...process.env, RUST_LOG: 'info', VOICEX_TRACE_FRAMES: '1', [mac ? 'HOME' : 'LOCALAPPDATA']: root }
 const dir = join(root, mac ? 'Library/Application Support' : '', 'com.voicex.gpui-lab')

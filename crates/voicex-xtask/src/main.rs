@@ -10,9 +10,6 @@ use std::{
     process::Command,
 };
 
-const CLIENT: &str = "crates/voicex-gpui/Cargo.toml";
-const DESKTOP: &str = "crates/voicex-desktop/Cargo.toml";
-const SYNC_LAB: &str = "crates/voicex-sync-lab/Cargo.toml";
 const HELP: &str = "\
 Run from the repository root:
   cargo xtask dev|release|lab [--build-only]
@@ -49,9 +46,9 @@ fn output(cmd: &mut Command) -> Result<String> {
     Ok(String::from_utf8(out.stdout)?.trim().to_owned())
 }
 
-fn cargo(op: &str, manifest: &str) -> Command {
+fn cargo(op: &str) -> Command {
     let mut cmd = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
-    cmd.args([op, "--locked", "--manifest-path", manifest]);
+    cmd.args([op, "--locked"]);
     cmd
 }
 
@@ -62,12 +59,11 @@ struct Project {
 
 impl Project {
     fn load() -> Result<Self> {
-        let meta: serde_json::Value =
-            serde_json::from_str(&output(cargo("metadata", CLIENT).args([
-                "--no-deps",
-                "--format-version",
-                "1",
-            ]))?)?;
+        let meta: serde_json::Value = serde_json::from_str(&output(cargo("metadata").args([
+            "--no-deps",
+            "--format-version",
+            "1",
+        ]))?)?;
         let package = meta["packages"]
             .as_array()
             .context("packages")?
@@ -82,53 +78,56 @@ impl Project {
         );
         Ok(Self { version, target })
     }
+}
 
-    fn check(&self) -> Result<()> {
-        // Keep opt-in tests compiling on both platforms without opening sockets or devices.
-        run(cargo("check", DESKTOP).args(["--tests", "--features", "integration-tests"]))?;
-        run(cargo("check", CLIENT).args([
-            "--all-targets",
-            "--features",
-            "daily,official-updater,integration-tests",
-        ]))?;
-        run(cargo("check", SYNC_LAB).arg("--all-targets"))?;
-        let tree = output(cargo("tree", CLIENT).args([
-            "--edges",
-            "normal,build",
-            "--prefix",
-            "none",
-            "--features",
-            "daily,official-updater",
-        ]))?;
-        for name in tree.lines().filter_map(|row| row.split_whitespace().next()) {
-            ensure!(
-                !matches!(name, "tauri" | "wry" | "webview2-com" | "webkit2gtk")
-                    && !name.starts_with("tauri-runtime"),
-                "Unexpected WebView dependency: {name}"
-            );
-        }
-        Ok(())
+fn check() -> Result<()> {
+    // Compile the updater and desktop integration targets without running them.
+    run(cargo("check").args([
+        "-p",
+        "voicex-desktop",
+        "-p",
+        "voicex-gpui",
+        "--all-targets",
+        "--features",
+        "voicex-gpui/daily,voicex-gpui/official-updater,voicex-gpui/integration-tests",
+    ]))?;
+    let tree = output(cargo("tree").args([
+        "-p",
+        "voicex-gpui",
+        "--edges",
+        "normal,build",
+        "--prefix",
+        "none",
+        "--features",
+        "daily,official-updater",
+    ]))?;
+    for name in tree.lines().filter_map(|row| row.split_whitespace().next()) {
+        ensure!(
+            !matches!(
+                name,
+                "tauri" | "wry" | "webview2-com" | "webkit2gtk" | "voicex-sync-server"
+            ) && !name.starts_with("tauri-runtime"),
+            "Unexpected desktop dependency: {name}"
+        );
     }
+    Ok(())
+}
 
-    fn integration(&self) -> Result<()> {
-        run(cargo("test", DESKTOP).args(["--lib", "--features", "integration-tests"]))?;
-        run(cargo("test", CLIENT).args([
-            "--bin",
-            "voicex-gpui",
+fn test(integration: bool) -> Result<()> {
+    // Both suites use the workspace default members. Keep hardware and live providers opt-in.
+    let mut cmd = cargo("test");
+    cmd.args(["--lib", "--bins"]);
+    if integration {
+        cmd.args([
+            "--test",
+            "polish",
             "--features",
-            "integration-tests",
-        ]))?;
-        run(cargo("test", SYNC_LAB).args(["--test", "loopback", "--", "--test-threads=1"]))
+            "voicex-gpui/integration-tests,voicex-gpui/sync-integration",
+        ]);
+    } else {
+        cmd.args(["--features", "voicex-gpui/settings-ui-tests"]);
     }
-
-    fn test(&self) -> Result<()> {
-        run(cargo("test", "crates/voicex-xtask/Cargo.toml")
-            .arg("--bin")
-            .arg("voicex-xtask"))?;
-        run(cargo("test", "crates/voicex-core/Cargo.toml").args(["--lib", "--all-features"]))?;
-        run(cargo("test", DESKTOP).arg("--lib"))?;
-        run(cargo("test", CLIENT).args(["--bins", "--features", "settings-ui-tests"]))
-    }
+    run(&mut cmd)
 }
 
 fn main() -> Result<()> {
@@ -142,30 +141,31 @@ fn main() -> Result<()> {
         return Ok(());
     }
     env::set_current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))?;
-    let project = Project::load()?;
     match (action.as_str(), opts) {
-        ("check", []) => project.check(),
-        ("test", []) => project.test(),
-        ("integration", []) => project.integration(),
+        ("check", []) => check(),
+        ("test", []) => test(false),
+        ("integration", []) => test(true),
         ("dev" | "release" | "lab", args) if args.is_empty() || args == ["--build-only"] => {
-            let exe = project.application(action, false, None)?;
+            let exe = Project::load()?.application(action, false, None)?;
             println!("{}", exe.display());
             if args.is_empty() {
                 run(&mut Command::new(exe))?;
             }
             Ok(())
         }
-        ("package", []) => project.package(None, "").map(|_| ()),
-        ("package", [flag, path]) if flag == "--notes-file" => project
+        ("package", []) => Project::load()?.package(None, "").map(|_| ()),
+        ("package", [flag, path]) if flag == "--notes-file" => Project::load()?
             .package(None, &fs::read_to_string(path)?)
             .map(|_| ()),
-        ("verify", [dir]) => signing::verify_directory(Path::new(dir), &project.version, false),
+        ("verify", [dir]) => {
+            signing::verify_directory(Path::new(dir), &Project::load()?.version, false)
+        }
         ("publish", [tag, flag, path, rest @ ..])
             if flag == "--notes-file" && (rest.is_empty() || rest == ["--publish"]) =>
         {
-            project.publish(tag, Some(path), !rest.is_empty())
+            Project::load()?.publish(tag, Some(path), !rest.is_empty())
         }
-        ("upload-windows", [tag]) => project.publish(tag, None, false),
+        ("upload-windows", [tag]) => Project::load()?.publish(tag, None, false),
         _ => bail!("{HELP}"),
     }
 }

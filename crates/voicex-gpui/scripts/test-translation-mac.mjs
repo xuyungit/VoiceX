@@ -9,12 +9,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { labExecutable as app } from './lab-paths.mjs'
 
 assert.equal(process.platform, 'darwin')
 const original = process.env.LAB_EXPECT
 assert(original && process.env.LAB_SPEECH, 'Set LAB_SPEECH to a synthetic WAV and LAB_EXPECT to a phrase in it')
 const here = fileURLToPath(new URL('.', import.meta.url))
-const app = join(process.env.LAB_APP || join(here, '../target/VoiceX Lab.app'), 'Contents/MacOS/voicex-gpui')
 const bridge = process.argv.includes('--bridge')
 const newer = process.argv.includes('--new-copy')
 const home = mkdtempSync(join(tmpdir(), 'vx-translate-'))

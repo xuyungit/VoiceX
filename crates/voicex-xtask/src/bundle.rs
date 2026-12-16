@@ -267,8 +267,8 @@ impl Project {
         let release = mode != "dev";
         let profile = self.target.join(if release { "release" } else { "debug" });
         let parent = out.unwrap_or(if daily { &profile } else { &self.target });
-        let mut build = cargo("build", CLIENT);
-        build.args(["--bin", "voicex-gpui"]);
+        let mut build = cargo("build");
+        build.args(["-p", "voicex-gpui", "--bin", "voicex-gpui"]);
         if daily {
             build.args([
                 "--features",

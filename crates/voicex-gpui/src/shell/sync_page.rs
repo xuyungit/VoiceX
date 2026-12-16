@@ -854,15 +854,6 @@ impl Shell {
                 "Lab 仅连接本机测试服务。配对后自动同步新增内容，配对前的本机历史不会上传。"
             }),
         ));
-        if self.sync_sandbox {
-            intro = intro.child(
-                hint(
-                    cx,
-                    tr("临时测试模式。关窗后继续同步，从托盘退出时删除临时数据。"),
-                )
-                .text_color(cx.theme().warning),
-            );
-        }
         if self.sync.key.is_some() {
             intro = intro.child(
                 hint(cx, tr("请妥善备份密钥，所有设备丢失时需要用它恢复数据。"))

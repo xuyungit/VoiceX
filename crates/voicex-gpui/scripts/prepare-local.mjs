@@ -4,10 +4,9 @@ import { createReadStream, copyFileSync, existsSync, mkdirSync, readFileSync, re
 import { execFileSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { root, targetDir } from './lab-paths.mjs'
 
-const project = fileURLToPath(new URL('../', import.meta.url))
-const root = resolve(project, '../..')
-const cache = join(project, 'target/lab-assets')
+const cache = join(targetDir, 'lab-assets')
 const platform = { 'darwin-arm64': 'macos-aarch64', 'win32-x64': 'windows-x86_64' }[process.platform + '-' + process.arch]
 if (!platform) throw Error('VoiceX Lab supports macOS arm64 and Windows x64')
 const vendor = join(root, 'crates/voicex-desktop/vendor/transcribe-cpp')
@@ -75,6 +74,6 @@ if (resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
     }
     const withModel = args.length > 0
     if (withModel) await developmentModel(args.includes('--fetch'))
-    prepareRuntime(join(project, 'target/release/transcribe-cpp'), withModel)
+    prepareRuntime(join(targetDir, 'release/transcribe-cpp'), withModel)
   }
 }

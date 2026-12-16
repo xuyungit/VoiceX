@@ -6,9 +6,7 @@ runs:
     - uses: dtolnay/rust-toolchain@stable
     - uses: Swatinem/rust-cache@v2
       with:
-        workspaces: |
-          crates/voicex-gpui
-          crates/voicex-xtask
+        workspaces: .
         shared-key: gpui-package
     - name: Prepare NSIS
       shell: pwsh

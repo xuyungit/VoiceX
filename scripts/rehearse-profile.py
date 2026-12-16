@@ -171,7 +171,7 @@ def snapshot(root, changed=(), advance_clock=False):
 
 def run_client(clients, root, client, action):
     test = {"gpui": "shell::settings_tests::restored_profile",
-            "legacy": "phase11::restored_profile"}[client]
+            "legacy": "rehearsal::restored_profile"}[client]
     token = uuid.uuid4().hex
     (root / "fixture").write_text(token, encoding="utf-8")
     env = dict(os.environ, VX_FIXTURE=token, VX_ACTION=action, HOME=str(root),
@@ -284,15 +284,46 @@ def retention(root, run, first, second, settings):
     print("PASS retention, two simulated deadlines and", len(due) - 2, "naturally expired rows")
 
 
+def test_binary(cwd, *args):
+    command = ["cargo", "test", "--locked", "--offline", "--no-run",
+               "--message-format=json-render-diagnostics", *args]
+    output = subprocess.check_output(command, cwd=cwd, text=True, encoding="utf-8")
+    binaries = [m["executable"] for m in map(json.loads, output.splitlines())
+                if m.get("executable") and m["profile"]["test"]]
+    require(len(binaries) == 1, "Expected one rehearsal test binary")
+    return binaries[0]
+
+
+def build_clients():
+    # Keep the last Tauri release and its dependency graph separate from the workspace.
+    revision = "47252272f501f549c1d3b7db977f2d2ff0d259db"  # v0.23.1
+    metadata = subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--offline", "--no-deps", "--format-version", "1"],
+        cwd=ROOT)
+    legacy_target = Path(json.loads(metadata)["target_directory"]) / "legacy"
+    with tempfile.TemporaryDirectory(prefix="vx-legacy-") as tmp:
+        work = Path(tmp)
+        archive = work / "legacy.tar"
+        subprocess.run(["git", "archive", "--format=tar", "--output", archive, revision,
+                        "src-tauri", "src/shared", "sync-protocol", "THIRD_PARTY_LICENSES",
+                        ".cargo"], cwd=ROOT, check=True)
+        subprocess.run(["tar", "-xf", archive], cwd=work, check=True)
+        src = work / "src-tauri/src"
+        shutil.copytree(ROOT / "scripts/profile-rehearsal", src / "rehearsal")
+        with (src / "lib.rs").open("a", encoding="utf-8") as lib:
+            lib.write("\n#[cfg(test)] mod rehearsal;\n")
+        for name, adapter in [("database", "database"), ("history_search", "readers")]:
+            with (src / "storage" / f"{name}.rs").open("a", encoding="utf-8") as file:
+                file.write(f'\ninclude!("../rehearsal/{adapter}.rs");\n')
+        legacy = test_binary(work, "--manifest-path", "src-tauri/Cargo.toml",
+                             "--target-dir", legacy_target, "--lib")
+    gpui = test_binary(ROOT, "-p", "voicex-gpui", "--bin", "voicex-gpui",
+                       "--features", "settings-ui-tests")
+    return {"legacy": legacy, "gpui": gpui}
+
+
 def check(backup):
-    build = subprocess.run(["node", "scripts/test-storage-compat.mjs", "--profile-binaries"],
-                           env=dict(os.environ, CARGO_NET_OFFLINE="true"), cwd=ROOT,
-                           text=True, stdout=subprocess.PIPE, check=True)
-    *lines, paths = build.stdout.strip().splitlines()
-    for line in lines:
-        if line.startswith("Legacy "):
-            print(line)
-    clients = json.loads(paths)
+    clients = build_clients()
     for first, second in [("legacy", "gpui"), ("gpui", "legacy")]:
         print(first, "->", second, "->", first)
         with tempfile.TemporaryDirectory(prefix="vx11-") as tmp:

@@ -202,10 +202,10 @@ macOS 自带同类功能（系统设置 → 辅助功能 → 朗读内容，默�
 
 ```bash
 # 直接使用 Edge 在线语音，不经过大模型
-cargo run --manifest-path crates/voicex-gpui/Cargo.toml --bin voicex-tts -- notes.md --tts edge --no-llm
+cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts edge --no-llm
 
 # 使用已配置的朗读大模型翻译成英文，并保留处理后的文本
-cargo run --manifest-path crates/voicex-gpui/Cargo.toml --bin voicex-tts -- notes.md --translate --to en --save-text notes.en.txt -o notes.en.mp3
+cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save-text notes.en.txt -o notes.en.mp3
 ```
 
 默认输出为输入文件名加 `.mp3`（如 `notes.md.mp3`），完整选项见 `--help`。桌面端选择系统语音时，导出改用 Edge；DeepSeek 暂不支持 MP3 导出，请使用 `--tts` 选择其他引擎。合成全部成功后才替换目标文件，失败时保留原文件。
