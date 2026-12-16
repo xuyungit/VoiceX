@@ -316,10 +316,7 @@ independently. See https://www.npmjs.com/package/@marswave/coli for
 its license terms.
 
 
-## Rust & JavaScript Dependencies
+## Rust Dependencies
 
-All other dependencies are fetched via Cargo (Rust) and pnpm (JavaScript)
-at build time. Their licenses can be inspected via:
-
-- Rust: `cargo license` (install with `cargo install cargo-license`)
-- JavaScript: `pnpm licenses list`
+Cargo resolves the remaining dependencies. Run `cargo metadata --locked
+--format-version 1` to inspect each package's license and source.

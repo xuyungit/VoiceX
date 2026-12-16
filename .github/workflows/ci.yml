@@ -21,87 +21,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  frontend:
-    if: github.ref != 'refs/heads/feat/gpui' || github.event_name != 'push'
-    name: Frontend build & checks
+  sync-server:
+    name: Workspace formatting and sync server (Linux)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          node-version: '20'
-
-      - name: Enable pnpm
-        run: |
-          corepack enable
-          corepack prepare pnpm@9 --activate
-
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build and type-check frontend
-        run: pnpm build
-
-      - name: Run frontend test suite
-        run: pnpm test:unit
-
-  rust:
-    if: github.ref != 'refs/heads/feat/gpui' || github.event_name != 'push'
-    name: Rust checks & tests (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    env:
-      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
-    strategy:
-      fail-fast: false
-      matrix:
-        os:
-          - macos-latest
-          - windows-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+      - uses: Swatinem/rust-cache@v2
         with:
-          node-version: '20'
-
-      - name: Enable pnpm
-        shell: bash
-        run: |
-          corepack enable
-          corepack prepare pnpm@9 --activate
-
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build frontend dist for Tauri context
-        run: pnpm build
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
           save-if: ${{ github.event_name != 'pull_request' }}
-
-      - name: Cargo check all targets
-        run: pnpm check:rust --locked
-
-      # The native job covers Core, Desktop and the shared voicex-tts binary.
-      - name: Compile Tauri library tests
-        shell: bash
-        run: |
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/voicex-rust-tests.jsonl"
-
-      - name: Run Tauri library tests
-        timeout-minutes: 3
-        shell: bash
-        run: node scripts/run-rust-unit-tests.mjs "$RUNNER_TEMP/voicex-rust-tests.jsonl"
+      - run: cargo test --locked -p voicex-sync-server
 
   gpui:
     name: GPUI and Sync V2 (${{ matrix.os }})

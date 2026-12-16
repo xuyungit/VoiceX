@@ -16,7 +16,7 @@ default-members = [
     "crates/voicex-xtask",
     "sync-protocol",
 ]
-exclude = ["src-tauri", "tools/llm-bench", "crates/voicex-desktop/vendor/rdev"]
+exclude = ["tools/llm-bench", "crates/voicex-desktop/vendor/rdev"]
 
 [workspace.package]
 edition = "2024"
