@@ -10,6 +10,7 @@ base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 minisign = "0.11"
 minisign-verify = "0.3"
+notify = "9"
 semver = "1"
 serde_json = "1"
 tempfile = "3"

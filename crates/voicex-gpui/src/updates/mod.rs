@@ -290,7 +290,10 @@ impl State {
     }
 }
 
-fn handoff(gate: &WorkGate, busy: bool) -> Result<crate::work_gate::InstallPermit, Failure> {
+pub(super) fn handoff(
+    gate: &WorkGate,
+    busy: bool,
+) -> Result<crate::work_gate::InstallPermit, Failure> {
     if busy {
         return Err(Failure::Busy);
     }
@@ -298,13 +301,11 @@ fn handoff(gate: &WorkGate, busy: bool) -> Result<crate::work_gate::InstallPermi
 }
 
 impl Lab {
-    fn update_busy(&self, cx: &App) -> bool {
-        let shell = self.shell.read(cx);
+    pub(crate) fn busy_for_restart(&self, cx: &App) -> bool {
         self.session.stage() != Stage::Idle
             || self.reader.is_some()
             || self.pending_recording.is_some()
-            || shell.inputs.page != Page::About
-            || shell.update_blocked()
+            || self.shell.read(cx).update_blocked()
     }
 
     pub fn update_action(&mut self, action: Action, cx: &mut App) -> anyhow::Result<bool> {
@@ -319,7 +320,8 @@ impl Lab {
         if matches!(action, Action::Tick) {
             self.later(HOUR * 1000, Event::Update(Action::Tick), cx);
         }
-        let busy = matches!(action, Action::Install(_) | Action::Done(..)) && self.update_busy(cx);
+        let busy = matches!(action, Action::Install(_) | Action::Done(..))
+            && (self.shell.read(cx).inputs.page != Page::About || self.busy_for_restart(cx));
         let mut request = None;
         let prepared = self.shell.update(cx, |s, cx| {
             let state = &mut s.updates;

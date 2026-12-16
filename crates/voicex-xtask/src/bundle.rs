@@ -254,8 +254,37 @@ pub fn replace_dir(new: &Path, dest: &Path, marker: &str) -> Result<()> {
     Ok(())
 }
 
+// A rebuild can run and be validated while the old child still owns the
+// installed bundle. Dropping an obsolete build also removes its staging dir.
+pub(super) struct StagedApp {
+    _temp: tempfile::TempDir,
+    root: PathBuf,
+    dest: PathBuf,
+    relative: String,
+}
+
+impl StagedApp {
+    pub(super) fn install(self) -> Result<PathBuf> {
+        let exe = self.dest.join(&self.relative);
+        #[cfg(target_os = "macos")]
+        ensure_app_idle(&exe)?;
+        replace_dir(&self.root, &self.dest, &self.relative)?;
+        Ok(exe)
+    }
+}
+
 impl Project {
     pub fn application(&self, mode: &str, official: bool, out: Option<&Path>) -> Result<PathBuf> {
+        self.stage_application(mode, official, out, None)?.install()
+    }
+
+    pub(super) fn stage_application(
+        &self,
+        mode: &str,
+        official: bool,
+        out: Option<&Path>,
+        running: Option<&Path>,
+    ) -> Result<StagedApp> {
         ensure!(
             cfg!(any(
                 all(target_os = "macos", target_arch = "aarch64"),
@@ -301,8 +330,15 @@ impl Project {
             format!("{exe}.exe")
         };
         let dest = parent.join(&folder);
-        #[cfg(target_os = "macos")]
-        ensure_app_idle(&dest.join(&relative))?;
+        if let Some(running) = running {
+            ensure!(
+                running == dest.join(&relative),
+                "Output changed. Restart cargo xtask dev."
+            );
+        } else {
+            #[cfg(target_os = "macos")]
+            ensure_app_idle(&dest.join(&relative))?;
+        }
         run(&mut build)?;
         fs::create_dir_all(parent)?;
         let tmp = tempdir_in(parent)?;
@@ -344,13 +380,41 @@ impl Project {
             stage_crt(&root)?;
             stage_runtime(&root, official)?;
         }
-        // The previous build may have been opened during compilation.
-        #[cfg(target_os = "macos")]
-        ensure_app_idle(&dest.join(&relative))?;
-        replace_dir(&root, &dest, &relative)?;
-        Ok(dest.join(relative))
+        Ok(StagedApp {
+            _temp: tmp,
+            root,
+            dest,
+            relative,
+        })
     }
 }
+
+#[test]
+fn superseded_rebuild_preserves_the_running_bundle_and_leaves_no_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("app");
+    let stage = |contents| {
+        let tmp = tempdir_in(dir.path()).unwrap();
+        let root = tmp.path().join("app");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("exe"), contents).unwrap();
+        StagedApp {
+            _temp: tmp,
+            root,
+            dest: dest.clone(),
+            relative: "exe".into(),
+        }
+    };
+    let exe = stage("old").install().unwrap();
+    let next = stage("intermediate");
+    assert_eq!(fs::read_to_string(&exe).unwrap(), "old");
+    drop(next);
+    assert_eq!(fs::read_to_string(&exe).unwrap(), "old");
+    assert_eq!(stage("latest").install().unwrap(), exe);
+    assert_eq!(fs::read_to_string(exe).unwrap(), "latest");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
 #[test]
 fn redist_versions_sort_numerically() {
     assert!(redist_version("14.40.12345.10") > redist_version("14.40.12345.9"));

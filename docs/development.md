@@ -40,7 +40,8 @@ No global Cargo plugin is required.
 
 | Command | Purpose |
 |---|---|
-| `cargo xtask dev` | Build and start VoiceX with the installed data profile |
+| `cargo xtask dev` | Start VoiceX with the installed profile and rebuild on source changes |
+| `cargo xtask dev --no-watch` | Build and run once with the same profile |
 | `cargo xtask release` | Start an optimized build with the same profile |
 | `cargo xtask lab` | Run the isolated VoiceX Lab profile |
 | `cargo xtask check` | Check the client, official updater, desktop integration targets and dependency tree |
@@ -53,6 +54,23 @@ Append `--build-only` to `dev`, `release` or `lab` to print the executable path
 and skip launch. Only one instance can own the daily profile. Quit the installed
 app before testing with that profile. Starting it can run automatic sync and
 retention. Lab keeps its data separate, but global hotkeys may still overlap.
+
+### Automatic development restarts
+
+`cargo xtask dev` watches the desktop crates, sync protocol, shared resources
+and Cargo files on macOS and Windows. Save a source file and leave the terminal
+open. The current app stays usable while xtask builds and stages its replacement.
+If rebuilding fails, fix the error and save again. Changes to xtask itself
+require restarting the command.
+
+VoiceX waits for dictation, injection, reading and pending saves to finish
+before shutting down normally. If a restart stays pending, check for an
+unfinished edit or a running task. A background instance restarts hidden.
+Each restart reuses the same development path. Quit VoiceX from the tray to
+stop watching. If you already have a build running outside this command,
+quit it before starting the watcher.
+
+### Debugging and packaging
 
 For debugging, build first and point the debugger at the executable printed by
 xtask so the app can find its runtime files. The default debug paths under

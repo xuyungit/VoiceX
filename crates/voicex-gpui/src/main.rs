@@ -5,6 +5,8 @@ use crate::i18n::tr;
 use voicex_desktop::app_icons;
 mod asr;
 mod audio;
+#[cfg(debug_assertions)]
+mod dev;
 mod profile;
 mod storage;
 const AUTOSTART_VALUE_NAME: &str = profile::NAME;
@@ -87,6 +89,8 @@ use voicex_core::{
 type Bus = async_channel::Sender<Event>;
 
 enum Event {
+    #[cfg(debug_assertions)]
+    DevReload(PathBuf),
     Update(updates::Action),
     Sync(sync::Action),
     SyncStarted,
@@ -1671,11 +1675,13 @@ fn main() -> anyhow::Result<()> {
         None
     };
     let resources = dictation::resources()?;
+    let (bus, rx) = async_channel::unbounded();
+    #[cfg(debug_assertions)]
+    let hidden = hidden || (profile::DAILY && args.is_empty() && dev::listen(&bus)?);
     trace::mark(
         0,
         format!("launch {mode} hidden={hidden} scroll={scroll} live={live}"),
     );
-    let (bus, rx) = async_channel::unbounded();
     #[cfg(target_os = "macos")]
     if sandbox.is_none() && (args.is_empty() || restarting || args == [autostart::AUTOSTART_ARG]) {
         platform::macos::listen_for_reopen(&paths.logs, bus.clone())?;
@@ -1933,6 +1939,15 @@ fn main() -> anyhow::Result<()> {
                 });
                 let mut result = Ok(());
                 while let Ok(event) = rx.recv().await {
+                    #[cfg(debug_assertions)]
+                    if let Event::DevReload(ack) = event {
+                        let permit = cx.update(|cx| lab.borrow().prepare_reload(ack, cx));
+                        if let Some(permit) = permit {
+                            install_permit.set(Some(permit));
+                            break;
+                        }
+                        continue;
+                    }
                     #[cfg(target_os = "macos")]
                     if let Event::RefreshHud(request) = event {
                         // Serialize the handoff with session updates. Never hold the

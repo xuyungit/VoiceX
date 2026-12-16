@@ -1,5 +1,6 @@
 mod bundle;
 mod clean;
+mod dev;
 mod release;
 mod signing;
 
@@ -13,13 +14,15 @@ use std::{
 
 const HELP: &str = "\
 Run from the repository root:
-  cargo xtask dev|release|lab [--build-only]
+  cargo xtask dev [--no-watch | --build-only]
+  cargo xtask release|lab [--build-only]
   cargo xtask check|test|integration
   cargo xtask clean [--apply] [--if-over-gib N]
   cargo xtask package [--notes-file PATH]
   cargo xtask verify DIRECTORY
   cargo xtask publish vX.Y.Z --notes-file PATH [--publish]
   cargo xtask upload-windows vX.Y.Z
+Dev watches desktop sources and restarts after VoiceX becomes idle.
 Clean previews workspace dev/test artifacts. Only --apply deletes them.
 Package builds are local and signed with a disposable test key.
 Publication requires a clean, tagged main commit. Only --publish makes a draft public.";
@@ -153,13 +156,10 @@ fn main() -> Result<()> {
         ("test", []) => test(false),
         ("integration", []) => test(true),
         ("clean", args) => clean::clean(args),
+        ("dev", []) => dev::watch(),
+        ("dev", args) if args == ["--no-watch"] => launch("dev", true),
         ("dev" | "release" | "lab", args) if args.is_empty() || args == ["--build-only"] => {
-            let exe = Project::load()?.application(action, false, None)?;
-            println!("{}", exe.display());
-            if args.is_empty() {
-                run(&mut Command::new(exe))?;
-            }
-            Ok(())
+            launch(action, args.is_empty())
         }
         ("package", []) => Project::load()?.package(None, "").map(|_| ()),
         ("package", [flag, path]) if flag == "--notes-file" => Project::load()?
@@ -176,4 +176,13 @@ fn main() -> Result<()> {
         ("upload-windows", [tag]) => Project::load()?.publish(tag, None, false),
         _ => bail!("{HELP}"),
     }
+}
+
+fn launch(mode: &str, start: bool) -> Result<()> {
+    let exe = Project::load()?.application(mode, false, None)?;
+    println!("{}", exe.display());
+    if start {
+        run(&mut Command::new(exe))?;
+    }
+    Ok(())
 }
