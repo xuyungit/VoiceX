@@ -89,22 +89,24 @@ impl Note {
     }
 }
 
-fn parse(bytes: &[u8], target: &str, current: &Version) -> Result<Report, Failure> {
-    let manifest: Manifest = serde_json::from_slice(bytes).map_err(|_| Failure::Check)?;
-    let release = manifest.release.release().ok_or(Failure::Check)?;
+fn parse(bytes: &[u8], target: &str, current: &Version) -> Result<Report, &'static str> {
+    let manifest: Manifest = serde_json::from_slice(bytes).map_err(|_| "invalid manifest JSON")?;
+    let release = manifest
+        .release
+        .release()
+        .ok_or("invalid or unstable release")?;
     if !release.version.cmp_precedence(current).is_gt() {
         return Ok(Report::Current);
     }
     let Some(artifact) = manifest.platforms.get(target) else {
         return Ok(Report::Waiting(release.version));
     };
-    let url = Url::parse(&artifact.url).map_err(|_| Failure::Check)?;
-    if url.scheme() != "https"
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || artifact.signature.trim().is_empty()
-    {
-        return Err(Failure::Check);
+    let url = Url::parse(&artifact.url).map_err(|_| "invalid package URL")?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return Err("disallowed package URL");
+    }
+    if artifact.signature.trim().is_empty() {
+        return Err("missing package signature");
     }
     let package = Package {
         version: release.version.clone(),
@@ -135,22 +137,72 @@ fn merge(offer: &mut Offer, notes: Vec<Note>, current: &Version) {
     offer.releases.extend(intermediate.into_values().rev());
 }
 
+// Never format the request, URL, server response or underlying error chain.
+fn network_error(error: &reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        "timeout"
+    } else if error.is_dns() {
+        "DNS"
+    } else if error.is_connect() {
+        "connection or TLS"
+    } else if error.is_redirect() {
+        "redirect"
+    } else if error.is_builder() {
+        "configuration"
+    } else if error.is_body() || error.is_decode() {
+        "response body"
+    } else {
+        "request"
+    }
+}
+
+async fn send(
+    source: &'static str,
+    request: reqwest::RequestBuilder,
+    seconds: u64,
+) -> Option<Response> {
+    request
+        .timeout(Duration::from_secs(seconds))
+        .send()
+        .await
+        .inspect_err(|e| log::warn!("Update {source} failed: {}", network_error(e)))
+        .ok()
+}
+
 async fn bytes(
+    source: &'static str,
     mut response: Response,
     limit: usize,
     mut progress: impl FnMut(u64, Option<u64>),
 ) -> Option<Vec<u8>> {
     if response.status() != reqwest::StatusCode::OK {
+        log::warn!(
+            "Update {source} returned HTTP {}",
+            response.status().as_u16()
+        );
         return None;
     }
     let total = response.content_length();
     if total.is_some_and(|n| n > limit as u64) {
+        log::warn!("Update {source} too large: expected={total:?} limit={limit}");
         return None;
     }
     let mut data = Vec::with_capacity(total.unwrap_or_default().min(1024 * 1024) as usize);
     let mut last = Instant::now();
-    while let Some(chunk) = response.chunk().await.ok()? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .inspect_err(|e| {
+            log::warn!(
+                "Update {source} read failed: {} received={} expected={total:?}",
+                network_error(e),
+                data.len()
+            );
+        })
+        .ok()?
+    {
         if chunk.len() > limit - data.len() {
+            log::warn!("Update {source} exceeded {limit} bytes");
             return None;
         }
         data.extend_from_slice(&chunk);
@@ -161,6 +213,7 @@ async fn bytes(
     }
     let received = data.len() as u64;
     if received == 0 || total.is_some_and(|n| n != received) {
+        log::warn!("Update {source} length mismatch: received={received} expected={total:?}");
         return None;
     }
     progress(received, Some(received));
@@ -168,8 +221,8 @@ async fn bytes(
 }
 
 async fn metadata(request: reqwest::RequestBuilder) -> Option<Vec<u8>> {
-    let response = request.timeout(Duration::from_secs(30)).send().await.ok()?;
-    bytes(response, MAX_METADATA, |_, _| {}).await
+    let response = send("history", request, 30).await?;
+    bytes("history", response, MAX_METADATA, |_, _| {}).await
 }
 
 pub(super) struct Service<'a> {
@@ -206,13 +259,17 @@ impl<'a> Service<'a> {
             header.set_sensitive(true);
             header
         });
+        let client_error = |e: reqwest::Error| {
+            log::warn!("Update client creation failed: {}", network_error(&e));
+            Failure::Check
+        };
         Ok(Self {
             sources,
             first: builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
-                .map_err(|_| Failure::Check)?,
-            public: builder().build().map_err(|_| Failure::Check)?,
+                .map_err(client_error)?,
+            public: builder().build().map_err(client_error)?,
             token,
             current: Version::parse(VERSION).unwrap(),
         })
@@ -230,13 +287,19 @@ impl<'a> Service<'a> {
             .unwrap_or_default()
     }
 
-    async fn manifest(&self, request: reqwest::RequestBuilder) -> Option<Report> {
-        let response = request.timeout(Duration::from_secs(30)).send().await.ok()?;
+    async fn manifest(
+        &self,
+        source: &'static str,
+        request: reqwest::RequestBuilder,
+    ) -> Option<Report> {
+        let response = send(source, request, 30).await?;
         if response.status() == reqwest::StatusCode::NO_CONTENT {
             return Some(Report::Current);
         }
-        let data = bytes(response, MAX_METADATA, |_, _| {}).await?;
-        parse(&data, &target(), &self.current).ok()
+        let data = bytes(source, response, MAX_METADATA, |_, _| {}).await?;
+        parse(&data, &target(), &self.current)
+            .inspect_err(|reason| log::warn!("Update {source} rejected: {reason}"))
+            .ok()
     }
 
     pub(super) async fn check(&self, known: Option<&Package>) -> Result<Report, Failure> {
@@ -248,11 +311,10 @@ impl<'a> Service<'a> {
         if let Some(token) = self.token.clone() {
             request = request.header(TOKEN, token);
         }
-        let mut report = if let Some(report) = self.manifest(request).await {
+        let mut report = if let Some(report) = self.manifest("mirror", request).await {
             report
         } else {
-            log::warn!("Update mirror unavailable, checking GitHub");
-            self.manifest(self.public.get(self.sources.fallback))
+            self.manifest("GitHub", self.public.get(self.sources.fallback))
                 .await
                 .ok_or(Failure::Check)?
         };
@@ -273,24 +335,17 @@ impl<'a> Service<'a> {
         package: &Package,
         progress: impl FnMut(u64, Option<u64>),
     ) -> Result<Vec<u8>, Failure> {
-        let response = self
-            .public
-            .get(&package.url)
-            .timeout(Duration::from_secs(900))
-            .send()
+        let response = send("package", self.public.get(&package.url), 900)
             .await
-            .map_err(|_| Failure::Download)?;
-        bytes(response, MAX_PACKAGE, progress)
+            .ok_or(Failure::Download)?;
+        bytes("package", response, MAX_PACKAGE, progress)
             .await
             .ok_or(Failure::Download)
     }
 }
 
-fn decode(value: &str) -> Result<String, Failure> {
-    let raw = STANDARD
-        .decode(value.trim())
-        .map_err(|_| Failure::Signature)?;
-    String::from_utf8(raw).map_err(|_| Failure::Signature)
+fn decode(value: &str) -> Option<String> {
+    String::from_utf8(STANDARD.decode(value.trim()).ok()?).ok()
 }
 
 pub(super) fn verify(package: &Package, data: &[u8]) -> Result<(), Failure> {
@@ -298,11 +353,18 @@ pub(super) fn verify(package: &Package, data: &[u8]) -> Result<(), Failure> {
 }
 
 fn verify_with_key(package: &Package, data: &[u8], key: &str) -> Result<(), Failure> {
-    let key = PublicKey::decode(&decode(key)?).map_err(|_| Failure::Signature)?;
-    let signature =
-        Signature::decode(&decode(&package.signature)?).map_err(|_| Failure::Signature)?;
+    let reject = |stage: &str| {
+        log::warn!("Update signature rejected: {stage}");
+        Failure::Signature
+    };
+    let key = decode(key)
+        .and_then(|s| PublicKey::decode(&s).ok())
+        .ok_or_else(|| reject("invalid public key"))?;
+    let signature = decode(&package.signature)
+        .and_then(|s| Signature::decode(&s).ok())
+        .ok_or_else(|| reject("invalid signature encoding"))?;
     key.verify(data, &signature, true)
-        .map_err(|_| Failure::Signature)?;
+        .map_err(|e| reject(&e.to_string()))?;
     // Older Tauri signatures omit the version. If present the authenticated
     // version must match, even when the manifest itself is well formed.
     for signed in signature
@@ -311,7 +373,7 @@ fn verify_with_key(package: &Package, data: &[u8], key: &str) -> Result<(), Fail
         .filter_map(|s| s.strip_prefix("version:"))
     {
         if version(signed).as_ref() != Some(&package.version) {
-            return Err(Failure::Signature);
+            return Err(reject("signed version mismatch"));
         }
     }
     Ok(())

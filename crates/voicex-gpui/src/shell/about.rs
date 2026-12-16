@@ -2,7 +2,7 @@ use super::{
     inputs::{group, hint, line, panel, row_base, section},
     *,
 };
-use gpui_kit::{Image, ImageFormat, img};
+use gpui_kit::{Image, ImageFormat, component::progress::Progress, img};
 use std::sync::{Arc, LazyLock};
 
 static ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
@@ -193,14 +193,24 @@ impl Shell {
         }
         let state = &self.updates;
         let generation = state.generation;
+        let waiting = |v: &semver::Version| {
+            tr_format!(
+                "v{v} 的当前平台安装包尚未发布",
+                "v{v} is not available for this platform yet"
+            )
+        };
         let label = match (&state.phase, &state.report) {
             (Phase::Checking, _) => tr("正在检查更新…").to_owned(),
             (_, Report::Unknown) => format!("VoiceX v{}", env!("CARGO_PKG_VERSION")),
             (_, Report::Current) => tr("已是最新版本").to_owned(),
-            (_, Report::Waiting(v)) => tr_format!(
-                "v{v} 的当前平台安装包尚未发布",
-                "v{v} is not available for this platform yet"
-            ),
+            (_, Report::Waiting(v)) => waiting(v),
+            (_, Report::Available(offer)) if state.downloaded() => {
+                let version = offer.version();
+                tr_format!(
+                    "v{version} 已下载，可离线安装",
+                    "v{version} downloaded and ready to install offline"
+                )
+            }
             (_, Report::Available(offer)) => format!("{} v{}", tr("发现新版本"), offer.version()),
         };
         let status = div()
@@ -208,6 +218,9 @@ impl Shell {
             .flex_col()
             .gap_1()
             .child(label)
+            .when_some(state.pending_version.as_ref(), |d, v| {
+                d.child(hint(cx, waiting(v)))
+            })
             .when_some(state.checked, |d, time| {
                 d.child(hint(
                     cx,
@@ -230,15 +243,38 @@ impl Shell {
         if let Report::Available(offer) = &state.report {
             let version = offer.version();
             let actions = match state.phase {
-                Phase::Preparing => line().child(tr("准备安装…")),
+                Phase::Preparing => line().child(tr("正在准备安装，离开此页将取消安装。")),
                 Phase::Downloading(done, total) => {
-                    let size = match total.filter(|t| *t > 0) {
-                        Some(total) => format!("{}%", 100 * done / total),
-                        None => format!("{:.1} MiB", done as f64 / 1048576.0),
-                    };
-                    line().child(format!("{} · {size}", tr("正在下载更新")))
+                    let percent = total.filter(|t| *t > 0).map(|t| (100 * done / t).min(100));
+                    let size = percent.map_or_else(
+                        || format!("{:.1} MiB", done as f64 / 1048576.0),
+                        |p| format!("{p}%"),
+                    );
+                    let label = tr("正在下载更新");
+                    line()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .gap_1()
+                                .child(format!("{label} · {size}"))
+                                .when_some(percent, |d, p| {
+                                    d.child(
+                                        Progress::new("update-progress")
+                                            .small()
+                                            .accessibility_label(label)
+                                            .value(p as f32),
+                                    )
+                                }),
+                        )
+                        .child(
+                            self.button("update-cancel-download", tr("取消下载"), move || {
+                                Event::Update(Action::CancelDownload(generation))
+                            })
+                            .small(),
+                        )
                 }
-                Phase::Checking => line(),
                 Phase::Idle if state.confirming => line()
                     .flex_wrap()
                     .child(tr_format!(
@@ -261,19 +297,26 @@ impl Shell {
                                 .small(),
                             ),
                     ),
-                Phase::Idle if state.downloaded() => {
+                Phase::Idle | Phase::Checking if state.downloaded() => {
+                    let install = if state.pending_version.is_some() {
+                        tr_format!("安装 v{version}", "Install v{version}")
+                    } else {
+                        tr("安装更新").to_owned()
+                    };
                     line().child(hint(cx, tr("更新包已通过签名验证。"))).child(
-                        self.button("update-confirm", tr("安装更新"), move || {
+                        self.button("update-confirm", install, move || {
                             Event::Update(Action::Confirm(generation, true))
                         })
+                        .disabled(state.phase == Phase::Checking)
                         .primary()
                         .small(),
                     )
                 }
-                Phase::Idle => line().justify_end().child(
+                Phase::Idle | Phase::Checking => line().justify_end().child(
                     self.button("update-download", tr("下载更新"), move || {
                         Event::Update(Action::Download(generation))
                     })
+                    .disabled(state.phase == Phase::Checking)
                     .primary()
                     .small(),
                 ),

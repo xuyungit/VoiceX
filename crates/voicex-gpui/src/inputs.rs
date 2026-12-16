@@ -1074,6 +1074,9 @@ impl Lab {
             Navigate(page) if page != pane.page && !pane.saving() => {
                 self.leave_controls(cx)?;
                 self.shell.update(cx, |s, cx| {
+                    if s.inputs.page == Page::About {
+                        s.updates.leave_about();
+                    }
                     s.leave_form(s.inputs.page);
                     crate::shell::AppImages::invalidate(cx);
                     s.inputs.navigate(page);

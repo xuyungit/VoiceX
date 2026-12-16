@@ -200,9 +200,7 @@ mod platform {
         pub fn launch(self) -> io::Result<()> {
             let staged = self.stage.path().join("VoiceX.app");
             swap(&staged, &self.installed)?;
-            if let Err(err) = Command::new(self.installed.join("Contents/MacOS/VoiceX"))
-                .arg("--restart")
-                .spawn()
+            if let Err(err) = crate::platform::restart(self.installed.join("Contents/MacOS/VoiceX"))
             {
                 if swap(&staged, &self.installed).is_err() {
                     // Never drop the only backup if rollback itself failed.

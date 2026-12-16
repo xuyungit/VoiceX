@@ -179,6 +179,8 @@ enum Event {
 }
 
 struct Lab {
+    #[cfg(target_os = "macos")]
+    show_main: bool,
     #[cfg(windows)]
     window_actions: smallvec::SmallVec<[WindowAction; 1]>,
     tray: tray::Tray,
@@ -742,6 +744,7 @@ impl Lab {
             Event::Show => {
                 #[cfg(target_os = "macos")]
                 {
+                    self.show_main = true;
                     self.guide_request += 1;
                 }
                 #[cfg(target_os = "macos")]
@@ -1855,6 +1858,8 @@ fn main() -> anyhow::Result<()> {
                     })
                 });
                 let lab = Lab {
+                    #[cfg(target_os = "macos")]
+                    show_main: false,
                     #[cfg(windows)]
                     window_actions: Default::default(),
                     tray,
@@ -1969,8 +1974,6 @@ fn main() -> anyhow::Result<()> {
                         scroll_on_release = false;
                         scroll_list(bus.clone());
                     }
-                    #[cfg(target_os = "macos")]
-                    let show = matches!(event, Event::Show);
                     match cx.update(|cx| lab.borrow_mut().handle(event, cx)) {
                         Ok(true) => break,
                         Ok(false) => (),
@@ -1990,8 +1993,9 @@ fn main() -> anyhow::Result<()> {
                             }
                         }
                     }
-                    // Activation can synchronously request another GPUI frame. Release
-                    // both the Lab and the App borrow before calling AppKit.
+                    // Nested events (e.g. opening updates) can also request activation.
+                    #[cfg(target_os = "macos")]
+                    let show = std::mem::take(&mut lab.borrow_mut().show_main);
                     #[cfg(target_os = "macos")]
                     if show {
                         match main.update(cx, |_, w, _| platform::macos::extract_ns_window(w)) {
@@ -2044,7 +2048,7 @@ fn main() -> anyhow::Result<()> {
                 }
             } else if matches!(result, Ok((true, None))) {
                 if let Err(e) = std::env::current_exe()
-                    .and_then(|path| std::process::Command::new(path).arg("--restart").spawn())
+                    .and_then(platform::restart)
                 {
                     trace::mark(0, format!("restart_error {e}"));
                     eprintln!("VoiceX restart failed: {e}");

@@ -7,6 +7,20 @@ pub mod windows;
 
 use gpui_kit::Window;
 
+pub fn restart(path: std::path::PathBuf) -> std::io::Result<()> {
+    let mut command = std::process::Command::new(path);
+    #[cfg(target_os = "macos")]
+    {
+        use std::{os::unix::process::CommandExt, process::Stdio};
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+    }
+    command.arg("--restart").spawn().map(|_| ())
+}
+
 /// Transparent margin around the capsule, holding its drop shadow and outer glow.
 pub const HUD_SHADOW_PAD: f64 = 24.0;
 /// Space between the capsule's bottom edge and the top of the work area (above Dock/taskbar).

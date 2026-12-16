@@ -5,16 +5,15 @@ mod install;
 mod notes;
 
 use crate::{Bus, Event, Job, Lab, Stage, inputs, shell::Page, work_gate::WorkGate};
+use chrono::{DateTime, Local, TimeDelta};
 use gpui_kit::App;
 use semver::Version;
-use std::{
-    sync::LazyLock,
-    time::{Duration, Instant},
-};
+use std::sync::LazyLock;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 pub const ENABLED: bool = crate::profile::OFFICIAL;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const HOUR: u64 = 3600;
+const HOUR: TimeDelta = TimeDelta::hours(1);
 pub use install::{Prepared, cleanup};
 pub static GATE: LazyLock<WorkGate> = LazyLock::new(WorkGate::default);
 
@@ -80,9 +79,11 @@ pub struct State {
     pub phase: Phase,
     pub error: Option<Failure>,
     pub generation: u64,
-    pub checked: Option<chrono::DateTime<chrono::Local>>,
+    pub checked: Option<DateTime<Local>>,
     pub confirming: bool,
-    last_success: Option<Instant>,
+    // Keep the installable offer and its notes while a newer build is pending.
+    pub pending_version: Option<Version>,
+    cancel: Option<DropGuard>,
     cache: Option<install::Cache>,
 }
 
@@ -92,6 +93,7 @@ pub enum Action {
     Tick,
     Check,
     Download(u64),
+    CancelDownload(u64),
     Confirm(u64, bool),
     Install(u64),
     Progress(u64, u64, Option<u64>),
@@ -114,40 +116,60 @@ enum Task {
 pub struct Request {
     generation: u64,
     task: Task,
+    cancel: CancellationToken,
 }
 
 impl Request {
-    pub fn start(self, bus: Bus, id: Option<String>, root: std::path::PathBuf) {
+    pub fn start(
+        self,
+        bus: Bus,
+        db: Option<&voicex_core::storage::Database>,
+        root: std::path::PathBuf,
+    ) {
+        let id = if matches!(self.task, Task::Install(..)) {
+            None
+        } else {
+            let id = db.and_then(|db| db.get_or_create_updater_client_id().ok());
+            if id.is_none() {
+                log::warn!("Update identity unavailable, checking anonymously");
+            }
+            id
+        };
         crate::runtime::spawn(async move {
             let generation = self.generation;
-            let result = self.run(id, &bus, root).await;
-            let _ = bus.try_send(Event::Update(Action::Done(generation, Box::new(result))));
+            let cancel = self.cancel.clone();
+            let task = self.run(|| client::Service::official(id), &bus, root);
+            if let Some(result) = cancel.run_until_cancelled(task).await {
+                let _ = bus.try_send(Event::Update(Action::Done(generation, Box::new(result))));
+            }
         });
     }
 
     async fn run(
         self,
-        id: Option<String>,
+        service: impl FnOnce() -> Result<client::Service<'static>, Failure>,
         bus: &Bus,
         root: std::path::PathBuf,
     ) -> Result<Outcome, Failure> {
-        let service = client::Service::official(id)?;
-        let package = match &self.task {
-            Task::Check => return service.check(None).await.map(Outcome::Checked),
-            Task::Download(p) | Task::Install(p, _) => p,
+        // The confirmed package is already pinned to the offer. Re-read and
+        // verify it locally even when the update servers are unreachable.
+        let package = match self.task {
+            Task::Install(package, file) => {
+                return tokio::task::spawn_blocking(move || install::prepare(&package, file))
+                    .await
+                    .map_err(|_| Failure::Install)?
+                    .map(Outcome::Prepared);
+            }
+            Task::Check => return service()?.check(None).await.map(Outcome::Checked),
+            Task::Download(package) => package,
         };
-        let latest = service.check(Some(package)).await?;
-        if latest.package() != Some(package) {
+        let service = service()?;
+        let latest = service.check(Some(&package)).await?;
+        if latest.package() != Some(&package) {
             return Ok(Outcome::Changed(latest));
         }
-        if let Task::Install(package, file) = self.task {
-            return tokio::task::spawn_blocking(move || install::prepare(&package, file))
-                .await
-                .map_err(|_| Failure::Install)?
-                .map(Outcome::Prepared);
-        }
         let result = service
-            .download(package, |done, total| {
+            .download(&package, |done, total| {
                 let _ = bus.try_send(Event::Update(Action::Progress(
                     self.generation,
                     done,
@@ -167,8 +189,8 @@ impl Request {
         // A package can disappear between checking and getting it. Refresh once
         // without silently substituting another URL or retrying the download.
         if matches!(result, Err(Failure::Download | Failure::Signature))
-            && let Ok(latest) = service.check(Some(package)).await
-            && latest.package() != Some(package)
+            && let Ok(latest) = service.check(Some(&package)).await
+            && latest.package() != Some(&package)
         {
             return Ok(Outcome::Changed(latest));
         }
@@ -199,24 +221,45 @@ impl State {
         self.cache.is_some()
     }
 
-    fn due(&self, action: &Action, auto: bool) -> bool {
+    // Use the same wall clock as "last checked", including time asleep.
+    fn remaining(&self, action: &Action, now: DateTime<Local>) -> TimeDelta {
         let interval = match action {
-            Action::Check => return true,
-            Action::Visit if auto => 60,
-            Action::Tick if auto => {
-                if matches!(self.report, Report::Waiting(_)) {
-                    HOUR
-                } else {
-                    24 * HOUR
-                }
+            Action::Visit => TimeDelta::minutes(1),
+            Action::Tick
+                if self.pending_version.is_some() || matches!(self.report, Report::Waiting(_)) =>
+            {
+                HOUR
             }
-            _ => return false,
+            Action::Tick => TimeDelta::days(1),
+            _ => return TimeDelta::zero(),
         };
-        self.last_success
-            .is_none_or(|at| at.elapsed() >= Duration::from_secs(interval))
+        let Some(last) = self.checked.filter(|last| *last <= now) else {
+            return TimeDelta::zero();
+        };
+        (interval - (now - last)).max(TimeDelta::zero())
+    }
+
+    fn cancel_request(&mut self) {
+        // Stop the network future and invalidate any queued or blocking work.
+        self.cancel = None;
+        self.generation += 1;
+        self.phase = Phase::Idle;
+    }
+
+    pub fn leave_about(&mut self) {
+        self.confirming = false;
+        if self.phase == Phase::Preparing {
+            self.cancel_request();
+        }
     }
 
     fn begin(&mut self, action: Action, auto: bool, busy: bool) -> Option<Request> {
+        if matches!(action, Action::CancelDownload(n) if n == self.generation)
+            && matches!(self.phase, Phase::Downloading(..))
+        {
+            self.cancel_request();
+            return None;
+        }
         if self.phase != Phase::Idle {
             return None;
         }
@@ -242,16 +285,54 @@ impl State {
                 Task::Download(self.report.package()?.clone()),
                 Phase::Downloading(0, None),
             ),
-            _ if !self.confirming && self.due(&action, auto) => (Task::Check, Phase::Checking),
+            Action::Check if !self.confirming => (Task::Check, Phase::Checking),
+            // Returning to About must not put a network check in front of Install.
+            Action::Visit if self.downloaded() => return None,
+            Action::Tick | Action::Visit
+                if auto && !self.confirming && self.remaining(&action, Local::now()).is_zero() =>
+            {
+                (Task::Check, Phase::Checking)
+            }
             _ => return None,
         };
         self.phase = phase;
         self.generation += 1;
         self.error = None;
+        let cancel = CancellationToken::new();
+        self.cancel = Some(cancel.clone().drop_guard());
         Some(Request {
             generation: self.generation,
             task,
+            cancel,
         })
+    }
+
+    fn accept_report(&mut self, report: Report) {
+        self.checked = Some(Local::now());
+        if self.downloaded()
+            && let Some(cached) = self.report.package()
+        {
+            match report {
+                Report::Waiting(version) => {
+                    if version.cmp_precedence(&cached.version).is_gt() {
+                        self.pending_version = Some(version);
+                    }
+                    return;
+                }
+                Report::Current => return,
+                Report::Available(ref offer)
+                    if offer.version().cmp_precedence(&cached.version).is_lt() =>
+                {
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if report.package() != self.report.package() {
+            self.cache = None;
+        }
+        self.pending_version = None;
+        self.report = report;
     }
 
     fn finish(
@@ -263,15 +344,11 @@ impl State {
             return None;
         }
         self.phase = Phase::Idle;
+        self.cancel = None;
         let changed = matches!(result, Ok(Outcome::Changed(_)));
         match result {
             Ok(Outcome::Checked(report) | Outcome::Changed(report)) => {
-                if report.package() != self.report.package() {
-                    self.cache = None;
-                }
-                self.report = report;
-                self.checked = Some(chrono::Local::now());
-                self.last_success = Some(Instant::now());
+                self.accept_report(report);
                 if changed && self.available() {
                     self.error = Some(Failure::Changed);
                 }
@@ -281,6 +358,9 @@ impl State {
             Err(error) => {
                 if matches!(error, Failure::Signature | Failure::Cache) {
                     self.cache = None;
+                    if let Some(version) = self.pending_version.take() {
+                        self.report = Report::Waiting(version);
+                    }
                 }
                 log::warn!("Update failed at {error:?}");
                 self.error = Some(error);
@@ -318,7 +398,19 @@ impl Lab {
             return Ok(false);
         }
         if matches!(action, Action::Tick) {
-            self.later(HOUR * 1000, Event::Update(Action::Tick), cx);
+            // A check finishes after its tick. Wake for the remaining fraction
+            // of the hour instead of rounding up to another full hour.
+            let remaining = self.shell.read(cx).updates.remaining(&action, Local::now());
+            let delay = if remaining.is_zero() {
+                HOUR
+            } else {
+                remaining.min(HOUR)
+            };
+            self.later(
+                delay.num_milliseconds().max(1) as u64,
+                Event::Update(Action::Tick),
+                cx,
+            );
         }
         let busy = matches!(action, Action::Install(_) | Action::Done(..))
             && (self.shell.read(cx).inputs.page != Page::About || self.busy_for_restart(cx));
@@ -350,7 +442,7 @@ impl Lab {
             jobs.send(Job::Update(request))?;
         }
         if let Some(prepared) = prepared {
-            // Audio work may have started during the network check or staging.
+            // Audio work may have started during local verification or staging.
             // No UI event can slip in between this check and normal shutdown.
             let failure = match handoff(&GATE, busy) {
                 Ok(permit) => {
@@ -412,14 +504,18 @@ mod tests {
         }
     }
 
-    #[test]
-    fn stale_checks_never_authorize_a_different_package_or_reuse_its_cache() {
-        let package = Package {
+    fn package() -> Package {
+        Package {
             version: Version::new(1, 0, 0),
             target: "darwin-aarch64".into(),
             url: "https://example.invalid/app".into(),
             signature: "sig".into(),
-        };
+        }
+    }
+
+    #[test]
+    fn stale_checks_never_authorize_a_different_package_or_reuse_its_cache() {
+        let package = package();
         for change in [
             Package {
                 version: Version::new(1, 0, 1),
@@ -453,44 +549,154 @@ mod tests {
                 ))),
             );
             assert!(state.downloaded());
-            assert!(state.begin(Action::Install(n), true, false).is_none());
-            state.begin(Action::Confirm(n, true), true, false);
-            assert!(state.begin(Action::Install(n), true, true).is_none());
-            assert_eq!(state.error, Some(Failure::Busy));
-            assert!(state.downloaded());
-            state.begin(Action::Confirm(n, true), true, false);
-            let next = state
-                .begin(Action::Install(n), true, false)
-                .unwrap()
-                .generation;
+            let next = state.begin(Action::Check, true, false).unwrap().generation;
             state.finish(n, Ok(Outcome::Checked(Report::Current)));
-            assert!(state.phase == Phase::Preparing);
-            state.finish(next, Ok(Outcome::Changed(offer(change))));
-            assert_eq!(state.error, Some(Failure::Changed));
+            assert!(state.phase == Phase::Checking);
+            state.finish(next, Ok(Outcome::Checked(offer(change))));
             assert!(!state.downloaded() && !state.confirming);
             assert!(state.begin(Action::Download(n), true, false).is_none());
             let request = state.begin(Action::Download(next), true, false).unwrap();
-            state.finish(request.generation, Ok(Outcome::Changed(Report::Current)));
-            assert!(!state.available() && !state.downloaded());
+            state.finish(
+                request.generation,
+                Ok(Outcome::Changed(offer(package.clone()))),
+            );
+            assert_eq!(state.error, Some(Failure::Changed));
         }
+    }
+
+    #[tokio::test]
+    async fn cached_install_skips_network_and_still_rejects_tampered_bytes() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), b"tampered").unwrap();
+        let mut state = State {
+            report: offer(package()),
+            cache: Some(std::sync::Arc::new(file.into_temp_path())),
+            ..Default::default()
+        };
+        let newer = Version::new(2, 0, 0);
+        state.accept_report(Report::Waiting(newer.clone()));
+        assert!(state.begin(Action::Visit, true, false).is_none());
+        let n = state.begin(Action::Check, true, false).unwrap().generation;
+        state.finish(n, Err(Failure::Check));
+        assert!(state.downloaded());
+        assert!(state.begin(Action::Install(n), true, false).is_none());
+        state.begin(Action::Confirm(n, true), true, false);
+        assert!(state.begin(Action::Install(n), true, true).is_none());
+        assert_eq!(state.error, Some(Failure::Busy));
+        state.begin(Action::Confirm(n, true), true, false);
+        let request = state.begin(Action::Install(n), true, false).unwrap();
+        let (bus, _rx) = async_channel::unbounded();
+        let result = request
+            .run(
+                || panic!("unexpected update client"),
+                &bus,
+                Default::default(),
+            )
+            .await;
+        assert!(matches!(result, Err(Failure::Signature)));
+        state.finish(state.generation, result);
+        assert!(!state.downloaded());
+        assert!(matches!(state.report, Report::Waiting(v) if v == newer));
+    }
+
+    #[test]
+    fn cached_offer_remains_installable_until_the_platform_build_arrives() {
+        let old = package();
+        let new = Package {
+            version: Version::new(2, 0, 0),
+            ..old.clone()
+        };
+        let file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+        let path = file.to_path_buf();
+        let mut state = State {
+            report: offer(old.clone()),
+            cache: Some(std::sync::Arc::new(file)),
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            let check = state.begin(Action::Check, true, false).unwrap();
+            state.finish(
+                check.generation,
+                Ok(Outcome::Checked(Report::Waiting(new.version.clone()))),
+            );
+            assert_eq!(state.pending_version.as_ref(), Some(&new.version));
+            assert_eq!(state.remaining(&Action::Tick, state.checked.unwrap()), HOUR);
+        }
+        assert!(state.available() && path.exists());
+        let n = state.generation;
+        state.begin(Action::Confirm(n, true), true, false);
+        let install = state.begin(Action::Install(n), true, false).unwrap();
+        assert!(matches!(&install.task, Task::Install(p, _) if p == &old));
+        state.leave_about();
+        drop(install);
+
+        state.checked = Some(Local::now() - HOUR);
+        let check = state.begin(Action::Tick, true, false).unwrap();
+        state.finish(check.generation, Ok(Outcome::Checked(offer(new.clone()))));
+        assert!(state.report.package() == Some(&new));
+        assert!(state.pending_version.is_none() && !state.downloaded() && !path.exists());
+        assert_eq!(
+            state.remaining(&Action::Tick, state.checked.unwrap()),
+            TimeDelta::days(1)
+        );
     }
 
     #[test]
     fn manual_retry_and_hourly_platform_retry_respect_background_preferences() {
         let mut state = State::default();
-        assert!(!state.due(&Action::Tick, false));
-        assert!(!state.due(&Action::Visit, false));
+        assert!(state.begin(Action::Tick, false, false).is_none());
+        assert!(state.begin(Action::Visit, false, false).is_none());
         let n = state.begin(Action::Check, false, false).unwrap().generation;
         state.finish(
             n,
             Ok(Outcome::Checked(Report::Waiting(Version::new(2, 0, 0)))),
         );
-        assert!(!state.due(&Action::Visit, true));
-        state.last_success = Some(Instant::now() - Duration::from_secs(HOUR));
-        assert!(state.due(&Action::Tick, true));
-        state.report = Report::Current;
-        assert!(!state.due(&Action::Tick, true));
-        assert!(state.due(&Action::Check, false));
+        let start = state.checked.unwrap() - TimeDelta::seconds(1);
+        assert!(state.begin(Action::Visit, true, false).is_none());
+        for hours in [1, 24] {
+            let tick = start + TimeDelta::hours(hours);
+            assert_eq!(state.remaining(&Action::Tick, tick), TimeDelta::seconds(1));
+            let due = tick + TimeDelta::seconds(1);
+            assert!(state.remaining(&Action::Tick, due).is_zero());
+            state.report = Report::Current;
+        }
+        assert!(
+            state
+                .remaining(&Action::Tick, start + TimeDelta::days(3))
+                .is_zero()
+        );
+        assert!(state.begin(Action::Check, false, false).is_some());
+    }
+
+    #[test]
+    fn cancellation_interrupts_download_and_invalidates_late_results() {
+        let mut state = State {
+            report: offer(package()),
+            ..Default::default()
+        };
+        let first = state.begin(Action::Download(0), true, false).unwrap();
+        state.begin(Action::CancelDownload(first.generation), true, false);
+        assert!(first.cancel.is_cancelled());
+        let retry = state
+            .begin(Action::Download(state.generation), true, false)
+            .unwrap();
+        state.begin(Action::CancelDownload(first.generation), true, false);
+        state.finish(first.generation, Err(Failure::Download));
+        assert!(matches!(state.phase, Phase::Downloading(..)));
+        state.finish(
+            retry.generation,
+            Ok(Outcome::Ready(std::sync::Arc::new(
+                tempfile::NamedTempFile::new().unwrap().into_temp_path(),
+            ))),
+        );
+        state.begin(Action::Confirm(retry.generation, true), true, false);
+        let install = state
+            .begin(Action::Install(retry.generation), true, false)
+            .unwrap();
+        state.leave_about();
+        assert!(install.cancel.is_cancelled());
+        state.finish(install.generation, Err(Failure::Busy));
+        assert!(state.phase == Phase::Idle && state.downloaded() && state.error.is_none());
     }
 }
 
@@ -531,6 +737,7 @@ async fn about_shows_skipped_releases_and_requires_install_confirmation(
             state.cache = Some(std::sync::Arc::new(
                 tempfile::NamedTempFile::new().unwrap().into_temp_path(),
             ));
+            state.accept_report(Report::Waiting(Version::new(99, 0, 2)));
             s.updates = state;
             cx.notify();
         })
@@ -554,6 +761,12 @@ async fn about_shows_skipped_releases_and_requires_install_confirmation(
             "{text}"
         );
         assert!(!text.contains(other), "{text}");
+        assert!(
+            w.find("update-confirm")
+                .label()
+                .unwrap()
+                .ends_with("v99.0.1")
+        );
         assert!(!text.contains("**") && !text.contains("##"), "{text}");
     })
     .unwrap();
@@ -576,5 +789,26 @@ async fn about_shows_skipped_releases_and_requires_install_confirmation(
     assert!(matches!(
         rx.try_recv(),
         Ok(Event::Update(Action::Install(0)))
+    ));
+    shell.update(cx, |s, cx| {
+        s.updates.confirming = false;
+        s.updates.phase = Phase::Checking;
+        cx.notify();
+    });
+    cx.update_window(window.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("update-confirm").disabled(), Some(true));
+    })
+    .unwrap();
+    shell.update(cx, |s, cx| {
+        s.updates.cache = None;
+        s.updates.pending_version = None;
+        s.updates.phase = Phase::Downloading(42, Some(100));
+        cx.notify();
+    });
+    click(cx, window, "update-cancel-download");
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Event::Update(Action::CancelDownload(0)))
     ));
 }

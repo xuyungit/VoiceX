@@ -455,14 +455,7 @@ pub fn worker(
                     crate::injector::TextInjector::finish_pending_restore();
                 }
                 Job::Update(request) => {
-                    let id = db
-                        .as_ref()
-                        .ok()
-                        .and_then(|db| db.get_or_create_updater_client_id().ok());
-                    if id.is_none() {
-                        log::warn!("Update identity unavailable, checking anonymously");
-                    }
-                    request.start(bus.clone(), id, root.clone());
+                    request.start(bus.clone(), db.as_ref().ok(), root.clone());
                 }
                 Job::Sync(request) => {
                     let result = (|| -> anyhow::Result<()> {
