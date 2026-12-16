@@ -9,8 +9,8 @@ use std::process::ExitCode;
 use voicex_core::settings::AppSettings;
 use voicex_core::storage::load_settings_from_path;
 use voicex_desktop::tts::render::{
-    build_render_request, default_db_path, default_output_path, optimize_text_for_speech,
-    resolve_llm_stage, synthesize_to_writer, LlmMode, RenderEvent, RenderOptions,
+    LlmMode, RenderEvent, RenderOptions, build_render_request, default_db_path,
+    default_output_path, optimize_text_for_speech, resolve_llm_stage, synthesize_to_writer,
 };
 
 #[derive(Debug, Default)]

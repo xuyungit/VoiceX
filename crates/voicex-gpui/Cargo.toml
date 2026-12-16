@@ -5,10 +5,6 @@ version = "0.23.1"
 edition.workspace = true
 default-run = "voicex-gpui"
 
-[[bin]]
-name = "voicex-tts"
-path = "../voicex-desktop/src/cli/voicex_tts.rs"
-
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
 
