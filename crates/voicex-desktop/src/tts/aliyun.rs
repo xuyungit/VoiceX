@@ -49,13 +49,20 @@ mod voices;
 /// both models over both HTTP and WebSocket, so requiring a workspace id would
 /// be one more mandatory field for no gain. If the plain host is ever retired,
 /// `crate::asr::funasr_client::qwen_workspace_host` already builds the other.
-const HOST: &str = "https://dashscope.aliyuncs.com";
+pub(super) const HOST: &str = "https://dashscope.aliyuncs.com";
 
 pub const MODEL_QWEN3: &str = "qwen3-tts-flash";
 pub const MODEL_QWEN_AUDIO: &str = "qwen-audio-3.0-tts-flash";
 pub const MODEL_QWEN_AUDIO_31: &str = "qwen-audio-3.1-tts-flash";
 pub const MODEL_COSYVOICE: &str = "cosyvoice-v3-flash";
 pub const MODEL_COSYVOICE_V35: &str = "cosyvoice-v3.5-flash";
+
+pub fn supports_custom_voices(model: &str) -> bool {
+    matches!(
+        model,
+        MODEL_QWEN_AUDIO | MODEL_QWEN_AUDIO_31 | MODEL_COSYVOICE | MODEL_COSYVOICE_V35
+    )
+}
 
 /// The style instruction a fresh install reads with — and an upgraded one,
 /// since the setting is new and a missing key loads the default. Technical

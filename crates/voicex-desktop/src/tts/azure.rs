@@ -9,9 +9,8 @@
 //! Probed live on 2026-08-31 from this account (eastus): first byte in
 //! 0.8–1.1 s, standard voices only (the Dragon HD tier costs ~40% more and is
 //! deliberately not listed). The voice table is the curated audition set from
-//! that session; the picker's typed-id path reaches the rest of the ~70 zh-CN
-//! voices, and `/cognitiveservices/voices/list` exists if a live list is ever
-//! worth a settings-page roundtrip.
+//! that session. The settings picker also queries the configured region's
+//! voice catalog without changing the offline defaults.
 
 use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
@@ -191,11 +190,15 @@ pub fn checked_region(region: &str) -> Result<&str, &'static str> {
     Ok(region)
 }
 
-fn synthesis_url(region: &str) -> Result<String, &'static str> {
+pub(super) fn speech_url(region: &str, path: &str) -> Result<String, &'static str> {
     let region = checked_region(region)?;
     Ok(format!(
-        "https://{region}.tts.speech.microsoft.com/cognitiveservices/v1"
+        "https://{region}.tts.speech.microsoft.com/cognitiveservices/{path}"
     ))
+}
+
+fn synthesis_url(region: &str) -> Result<String, &'static str> {
+    speech_url(region, "v1")
 }
 
 pub struct AzureBackend {

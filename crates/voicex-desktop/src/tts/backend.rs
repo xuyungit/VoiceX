@@ -187,7 +187,7 @@ pub enum TtsStatus {
     Speaking,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TtsVoice {
     pub id: String,
     pub name: String,

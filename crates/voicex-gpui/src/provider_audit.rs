@@ -329,6 +329,41 @@ async fn language_models() {
     );
 }
 
+#[tokio::test]
+#[ignore = "query the Azure and Aliyun voice catalogs with saved TTS credentials"]
+async fn voice_catalogs() {
+    use crate::{
+        reading::Engine as Speech,
+        tts::{aliyun, catalog::Query},
+    };
+    let mut s = settings();
+    let mut checked = 0;
+    let mut failed = 0;
+    for engine in [Speech::Azure, Speech::Aliyun] {
+        if !selected(engine.id()) {
+            continue;
+        }
+        s.tts_provider_type = engine.id().into();
+        s.aliyun_tts_model = aliyun::MODEL_COSYVOICE_V35.into();
+        let Some(query) = Query::from_settings(&s) else {
+            eprintln!("{} skipped (no TTS key)", engine.id());
+            continue;
+        };
+        checked += 1;
+        match query.load(Vec::new()).await {
+            Ok(voices) => eprintln!("{} listed {} voices", engine.id(), voices.len()),
+            Err(error) => {
+                eprintln!("{} lookup failed: {error:?}", engine.id());
+                failed += 1;
+            }
+        }
+    }
+    assert!(
+        checked > 0 && failed == 0,
+        "{failed} failed out of {checked} voice lookups"
+    );
+}
+
 /// Exercise the real streaming endpoints and the application MP3 decoder.
 /// Do not play audio, open a window or read the selection. Custom instructions
 /// are intentionally excluded from the probe payload.

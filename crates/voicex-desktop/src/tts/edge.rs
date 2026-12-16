@@ -205,6 +205,10 @@ struct VoiceRecord {
     #[serde(rename = "Locale")]
     language: String,
 }
+pub(super) async fn online_voices() -> Result<Vec<TtsVoice>, String> {
+    fetch_voices(&EdgeClock::default()).await
+}
+
 async fn fetch_voices(clock: &EdgeClock) -> Result<Vec<TtsVoice>, String> {
     for attempt in 0..2 {
         let response = cloud_http_client()?
