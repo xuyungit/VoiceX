@@ -1,8 +1,22 @@
 # 朗读功能回归测试指南
 
-> 适用范围：划词朗读、翻译并朗读、HUD 字幕（`src-tauri/src/tts/`、`src-tauri/src/selection/`、`src/hud/`、设置页「朗读」）。
-> 听写（ASR）链路目前没有自动化驱动，不在本文范围内。
-> 读者：维护者，以及被派来执行一轮回归的 Agent。第 8 节是派遣时可以直接用的提示词。
+## GPUI 原生客户端
+
+在仓库根目录运行 `cargo xtask test`。只排查朗读问题时，可先分别检查共享朗读逻辑和 GPUI 朗读状态。
+
+```sh
+cargo test --locked --manifest-path crates/voicex-desktop/Cargo.toml --lib tts::
+cargo test --locked --manifest-path crates/voicex-gpui/Cargo.toml --bin voicex-gpui --features settings-ui-tests reading::
+```
+
+涉及本地模拟服务或系统剪贴板时，按[开发指南](development.md#validation)另跑 `cargo xtask integration`。热键、取词、实际出声和 HUD 显示需要在目标平台实测。用 `cargo xtask lab` 隔离数据，检查普通、翻译、概要朗读和中途停止，记录平台及未测项。
+
+## 旧版 Vue/Tauri 回归流程
+
+下列操作脚本、日志格式和 Web HUD 检查仅适用于旧客户端。
+
+<details>
+<summary>展开旧版回归步骤、报告模板和脚本清单</summary>
 
 ## 1. 什么时候跑哪一级
 
@@ -312,3 +326,5 @@ HUD 侧的期望：热键后 5 秒内出现；朗读结束（自然结束或停�
 | `aliyun_probe.py` / `mimo_probe.py` | 后端接口探测，调研用，不属于回归 | — | — |
 
 新增实机用例时：夹具带 RUN_ID、收尾只按 RUN_ID 清理、注入前断言前台应用、能按"留下了什么"（历史行、窗口、日志事件）判定的就不要靠 sleep 猜。
+
+</details>

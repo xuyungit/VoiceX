@@ -1,30 +1,31 @@
-# Repository Guidelines
+# VoiceX development
 
-## Project Structure & Module Organization
-- `src/` Vue 3 app: `components/` shared UI, `views/` route pages (Overview, History, Dictionary, settings, About), `stores/` Pinia state, `styles/` global tokens, `assets/` static files, `hud/` lightweight overlay assets.
-- `public/` static assets copied as-is; `dist/` built output (do not edit).
-- `src-tauri/` Rust shell for the desktop app: `src/` Tauri commands, `icons/` packaging assets, `tauri.conf.json` build/runtime config.
-- `docs/` and `swift_ui_references/` hold reference material; keep generated artifacts out of these folders.
+@AGENTS.md
 
-## Build, Test, and Development Commands
-- Use `pnpm install` (preferred) for JS deps; ensure the Rust toolchain is installed for Tauri builds.
-- `pnpm dev` runs the Vite dev server; `pnpm tauri dev` launches the desktop app (reuses the Vite server defined in `tauri.conf.json`).
-- `pnpm build` type-checks via `vue-tsc --noEmit` then builds production assets into `dist/`.
-- `pnpm preview` serves the built web bundle; `pnpm tauri build` packages the desktop app with the config in `src-tauri/tauri.conf.json`.
+The default desktop client is Rust + GPUI. On macOS and Windows, run
+`cargo xtask --help` from the repository root. The [development guide](docs/development.md)
+covers prerequisites, build outputs, debugging and tests. Native development
+and packaging require no Node.js, pnpm or Tauri CLI.
 
-## Coding Style & Naming Conventions
-- TypeScript with `<script setup>`; import Composition API symbols at the top.
-- Two-space indentation, single quotes, and consistent trailing semicolon usage within each file.
-- Components in `PascalCase` (`Sidebar.vue`), routes use `kebab-case` paths (`/llm-settings`), Pinia stores are `camelCase` (`useSettingsStore`), and enums/constants are `SCREAMING_SNAKE_CASE`.
-- Prefer scoped styles in SFCs and reuse variables/mixins from `src/styles/main.css`; keep HUD styling self-contained in `src/hud/`.
-- Resist the urge to implement 'defensive fallbacks' or quick-fix patches. Analyze the underlying cause. If a failure occurs, visibility is often more critical than concealment.
-- When adding new features, consider cross-platform availability (macOS/Windows) instead of targeting only the current platform.
+- Use `cargo xtask dev --build-only` to compile without launching. For an isolated
+  test profile use `cargo xtask lab`. Both `dev` and `release` launch with the
+  installed app's data, sync and retention settings.
+- Follow the shared [repository guidelines](AGENTS.md) for pre-commit checks,
+  test scope and commit conventions.
+- Use `cargo xtask package` for a local test installer. Follow the
+  [release guide](RELEASE.md) for versioning, signing and publication.
 
-## Testing Guidelines
-- No automated suite yet; when adding, colocate Vitest specs as `*.spec.ts` near the source and use `#[cfg(test)]` modules for Rust tests in `src-tauri/src`.
-- Prioritize coverage for routing, store actions (settings/history persistence), and Tauri command boundaries; run `pnpm build` for a quick type-safety check until tests exist.
+## Legacy Vue and Tauri client
 
-## Commit & Pull Request Guidelines
-- Follow conventional commits (`feat: ...`, `fix: ...`, `chore: ...`); current history uses this style.
-- PRs should include a brief summary, linked issue, screenshots/GIFs for UI changes, and notes on testing or risks (ASR/LLM/audio flows, settings persistence, packaging).
-- Keep changes scoped and mention follow-ups if work is intentionally deferred.
+Use the [legacy instructions](docs/development.md#legacy-tauri-client) only
+when working on the retained client. Keep Vue specs next to the source as
+`*.spec.ts`. Use TypeScript with `<script setup>`, two-space indentation,
+single quotes and the file's existing semicolon style. Use PascalCase for
+components, kebab-case for routes, camelCase for Pinia stores and
+SCREAMING_SNAKE_CASE for constants. Prefer scoped styles and reuse tokens
+from `src/styles/main.css`. Keep legacy HUD styling in `src/hud/`.
+
+## Pull requests
+
+Summarize the change, link relevant issues and include screenshots for UI
+changes. Report tests by platform, risks and any deferred work.

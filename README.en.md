@@ -384,7 +384,7 @@ Pair devices under **Settings → Sync** to share end-to-end encrypted statistic
 
 ## Building from source
 
-See [docs/development.md](./docs/development.md) for prerequisites, builds, local signing, and the project layout.
+The native desktop client uses Rust and GPUI. It builds without Node.js, pnpm or the Tauri CLI. Follow the [development guide](./docs/development.md), then run `cargo xtask lab` from the repository root for an isolated profile. Use `cargo xtask dev` to share the installed app's data and sync settings.
 
 ## License
 

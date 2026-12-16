@@ -7,8 +7,29 @@ See the [development principles (中文)](development-principles.md) for guidanc
 
 ## Native desktop (GPUI)
 
-Run these commands from the repository root with stable Rust. The GPUI client,
-TTS CLI and installer tooling build without Node, pnpm, WebView or Tauri.
+Use a full Git checkout and [stable Rust](https://rustup.rs/) on the target
+platform. The GPUI client, TTS CLI and installer tooling build without Node.js,
+pnpm, WebView or the Tauri CLI.
+
+### First build
+
+Install the [platform prerequisites](#platform-prerequisites) below. From the
+repository root, run the following in a terminal or PowerShell. These commands
+leave the installed app and its data alone.
+
+```sh
+cargo xtask --help
+cargo xtask dev --build-only
+```
+
+If Cargo reports `no such command: xtask`, check `git rev-parse --show-toplevel`.
+Change to that directory and confirm that the checkout contains both
+[`.cargo/config.toml`](../.cargo/config.toml) and
+[`crates/voicex-xtask`](../crates/voicex-xtask/). The repository defines the
+alias. A copied executable directory or an older checkout can lack it.
+No global Cargo plugin is required.
+
+### Daily commands
 
 | Command | Purpose |
 |---|---|
@@ -20,10 +41,24 @@ TTS CLI and installer tooling build without Node, pnpm, WebView or Tauri.
 | `cargo xtask integration` | Run extended suites with local HTTP/WebSocket fixtures, native platform tests and isolated two-device sync |
 | `cargo xtask package` | Build and validate a test installer without installing it |
 
-Append `--build-only` to dev, release or lab to skip launch. Only one instance
-can own the daily profile. Starting it can run automatic sync and retention.
-The package check uses temporary data. Launching an installed test package
-normally will use the daily profile. The test package has no automatic updater.
+Append `--build-only` to `dev`, `release` or `lab` to print the executable path
+and skip launch. Only one instance can own the daily profile. Quit the installed
+app before testing with that profile. Starting it can run automatic sync and
+retention. Lab keeps its data separate, but global hotkeys may still overlap.
+
+For debugging, build first and point the debugger at the executable printed by
+xtask so the app can find its runtime files. The default debug paths under
+`crates/voicex-gpui/target/` are `debug/VoiceX.app/Contents/MacOS/VoiceX` on
+macOS and `debug/VoiceX/VoiceX.exe` on Windows. The optimized daily build uses
+`release/` in place of `debug/`. A custom `CARGO_TARGET_DIR` changes the base path.
+
+Build the test installer on its target platform. The package check uses temporary
+data. Launching an installed test package normally will use the daily profile.
+The test package has no automatic updater. See the [release guide](../RELEASE.md)
+for artifact verification, signing and publication. Keep the version unchanged
+between release decisions and identify development builds by Git commit.
+
+### Platform prerequisites
 
 On Apple Silicon install Xcode command line tools. Reuse the existing VoiceX
 code signing certificate. For a new development machine run
@@ -32,20 +67,32 @@ code signing certificate. For a new development machine run
 downloads the pinned Qwen engine into the Cargo target directory and verifies
 the archive and executable. Users download speech models separately.
 
-On Windows x64 install Visual Studio C++ Build Tools with the Windows SDK,
-CMake and the MSVC redistributables. With CMake 4 set
+On Windows x64 use the Rust MSVC toolchain and install Visual Studio C++ Build
+Tools with the Windows SDK, CMake and the MSVC redistributables. With CMake 4 set
 `$env:CMAKE_POLICY_VERSION_MINIMUM = '3.5'`. To package, put NSIS 3 on PATH or
 point `MAKENSIS` at makensis.exe. Set `VCToolsRedistDir` if using a custom
-VC installation. Use [the release guide](../RELEASE.md) for signed builds.
+VC installation.
+
+### Validation
 
 For a focused change, run Cargo directly, for example
 `cargo test --locked --manifest-path crates/voicex-desktop/Cargo.toml --lib tts::render`.
-The extended command reruns shared tests with additional features enabled.
-Tests requiring credentials, real microphones or live cloud services stay opt-in.
+Before committing native code, run `cargo xtask check` and `cargo xtask test`.
+The default suite runs without external services once Cargo dependencies are
+cached. Use `cargo xtask integration` separately when the change involves local
+listeners, OS pasteboard access or two-device sync. It reruns shared tests with
+additional features enabled. Tests requiring credentials, real microphones or
+live cloud services stay opt-in.
 
 ## Legacy Tauri client
 
-The following instructions apply to the retained Vue and Tauri project.
+Only follow this section when working on the retained Vue and Tauri project.
+Skip it for GPUI work, including when a compatibility script in `package.json`
+forwards to Cargo. For a local optimized GPUI build, use
+`cargo xtask release --build-only` directly.
+
+<details>
+<summary>Legacy prerequisites, commands and scripts</summary>
 
 ### Tech stack
 
@@ -155,30 +202,28 @@ No code signing is needed for local development. Build with PowerShell:
 .\scripts\Build-VoiceX.ps1
 ```
 
-## README screenshots
+### Legacy README screenshots
 
-README images are rendered from the real frontend with an in-memory backend
-fixture; see [scripts/screenshots/README.md](../scripts/screenshots/README.md).
+The [screenshot scripts](../scripts/screenshots/README.md) render the Vue
+frontend with an in-memory backend fixture.
+
+</details>
 
 ## Project structure
 
 ```
-crates/voicex-gpui/  # Native desktop client
-crates/voicex-core/  # Shared application logic and storage
-crates/voicex-desktop/ # Desktop adapters and the TTS CLI
-crates/voicex-xtask/ # Native development and packaging commands
-src/                 # Vue 3 frontend
-  components/        #   Shared UI components
-  views/             #   Route pages (Overview, History, Dictionary, settings, About)
-  stores/            #   Pinia state management
-  hud/               #   Lightweight HUD overlay
-  permission-guide/  #   macOS drag-to-authorize helper window
-src-tauri/           # Tauri (Rust) desktop shell
-  src/               #   Tauri commands & core logic
-  proto/             #   gRPC proto definitions (Google Cloud Speech)
-  vendor/            #   Patched rdev and bundled transcribe.cpp runtime
-sync-server/         # Self-hosted history sync server
-tools/llm-bench/     # LLM correction benchmark
-scripts/             # Build, signing, and screenshot helper scripts
-docs/                # Design notes and research
+crates/voicex-gpui/      # Native desktop client and HUD
+crates/voicex-core/      # Shared application logic, storage and Sync V2
+crates/voicex-desktop/   # Desktop adapters, speech services and TTS CLI source
+  proto/                 # Google Cloud Speech gRPC definitions
+  vendor/                # Patched rdev and transcribe.cpp runtime
+crates/voicex-build/     # Shared build metadata
+crates/voicex-xtask/     # Native development, testing and packaging commands
+crates/voicex-sync-lab/  # Isolated Sync V2 test harness
+src/                     # Legacy Vue frontend and shared assets in src/shared/
+src-tauri/               # Legacy Tauri shell and its tests
+sync-server/             # Self-hosted history sync server
+tools/llm-bench/         # LLM correction benchmark
+scripts/                 # Build, signing and screenshot helpers
+docs/                    # Development guides, design notes and research
 ```

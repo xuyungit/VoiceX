@@ -384,7 +384,7 @@ VoiceX 提供两种内置本地离线识别引擎，音频均在本机识别、�
 
 ## 从源码构建
 
-开发环境、构建、本地签名和项目结构见 [docs/development.md](./docs/development.md)。
+原生桌面版使用 Rust 和 GPUI，无需 Node.js、pnpm 或 Tauri CLI。按[开发指南](./docs/development.md)准备环境后，在仓库根目录运行 `cargo xtask lab` 可隔离试用。运行 `cargo xtask dev` 会使用正式版的数据和同步设置。
 
 ## License
 

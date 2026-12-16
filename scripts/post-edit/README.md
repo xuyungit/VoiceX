@@ -2,57 +2,43 @@
 
 本目录保留可复用的合成夹具与验证脚本。正文均使用合成样例，不向用户的历史数据库插入测试记录。
 
-## 普通单元测试
+## GPUI 与共享 Rust 单测
 
 差异算法、Unicode 范围、观察状态机、保存许可和删除隔离不需要原生窗口：
 
 ```sh
-cargo test --manifest-path src-tauri/Cargo.toml --lib post_edit::
+cargo test --locked --manifest-path crates/voicex-core/Cargo.toml --lib --all-features post_edit::
+cargo test --locked --manifest-path crates/voicex-desktop/Cargo.toml --lib post_edit::
 ```
 
-提交前检查：
-
-```sh
-pnpm build
-cargo check --manifest-path src-tauri/Cargo.toml --lib
-cargo test --manifest-path src-tauri/Cargo.toml --lib
-```
-
-原生集成测试默认 `ignored`，普通测试不会弹出合成窗口或向目标输入框派发文字。Windows 当前保留编译检查，实机功能测试后置。
+提交前按[开发指南](../../docs/development.md#validation)运行 `cargo xtask check` 和 `cargo xtask test`。下列前台用例默认 `ignored`，普通测试不会弹出合成窗口或向目标输入框派发文字。
 
 ## macOS 原生集成
 
-以下脚本会启动合成 AppKit 窗口或独立 Chrome 临时会话，并在测试输入框派发合成文字。需要测试进程具备辅助功能权限，测试期间保持目标前台且不操作键盘。仅在安排好的验证时段运行，不用于调试纯算法。
+以下脚本会启动合成 AppKit 窗口或独立 Chrome 临时会话，并在测试输入框派发合成文字。需要测试进程具备辅助功能权限，测试期间保持目标前台且不操作键盘。仅在安排好的验证时段运行。
+
+平台测试已移到 `voicex-desktop`。先编译，再将 Cargo 输出的测试程序绝对路径填入下列环境变量。在同一终端运行需要的用例，检查输出中实际执行的测试数。
 
 ```sh
+cargo test --locked --manifest-path crates/voicex-desktop/Cargo.toml --lib --no-run
+export VOICEX_POST_EDIT_TEST_BINARY=/absolute/path/to/voicex_desktop-...
 scripts/post-edit/check-macos-sessions.sh
-scripts/post-edit/check-chrome-fixture.sh input full session
-scripts/post-edit/check-chrome-fixture.sh text full session
-scripts/post-edit/check-chrome-fixture.sh editable full session
-scripts/post-edit/check-chrome-fixture.sh password full
-scripts/post-edit/check-macos-dispatch.sh
 ```
 
-Chrome 脚本参数：第一项为 `input`、`text`、`editable` 或 `password`；第二项省略时测试冷辅助功能树，`full` 仅在独立测试进程使用 `--force-renderer-accessibility`；第三项为 `read`（默认）或 `session`。这些标志不由生产读取器设置。完整语义树下成功不能替代冷树或真实应用验证。
+> [Chrome 夹具](check-chrome-fixture.sh)和[派发采样](check-macos-dispatch.sh)两个旧脚本仍固定使用 `src-tauri`。它们可能匹配到零个测试，即使退出成功也无法证明原生用例通过。
 
 AppKit 会话回归把观察窗口缩短至 9 秒，覆盖短暂歧义恢复、持续歧义结束、稳定修改后通知清空、焦点离开、再次注入，以及 6 万字文档中部的局部读取和修改。测试等待真实观察线程结束，把结果经生产写入函数存入隔离的内存 SQLite，再读回检查原文、修改结果、稳定性和结束原因；不会连接用户的历史数据库。
 
-若同时运行 `tauri dev`，修改 Rust 源码可能触发 VoiceX 重启并让主窗口抢走夹具前台。应先完成 `cargo test --manifest-path src-tauri/Cargo.toml --lib --no-run`，等待开发进程稳定，再用上述命令输出的测试二进制绝对路径运行，期间不再修改源码：
-
-```sh
-VOICEX_POST_EDIT_TEST_BINARY=/absolute/path/to/voicex_lib-... scripts/post-edit/check-macos-sessions.sh
-```
-
 夹具启动时先检查 AX 端点就绪，准备阶段允许 800 ms；之后观察仍使用生产的 300 ms 读取预算。这项回归验证已就绪的控件，不覆盖冷启动：本机新启动 AppKit 的首次 `AXFocusedUIElement` 查询曾耗时约 400 ms，可能超出生产预算，仍需后续覆盖工作处理。
 
-前台会话回归还输出 `native_read_metric` 和 `native_target_metric`，可另行汇总：
+前台会话回归还输出 `native_read_metric` 和 `native_target_metric`。以下旧版汇总脚本依赖 Node.js，仅供可选分析。
 
 ```sh
-VOICEX_POST_EDIT_TEST_BINARY=/absolute/path/to/voicex_lib-... scripts/post-edit/check-macos-sessions.sh > /tmp/voicex-sessions.log 2>&1
+scripts/post-edit/check-macos-sessions.sh > /tmp/voicex-sessions.log 2>&1
 node scripts/post-edit/summarize-reader.mjs /tmp/voicex-sessions.log
 ```
 
-资源样本只针对自带 AppKit 测试进程，分别记录静置 1 秒和以 50 ms 间隔读取 20 次后的 CPU 时间与 RSS；这是受控压力样本，不代表生产的每秒／每两秒复核、Electron、冷启动或能耗验收。测试同时断言后续读取没有再次识别框架或完整验证控件能力。生产开启 `RUST_LOG=info,voicex_lib::post_edit=debug` 时记录操作耗时、AX 属性查询数和错误类型，不记录正文。
+资源样本只针对自带 AppKit 测试进程，分别记录静置 1 秒和以 50 ms 间隔读取 20 次后的 CPU 时间与 RSS。日常复核、Electron、冷启动和能耗需单独验证。测试同时断言后续读取没有再次识别框架或完整验证控件能力。使用 `RUST_LOG=info,voicex_desktop::post_edit=debug` 时，AX 调试日志记录操作耗时、属性查询数和错误类型，不记录正文。
 
 ### 实际编辑器（Electron / WebKit）
 
@@ -69,11 +55,11 @@ WebKit 编辑控件同样可能返回空 subrole，但没有 Chromium 节点 ID�
 实际应用的交互回归入口（当前包含 Grok Bot、WorkBuddy、DeepSeek Harness、Obsidian 源码模式、邮件正文及 Typora 即时渲染模式）使用已编译的测试二进制，避免开发服务在验证时重启抢焦点。Swift 启动器运行主循环跟踪前台，切到每个目标时分别启动一个测试进程；不要在同一个 libtest 进程内等待跨应用切换，AppKit 的前台属性可能停留在主循环未更新的缓存：
 
 ```sh
-swift scripts/post-edit/check-macos-editors.swift /absolute/path/to/voicex_lib-...
+swift scripts/post-edit/check-macos-editors.swift "$VOICEX_POST_EDIT_TEST_BINARY"
 # 单独验证 Obsidian：提前准备临时空白笔记，并切到源码模式。
-swift scripts/post-edit/check-macos-editors.swift /absolute/path/to/voicex_lib-... md.obsidian
+swift scripts/post-edit/check-macos-editors.swift "$VOICEX_POST_EDIT_TEST_BINARY" md.obsidian
 # 邮件使用无收件人的临时空白写信正文；Typora 使用即时渲染的临时空白文档，不发送邮件。
-swift scripts/post-edit/check-macos-editors.swift /absolute/path/to/voicex_lib-... com.apple.mail abnerworks.Typora
+swift scripts/post-edit/check-macos-editors.swift "$VOICEX_POST_EDIT_TEST_BINARY" com.apple.mail abnerworks.Typora
 ```
 
 看到 `Ready` 后，按命令指定的应用顺序在各自空白输入框输入 `VoiceX test A`，保持光标在末尾，停约 3 秒；将 A 改为 B，再停约 3 秒。不要发送。测试按生产后锚定规则确认光标前唯一的合成原文，允许局部窗口包含上下文。它验证生产读取器、稳定范围和隔离 SQLite 读回结果，同时报告是否收到修改通知；不向真实历史写入数据，也不代表已经验证 ASR 服务和真实听写派发。失败日志只包含读取错误、字符数、选区、角色和合成标记匹配状态，不输出其他草稿正文。默认普通测试不会运行它。
@@ -86,8 +72,6 @@ AppKit 的输入法接口回归直接在自带 NSTextView 设置、提交合成 
 
 ```sh
 scripts/post-edit/check-macos-text-interfaces.sh
-# 使用已编译的测试二进制：
-VOICEX_POST_EDIT_TEST_BINARY=/absolute/path/to/voicex_lib-... scripts/post-edit/check-macos-text-interfaces.sh
 ```
 
 2026-11-05，本轮前台接口回归均通过：AppKit 1.06 秒，WebKit 1.03 秒。前者验证组词时正文请求数不增加、提交后恢复读取；后者通过生产读取器取得 `AXWebArea` 的真实选区，验证修改、6 万字正文的局部窗口，以及缓存读取与重新捕获均在请求正文前拒绝只读或密码控件。测试仅使用合成文档，真实中文输入法和 Windows UIA 交互仍未验证。
@@ -107,8 +91,7 @@ Windows 通过 UIA 选区向两侧扩展有限的 Character 单元，保留原�
 隔离 Chromium 的原生回归会短暂激活独立 Chrome 配置，验证回车/按钮处理后的提示（含 CSS `::before` 占位符）、正常整段重写、Shift+Enter 换行、混合节点及不可编辑块后的光标。HTML 中的发送动作只改变测试输入框，不发送网络消息。先编译 lib 测试，再使用输出的测试二进制路径运行：
 
 ```sh
-cargo test --manifest-path src-tauri/Cargo.toml --lib post_edit:: --no-run
-VOICEX_POST_EDIT_TEST_BINARY=/absolute/path/to/voicex_lib-... sh scripts/post-edit/check-macos-composer.sh
+sh scripts/post-edit/check-macos-composer.sh
 ```
 
 2026-11-10，上述六个隔离 Chromium 原生场景通过，实际注入及生产观察链路保留了发送前的稳定修改；Windows 仅完成交叉编译检查。真实 Codex、WorkBuddy 的完整发送流程以及 Windows UIA 实机尚未验收。无法从平台接口辨别的应用生成文字仍可能误记；此测试不能作为所有编辑器的发送识别保证。
@@ -129,7 +112,7 @@ scripts/post-edit/check-macos-dispatch.sh /tmp/voicex-dispatch-samples.json
 
 该计时只衡量受控原生夹具中的派发路径，不代表完整 ASR、HUD、目标应用 CPU 或能耗验收。
 
-## 实际 Vue 历史页的隔离验证
+## 旧版 Vue 历史页的隔离验证
 
 项目 Vite 开发服务运行在 1520 端口时，另运行：
 
