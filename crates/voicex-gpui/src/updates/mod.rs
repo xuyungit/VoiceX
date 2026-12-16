@@ -2,6 +2,7 @@
 //! but only the main event loop can admit an installation and request shutdown.
 mod client;
 mod install;
+mod notes;
 
 use crate::{Bus, Event, Job, Lab, Stage, inputs, shell::Page, work_gate::WorkGate};
 use gpui_kit::App;
@@ -28,7 +29,7 @@ struct Package {
 pub struct Release {
     pub version: Version,
     pub date: Option<String>,
-    pub notes: String,
+    pub notes: notes::Notes,
 }
 
 impl Offer {
@@ -385,7 +386,7 @@ mod tests {
     fn offer(package: Package) -> Report {
         let release = Release {
             version: package.version.clone(),
-            notes: String::new(),
+            notes: Default::default(),
             date: None,
         };
         Report::Available(Offer {
@@ -493,9 +494,12 @@ mod tests {
 
 #[cfg(all(test, feature = "settings-ui-tests"))]
 #[gpui_kit::test]
-async fn about_requires_confirmation_before_handoff(cx: &mut gpui_kit::TestAppContext) {
+async fn about_shows_skipped_releases_and_requires_install_confirmation(
+    cx: &mut gpui_kit::TestAppContext,
+) {
     use crate::inputs::{Action as Input, Edit};
     use crate::shell::settings_tests::{click, mount};
+    use gpui_kit::{AppContext, test::TestWindowExt};
     let (window, shell, rx) = mount(cx, Page::About, &Default::default());
     let version = Version::new(99, 0, 1);
     cx.update(|cx| {
@@ -509,11 +513,18 @@ async fn about_requires_confirmation_before_handoff(cx: &mut gpui_kit::TestAppCo
                     url: String::new(),
                     signature: String::new(),
                 },
-                releases: vec![Release {
-                    version,
-                    date: None,
-                    notes: "Synthetic notes".into(),
-                }],
+                releases: vec![
+                    Release {
+                        version,
+                        date: Some("2026-12-16".into()),
+                        notes: "## 中文\n- **最新改进**\n## English\n- **Latest change**".into(),
+                    },
+                    Release {
+                        version: Version::new(99, 0, 0),
+                        date: None,
+                        notes: "## 中文\n上次更新\n## English\nEarlier change".into(),
+                    },
+                ],
             });
             state.cache = Some(std::sync::Arc::new(
                 tempfile::NamedTempFile::new().unwrap().into_temp_path(),
@@ -522,6 +533,28 @@ async fn about_requires_confirmation_before_handoff(cx: &mut gpui_kit::TestAppCo
             cx.notify();
         })
     });
+    cx.update_window(window.into(), |_, w, cx| {
+        w.render_frame(cx);
+        let text = gpui_kit::base::test_support::texts(w)
+            .into_iter()
+            .filter(|t| t.visible())
+            .map(|t| t.text().to_owned())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let (latest, earlier, other) = if crate::i18n::english() {
+            ("Latest change", "Earlier change", "最新改进")
+        } else {
+            ("最新改进", "上次更新", "Latest change")
+        };
+        assert!(
+            text.split_once(latest)
+                .is_some_and(|(_, tail)| tail.contains(earlier)),
+            "{text}"
+        );
+        assert!(!text.contains(other), "{text}");
+        assert!(!text.contains("**") && !text.contains("##"), "{text}");
+    })
+    .unwrap();
     click(cx, window, "update-auto");
     assert!(matches!(
         rx.try_recv(),

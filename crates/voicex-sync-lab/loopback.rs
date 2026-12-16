@@ -216,11 +216,34 @@ async fn round_trip() {
         assert_eq!((stats.total_recording_count, stats.tts.read_count), (1, 1));
     }
 
-    b.command(Action::Scope(true, true)).await;
+    // A dictionary change can be pending even when history sharing is off.
     b.command(Action::Knowledge(SyncDomain::Dictionary, true))
         .await;
     a.command(Action::Knowledge(SyncDomain::Dictionary, true))
         .await;
+    let private = dictation_record("仅本机".into(), 700, "fixture".into());
+    let private_id = private.id.clone();
+    assert!(b.db.persist_record(private).unwrap());
+    assert_eq!(b.status().pending_ops_count, 0);
+    let mut settings = b.db.get_settings().unwrap();
+    settings.dictionary_text = "独立词条".into();
+    b.db.save_settings(&settings).unwrap();
+    assert_eq!(b.status().pending_ops_count, 1);
+    b.sync(&http).await.unwrap();
+    a.sync(&http).await.unwrap();
+    assert_eq!(b.status().pending_ops_count, 0);
+    assert!(a
+        .db
+        .get_settings()
+        .unwrap()
+        .dictionary_text
+        .contains("独立词条"));
+    assert!(matches!(
+        a.db.history_record(&private_id),
+        Err(StorageError::NotFound(_))
+    ));
+
+    b.command(Action::Scope(true, true)).await;
     let remote = b.db.history_record(&id).unwrap();
     assert_eq!(remote.text, "合成听写");
     assert!(remote.audio_path.is_none() && audio.is_file());
@@ -242,6 +265,10 @@ async fn round_trip() {
     for d in [&a, &b] {
         assert!(d.db.history_record(&id).unwrap().has_edit_conflict);
     }
+    assert!(matches!(
+        a.db.history_record(&private_id),
+        Err(StorageError::NotFound(_))
+    ));
     engine::resolve_edit_conflict_in(b.db.connection(), &id, Some("合并结果")).unwrap();
     b.sync(&http).await.unwrap();
     a.sync(&http).await.unwrap();

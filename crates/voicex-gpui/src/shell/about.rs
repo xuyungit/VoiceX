@@ -157,7 +157,7 @@ impl Shell {
     }
 }
 
-use crate::updates::{Action, Failure, Phase, Report};
+use crate::updates::{Action, Failure, Offer, Phase, Release, Report};
 
 fn problem(error: Failure) -> &'static str {
     tr(match error {
@@ -278,37 +278,10 @@ impl Shell {
                     .small(),
                 ),
             };
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .py_2()
-                    .child(actions)
-                    .children(
-                        offer
-                            .releases
-                            .iter()
-                            .filter(|r| !r.notes.is_empty())
-                            .map(|r| {
-                                let date = r
-                                    .date
-                                    .as_ref()
-                                    .map(|s| format!(" · {s}"))
-                                    .unwrap_or_default();
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(format!("v{}{date}", r.version)),
-                                    )
-                                    .child(hint(cx, r.notes.clone()).line_height(px(19.)))
-                            }),
-                    ),
-            );
+            body = body.child(row_base(cx, true).child(actions.flex_1()));
+            if let Some(notes) = release_notes(offer, cx) {
+                body = body.child(notes);
+            }
         }
         let tx = self.bus.clone();
         let settings = self.inputs.settings.as_ref();
@@ -334,4 +307,87 @@ impl Shell {
             ),
         )
     }
+}
+
+fn release_markdown(
+    release: &Release,
+    notes: gpui_kit::SharedString,
+) -> gpui_kit::component::text::TextView {
+    use gpui_kit::component::text::{MarkdownExtensions, TextView, TextViewStyle};
+    use gpui_kit::{ImageSource, SharedString, rems};
+
+    static MARKDOWN: LazyLock<MarkdownExtensions> =
+        LazyLock::new(|| MarkdownExtensions::default().raw_html(false));
+
+    let id = SharedString::from(format!("release-{}", release.version));
+    TextView::markdown(id, notes)
+        .markdown_extensions(MARKDOWN.clone())
+        // Public release notes must not fetch images or open local URL schemes.
+        .image_source(|_| ImageSource::from(|_: &mut Window, _: &mut App| None))
+        .link(|link, _| {
+            let url = reqwest::Url::parse(&link.url).ok()?;
+            matches!(url.scheme(), "https" | "http").then(|| link.clone().url(url.to_string()))
+        })
+        .style(TextViewStyle::default().paragraph_gap(rems(0.45)))
+        .w_full()
+        .text_size(px(13.))
+        .line_height(px(20.))
+}
+
+fn release_notes(offer: &Offer, cx: &App) -> Option<Div> {
+    let english = crate::i18n::english();
+    let entries: Vec<_> = offer
+        .releases
+        .iter()
+        .filter_map(|release| {
+            let notes = release.notes.localized(english);
+            (!notes.is_empty()).then_some((release, notes))
+        })
+        .collect();
+    let count = entries.len();
+    let (first, _) = entries.first()?;
+    let title = if count > 1 {
+        tr_format!(
+            "更新内容（共 {count} 个版本）",
+            "What's new ({count} releases)"
+        )
+    } else {
+        let version = &first.version;
+        tr_format!("v{version} 更新内容", "What's new in v{version}")
+    };
+    let header = line()
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+        .when(count == 1, |d| {
+            d.when_some(first.date.clone(), |d, date| d.child(hint(cx, date)))
+        });
+    let mut body = div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .py_3()
+        .gap_2()
+        .border_t_1()
+        .border_color(cx.theme().sidebar_border)
+        .child(header);
+    for (index, (release, notes)) in entries.into_iter().enumerate() {
+        if count > 1 {
+            let label = div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(cx.theme().primary)
+                .child(format!("v{}", release.version));
+            body = body.child(
+                line()
+                    .when(index > 0, |d| {
+                        d.mt_1()
+                            .pt_3()
+                            .border_t_1()
+                            .border_color(cx.theme().sidebar_border)
+                    })
+                    .child(label)
+                    .when_some(release.date.clone(), |d, date| d.child(hint(cx, date))),
+            );
+        }
+        body = body.child(release_markdown(release, notes.clone()));
+    }
+    Some(body)
 }

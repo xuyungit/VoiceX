@@ -49,11 +49,15 @@ async fn mirror_token_is_absent_from_redirects_fallback_notes_and_packages() {
             } else {
                 assert!(token.is_none());
                 match path {
-                    "/fallback" => serde_json::json!({"version":"99.0.0","platforms":{
+                    "/fallback" => serde_json::json!({"version":"99.0.0","notes":"## 中文\n最新\n## English\nLatest","platforms":{
                         target():{"url":"https://example.invalid/pkg","signature":"test"}
                     }})
                     .to_string(),
-                    "/history" => r#"{"releases":[]}"#.into(),
+                    "/history" => serde_json::json!({"releases":[
+                        {"version": VERSION, "notes":"Installed"},
+                        {"version":"98.0.0","notes":"## 中文\n**改进**\n## English\n**Better**"},
+                        {"version":"99.0.0","notes":"Stale"}
+                    ]}).to_string(),
                     "/pkg" => {
                         status = "302 Found\r\nLocation: /bytes";
                         String::new()
@@ -89,6 +93,11 @@ async fn mirror_token_is_absent_from_redirects_fallback_notes_and_packages() {
     let Report::Available(mut offer) = service.check(None).await.unwrap() else {
         panic!()
     };
+    let [latest, previous] = offer.releases.as_slice() else {
+        panic!("expected the manifest and one intermediate release")
+    };
+    assert_eq!(latest.notes.localized(true).as_str(), "Latest");
+    assert_eq!(previous.notes.localized(false).as_str(), "**改进**");
     offer.package.url = format!("{base}/pkg");
     let mut last = None;
     assert_eq!(

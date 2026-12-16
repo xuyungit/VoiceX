@@ -84,7 +84,7 @@ impl Note {
         Some(Release {
             version,
             date,
-            notes: self.notes.unwrap_or_default().trim().to_owned(),
+            notes: self.notes.as_deref().unwrap_or_default().into(),
         })
     }
 }
@@ -351,7 +351,7 @@ mod tests {
             offer
                 .releases
                 .iter()
-                .map(|r| r.notes.as_str())
+                .map(|r| r.notes.localized(false).as_str())
                 .collect::<Vec<_>>(),
             ["Latest", "Middle", "Earlier"]
         );
