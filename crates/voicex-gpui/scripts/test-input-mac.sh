@@ -2,7 +2,7 @@
 # Use only on an idle test desktop with F8 free. This sends real F8 and Esc events.
 set -eu
 cd "$(dirname "$0")/.."
-app="${LAB_APP:-../../target/VoiceX Lab.app}/Contents/MacOS/voicex-gpui"
+app="${LAB_APP:?run through lab.py input}/Contents/MacOS/voicex-gpui"
 : "${LAB_SPEECH:?provide a synthetic PCM16 WAV}" "${LAB_EXPECT:?provide a unique substring}"
 mode=receiver
 gesture=push_to_talk
@@ -17,7 +17,7 @@ if pgrep -x voicex-gpui >/dev/null; then
   echo 'Exit the other Lab instance before testing' >&2
   exit 1
 fi
-dir=$(mktemp -d)
+dir="$(mktemp -d "$HOME/voicex-input.XXXXXX")"
 echo "Test directory $dir"
 swiftc scripts/InputProbe.swift -o "$dir/editor"
 "$dir/editor" "$mode" "$dir" "$gesture" &

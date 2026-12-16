@@ -197,36 +197,43 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "loads transcribe.cpp, Silero and a real cached Q4 with the fixed speech sample"]
+    #[ignore = "loads transcribe.cpp, Silero and a real Q4 with the fixed speech sample"]
     async fn bundled_q4_or_managed_install_recognizes_the_probe_in_an_isolated_lab() {
         let temp = tempfile::tempdir().unwrap();
         let (bus, events) = async_channel::unbounded();
         let target = std::env::var_os("CARGO_TARGET_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"));
-        let packaged = std::env::var_os("LAB_TEST_UNBUNDLED_RUNTIME");
-        let resources = packaged
-            .as_ref()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| target.join("release/transcribe-cpp"));
+        let unbundled = std::env::var_os("LAB_TEST_UNBUNDLED_RUNTIME");
+        let resources = unbundled.as_ref().map(PathBuf::from).unwrap_or_else(|| {
+            target.join(if cfg!(target_os = "macos") {
+                "VoiceX Lab.app/Contents/Resources/transcribe-cpp"
+            } else {
+                "VoiceX Lab/transcribe-cpp"
+            })
+        });
         init(temp.path(), resources, bus).unwrap();
         let manager = TranscribeModels::global().unwrap();
         let spec = &asr::transcribe_models::catalog().models[0];
         let id = spec.id.clone();
-        if packaged.is_some() {
-            assert!(!manager.bundled(&id));
+        let managed = !manager.bundled(&id);
+        if unbundled.is_some() {
+            assert!(managed);
+        }
+        if managed {
             assert_eq!(manager.check_ready(&id).unwrap_err(), "model_not_installed");
             // A complete staged download exercises the real rehash and installation
-            // path without a network request. Never point the manager at the cache.
+            // path without a network request. Only the temporary copy is managed.
             let stage = manager.staging(&id);
             std::fs::create_dir_all(&stage).unwrap();
-            for file in &spec.files {
-                let cached = target.join("lab-assets").join(&file.name);
-                assert_eq!(
-                    std::fs::copy(cached, stage.join(&file.name)).unwrap(),
-                    file.bytes
-                );
-            }
+            let model = std::env::var_os("LAB_MODEL").expect("set LAB_MODEL to the Q4 GGUF file");
+            let [file] = spec.files.as_slice() else {
+                panic!("expected a single Q4 GGUF file");
+            };
+            assert_eq!(
+                std::fs::copy(model, stage.join(&file.name)).unwrap(),
+                file.bytes
+            );
             manager
                 .start(&id, TranscribeSource::Huggingface, false)
                 .await
@@ -245,7 +252,6 @@ mod tests {
             .await
             .unwrap();
         } else {
-            assert!(manager.bundled(&id));
             assert!(manager.remove(&id, false).is_err());
             assert!(manager.start(&id, Default::default(), false).await.is_err());
         }
@@ -319,6 +325,6 @@ mod tests {
         let result = retry.unwrap();
         assert!(!result.text.trim().is_empty() && result.transcript.is_some());
         assert_eq!(db.get_history(2, 0).unwrap().len(), 1);
-        assert_eq!(manager.directory(&id).exists(), packaged.is_some());
+        assert_eq!(manager.directory(&id).exists(), managed);
     }
 }
