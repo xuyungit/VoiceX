@@ -4,7 +4,7 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{normalize_text, SelectionError};
+use super::{SelectionError, normalize_text};
 
 pub(super) const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
 const COPY_TIMEOUT: Duration = Duration::from_millis(300);
@@ -67,7 +67,7 @@ pub(super) fn finish_copy(
 ) -> Result<CopyReadOutcome, SelectionError> {
     let mut copied = match result {
         Err(SelectionError::CopyTimeout) if reported_empty => {
-            return Err(SelectionError::NoSelection)
+            return Err(SelectionError::NoSelection);
         }
         other => other?,
     };

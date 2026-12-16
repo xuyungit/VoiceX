@@ -143,9 +143,9 @@ mod platform {
 mod platform {
     use super::*;
     use windows_sys::Win32::{
-        Foundation::{GetLastError, ERROR_HOTKEY_ALREADY_REGISTERED},
+        Foundation::{ERROR_HOTKEY_ALREADY_REGISTERED, GetLastError},
         UI::Input::KeyboardAndMouse::{
-            RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, VK_F12,
+            MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey, VK_F12,
         },
     };
 

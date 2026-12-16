@@ -271,10 +271,12 @@ mod tests {
         let schedule = feed.schedule(true).unwrap();
         assert!(schedule.len() > 1);
         assert_eq!(schedule.last().unwrap().0, 1500);
-        assert!(schedule
-            .iter()
-            .map(|(ms, _)| *ms)
-            .all(|ms| [100, 500, 1500].contains(&ms)));
+        assert!(
+            schedule
+                .iter()
+                .map(|(ms, _)| *ms)
+                .all(|ms| [100, 500, 1500].contains(&ms))
+        );
         let mut missing = CaptionFeed::new("你好。123", 3);
         missing.read(Boundary::Sentence {
             start_ms: 0,

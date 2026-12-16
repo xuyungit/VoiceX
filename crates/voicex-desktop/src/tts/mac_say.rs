@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use super::{log_event, CancelToken, TtsBackend, TtsError, TtsRequest, TtsStatus, TtsVoice};
+use super::{CancelToken, TtsBackend, TtsError, TtsRequest, TtsStatus, TtsVoice, log_event};
 
 const SAY_BIN: &str = "/usr/bin/say";
 /// Stored 0..=1 scale where 0.5 is the engine's 1x mark, matching AVSpeech.
@@ -84,84 +84,88 @@ impl MacSayBackend {
         let shared = self.shared.clone();
         thread::Builder::new()
             .name("voicex-tts-say-wait".to_string())
-            .spawn(move || loop {
-                {
-                    let mut slot = match shared.child.lock() {
-                        Ok(slot) => slot,
-                        Err(_) => return,
-                    };
-                    // The slot is shared, so what is in it now is not
-                    // necessarily what this waiter was started for: `start`
-                    // takes the old child out and puts a new one in, and that
-                    // can happen entirely inside one `WAIT_POLL` nap. Reaping
-                    // someone else's child would strand them — their own
-                    // waiter would find the slot empty and return without ever
-                    // finishing the session, leaving the HUD driver spinning
-                    // on a read that already ended.
-                    //
-                    // The token says whose turn it is: a newer request claims
-                    // the session before it calls `start`, so a cancelled
-                    // token means the child below belongs to someone else.
-                    // Checked under the lock, because `start` needs the same
-                    // lock to install the replacement — so if the token is
-                    // still live here, the child in the slot is ours.
-                    if token.is_cancelled() {
-                        return;
-                    }
-                    match slot.as_mut().map(Child::try_wait) {
-                        Some(Ok(Some(status))) => {
-                            let mut child = slot.take().expect("try_wait found an exit");
-                            drop(slot);
-                            let stderr = read_stderr(&mut child);
-                            if token.finish() {
-                                shared.speaking.store(false, Ordering::SeqCst);
-                                if status.success() {
-                                    log_event("speak_finished", &[]);
-                                } else {
-                                    let detail = if stderr.is_empty() {
-                                        format!("say exited with {status}")
+            .spawn(move || {
+                loop {
+                    {
+                        let mut slot = match shared.child.lock() {
+                            Ok(slot) => slot,
+                            Err(_) => return,
+                        };
+                        // The slot is shared, so what is in it now is not
+                        // necessarily what this waiter was started for: `start`
+                        // takes the old child out and puts a new one in, and that
+                        // can happen entirely inside one `WAIT_POLL` nap. Reaping
+                        // someone else's child would strand them — their own
+                        // waiter would find the slot empty and return without ever
+                        // finishing the session, leaving the HUD driver spinning
+                        // on a read that already ended.
+                        //
+                        // The token says whose turn it is: a newer request claims
+                        // the session before it calls `start`, so a cancelled
+                        // token means the child below belongs to someone else.
+                        // Checked under the lock, because `start` needs the same
+                        // lock to install the replacement — so if the token is
+                        // still live here, the child in the slot is ours.
+                        if token.is_cancelled() {
+                            return;
+                        }
+                        match slot.as_mut().map(Child::try_wait) {
+                            Some(Ok(Some(status))) => {
+                                let mut child = slot.take().expect("try_wait found an exit");
+                                drop(slot);
+                                let stderr = read_stderr(&mut child);
+                                if token.finish() {
+                                    shared.speaking.store(false, Ordering::SeqCst);
+                                    if status.success() {
+                                        log_event("speak_finished", &[]);
                                     } else {
-                                        format!("say exited with {status}: {stderr}")
-                                    };
+                                        let detail = if stderr.is_empty() {
+                                            format!("say exited with {status}")
+                                        } else {
+                                            format!("say exited with {status}: {stderr}")
+                                        };
+                                        log_event(
+                                            "speak_err",
+                                            &[
+                                                (
+                                                    "error",
+                                                    TtsError::Backend(detail.clone())
+                                                        .code()
+                                                        .to_string(),
+                                                ),
+                                                ("detail", detail),
+                                            ],
+                                        );
+                                    }
+                                }
+                                return;
+                            }
+                            Some(Ok(None)) => {}
+                            Some(Err(err)) => {
+                                let _ = slot.take();
+                                drop(slot);
+                                if token.finish() {
+                                    shared.speaking.store(false, Ordering::SeqCst);
                                     log_event(
                                         "speak_err",
                                         &[
                                             (
                                                 "error",
-                                                TtsError::Backend(detail.clone())
+                                                TtsError::Backend(err.to_string())
                                                     .code()
                                                     .to_string(),
                                             ),
-                                            ("detail", detail),
+                                            ("detail", err.to_string()),
                                         ],
                                     );
                                 }
+                                return;
                             }
-                            return;
+                            None => return,
                         }
-                        Some(Ok(None)) => {}
-                        Some(Err(err)) => {
-                            let _ = slot.take();
-                            drop(slot);
-                            if token.finish() {
-                                shared.speaking.store(false, Ordering::SeqCst);
-                                log_event(
-                                    "speak_err",
-                                    &[
-                                        (
-                                            "error",
-                                            TtsError::Backend(err.to_string()).code().to_string(),
-                                        ),
-                                        ("detail", err.to_string()),
-                                    ],
-                                );
-                            }
-                            return;
-                        }
-                        None => return,
                     }
+                    thread::sleep(WAIT_POLL);
                 }
-                thread::sleep(WAIT_POLL);
             })
             .expect("failed to spawn the say waiter");
     }

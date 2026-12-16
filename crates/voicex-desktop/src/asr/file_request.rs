@@ -6,7 +6,7 @@ use std::{future::Future, time::Duration};
 pub fn file_asr_timeout(provider: AsrProviderType, duration_ms: Option<u64>) -> Option<Duration> {
     let base_secs = match provider {
         AsrProviderType::Coli | AsrProviderType::QwenLocal | AsrProviderType::TranscribeLocal => {
-            return None
+            return None;
         }
         // Gemini can poll file readiness for 24s before the 120s transcription request.
         AsrProviderType::Gemini | AsrProviderType::GeminiLive => 150,

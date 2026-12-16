@@ -2,11 +2,11 @@
 
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
 use windows_sys::Win32::System::Registry::{
-    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
-    RRF_RT_REG_BINARY, RRF_RT_REG_SZ,
+    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW,
+    RegSetKeyValueW,
 };
 
-use super::{AutostartState, AUTOSTART_ARG};
+use super::{AUTOSTART_ARG, AutostartState};
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Written by Task Manager / Settings → Startup apps. The value is 12 bytes;

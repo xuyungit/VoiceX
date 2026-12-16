@@ -5,12 +5,12 @@
 //! `history_record.edited_text` (final version), so the two history views
 //! cannot disagree and an entry lives exactly as long as its dictation.
 use crate::storage::{self, StorageError};
-pub use edits::{cleanup, FinalText, ListedRecord, Mode, Record, Settings, Source};
+pub use edits::{FinalText, ListedRecord, Mode, Record, Settings, Source, cleanup};
 #[cfg(all(test, target_os = "macos"))]
 pub use edits::{create_schema, insert};
 use serde::Serialize;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use voicex_core::storage::edits;
 
 use edits::ObservedEditScope;

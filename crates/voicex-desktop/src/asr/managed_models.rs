@@ -157,10 +157,12 @@ mod tests {
         fs::remove_file(&root).unwrap();
         fs::create_dir(&root).unwrap();
         fs::write(root.join("source.json"), b"invalid json").unwrap();
-        assert!(service
-            .refresh_storage()
-            .unwrap_err()
-            .contains("Download preference"));
+        assert!(
+            service
+                .refresh_storage()
+                .unwrap_err()
+                .contains("Download preference")
+        );
         fs::write(root.join("source.json"), b"\"huggingface\"").unwrap();
         service.refresh_storage().unwrap();
         assert_eq!(service.snapshot().source, Source::Huggingface);
@@ -290,12 +292,14 @@ mod tests {
             assert_eq!(spec.huggingface_revision.len(), 40);
             assert_eq!(spec.modelscope_revision.len(), 40);
             let file = &spec.files[0];
-            assert!(spec
-                .url(Source::Modelscope, file)
-                .contains(&spec.modelscope_revision));
-            assert!(spec
-                .url(Source::Huggingface, file)
-                .contains(&spec.huggingface_revision));
+            assert!(
+                spec.url(Source::Modelscope, file)
+                    .contains(&spec.modelscope_revision)
+            );
+            assert!(
+                spec.url(Source::Huggingface, file)
+                    .contains(&spec.huggingface_revision)
+            );
             for file in &spec.files {
                 assert_eq!(file.sha256.len(), 64);
                 assert!(file.bytes > 0);
@@ -378,10 +382,12 @@ mod tests {
         staged_files(&service, spec);
         assert!(service.lease(&spec.id).is_ok());
         service.publish(spec).unwrap();
-        assert!(!service
-            .directory(&spec.id)
-            .join("qwen-asr-int8.sidecar")
-            .exists());
+        assert!(
+            !service
+                .directory(&spec.id)
+                .join("qwen-asr-int8.sidecar")
+                .exists()
+        );
         let backup = root.path().join(format!(".backup-{}", spec.id));
         fs::rename(service.directory(&spec.id), backup).unwrap();
         let reopened = ManagedModels::open(root.path().into(), root.path().join("engine")).unwrap();

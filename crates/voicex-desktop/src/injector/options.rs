@@ -1,7 +1,7 @@
 use super::{TextInjectionMode, TextInjector};
 use crate::foreground_app::{
-    is_clipboard_bridge_target, match_text_injection_override, ForegroundAppInfo,
-    TextInjectionAppOverride,
+    ForegroundAppInfo, TextInjectionAppOverride, is_clipboard_bridge_target,
+    match_text_injection_override,
 };
 
 pub struct InjectionOptions {

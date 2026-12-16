@@ -89,7 +89,7 @@ impl MultipartUpload {
 
 #[cfg(test)]
 mod tests {
-    use super::{mime_type_for_filename, MultipartUpload::*};
+    use super::{MultipartUpload::*, mime_type_for_filename};
     use std::path::Path;
 
     #[test]

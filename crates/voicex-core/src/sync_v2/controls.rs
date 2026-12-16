@@ -4,7 +4,7 @@ use super::{
     store::{active_space_in, update_sync_scope_tx},
 };
 use crate::storage::{self, StorageError};
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use voicex_sync_protocol::SyncDomain;
 
 pub fn update_scope(

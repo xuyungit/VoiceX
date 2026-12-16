@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::Command,
@@ -1047,8 +1047,8 @@ mod tests {
     #[cfg(target_os = "windows")]
     use super::normalize_existing_path;
     use super::{
-        extract_windows_command_shim_script, parse_json_suffix, sensevoice_files_installed,
         ColiAsrClient, ColiCommandInvocation, ColiFileAsrOutput, ColiRefinementMode,
+        extract_windows_command_shim_script, parse_json_suffix, sensevoice_files_installed,
     };
     use crate::asr::AsrConfig;
     use std::{fs, path::PathBuf};

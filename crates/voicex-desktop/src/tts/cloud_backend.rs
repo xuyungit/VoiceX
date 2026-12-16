@@ -8,8 +8,8 @@ use super::caption_timeline::{self, CaptionTimeline};
 use super::cloud_playback::PieceStream;
 use super::playback::PlaybackHandle;
 use super::{
-    log_event, split_for_backend, CancelToken, SpeechProgress, TtsBackend, TtsError, TtsRequest,
-    TtsStatus, TtsVoice,
+    CancelToken, SpeechProgress, TtsBackend, TtsError, TtsRequest, TtsStatus, TtsVoice, log_event,
+    split_for_backend,
 };
 
 pub(super) trait CloudProvider: Send + Sync {
@@ -207,7 +207,7 @@ impl CloudRead {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tts::{edge::EdgeBackend, SessionSlot};
+    use crate::tts::{SessionSlot, edge::EdgeBackend};
 
     #[test]
     fn failed_cancelled_and_closed_pieces_stop_the_producer() {

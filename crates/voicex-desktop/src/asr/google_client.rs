@@ -7,12 +7,12 @@ use std::error::Error as StdError;
 use std::sync::Arc;
 use std::time::Duration;
 
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use ring::rand::SystemRandom;
-use ring::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
-use tokio::sync::mpsc::Receiver;
+use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
 use tokio::sync::Mutex;
+use tokio::sync::mpsc::Receiver;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::metadata::MetadataValue;
 use tonic::service::interceptor::InterceptedService;
@@ -65,9 +65,9 @@ mod google {
 use google::cloud::speech::v2::speech_client::SpeechClient;
 use google::cloud::speech::v2::streaming_recognize_request::StreamingRequest;
 use google::cloud::speech::v2::{
-    self, recognition_config::DecodingConfig, AutoDetectDecodingConfig, ExplicitDecodingConfig,
-    PhraseSet, RecognitionConfig, RecognizeRequest, SpeechAdaptation, StreamingRecognitionConfig,
-    StreamingRecognitionFeatures, StreamingRecognizeRequest, StreamingRecognizeResponse,
+    self, AutoDetectDecodingConfig, ExplicitDecodingConfig, PhraseSet, RecognitionConfig,
+    RecognizeRequest, SpeechAdaptation, StreamingRecognitionConfig, StreamingRecognitionFeatures,
+    StreamingRecognizeRequest, StreamingRecognizeResponse, recognition_config::DecodingConfig,
 };
 
 /// Get a cached gRPC channel or create a new one (eagerly connecting).
@@ -717,8 +717,8 @@ fn parse_google_language_codes(raw: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_google_language_codes, v2, AsrConfig, BearerAuth, DecodingConfig, GoogleSttClient,
-        StreamingRequest,
+        AsrConfig, BearerAuth, DecodingConfig, GoogleSttClient, StreamingRequest,
+        parse_google_language_codes, v2,
     };
     use tonic::service::Interceptor;
 

@@ -3,12 +3,12 @@
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use super::llm::{LLMClient, LLMError};
-use super::llm_stage::{complete_with_timeout, log_stage_result, LlmAttemptError, LlmStageError};
-use super::reading::ReadingPhase;
-use super::ui_locale::{resolve_ui_locale, LOCALE_ZH_CN};
 use super::AppSettings;
-use super::{split_for_backend, CancelToken};
+use super::llm::{LLMClient, LLMError};
+use super::llm_stage::{LlmAttemptError, LlmStageError, complete_with_timeout, log_stage_result};
+use super::reading::ReadingPhase;
+use super::ui_locale::{LOCALE_ZH_CN, resolve_ui_locale};
+use super::{CancelToken, split_for_backend};
 use serde::Deserialize;
 
 pub const DETAIL: &str = "{{DETAIL}}";
@@ -528,9 +528,11 @@ mod tests {
         let rows = "Example\t450\n".repeat(9);
         let pieces = parts(&format!("{header}{rows}"), 60);
         assert!(pieces.len() > 1);
-        assert!(pieces
-            .iter()
-            .all(|p| p.starts_with(header) && p.chars().count() <= 60));
+        assert!(
+            pieces
+                .iter()
+                .all(|p| p.starts_with(header) && p.chars().count() <= 60)
+        );
         let table = "Name,Size,Unit\nA,5,cm\nB,6,cm\n";
         let text = format!("{}\n\n{table}", "x".repeat(38));
         assert_eq!(parts(&text, 48).last().unwrap().trim(), table.trim());

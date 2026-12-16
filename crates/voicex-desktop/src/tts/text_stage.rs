@@ -1,11 +1,11 @@
 //! Selection to spoken script. Each host keeps its own storage and playback.
 use super::{
-    llm::{build_llm_config_for_key, validate_llm_provider_key, LLMConfig},
+    AppSettings,
+    llm::{LLMConfig, build_llm_config_for_key, validate_llm_provider_key},
     llm_stage::{self, LlmStageError},
     log_event,
     read_session::StagedText,
     reading::{ReadKind, ReadingPhase},
-    AppSettings,
 };
 use std::sync::Mutex;
 

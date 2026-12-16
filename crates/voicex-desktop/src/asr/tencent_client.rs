@@ -5,7 +5,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use base64::{engine::general_purpose::STANDARD, Engine as _};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
@@ -13,14 +13,15 @@ use sha1::Sha1;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     sync::mpsc::Receiver,
-    time::{sleep_until, timeout, Instant},
+    time::{Instant, sleep_until, timeout},
 };
-use tokio_tungstenite::{tungstenite::Message, WebSocketStream};
+use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 use tokio_util::sync::CancellationToken;
 
 use super::{
+    AsrConfig, AsrError, AsrEvent, AsrPhase,
     audio_utils::{downmix_to_mono, resample_to_16k},
-    models, AsrConfig, AsrError, AsrEvent, AsrPhase,
+    models,
 };
 
 const ENDPOINT: &str = "asr.cloud.tencent.com/asr/v2";
@@ -280,15 +281,15 @@ fn receive(
             return Err(AsrError::ConnectionFailed(
                 "Tencent ASR closed before acknowledgement or final response".into(),
             )
-            .in_phase(phase))
+            .in_phase(phase));
         }
         Some(Err(error)) => {
-            return Err(AsrError::ConnectionFailed(redact(error.to_string())).in_phase(phase))
+            return Err(AsrError::ConnectionFailed(redact(error.to_string())).in_phase(phase));
         }
         Some(Ok(_)) => {
             return Err(
                 AsrError::ProtocolError("Expected Tencent ASR JSON message".into()).in_phase(phase),
-            )
+            );
         }
     };
     let message: ServerMessage = serde_json::from_str(&text).map_err(|error| {
@@ -513,9 +514,11 @@ mod tests {
 
             let events = RefCell::new(Vec::new());
             let peer = async {
-                assert!(timeout(Duration::from_millis(20), server.next())
-                    .await
-                    .is_err());
+                assert!(
+                    timeout(Duration::from_millis(20), server.next())
+                        .await
+                        .is_err()
+                );
                 server
                     .send(Message::Text(r#"{"code":0}"#.into()))
                     .await

@@ -27,16 +27,16 @@ use std::thread;
 
 use base64::Engine;
 use futures_util::StreamExt;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::caption_timeline::{self, CaptionTimeline};
 use super::cloud_backend::{CloudProvider, CloudRead, ReadSlot};
 use super::cloud_playback;
-use super::piece::{collect_piece, require_api_key, PieceSink, RENDER_SAMPLE_RATE};
+use super::piece::{PieceSink, RENDER_SAMPLE_RATE, collect_piece, require_api_key};
 use super::playback::{negotiate_sample_rate_among, prebuffer_samples};
 use super::{
-    cloud_http_client, log_event, piece_limit_for, retry_cloud_stream, split_for_backend,
-    CancelToken, CloudStreamError, TtsError, TtsRequest, TtsVoice,
+    CancelToken, CloudStreamError, TtsError, TtsRequest, TtsVoice, cloud_http_client, log_event,
+    piece_limit_for, retry_cloud_stream, split_for_backend,
 };
 #[cfg(test)]
 use super::{SpeechProgress, TtsBackend, TtsStatus};
@@ -344,15 +344,12 @@ impl AliyunConfig {
 fn voice_for(spec: &ModelSpec, request: &TtsRequest) -> Result<String, String> {
     match request.voice.as_deref().map(str::trim) {
         Some(id) if !id.is_empty() => Ok(id.to_string()),
-        _ => spec
-            .default_voice()
-            .map(str::to_string)
-            .ok_or_else(|| {
-                format!(
-                    "{} has no system voices; configure a cloned or designed voice id",
-                    spec.id
-                )
-            }),
+        _ => spec.default_voice().map(str::to_string).ok_or_else(|| {
+            format!(
+                "{} has no system voices; configure a cloned or designed voice id",
+                spec.id
+            )
+        }),
     }
 }
 
@@ -995,13 +992,14 @@ mod tests {
 
     #[test]
     fn settings_picker_matches_the_native_model_and_voice_fields() {
-        use crate::tts::voice::{
-            provider_voice_slot, translate_voice_key, voice_request, PROVIDER_ALIYUN,
-        };
         use crate::tts::AppSettings;
+        use crate::tts::voice::{
+            PROVIDER_ALIYUN, provider_voice_slot, translate_voice_key, voice_request,
+        };
 
         let options: Value =
-            serde_json::from_str(include_str!("../../../../src/shared/readingOptions.json")).unwrap();
+            serde_json::from_str(include_str!("../../../../src/shared/readingOptions.json"))
+                .unwrap();
         let models = options["aliyunModels"].as_object().unwrap();
         assert_eq!(models.len(), SPECS.len());
         let mut settings = AppSettings {
@@ -1144,7 +1142,10 @@ mod tests {
         let body = (spec_for(MODEL_QWEN_AUDIO_31).build_body)(MODEL_QWEN_AUDIO_31, &with);
         assert_eq!(body["input"]["instruction"], DEFAULT_INSTRUCTION);
 
-        let without = Synthesis { instruction: None, ..with };
+        let without = Synthesis {
+            instruction: None,
+            ..with
+        };
         let body = (spec_for(MODEL_QWEN_AUDIO_31).build_body)(MODEL_QWEN_AUDIO_31, &without);
         assert!(body["input"].get("instruction").is_none());
     }
@@ -1543,9 +1544,9 @@ mod tests {
     #[test]
     #[ignore = "requires network access and credentials"]
     fn live_synthesis_decodes_and_plays() {
-        use crate::tts::decode::{decode_mp3_stream, ChunkSource};
-        use crate::tts::playback::Playback;
         use crate::tts::SessionSlot;
+        use crate::tts::decode::{ChunkSource, decode_mp3_stream};
+        use crate::tts::playback::Playback;
         use std::time::Instant;
 
         let api_key = std::env::var("ALIYUN_TTS_API_KEY").expect("ALIYUN_TTS_API_KEY is not set");
@@ -1698,9 +1699,11 @@ mod tests {
             joined, text,
             "captions must cover the text as written, spaces and all"
         );
-        assert!(shown
-            .iter()
-            .all(|caption| caption.text.chars().count() <= 120));
+        assert!(
+            shown
+                .iter()
+                .all(|caption| caption.text.chars().count() <= 120)
+        );
         assert!(shown.len() > 1);
     }
 

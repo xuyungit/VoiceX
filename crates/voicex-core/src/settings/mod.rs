@@ -76,7 +76,7 @@ pub enum Detail {
     Detailed,
 }
 pub mod seed_model;
-pub use seed_model::{SeedTtsModel, DEFAULT_RESOURCE_ID};
+pub use seed_model::{DEFAULT_RESOURCE_ID, SeedTtsModel};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

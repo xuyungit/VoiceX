@@ -256,10 +256,17 @@ pub fn validate_model_details(
         return Err(ModelSelectionError {
             technical_message: format!(
                 "{provider}: 模型 {} 已于 {} 停止服务。请选择 {} 或其他可用模型；原配置已保留。 / Model {} was shut down on {}. Select {} or another available model; your saved value is preserved. (mode={mode})",
-                model.id, model.shutdown_date, model.replacement,
-                model.id, model.shutdown_date, model.replacement
+                model.id,
+                model.shutdown_date,
+                model.replacement,
+                model.id,
+                model.shutdown_date,
+                model.replacement
             ),
-            display_message: format!("模型 {} 已停止服务，请改用 {} 或其他可用模型。", model.id, model.replacement),
+            display_message: format!(
+                "模型 {} 已停止服务，请改用 {} 或其他可用模型。",
+                model.id, model.replacement
+            ),
         });
     }
     if let Some(model) = catalog()
@@ -274,8 +281,12 @@ pub fn validate_model_details(
     {
         if model.provider != provider || !model.modes.iter().any(|m| m == mode) {
             return Err(ModelSelectionError {
-                technical_message: format!("{provider}: 模型 {id} 不支持当前 {mode} 模式 / Model is not supported in this mode"),
-                display_message: format!("模型 {id} 不支持当前 {mode} 模式，请切换模型或识别模式。"),
+                technical_message: format!(
+                    "{provider}: 模型 {id} 不支持当前 {mode} 模式 / Model is not supported in this mode"
+                ),
+                display_message: format!(
+                    "模型 {id} 不支持当前 {mode} 模式，请切换模型或识别模式。"
+                ),
             });
         }
     }
@@ -369,21 +380,25 @@ mod tests {
     #[test]
     fn retirement_does_not_claim_unknown_ids_or_other_providers() {
         assert!(validate_model("custom", "gemini-3.1-flash-lite-preview", "batch").is_ok());
-        assert!(validate_model(
-            "gemini",
-            "gemini-3.1-flash-lite-preview-my-deployment",
-            "batch"
-        )
-        .is_ok());
+        assert!(
+            validate_model(
+                "gemini",
+                "gemini-3.1-flash-lite-preview-my-deployment",
+                "batch"
+            )
+            .is_ok()
+        );
     }
 
     #[test]
     fn retired_ids_are_not_presets_or_defaults() {
         for retired in &catalog().retired {
-            assert!(!catalog()
-                .models
-                .iter()
-                .any(|model| model.provider == retired.provider && model.id == retired.id));
+            assert!(
+                !catalog()
+                    .models
+                    .iter()
+                    .any(|model| model.provider == retired.provider && model.id == retired.id)
+            );
             assert!(!catalog().defaults.values().any(|id| id == &retired.id));
         }
     }

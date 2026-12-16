@@ -3,7 +3,7 @@ use std::path::Path;
 use reqwest::multipart::Form;
 use serde::Deserialize;
 
-use super::audio_upload::{read_audio_file, MultipartUpload};
+use super::audio_upload::{MultipartUpload, read_audio_file};
 use super::{AsrConfig, AsrError};
 
 pub struct OpenAITranscriptionClient {

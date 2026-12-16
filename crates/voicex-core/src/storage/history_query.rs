@@ -1,7 +1,7 @@
 //! Query shape and parameters are shared by page and count readers.
 use super::{
-    map_history_record_row, HistoryRecord, StorageError, HISTORY_ERROR_NONE,
-    HISTORY_MODE_TRANSLATE_PREFIX, HISTORY_MODE_TRANSLATE_READ, HISTORY_RECORD_SELECT_COLUMNS,
+    HISTORY_ERROR_NONE, HISTORY_MODE_TRANSLATE_PREFIX, HISTORY_MODE_TRANSLATE_READ,
+    HISTORY_RECORD_SELECT_COLUMNS, HistoryRecord, StorageError, map_history_record_row,
 };
 use rusqlite::Connection;
 use serde::Deserialize;

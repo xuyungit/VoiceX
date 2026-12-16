@@ -2,15 +2,15 @@
 
 use super::{InjectionGuard, InjectorError};
 
-use crate::win_clipboard::same_revision;
 pub(super) use crate::win_clipboard::ClipboardTarget as Target;
+use crate::win_clipboard::same_revision;
 
 /// A Win32 edit can silently drop WM_PASTE if a clipboard listener has
 /// the lock. On contention, allow a handoff between readers (e.g. Explorer)
 /// and sample again. Never hold the lock across the shortcut or replay it.
 #[cfg(target_os = "windows")]
 pub(super) fn wait_for_readers(guard: &InjectionGuard) -> Result<(), InjectorError> {
-    use crate::win_clipboard::{OpenClipboardGuard, OPEN_RETRY_INTERVAL};
+    use crate::win_clipboard::{OPEN_RETRY_INTERVAL, OpenClipboardGuard};
     use std::time::{Duration, Instant};
 
     if OpenClipboardGuard::open(Duration::ZERO).is_ok() {
@@ -31,7 +31,7 @@ pub(super) fn wait_for_readers(guard: &InjectionGuard) -> Result<(), InjectorErr
 /// happened while waiting for a clipboard manager must also win.
 #[cfg(target_os = "windows")]
 pub(super) fn restore(backup: crate::win_clipboard::ClipboardSnapshot, written: u32) {
-    use crate::win_clipboard::{sequence_number, OpenClipboardGuard};
+    use crate::win_clipboard::{OpenClipboardGuard, sequence_number};
     let result = OpenClipboardGuard::open_for_write(std::time::Duration::from_secs(1)).and_then(
         |clipboard| {
             if same_revision(written, sequence_number()) {
@@ -81,8 +81,8 @@ pub(super) fn check_target(
 mod tests {
     use super::*;
     use std::sync::{
-        atomic::{AtomicBool, Ordering},
         Arc,
+        atomic::{AtomicBool, Ordering},
     };
 
     const TARGET: Option<Target> = Some(Target {

@@ -12,14 +12,14 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{ErrorKind, SampleFormat, Stream};
 
-use super::{log_event, CancelToken};
+use super::{CancelToken, log_event};
 
 mod resample;
 use resample::Resampler;
@@ -778,7 +778,7 @@ mod tests {
 
     #[test]
     fn a_lost_output_unblocks_a_waiting_decoder_and_reports_its_own_failure() {
-        use super::super::{cloud_playback, SessionSlot};
+        use super::super::{SessionSlot, cloud_playback};
         let token = SessionSlot::default().claim();
         let shared = Arc::new(PlaybackShared::default());
         shared.failure.set(PlaybackError::NoDevice).unwrap();

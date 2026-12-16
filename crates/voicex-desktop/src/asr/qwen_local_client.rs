@@ -270,7 +270,7 @@ fn build_prompt(config: &AsrConfig) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_args, build_prompt, QWEN_LOCAL_MAX_PROMPT_HOTWORDS};
+    use super::{QWEN_LOCAL_MAX_PROMPT_HOTWORDS, build_args, build_prompt};
     use crate::asr::config::AsrConfig;
     use std::path::Path;
 
@@ -348,7 +348,9 @@ mod tests {
         let mut c = config();
         c.qwen_local_language = "  ".to_string();
         let model_dir = Path::new("/models/qwen3-asr-0.6b");
-        assert!(!joined(&build_args(&c, model_dir, Path::new("/tmp/a.wav"))).contains("--language"));
+        assert!(
+            !joined(&build_args(&c, model_dir, Path::new("/tmp/a.wav"))).contains("--language")
+        );
     }
 
     #[test]

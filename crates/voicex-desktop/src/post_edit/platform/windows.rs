@@ -1,24 +1,22 @@
 use std::time::Instant;
-use windows::core::{Interface, BSTR};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
-use windows::Win32::System::Variant::{VariantClear, VT_BOOL, VT_UNKNOWN};
+use windows::Win32::System::Variant::{VT_BOOL, VT_UNKNOWN, VariantClear};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement,
     IUIAutomationTextEditPattern, IUIAutomationTextPattern, IUIAutomationTextRange,
     IUIAutomationValuePattern, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start,
-    TextUnit_Character,
-    UIA_ComboBoxControlTypeId as UIA_COMBO_BOX_CONTROL_TYPE_ID,
+    TextUnit_Character, UIA_ComboBoxControlTypeId as UIA_COMBO_BOX_CONTROL_TYPE_ID,
     UIA_DocumentControlTypeId as UIA_DOCUMENT_CONTROL_TYPE_ID,
-    UIA_EditControlTypeId as UIA_EDIT_CONTROL_TYPE_ID,
-    UIA_IsReadOnlyAttributeId, UIA_TextControlTypeId, UIA_TextEditPatternId,
-    UIA_TextPatternId, UIA_ValuePatternId,
+    UIA_EditControlTypeId as UIA_EDIT_CONTROL_TYPE_ID, UIA_IsReadOnlyAttributeId,
+    UIA_TextControlTypeId, UIA_TextEditPatternId, UIA_TextPatternId, UIA_ValuePatternId,
 };
+use windows::core::{BSTR, Interface};
 
 use super::{OwnedSnapshot, ReadError};
 
-use super::window::{EdgeGuards, CONTEXT_UNITS, MAX_UNITS};
+use super::window::{CONTEXT_UNITS, EdgeGuards, MAX_UNITS};
 
 pub(super) struct NativeReader {
     automation: Result<IUIAutomation, i32>,
@@ -578,15 +576,15 @@ fn check_editable(
     if value_writable == Some(false) {
         return Err(ReadError::Unsupported);
     }
-    let text_read_only = match unsafe {
-        element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
-    } {
-        Ok(pattern) => {
-            let document = unsafe { pattern.DocumentRange() }.map_err(native)?;
-            Some(read_only_attribute(automation, &document)?)
-        }
-        Err(_) => None,
-    };
+    let text_read_only =
+        match unsafe { element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) }
+        {
+            Ok(pattern) => {
+                let document = unsafe { pattern.DocumentRange() }.map_err(native)?;
+                Some(read_only_attribute(automation, &document)?)
+            }
+            Err(_) => None,
+        };
     if text_read_only == Some(ReadOnly::Yes) {
         return Err(ReadError::Unsupported);
     }

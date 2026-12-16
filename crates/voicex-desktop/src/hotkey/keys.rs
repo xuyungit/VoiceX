@@ -69,7 +69,7 @@ impl ModifierState {
     /// wrongly remembered from a missed or misclassified earlier event is
     /// corrected here before it can un-match a combo. `fn_key` is `None` where
     /// the platform has no Fn state to read (Windows); the tracked one stays.
-    #[cfg(any(target_os = "windows", test,feature="test-support"))]
+    #[cfg(any(target_os = "windows", test, feature = "test-support"))]
     pub fn sync_from_bits(&mut self, bits: u32, fn_key: Option<bool>) {
         self.ctrl = bits & 0x1000 != 0;
         self.alt = bits & 0x0800 != 0;
@@ -80,7 +80,7 @@ impl ModifierState {
         }
     }
 
-    #[cfg(any(not(target_os = "macos"),test,feature="test-support"))]
+    #[cfg(any(not(target_os = "macos"), test, feature = "test-support"))]
     pub fn on_press(&mut self, key: Key) {
         match key {
             Key::ControlLeft | Key::ControlRight => self.ctrl = true,

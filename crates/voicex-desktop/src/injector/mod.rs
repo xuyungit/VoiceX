@@ -138,7 +138,11 @@ mod tests {
         let receipt = inject_serialized_with_receipt(
             "example",
             InjectionGuard::new(|| true),
-            AttemptIdentity { session_id: uuid::Uuid::new_v4(), record_id: uuid::Uuid::new_v4(), injection_epoch: 12 },
+            AttemptIdentity {
+                session_id: uuid::Uuid::new_v4(),
+                record_id: uuid::Uuid::new_v4(),
+                injection_epoch: 12,
+            },
             || panic!("cancelled input must not resolve a target"),
         );
         assert_eq!(receipt.outcome, DispatchOutcome::CancelledBeforeDispatch);

@@ -23,13 +23,13 @@ use std::time::UNIX_EPOCH;
 
 use base64::Engine as _;
 use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::foreground_app::{
-    packaged_app_id, packaged_app_key, ForegroundAppInfo, TargetAppIdentity,
-    APP_USER_MODEL_ID_KEY_PREFIX, APP_USER_MODEL_ID_MATCH,
+    APP_USER_MODEL_ID_KEY_PREFIX, APP_USER_MODEL_ID_MATCH, ForegroundAppInfo, TargetAppIdentity,
+    packaged_app_id, packaged_app_key,
 };
 use crate::storage::{self, StorageError};
 
@@ -1135,15 +1135,15 @@ mod macos {
     use std::path::{Path, PathBuf};
     use std::ptr::null_mut;
 
-    use objc2::rc::Retained;
     use objc2::AnyThread;
+    use objc2::rc::Retained;
     use objc2_app_kit::{
         NSBitmapImageFileType, NSBitmapImageRep, NSCalibratedRGBColorSpace, NSCompositingOperation,
         NSGraphicsContext, NSImage, NSImageInterpolation, NSWorkspace,
     };
     use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
-    use super::{find_macos_app_bundle_path, is_safe_probe_path, ICON_PIXEL_SIZE};
+    use super::{ICON_PIXEL_SIZE, find_macos_app_bundle_path, is_safe_probe_path};
 
     pub fn locate_app_bundle_path(
         app_key: &str,
@@ -1300,31 +1300,31 @@ mod windows {
     use std::ptr::null_mut;
 
     use ::windows::{
-        core::{HSTRING, PCWSTR},
         Win32::{
             System::Com::{
-                CoInitializeEx, CoTaskMemFree, CoUninitialize, IBindCtx, COINIT_APARTMENTTHREADED,
-                COINIT_DISABLE_OLE1DDE,
+                COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree,
+                CoUninitialize, IBindCtx,
             },
             UI::Shell::{IShellItem, SHCreateItemFromParsingName, SHGetIDListFromObject},
         },
+        core::{HSTRING, PCWSTR},
     };
     use windows_sys::Win32::{
         Graphics::Gdi::{
-            DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO,
-            BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
+            BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC,
+            GetDIBits, GetObjectW, HBITMAP, ReleaseDC,
         },
         System::Diagnostics::Debug::{
-            SetThreadErrorMode, SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX, THREAD_ERROR_MODE,
+            SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX, SetThreadErrorMode, THREAD_ERROR_MODE,
         },
         UI::Shell::{
-            SHDefExtractIconW, SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_PIDL,
+            SHDefExtractIconW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_PIDL, SHGetFileInfoW,
         },
         UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO},
     };
 
     use super::{
-        bgra_to_rgba_with_fallback_mask, encode_rgba_png, is_safe_probe_path, ICON_PIXEL_SIZE,
+        ICON_PIXEL_SIZE, bgra_to_rgba_with_fallback_mask, encode_rgba_png, is_safe_probe_path,
     };
 
     struct ShellApartment;
@@ -1445,11 +1445,7 @@ mod windows {
                 flags | SHGFI_ICON | SHGFI_LARGEICON,
             )
         };
-        if success != 0 {
-            info.hIcon
-        } else {
-            null_mut()
-        }
+        if success != 0 { info.hIcon } else { null_mut() }
     }
 
     unsafe fn hicon_to_png(hicon: HICON) -> Result<Vec<u8>, String> {
@@ -1618,9 +1614,11 @@ mod tests {
                 .platform,
             "windows"
         );
-        assert!(find_entry_by_name_in(&conn, "Code.exe", Some("macos"))
-            .unwrap()
-            .is_none());
+        assert!(
+            find_entry_by_name_in(&conn, "Code.exe", Some("macos"))
+                .unwrap()
+                .is_none()
+        );
         // Older indexes may still store the uncleaned process name.
         conn.execute(
             "UPDATE app_icon_index SET app_name = 'Code.exe' WHERE platform = 'windows'",
@@ -1703,16 +1701,18 @@ mod tests {
                 42
             )
         );
-        assert!(prune_icon_cache_files(
-            dir.path(),
-            &cached_icon_accesses(&conn).unwrap(),
-            ICON_CACHE_MAX_BYTES,
-            None,
-            |path| std::fs::remove_file(path)
-        )
-        .unwrap()
-        .0
-        .is_empty());
+        assert!(
+            prune_icon_cache_files(
+                dir.path(),
+                &cached_icon_accesses(&conn).unwrap(),
+                ICON_CACHE_MAX_BYTES,
+                None,
+                |path| std::fs::remove_file(path)
+            )
+            .unwrap()
+            .0
+            .is_empty()
+        );
     }
 
     #[test]
@@ -1730,16 +1730,18 @@ mod tests {
             .unwrap()
             .set_len(ICON_CACHE_MAX_BYTES)
             .unwrap();
-        assert!(prune_icon_cache_files(
-            dir.path(),
-            &HashMap::new(),
-            ICON_CACHE_MAX_BYTES,
-            None,
-            |path| std::fs::remove_file(path)
-        )
-        .unwrap()
-        .0
-        .is_empty());
+        assert!(
+            prune_icon_cache_files(
+                dir.path(),
+                &HashMap::new(),
+                ICON_CACHE_MAX_BYTES,
+                None,
+                |path| std::fs::remove_file(path)
+            )
+            .unwrap()
+            .0
+            .is_empty()
+        );
     }
 
     #[test]

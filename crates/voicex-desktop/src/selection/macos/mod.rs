@@ -9,8 +9,8 @@ use std::time::Instant;
 
 use crate::foreground_app;
 use crate::selection::{
-    normalize_text, SelectionError, SelectionOutcome, SelectionProbe, SelectionRequest,
-    SelectionSource,
+    SelectionError, SelectionOutcome, SelectionProbe, SelectionRequest, SelectionSource,
+    normalize_text,
 };
 use crate::tts::log_event;
 

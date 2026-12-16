@@ -1,6 +1,6 @@
 use std::future::Future;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// Log target for the subsystem's structured events.
@@ -266,12 +266,7 @@ impl std::fmt::Display for CloudStreamError {
 }
 
 impl CloudStreamError {
-    fn new(
-        detail: String,
-        retryable: bool,
-        audio_emitted: bool,
-        reason: &'static str,
-    ) -> Self {
+    fn new(detail: String, retryable: bool, audio_emitted: bool, reason: &'static str) -> Self {
         Self {
             detail,
             retryable,
@@ -304,12 +299,7 @@ impl CloudStreamError {
 
     pub(crate) fn http(status: reqwest::StatusCode, detail: String) -> Self {
         let retryable = matches!(status.as_u16(), 408 | 425 | 429) || status.is_server_error();
-        Self::new(
-            format!("HTTP {status}: {detail}"),
-            retryable,
-            false,
-            "http",
-        )
+        Self::new(format!("HTTP {status}: {detail}"), retryable, false, "http")
     }
 
     pub(crate) fn response(detail: String, audio_emitted: bool) -> Self {
@@ -403,12 +393,7 @@ where
     Ok(None)
 }
 
-pub(crate) fn log_cloud_retry(
-    backend: &str,
-    retries_done: usize,
-    delay_ms: u64,
-    reason: &str,
-) {
+pub(crate) fn log_cloud_retry(backend: &str, retries_done: usize, delay_ms: u64, reason: &str) {
     log_event(
         "speak_retry",
         &[
@@ -416,7 +401,10 @@ pub(crate) fn log_cloud_retry(
             // `retries_done == 0` follows failed attempt 1, so the request
             // about to be sent is attempt 2 of 3.
             ("attempt", (retries_done + 2).to_string()),
-            ("max_attempts", (CLOUD_RETRY_DELAYS_MS.len() + 1).to_string()),
+            (
+                "max_attempts",
+                (CLOUD_RETRY_DELAYS_MS.len() + 1).to_string(),
+            ),
             ("delay_ms", delay_ms.to_string()),
             ("reason", reason.to_string()),
         ],

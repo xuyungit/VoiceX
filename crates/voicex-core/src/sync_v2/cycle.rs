@@ -1,31 +1,30 @@
 //! One Sync V2 pairing or push/pull cycle, independent of the desktop runtime.
 
 use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::time::Duration;
 use thiserror::Error;
 use voicex_sync_protocol::{
-    selfhost_space_id, stats_object_id, DeviceUpdateRequest, EnvelopeStatus, EnvelopeSubmission,
-    PairRedeemRequest, PushEnvelopesRequest, SyncDomain, DEFAULT_PULL_LIMIT, MAX_PUSH_BATCH_LEN,
-    MAX_PUSH_BODY_BYTES,
+    DEFAULT_PULL_LIMIT, DeviceUpdateRequest, EnvelopeStatus, EnvelopeSubmission,
+    MAX_PUSH_BATCH_LEN, MAX_PUSH_BODY_BYTES, PairRedeemRequest, PushEnvelopesRequest, SyncDomain,
+    selfhost_space_id, stats_object_id,
 };
 
 use crate::storage::{self, StorageError};
 use crate::sync_v2::credentials::{CredentialError, CredentialStore, SpaceCredentials};
 use crate::sync_v2::crypto::{
-    decode_sync_invite, decrypt_envelope, encode_sync_invite, encrypt_envelope, CryptoError,
-    EnvelopeContext, MasterKey, SyncInvite,
+    CryptoError, EnvelopeContext, MasterKey, SyncInvite, decode_sync_invite, decrypt_envelope,
+    encode_sync_invite, encrypt_envelope,
 };
 use crate::sync_v2::payloads::{HistoryOpPayload, StatsShardPayload};
 use crate::sync_v2::scope::can_send_outbox_op;
 use crate::sync_v2::store::{
-    ack_sync_scope_version_tx, active_space_in, apply_remote_history_op_tx,
+    SyncSpaceRecord, ack_sync_scope_version_tx, active_space_in, apply_remote_history_op_tx,
     apply_remote_stats_daily_month_tx, apply_remote_stats_totals_tx,
     build_local_daily_month_shard_in, build_local_totals_shard_in, bump_local_stats_shard_tx,
     import_existing_edits_tx, seed_all_legacy_local_edits_tx, upsert_sync_space_tx,
-    SyncSpaceRecord,
 };
 use crate::sync_v2::transport::{SyncTransport, TransportError};
 

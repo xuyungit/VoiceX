@@ -13,7 +13,7 @@ use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
 
 use crate::mac_pasteboard::PasteboardSnapshot;
-use crate::selection::copy::{wait_for_copy, CopyReadOutcome, MAX_SNAPSHOT_BYTES};
+use crate::selection::copy::{CopyReadOutcome, MAX_SNAPSHOT_BYTES, wait_for_copy};
 use crate::selection::{SelectionError, SelectionRequest};
 
 /// Physical keycodes for a layout-independent Command+C.

@@ -454,9 +454,11 @@ mod tests {
                 HotkeyConfiguration::migrate_legacy_digit_storage(modifier_key),
                 None
             );
-            assert!(HotkeyConfiguration::from_storage(modifier_key)
-                .unwrap()
-                .is_modifier_only());
+            assert!(
+                HotkeyConfiguration::from_storage(modifier_key)
+                    .unwrap()
+                    .is_modifier_only()
+            );
         }
     }
 

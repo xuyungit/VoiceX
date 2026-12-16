@@ -15,7 +15,7 @@ use system_configuration::core_foundation::{
     number::CFNumber,
     runloop::*,
     string::{CFString, CFStringRef},
-    url::{CFURLCreateWithString, CFURLRef, CFURL},
+    url::{CFURL, CFURLCreateWithString, CFURLRef},
 };
 
 #[repr(C)]
@@ -193,7 +193,9 @@ mod tests {
     use super::*;
     #[test]
     fn native_pac_evaluates_proxy_and_direct_rules() {
-        let script = CFString::new("function FindProxyForURL(url, host) { return host == 'api.openai.com' ? 'PROXY proxy.example:8080' : 'DIRECT'; }");
+        let script = CFString::new(
+            "function FindProxyForURL(url, host) { return host == 'api.openai.com' ? 'PROXY proxy.example:8080' : 'DIRECT'; }",
+        );
         for (host, expected) in [
             ("api.openai.com", Some("http://proxy.example:8080")),
             ("other.example", None),

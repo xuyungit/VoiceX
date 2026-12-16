@@ -1,9 +1,9 @@
 //! Provider selection and thresholds shared by both dictation hosts.
 use super::{
-    client::{LLMClient, PromptBuildOptions},
-    timeout::correction_timeout_for_text,
     AppSettings, CustomLlmEndpoint, LLMApiMode, LLMConfig, LLMProviderType, ProcessingIntent,
     ReasoningChoice,
+    client::{LLMClient, PromptBuildOptions},
+    timeout::correction_timeout_for_text,
 };
 
 /// Apply a provider dropdown selection key (`volcengine` | `openai` | `qwen` |

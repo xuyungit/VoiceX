@@ -14,8 +14,8 @@ use macos::PlatformBackend;
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::OnceLock;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -338,7 +338,7 @@ impl<B: Backend> Muter<B> {
                     .next_restore_attempt
                     .is_some_and(|deadline| now < deadline) =>
                 {
-                    continue
+                    continue;
                 }
                 Ok(DeviceMute::Settable { muted: true }) => self.backend.set_mute(&id, false),
                 #[cfg(any(target_os = "macos", test))]

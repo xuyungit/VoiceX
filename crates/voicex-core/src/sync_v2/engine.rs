@@ -1,7 +1,7 @@
 //! Public client API. No background service is started by opening a database.
 pub use super::cycle::*;
 pub use super::device::{
-    get_status_snapshot_in, reconcile_startup_device_identity_in, SyncV2StatusSnapshot,
+    SyncV2StatusSnapshot, get_status_snapshot_in, reconcile_startup_device_identity_in,
 };
 use super::{credentials::CredentialStore, transport::SyncTransport};
 use crate::storage::StorageError;

@@ -51,7 +51,7 @@ impl DeepSeekTranscriptionClient {
             _ => {
                 return Err(AsrError::ProtocolError(
                     "DeepSeek requires WAV or Ogg Opus audio".into(),
-                ))
+                ));
             }
         };
         if mime == "audio/ogg" {

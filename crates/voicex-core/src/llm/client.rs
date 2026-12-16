@@ -3,7 +3,7 @@
 use crate::logging::preview;
 
 use super::config::{LLMApiMode, LLMConfig, LLMProviderType};
-use super::provider::{create_provider_for_config, LLMProvider, Message};
+use super::provider::{LLMProvider, Message, create_provider_for_config};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

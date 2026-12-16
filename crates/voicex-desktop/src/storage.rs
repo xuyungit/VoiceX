@@ -2,11 +2,11 @@
 //! Never resolve a default database path here.
 use rusqlite::Connection;
 use std::sync::{Mutex, OnceLock};
-use voicex_core::storage::{get_user_config_value_in, set_user_config_value_in};
 pub use voicex_core::storage::{
-    read_settings_for_update as read_settings_from_connection,
-    recent_apps::get_recent_target_apps_in, StorageError, UNTRACKED_APP_KEY,
+    StorageError, UNTRACKED_APP_KEY, read_settings_for_update as read_settings_from_connection,
+    recent_apps::get_recent_target_apps_in,
 };
+use voicex_core::storage::{get_user_config_value_in, set_user_config_value_in};
 static DB: OnceLock<Mutex<Connection>> = OnceLock::new();
 pub fn attach(conn: Connection) -> Result<(), StorageError> {
     DB.set(Mutex::new(conn))

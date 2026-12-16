@@ -10,8 +10,8 @@
 //! concurrently — network, decode, playback — because the whole point is to
 //! start speaking at the first chunk rather than after the last one.
 
-use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
+use std::sync::mpsc::{self, Sender};
 #[cfg(test)]
 use std::thread;
 
@@ -24,18 +24,18 @@ mod seed3;
 
 use super::cloud_backend::{CloudProvider, CloudRead, ReadSlot};
 use super::cloud_playback;
-use super::piece::{collect_piece, require_api_key, PieceSink, RENDER_SAMPLE_RATE};
+use super::piece::{PieceSink, RENDER_SAMPLE_RATE, collect_piece, require_api_key};
 use super::playback::{negotiate_sample_rate, prebuffer_samples};
 use super::{
-    cloud_http_client, piece_limit_for, retry_cloud_stream, split_for_backend, CancelToken,
-    CloudStreamError, TtsError, TtsRequest, TtsVoice,
+    CancelToken, CloudStreamError, TtsError, TtsRequest, TtsVoice, cloud_http_client,
+    piece_limit_for, retry_cloud_stream, split_for_backend,
 };
 #[cfg(test)]
 use super::{TtsBackend, TtsStatus};
 
 const ENDPOINT: &str = "https://openspeech.bytedance.com/api/v3/tts/unidirectional";
 
-pub use super::seed_model::{SeedTtsModel, DEFAULT_RESOURCE_ID};
+pub use super::seed_model::{DEFAULT_RESOURCE_ID, SeedTtsModel};
 
 /// Terminal status code the provider sends as the last chunk.
 const CODE_FINISHED: i64 = 20000000;
@@ -349,7 +349,7 @@ async fn read_events<B: AsRef<[u8]>>(
                 return Err(CloudStreamError::response(
                     "synthesis finished without audio".into(),
                     false,
-                ))
+                ));
             }
             Event::Finished => return Ok(Some(true)),
             Event::Metadata => {}
@@ -473,9 +473,11 @@ mod tests {
             "{\"event\":\"final\",\"reason\":\"TTS_STREAM_FINAL_REASON_CLOSED\",\"is_final\":true}",
         ];
         let stream = futures_util::stream::iter(chunks.iter().map(Ok));
-        assert!(read_events(stream, SeedTtsModel::V3, &tx, &token)
-            .await
-            .unwrap());
+        assert!(
+            read_events(stream, SeedTtsModel::V3, &tx, &token)
+                .await
+                .unwrap()
+        );
         assert_eq!(rx.try_iter().flatten().collect::<Vec<_>>(), b"ab");
 
         for (last, expected) in [
@@ -555,9 +557,9 @@ mod tests {
     #[test]
     #[ignore = "requires network access and credentials"]
     fn live_synthesis_decodes_and_plays() {
-        use crate::tts::decode::{decode_mp3_stream, ChunkSource};
-        use crate::tts::playback::Playback;
         use crate::tts::SessionSlot;
+        use crate::tts::decode::{ChunkSource, decode_mp3_stream};
+        use crate::tts::playback::Playback;
         use std::time::Instant;
 
         let api_key = std::env::var("VOLC_TTS_API_KEY").expect("VOLC_TTS_API_KEY is not set");

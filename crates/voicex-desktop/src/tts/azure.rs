@@ -13,8 +13,8 @@
 //! voices, and `/cognitiveservices/voices/list` exists if a live list is ever
 //! worth a settings-page roundtrip.
 
-use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
+use std::sync::mpsc::{self, Sender};
 #[cfg(test)]
 use std::thread;
 
@@ -22,11 +22,11 @@ use futures_util::StreamExt;
 
 use super::cloud_backend::{CloudProvider, CloudRead, ReadSlot};
 use super::cloud_playback;
-use super::piece::{collect_piece, require_api_key, PieceSink, RENDER_SAMPLE_RATE};
+use super::piece::{PieceSink, RENDER_SAMPLE_RATE, collect_piece, require_api_key};
 use super::playback::{negotiate_sample_rate_among, prebuffer_samples};
 use super::{
-    cloud_http_client, piece_limit_for, retry_cloud_stream, split_for_backend, CancelToken,
-    CloudStreamError, TtsError, TtsRequest, TtsVoice,
+    CancelToken, CloudStreamError, TtsError, TtsRequest, TtsVoice, cloud_http_client,
+    piece_limit_for, retry_cloud_stream, split_for_backend,
 };
 #[cfg(test)]
 use super::{TtsBackend, TtsStatus};
@@ -68,7 +68,11 @@ fn piece_chars_for(speed: f32) -> usize {
 /// Dialect and HD voices are reachable by typing their id into the picker.
 const VOICES: [(&str, &str, &str); 12] = [
     ("zh-CN-XiaoyuMultilingualNeural", "晓宇（多语言）", "zh-CN"),
-    ("zh-CN-XiaoxiaoMultilingualNeural", "晓晓（多语言）", "zh-CN"),
+    (
+        "zh-CN-XiaoxiaoMultilingualNeural",
+        "晓晓（多语言）",
+        "zh-CN",
+    ),
     ("zh-CN-YunfanMultilingualNeural", "云帆（多语言）", "zh-CN"),
     ("zh-CN-XiaoxiaoNeural", "晓晓", "zh-CN"),
     ("zh-CN-XiaoyiNeural", "晓伊", "zh-CN"),
@@ -443,7 +447,11 @@ mod tests {
         // 2000-character piece is 7.7 minutes at 1x but 15 at 0.5x.
         assert_eq!(piece_chars_for(1.0), 2_000);
         assert_eq!(piece_chars_for(0.5), 1_000);
-        assert_eq!(piece_chars_for(2.0), 2_000, "fast speech keeps the 1x budget");
+        assert_eq!(
+            piece_chars_for(2.0),
+            2_000,
+            "fast speech keeps the 1x budget"
+        );
         // ~260 characters a minute at 1x: every slider position must land
         // well under the 10-minute truncation point.
         for speed in [0.5f32, 0.75, 1.0, 1.5, 2.0] {
@@ -455,8 +463,14 @@ mod tests {
     #[test]
     fn the_ssml_carries_voice_rate_and_text() {
         let ssml = build_ssml("你好。", "zh-CN-XiaoxiaoNeural", 1.5);
-        assert!(ssml.contains("<voice name='zh-CN-XiaoxiaoNeural'>"), "{ssml}");
-        assert!(ssml.contains("<prosody rate='1.50'>你好。</prosody>"), "{ssml}");
+        assert!(
+            ssml.contains("<voice name='zh-CN-XiaoxiaoNeural'>"),
+            "{ssml}"
+        );
+        assert!(
+            ssml.contains("<prosody rate='1.50'>你好。</prosody>"),
+            "{ssml}"
+        );
         assert!(ssml.starts_with("<speak"), "{ssml}");
         assert!(ssml.ends_with("</speak>"), "{ssml}");
     }
@@ -559,9 +573,9 @@ mod tests {
     #[test]
     #[ignore = "requires network access and credentials"]
     fn live_synthesis_decodes_and_plays() {
-        use crate::tts::decode::{decode_mp3_stream, ChunkSource};
-        use crate::tts::playback::Playback;
         use crate::tts::SessionSlot;
+        use crate::tts::decode::{ChunkSource, decode_mp3_stream};
+        use crate::tts::playback::Playback;
         use std::time::Instant;
 
         let api_key = std::env::var("AZURE_TTS_API_KEY").expect("AZURE_TTS_API_KEY is not set");

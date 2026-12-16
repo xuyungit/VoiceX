@@ -5,7 +5,7 @@ use core_foundation::boolean::CFBoolean;
 use core_foundation::string::{CFString, CFStringRef};
 
 use crate::mac_ax::{
-    AXError, AXUIElementRef, Attribute, Element as AxElement, AX_DISABLED, AX_NO_VALUE, AX_SUCCESS,
+    AX_DISABLED, AX_NO_VALUE, AX_SUCCESS, AXError, AXUIElementRef, Attribute, Element as AxElement,
 };
 use crate::selection::SelectionError;
 

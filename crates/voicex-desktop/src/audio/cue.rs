@@ -6,14 +6,14 @@
 
 use std::f32::consts::TAU;
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
     Arc,
+    atomic::{AtomicU64, Ordering},
 };
 use std::thread;
 use std::time::{Duration, Instant};
 
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::SampleFormat;
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use tokio_util::sync::CancellationToken;
 
 /// Soft peak gain (~ -17 dBFS) so the cue is clearly audible yet unobtrusive.

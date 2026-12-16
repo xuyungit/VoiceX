@@ -13,18 +13,18 @@ pub mod reasoning;
 mod timeout;
 
 pub use catalog::list_llm_models;
-use client::{anthropic_api_url, ANTHROPIC_VERSION};
-pub use client::{gemini_models_url, LlmUsage, PromptBuildOptions};
+use client::{ANTHROPIC_VERSION, anthropic_api_url};
+pub use client::{LlmUsage, PromptBuildOptions, gemini_models_url};
 pub use config::*;
 pub use dictation::{
-    active_custom_endpoint, build_llm_config_for_key, build_llm_config_from_settings,
-    settings_for_llm_key, validate_llm_provider_key, LLM_PROVIDER_FOLLOW,
+    LLM_PROVIDER_FOLLOW, active_custom_endpoint, build_llm_config_for_key,
+    build_llm_config_from_settings, settings_for_llm_key, validate_llm_provider_key,
 };
-pub use provider::{create_provider, create_provider_for_config, LLMProvider, Message};
+pub use provider::{LLMProvider, Message, create_provider, create_provider_for_config};
 pub use provider_test::{
-    probe_provider, probe_provider_with_error, LlmProviderProbeResult, ProbeError,
+    LlmProviderProbeResult, ProbeError, probe_provider, probe_provider_with_error,
 };
-pub use reasoning::{plan as reasoning_plan, supported_efforts, ReasoningChoice, ReasoningSource};
+pub use reasoning::{ReasoningChoice, ReasoningSource, plan as reasoning_plan, supported_efforts};
 pub use timeout::correction_timeout_for_text;
 
 use crate::{
@@ -33,7 +33,7 @@ use crate::{
     storage::{Database, HistoryRecord},
 };
 pub use client::{LLMClient, LLMError};
-use dictation::{eligible, CorrectionRequest};
+use dictation::{CorrectionRequest, eligible};
 pub use dictation::{LLM_HISTORY_LIMIT, MIN_CORRECTION_CHARS};
 use post_processing::{CompiledReplacementRule, PostProcessingService};
 use reqwest::Client;

@@ -408,13 +408,15 @@ mod tests {
             .unwrap();
         assert_eq!(proxy.password(), Some("CaseSensitive"));
         assert_eq!(proxy.host_str(), Some("proxy"));
-        assert!(resolve_with(
-            &url,
-            |key| (key == "NO_PROXY").then(|| ".openai.com".into()),
-            || panic!("bypass overrides OS")
-        )
-        .unwrap()
-        .is_none());
+        assert!(
+            resolve_with(
+                &url,
+                |key| (key == "NO_PROXY").then(|| ".openai.com".into()),
+                || panic!("bypass overrides OS")
+            )
+            .unwrap()
+            .is_none()
+        );
     }
     #[test]
     fn bypass_handles_ports_subnets_ipv6_and_wildcards() {
@@ -452,15 +454,17 @@ mod tests {
             .host_str(),
             Some("secure")
         );
-        assert!(resolve_with(
-            &url,
-            |_| None,
-            || Ok(Settings {
-                automatic: true,
-                ..Settings::default()
-            })
-        )
-        .is_err());
+        assert!(
+            resolve_with(
+                &url,
+                |_| None,
+                || Ok(Settings {
+                    automatic: true,
+                    ..Settings::default()
+                })
+            )
+            .is_err()
+        );
         assert!(
             parse_proxy("http://user:secret@host:badport")
                 .unwrap_err()

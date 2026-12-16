@@ -6,7 +6,7 @@
 //! cannot disagree and an entry lives exactly as long as its dictation.
 use crate::storage::{self, StorageError};
 use chrono::{Duration, SecondsFormat, Utc};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 // Tombstones only need to outlive observers still running for a deleted
 // entry; writes older than this are rejected so expired tombstones are safe.

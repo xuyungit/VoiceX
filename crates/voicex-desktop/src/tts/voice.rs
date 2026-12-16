@@ -6,7 +6,7 @@ use crate::tts::deepseek::DeepSeekBackend;
 use crate::tts::edge::EdgeBackend;
 use crate::tts::mimo::{MimoBackend, MimoConfig};
 use crate::tts::volcengine::{VolcengineBackend, VolcengineConfig};
-use crate::tts::{aliyun, volcengine::SeedTtsModel, AppSettings, TtsBackend, TtsRequest};
+use crate::tts::{AppSettings, TtsBackend, TtsRequest, aliyun, volcengine::SeedTtsModel};
 use std::sync::Arc;
 
 pub fn cloud_backend(
@@ -289,8 +289,8 @@ mod tests {
     #[test]
     fn aliyun_reads_and_overrides_only_the_selected_family() {
         use crate::tts::aliyun::{
-            MODEL_COSYVOICE, MODEL_COSYVOICE_V35, MODEL_QWEN3, MODEL_QWEN_AUDIO,
-            MODEL_QWEN_AUDIO_31,
+            MODEL_COSYVOICE, MODEL_COSYVOICE_V35, MODEL_QWEN_AUDIO, MODEL_QWEN_AUDIO_31,
+            MODEL_QWEN3,
         };
 
         let mut settings = AppSettings {

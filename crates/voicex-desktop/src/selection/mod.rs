@@ -12,8 +12,8 @@
 //! keeps the clipboard fallback from interleaving with itself.
 
 use std::sync::{
-    mpsc::{self, Sender, SyncSender},
     OnceLock,
+    mpsc::{self, Sender, SyncSender},
 };
 use std::thread;
 

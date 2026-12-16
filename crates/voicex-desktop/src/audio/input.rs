@@ -2,8 +2,8 @@
 //! The sink owns queueing, shutdown, and delivery of failures to its host.
 use super::device::AudioCaptureError;
 use cpal::{
-    traits::DeviceTrait, SampleFormat, Stream, StreamConfig, SupportedStreamConfig,
-    SupportedStreamConfigRange,
+    SampleFormat, Stream, StreamConfig, SupportedStreamConfig, SupportedStreamConfigRange,
+    traits::DeviceTrait,
 };
 
 pub fn select_config(
@@ -155,12 +155,8 @@ pub fn i24_to_f32(sample: &cpal::I24) -> f32 {
     cpal::Sample::to_sample(*sample)
 }
 
-pub fn process_input<T, F>(
-    data: &[T],
-    channels: usize,
-    producer: &mut impl InputSink,
-    to_f32: F,
-) where
+pub fn process_input<T, F>(data: &[T], channels: usize, producer: &mut impl InputSink, to_f32: F)
+where
     T: cpal::Sample,
     F: Fn(&T) -> f32,
 {
@@ -251,11 +247,12 @@ mod tests {
             selected.channels,
             format
         );
-        assert!(mic
-            .supported_input_configs()
-            .unwrap()
-            .any(|r| r.channels() == selected.channels
-                && r.sample_format() == format
-                && r.try_with_sample_rate(selected.sample_rate).is_some()));
+        assert!(
+            mic.supported_input_configs()
+                .unwrap()
+                .any(|r| r.channels() == selected.channels
+                    && r.sample_format() == format
+                    && r.try_with_sample_rate(selected.sample_rate).is_some())
+        );
     }
 }

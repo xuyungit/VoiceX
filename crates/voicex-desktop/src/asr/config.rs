@@ -18,10 +18,7 @@ pub fn dictionary_channel(provider: &str) -> Option<&'static str> {
         .map(|policy| policy.channel.as_str())
 }
 
-pub fn dictionary_preference(
-    settings: &crate::asr::AppSettings,
-    provider: &str,
-) -> Option<bool> {
+pub fn dictionary_preference(settings: &crate::asr::AppSettings, provider: &str) -> Option<bool> {
     if dictionary_channel(provider)? == "unsupported" {
         return None;
     }
@@ -785,8 +782,10 @@ impl AsrConfig {
     /// Leave enough time for capture to stop at a hard service deadline.
     pub fn recording_timeout_seconds(&self, minutes: u32, elapsed: u64) -> u64 {
         let seconds = u64::from(minutes) * 60;
-        if matches!(self.provider_type, AsrProviderType::DeepSeek | AsrProviderType::Tencent)
-            && self.max_recording_minutes_limit() == Some(minutes)
+        if matches!(
+            self.provider_type,
+            AsrProviderType::DeepSeek | AsrProviderType::Tencent
+        ) && self.max_recording_minutes_limit() == Some(minutes)
         {
             seconds.saturating_sub(2 + elapsed).max(1)
         } else {
@@ -816,7 +815,8 @@ impl AsrConfig {
                 .and_then(|m| m.check_ready(&self.qwen_local_model));
             if let Err(error) = ready {
                 let message = super::managed_models::recognition_error_message(&error);
-                let mut failure = super::AsrFailure::configuration(self.provider_type, phase, error);
+                let mut failure =
+                    super::AsrFailure::configuration(self.provider_type, phase, error);
                 failure.display_message = message;
                 return Err(failure);
             }
@@ -826,7 +826,8 @@ impl AsrConfig {
                 .and_then(|m| m.check_ready(&self.transcribe_local_model));
             if let Err(error) = ready {
                 let message = super::transcribe_models::recognition_error_message(&error);
-                let mut failure = super::AsrFailure::configuration(self.provider_type, phase, error);
+                let mut failure =
+                    super::AsrFailure::configuration(self.provider_type, phase, error);
                 failure.display_message = message;
                 return Err(failure);
             }
@@ -856,14 +857,18 @@ impl AsrConfig {
             return Err(failure);
         }
         if self.provider_type == AsrProviderType::Tencent
-            && !self.tencent_asr_app_id.bytes().all(|byte| byte.is_ascii_digit())
+            && !self
+                .tencent_asr_app_id
+                .bytes()
+                .all(|byte| byte.is_ascii_digit())
         {
             let mut failure = super::AsrFailure::configuration(
                 self.provider_type,
                 phase,
                 "Tencent Cloud ASR App ID must be numeric",
             );
-            failure.display_message = "腾讯云语音识别的 App ID 应为数字，请核对账号中心的 App ID。".into();
+            failure.display_message =
+                "腾讯云语音识别的 App ID 应为数字，请核对账号中心的 App ID。".into();
             return Err(failure);
         }
         self.validate_model_selection_details().map_err(|error| {
@@ -977,8 +982,16 @@ impl AsrConfig {
             Baidu => require("baidu_api_key", "API Key", &self.baidu_api_key),
             Tencent => {
                 require("tencent_asr_app_id", "App ID", &self.tencent_asr_app_id);
-                require("tencent_asr_secret_id", "Secret ID", &self.tencent_asr_secret_id);
-                require("tencent_asr_secret_key", "Secret Key", &self.tencent_asr_secret_key);
+                require(
+                    "tencent_asr_secret_id",
+                    "Secret ID",
+                    &self.tencent_asr_secret_id,
+                );
+                require(
+                    "tencent_asr_secret_key",
+                    "Secret Key",
+                    &self.tencent_asr_secret_key,
+                );
             }
             Mimo => {
                 require("mimo_api_key", "API Key", &self.mimo_api_key);
@@ -986,11 +999,7 @@ impl AsrConfig {
                 require("mimo_base_url", "服务地址", &self.mimo_base_url);
             }
             QwenLocal => {
-                require(
-                    "qwen_local_model",
-                    "本地模型",
-                    &self.qwen_local_model,
-                );
+                require("qwen_local_model", "本地模型", &self.qwen_local_model);
             }
             TranscribeLocal => {
                 require(
@@ -1019,11 +1028,15 @@ mod tests {
         settings.qwen_asr_vocabulary_id = "qwen-vocabulary".into();
         for provider in super::DICTIONARY_POLICIES.keys() {
             settings.asr_provider_type = provider.clone();
-            settings.asr_dictionary_enabled.insert(provider.clone(), false);
+            settings
+                .asr_dictionary_enabled
+                .insert(provider.clone(), false);
             let disabled = super::AsrConfig::from(&settings);
             assert!(disabled.hotwords.is_empty(), "{provider}");
             assert!(disabled.qwen_vocabulary_id.is_empty(), "{provider}");
-            settings.asr_dictionary_enabled.insert(provider.clone(), true);
+            settings
+                .asr_dictionary_enabled
+                .insert(provider.clone(), true);
             let enabled = super::AsrConfig::from(&settings);
             if super::DICTIONARY_POLICIES[provider].channel == "unsupported" {
                 assert!(enabled.hotwords.is_empty(), "{provider}");
@@ -1038,12 +1051,16 @@ mod tests {
         for mode in ["batch", "realtime"] {
             settings.gemini_recognition_mode = mode.into();
             assert!(super::AsrConfig::from(&settings).hotwords.is_empty());
-            settings.asr_dictionary_enabled.insert("gemini".into(), true);
+            settings
+                .asr_dictionary_enabled
+                .insert("gemini".into(), true);
             assert_eq!(super::AsrConfig::from(&settings).hotwords.len(), 2);
             settings.asr_dictionary_enabled.clear();
         }
         settings.asr_provider_type = "soniox".into();
-        settings.asr_dictionary_enabled.insert("gemini".into(), false);
+        settings
+            .asr_dictionary_enabled
+            .insert("gemini".into(), false);
         assert_eq!(super::AsrConfig::from(&settings).hotwords.len(), 2);
         assert_eq!(settings.dictionary_text, " VoiceX \nVoiceX\n\n反力");
     }
@@ -1055,18 +1072,25 @@ mod tests {
             "dictionaryText": "VoiceX",
             "qwenLocalUseDictionary": false,
             "elevenlabsEnableKeyterms": false
-        })).unwrap();
+        }))
+        .unwrap();
         for provider in ["qwen-local", "elevenlabs"] {
             settings.asr_provider_type = provider.into();
             assert!(super::AsrConfig::from(&settings).hotwords.is_empty());
-            settings.asr_dictionary_enabled.insert(provider.into(), true);
+            settings
+                .asr_dictionary_enabled
+                .insert(provider.into(), true);
             let config = super::AsrConfig::from(&settings);
             assert_eq!(config.hotwords, ["VoiceX"]);
             assert!(config.qwen_local_use_dictionary);
             assert!(config.elevenlabs_enable_keyterms);
         }
-        let restored: AppSettings = serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
-        assert_eq!(restored.asr_dictionary_enabled, settings.asr_dictionary_enabled);
+        let restored: AppSettings =
+            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+        assert_eq!(
+            restored.asr_dictionary_enabled,
+            settings.asr_dictionary_enabled
+        );
     }
 
     #[test]
@@ -1210,13 +1234,17 @@ mod tests {
         assert!(refined.post_recording_batch_refine_enabled());
         assert!(refined.validate_model_selection().is_ok());
         settings.gemini_model = "gemini-3.1-flash-lite-preview".into();
-        assert!(AsrConfig::from(&settings)
-            .validate_model_selection()
-            .is_err());
+        assert!(
+            AsrConfig::from(&settings)
+                .validate_model_selection()
+                .is_err()
+        );
         settings.gemini_post_recording_refine = "off".into();
-        assert!(AsrConfig::from(&settings)
-            .validate_model_selection()
-            .is_ok());
+        assert!(
+            AsrConfig::from(&settings)
+                .validate_model_selection()
+                .is_ok()
+        );
     }
 
     #[test]

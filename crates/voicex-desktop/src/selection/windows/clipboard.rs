@@ -11,12 +11,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 
-use crate::selection::copy::{wait_for_copy, CopyReadOutcome, MAX_SNAPSHOT_BYTES};
+use crate::selection::copy::{CopyReadOutcome, MAX_SNAPSHOT_BYTES, wait_for_copy};
 use crate::selection::windows_rules::{check_copy_result, check_copy_target};
 use crate::selection::{SelectionError, SelectionRequest};
 use crate::win_clipboard::{
-    same_revision, sequence_number, ClipboardShortcut, ClipboardSnapshot, ClipboardTarget,
-    OpenClipboardGuard,
+    ClipboardShortcut, ClipboardSnapshot, ClipboardTarget, OpenClipboardGuard, same_revision,
+    sequence_number,
 };
 
 /// How long opening the clipboard may wait for another process to close it
@@ -69,7 +69,7 @@ pub fn read_via_copy(
         // SendInput would combine Ctrl+C with the physical hotkey. WM_COPY
         // goes straight to this verified control without disturbing its keys.
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SendMessageTimeoutW, SMTO_ABORTIFHUNG, SMTO_ERRORONEXIT, WM_COPY,
+            SMTO_ABORTIFHUNG, SMTO_ERRORONEXIT, SendMessageTimeoutW, WM_COPY,
         };
         if target.focus == 0 {
             return Err(SelectionError::UnsupportedControl);

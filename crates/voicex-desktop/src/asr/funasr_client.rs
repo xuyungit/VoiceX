@@ -4,13 +4,13 @@ use crate::network::connect_async;
 use std::collections::BTreeMap;
 
 use futures_util::{SinkExt, Stream, StreamExt};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::mpsc::Receiver;
-use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::HeaderValue, Message};
+use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::HeaderValue};
 
-use super::pcm::{downmix_to_mono, resample_to_16k, resample_to_8k};
+use super::pcm::{downmix_to_mono, resample_to_8k, resample_to_16k};
 
-use super::models::{qwen_audio_protocol, QwenAudioProtocol};
+use super::models::{QwenAudioProtocol, qwen_audio_protocol};
 use super::protocol::{AsrError, AsrEvent, AsrPhase};
 use super::qwen_options::{build_instant_vocabulary, language_hints, qwen_endpoint, qwen_host};
 
@@ -38,11 +38,17 @@ pub struct FunAsrRealtimeClient {
 }
 
 impl FunAsrRealtimeClient {
-    pub fn model(&self) -> &str { &self.config.model }
-    #[cfg(feature="test-support")]
-    pub fn config(&self) -> &InferenceConfig { &self.config }
-    #[cfg(feature="test-support")]
-    pub fn fixture_endpoint(&mut self) -> &mut Result<String,AsrError> { &mut self.endpoint }
+    pub fn model(&self) -> &str {
+        &self.config.model
+    }
+    #[cfg(feature = "test-support")]
+    pub fn config(&self) -> &InferenceConfig {
+        &self.config
+    }
+    #[cfg(feature = "test-support")]
+    pub fn fixture_endpoint(&mut self) -> &mut Result<String, AsrError> {
+        &mut self.endpoint
+    }
 
     pub async fn stream_session<F>(
         self,
@@ -929,9 +935,11 @@ mod tests {
         .unwrap();
 
         let events = events.lock().unwrap();
-        assert!(events[..events.len() - 1]
-            .iter()
-            .all(|event| !event.is_final));
+        assert!(
+            events[..events.len() - 1]
+                .iter()
+                .all(|event| !event.is_final)
+        );
         assert_eq!(events[1].committed_len, "第一句。".len());
         assert_eq!(events[3].text, "第一句。错误的预览。");
         assert_eq!(events[3].committed_len, "第一句。".len());

@@ -4,18 +4,18 @@ use crate::network::connect_async;
 use std::io::Write;
 use std::time::Duration;
 
-use flate2::{write::GzEncoder, Compression};
+use flate2::{Compression, write::GzEncoder};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 
 use tokio::sync::mpsc::Receiver;
-use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::HeaderValue, Message};
+use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::HeaderValue};
 
 use super::pcm::resample_to_16k;
 
 use super::protocol::{
-    decode_server_error_frame, decode_server_payload, decode_server_response, encode_audio_packet,
-    encode_full_request, parse_header_size, parse_message_type, AsrError, AsrEvent,
+    AsrError, AsrEvent, decode_server_error_frame, decode_server_payload, decode_server_response,
+    encode_audio_packet, encode_full_request, parse_header_size, parse_message_type,
 };
 
 /// Only the values sent to Volcengine. Neither shell passes other providers' credentials.

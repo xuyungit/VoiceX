@@ -11,7 +11,7 @@
 
 use super::config::{LLMApiMode, LLMConfig, LLMProviderType};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 /// Settings spelling of [`ReasoningChoice::ServerDefault`].
 const SERVER_DEFAULT: &str = "server_default";

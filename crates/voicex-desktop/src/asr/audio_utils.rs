@@ -22,8 +22,8 @@ pub(crate) async fn load_pcm16_mono_16k(path: &Path) -> Result<Vec<u8>, AsrError
     Ok(pcm)
 }
 
-pub use super::pcm::{resample_to_16k, resample_to_24k, resample_to_8k};
 pub(super) use super::pcm::resampled_pcm16;
+pub use super::pcm::{resample_to_8k, resample_to_16k, resample_to_24k};
 
 pub use super::pcm::downmix_to_mono;
 

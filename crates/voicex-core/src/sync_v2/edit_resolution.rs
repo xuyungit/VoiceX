@@ -2,7 +2,7 @@
 //! a separate recoverable branch in both desktop hosts.
 use crate::{storage::StorageError, sync_v2::store::on_local_edit_applied_with_parents_tx};
 use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use voicex_sync_protocol::EditKind;
 
 pub fn resolve_edit_conflict_with_parents_in(

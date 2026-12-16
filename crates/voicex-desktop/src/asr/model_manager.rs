@@ -1,9 +1,9 @@
 //! Shared local ASR model lifecycle. Each engine owns an independent service,
 //! state lock, download job and inference leases. Only the updater gate is shared.
-use super::model_install::{write_json, Installation};
+use super::model_install::{Installation, write_json};
 use super::model_state::ModelState;
-use super::model_storage::{available_space, prepare_download, remove_directory, ModelFiles};
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use super::model_storage::{ModelFiles, available_space, prepare_download, remove_directory};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::HashMap,
     fs,

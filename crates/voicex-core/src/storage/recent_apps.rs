@@ -1,5 +1,5 @@
 //! Local-only target list shared by the two desktop hosts.
-use super::{get_user_config_value_in, set_user_config_value_in, StorageError};
+use super::{StorageError, get_user_config_value_in, set_user_config_value_in};
 use chrono::DateTime;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};

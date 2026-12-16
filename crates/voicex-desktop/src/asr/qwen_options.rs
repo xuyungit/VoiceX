@@ -1,6 +1,6 @@
 //! Shared DashScope regional hosts and transcription options.
 use super::AsrError;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub(super) fn qwen_endpoint(raw_url: &str) -> Result<reqwest::Url, AsrError> {
     let url = reqwest::Url::parse(raw_url.trim())

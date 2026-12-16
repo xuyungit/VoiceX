@@ -12,23 +12,23 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use voicex_core::llm::dictation::{build_llm_config_for_key, LLM_PROVIDER_FOLLOW};
-use voicex_core::llm::{correction_timeout_for_text, validate_llm_provider_key, LLMConfig};
+use voicex_core::llm::dictation::{LLM_PROVIDER_FOLLOW, build_llm_config_for_key};
+use voicex_core::llm::{LLMConfig, correction_timeout_for_text, validate_llm_provider_key};
 use voicex_core::settings::AppSettings;
 
 use super::aliyun::{self, AliyunConfig};
 use super::azure::{self, AzureConfig};
 use super::edge;
 use super::llm_stage::{
-    fill_translate_prompt, run_llm_stage_attempt, wait_before_retry, LlmStageError,
+    LlmStageError, fill_translate_prompt, run_llm_stage_attempt, wait_before_retry,
 };
 use super::mimo::{self, MimoConfig};
 use super::voice::{
-    provider_voice_slot, voice_request, PROVIDER_ALIYUN, PROVIDER_AZURE, PROVIDER_DEEPSEEK,
-    PROVIDER_EDGE, PROVIDER_MIMO, PROVIDER_VOLCENGINE,
+    PROVIDER_ALIYUN, PROVIDER_AZURE, PROVIDER_DEEPSEEK, PROVIDER_EDGE, PROVIDER_MIMO,
+    PROVIDER_VOLCENGINE, provider_voice_slot, voice_request,
 };
 use super::volcengine::{self, VolcengineConfig};
-use super::{split_for_backend, CancelToken, SessionSlot, TtsRequest};
+use super::{CancelToken, SessionSlot, TtsRequest, split_for_backend};
 
 const LLM_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
 const MAX_LLM_RETRY_DELAY: Duration = Duration::from_secs(60);
@@ -876,9 +876,10 @@ mod tests {
             new.voice.as_deref(),
             Some("multi_female_tuanzi_v3_uranus_bigtts")
         );
-        assert!(!v3
-            .tts_translate_voice_overrides
-            .contains_key(&crate::tts::voice::translate_voice_key(&v3)));
+        assert!(
+            !v3.tts_translate_voice_overrides
+                .contains_key(&crate::tts::voice::translate_voice_key(&v3))
+        );
         let saved_v2 = serde_json::from_value(serde_json::json!({
             "ttsProviderType": "volcengine", "volcTtsModel": "seed-tts-2.0",
             "volcTtsSpeaker": "custom-v2", "volcTtsResourceId": "seed-icl-2.0",
@@ -919,12 +920,16 @@ mod tests {
         settings.llm_openai_api_key = "sk-test".to_string();
         settings.llm_openai_model = "gpt-default".to_string();
 
-        assert!(resolve_llm_stage(&settings, &LlmMode::Off)
-            .unwrap()
-            .is_none());
-        assert!(resolve_llm_stage(&settings, &LlmMode::FromSettings)
-            .unwrap()
-            .is_none());
+        assert!(
+            resolve_llm_stage(&settings, &LlmMode::Off)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            resolve_llm_stage(&settings, &LlmMode::FromSettings)
+                .unwrap()
+                .is_none()
+        );
 
         let (config, _) = resolve_llm_stage(
             &settings,

@@ -1,13 +1,13 @@
 //! Cancellable history reads, isolated from the connection used by dictation.
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::{Connection, OpenFlags};
 use tokio::sync::Mutex;
 
-use super::{count_history_in, search_history_in};
 use super::{HistoryRecord, HistoryRecordType, StorageError};
+use super::{count_history_in, search_history_in};
 
 const SUPERSEDED: &str = "History search superseded";
 

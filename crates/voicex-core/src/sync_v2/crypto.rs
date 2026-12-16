@@ -3,8 +3,8 @@
 //! - HKDF-SHA256 domain-separated DEK & key-verification tag derivation
 //! - XChaCha20-Poly1305 AEAD envelope encryption with canonical length-prefixed AAD
 
-use base64::engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD as BASE64_URL};
 use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD as BASE64_URL};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
@@ -12,7 +12,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
-use voicex_sync_protocol::{aad_rev_or_op_id, build_envelope_aad, SyncDomain};
+use voicex_sync_protocol::{SyncDomain, aad_rev_or_op_id, build_envelope_aad};
 
 const MASTER_KEY_LEN: usize = 32;
 const CHECKSUM_LEN: usize = 2;
@@ -361,7 +361,7 @@ fn base32_decode(input: &str) -> Result<Vec<u8>, CryptoError> {
                 return Err(CryptoError::InvalidEncoding(format!(
                     "unexpected character '{}'",
                     ch as char
-                )))
+                )));
             }
         };
         buffer = (buffer << 5) | val;

@@ -1,11 +1,11 @@
 //! One Qwen short-audio request for files and in-memory captures.
 use super::{
-    models::{qwen_audio_protocol, QwenAudioProtocol},
-    qwen_options::{build_instant_vocabulary, language_hints, qwen_endpoint, qwen_host},
     AsrError,
+    models::{QwenAudioProtocol, qwen_audio_protocol},
+    qwen_options::{build_instant_vocabulary, language_hints, qwen_endpoint, qwen_host},
 };
-use base64::{engine::general_purpose::STANDARD, Engine};
-use serde_json::{json, Value};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
 const QWEN_MAX_BATCH_INPUT_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Default)]

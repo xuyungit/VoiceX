@@ -379,20 +379,22 @@ fn classify_message(
         return (AsrFailureKind::EmptyResult, false);
     }
 
-    if (lower.contains("audio duration") && lower.contains("exceeds")) || contains_any(
-        lower,
-        &[
-            "payload too large",
-            "request entity too large",
-            "accepts up to 10 mb",
-            "chunk_size_exceeded",
-            "session_time_limit_exceeded",
-            "output ceiling",
-            "audio is too long",
-            "duration limit",
-            "exceeds maximum",
-        ],
-    ) {
+    if (lower.contains("audio duration") && lower.contains("exceeds"))
+        || contains_any(
+            lower,
+            &[
+                "payload too large",
+                "request entity too large",
+                "accepts up to 10 mb",
+                "chunk_size_exceeded",
+                "session_time_limit_exceeded",
+                "output ceiling",
+                "audio is too long",
+                "duration limit",
+                "exceeds maximum",
+            ],
+        )
+    {
         return (AsrFailureKind::AudioLimitExceeded, false);
     }
 
@@ -790,8 +792,10 @@ pub fn decode_server_response(payload: &[u8]) -> Option<AsrEvent> {
     fn definite_prefix_len(text: &str, utterances: &[Utterance]) -> usize {
         let mut end = 0;
         for utterance in utterances {
-            let (true, Some(piece)) = (utterance.definite.unwrap_or(false), utterance.text.as_deref())
-            else {
+            let (true, Some(piece)) = (
+                utterance.definite.unwrap_or(false),
+                utterance.text.as_deref(),
+            ) else {
                 break;
             };
             let rest = &text[end..];
@@ -900,7 +904,7 @@ pub fn parse_message_type(header: &[u8]) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_server_response, AsrEvent};
+    use super::{AsrEvent, decode_server_response};
 
     #[test]
     fn interim_parts_keep_the_committed_boundary_through_trimming() {
@@ -1031,7 +1035,7 @@ mod tests {
 
     use std::io::Write;
 
-    use flate2::{write::GzEncoder, Compression};
+    use flate2::{Compression, write::GzEncoder};
 
     use super::*;
 

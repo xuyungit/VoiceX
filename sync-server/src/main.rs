@@ -1,6 +1,6 @@
+use axum::Router;
 use axum::extract::ConnectInfo;
 use axum::http::Request;
-use axum::Router;
 use clap::{Args, Parser, Subcommand};
 use std::fs;
 use std::net::SocketAddr;
@@ -9,11 +9,14 @@ use tracing::{debug, info, warn};
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{EnvFilter, Registry};
-use voicex_sync_server::api::{build_app, AppState};
+use voicex_sync_server::api::{AppState, build_app};
 use voicex_sync_server::db;
 
 #[derive(Parser, Debug)]
-#[command(name = "voicex-sync-server", about = "VoiceX Sync v2 server and admin CLI")]
+#[command(
+    name = "voicex-sync-server",
+    about = "VoiceX Sync v2 server and admin CLI"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -108,7 +111,13 @@ async fn main() -> Result<(), anyhow::Error> {
     let cli = Cli::parse();
     match cli.command {
         Some(Command::Serve(args)) => {
-            run_server(&args.addr, &args.db, &args.log_dir, args.trust_proxy_headers).await
+            run_server(
+                &args.addr,
+                &args.db,
+                &args.log_dir,
+                args.trust_proxy_headers,
+            )
+            .await
         }
         None => run_server(&cli.addr, &cli.db, &cli.log_dir, cli.trust_proxy_headers).await,
         Some(Command::Admin { action }) => run_admin(action).await,

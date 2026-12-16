@@ -136,7 +136,7 @@ fn read_platform() -> Result<String, ClipboardTextError> {
 /// slip a password past the check.
 #[cfg(target_os = "windows")]
 fn read_platform() -> Result<String, ClipboardTextError> {
-    use crate::win_clipboard::{registered_format, OpenClipboardGuard};
+    use crate::win_clipboard::{OpenClipboardGuard, registered_format};
 
     let concealed_format = registered_format(CONCEALED_FORMAT);
     let clipboard =
@@ -170,7 +170,7 @@ fn read_platform() -> Result<String, ClipboardTextError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{classify, ClipboardTextError};
+    use super::{ClipboardTextError, classify};
 
     #[test]
     fn plain_text_is_read_as_is() {

@@ -6,7 +6,7 @@ use super::store::{
     build_local_daily_month_shard_in, build_local_totals_shard_in,
 };
 use crate::storage::StorageError;
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use std::collections::BTreeMap;
 
 pub(super) fn reconcile(

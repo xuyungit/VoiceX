@@ -1,7 +1,7 @@
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
 use crate::input_host::MainThread;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -270,13 +270,13 @@ pub fn match_text_injection_override<'a>(
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{detect_foreground_pid, frontmost_application};
-#[cfg(target_os="macos")]
 pub use macos::frontmost_pid;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::{detect_foreground_pid, frontmost_application};
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use super::{process_name_from_path, MainThread, ForegroundAppInfo};
+    use super::{ForegroundAppInfo, MainThread, process_name_from_path};
     use crate::mac_main_thread;
     use objc2::rc::Retained;
     use objc2_app_kit::{NSRunningApplication, NSWorkspace};
@@ -380,27 +380,27 @@ mod windows {
 
     use windows_sys::Win32::{
         Foundation::{
-            CloseHandle, APPMODEL_ERROR_NO_APPLICATION, APPMODEL_ERROR_NO_PACKAGE, BOOL,
+            APPMODEL_ERROR_NO_APPLICATION, APPMODEL_ERROR_NO_PACKAGE, BOOL, CloseHandle,
             ERROR_SUCCESS, HANDLE, HWND, LPARAM,
         },
         Storage::Packaging::Appx::{
-            GetApplicationUserModelId, APPLICATION_USER_MODEL_ID_MAX_LENGTH,
+            APPLICATION_USER_MODEL_ID_MAX_LENGTH, GetApplicationUserModelId,
         },
         System::Threading::{
-            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-            PROCESS_QUERY_LIMITED_INFORMATION,
+            OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+            QueryFullProcessImageNameW,
         },
-        UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK},
+        UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook},
         UI::WindowsAndMessaging::{
-            DispatchMessageW, EnumChildWindows, GetClassNameW, GetForegroundWindow,
-            GetGUIThreadInfo, GetMessageW, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
-            SetForegroundWindow, TranslateMessage, EVENT_SYSTEM_FOREGROUND, GUITHREADINFO, MSG,
-            WINEVENT_OUTOFCONTEXT,
+            DispatchMessageW, EVENT_SYSTEM_FOREGROUND, EnumChildWindows, GUITHREADINFO,
+            GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetMessageW,
+            GetWindowThreadProcessId, IsWindow, IsWindowVisible, MSG, SetForegroundWindow,
+            TranslateMessage, WINEVENT_OUTOFCONTEXT,
         },
     };
 
     use crate::foreground_app::{
-        is_tray_host_window_class, packaged_app_id, process_name_from_path, ForegroundAppInfo,
+        ForegroundAppInfo, is_tray_host_window_class, packaged_app_id, process_name_from_path,
     };
 
     /// The last foreground window the user could have been working in, as an
@@ -672,8 +672,8 @@ mod windows {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_clipboard_bridge_target, match_text_injection_override, ForegroundAppInfo,
-        TextInjectionAppOverride, APP_USER_MODEL_ID_MATCH,
+        APP_USER_MODEL_ID_MATCH, ForegroundAppInfo, TextInjectionAppOverride,
+        is_clipboard_bridge_target, match_text_injection_override,
     };
 
     fn sample_macos_app() -> ForegroundAppInfo {

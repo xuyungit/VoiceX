@@ -42,7 +42,7 @@ pub fn windows_session_protocol() -> Option<u16> {
     Some(protocol)
 }
 
-#[cfg(any(target_os = "windows", test,feature="test-support"))]
+#[cfg(any(target_os = "windows", test, feature = "test-support"))]
 pub fn windows_input_buffer_size(
     sample_rate: u32,
     session_protocol: Option<u16>,

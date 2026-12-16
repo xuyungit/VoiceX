@@ -17,16 +17,16 @@ use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardTypeString};
 #[cfg(target_os = "macos")]
 use objc2_foundation::NSString;
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-use rdev::{simulate, EventType, Key};
+use rdev::{EventType, Key, simulate};
 use std::thread;
 use std::time::Duration;
 
+use super::InjectionGuard;
 use super::receipt::DispatchTracker;
 #[cfg(target_os = "windows")]
 use super::windows_paste;
-use super::InjectionGuard;
 #[cfg(target_os = "macos")]
-use crate::mac_pasteboard::{write_if_unchanged, PasteboardSnapshot};
+use crate::mac_pasteboard::{PasteboardSnapshot, write_if_unchanged};
 
 /// Windows, remote sessions and typing after a refused paste use this limit.
 /// Local macOS dictation in typing mode can send longer text in Unicode events.
@@ -1277,7 +1277,7 @@ impl TextInjector {
         text: &str,
     ) -> Result<(u32, Option<crate::win_clipboard::ClipboardSnapshot>), InjectorError> {
         use crate::win_clipboard::{
-            registered_format, sequence_number, ClipboardSnapshot, OpenClipboardGuard,
+            ClipboardSnapshot, OpenClipboardGuard, registered_format, sequence_number,
         };
         let before = sequence_number();
         let clipboard = OpenClipboardGuard::open_for_write(Duration::from_millis(500))
@@ -1415,7 +1415,9 @@ impl TextInjector {
                 },
             )?;
             if !last_snap.is_some_and(|snap| snap.is_target(return_pid, self_pid)) {
-                log::warn!("Focus round-trip: target reactivation was not confirmed (request={reactivation:?}, last_focus={last_snap:?})");
+                log::warn!(
+                    "Focus round-trip: target reactivation was not confirmed (request={reactivation:?}, last_focus={last_snap:?})"
+                );
                 if let Some(snap) = last_snap.filter(|s| s.is_other_app(return_pid, self_pid)) {
                     skipped_other_app = Some(snap.frontmost_pid);
                 }
@@ -2029,8 +2031,8 @@ mod tests {
         use super::*;
         #[cfg(feature = "integration-tests")]
         use std::sync::{
-            atomic::{AtomicBool, Ordering},
             Arc,
+            atomic::{AtomicBool, Ordering},
         };
 
         const VOICEX: u32 = 11;

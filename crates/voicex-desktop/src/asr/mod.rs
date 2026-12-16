@@ -75,7 +75,7 @@ mod websocket_json;
 
 pub use client::AsrClient;
 pub use cohere_client::CohereTranscriptionClient;
-pub use coli_client::{resolve_coli_command, ColiAsrClient, ColiRefinementMode};
+pub use coli_client::{ColiAsrClient, ColiRefinementMode, resolve_coli_command};
 pub use config::{AsrConfig, AsrPipelineMode, AsrProviderType};
 pub use deepseek_client::DeepSeekTranscriptionClient;
 pub use elevenlabs_client::ElevenLabsTranscriptionClient;
@@ -96,12 +96,12 @@ pub use stepaudio_client::StepAudioTranscriptionClient;
 pub use transcribe_local_client::TranscribeLocalAsrClient;
 pub use transcription::{transcribe_audio_path_detailed, transcribe_with_history};
 
-pub use coli_client::{is_ffmpeg_available, probe_coli_status, ColiAsrStatus};
+pub use coli_client::{ColiAsrStatus, is_ffmpeg_available, probe_coli_status};
 pub use config::{
     AsrProviderCapabilities, ElevenLabsRecognitionMode, PostRecordingBatchRefineMode,
     QwenRecognitionMode,
 };
-pub use protocol::{is_empty_asr_result_message, AsrFailureKind};
+pub use protocol::{AsrFailureKind, is_empty_asr_result_message};
 pub use transcription::AsrTranscriptionOutcome;
 
 const RESOURCE_ROOT: &str = env!("CARGO_MANIFEST_DIR");

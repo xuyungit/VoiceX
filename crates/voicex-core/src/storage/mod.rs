@@ -3,7 +3,7 @@
 use crate::settings::AppSettings;
 use crate::sync_v2::knowledge::KnowledgeFields;
 use chrono::{DateTime, Duration, Local, Utc};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -11,7 +11,7 @@ use uuid::Uuid;
 pub(crate) mod audio_delete;
 mod history_query;
 use history_query::count_history_in;
-pub use history_query::{search_history_in, HistoryRecordType};
+pub use history_query::{HistoryRecordType, search_history_in};
 pub mod edits;
 #[cfg(feature = "history-search")]
 pub mod history_search;
@@ -910,7 +910,7 @@ pub(crate) fn check_recording_path(root: &Path, path: &str) -> Result<(), Storag
     for item in [root, file] {
         match item.symlink_metadata() {
             Ok(m) if is_link(&m) => {
-                return Err(StorageError::InvalidInput("Linked recording path".into()))
+                return Err(StorageError::InvalidInput("Linked recording path".into()));
             }
             Ok(_) => {}
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}

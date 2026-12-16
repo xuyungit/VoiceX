@@ -1,7 +1,7 @@
 //! Platform-independent decisions for the Windows selection reader.
 
 use super::SelectionError;
-use crate::win_clipboard::{same_revision, ClipboardTarget};
+use crate::win_clipboard::{ClipboardTarget, same_revision};
 
 pub(super) fn check_copy_target(
     target: ClipboardTarget,

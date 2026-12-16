@@ -9,18 +9,18 @@ use core_foundation::base::{
 };
 use core_foundation::number::CFNumber;
 use core_foundation::runloop::{
-    kCFRunLoopDefaultMode, CFRunLoopAddSource, CFRunLoopGetCurrent, CFRunLoopRemoveSource,
-    CFRunLoopRunInMode, CFRunLoopSourceRef,
+    CFRunLoopAddSource, CFRunLoopGetCurrent, CFRunLoopRemoveSource, CFRunLoopRunInMode,
+    CFRunLoopSourceRef, kCFRunLoopDefaultMode,
 };
 use core_foundation::string::{CFString, CFStringGetCharacters, CFStringRef};
 use objc2::rc::autoreleasepool;
 
 use super::window::ReadWindow;
-use super::{EventSignal, OwnedSnapshot, ReadError, DESTROYED, FOCUS_CHANGED, TEXT_CHANGED};
+use super::{DESTROYED, EventSignal, FOCUS_CHANGED, OwnedSnapshot, ReadError, TEXT_CHANGED};
 
 use crate::mac_ax::{
-    secure_event_input_enabled, AXUIElementRef as ElementRef, Attribute, Element, AX_DISABLED,
-    AX_NO_VALUE, AX_SUCCESS,
+    AX_DISABLED, AX_NO_VALUE, AX_SUCCESS, AXUIElementRef as ElementRef, Attribute, Element,
+    secure_event_input_enabled,
 };
 type ObserverRef = *const c_void;
 const AX_VALUE_CF_RANGE: u32 = 4;
@@ -966,7 +966,7 @@ fn read_composition(
             return Ok(merge_composition(
                 composition_state(element, CompositionReader::NativeRange)?,
                 composition_state(element, CompositionReader::WebMarkers)?,
-            ))
+            ));
         }
         CompositionReader::Unknown => return Ok(super::CompositionState::Unknown),
     };

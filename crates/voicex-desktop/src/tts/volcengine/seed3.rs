@@ -6,7 +6,7 @@ use reqwest::{Client, RequestBuilder, Url};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{first_line, Event, VolcengineConfig};
+use super::{Event, VolcengineConfig, first_line};
 
 use crate::tts::seed_model::V3_ID as MODEL_ID;
 

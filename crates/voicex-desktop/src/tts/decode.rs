@@ -10,13 +10,13 @@
 //! `recv`.
 
 use std::io::{self, Read, Seek, SeekFrom};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
-use symphonia::core::codecs::{audio::AudioDecoderOptions, CodecParameters};
+use symphonia::core::codecs::{CodecParameters, audio::AudioDecoderOptions};
 use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::{probe::Hint, FormatOptions, TrackType};
+use symphonia::core::formats::{FormatOptions, TrackType, probe::Hint};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 
@@ -229,7 +229,7 @@ pub fn decode_mp3_stream(
             // The producer closed the channel: a clean end of stream.
             Ok(None) => break,
             Err(SymphoniaError::IoError(err)) if err.kind() == io::ErrorKind::UnexpectedEof => {
-                break
+                break;
             }
             Err(SymphoniaError::ResetRequired) => break,
             Err(err) => return Err(DecodeError::Decode(err.to_string())),
@@ -247,7 +247,7 @@ pub fn decode_mp3_stream(
                 continue;
             }
             Err(SymphoniaError::IoError(err)) if err.kind() == io::ErrorKind::UnexpectedEof => {
-                break
+                break;
             }
             Err(err) => return Err(DecodeError::Decode(err.to_string())),
         };

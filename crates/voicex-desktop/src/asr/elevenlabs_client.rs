@@ -4,7 +4,7 @@ use std::path::Path;
 use reqwest::multipart::Form;
 use serde::Deserialize;
 
-use super::audio_upload::{read_audio_file, MultipartUpload};
+use super::audio_upload::{MultipartUpload, read_audio_file};
 use super::{AsrConfig, AsrError};
 
 const ELEVENLABS_TRANSCRIPTIONS_URL: &str = "https://api.elevenlabs.io/v1/speech-to-text";
@@ -207,7 +207,7 @@ fn format_elevenlabs_error(status: u16, body: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{cleaned_elevenlabs_keyterms, format_elevenlabs_error, ELEVENLABS_MAX_KEYTERMS};
+    use super::{ELEVENLABS_MAX_KEYTERMS, cleaned_elevenlabs_keyterms, format_elevenlabs_error};
 
     #[test]
     fn keyterms_are_trimmed_deduped_and_filtered() {

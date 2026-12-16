@@ -33,7 +33,7 @@ pub mod piece;
 pub mod read_session;
 pub mod reading;
 pub mod render;
-pub use voicex_core::settings::{seed_model, Detail};
+pub use voicex_core::settings::{Detail, seed_model};
 
 pub mod text_stage;
 use crate::runtime;
@@ -126,7 +126,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_broken_body_is_retried_only_before_audio_is_delivered() {
-        use futures_util::{stream, StreamExt};
+        use futures_util::{StreamExt, stream};
 
         for (emitted, attempts) in [(false, 3), (true, 1)] {
             let token = SessionSlot::default().claim();

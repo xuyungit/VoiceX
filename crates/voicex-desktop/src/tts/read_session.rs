@@ -2,12 +2,12 @@
 //! A host schedules it off the UI thread. The session stays claimed from
 //! selection through staging until the backend hands it back.
 use super::{
+    AppSettings, CancelToken, TtsBackend, TtsCounters, TtsError, TtsRequest,
     clipboard_text::{self, ClipboardTextError},
     log_event,
     reading::{
-        caption_piece_limit, falls_back_to_clipboard, LlmStageError, ReadKind, ReadingSource,
+        LlmStageError, ReadKind, ReadingSource, caption_piece_limit, falls_back_to_clipboard,
     },
-    AppSettings, CancelToken, TtsBackend, TtsCounters, TtsError, TtsRequest,
 };
 use crate::input_host::MainThread;
 use crate::selection::{SelectionError, SelectionOutcome, SelectionRequest, SelectionTarget};
@@ -465,9 +465,11 @@ mod tests {
             resolve(Err(SelectionError::CopyTimeout), true, || Ok("乙".into())).unwrap(),
             (ReadingSource::Clipboard, "乙".into())
         );
-        assert!(resolve(Err(SelectionError::NoSelection), true, || Err(
-            ClipboardTextError::Concealed
-        ))
-        .is_err());
+        assert!(
+            resolve(Err(SelectionError::NoSelection), true, || Err(
+                ClipboardTextError::Concealed
+            ))
+            .is_err()
+        );
     }
 }

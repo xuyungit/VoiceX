@@ -5,7 +5,7 @@ mod mac_pac;
 mod proxy;
 mod websocket;
 
-pub(crate) use websocket::{connect_async, WsStream};
+pub(crate) use websocket::{WsStream, connect_async};
 
 pub fn with_rustls(client: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     if rustls::crypto::CryptoProvider::get_default().is_none() {

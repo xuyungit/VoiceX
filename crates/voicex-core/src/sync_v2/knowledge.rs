@@ -1,10 +1,10 @@
 //! Encrypted per-item edits. Parents identify exactly the values a writer saw.
 //! Keep the parent edges even when a child arrives before its parent.
-use crate::settings::{is_builtin_prompt as is_default, DEFAULT_PROMPTS};
 use crate::settings::{AppSettings, ReplacementRule};
+use crate::settings::{DEFAULT_PROMPTS, is_builtin_prompt as is_default};
 use crate::storage::{self, StorageError};
 use crate::sync_v2::store::active_space_in;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use voicex_sync_protocol::SyncDomain;

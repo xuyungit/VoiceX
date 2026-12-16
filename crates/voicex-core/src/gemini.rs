@@ -469,22 +469,26 @@ mod tests {
             assert!(validate_thinking_config(model, &level("LOW")).is_err());
         }
         assert!(validate_thinking_config("gemini-3.8-flash", &level("NONE")).is_err());
-        assert!(validate_thinking_config(
-            "gemini-3.8-flash",
-            &ThinkingConfig {
-                thinking_budget: Some(0),
-                ..Default::default()
-            }
-        )
-        .is_err());
-        assert!(validate_thinking_config(
-            "gemini-2.5-flash",
-            &ThinkingConfig {
-                thinking_level: Some("LOW".into()),
-                thinking_budget: Some(0)
-            }
-        )
-        .is_err());
+        assert!(
+            validate_thinking_config(
+                "gemini-3.8-flash",
+                &ThinkingConfig {
+                    thinking_budget: Some(0),
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            validate_thinking_config(
+                "gemini-2.5-flash",
+                &ThinkingConfig {
+                    thinking_level: Some("LOW".into()),
+                    thinking_budget: Some(0)
+                }
+            )
+            .is_err()
+        );
         assert!(validate_thinking_config("gemini-4-flash", &ThinkingConfig::default()).is_ok());
     }
 

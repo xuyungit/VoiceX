@@ -1,5 +1,5 @@
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{Duration as ChronoDuration, Utc};
 use rand::RngCore;
 use serde::Serialize;
@@ -11,10 +11,10 @@ use std::time::Duration;
 use thiserror::Error;
 use uuid::Uuid;
 use voicex_sync_protocol::{
-    error_codes, parse_stats_object_id, AccountInfoResponse, DeviceInfo, DeviceUpdateRequest,
-    EnvelopeItem, EnvelopeResult, EnvelopeStatus, NotifyEvent, PairRedeemRequest,
-    PairRedeemResponse, PullEnvelopesResponse, PushEnvelopesRequest, PushEnvelopesResponse,
-    SyncDomain, DEFAULT_PULL_LIMIT, MAX_PULL_LIMIT, MAX_PUSH_BATCH_LEN,
+    AccountInfoResponse, DEFAULT_PULL_LIMIT, DeviceInfo, DeviceUpdateRequest, EnvelopeItem,
+    EnvelopeResult, EnvelopeStatus, MAX_PULL_LIMIT, MAX_PUSH_BATCH_LEN, NotifyEvent,
+    PairRedeemRequest, PairRedeemResponse, PullEnvelopesResponse, PushEnvelopesRequest,
+    PushEnvelopesResponse, SyncDomain, error_codes, parse_stats_object_id,
 };
 
 pub const DEFAULT_STORAGE_QUOTA_BYTES: i64 = 512 * 1024 * 1024;
@@ -137,8 +137,12 @@ pub async fn open_pool(db_path: &str) -> Result<SqlitePool, sqlx::Error> {
 }
 
 pub async fn init_db(db: &SqlitePool) -> Result<(), sqlx::Error> {
-    sqlx::query("PRAGMA journal_mode = WAL;").execute(db).await?;
-    sqlx::query("PRAGMA busy_timeout = 5000;").execute(db).await?;
+    sqlx::query("PRAGMA journal_mode = WAL;")
+        .execute(db)
+        .await?;
+    sqlx::query("PRAGMA busy_timeout = 5000;")
+        .execute(db)
+        .await?;
     sqlx::query("PRAGMA foreign_keys = ON;").execute(db).await?;
 
     sqlx::query(
@@ -324,12 +328,11 @@ pub async fn create_pairing_code(
     account_id: &str,
     ttl_minutes: i64,
 ) -> Result<CreatedPairingCode, DbApiError> {
-    let exists: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM accounts WHERE account_id = ?1 AND disabled_at IS NULL",
-    )
-    .bind(account_id)
-    .fetch_optional(db)
-    .await?;
+    let exists: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM accounts WHERE account_id = ?1 AND disabled_at IS NULL")
+            .bind(account_id)
+            .fetch_optional(db)
+            .await?;
     if exists.is_none() {
         return Err(DbApiError::BadRequest(format!(
             "account not found or disabled: {account_id}"
@@ -358,7 +361,10 @@ pub async fn create_pairing_code(
     })
 }
 
-pub async fn list_devices(db: &SqlitePool, account_id: &str) -> Result<Vec<DeviceInfo>, DbApiError> {
+pub async fn list_devices(
+    db: &SqlitePool,
+    account_id: &str,
+) -> Result<Vec<DeviceInfo>, DbApiError> {
     let rows = sqlx::query(
         "SELECT device_id, device_name, platform, app_version,
                 allow_stats, allow_history, allow_edits, last_seen_at, revoked_at,
@@ -674,13 +680,11 @@ pub async fn get_account_info(
     server_id: &str,
     account_id: &str,
 ) -> Result<AccountInfoResponse, DbApiError> {
-    let row = sqlx::query(
-        "SELECT next_seq, key_check_tag FROM accounts WHERE account_id = ?1",
-    )
-    .bind(account_id)
-    .fetch_optional(db)
-    .await?
-    .ok_or(DbApiError::Unauthorized)?;
+    let row = sqlx::query("SELECT next_seq, key_check_tag FROM accounts WHERE account_id = ?1")
+        .bind(account_id)
+        .fetch_optional(db)
+        .await?
+        .ok_or(DbApiError::Unauthorized)?;
 
     let latest_seq: i64 = row.get(0);
     let key_check_tag: Option<String> = row.get(1);
@@ -708,19 +712,25 @@ pub async fn update_device(
     }
     let name = req.device_name.trim();
     if name.is_empty() {
-        return Err(DbApiError::BadRequest("deviceName must not be empty".into()));
+        return Err(DbApiError::BadRequest(
+            "deviceName must not be empty".into(),
+        ));
     }
     let now = Utc::now().to_rfc3339();
     let allow_edits = req.allow_history && req.allow_edits;
 
     let mut tx = db.begin().await?;
-    if let Some(tag) = req.key_check_tag.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let existing_tag: Option<String> = sqlx::query_scalar(
-            "SELECT key_check_tag FROM accounts WHERE account_id = ?1",
-        )
-        .bind(&auth.account_id)
-        .fetch_one(&mut *tx)
-        .await?;
+    if let Some(tag) = req
+        .key_check_tag
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let existing_tag: Option<String> =
+            sqlx::query_scalar("SELECT key_check_tag FROM accounts WHERE account_id = ?1")
+                .bind(&auth.account_id)
+                .fetch_one(&mut *tx)
+                .await?;
         match existing_tag {
             None => {
                 sqlx::query("UPDATE accounts SET key_check_tag = ?2 WHERE account_id = ?1")
@@ -1079,9 +1089,7 @@ pub async fn pull_envelopes(
     limit: Option<usize>,
 ) -> Result<PullEnvelopesResponse, DbApiError> {
     let since = since.max(0);
-    let page_limit = limit
-        .unwrap_or(DEFAULT_PULL_LIMIT)
-        .clamp(1, MAX_PULL_LIMIT);
+    let page_limit = limit.unwrap_or(DEFAULT_PULL_LIMIT).clamp(1, MAX_PULL_LIMIT);
     let fetch_limit = (page_limit + 1) as i64;
 
     let mut tx = db.begin().await?;
@@ -1126,11 +1134,7 @@ pub async fn pull_envelopes(
     let next_cursor = if has_more {
         items.last().map(|i| i.seq).unwrap_or(since)
     } else {
-        items
-            .last()
-            .map(|i| i.seq)
-            .unwrap_or(since)
-            .max(latest_seq)
+        items.last().map(|i| i.seq).unwrap_or(since).max(latest_seq)
     };
 
     Ok(PullEnvelopesResponse {

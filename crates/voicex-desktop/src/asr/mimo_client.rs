@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use base64::{engine::general_purpose::STANDARD, Engine as _};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 
 use super::audio_upload::{common_mime_type, extension};
@@ -362,7 +362,7 @@ fn normalize_language(language: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{content_to_text, extract_text, normalize_language, MimoAsrResponse};
+    use super::{MimoAsrResponse, content_to_text, extract_text, normalize_language};
 
     #[cfg(feature = "integration-tests")]
     #[tokio::test]

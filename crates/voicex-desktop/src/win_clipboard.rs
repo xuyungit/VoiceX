@@ -6,7 +6,7 @@ mod formats;
 #[path = "win_clipboard/native.rs"]
 mod native;
 
-use formats::{plan_formats, FormatPlan};
+use formats::{FormatPlan, plan_formats};
 #[cfg(target_os = "windows")]
 pub(crate) use native::*;
 use std::time::Duration;

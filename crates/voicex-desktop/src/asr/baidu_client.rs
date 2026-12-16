@@ -7,18 +7,18 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::mpsc::Receiver;
 use tokio_tungstenite::tungstenite::{
-    client::IntoClientRequest,
-    http::{header::AUTHORIZATION, HeaderValue},
-    protocol::frame::coding::CloseCode,
     Message,
+    client::IntoClientRequest,
+    http::{HeaderValue, header::AUTHORIZATION},
+    protocol::frame::coding::CloseCode,
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::network::{connect_async, WsStream};
+use crate::network::{WsStream, connect_async};
 
 use super::{
-    audio_utils::{downmix_to_mono, resample_to_16k},
     AsrError, AsrEvent, AsrPhase,
+    audio_utils::{downmix_to_mono, resample_to_16k},
 };
 
 const WS_ENDPOINT: &str = "wss://aip.baidubce.com/ws/2.0/speech/publiccloudspeech/v1/asr";
@@ -126,7 +126,8 @@ async fn exchange(
                 "type": "START",
                 "data": { "model": model(), "format": "pcm", "sample": SAMPLE_RATE },
             })
-            .to_string().into(),
+            .to_string()
+            .into(),
         ),
         AsrPhase::Handshake,
     )
@@ -356,7 +357,8 @@ mod tests {
                 json!({
                     "type": "MID_TEXT", "err_no": 0, "result": "北京天"
                 })
-                .to_string().into(),
+                .to_string()
+                .into(),
             ))
             .await
             .unwrap();
@@ -375,7 +377,8 @@ mod tests {
                     json!({
                         "type": kind, "err_no": 0, "result": text
                     })
-                    .to_string().into(),
+                    .to_string()
+                    .into(),
                 ))
                 .await
                 .unwrap();
@@ -427,7 +430,9 @@ mod tests {
                     let frame = json!({
                         "err_no": -3004, "type": "FIN_TEXT", "err_msg": "auth failed", "sn": KEY,
                     });
-                    ws.send(Message::Text(frame.to_string().into())).await.unwrap();
+                    ws.send(Message::Text(frame.to_string().into()))
+                        .await
+                        .unwrap();
                 }
                 ws.close(None).await.unwrap();
             };

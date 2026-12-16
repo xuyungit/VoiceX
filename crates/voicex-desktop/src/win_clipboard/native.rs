@@ -5,14 +5,14 @@
 //! everyone else, so [`OpenClipboard`] is held only as long as a scope needs
 //! it and opening retries briefly instead of failing on the first refusal.
 
-use super::{formats::cf, ClipboardSnapshot, ClipboardTarget, CF_UNICODETEXT};
+use super::{CF_UNICODETEXT, ClipboardSnapshot, ClipboardTarget, formats::cf};
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    GetLastError, GlobalFree, SetLastError, HANDLE, HGLOBAL, HWND,
+    GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND, SetLastError,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     DeleteEnhMetaFile, GetEnhMetaFileBits, SetEnhMetaFileBits,
@@ -23,11 +23,11 @@ use windows_sys::Win32::System::DataExchange::{
     IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{
-    GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-    MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_CONTROL,
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW,
+    SendInput, VIRTUAL_KEY, VK_CONTROL,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HWND_MESSAGE};
 
@@ -290,7 +290,7 @@ fn window_pid(window: HWND) -> Option<u32> {
 impl ClipboardTarget {
     pub(crate) fn current() -> Option<Self> {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetForegroundWindow, GetGUIThreadInfo, GUITHREADINFO,
+            GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo,
         };
         let mut info = GUITHREADINFO {
             cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
@@ -363,7 +363,9 @@ impl ClipboardShortcut {
                 let released =
                     unsafe { SendInput(pending, release.as_ptr(), size_of::<INPUT>() as i32) };
                 if released != pending {
-                    log::warn!("SendInput released {released} of {pending} pending clipboard shortcut keys");
+                    log::warn!(
+                        "SendInput released {released} of {pending} pending clipboard shortcut keys"
+                    );
                 }
             }
             return Err(format!(

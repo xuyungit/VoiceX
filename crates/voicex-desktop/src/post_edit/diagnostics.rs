@@ -69,7 +69,7 @@ pub struct Snapshot {
 }
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
-#[cfg(any(test,feature="test-support"))]
+#[cfg(any(test, feature = "test-support"))]
 pub static TEST_LOCK: Mutex<()> = Mutex::new(());
 static CURRENT: OnceLock<Mutex<Snapshot>> = OnceLock::new();
 

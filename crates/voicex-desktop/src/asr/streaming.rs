@@ -3,10 +3,10 @@ use tokio::sync::mpsc::Receiver;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    baidu_client, funasr_client::qwen_uses_inference_protocol, tencent_client, AsrClient,
-    AsrConfig, AsrError, AsrEvent, AsrProviderType, ColiAsrClient, ElevenLabsRealtimeClient,
-    FunAsrRealtimeClient, GeminiLiveClient, GoogleSttClient, OpenAIRealtimeClient,
-    QwenRealtimeClient, SonioxClient,
+    AsrClient, AsrConfig, AsrError, AsrEvent, AsrProviderType, ColiAsrClient,
+    ElevenLabsRealtimeClient, FunAsrRealtimeClient, GeminiLiveClient, GoogleSttClient,
+    OpenAIRealtimeClient, QwenRealtimeClient, SonioxClient, baidu_client,
+    funasr_client::qwen_uses_inference_protocol, tencent_client,
 };
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -36,7 +36,7 @@ impl StreamClient {
             Provider::Qwen | Provider::OpenAI | Provider::ElevenLabs | Provider::Coli
                 if config.is_batch() =>
             {
-                return None
+                return None;
             }
             Provider::Qwen if qwen_uses_inference_protocol(&config.qwen_model) => {
                 Self::QwenInference

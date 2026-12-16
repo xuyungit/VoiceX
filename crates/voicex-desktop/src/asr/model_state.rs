@@ -150,9 +150,11 @@ mod tests {
     #[test]
     fn failed_preparation_or_transfer_allows_retry_and_success_wins_a_late_pause() {
         let mut state = ModelState::<u8>::default();
-        assert!(state
-            .begin_download("a", 1, |_| Err("insufficient_space".into()))
-            .is_err());
+        assert!(
+            state
+                .begin_download("a", 1, |_| Err("insufficient_space".into()))
+                .is_err()
+        );
         assert_eq!(state.source, 0);
         state.begin_download("a", 2, |_| Ok(())).unwrap();
         state.finish_download(Err("checksum".into()));

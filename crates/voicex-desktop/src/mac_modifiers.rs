@@ -7,16 +7,16 @@ use std::{
     collections::VecDeque,
     fmt::Write,
     sync::{
-        atomic::{AtomicU64, Ordering},
         Mutex,
+        atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
 
 #[path = "mac_modifier_sample.rs"]
 mod sample;
-use sample::{flags, CGEventSourceKeyState};
-pub use sample::{fn_key_down, ModifierSample, WaitSamples};
+use sample::{CGEventSourceKeyState, flags};
+pub use sample::{ModifierSample, WaitSamples, fn_key_down};
 
 pub fn key_down(key: Key) -> bool {
     rdev::macos_virtual_keycode(key)
@@ -321,8 +321,17 @@ impl WaitSamples {
             "event=modifier_blocked stage={stage} injection_id={id} elapsed_ms={} polls={} changes={} first_flags={:#x} \
              hid_flags={:#010x} hid_modifiers={:?} hid_fn_down={} hid_left_shift={hid_left_shift} hid_right_shift={hid_right_shift} \
              session_flags={:#010x} session_modifiers={:?} session_fn_down={} session_left_shift={session_left_shift} session_right_shift={session_right_shift} {history}",
-            now.duration_since(start).as_millis(), self.polls, self.changes, first.bits(), hid.flags.bits(), hid.held(), hid.fn_down,
-            session.flags.bits(), session.held(), session.fn_down);
+            now.duration_since(start).as_millis(),
+            self.polls,
+            self.changes,
+            first.bits(),
+            hid.flags.bits(),
+            hid.held(),
+            hid.fn_down,
+            session.flags.bits(),
+            session.held(),
+            session.fn_down
+        );
     }
 }
 
@@ -372,9 +381,11 @@ mod tests {
                 session,
                 ..release(seq, now)
             });
-            assert!(history
-                .observe(seq, 0, probe(26, Flags::empty()), now, seq)
-                .is_none());
+            assert!(
+                history
+                    .observe(seq, 0, probe(26, Flags::empty()), now, seq)
+                    .is_none()
+            );
             assert_eq!(history.edges.back().unwrap().status(seq, 0), status);
         }
         let opposite = Edge {
@@ -392,22 +403,30 @@ mod tests {
         assert!(history.observe(1, 0, probe(25, SHIFT), now, 1).is_none());
         // The new press reached the tap but has not yet reached the worker.
         assert!(history.observe(1, 1, probe(151, SHIFT), now, 2).is_none());
-        assert!(history
-            .summary(now, 2, 0, SHIFT)
-            .contains("post=interrupted"));
-        assert!(history
-            .summary(now, 2, 1, SHIFT)
-            .contains("post=listener_gap"));
+        assert!(
+            history
+                .summary(now, 2, 0, SHIFT)
+                .contains("post=interrupted")
+        );
+        assert!(
+            history
+                .summary(now, 2, 1, SHIFT)
+                .contains("post=listener_gap")
+        );
         history.push(Edge {
             down: true,
             ..release(2, now)
         });
-        assert!(history
-            .summary(now, 2, 0, SHIFT)
-            .contains("last_up=1 later_edges=true"));
-        assert!(history
-            .summary(now, 2, 0, Flags::CGEventFlagControl)
-            .contains("last_up=unknown"));
+        assert!(
+            history
+                .summary(now, 2, 0, SHIFT)
+                .contains("last_up=1 later_edges=true")
+        );
+        assert!(
+            history
+                .summary(now, 2, 0, Flags::CGEventFlagControl)
+                .contains("last_up=unknown")
+        );
     }
 
     #[test]
@@ -453,12 +472,16 @@ mod tests {
             });
         }
         assert_eq!(history.edges.len(), MAX_EDGES);
-        assert!(history
-            .summary(now, 40, 0, SHIFT)
-            .contains("last_up=unknown"));
-        assert!(history
-            .summary(now + MAX_AGE + Duration::from_secs(1), 40, 0, SHIFT)
-            .ends_with("recent=[]"));
+        assert!(
+            history
+                .summary(now, 40, 0, SHIFT)
+                .contains("last_up=unknown")
+        );
+        assert!(
+            history
+                .summary(now + MAX_AGE + Duration::from_secs(1), 40, 0, SHIFT)
+                .ends_with("recent=[]")
+        );
     }
 
     #[test]

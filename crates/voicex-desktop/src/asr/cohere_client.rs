@@ -3,7 +3,7 @@ use std::path::Path;
 use reqwest::multipart::Form;
 use serde::Deserialize;
 
-use super::audio_upload::{read_audio_file, MultipartUpload};
+use super::audio_upload::{MultipartUpload, read_audio_file};
 use super::{AsrConfig, AsrError};
 
 const COHERE_TRANSCRIPTIONS_URL: &str = "https://api.cohere.com/v2/audio/transcriptions";

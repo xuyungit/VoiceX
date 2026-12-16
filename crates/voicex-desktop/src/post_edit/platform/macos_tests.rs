@@ -445,15 +445,17 @@ fn live_webkit_marker_ranges() {
         .capture(0, f.child.id(), Duration::from_millis(300))
         .unwrap();
     assert!(local.text.encode_utf16().count() <= 4096);
-    assert!(RangeTracker::from_post_anchored(
-        &Snapshot {
-            target: local.target,
-            text: &local.text,
-            selection_utf16: local.selection_utf16
-        },
-        "VoiceX test A"
-    )
-    .is_ok());
+    assert!(
+        RangeTracker::from_post_anchored(
+            &Snapshot {
+                target: local.target,
+                text: &local.text,
+                selection_utf16: local.selection_utf16
+            },
+            "VoiceX test A"
+        )
+        .is_ok()
+    );
     for (mode, expected) in [
         ("readonly", ReadError::Unsupported),
         ("password", ReadError::SecureInput),
@@ -743,7 +745,7 @@ fn live_macos_editors() {
                     )
                     .is_ok() =>
                 {
-                    break snapshot
+                    break snapshot;
                 }
                 Ok(snapshot) => {
                     last_state = format!(
@@ -852,7 +854,10 @@ fn live_macos_editors() {
             assert_eq!(stored.edited_text, EDITED);
             assert_eq!(stored.substitutions, Some(1));
             assert!(stored.stable && stored.complete);
-            println!("{bundle}: native read, stable correction and isolated saved pair passed; subscription={}, text_event={text_event}", baseline.event_driven);
+            println!(
+                "{bundle}: native read, stable correction and isolated saved pair passed; subscription={}, text_event={text_event}",
+                baseline.event_driven
+            );
             break;
         }
     }

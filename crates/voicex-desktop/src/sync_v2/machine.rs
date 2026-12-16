@@ -75,7 +75,7 @@ fn read_os_machine_id() -> Option<String> {
     {
         use windows_sys::Win32::Foundation::ERROR_SUCCESS;
         use windows_sys::Win32::System::Registry::{
-            RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
+            HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW,
         };
 
         let subkey: Vec<u16> = r"SOFTWARE\Microsoft\Cryptography"

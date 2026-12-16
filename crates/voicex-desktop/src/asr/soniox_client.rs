@@ -15,13 +15,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::mpsc::Receiver;
 use tokio_tungstenite::tungstenite::{
+    Message,
     client::IntoClientRequest,
     handshake::client::Request,
-    http::{header::AUTHORIZATION, HeaderValue},
-    Message,
+    http::{HeaderValue, header::AUTHORIZATION},
 };
 
 use super::audio_utils::resample_to_16k;
@@ -583,9 +583,9 @@ fn build_soniox_config_message(config: &AsrConfig, stream_rate: u32) -> Result<V
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::asr::AsrProviderType;
     use crate::asr::config::AsrConfig;
     use crate::asr::protocol::{AsrFailure, AsrFailureKind};
-    use crate::asr::AsrProviderType;
     #[cfg(feature = "integration-tests")]
     use tokio::net::TcpListener;
     #[cfg(feature = "integration-tests")]
@@ -684,7 +684,8 @@ mod tests {
                 ws.send(Message::Text(
                     build_soniox_config_message(&config, 16_000)
                         .unwrap()
-                        .to_string().into(),
+                        .to_string()
+                        .into(),
                 ))
                 .await
                 .unwrap();
@@ -781,7 +782,10 @@ mod tests {
             let mut config = AsrConfig::default();
             config.soniox_max_endpoint_delay_ms = Some(delay);
             let payload = build_soniox_config_message(&config, 16_000).unwrap();
-            assert_eq!(payload["max_endpoint_delay_ms"].as_u64(), Some(delay as u64));
+            assert_eq!(
+                payload["max_endpoint_delay_ms"].as_u64(),
+                Some(delay as u64)
+            );
         }
     }
 
@@ -814,7 +818,11 @@ mod tests {
             let mut config = AsrConfig::default();
             config.soniox_max_endpoint_delay_ms = Some(delay);
             let error = build_soniox_config_message(&config, 16_000).unwrap_err();
-            assert!(error.to_string().contains(&format!("max_endpoint_delay_ms={delay}")));
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("max_endpoint_delay_ms={delay}"))
+            );
             assert!(error.to_string().contains("500–3000"));
             assert!(error.to_string().contains("clear it"));
             let failure = AsrFailure::from_error(AsrProviderType::Soniox, &error);

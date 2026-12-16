@@ -48,11 +48,12 @@ async fn resumes_from_the_existing_length_and_verifies_the_whole_file() {
     assert_eq!(events.first(), Some(&(Phase::Verifying, 3, 0)));
     assert_eq!(events.last(), Some(&(Phase::Downloading, 6, 3)));
     assert!(events.windows(2).all(|pair| pair[0].1 <= pair[1].1));
-    assert!(task
-        .await
-        .unwrap()
-        .to_lowercase()
-        .contains("range: bytes=3-"));
+    assert!(
+        task.await
+            .unwrap()
+            .to_lowercase()
+            .contains("range: bytes=3-")
+    );
     assert_eq!(tokio::fs::read(path).await.unwrap(), b"abcdef");
 }
 
@@ -64,17 +65,19 @@ async fn a_server_ignoring_range_cannot_append_a_second_copy() {
     let (url, task) =
         server("HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nabcdef").await;
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    assert!(download_file(
-        &client,
-        &url,
-        &path,
-        &spec(),
-        &CancellationToken::new(),
-        |_, _, _| {}
-    )
-    .await
-    .unwrap_err()
-    .contains("Resume rejected"));
+    assert!(
+        download_file(
+            &client,
+            &url,
+            &path,
+            &spec(),
+            &CancellationToken::new(),
+            |_, _, _| {}
+        )
+        .await
+        .unwrap_err()
+        .contains("Resume rejected")
+    );
     task.await.unwrap();
     assert_eq!(tokio::fs::read(path).await.unwrap(), b"abc");
 }
@@ -84,17 +87,19 @@ async fn corrupt_complete_files_are_rejected_without_a_network_request() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("weights");
     tokio::fs::write(&path, b"abcdeg").await.unwrap();
-    assert!(download_file(
-        &client().unwrap(),
-        "http://127.0.0.1:1",
-        &path,
-        &spec(),
-        &CancellationToken::new(),
-        |_, _, _| {}
-    )
-    .await
-    .unwrap_err()
-    .contains("SHA-256"));
+    assert!(
+        download_file(
+            &client().unwrap(),
+            "http://127.0.0.1:1",
+            &path,
+            &spec(),
+            &CancellationToken::new(),
+            |_, _, _| {}
+        )
+        .await
+        .unwrap_err()
+        .contains("SHA-256")
+    );
 }
 
 #[tokio::test]

@@ -19,8 +19,8 @@ include!("reading_llm.rs");
 #[cfg(test)]
 mod tests {
     use super::*;
-    use voicex_core::llm::{LLMApiMode, LLMProviderType, ReasoningChoice};
     use crate::tts::SessionSlot;
+    use voicex_core::llm::{LLMApiMode, LLMProviderType, ReasoningChoice};
 
     #[test]
     fn cancellation_takes_priority_over_a_ready_retry() {
@@ -98,9 +98,15 @@ mod tests {
     fn every_listed_language_has_a_distinct_code_and_name() {
         let mut codes: Vec<&str> = LANGUAGES.iter().map(|(code, _)| *code).collect();
         let options: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../src/shared/readingOptions.json")).unwrap();
+            serde_json::from_str(include_str!("../../../../src/shared/readingOptions.json"))
+                .unwrap();
         let picker = options["languages"].as_array().unwrap();
-        assert!(codes.iter().copied().eq(picker.iter().map(|row| row[0].as_str().unwrap())));
+        assert!(
+            codes
+                .iter()
+                .copied()
+                .eq(picker.iter().map(|row| row[0].as_str().unwrap()))
+        );
         codes.sort_unstable();
         codes.dedup();
         assert_eq!(codes.len(), LANGUAGES.len());
@@ -119,12 +125,22 @@ mod tests {
     #[test]
     fn fresh_settings_match_the_frontend_reset_prompts() {
         let defaults: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../src/shared/defaultPrompts.json")).unwrap();
+            serde_json::from_str(include_str!("../../../../src/shared/defaultPrompts.json"))
+                .unwrap();
         let settings = voicex_core::settings::AppSettings::default();
         assert_eq!(defaults["assistant"]["zh"], settings.llm_prompt_template);
-        assert_eq!(defaults["translation"]["zh"], settings.translation_prompt_template);
-        assert_eq!(defaults["ttsTranslate"]["zh"], settings.tts_translate_prompt_template);
-        assert_eq!(defaults["ttsPreprocess"]["zh"], settings.tts_preprocess_prompt_template);
+        assert_eq!(
+            defaults["translation"]["zh"],
+            settings.translation_prompt_template
+        );
+        assert_eq!(
+            defaults["ttsTranslate"]["zh"],
+            settings.tts_translate_prompt_template
+        );
+        assert_eq!(
+            defaults["ttsPreprocess"]["zh"],
+            settings.tts_preprocess_prompt_template
+        );
     }
 
     #[test]
@@ -132,7 +148,11 @@ mod tests {
         // `hud.ts` maps these literally.
         assert_eq!(LlmStageError::NotConfigured.code(), "llm_not_configured");
         assert_eq!(
-            LlmStageError::TooLong { chars: 4001, limit: 4000 }.code(),
+            LlmStageError::TooLong {
+                chars: 4001,
+                limit: 4000
+            }
+            .code(),
             "text_too_long"
         );
         assert_eq!(
@@ -181,5 +201,4 @@ mod tests {
             LlmStageError::Failed(detail)
         );
     }
-
 }

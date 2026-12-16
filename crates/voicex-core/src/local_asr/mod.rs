@@ -7,8 +7,8 @@ use std::{
     io::Read,
     path::Path,
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc, LazyLock,
+        atomic::{AtomicBool, Ordering},
     },
 };
 

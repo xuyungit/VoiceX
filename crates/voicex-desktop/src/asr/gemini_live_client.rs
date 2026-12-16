@@ -5,15 +5,15 @@ use crate::network::connect_async;
 use std::sync::Arc;
 use std::time::Duration;
 
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use futures_util::{SinkExt, StreamExt};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc::Receiver;
 use tokio::time::Instant;
-use tokio_tungstenite::tungstenite::{protocol::frame::coding::CloseCode, Message};
 use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::{Message, protocol::frame::coding::CloseCode};
 
 use super::audio_utils::resample_to_16k;
 use super::config::AsrConfig;
@@ -157,14 +157,19 @@ impl GeminiLiveClient {
         F: Fn(AsrEvent) + Send + Sync + 'static,
     {
         let dedicated =
-            super::models::gemini_transcription("gemini-live", &self.config.gemini_live_model).is_some();
+            super::models::gemini_transcription("gemini-live", &self.config.gemini_live_model)
+                .is_some();
         let diagnostics_enabled = self.config.enable_diagnostics;
         let on_event = Arc::new(on_event);
         let mut transcript = GeminiTranscriptAccumulator::default();
         let mut final_deadline = None;
         let mut transcript_drain_deadline = None;
         // Treat the whole hotkey recording as one input activity.
-        let start = Message::Text(json!({"realtimeInput": {"activityStart": {}}}).to_string().into());
+        let start = Message::Text(
+            json!({"realtimeInput": {"activityStart": {}}})
+                .to_string()
+                .into(),
+        );
         tokio::select! {
             _ = cancel.cancelled() => return Ok(()),
             result = tokio::time::timeout(Duration::from_secs(10), ws.send(start)) => {
@@ -248,9 +253,10 @@ fn build_setup_message(config: &AsrConfig) -> Value {
     let mut input_transcription = json!({
         "languageCodes": super::gemini_client::transcription_languages(&config.gemini_language)
     });
-    let max_hotwords = dedicated.map_or(super::gemini_client::GENERAL_MODEL_MAX_HOTWORDS, |model| {
-        model.max_hotwords
-    });
+    let max_hotwords = dedicated
+        .map_or(super::gemini_client::GENERAL_MODEL_MAX_HOTWORDS, |model| {
+            model.max_hotwords
+        });
     let vocabulary = super::gemini_client::cleaned_vocabulary(&config.hotwords, max_hotwords);
     if !vocabulary.is_empty() {
         input_transcription["customVocabulary"] = json!(vocabulary);
@@ -667,20 +673,24 @@ mod tests {
         let captured = events.clone();
         let callback = Arc::new(move |event: AsrEvent| captured.lock().unwrap().push(event));
         let mut transcript = GeminiTranscriptAccumulator::default();
-        assert!(!handle_transcribe_payload(
-            &json!({"serverContent":{"interimInputTranscription":{"text":"wrong words"}}}),
-            &mut transcript,
-            &callback,
-            false
-        )
-        .unwrap());
-        assert!(handle_transcribe_payload(
-            &json!({"serverContent":{"inputTranscription":{"text":"right words"}}}),
-            &mut transcript,
-            &callback,
-            true
-        )
-        .unwrap());
+        assert!(
+            !handle_transcribe_payload(
+                &json!({"serverContent":{"interimInputTranscription":{"text":"wrong words"}}}),
+                &mut transcript,
+                &callback,
+                false
+            )
+            .unwrap()
+        );
+        assert!(
+            handle_transcribe_payload(
+                &json!({"serverContent":{"inputTranscription":{"text":"right words"}}}),
+                &mut transcript,
+                &callback,
+                true
+            )
+            .unwrap()
+        );
         let events = events.lock().unwrap();
         assert_eq!(events[1].text, "right words");
         assert!(events[1].is_final);
@@ -711,20 +721,24 @@ mod tests {
         assert!(setup["setup"].get("systemInstruction").is_none());
         let callback = Arc::new(|_: AsrEvent| {});
         let mut transcript = GeminiTranscriptAccumulator::default();
-        assert!(handle_transcribe_payload(
-            &json!({"error":{"message":"quota exhausted"}}),
-            &mut transcript,
-            &callback,
-            false
-        )
-        .is_err());
-        assert!(handle_transcribe_payload(
-            &json!({"serverContent":{"inputTranscription":{"text":""}}}),
-            &mut transcript,
-            &callback,
-            true
-        )
-        .is_err());
+        assert!(
+            handle_transcribe_payload(
+                &json!({"error":{"message":"quota exhausted"}}),
+                &mut transcript,
+                &callback,
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            handle_transcribe_payload(
+                &json!({"serverContent":{"inputTranscription":{"text":""}}}),
+                &mut transcript,
+                &callback,
+                true
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -751,9 +765,11 @@ mod tests {
             setup["setup"]["inputAudioTranscription"]["customVocabulary"],
             json!(["VoiceX"])
         );
-        assert!(setup["setup"]["generationConfig"]
-            .get("thinkingConfig")
-            .is_none());
+        assert!(
+            setup["setup"]["generationConfig"]
+                .get("thinkingConfig")
+                .is_none()
+        );
     }
 
     #[test]
@@ -762,15 +778,30 @@ mod tests {
         settings.asr_provider_type = "gemini".into();
         settings.gemini_recognition_mode = "realtime".into();
         settings.dictionary_text = "NeverSpokenBrand".into();
-        for model in ["gemini-3.5-transcribe-live", "gemini-transcribe-live-1", "gemini-3.8-live"] {
+        for model in [
+            "gemini-3.5-transcribe-live",
+            "gemini-transcribe-live-1",
+            "gemini-3.8-live",
+        ] {
             settings.gemini_live_model = model.into();
-            settings.asr_dictionary_enabled.insert("gemini".into(), false);
+            settings
+                .asr_dictionary_enabled
+                .insert("gemini".into(), false);
             let setup = build_setup_message(&AsrConfig::from(&settings));
-            assert!(setup["setup"]["inputAudioTranscription"].get("customVocabulary").is_none());
+            assert!(
+                setup["setup"]["inputAudioTranscription"]
+                    .get("customVocabulary")
+                    .is_none()
+            );
             assert!(!setup.to_string().contains("NeverSpokenBrand"));
-            settings.asr_dictionary_enabled.insert("gemini".into(), true);
+            settings
+                .asr_dictionary_enabled
+                .insert("gemini".into(), true);
             let setup = build_setup_message(&AsrConfig::from(&settings));
-            assert_eq!(setup["setup"]["inputAudioTranscription"]["customVocabulary"], json!(["NeverSpokenBrand"]));
+            assert_eq!(
+                setup["setup"]["inputAudioTranscription"]["customVocabulary"],
+                json!(["NeverSpokenBrand"])
+            );
         }
     }
 
@@ -806,13 +837,20 @@ mod tests {
                 }
                 if send_turn_complete {
                     server
-                        .send(Message::Text(json!({"serverContent":{"turnComplete":true}}).to_string().into()))
+                        .send(Message::Text(
+                            json!({"serverContent":{"turnComplete":true}})
+                                .to_string()
+                                .into(),
+                        ))
                         .await
                         .unwrap();
                 }
                 for text in ["first words", "and the ending"] {
                     let payload = json!({"serverContent":{"inputTranscription":{"text":text}}});
-                    server.send(Message::Text(payload.to_string().into())).await.unwrap();
+                    server
+                        .send(Message::Text(payload.to_string().into()))
+                        .await
+                        .unwrap();
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
             };

@@ -9,10 +9,9 @@ use std::pin::Pin;
 use std::time::Duration;
 use thiserror::Error;
 use voicex_sync_protocol::{
-    error_codes, AccountInfoResponse, ApiErrorBody, CreatePairingCodeRequest,
-    CreatePairingCodeResponse, DeviceInfo, DeviceUpdateRequest, PairRedeemRequest,
-    PairRedeemResponse, PullEnvelopesResponse, PushEnvelopesRequest, PushEnvelopesResponse,
-    SyncDomain,
+    AccountInfoResponse, ApiErrorBody, CreatePairingCodeRequest, CreatePairingCodeResponse,
+    DeviceInfo, DeviceUpdateRequest, PairRedeemRequest, PairRedeemResponse, PullEnvelopesResponse,
+    PushEnvelopesRequest, PushEnvelopesResponse, SyncDomain, error_codes,
 };
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;

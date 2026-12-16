@@ -1,5 +1,5 @@
 //! Provider model discovery shared by the desktop hosts. Credentials belong only to the requested host.
-use super::{is_official_openai_base_url, LLMApiMode, LLMProviderType};
+use super::{LLMApiMode, LLMProviderType, is_official_openai_base_url};
 use serde::Deserialize;
 use std::time::Duration;
 

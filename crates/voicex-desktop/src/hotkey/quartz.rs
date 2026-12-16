@@ -14,11 +14,7 @@ fn quartz_modifiers(flags: u64) -> ModifierState {
     }
 }
 
-pub fn event_modifiers(
-    key: Key,
-    flags: u64,
-    fn_down: impl FnOnce() -> bool,
-) -> ModifierState {
+pub fn event_modifiers(key: Key, flags: u64, fn_down: impl FnOnce() -> bool) -> ModifierState {
     let mut mods = quartz_modifiers(flags);
     // NX_DEVICE*KEYMASK, IOKit/hidsystem/IOLLEvent.h. Synthetic events can
     // omit side bits; their generic flags still identify other modifier families.

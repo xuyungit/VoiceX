@@ -184,25 +184,29 @@ mod tests {
         // The probe's last granule is 184906, including 312 samples of pre-skip.
         assert_eq!(pcm.len() / 2, (184_906usize - 312).div_ceil(3));
         let mut chunks = Vec::new();
-        assert!(stream_ogg_opus(
-            File::open(&path).unwrap(),
-            OpusSampleRate::Hz16000,
-            || false,
-            |chunk| {
-                chunks.push(chunk.to_vec());
-                true
-            }
-        )
-        .unwrap());
+        assert!(
+            stream_ogg_opus(
+                File::open(&path).unwrap(),
+                OpusSampleRate::Hz16000,
+                || false,
+                |chunk| {
+                    chunks.push(chunk.to_vec());
+                    true
+                }
+            )
+            .unwrap()
+        );
         assert!(chunks.len() > 1);
         assert_eq!(chunks.concat(), pcm);
-        assert!(!stream_ogg_opus(
-            File::open(path).unwrap(),
-            OpusSampleRate::Hz16000,
-            || false,
-            |_| false
-        )
-        .unwrap());
+        assert!(
+            !stream_ogg_opus(
+                File::open(path).unwrap(),
+                OpusSampleRate::Hz16000,
+                || false,
+                |_| false
+            )
+            .unwrap()
+        );
         let mut samples = pcm
             .as_chunks::<2>()
             .0

@@ -152,8 +152,11 @@ type FnInitBackends = unsafe extern "C" fn(*const c_char) -> c_int;
 type FnModelLoadParamsInit = unsafe extern "C" fn(*mut TranscribeModelLoadParams);
 type FnSessionParamsInit = unsafe extern "C" fn(*mut TranscribeSessionParams);
 type FnRunParamsInit = unsafe extern "C" fn(*mut TranscribeRunParams);
-type FnModelLoadFile =
-    unsafe extern "C" fn(*const c_char, *const TranscribeModelLoadParams, *mut *mut c_void) -> c_int;
+type FnModelLoadFile = unsafe extern "C" fn(
+    *const c_char,
+    *const TranscribeModelLoadParams,
+    *mut *mut c_void,
+) -> c_int;
 type FnModelFree = unsafe extern "C" fn(*mut c_void);
 type FnModelBackend = unsafe extern "C" fn(*const c_void) -> *const c_char;
 type FnSessionInit =
@@ -163,27 +166,19 @@ type FnRun =
     unsafe extern "C" fn(*mut c_void, *const c_float, c_int, *const TranscribeRunParams) -> c_int;
 type FnFullText = unsafe extern "C" fn(*const c_void) -> *const c_char;
 type FnAbortCallback = unsafe extern "C" fn(*mut c_void) -> bool;
-type FnSetAbortCallback =
-    unsafe extern "C" fn(*mut c_void, Option<FnAbortCallback>, *mut c_void);
+type FnSetAbortCallback = unsafe extern "C" fn(*mut c_void, Option<FnAbortCallback>, *mut c_void);
 
 type FnVadSessionParamsInit = unsafe extern "C" fn(*mut TranscribeVadSessionParams);
 type FnVadParamsInit = unsafe extern "C" fn(*mut TranscribeVadParams);
 type FnVadResultInit = unsafe extern "C" fn(*mut TranscribeVadResult);
 type FnVadSegmentInit = unsafe extern "C" fn(*mut TranscribeVadSegment);
-type FnVadSessionInit = unsafe extern "C" fn(
-    *mut c_void,
-    *const TranscribeVadSessionParams,
-    *mut *mut c_void,
-) -> c_int;
+type FnVadSessionInit =
+    unsafe extern "C" fn(*mut c_void, *const TranscribeVadSessionParams, *mut *mut c_void) -> c_int;
 type FnVadSessionFree = unsafe extern "C" fn(*mut c_void);
 type FnVadSetAbortCallback =
     unsafe extern "C" fn(*mut c_void, Option<FnAbortCallback>, *mut c_void);
-type FnVadRun = unsafe extern "C" fn(
-    *mut c_void,
-    *const c_float,
-    c_int,
-    *const TranscribeVadParams,
-) -> c_int;
+type FnVadRun =
+    unsafe extern "C" fn(*mut c_void, *const c_float, c_int, *const TranscribeVadParams) -> c_int;
 type FnVadGetResult = unsafe extern "C" fn(*const c_void, *mut TranscribeVadResult) -> c_int;
 type FnVadProbs = unsafe extern "C" fn(*const c_void) -> *const c_float;
 type FnVadGetSegment =
@@ -475,8 +470,9 @@ impl TranscribeApi {
         unsafe {
             macro_rules! sym {
                 ($name:literal, $ty:ty) => {{
-                    *lib.get::<$ty>($name)
-                        .map_err(|e| format!("Missing symbol {}: {e}", String::from_utf8_lossy($name)))?
+                    *lib.get::<$ty>($name).map_err(|e| {
+                        format!("Missing symbol {}: {e}", String::from_utf8_lossy($name))
+                    })?
                 }};
             }
             let api = Self {
@@ -484,7 +480,10 @@ impl TranscribeApi {
                 status_string: sym!(b"transcribe_status_string\0", FnStatusString),
                 abi_struct_size: sym!(b"transcribe_abi_struct_size\0", FnAbiStructSize),
                 init_backends: sym!(b"transcribe_init_backends\0", FnInitBackends),
-                model_load_params_init: sym!(b"transcribe_model_load_params_init\0", FnModelLoadParamsInit),
+                model_load_params_init: sym!(
+                    b"transcribe_model_load_params_init\0",
+                    FnModelLoadParamsInit
+                ),
                 session_params_init: sym!(b"transcribe_session_params_init\0", FnSessionParamsInit),
                 run_params_init: sym!(b"transcribe_run_params_init\0", FnRunParamsInit),
                 model_load_file: sym!(b"transcribe_model_load_file\0", FnModelLoadFile),
@@ -495,13 +494,19 @@ impl TranscribeApi {
                 set_abort_callback: sym!(b"transcribe_set_abort_callback\0", FnSetAbortCallback),
                 run: sym!(b"transcribe_run\0", FnRun),
                 full_text: sym!(b"transcribe_full_text\0", FnFullText),
-                vad_session_params_init: sym!(b"transcribe_vad_session_params_init\0", FnVadSessionParamsInit),
+                vad_session_params_init: sym!(
+                    b"transcribe_vad_session_params_init\0",
+                    FnVadSessionParamsInit
+                ),
                 vad_params_init: sym!(b"transcribe_vad_params_init\0", FnVadParamsInit),
                 vad_result_init: sym!(b"transcribe_vad_result_init\0", FnVadResultInit),
                 vad_segment_init: sym!(b"transcribe_vad_segment_init\0", FnVadSegmentInit),
                 vad_session_init: sym!(b"transcribe_vad_session_init\0", FnVadSessionInit),
                 vad_session_free: sym!(b"transcribe_vad_session_free\0", FnVadSessionFree),
-                vad_set_abort_callback: sym!(b"transcribe_vad_set_abort_callback\0", FnVadSetAbortCallback),
+                vad_set_abort_callback: sym!(
+                    b"transcribe_vad_set_abort_callback\0",
+                    FnVadSetAbortCallback
+                ),
                 vad_run: sym!(b"transcribe_vad_run\0", FnVadRun),
                 vad_get_result: sym!(b"transcribe_vad_get_result\0", FnVadGetResult),
                 vad_probs: sym!(b"transcribe_vad_probs\0", FnVadProbs),
@@ -604,9 +609,7 @@ fn load_library(path: &Path) -> Result<Library, String> {
 
 #[cfg(not(target_os = "windows"))]
 fn load_library(path: &Path) -> Result<Library, String> {
-    unsafe {
-        Library::new(path).map_err(|e| format!("Failed to load `{}`: {e}", path.display()))
-    }
+    unsafe { Library::new(path).map_err(|e| format!("Failed to load `{}`: {e}", path.display())) }
 }
 
 fn runtime_api_for(engine_dir: &Path) -> Result<Arc<TranscribeApi>, String> {
@@ -689,7 +692,10 @@ fn try_unload_idle_generation(generation: u64, delay: Duration) {
         let lc = lifecycle_state()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        !lc.shutting_down && lc.active_holds == 0 && lc.has_cached_asr && lc.asr_generation == generation
+        !lc.shutting_down
+            && lc.active_holds == 0
+            && lc.has_cached_asr
+            && lc.asr_generation == generation
     };
     if !should_attempt {
         return;
@@ -1280,8 +1286,8 @@ fn transcribe_file_blocking_with_cache(
     }
 
     let load_started = Instant::now();
-    let loaded_now =
-        ensure_asr_loaded(&api, &mut native, model_id, model_file).map_err(AsrError::ServerError)?;
+    let loaded_now = ensure_asr_loaded(&api, &mut native, model_id, model_file)
+        .map_err(AsrError::ServerError)?;
     let load_ms = if loaded_now {
         load_started.elapsed().as_millis()
     } else {
@@ -1468,7 +1474,9 @@ unsafe fn cstr_to_string(ptr: *const c_char) -> String {
     if ptr.is_null() {
         return String::new();
     }
-    unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned()
+    unsafe { CStr::from_ptr(ptr) }
+        .to_string_lossy()
+        .into_owned()
 }
 
 #[cfg(test)]
@@ -1565,7 +1573,11 @@ mod tests {
         let continuous = vec![(0, 65 * 16_000)];
         assert_eq!(
             plan_speech_chunks(&continuous, MAX_CHUNK_SAMPLES, MAX_SINGLE_SEGMENT_SAMPLES),
-            vec![(0, 25 * 16_000), (25 * 16_000, 50 * 16_000), (50 * 16_000, 65 * 16_000)]
+            vec![
+                (0, 25 * 16_000),
+                (25 * 16_000, 50 * 16_000),
+                (50 * 16_000, 65 * 16_000)
+            ]
         );
     }
 
@@ -1701,8 +1713,9 @@ mod tests {
         // 1. Prewarm model under an active recording hold (simulates background load while recording)
         let hold1 = ModelHoldGuard::acquire_with_delay(Duration::from_millis(120), None).unwrap();
         let t_pre = Instant::now();
-        let post_gen = prewarm_blocking(&engine_dir, &vad_path, "qwen3-asr-0.6b-q4_k_m", &model_file)
-            .expect("prewarm should succeed");
+        let post_gen =
+            prewarm_blocking(&engine_dir, &vad_path, "qwen3-asr-0.6b-q4_k_m", &model_file)
+                .expect("prewarm should succeed");
         assert!(post_gen.is_none(), "active hold must defer idle unload");
         println!("prewarm_blocking: {} ms", t_pre.elapsed().as_millis());
 

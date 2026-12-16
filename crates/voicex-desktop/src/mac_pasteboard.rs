@@ -211,13 +211,17 @@ mod tests {
             let original = PasteboardSnapshot::capture(board, BUDGET).unwrap();
             assert_eq!(original.items.len(), 2);
             assert!(empty.restore_if_unchanged(board, written, true).unwrap());
-            assert!(PasteboardSnapshot::capture(board, BUDGET)
-                .unwrap()
-                .items
-                .is_empty());
-            assert!(original
-                .restore_if_unchanged(board, board.changeCount(), false)
-                .unwrap());
+            assert!(
+                PasteboardSnapshot::capture(board, BUDGET)
+                    .unwrap()
+                    .items
+                    .is_empty()
+            );
+            assert!(
+                original
+                    .restore_if_unchanged(board, board.changeCount(), false)
+                    .unwrap()
+            );
             let restored = PasteboardSnapshot::capture(board, BUDGET).unwrap();
             assert_eq!(restored.items, original.items);
         });

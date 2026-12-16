@@ -5,11 +5,11 @@ use std::time::Duration;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use voicex_sync_protocol::{
-    error_codes, AccountInfoResponse, ApiErrorBody, DeviceUpdateRequest, EnvelopeStatus,
-    EnvelopeSubmission, NotifyEvent, PairRedeemRequest, PairRedeemResponse, PullEnvelopesResponse,
-    PushEnvelopesRequest, PushEnvelopesResponse, SyncDomain, MAX_PUSH_BODY_BYTES,
+    AccountInfoResponse, ApiErrorBody, DeviceUpdateRequest, EnvelopeStatus, EnvelopeSubmission,
+    MAX_PUSH_BODY_BYTES, NotifyEvent, PairRedeemRequest, PairRedeemResponse, PullEnvelopesResponse,
+    PushEnvelopesRequest, PushEnvelopesResponse, SyncDomain, error_codes,
 };
-use voicex_sync_server::api::{build_app, AppState};
+use voicex_sync_server::api::{AppState, build_app};
 use voicex_sync_server::db;
 
 struct TestServer {
@@ -225,10 +225,11 @@ async fn pairing_is_single_use_and_revocation_only_blocks_revoked_device() {
     assert_eq!(win_acc.status(), StatusCode::OK);
     let info: AccountInfoResponse = win_acc.json().await.unwrap();
     assert_eq!(info.devices.len(), 2);
-    assert!(info
-        .devices
-        .iter()
-        .any(|d| d.device_id == "mac-1" && d.revoked_at.is_some()));
+    assert!(
+        info.devices
+            .iter()
+            .any(|d| d.device_id == "mac-1" && d.revoked_at.is_some())
+    );
 }
 
 #[tokio::test]
@@ -330,7 +331,10 @@ async fn stats_revision_101_then_100_keeps_101_and_new_device_only_sees_latest()
     assert_eq!(push_102.results[0].status, EnvelopeStatus::Accepted);
 
     let pulled = client
-        .get(format!("{}/v2/envelopes?domain=stats&since=0&limit=50", srv.base_url))
+        .get(format!(
+            "{}/v2/envelopes?domain=stats&since=0&limit=50",
+            srv.base_url
+        ))
         .bearer_auth(&win.device_token)
         .send()
         .await
@@ -552,7 +556,10 @@ async fn scope_enforcement_pagination_and_sse_notify_work_end_to_end() {
 
     // Paginate history with limit=2 -> page 1 has 2 items + hasMore=true, page 2 has 1 item + hasMore=false
     let p1 = client
-        .get(format!("{}/v2/envelopes?domain=history&since=0&limit=2", srv.base_url))
+        .get(format!(
+            "{}/v2/envelopes?domain=history&since=0&limit=2",
+            srv.base_url
+        ))
         .bearer_auth(&win.device_token)
         .send()
         .await
@@ -590,7 +597,7 @@ async fn payload_size_limit_and_account_quota_are_enforced() {
     // 1. Oversized HTTP body (> 2 MiB) -> 413 payload_too_large
     // Exercise the HTTP limit before a network client starts uploading a rejected body.
     use axum::{
-        body::{to_bytes, Body},
+        body::{Body, to_bytes},
         http::Request,
     };
     use tower::ServiceExt;

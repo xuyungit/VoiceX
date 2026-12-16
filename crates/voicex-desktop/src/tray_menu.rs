@@ -130,7 +130,7 @@ pub const WINDOWS_THEME_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\
 #[cfg(windows)]
 pub fn windows_taskbar_uses_light_theme() -> Option<bool> {
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
-    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 
     let subkey: Vec<u16> = WINDOWS_THEME_KEY
         .encode_utf16()

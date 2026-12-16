@@ -13,9 +13,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 
 use super::cloud_backend::CloudRead;
-use super::decode::{decode_mp3_stream, ChunkSource, RECV_POLL};
+use super::decode::{ChunkSource, RECV_POLL, decode_mp3_stream};
 use super::playback::Playback;
-use super::{log_event, CancelToken, TtsError};
+use super::{CancelToken, TtsError, log_event};
 
 /// One synthesis request's audio bytes, streamed as they arrive. The sender
 /// closing it is what tells the sink the piece is complete.

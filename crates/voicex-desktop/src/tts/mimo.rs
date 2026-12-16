@@ -18,23 +18,23 @@
 //! `scripts/tts/mimo_probe.py` for what the docs left open and what the
 //! service actually does.
 
+use std::sync::Arc;
 #[cfg(test)]
 use std::sync::mpsc;
 use std::sync::mpsc::Sender;
-use std::sync::Arc;
 #[cfg(test)]
 use std::thread;
 
 use base64::Engine;
 use futures_util::StreamExt;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::cloud_backend::{CloudProvider, CloudRead, ReadSlot};
 use super::cloud_playback;
-use super::piece::{require_api_key, PieceSink};
+use super::piece::{PieceSink, require_api_key};
 use super::{
-    cloud_http_client, piece_limit_for, retry_cloud_request, retry_cloud_stream, split_for_backend,
-    CancelToken, CloudStreamError, TtsError, TtsRequest, TtsVoice,
+    CancelToken, CloudStreamError, TtsError, TtsRequest, TtsVoice, cloud_http_client,
+    piece_limit_for, retry_cloud_request, retry_cloud_stream, split_for_backend,
 };
 #[cfg(test)]
 use super::{TtsBackend, TtsStatus};
@@ -207,7 +207,10 @@ pub async fn render(
 ) -> Result<(), String> {
     require_api_key(&config.api_key)?;
     let voice = voice_for(request);
-    let pieces = split_for_backend(&request.text, piece_limit_for(request.piece_limit, MAX_CHARS));
+    let pieces = split_for_backend(
+        &request.text,
+        piece_limit_for(request.piece_limit, MAX_CHARS),
+    );
     let client = cloud_http_client()?;
     let total = pieces.len();
     for (index, piece) in pieces.iter().enumerate() {
@@ -363,8 +366,8 @@ async fn stream_response(
     }
 
     if !pending.is_empty() {
-        let audio = parse_line(&pending)
-            .map_err(|err| CloudStreamError::response(err, audio_emitted))?;
+        let audio =
+            parse_line(&pending).map_err(|err| CloudStreamError::response(err, audio_emitted))?;
         if let Some(audio) = audio {
             if tx.send(audio).is_err() {
                 return Ok(false);
@@ -485,14 +488,19 @@ mod tests {
 
     #[test]
     fn non_streaming_response_extracts_base64_mp3() {
-        let payload = br#"{"choices":[{"message":{"audio":{"data":"aGVsbG8="}},"finish_reason":"stop"}]}"#;
+        let payload =
+            br#"{"choices":[{"message":{"audio":{"data":"aGVsbG8="}},"finish_reason":"stop"}]}"#;
         assert_eq!(parse_render_response(payload).unwrap(), b"hello");
 
         let empty = br#"{"choices":[{"message":{"audio":{"data":""}}}]}"#;
         assert!(parse_render_response(empty).is_err());
 
         let err_payload = br#"{"error":{"code":"400","message":"bad"}}"#;
-        assert!(parse_render_response(err_payload).unwrap_err().contains("bad"));
+        assert!(
+            parse_render_response(err_payload)
+                .unwrap_err()
+                .contains("bad")
+        );
     }
 
     #[test]
@@ -614,7 +622,7 @@ mod tests {
     #[ignore = "requires network access and credentials"]
     fn live_synthesis_decodes_and_plays() {
         use crate::tts::SessionSlot;
-        use crate::tts::cloud_playback::{PcmConverter, PCM_RATE};
+        use crate::tts::cloud_playback::{PCM_RATE, PcmConverter};
         use crate::tts::playback::Playback;
         use std::time::Instant;
 

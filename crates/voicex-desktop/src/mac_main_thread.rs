@@ -1,8 +1,8 @@
 //! Synchronous AppKit queries. Activation requests have a separate handshake
 //! in the injector that transfers cleanup responsibility *before* activation.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Execute inline on the main thread, including during early app setup.
@@ -66,17 +66,19 @@ mod tests {
         let ran = Arc::new(AtomicBool::new(false));
         let work_ran = ran.clone();
         let (tx, rx) = std::sync::mpsc::channel();
-        assert!(dispatch_and_wait(
-            |task| {
-                tx.send(task).unwrap();
-                Ok(())
-            },
-            move || {
-                work_ran.store(true, Ordering::SeqCst);
-            },
-            Some(Duration::ZERO),
-        )
-        .is_err());
+        assert!(
+            dispatch_and_wait(
+                |task| {
+                    tx.send(task).unwrap();
+                    Ok(())
+                },
+                move || {
+                    work_ran.store(true, Ordering::SeqCst);
+                },
+                Some(Duration::ZERO),
+            )
+            .is_err()
+        );
         rx.recv().unwrap()();
         assert!(!ran.load(Ordering::SeqCst));
     }

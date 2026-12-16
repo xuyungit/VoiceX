@@ -1,8 +1,8 @@
 use std::{sync::OnceLock, time::Duration};
 
-use super::llm::{correction_timeout_for_text, LLMClient, LLMConfig, LLMError};
+use super::llm::{LLMClient, LLMConfig, LLMError, correction_timeout_for_text};
 
-use super::{log_event, CancelToken};
+use super::{CancelToken, log_event};
 
 /// Shared with the settings UI. Zero means unlimited for all reading modes.
 #[derive(serde::Deserialize)]

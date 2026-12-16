@@ -163,7 +163,7 @@ pub(super) fn available_space(_: &Path) -> Result<u64, String> {
 
 // Match the bundled lengths without downloading weights. These fixtures test
 // installation and leases after verification, never model inference or SHA-256.
-#[cfg(any(test,feature="test-support"))]
+#[cfg(any(test, feature = "test-support"))]
 pub fn stage_files(staging: &Path, files: &[ModelFile]) {
     fs::create_dir_all(staging).unwrap();
     for file in files {

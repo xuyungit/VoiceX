@@ -2,8 +2,8 @@
 //!
 //! Enumerates and manages audio input devices.
 
-use cpal::traits::{DeviceTrait, HostTrait};
 use cpal::Device;
+use cpal::traits::{DeviceTrait, HostTrait};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, thiserror::Error)]

@@ -24,7 +24,7 @@ where
 use crate::storage::HistoryRecord;
 use crate::sync_v2::credentials::SpaceCredentials;
 use crate::sync_v2::crypto::MasterKey;
-use crate::sync_v2::cycle::{with_db_value, OVERSIZED_ERROR_PREFIX, PUSH_BATCH_SIZE};
+use crate::sync_v2::cycle::{OVERSIZED_ERROR_PREFIX, PUSH_BATCH_SIZE, with_db_value};
 use crate::sync_v2::payloads::StatsShardPayload;
 use crate::sync_v2::store::{
     build_local_totals_shard_in, bump_local_stats_shard_tx, init_schema,
@@ -35,8 +35,8 @@ use crate::sync_v2::transport::BoxFuture;
 use std::collections::{HashMap, HashSet, VecDeque};
 use voicex_sync_protocol::{
     AccountInfoResponse, DeviceInfo, DeviceUpdateRequest, EditKind, EnvelopeItem, EnvelopeResult,
-    EnvelopeStatus, PairRedeemRequest, PairRedeemResponse, PullEnvelopesResponse,
-    PushEnvelopesRequest, PushEnvelopesResponse, SyncDomain, MAX_PUSH_BODY_BYTES,
+    EnvelopeStatus, MAX_PUSH_BODY_BYTES, PairRedeemRequest, PairRedeemResponse,
+    PullEnvelopesResponse, PushEnvelopesRequest, PushEnvelopesResponse, SyncDomain,
 };
 
 #[test]
@@ -47,14 +47,16 @@ fn sync_database_adapter_distinguishes_missing_rows_and_failed_callbacks() {
     let err = with_db_value(&db, |_| Err::<(), _>(StorageError::NotInitialized)).unwrap_err();
     assert!(matches!(err, StorageError::NotInitialized));
     assert!(with_db_value(&|_| Ok(()), |_| Ok(1)).is_err());
-    assert!(with_db_value(
-        &|f| {
-            f(&conn)?;
-            f(&conn)
-        },
-        |_| Ok(1)
-    )
-    .is_err());
+    assert!(
+        with_db_value(
+            &|f| {
+                f(&conn)?;
+                f(&conn)
+            },
+            |_| Ok(1)
+        )
+        .is_err()
+    );
     let failure = with_db_value(
         &|f| {
             f(&conn)?;
@@ -870,20 +872,22 @@ async fn e2e_two_devices_stats_only_vs_history_edits_conflicts_delete_and_revoca
     // Wrong recovery key is rejected before pairing succeeds
     srv.issue_code("CODE-BAD");
     let bad_rk = MasterKey::generate().to_recovery_key();
-    assert!(pair_space(
-        |f| win.with_db(f),
-        &win.creds,
-        &srv,
-        "http://mock",
-        "CODE-BAD",
-        "win-1",
-        "Yoga",
-        Some(&bad_rk),
-        true,
-        true,
-    )
-    .await
-    .is_err());
+    assert!(
+        pair_space(
+            |f| win.with_db(f),
+            &win.creds,
+            &srv,
+            "http://mock",
+            "CODE-BAD",
+            "win-1",
+            "Yoga",
+            Some(&bad_rk),
+            true,
+            true,
+        )
+        .await
+        .is_err()
+    );
 
     srv.issue_code("CODE-WIN");
     pair_space(
@@ -1047,9 +1051,11 @@ async fn e2e_two_devices_stats_only_vs_history_edits_conflicts_delete_and_revoca
         .unwrap();
     {
         let wg = win.conn.lock().unwrap();
-        assert!(list_edit_conflict_alternatives_in(&wg, "r-shared")
-            .unwrap()
-            .is_empty());
+        assert!(
+            list_edit_conflict_alternatives_in(&wg, "r-shared")
+                .unwrap()
+                .is_empty()
+        );
         let w_text: Option<String> = wg
             .query_row(
                 "SELECT edited_text FROM history_record WHERE id = 'r-shared'",
@@ -1101,9 +1107,11 @@ async fn e2e_two_devices_stats_only_vs_history_edits_conflicts_delete_and_revoca
         win_err,
         Err(SyncEngineError::Transport(TransportError::DeviceRevoked(_)))
     ));
-    assert!(sync_once(|f| mac.with_db(f), &mac.creds, &srv, 0)
-        .await
-        .is_ok());
+    assert!(
+        sync_once(|f| mac.with_db(f), &mac.creds, &srv, 0)
+            .await
+            .is_ok()
+    );
 
     // 6. Verify widening stats_dev from stats-only to history pulls existing history/tombstones cleanly
     {

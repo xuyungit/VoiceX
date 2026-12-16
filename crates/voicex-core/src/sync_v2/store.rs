@@ -6,28 +6,28 @@
 //! local data on crash or power loss.
 
 use chrono::{Datelike, Duration, NaiveDate, Utc};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use voicex_sync_protocol::{EditKind, LlmUsageState, SyncDomain};
 
 use crate::storage::{
-    ensure_column, get_or_create_device_id_conn, get_user_config_value_in, local_history_date,
-    read_device_usage_stats_in, set_user_config_value_in, AppUsageRange, AppUsageStat,
-    DailyActivityPoint, DailyActivityResponse, HistoryRecord, StorageError, UsageStats,
-    FEATURE_KIND_DICTATION, UNTRACKED_APP_KEY,
+    AppUsageRange, AppUsageStat, DailyActivityPoint, DailyActivityResponse, FEATURE_KIND_DICTATION,
+    HistoryRecord, StorageError, UNTRACKED_APP_KEY, UsageStats, ensure_column,
+    get_or_create_device_id_conn, get_user_config_value_in, local_history_date,
+    read_device_usage_stats_in, set_user_config_value_in,
 };
 use crate::storage::{HISTORY_ERROR_NONE, HISTORY_MODE_TRANSLATE_READ};
 use crate::sync_v2::hlc::{Hlc, HlcClock};
-use crate::sync_v2::merge::{resolve_edits, should_accept_stats_revision, EditVersionNode};
+use crate::sync_v2::merge::{EditVersionNode, resolve_edits, should_accept_stats_revision};
 use crate::sync_v2::payloads::{
     DailyAppStatPayload, DailyModelStatPayload, DictationTotalsPayload, EditMetadataPayload,
     HistoryCreatePayload, HistoryDeletePayload, HistoryEditPayload, HistoryOpPayload,
-    StatsDailyMonthPayload, StatsTotalsPayload, TtsTotalsPayload, PAYLOAD_SCHEMA_V1,
+    PAYLOAD_SCHEMA_V1, StatsDailyMonthPayload, StatsTotalsPayload, TtsTotalsPayload,
 };
 use crate::sync_v2::scope::{
-    can_send_history_delete, can_share_history_create, can_share_history_edit, RecordEligibility,
-    SyncScopeConfig,
+    RecordEligibility, SyncScopeConfig, can_send_history_delete, can_share_history_create,
+    can_share_history_edit,
 };
 
 const DAILY_MODEL_BACKFILL_KEY: &str = "daily_model_usage_backfilled_v1";

@@ -4,12 +4,12 @@ use super::observation::{
     EndReason, Observation, ObservationResult, ObservationStatus, SampleError,
 };
 use super::platform::{
-    ObserverWorker, OwnedSnapshot, ReadError, CONTROL, DESTROYED, FOCUS_CHANGED, TEXT_CHANGED,
+    CONTROL, DESTROYED, FOCUS_CHANGED, ObserverWorker, OwnedSnapshot, ReadError, TEXT_CHANGED,
 };
 use super::range::{RangeTracker, Snapshot};
 use crate::injector::{DispatchOutcome, InjectionReceipt};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 const READ_TIMEOUT: Duration = Duration::from_millis(300);
 const DEBOUNCE_FOR: Duration = Duration::from_millis(150);
@@ -278,7 +278,7 @@ fn error_generation(worker: &ObserverWorker, generation: u64, error: ReadError) 
 trait SessionClock {
     fn now(&self) -> Instant;
     fn wait(&self, events: &super::platform::EventSignal, generation: u64, timeout: Duration)
-        -> u8;
+    -> u8;
 }
 struct SystemClock;
 impl SessionClock for SystemClock {
@@ -385,7 +385,7 @@ fn establish_baseline(
                 reason: Reason::ReadTimeout,
                 code: None,
                 generation,
-            })
+            });
         }
     };
     if pre
@@ -793,7 +793,11 @@ fn run(
         Err(failure) => {
             log::info!(
                 "Post-edit baseline unavailable: injection_id={}, pid={}, status={:?}, reason={:?}, native_code={:?}",
-                receipt.injection_id, app.process_id, failure.status, failure.reason, failure.code
+                receipt.injection_id,
+                app.process_id,
+                failure.status,
+                failure.reason,
+                failure.code
             );
             if worker.is_current(failure.generation) {
                 diagnostics::publish(attempt, failure.status, failure.reason, failure.code, None);
@@ -815,8 +819,13 @@ fn run(
     );
     log::info!(
         "Post-edit observation ended: injection_id={}, pid={}, status={:?}, reason={:?}, native_code={:?}, reads={}, confirmed={}",
-        receipt.injection_id, app.process_id, done.result.status, done.reason, done.code,
-        baseline.native_reads, done.result.confirmed.is_some()
+        receipt.injection_id,
+        app.process_id,
+        done.result.status,
+        done.reason,
+        done.code,
+        baseline.native_reads,
+        done.result.confirmed.is_some()
     );
     publish_result(
         worker,
@@ -1567,12 +1576,14 @@ mod tests {
     fn unconfirmed_backspace_is_not_saved_and_stable_deletion_stays_partial_during_ime() {
         let _guard = diagnostics::TEST_LOCK.lock().unwrap();
         diagnostics::set_enabled(true);
-        assert!(scripted_run(vec![
-            Step::Text("支座返力"),
-            Step::Text("支座返"),
-            Step::Text("")
-        ])
-        .is_none());
+        assert!(
+            scripted_run(vec![
+                Step::Text("支座返力"),
+                Step::Text("支座返"),
+                Step::Text("")
+            ])
+            .is_none()
+        );
         let record = scripted_run(vec![
             Step::Text("支座返力"),
             Step::Text("支座返"),
@@ -1614,13 +1625,15 @@ mod tests {
     fn full_session_discards_cancelled_text_and_reinjection_cannot_enter_the_old_record() {
         let _guard = diagnostics::TEST_LOCK.lock().unwrap();
         diagnostics::set_enabled(true);
-        assert!(scripted_run(vec![
-            Step::Text("支座返力"),
-            Step::Text("支座反力"),
-            Step::Text("支座反力"),
-            Step::Cancel
-        ])
-        .is_none());
+        assert!(
+            scripted_run(vec![
+                Step::Text("支座返力"),
+                Step::Text("支座反力"),
+                Step::Text("支座反力"),
+                Step::Cancel
+            ])
+            .is_none()
+        );
         assert_eq!(diagnostics::snapshot().reason, Reason::SessionCancelled);
         let record = scripted_run(vec![
             Step::Text("支座返力"),
@@ -1759,17 +1772,19 @@ mod tests {
             .sample(1, &after, at + Duration::from_secs(4))
             .unwrap();
         let result = observation.progress(EndReason::Timeout);
-        assert!(record_for(
-            &receipt,
-            &app,
-            at,
-            &observation,
-            &result,
-            Reason::Timeout,
-            "checkpoint_only",
-            "before_after_verified"
-        )
-        .is_none());
+        assert!(
+            record_for(
+                &receipt,
+                &app,
+                at,
+                &observation,
+                &result,
+                Reason::Timeout,
+                "checkpoint_only",
+                "before_after_verified"
+            )
+            .is_none()
+        );
     }
     #[test]
     fn pre_read_timeout_before_receipt_handoff_reports_failure_instead_of_staying_verifying() {

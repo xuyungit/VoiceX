@@ -26,7 +26,7 @@ use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::Security::{
-    GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -35,8 +35,8 @@ use windows_sys::Win32::System::Threading::{
 use crate::foreground_app;
 use crate::selection::windows_rules::{elevation_blocks_reading, is_terminal_control};
 use crate::selection::{
-    normalize_text, SelectionError, SelectionOutcome, SelectionProbe, SelectionRequest,
-    SelectionSource, SelectionTarget,
+    SelectionError, SelectionOutcome, SelectionProbe, SelectionRequest, SelectionSource,
+    SelectionTarget, normalize_text,
 };
 use crate::tts::log_event;
 

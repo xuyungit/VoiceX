@@ -2,11 +2,11 @@
 //! installation directory and machine fingerprint, including in tests.
 use super::{
     credentials::{CredentialError, CredentialStore, DeviceIdentityStore, ResolvedDeviceIdentity},
-    store::{active_space_in, get_overview_devices_in, OverviewDeviceSyncInfo},
+    store::{OverviewDeviceSyncInfo, active_space_in, get_overview_devices_in},
 };
 use crate::storage::StorageError;
 use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, thiserror::Error)]

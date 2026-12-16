@@ -9,11 +9,11 @@
 //! the timing arrives; `progress` looks the caption up by how far into its
 //! request the device has played.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::playback::PlaybackHandle;
 use super::SpeechProgress;
+use super::playback::PlaybackHandle;
 
 struct TimedCaption {
     /// Milliseconds from the first sample of the caption's request.

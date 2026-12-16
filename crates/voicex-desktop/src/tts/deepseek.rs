@@ -1,14 +1,14 @@
 //! DeepSeek WebSocket TTS. Each piece requires an explicit successful finish.
-use super::cloud_backend::{CloudProvider, CloudRead, ReadSlot};
-use super::cloud_playback;
 #[cfg(test)]
 use super::TtsBackend;
-use super::{piece_limit_for, CancelToken, TtsError, TtsRequest, TtsVoice};
+use super::cloud_backend::{CloudProvider, CloudRead, ReadSlot};
+use super::cloud_playback;
+use super::{CancelToken, TtsError, TtsRequest, TtsVoice, piece_limit_for};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
-use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
+use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
 const ENDPOINT: &str = "wss://api.deepseek.com/v1/tools/tts";
 // At most 4,000 billed characters even if all characters are Chinese, safely
@@ -146,7 +146,7 @@ async fn stream_piece_at(
         let next = match tokio::time::timeout(Duration::from_millis(200), ws.next()).await {
             Ok(next) => next,
             Err(_) if last_activity.elapsed() > Duration::from_secs(60) => {
-                return Err("DeepSeek TTS timed out".into())
+                return Err("DeepSeek TTS timed out".into());
             }
             Err(_) => continue,
         };

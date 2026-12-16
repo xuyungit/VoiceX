@@ -22,19 +22,19 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use crate::input_host::MainThread;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{define_class, msg_send, AnyThread, DefinedClass};
+use objc2::{AnyThread, DefinedClass, define_class, msg_send};
 use objc2_avf_audio::{
     AVSpeechBoundary, AVSpeechSynthesisVoice, AVSpeechSynthesizer, AVSpeechSynthesizerDelegate,
     AVSpeechUtterance,
 };
 use objc2_foundation::NSString;
-use crate::input_host::MainThread;
 
 use super::{
-    log_event, split_for_backend, CancelToken, SpeechProgress, TtsBackend, TtsError, TtsRequest,
-    TtsStatus, TtsVoice,
+    CancelToken, SpeechProgress, TtsBackend, TtsError, TtsRequest, TtsStatus, TtsVoice, log_event,
+    split_for_backend,
 };
 
 /// How long a main-thread hop may take before we treat the engine as wedged.

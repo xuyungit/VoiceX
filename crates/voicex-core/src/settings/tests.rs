@@ -51,9 +51,10 @@ fn hotkey_default_migration_keeps_the_old_default_for_existing_installs() {
         if changed {
             assert_eq!(raw["hotkeyConfig"], legacy.as_str());
         } else {
-            assert!(raw
-                .get("hotkeyConfig")
-                .is_none_or(serde_json::Value::is_null));
+            assert!(
+                raw.get("hotkeyConfig")
+                    .is_none_or(serde_json::Value::is_null)
+            );
         }
         // Once marked, clearing the hotkey later means the new default.
         raw["hotkeyConfig"] = serde_json::Value::Null;

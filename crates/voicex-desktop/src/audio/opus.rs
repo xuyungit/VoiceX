@@ -37,8 +37,9 @@ impl OggOpusSink {
         Self::new(dir, sample_rate, |path| File::create_new(path))
     }
 
-    pub fn path(&self) -> &Path { &self.path }
-
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
 
     /// The Lab supplies a temporary file until the session accepts the recording.
     pub fn new(

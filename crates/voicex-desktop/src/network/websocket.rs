@@ -1,4 +1,4 @@
-use base64::{engine::general_purpose::STANDARD, Engine};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::Url;
 use std::{io, time::Duration};
 use tokio::{
@@ -6,13 +6,12 @@ use tokio::{
     net::TcpStream,
 };
 use tokio_tungstenite::{
-    client_async_tls,
+    MaybeTlsStream, WebSocketStream, client_async_tls,
     tungstenite::{
+        Error,
         client::IntoClientRequest,
         handshake::client::{Request, Response},
-        Error,
     },
-    MaybeTlsStream, WebSocketStream,
 };
 
 pub(crate) trait Transport: AsyncRead + AsyncWrite + Unpin + Send {}

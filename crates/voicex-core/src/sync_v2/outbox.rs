@@ -1,5 +1,5 @@
 use crate::storage::StorageError;
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use std::collections::HashSet;
 use voicex_sync_protocol::{EnvelopeStatus, EnvelopeSubmission, PushEnvelopesResponse};
 

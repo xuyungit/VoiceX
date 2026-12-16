@@ -1,8 +1,8 @@
 use std::time::{Duration, Instant};
 
+use super::CompositionState;
 use super::diff::{self, NetEdits};
 use super::range::{RangeError, RangeTracker, Snapshot};
-use super::CompositionState;
 
 pub const STABLE_FOR: Duration = Duration::from_millis(400);
 pub const MAX_READS: usize = 120;

@@ -1,31 +1,31 @@
 use crate::db::{self, AuthedDevice, DbApiError};
 use async_stream::stream;
 use axum::extract::{ConnectInfo, Path, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, Request, StatusCode};
-use axum::middleware::{from_fn, from_fn_with_state, Next};
+use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
+use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
-use dashmap::mapref::entry::Entry;
 use dashmap::DashMap;
+use dashmap::mapref::entry::Entry;
 use serde::Deserialize;
 use sqlx::SqlitePool;
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
 use tracing::warn;
 use voicex_sync_protocol::{
-    error_codes, ApiErrorBody, CreatePairingCodeRequest, CreatePairingCodeResponse,
-    DeviceUpdateRequest, NotifyEvent, PairRedeemRequest, PushEnvelopesRequest, SyncDomain,
-    MAX_PUSH_BODY_BYTES,
+    ApiErrorBody, CreatePairingCodeRequest, CreatePairingCodeResponse, DeviceUpdateRequest,
+    MAX_PUSH_BODY_BYTES, NotifyEvent, PairRedeemRequest, PushEnvelopesRequest, SyncDomain,
+    error_codes,
 };
 
 #[derive(Clone)]
@@ -199,7 +199,10 @@ pub fn build_app(state: AppState) -> Router {
         .route("/devices/:device_id/revoke", post(remove_device))
         .route("/envelopes", post(post_envelopes).get(get_envelopes))
         .route("/subscribe", get(subscribe))
-        .layer(from_fn_with_state(state.clone(), auth_and_rate_limit_middleware));
+        .layer(from_fn_with_state(
+            state.clone(),
+            auth_and_rate_limit_middleware,
+        ));
 
     let public_v2 = Router::new().route("/pair/redeem", post(post_pair_redeem));
 
@@ -252,7 +255,10 @@ async fn log_failed_requests(req: Request<axum::body::Body>, next: Next) -> Resp
     if (status.is_client_error() || status.is_server_error())
         && response.extensions().get::<LoggedError>().is_none()
     {
-        warn!("http_error ip={ip} method={method} uri={uri} status={}", status.as_u16());
+        warn!(
+            "http_error ip={ip} method={method} uri={uri} status={}",
+            status.as_u16()
+        );
     }
     response
 }
@@ -417,16 +423,21 @@ async fn get_envelopes(
     Extension(auth): Extension<AuthedDevice>,
     Query(query): Query<PullQuery>,
 ) -> Result<Json<voicex_sync_protocol::PullEnvelopesResponse>, DbApiError> {
-    let domain = SyncDomain::from_str(query.domain.trim())
-        .map_err(DbApiError::BadRequest)?;
+    let domain = SyncDomain::from_str(query.domain.trim()).map_err(DbApiError::BadRequest)?;
     if domain.knowledge_bit() != 0 && auth.knowledge_scopes & domain.knowledge_bit() == 0 {
         return Err(DbApiError::ScopeForbidden(format!(
             "{domain} sync is disabled"
         )));
     }
-    db::pull_envelopes(&state.db, &auth.account_id, domain, query.since, query.limit)
-        .await
-        .map(Json)
+    db::pull_envelopes(
+        &state.db,
+        &auth.account_id,
+        domain,
+        query.since,
+        query.limit,
+    )
+    .await
+    .map(Json)
 }
 
 async fn subscribe(
@@ -466,10 +477,8 @@ async fn subscribe(
                 .text("keepalive"),
         )
         .into_response();
-    resp.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("no-cache"),
-    );
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     resp.headers_mut().insert(
         header::HeaderName::from_static("x-accel-buffering"),
         HeaderValue::from_static("no"),

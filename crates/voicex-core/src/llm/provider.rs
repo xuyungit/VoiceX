@@ -1,6 +1,6 @@
 //! LLM Provider trait and implementations
 
-use super::config::{is_official_openai_base_url, LLMConfig, LLMProviderType};
+use super::config::{LLMConfig, LLMProviderType, is_official_openai_base_url};
 use super::reasoning;
 use serde::Serialize;
 use serde_json::Value;
@@ -335,7 +335,7 @@ mod tests {
 
     #[test]
     fn openai_service_tier_only_reaches_official_chat_requests() {
-        use crate::llm::{dictation::build_llm_config_from_settings, AppSettings};
+        use crate::llm::{AppSettings, dictation::build_llm_config_from_settings};
 
         let settings: AppSettings =
             serde_json::from_str(r#"{"llmProviderType":"openai","llmOpenaiServiceTier":"fast"}"#)

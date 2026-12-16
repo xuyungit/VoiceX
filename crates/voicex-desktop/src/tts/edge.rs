@@ -15,18 +15,18 @@ use std::time::Duration;
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
-use serde_json::{json, Value};
-use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error as WsError, Message};
+use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::{Error as WsError, Message, client::IntoClientRequest};
 
 use super::caption_timeline::CaptionTimeline;
 use super::cloud_backend::{CloudProvider, CloudRead, ReadSlot};
 use super::cloud_playback;
-use super::playback::{prebuffer_samples, PlaybackHandle};
-use super::piece::{collect_piece, PieceSink};
+use super::piece::{PieceSink, collect_piece};
+use super::playback::{PlaybackHandle, prebuffer_samples};
 use super::runtime;
 use super::{
-    cancellable, cloud_http_client, log_cloud_retry, log_event, split_for_backend, CancelToken,
-    CloudStreamError, TtsError, TtsRequest, TtsVoice,
+    CancelToken, CloudStreamError, TtsError, TtsRequest, TtsVoice, cancellable, cloud_http_client,
+    log_cloud_retry, log_event, split_for_backend,
 };
 #[cfg(test)]
 use super::{TtsBackend, TtsStatus};
@@ -115,11 +115,19 @@ fn ssml(text: &str, voice: &str, rate: f32, pitch_hz: i32) -> String {
         }
         _ => voice.to_string(),
     };
-    format!("<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'><voice name='{}'><prosody rate='{:+.0}%' pitch='{:+}Hz' volume='+0%'>{}</prosody></voice></speak>",
-        escape_xml(&name), (rate - 1.0) * 100.0, pitch_hz.clamp(-100,100), escape_xml(text))
+    format!(
+        "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'><voice name='{}'><prosody rate='{:+.0}%' pitch='{:+}Hz' volume='+0%'>{}</prosody></voice></speak>",
+        escape_xml(&name),
+        (rate - 1.0) * 100.0,
+        pitch_hz.clamp(-100, 100),
+        escape_xml(text)
+    )
 }
 fn ssml_message(body: &str, id: &str) -> String {
-    format!("X-RequestId:{id}\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:{}\r\nPath:ssml\r\n\r\n{body}", timestamp())
+    format!(
+        "X-RequestId:{id}\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:{}\r\nPath:ssml\r\n\r\n{body}",
+        timestamp()
+    )
 }
 
 /// Budget the actual UTF-8/XML message, preserving all text and natural cuts.
@@ -393,7 +401,9 @@ fn ws_error(err: WsError, emitted: bool, clock: &EdgeClock) -> CloudStreamError 
                 && clock.correct(response.headers().get("Date").and_then(|v| v.to_str().ok()));
             let retryable = skew || matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504);
             CloudStreamError::new(
-                format!("Edge WebSocket handshake failed: HTTP {status} (expected HTTP 101 Switching Protocols)"),
+                format!(
+                    "Edge WebSocket handshake failed: HTTP {status} (expected HTTP 101 Switching Protocols)"
+                ),
                 retryable,
                 emitted,
                 if skew { "clock_skew" } else { "http" },
@@ -547,7 +557,13 @@ async fn stream_audio(
     let (mut ws, _) = connection.map_err(|e| ws_error(e, false, clock))?;
     let body = ssml(s.text, s.voice, s.rate, s.pitch);
     let configuration = json!({"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"true","wordBoundaryEnabled":"true"},"outputFormat":OUTPUT_FORMAT}}}});
-    let messages=[format!("X-Timestamp:{}\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n{configuration}",timestamp()),ssml_message(&body,&id)];
+    let messages = [
+        format!(
+            "X-Timestamp:{}\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n{configuration}",
+            timestamp()
+        ),
+        ssml_message(&body, &id),
+    ];
     log_event(
         "edge_request",
         &[
@@ -647,7 +663,7 @@ async fn stream_audio(
                 return Err(protocol_error(
                     "Edge connection closed before completion",
                     emitted,
-                ))
+                ));
             }
             Message::Ping(_) | Message::Pong(_) => {}
             _ => return Err(protocol_error("Unexpected Edge WebSocket message", emitted)),
@@ -717,9 +733,11 @@ mod tests {
         let new = split_requests(&text, default_voice(), 1.0, 0).unwrap();
         assert_eq!(new.concat(), text);
         assert!(new.len() * 5 < old.len());
-        assert!(new[..new.len() - 1]
-            .iter()
-            .all(|piece| piece.chars().count() > 700));
+        assert!(
+            new[..new.len() - 1]
+                .iter()
+                .all(|piece| piece.chars().count() > 700)
+        );
         for rate in [0.5, 1.0, 2.0] {
             for piece in split_requests(&text, default_voice(), rate, 0).unwrap() {
                 assert!(
@@ -749,10 +767,12 @@ mod tests {
         tokio::task::yield_now().await;
         assert!(!task.is_finished());
         slot.release();
-        assert!(!tokio::time::timeout(Duration::from_millis(200), task)
-            .await
-            .unwrap()
-            .unwrap());
+        assert!(
+            !tokio::time::timeout(Duration::from_millis(200), task)
+                .await
+                .unwrap()
+                .unwrap()
+        );
     }
 
     #[test]
@@ -776,10 +796,7 @@ mod tests {
                 timeline: &timeline,
                 caption_limit: DEFAULT_CAPTION_CHARS,
             };
-            assert!(runtime::block_on(stream_with_retry(
-                &synthesis, &tx, &token, &clock
-            ))
-            .unwrap());
+            assert!(runtime::block_on(stream_with_retry(&synthesis, &tx, &token, &clock)).unwrap());
             drop(tx);
             let count = super::super::decode::decode_mp3_stream(
                 super::super::decode::ChunkSource::new(rx, token.clone()),
@@ -817,10 +834,11 @@ mod tests {
         let (cs64, sha256) = gec.split_once('-').expect("v2 has two digests");
         assert_eq!(cs64.len(), 16);
         assert_eq!(sha256.len(), 64);
-        assert!(cs64
-            .chars()
-            .chain(sha256.chars())
-            .all(|c| c.is_ascii_hexdigit() && !c.is_lowercase()));
+        assert!(
+            cs64.chars()
+                .chain(sha256.chars())
+                .all(|c| c.is_ascii_hexdigit() && !c.is_lowercase())
+        );
         assert_eq!(version, format!("2-{EDGE_VERSION}"));
         assert!(!query.contains("Ocp-Apim-Subscription-Key"));
     }
@@ -883,7 +901,11 @@ mod tests {
             .status(200)
             .body(None)
             .unwrap();
-        let error = ws_error(WsError::Http(Box::new(response)), false, &EdgeClock::default());
+        let error = ws_error(
+            WsError::Http(Box::new(response)),
+            false,
+            &EdgeClock::default(),
+        );
         assert_eq!(error.retry_delay_ms(0), None);
         let detail = error.into_detail();
         assert!(detail.contains("HTTP 200 OK"));
@@ -909,10 +931,7 @@ mod tests {
             timeline: &timeline,
             caption_limit: DEFAULT_CAPTION_CHARS,
         };
-        assert!(
-            runtime::block_on(stream_with_retry(&synthesis, &tx, &token, &clock))
-                .unwrap()
-        );
+        assert!(runtime::block_on(stream_with_retry(&synthesis, &tx, &token, &clock)).unwrap());
         drop(tx);
         let chunks: Vec<_> = rx.into_iter().collect();
         assert!(chunks.len() > 1);

@@ -3,18 +3,18 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
-use super::file_stream::{self, FileTranscript};
-use super::model_name::ModelName;
 #[cfg(test)]
 use super::AsrEvent;
-use crate::asr::{
-    refinement::PostRecordingRefineProvider, streaming::StreamClient, tencent_client,
-};
+use super::file_stream::{self, FileTranscript};
+use super::model_name::ModelName;
 use crate::asr::{
     AsrConfig, AsrProviderType, CohereTranscriptionClient, ColiAsrClient, ColiRefinementMode,
     DeepSeekTranscriptionClient, ElevenLabsTranscriptionClient, GeminiTranscriptionClient,
     GoogleSttClient, MimoTranscriptionClient, OpenAITranscriptionClient, QwenLocalAsrClient,
     QwenTranscriptionClient, StepAudioTranscriptionClient, TranscribeLocalAsrClient,
+};
+use crate::asr::{
+    refinement::PostRecordingRefineProvider, streaming::StreamClient, tencent_client,
 };
 
 #[derive(Debug)]

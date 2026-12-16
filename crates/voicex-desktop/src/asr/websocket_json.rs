@@ -18,7 +18,7 @@ pub(super) fn parse(message: Message, provider: &str, stage: &str) -> Result<Val
         other => {
             return Err(AsrError::ProtocolError(format!(
                 "Unsupported {provider} {stage} message: {other:?}"
-            )))
+            )));
         }
     };
     serde_json::from_str(text).map_err(|e| {

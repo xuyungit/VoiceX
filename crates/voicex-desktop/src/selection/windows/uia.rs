@@ -13,14 +13,14 @@
 
 use std::cell::RefCell;
 
-use windows::core::{Interface, HRESULT};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement, IUIAutomationTextPattern,
     UIA_TextPatternId,
 };
+use windows::core::{HRESULT, Interface};
 
 use crate::selection::windows_rules::{control_type_name, join_selection_ranges};
 

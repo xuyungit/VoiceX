@@ -182,12 +182,14 @@ mod tests {
     fn fn_blocking_follows_the_key_state_even_when_the_aggregate_flag_disagrees() {
         let reported_flags = CGEventFlags::from_bits_retain(0x00a00100);
         for flags in [reported_flags, CGEventFlags::empty()] {
-            assert!(ModifierSample {
-                flags,
-                fn_down: false
-            }
-            .held()
-            .is_empty());
+            assert!(
+                ModifierSample {
+                    flags,
+                    fn_down: false
+                }
+                .held()
+                .is_empty()
+            );
             assert_eq!(
                 ModifierSample {
                     flags,

@@ -1,7 +1,7 @@
 use super::*;
 use crate::sync_v2::store::{
-    get_app_usage_stats_scoped_in, get_daily_activity_scoped_in, get_overview_usage_stats_in,
-    OverviewScope,
+    OverviewScope, get_app_usage_stats_scoped_in, get_daily_activity_scoped_in,
+    get_overview_usage_stats_in,
 };
 use chrono::NaiveDate;
 
