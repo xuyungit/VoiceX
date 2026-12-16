@@ -223,23 +223,25 @@ impl Shell {
             .map(|(name, _, _)| name.clone())
             .unwrap_or_else(|| tr_format!("请选择", "Select…").into());
         let bus = self.bus.clone();
-        dropdown_frame(cx, width, disabled).child(
-            dropdown(cx, id, width, name, disabled).dropdown_menu_with_anchor(
-                anchor,
-                move |mut menu, _, _| {
-                    for (name, active, edit) in &options {
-                        let tx = bus.clone();
-                        let edit = edit.clone();
-                        menu = menu.item(menu_label(name).checked(*active).on_click(
-                            move |_, _, _| {
-                                let _ = tx.try_send(event(edit.clone()));
-                            },
-                        ));
-                    }
-                    menu.scrollable(true).max_h(px(280.)).min_w(px(width))
-                },
-            ),
-        )
+        dropdown::frame(cx, width, disabled).child(dropdown::Menu {
+            id: id.into(),
+            trigger: dropdown::trigger(cx, id, width, name, disabled),
+            width,
+            count: options.len(),
+            anchor,
+            build: move |mut menu: gpui_kit::component::menu::PopupMenu| {
+                for (name, active, edit) in &options {
+                    let tx = bus.clone();
+                    let edit = edit.clone();
+                    menu = menu.item(dropdown::option(name).checked(*active).on_click(
+                        move |_, _, _| {
+                            let _ = tx.try_send(event(edit.clone()));
+                        },
+                    ));
+                }
+                menu
+            },
+        })
     }
 
     fn hold_settings(&self, ms: u32, locked: bool, cx: &App) -> Div {
@@ -835,60 +837,6 @@ pub(super) fn menu_label(name: &str) -> PopupMenuItem {
     .accessibility_label(name.to_string())
 }
 
-// The button clips tall children and replaces its own hover style.
-// Paint the border outside it so the whole ring remains visible.
-fn dropdown_frame(cx: &App, width: f32, disabled: bool) -> Div {
-    div()
-        .flex()
-        .w(px(width))
-        .h(px(28.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(cx.theme().input)
-        .bg(cx.theme().background)
-        .when(!disabled, |d| {
-            d.hover(|s| s.border_color(cx.theme().primary))
-        })
-}
-fn dropdown(
-    cx: &App,
-    id: impl Into<gpui_kit::ElementId>,
-    width: f32,
-    title: String,
-    disabled: bool,
-) -> Button {
-    Button::new(id)
-        .ghost()
-        .compact()
-        .accessibility_label(title.clone())
-        .disabled(disabled)
-        .w(px(width - 2.))
-        .h_full()
-        .px(px(11.))
-        .py_0()
-        .rounded(px(5.))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(FONT))
-                .font_weight(BODY_WEIGHT)
-                .line_height(px(19.5))
-                .text_color(
-                    cx.theme()
-                        .foreground
-                        .opacity(if disabled { 0.4 } else { 0.88 }),
-                )
-                .child(title),
-        )
-        .child(
-            Icon::new(gpui_kit::component::IconName::ChevronDown)
-                .with_size(px(16.))
-                .text_color(cx.theme().foreground.opacity(0.27)),
-        )
-}
-
 // Menu items commit one complete selection. Closing the menu without a change is a no-op.
 pub(super) fn selection<T: Clone + PartialEq + 'static, I: IntoIterator<Item = (String, T)>>(
     id: &'static str,
@@ -974,31 +922,33 @@ where
         .map(|(label, _, _)| label.clone())
         .unwrap_or_else(|| tr_format!("请选择", "Select…"));
     let shell = cx.entity().downgrade();
-    dropdown_frame(cx, width, disabled).child(
-        dropdown(cx, id, width, title, disabled).dropdown_menu_with_anchor(
-            gpui_kit::Anchor::TopRight,
-            move |mut menu, _, _| {
-                for (label, v, enabled) in &options {
-                    let handle = shell.clone();
-                    let picked = v.clone();
-                    let selected = *v == value;
-                    menu = menu.item(
-                        menu_label(label)
-                            .checked(selected)
-                            .disabled(!*enabled)
-                            .on_click(move |_, w, cx| {
-                                let _ = handle.update(cx, |s, cx| {
-                                    if selected {
-                                        return;
-                                    }
-                                    change(s, picked.clone(), w, cx);
-                                    cx.notify();
-                                });
-                            }),
-                    );
-                }
-                menu.scrollable(true).max_h(px(280.)).min_w(px(width))
-            },
-        ),
-    )
+    dropdown::frame(cx, width, disabled).child(dropdown::Menu {
+        id: id.clone(),
+        trigger: dropdown::trigger(cx, id, width, title, disabled),
+        width,
+        count: options.len(),
+        anchor: gpui_kit::Anchor::TopRight,
+        build: move |mut menu: gpui_kit::component::menu::PopupMenu| {
+            for (label, v, enabled) in &options {
+                let handle = shell.clone();
+                let picked = v.clone();
+                let selected = *v == value;
+                menu = menu.item(
+                    dropdown::option(label)
+                        .checked(selected)
+                        .disabled(!*enabled)
+                        .on_click(move |_, w, cx| {
+                            let _ = handle.update(cx, |s, cx| {
+                                if selected {
+                                    return;
+                                }
+                                change(s, picked.clone(), w, cx);
+                                cx.notify();
+                            });
+                        }),
+                );
+            }
+            menu
+        },
+    })
 }

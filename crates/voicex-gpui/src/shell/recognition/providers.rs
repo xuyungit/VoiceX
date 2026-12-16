@@ -212,20 +212,22 @@ impl Fields {
         let shell = cx.entity().downgrade();
         let options = self.profile.choices(kind);
         let field = state.clone();
-        let trigger = Button::new(id)
-            .ghost()
-            .compact()
-            .size(px(20.))
+        let trigger = dropdown::arrow_button(id, cx)
             .disabled(locked)
-            .accessibility_label(tr("显示可选项"))
-            .icon(Icon::new(gpui_kit::component::IconName::ChevronDown).small())
-            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |mut menu, _, _| {
+            .accessibility_label(tr("显示可选项"));
+        let trigger = dropdown::Menu {
+            id: id.into(),
+            trigger,
+            width: FIELD_WIDTH,
+            count: options.len(),
+            anchor: gpui_kit::Anchor::TopRight,
+            build: move |mut menu: gpui_kit::component::menu::PopupMenu| {
                 for (label, value) in &options {
                     let handle = shell.clone();
                     let value = value.clone();
                     let entity = field.clone();
                     menu = menu.item(
-                        inputs::menu_label(label)
+                        dropdown::option(label)
                             .checked(value == current.as_str())
                             .on_click(move |_, w, cx| {
                                 let _ = handle.update(cx, |s, cx| {
@@ -253,8 +255,9 @@ impl Fields {
                             }),
                     );
                 }
-                menu.scrollable(true).max_h(px(280.)).min_w(px(FIELD_WIDTH))
-            });
+                menu
+            },
+        };
         div()
             .w(px(FIELD_WIDTH))
             .child(input(state).disabled(locked).suffix(trigger))

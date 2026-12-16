@@ -123,6 +123,12 @@ impl SelectItem for Choice {
     fn title(&self) -> SharedString {
         self.label.clone()
     }
+    fn render(&self, w: &mut Window, _: &mut App) -> impl IntoElement {
+        // Select already pads medium rows by 0.25 rem on each side vertically.
+        dropdown::label(self.label.clone())
+            .min_h(px(dropdown::ROW_HEIGHT) - w.rem_size() * 0.5)
+            .truncate()
+    }
     fn matches(&self, query: &str) -> bool {
         query
             .to_lowercase()
@@ -310,7 +316,10 @@ impl Pickers {
     pub fn language(&self, locked: bool) -> impl IntoElement + use<> {
         div().w(px(inputs::FIELD_WIDTH)).h(px(28.)).child(
             Select::new(&self.languages)
+                .h(px(28.))
+                .menu_max_h(px(dropdown::MAX_HEIGHT))
                 .text_size(px(inputs::FONT))
+                .font_weight(inputs::BODY_WEIGHT)
                 .id("voice-language")
                 .disabled(locked)
                 .search_placeholder(tr("搜索语言"))
@@ -325,7 +334,10 @@ impl Pickers {
         };
         div().flex_1().min_w_0().h(px(28.)).child(
             Select::new(state)
+                .h(px(28.))
+                .menu_max_h(px(dropdown::MAX_HEIGHT))
                 .text_size(px(inputs::FONT))
+                .font_weight(inputs::BODY_WEIGHT)
                 .id(id)
                 .disabled(locked)
                 .search_placeholder(tr("搜索语言、音色名称或 ID"))
@@ -334,8 +346,7 @@ impl Pickers {
                 } else {
                     self.current.clone()
                 })
-                .accessibility_label(label)
-                .menu_width(px(314.)),
+                .accessibility_label(label),
         )
     }
 }

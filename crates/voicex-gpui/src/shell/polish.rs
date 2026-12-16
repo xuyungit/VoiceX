@@ -5,15 +5,22 @@ use super::{
 use crate::i18n::tr;
 use crate::inputs::{Action, Edit};
 use crate::polish::{Answer, Change, Endpoint, Operation, Preferences, Profile, Request};
-use gpui_kit::component::{WindowExt, button::ButtonVariant};
+use gpui_kit::component::{ThemeStyled, WindowExt, button::ButtonVariant};
 use gpui_kit::{
-    Entity, Task,
+    Entity, Task, TestSupportExt,
+    base::{ElementExt, Popup},
     component::input::{InputEvent, InputState, Textarea, TextareaState},
 };
 use voicex_core::{
     llm::{self, LLMApiMode, LLMConfig, ReasoningChoice},
     settings::OpenAiServiceTier,
 };
+
+#[derive(Clone, Copy, Default)]
+struct ModelAnchor {
+    bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+    above: bool,
+}
 
 struct Fields {
     endpoint: Endpoint,
@@ -26,6 +33,9 @@ struct Fields {
     restore: bool,
     models: Vec<String>,
     expanded: bool,
+    cursor: usize,
+    scroll: ScrollHandle,
+    model_anchor: std::rc::Rc<std::cell::Cell<ModelAnchor>>,
     pending: Option<(Operation, Task<()>)>,
     feedback: Option<Result<String, String>>,
     report: Option<probe::ResultView>,
@@ -105,10 +115,20 @@ impl Fields {
             })
             .detach();
         }
-        cx.subscribe_in(&search, w, |_, _, e: &InputEvent, _, cx| {
-            if matches!(e, InputEvent::Change) {
-                cx.notify()
+        cx.subscribe_in(&search, w, |s, input, e: &InputEvent, _, cx| {
+            let Some(form) = &mut s.polish_form else {
+                return;
+            };
+            let f = &mut form.fields;
+            if *input != f.search || !f.expanded {
+                return;
             }
+            match e {
+                InputEvent::Change => f.highlight(0),
+                InputEvent::Blur => f.expanded = false,
+                _ => return,
+            }
+            cx.notify();
         })
         .detach();
         let mut endpoint = endpoint.clone();
@@ -126,10 +146,46 @@ impl Fields {
             restore: true,
             models: vec![],
             expanded: false,
+            cursor: 0,
+            scroll: ScrollHandle::new(),
+            model_anchor: Default::default(),
             pending: None,
             feedback: None,
             report: None,
         }
+    }
+    fn highlight(&mut self, index: usize) {
+        self.cursor = index;
+        self.scroll.scroll_to_item(index);
+    }
+    fn open_models(&mut self, w: &mut Window, cx: &mut Context<Shell>) {
+        let current = self.model.read(cx).value();
+        self.highlight(
+            self.models
+                .iter()
+                .position(|name| name == current.as_str())
+                .unwrap_or(0),
+        );
+        self.expanded = true;
+        self.search.update(cx, |input, cx| {
+            input.set_value("", w, cx);
+            input.set_placeholder(
+                if current.is_empty() {
+                    tr("筛选可用模型").into()
+                } else {
+                    current
+                },
+                w,
+                cx,
+            );
+            input.focus(w, cx);
+        });
+    }
+    fn matches<'a>(&'a self, cx: &App) -> impl Iterator<Item = &'a String> + use<'a> {
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        self.models
+            .iter()
+            .filter(move |name| query.is_empty() || name.to_lowercase().contains(&query))
     }
     fn invalidate(&mut self, catalog: bool) {
         // Dropping the GPUI task closes the reply channel. The worker
@@ -161,7 +217,14 @@ impl Fields {
         e.name = self.name.read(cx).value().to_string();
         e
     }
-    fn load(&mut self, operation: Operation, automatic: bool, bus: &Bus, cx: &mut Context<Shell>) {
+    fn load(
+        &mut self,
+        operation: Operation,
+        automatic: bool,
+        bus: &Bus,
+        w: &mut Window,
+        cx: &mut Context<Shell>,
+    ) {
         // Keep the last successful catalogue while refreshing this same account.
         // Edits to its URL, key or API mode invalidate it at the source.
         self.invalidate(false);
@@ -175,11 +238,11 @@ impl Fields {
             reply,
         };
         let _ = bus.try_send(Event::Provider(Box::new(request)));
-        let task = cx.spawn(async move |shell, cx| {
+        let task = cx.spawn_in(w, async move |shell, cx| {
             let result = rx
                 .await
                 .unwrap_or_else(|_| Err(tr("模型服务暂不可用").into()));
-            let _ = shell.update(cx, |s, cx| {
+            let _ = shell.update_in(cx, |s, w, cx| {
                 if let Some(form) = &mut s.polish_form {
                     let f = &mut form.fields;
                     f.pending = None;
@@ -187,7 +250,7 @@ impl Fields {
                         Ok(Answer::Cached(saved)) => {
                             f.models = saved.models;
                             if saved.refresh {
-                                f.load(Operation::Models, true, &s.bus, cx);
+                                f.load(Operation::Models, true, &s.bus, w, cx);
                             } else if saved.failed {
                                 f.feedback =
                                     Some(Err(tr("上次刷新失败，请手动刷新或填写模型 ID。").into()));
@@ -195,8 +258,7 @@ impl Fields {
                         }
                         Ok(Answer::Models(models)) if automatic => f.models = models,
                         Ok(Answer::Models(models)) => {
-                            f.expanded = !models.is_empty();
-                            f.feedback = Some(Ok(if f.expanded {
+                            f.feedback = Some(Ok(if !models.is_empty() {
                                 tr_format!(
                                     "已获取 {} 个模型，可搜索选择，也可手动填写模型 ID。",
                                     "{} models found. Search or enter a model ID manually.",
@@ -206,6 +268,9 @@ impl Fields {
                                 tr("没有可选模型，请手动填写模型 ID").into()
                             }));
                             f.models = models;
+                            if !f.models.is_empty() {
+                                f.open_models(w, cx);
+                            }
                         }
                         Ok(Answer::Probe(result)) => {
                             f.report = Some(Ok(probe::Report::model(*result)))
@@ -275,7 +340,13 @@ impl Form {
         }
         form
     }
-    pub(super) fn restore(&mut self, p: &Preferences, bus: &Bus, cx: &mut Context<Shell>) {
+    pub(super) fn restore(
+        &mut self,
+        p: &Preferences,
+        bus: &Bus,
+        w: &mut Window,
+        cx: &mut Context<Shell>,
+    ) {
         let f = &mut self.fields;
         if self.save.clean() && f.pending.is_none() && std::mem::take(&mut f.restore) {
             let profile = &p.profiles[self.selected];
@@ -283,7 +354,7 @@ impl Form {
                 && !profile.endpoint.config.base_url.trim().is_empty()
                 && (profile.has_key || profile.endpoint.id.is_some())
             {
-                f.load(Operation::Restore, true, bus, cx);
+                f.load(Operation::Restore, true, bus, w, cx);
             }
         }
     }
@@ -350,60 +421,108 @@ impl Shell {
         cx.notify();
     }
 
-    fn model_options(&self, f: &Fields, busy: bool, cx: &mut Context<Self>) -> Div {
-        let query = f.search.read(cx).value().trim().to_lowercase();
+    fn choose_model(&mut self, id: String, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.polish_form else {
+            return;
+        };
+        let f = &mut form.fields;
+        f.expanded = false;
+        cx.notify();
+        if f.model.read(cx).value().as_str() != id {
+            f.model.update(cx, |m, cx| m.set_value(id, w, cx));
+            f.invalidate(false);
+            self.commit_choice(cx);
+        }
+    }
+
+    fn model_options(&self, f: &Fields, cx: &mut Context<Self>) -> Div {
         let current = f.model.read(cx).value();
         let mut items = div()
+            .id("model-options-scroll")
             .flex()
             .flex_col()
-            .max_h(px(175.))
-            .overflow_y_scrollbar();
-        let mut count = 0;
-        for (i, name) in f
-            .models
-            .iter()
-            .enumerate()
-            .filter(|(_, name)| query.is_empty() || name.to_lowercase().contains(&query))
-        {
-            let id = name.clone();
-            count += 1;
+            .max_h(px(dropdown::ITEMS_HEIGHT))
+            .overflow_y_scroll()
+            .track_scroll(&f.scroll);
+        let mut empty = true;
+        for (i, name) in f.matches(cx).enumerate() {
+            empty = false;
+            let id = gpui_kit::SharedString::from(name.clone());
             items = items.child(
                 div()
                     .id(("model-id", i))
-                    .when(current.as_str() == name, |d| {
-                        d.bg(cx.theme().primary.opacity(0.12))
-                            .text_color(cx.theme().primary)
-                    })
-                    .px_2()
-                    .py_1()
-                    .text_size(px(inputs::FONT))
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .flex_shrink_0()
+                    .px(px(8.))
+                    .gap_1()
+                    .rounded(px(5.))
                     .cursor_pointer()
-                    .hover(|style| style.bg(cx.theme().primary.opacity(0.1)))
-                    .child(name.clone())
-                    .when(!busy, |d| {
-                        d.on_click(cx.listener(move |s, _, w, cx| {
-                            if let Some(form) = &mut s.polish_form {
-                                let f = &mut form.fields;
-                                f.model.update(cx, |m, cx| m.set_value(id.clone(), w, cx));
-                                f.search.update(cx, |m, cx| m.set_value("", w, cx));
-                                f.expanded = false;
-                                f.invalidate(false);
-                                s.commit_choice(cx);
-                            }
-                        }))
-                    }),
+                    .when(i == f.cursor, |d| d.bg(cx.theme().primary.opacity(0.1)))
+                    .hover(|style| style.bg(cx.theme().accent))
+                    .child(
+                        dropdown::label(id.clone())
+                            .flex_1()
+                            .flex_col()
+                            .items_start()
+                            .justify_center()
+                            .overflow_hidden()
+                            .whitespace_normal()
+                            .py(px(5.)),
+                    )
+                    .when(current.as_str() == name, |d| {
+                        d.text_color(cx.theme().primary)
+                            .child(Icon::new(gpui_kit::component::IconName::Check).small())
+                    })
+                    .on_click(
+                        cx.listener(move |s, _, w, cx| s.choose_model(id.to_string(), w, cx)),
+                    ),
             );
         }
-        if count == 0 {
-            items = items.child(hint(cx, tr("无匹配项，也可以直接填写模型 ID")));
+        if empty {
+            items = items.child(hint(cx, tr("无匹配项，也可以直接填写模型 ID")).p_2());
         }
         div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .pb_2()
-            .child(super::inputs::input(&f.search).disabled(busy))
+            .w(px(inputs::FIELD_WIDTH))
+            .popover_style(cx)
+            .p_1()
+            .on_mouse_down(gpui_kit::MouseButton::Left, |_, w, _| w.prevent_default())
+            .on_mouse_down_out(cx.listener(|s, e: &gpui_kit::MouseDownEvent, _, cx| {
+                if let Some(form) = &mut s.polish_form
+                    && !form.fields.model_anchor.get().bounds.contains(&e.position)
+                {
+                    form.fields.expanded = false;
+                    cx.notify();
+                }
+            }))
             .child(items)
+            .vertical_scrollbar(&f.scroll)
+    }
+
+    fn model_key(&mut self, e: &gpui_kit::KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.polish_form else {
+            return;
+        };
+        let f = &mut form.fields;
+        if !f.expanded || f.search.read(cx).is_composing() {
+            return;
+        }
+        match e.keystroke.key.as_str() {
+            "escape" => f.expanded = false,
+            "up" => f.highlight(f.cursor.saturating_sub(1)),
+            "down" => f.highlight((f.cursor + 1).min(f.matches(cx).count().saturating_sub(1))),
+            "enter" => {
+                let id = f.matches(cx).nth(f.cursor).cloned();
+                if let Some(id) = id {
+                    self.choose_model(id, w, cx);
+                }
+            }
+            _ => return,
+        }
+        w.prevent_default();
+        cx.stop_propagation();
+        cx.notify();
     }
     fn confirm_delete_node(
         &mut self,
@@ -476,13 +595,13 @@ impl Shell {
             };
             button
                 .disabled(busy || (pending.is_some() && !active) || f.endpoint.forget_key)
-                .on_click(cx.listener(move |s, _, _, cx| {
+                .on_click(cx.listener(move |s, _, w, cx| {
                     s.flush_form(cx);
                     if let Some(form) = &mut s.polish_form {
                         if active {
                             form.fields.invalidate(false)
                         } else {
-                            form.fields.load(op, false, &s.bus, cx);
+                            form.fields.load(op, false, &s.bus, w, cx);
                         }
                         cx.notify();
                     }
@@ -715,29 +834,62 @@ impl Shell {
         {
             group = group.child(hint(cx, tr("地址已更改，原密钥不会沿用。请重新填写。")).pb_2());
         }
-        let models = Button::new("show-models")
-            .ghost()
-            .compact()
-            .size(px(20.))
+        let models = dropdown::arrow_button("show-models", cx)
             .accessibility_label(if f.expanded {
                 tr("收起模型列表")
             } else {
                 tr("选择模型")
             })
-            .icon(Icon::new(gpui_kit::component::IconName::ChevronDown).small())
             .disabled(busy || (pending.is_some() && f.models.is_empty()) || f.endpoint.forget_key)
-            .on_click(cx.listener(|s, _, _, cx| {
+            .on_click(cx.listener(|s, _, w, cx| {
                 s.flush_form(cx);
                 if let Some(form) = &mut s.polish_form {
                     let fields = &mut form.fields;
                     if fields.models.is_empty() {
-                        fields.load(Operation::Models, false, &s.bus, cx);
+                        fields.load(Operation::Models, false, &s.bus, w, cx);
+                    } else if fields.expanded {
+                        fields.expanded = false;
                     } else {
-                        fields.expanded = !fields.expanded;
+                        fields.open_models(w, cx);
                     }
                     cx.notify();
                 }
             }));
+        // Filtering never edits the saved model or moves the rows below it.
+        let expanded = f.expanded && !busy;
+        let field = if expanded { &f.search } else { &f.model };
+        let anchor = f.model_anchor.clone();
+        let count = f.models.len();
+        let input = div()
+            .w(px(inputs::FIELD_WIDTH))
+            .on_prepaint(move |bounds, w, _| {
+                let above = dropdown::above(bounds, w, count);
+                anchor.set(ModelAnchor { bounds, above });
+            })
+            .child(
+                inputs::input(field)
+                    .id("llm-model")
+                    .disabled(busy)
+                    .suffix(models),
+            );
+        let picker = Popup::new("llm-model-picker", input)
+            .w(px(inputs::FIELD_WIDTH))
+            .offset(px(4.))
+            .when(expanded, |picker| {
+                picker
+                    .anchor(if f.model_anchor.get().above {
+                        gpui_kit::Anchor::BottomLeft
+                    } else {
+                        gpui_kit::Anchor::TopLeft
+                    })
+                    .capture_key_down(cx.listener(Self::model_key))
+                    .content(
+                        div()
+                            .id("model-options")
+                            .test_support()
+                            .child(self.model_options(f, cx)),
+                    )
+            });
         group = group.child(
             setting(
                 cx,
@@ -745,11 +897,7 @@ impl Shell {
                 tr("点击箭头获取或选择模型，也可以直接填写服务商提供的模型 ID。"),
                 true,
             )
-            .child(
-                div()
-                    .w(px(inputs::FIELD_WIDTH))
-                    .child(super::inputs::input(&f.model).disabled(busy).suffix(models)),
-            ),
+            .child(picker),
         );
         if c.model_name.chars().count() > 35 {
             group = group.child(hint(cx, c.model_name.clone()).pb_2());
@@ -762,9 +910,6 @@ impl Shell {
                 }
                 .pb_2(),
             );
-        }
-        if f.expanded {
-            group = group.child(self.model_options(f, busy, cx));
         }
         if let Some(tier) = c.openai_service_tier
             && llm::is_official_openai_base_url(&c.base_url)

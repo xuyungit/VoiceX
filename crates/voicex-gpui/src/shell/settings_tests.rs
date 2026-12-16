@@ -85,6 +85,103 @@ fn restore_models(
 }
 
 #[gpui_kit::test]
+async fn model_popup_filters_without_editing_or_reflowing_the_form(cx: &mut TestAppContext) {
+    let (handle, shell, rx) = mount(cx, Page::Polish, &fixture());
+    restore_models(cx, handle, &rx, false);
+    let before = cx
+        .update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            w.find("llm-model").bounds()
+        })
+        .unwrap();
+    click(cx, handle, "show-models");
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        let menu = w.find("model-options").bounds();
+        assert_eq!(before, w.find("llm-model").bounds());
+        assert_eq!((menu.left(), menu.right()), (before.left(), before.right()));
+        assert_eq!(menu.top(), before.bottom() + px(4.));
+        w.input("unmatched", cx);
+        w.render_frame(cx);
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("model-options").is_none());
+        assert_eq!(
+            shell
+                .read(cx)
+                .polish_form
+                .as_ref()
+                .unwrap()
+                .change(cx)
+                .endpoint
+                .config
+                .model_name,
+            "test-model"
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(rx.is_empty());
+    click(cx, handle, "show-models");
+    click(cx, handle, "show-models");
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("model-options").is_none(), "toggle");
+        w.click("show-models", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("model-options").is_some());
+        w.click("llm-mode", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("model-options").is_none());
+        assert!(w.find("popup-menu").bounds().top() >= w.find("llm-mode").bounds().bottom());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn model_popup_commits_only_the_chosen_match(cx: &mut TestAppContext) {
+    for keyboard in [false, true] {
+        let (handle, _, rx) = mount(cx, Page::Polish, &fixture());
+        restore_models(cx, handle, &rx, true);
+        let Event::Provider(req) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        let models = vec!["test-model".into(), "other-a".repeat(16), "other-b".into()];
+        assert!(
+            req.reply
+                .send(Ok(crate::polish::Answer::Models(models)))
+                .is_ok()
+        );
+        cx.run_until_parked();
+        click(cx, handle, "show-models");
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            w.input("OTHER", cx);
+            w.render_frame(cx);
+            let first = w.find(("model-id", 0usize)).bounds();
+            let second = w.find(("model-id", 1usize)).bounds();
+            assert_eq!(first.size.width, second.size.width);
+            assert!(first.size.height > second.size.height);
+            if keyboard {
+                w.press("down", cx);
+                w.press("enter", cx);
+            } else {
+                w.click(("model-id", 1usize), cx);
+            }
+            w.render_frame(cx);
+            assert!(w.try_find("model-options").is_none());
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let Event::Inputs(Action::SaveForm(Edit::Polish(edit), ..)) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(edit.endpoint.config.model_name, "other-b");
+        assert!(rx.is_empty());
+    }
+}
+
+#[gpui_kit::test]
 async fn a_failed_background_refresh_keeps_the_last_list_and_manual_model(cx: &mut TestAppContext) {
     let s = AppSettings {
         llm_provider_type: "openai".into(),

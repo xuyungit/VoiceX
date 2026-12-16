@@ -29,6 +29,7 @@ mod history;
 mod insights;
 mod rules;
 pub use history::View;
+mod dropdown;
 mod icons;
 mod inputs;
 mod secret;

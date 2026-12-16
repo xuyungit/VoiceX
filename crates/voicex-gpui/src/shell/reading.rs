@@ -696,7 +696,7 @@ impl Shell {
                 })
                 .on_click(cx.listener(move |s, _, w, cx| s.toggle_voice_id(index, w, cx)));
                 row.child(if manual {
-                    toggle.icon(IconName::ChevronDown).tooltip(tr("选择音色"))
+                    toggle.child(dropdown::caret(cx)).tooltip(tr("选择音色"))
                 } else {
                     toggle.label("ID").tooltip(tr("输入音色 ID"))
                 })
