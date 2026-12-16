@@ -4,8 +4,12 @@ on:
   push:
     branches:
       - main
-      - feat/gpui
+    paths-ignore: &docs-only
+      - '**/*.md'
+      - 'docs/**'
+      - 'assets/screenshots/**'
   pull_request:
+    paths-ignore: *docs-only
   workflow_dispatch:
     inputs:
       integration:
@@ -17,14 +21,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  sync-server:
-    name: Workspace formatting and sync server (Linux)
+  linux:
+    name: Formatting, core and sync (Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -34,9 +40,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.event_name != 'pull_request' }}
-      - run: cargo test --locked -p voicex-sync-server
+      - name: Test core, sync protocol and server
+        run: cargo test --locked -p voicex-core -p voicex-sync-protocol -p voicex-sync-server --all-features
 
   gpui:
+    if: github.event_name == 'workflow_dispatch'
     name: GPUI and Sync V2 (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -55,8 +63,8 @@ jobs:
       - name: Check native desktop dependencies
         run: cargo xtask check
       - name: Run offline tests
-        if: github.event_name != 'workflow_dispatch' || !inputs.integration
+        if: ${{ !inputs.integration }}
         run: cargo xtask test
       - name: Run tests including desktop integrations and isolated two-device sync
-        if: github.event_name == 'workflow_dispatch' && inputs.integration
+        if: inputs.integration
         run: cargo xtask integration

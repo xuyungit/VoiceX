@@ -129,18 +129,22 @@ VC installation.
 For a focused change, run Cargo directly, for example
 `cargo test --locked -p voicex-desktop --lib tts::render`.
 Before committing native code, run `cargo xtask check` and `cargo xtask test`.
-Push and pull request CI run the native checks and offline tests. Test timing
-rules with explicit events or a virtual clock. Run `cargo xtask integration`
-separately for real timers, local HTTP/WebSocket listeners, OS pasteboard access
-and two-device sync. The same suite is available through the **integration**
-checkbox on a manual **ci** workflow run. That job runs the expanded suite once.
-Only the expanded suite builds the sync server for two-device tests. Tests
-requiring credentials, real microphones or live cloud services stay opt-in.
-Run `cargo test --locked -p voicex-sync-server` for the server's own tests.
+Test timing rules with explicit events or a virtual clock. Run
+`cargo xtask integration` separately for real timers, local HTTP/WebSocket
+listeners, OS pasteboard access and two-device sync. Tests requiring credentials,
+real microphones or live cloud services stay opt-in.
 
-CI runs the desktop matrix on macOS and Windows. The Linux job checks workspace
-formatting with `cargo fmt --all -- --check` and tests the sync server.
-Windows packaging uses a separate cache. Pull requests only restore caches.
+Pushes to `main` and pull requests run one Linux job. Changes limited to
+Markdown, `docs/` and `assets/screenshots/` skip automatic CI. The Linux job runs
+`cargo fmt --all -- --check` and tests the core, sync protocol and sync server,
+including the server's loopback tests. To run the same tests locally, use
+`cargo test --locked -p voicex-core -p voicex-sync-protocol -p voicex-sync-server --all-features`.
+
+Run **ci** manually to include macOS and Windows. Both run `cargo xtask check`
+and `cargo xtask test`. Select **integration** to run `cargo xtask integration`
+in place of the offline suite. Pull requests only restore caches. The separate
+**windows-release** workflow builds test installers on request and automatically
+packages published stable [releases](../RELEASE.md).
 
 ### Focused checks
 
