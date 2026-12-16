@@ -12,7 +12,7 @@ cargo xtask verify target/package/test
 ```
 
 - 输出默认位于仓库根目录的 `target/package/test`。使用 `CARGO_TARGET_DIR` 时相应调整路径。下一次成功打包会替换该目录。
-- Apple Silicon Mac 生成 DMG、更新用的 `.app.tar.gz` 和签名，沿用本地代码签名证书。Windows x64 原生生成 NSIS 安装包和更新签名。两个平台都包含朗读 CLI、推理运行库和小型 VAD 文件。语音识别模型由用户另行下载。
+- Apple Silicon Mac 生成 DMG、更新用的 `.app.tar.gz` 和签名，沿用本地代码签名证书。Windows x64 原生生成 NSIS 安装包和更新签名。两个平台都包含推理运行库和小型 VAD 文件。语音识别模型由用户另行下载。安装包和更新包均不含 [`voicex-tts` 命令行工具](README.md#命令行导出-mp3)，应用内朗读功能不受影响。
 - 打包过程用临时数据库检查应用，Mac 会解开更新包并复验代码签名，Windows 会使用 `/VERIFYONLY` 在临时目录解包。测试更新使用一次性密钥、`test.pub` 和无效下载域名。测试包不启用自动更新。**实际安装或启动该应用会使用正式目录和数据**，请单独安排安装验证。
 - GitHub Actions 的 `windows-release` 支持手动测试。选择含新版工作流的分支，`tag` 填同一分支或提交，保持 `upload_to_release=false`。测试任务只读仓库，产物保留三天。
 

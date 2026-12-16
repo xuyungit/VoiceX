@@ -200,9 +200,12 @@ The built-in feature does things VoiceX does not: word-by-word highlighting, and
 
 ### Export MP3 from the command line
 
-`voicex-tts` turns a text or Markdown file into an MP3 using the desktop app's saved speech engine, voice, and LLM settings. It currently runs from source:
+`voicex-tts` turns a text or Markdown file into an MP3 using the desktop app's saved speech engine, voice, and LLM settings. Desktop installers and updates omit this optional tool. From the repository root, build it separately or run it from source.
 
 ```bash
+# Build target/release/voicex-tts (voicex-tts.exe on Windows)
+cargo build --locked --release -p voicex-gpui --bin voicex-tts
+
 # Use Edge online speech directly, without an LLM
 cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts edge --no-llm
 

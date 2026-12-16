@@ -8,7 +8,9 @@ See the [development principles (中文)](development-principles.md) for guidanc
 ## Native desktop (GPUI)
 
 Use a full Git checkout and [stable Rust](https://rustup.rs/) on the target
-platform. Cargo builds the desktop client, TTS CLI and installer tools.
+platform. Cargo builds the desktop client and installer tools. The optional
+[`voicex-tts` CLI](../README.en.md#export-mp3-from-the-command-line) is built
+separately and excluded from installers and updates.
 
 The root [Cargo workspace](../Cargo.toml) shares one `Cargo.lock` and one
 `target/` directory. All members inherit the Rust edition from
@@ -78,6 +80,9 @@ xtask so the app can find its runtime files. The default debug paths under
 `target/` are `debug/VoiceX.app/Contents/MacOS/VoiceX` on
 macOS and `debug/VoiceX/VoiceX.exe` on Windows. The optimized daily build uses
 `release/` in place of `debug/`. A custom `CARGO_TARGET_DIR` changes the base path.
+
+Local Release and Lab builds use ThinLTO. Test and official packages use full
+LTO to reduce download size at the cost of a longer link step.
 
 Build the test installer on its target platform. The package check uses temporary
 data. Launching an installed test package normally will use the daily profile.
@@ -156,7 +161,7 @@ commands. Keep backups private. The rehearsal writes only to restored copies.
 
 | Location | Responsibility |
 |---|---|
-| [voicex-gpui](../crates/voicex-gpui/) | Desktop entry point, windows, HUD, session coordination and the packaged `voicex-tts` binary |
+| [voicex-gpui](../crates/voicex-gpui/) | Desktop entry point, windows, HUD, session coordination and the optional `voicex-tts` binary |
 | [voicex-desktop](../crates/voicex-desktop/) | Native adapters, audio, ASR, speech rendering, platform icons, protocol definitions and vendored runtimes |
 | [voicex-core](../crates/voicex-core/) | Settings, storage, dictation, post-edit tracking, Sync V2 client and optional repair CLI |
 | [voicex-build](../crates/voicex-build/) | Build metadata |

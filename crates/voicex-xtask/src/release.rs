@@ -3,14 +3,7 @@ use serde_json::Value;
 use tempfile::tempdir_in;
 
 fn check_payload(bin: &Path) -> Result<()> {
-    run(Command::new(bin).arg("--check-package"))?;
-    let cli = bin.with_file_name(if cfg!(windows) {
-        "voicex-tts.exe"
-    } else {
-        "voicex-tts"
-    });
-    output(Command::new(cli).arg("--help"))?;
-    Ok(())
+    run(Command::new(bin).arg("--check-package"))
 }
 
 fn macos(root: &Path, dir: &Path, file: &Path, version: &Version) -> Result<()> {
@@ -106,8 +99,11 @@ fn windows(root: &Path, file: &Path, version: &Version) -> Result<()> {
         .arg(format!("/DICON={}", icon.display()))
         .arg(format!("/DFILES={}", files.display()))
         .arg("crates/voicex-xtask/installer.nsi"))?;
-    // Extract only to NSIS's private temporary directory. No shell integration.
-    run(Command::new(file).arg("/VERIFYONLY"))
+    // Windows can briefly lock the parent of a just-exited executable.
+    // Run the check outside the artifact directory we rename after signing.
+    let probe = root.join("verify-setup.exe");
+    fs::copy(file, &probe)?;
+    run(Command::new(probe).arg("/VERIFYONLY"))
 }
 
 impl Project {

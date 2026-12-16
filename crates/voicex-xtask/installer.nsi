@@ -5,6 +5,7 @@ OutFile "${OUTPUT}"
 Icon "${ICON}"
 UninstallIcon "${ICON}"
 SetCompressor /SOLID lzma
+SetCompressorDictSize 32
 InstallDir "$LOCALAPPDATA\VoiceX"
 InstallDirRegKey HKCU "Software\VoiceX\VoiceX" ""
 VIProductVersion "${PRODUCT_VERSION}"
@@ -84,7 +85,6 @@ FunctionEnd
 
 !macro WaitForVoiceX
   !insertmacro WaitForFile "VoiceX.exe"
-  !insertmacro WaitForFile "voicex-tts.exe"
   !insertmacro WaitForFile "transcribe-cpp\transcribe.dll"
   ClearErrors
 !macroend

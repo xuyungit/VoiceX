@@ -200,9 +200,12 @@ macOS 自带同类功能（系统设置 → 辅助功能 → 朗读内容，默�
 
 ### 命令行导出 MP3
 
-`voicex-tts` 可以把文本或 Markdown 文件合成为 MP3，复用桌面端保存的朗读引擎、音色和大模型设置。目前需要从源码运行：
+`voicex-tts` 可以把文本或 Markdown 文件合成为 MP3，复用桌面端保存的朗读引擎、音色和大模型设置。桌面安装包和更新包不包含这个命令行工具。需要时可在仓库根目录单独编译，或直接从源码运行。
 
 ```bash
+# 单独编译到 target/release/voicex-tts（Windows 为 voicex-tts.exe）
+cargo build --locked --release -p voicex-gpui --bin voicex-tts
+
 # 直接使用 Edge 在线语音，不经过大模型
 cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts edge --no-llm
 

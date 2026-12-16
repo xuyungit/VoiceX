@@ -311,8 +311,9 @@ impl Project {
         if release {
             build.arg("--release");
         }
+        // Spend the extra link time only on binaries distributed to users.
         if out.is_some() {
-            build.args(["--bin", "voicex-tts"]);
+            build.env("CARGO_PROFILE_RELEASE_LTO", "fat");
         }
         let (name, id, exe) = if daily {
             ("VoiceX", "com.voicex.app", "VoiceX")
@@ -354,13 +355,6 @@ impl Project {
             }),
             &bin,
         )?;
-        if out.is_some() {
-            let cli = if MAC { "voicex-tts" } else { "voicex-tts.exe" };
-            copy(profile.join(cli), &bindir.join(cli))?;
-            if MAC {
-                codesign(&bindir.join(cli), official)?;
-            }
-        }
         if MAC {
             let res = root.join("Contents/Resources");
             stage_runtime(&res, official)?;
