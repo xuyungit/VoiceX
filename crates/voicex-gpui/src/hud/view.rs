@@ -28,7 +28,7 @@ use crate::{Bus, Event, audio::Levels, platform::HUD_SHADOW_PAD, trace};
 pub struct HudView {
     pub state: HudSharedState,
     pub levels: Levels,
-    epoch: u64,
+    pub(super) epoch: u64,
     hide_after_clear: Option<Bus>,
     pub frame: u64,
     last_frame_at: Instant,

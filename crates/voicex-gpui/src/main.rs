@@ -160,6 +160,8 @@ enum Event {
     End(u64),
     Dismiss(u64),
     HudCleared(u64),
+    #[cfg(target_os = "macos")]
+    RefreshHud(hud::recovery::Request),
     Scroll(u32),
     Probe,
     Measure,
@@ -376,20 +378,30 @@ impl Lab {
             st.screen_width = platform::locate(w, true, cx);
             st.start_enter();
             trace::detail(id, "ui_submit");
-            platform::show_hud_non_activating(w);
-            trace::mark(
-                id,
-                format!(
-                    "shown visible={} focus_same={} active={}",
-                    platform::visible(w),
-                    self.target == platform::target(),
-                    w.is_window_active()
-                ),
-            );
+            #[cfg(windows)]
+            platform::windows::show_non_activating(w);
+            let target = self.target;
+            let hud = self.hud;
+            cx.spawn(async move |_, cx| {
+                let _ = hud.update(cx, |_, w, _| {
+                    trace::mark(
+                        id,
+                        format!(
+                            "shown visible={} focus_same={} active={}",
+                            platform::visible(w),
+                            target == platform::target(),
+                            w.is_window_active()
+                        ),
+                    )
+                });
+            })
+            .detach();
             w.refresh();
             cx.notify();
             (view.levels.clone(), st.enter_at)
         })?;
+        #[cfg(target_os = "macos")]
+        hud::recovery::verify(self.hud, id, 0, Some(self.bus.clone()), cx);
         if let Some(reason) = config_error {
             return self.handle(Event::Failed(id, reason), cx).map(|_| ());
         }
@@ -1397,6 +1409,37 @@ fn exercise(bus: Bus, mode: String, scroll: bool) {
     });
 }
 
+fn open_hud(cx: &mut App) -> gpui_kit::Task<anyhow::Result<WindowHandle<HudView>>> {
+    // During RDP disconnect there may be no display. This is only the
+    // hidden initial size; locate() recomputes it when the HUD is shown.
+    let width = cx
+        .primary_display()
+        .map_or(900., |d| f32::from(d.bounds().size.width));
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(
+                    px(platform::MAX_HUD_WINDOW_WIDTH.resolve(width as f64) as f32),
+                    px(platform::MAX_HUD_WINDOW_HEIGHT as f32),
+                ),
+                cx,
+            ))),
+            titlebar: None,
+            focus: false,
+            show: false,
+            kind: WindowKind::PopUp,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            window_background: WindowBackgroundAppearance::Transparent,
+            inactive_frame_interval: None,
+            ..Default::default()
+        },
+        |_, cx| cx.new(|_| HudView::new(0)),
+    )
+}
+
 fn main_options(interactive: bool, cx: &App) -> WindowOptions {
     let initial = Bounds::centered(
         None,
@@ -1622,34 +1665,7 @@ fn main() -> anyhow::Result<()> {
             ThemeMode::Dark
         };
         theme::apply_voicex_theme(initial_theme, None, cx);
-        // During RDP disconnect there may be no display. This is only the
-        // hidden initial size; locate() recomputes it when the HUD is shown.
-        let width = cx
-            .primary_display()
-            .map_or(900., |d| f32::from(d.bounds().size.width));
-        let hud = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(
-                        px(platform::MAX_HUD_WINDOW_WIDTH.resolve(width as f64) as f32),
-                        px(platform::MAX_HUD_WINDOW_HEIGHT as f32),
-                    ),
-                    cx,
-                ))),
-                titlebar: None,
-                focus: false,
-                show: false,
-                kind: WindowKind::PopUp,
-                is_movable: false,
-                is_resizable: false,
-                is_minimizable: false,
-                window_background: WindowBackgroundAppearance::Transparent,
-                inactive_frame_interval: None,
-                ..Default::default()
-            },
-            |_, cx| cx.new(|_| HudView::new(0)),
-        );
+        let hud = open_hud(cx);
         let tx = bus.clone();
         let main = gpui_kit::open_window(
             WindowOptions {
@@ -1728,16 +1744,8 @@ fn main() -> anyhow::Result<()> {
                     }
                     tray::watch_taskbar_theme(bus.clone());
                 }
-                // Changing the NSPanel style can synchronously notify GPUI
-                // about a resize. Release the App borrow before calling AppKit.
                 #[cfg(target_os = "macos")]
-                if let Some(panel) =
-                    hud.update(cx, |_, w, _| platform::macos::extract_ns_window(w))?
-                {
-                    platform::macos::configure_hud_panel(panel);
-                } else {
-                    log::warn!("Cannot configure HUD without its NSPanel");
-                }
+                hud::recovery::configure(hud, cx)?;
                 hud.update(cx, |v, w, cx| {
                     #[cfg(windows)]
                     platform::windows::configure_hud_window(w);
@@ -1752,9 +1760,11 @@ fn main() -> anyhow::Result<()> {
                         ),
                     );
                 })?;
+                #[cfg(target_os = "macos")]
+                let _display = cx.update(|cx| hud::recovery::observe_displays(bus.clone(), cx));
+                #[cfg(windows)]
                 let _display = cx.update(|cx| {
                     cx.observe_displays(move |_, cx| {
-                        #[cfg(windows)]
                         if let Err(e) =
                             main.update(cx, |_, w, cx| platform::window::fit_to_work_area(w, cx))
                         {
@@ -1870,6 +1880,17 @@ fn main() -> anyhow::Result<()> {
                 });
                 let mut result = Ok(());
                 while let Ok(event) = rx.recv().await {
+                    #[cfg(target_os = "macos")]
+                    if let Event::RefreshHud(request) = event {
+                        // Serialize the handoff with session updates. Never hold the
+                        // Lab or GPUI borrow across native window creation.
+                        let current = lab.borrow().hud;
+                        match hud::recovery::refresh(current, request, cx).await {
+                            Ok(next) => lab.borrow_mut().hud = next,
+                            Err(e) => log::error!("HUD recovery failed: {e:#}"),
+                        }
+                        continue;
+                    }
                     if double_tap_test && matches!(event, Event::InputSaved(Ok(_))) {
                         double_tap_test = false;
                         // Only local events. Never subscribe to or synthesize global hotkeys.

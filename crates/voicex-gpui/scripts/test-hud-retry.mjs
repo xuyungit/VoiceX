@@ -51,6 +51,9 @@ for (const [i, style] of ['Classic', 'Classic', 'Enhanced', 'Enhanced'].entries(
   expect(epoch, new RegExp(`^render 1 ${style} PushToTalk$`))
   const [, , , , width, height] = expect(epoch, /^paint /).split(' ')
   assert.equal(width, height, `Expected the round recording icon in ${file}`)
+  if (mac) {
+    expect(epoch, /^hud_space .*shown=true active_space=true exposed=true frames=[1-9]\d* key=false$/)
+  }
   if (epoch % 2) {
     expect(epoch, /^session_error$/)
     expect(epoch, /^render .* Error$/)

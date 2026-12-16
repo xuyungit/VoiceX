@@ -183,7 +183,7 @@ pub fn position_hud_panel(
 
     ns_win.setLevel(999);
     ns_win.setIgnoresMouseEvents(true);
-    if size_changed || pos_changed {
+    if size_changed || pos_changed || follow_cursor {
         // AppKit synchronously calls GPUI's resize/move handlers. Perform the
         // native operation on the main thread after releasing Window::update.
         cx.spawn(async move |_| {
@@ -192,8 +192,11 @@ pub fn position_hud_panel(
                     NSRect::new(NSPoint::new(x, bottom_y), NSSize::new(width, height)),
                     true,
                 );
-            } else {
+            } else if pos_changed {
                 ns_win.setFrameTopLeftPoint(NSPoint::new(x, bottom_y + height));
+            }
+            if follow_cursor {
+                ns_win.orderFrontRegardless();
             }
         })
         .detach();

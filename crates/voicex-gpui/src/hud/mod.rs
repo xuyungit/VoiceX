@@ -2,6 +2,8 @@ use crate::i18n::tr;
 pub mod effects;
 pub mod icons;
 pub mod physics;
+#[cfg(target_os = "macos")]
+pub mod recovery;
 pub mod state;
 pub mod text_fit;
 pub mod view;

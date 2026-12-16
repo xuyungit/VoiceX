@@ -31,16 +31,6 @@ impl HudWidth {
 pub const MAX_HUD_WINDOW_WIDTH: HudWidth = HudWidth::ScreenShare(0.8);
 pub const MAX_HUD_WINDOW_HEIGHT: f64 = 152.0;
 
-/// Order the HUD window front without activating the app or stealing focus.
-pub fn show_hud_non_activating(window: &Window) {
-    #[cfg(target_os = "macos")]
-    macos::order_front_regardless(window);
-    #[cfg(target_os = "windows")]
-    windows::show_non_activating(window);
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let _ = window;
-}
-
 #[cfg(target_os = "macos")]
 pub use macos::{setup, target, visible};
 #[cfg(windows)]
