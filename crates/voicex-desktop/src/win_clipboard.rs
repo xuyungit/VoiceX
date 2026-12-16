@@ -108,10 +108,17 @@ impl ClipboardSnapshot {
 
     fn capture_with(
         listed: &[u32],
+        file_contents: u32,
         mut remaining: usize,
         elapsed: impl Fn() -> Duration,
         mut read: impl FnMut(u32, usize) -> Result<Option<Vec<u8>>, String>,
     ) -> Result<Self, String> {
+        // FileContents can represent multiple indexed OLE streams. A single
+        // HGLOBAL cannot preserve them, even when the first file is readable.
+        // Check the whole list before asking the owner to render any data.
+        if listed.contains(&file_contents) {
+            return Err("cannot snapshot indexed FileContents".into());
+        }
         let mut formats = Vec::with_capacity(listed.len());
         let check_time = || {
             if elapsed() > SNAPSHOT_TIME_BUDGET {
@@ -159,12 +166,14 @@ mod tests {
     const FILES: u32 = 15;
     const HTML: u32 = 0xc001;
     const RTF: u32 = 0xc002;
+    const FILE_CONTENTS: u32 = 0xc004;
 
     #[test]
     fn only_a_successfully_enumerated_empty_clipboard_can_restore_as_empty() {
         let capture = |formats: &[u32]| {
             ClipboardSnapshot::capture_with(
                 formats,
+                FILE_CONTENTS,
                 TEST_BUDGET,
                 || Duration::ZERO,
                 |format, _| {
@@ -189,6 +198,7 @@ mod tests {
         let capture = |listed: &[u32], name, error| {
             ClipboardSnapshot::capture_with(
                 listed,
+                FILE_CONTENTS,
                 TEST_BUDGET,
                 || Duration::ZERO,
                 |format, _| match format {
@@ -209,6 +219,25 @@ mod tests {
     }
 
     #[test]
+    fn indexed_files_and_unreadable_unicode_never_become_partial_snapshots() {
+        let capture = |listed: &[u32]| {
+            ClipboardSnapshot::capture_with(
+                listed,
+                FILE_CONTENTS,
+                TEST_BUDGET,
+                || Duration::ZERO,
+                |format, _| match format {
+                    HTML => Ok(Some(vec![1])),
+                    TEXT => missing_format("CF_13", 0),
+                    _ => panic!("must not request file contents"),
+                },
+            )
+        };
+        assert!(capture(&[HTML, TEXT]).is_err());
+        assert!(capture(&[HTML, FILE_CONTENTS]).is_err());
+    }
+
+    #[test]
     fn mixed_payloads_keep_their_bytes_and_priority_without_duplicate_bitmaps() {
         let listed = [
             HTML,
@@ -224,6 +253,7 @@ mod tests {
         let mut calls = 0;
         let snapshot = ClipboardSnapshot::capture_with(
             &listed,
+            FILE_CONTENTS,
             TEST_BUDGET,
             || Duration::ZERO,
             |format, remaining| {
@@ -244,6 +274,7 @@ mod tests {
         let capture = |limit| {
             ClipboardSnapshot::capture_with(
                 &[TEXT, HTML],
+                FILE_CONTENTS,
                 limit,
                 || Duration::ZERO,
                 |_, _| Ok(Some(vec![0; 2])),
@@ -258,6 +289,7 @@ mod tests {
         let clock = Cell::new(Duration::ZERO);
         let result = ClipboardSnapshot::capture_with(
             &[TEXT],
+            FILE_CONTENTS,
             TEST_BUDGET,
             || clock.get(),
             |_, _| {

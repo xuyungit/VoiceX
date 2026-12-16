@@ -22,6 +22,12 @@ pub struct ResolvedApp {
     pub target_app: Option<crate::foreground_app::TargetAppIdentity>,
 }
 
+impl ResolvedApp {
+    fn is_local_destination(&self) -> bool {
+        !self.remote_bridge && self.process_id != 0 && self.process_id != std::process::id()
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct AttemptIdentity {
     pub session_id: uuid::Uuid,
@@ -75,6 +81,38 @@ impl DispatchTracker {
             .unwrap_or_else(|e| e.into_inner())
             .resolved_app = app;
     }
+
+    // A terminal can interpret an embedded LF as a command terminator.
+    // Keep the existing paste policy there and on remote/unknown desktops.
+    #[cfg(target_os = "macos")]
+    pub(super) fn allows_local_typing(&self) -> bool {
+        let progress = self.progress.lock().unwrap_or_else(|e| e.into_inner());
+        progress
+            .resolved_app
+            .as_ref()
+            .filter(|app| app.is_local_destination())
+            .and_then(|app| app.target_app.as_ref())
+            .is_some_and(|target| {
+                !matches!(
+                    target.app_key.as_str(),
+                    "com.apple.terminal"
+                        | "com.googlecode.iterm2"
+                        | "fun.tw93.kaku"
+                        | "com.mitchellh.ghostty"
+                        | "com.github.wez.wezterm"
+                        | "dev.warp.warp-stable"
+                )
+            })
+    }
+
+    /// A refused snapshot may switch to typing only for a known local
+    /// destination, before even the first attempt to post an event.
+    pub(super) fn undispatched_local_pid(&self) -> Option<u32> {
+        let progress = self.progress.lock().unwrap_or_else(|e| e.into_inner());
+        let app = progress.resolved_app.as_ref()?;
+        (progress.started.is_none() && app.is_local_destination()).then_some(app.process_id)
+    }
+
     /// Called immediately before a native input call: even a failed call can
     /// have posted part of its input, especially for compound Windows calls.
     pub(super) fn attempting_input(&self) {

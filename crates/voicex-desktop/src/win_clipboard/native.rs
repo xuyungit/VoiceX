@@ -372,8 +372,13 @@ impl ClipboardShortcut {
 impl ClipboardSnapshot {
     pub fn capture(clipboard: &OpenClipboardGuard, limit: usize) -> Result<Self, String> {
         let started = Instant::now();
+        let initial_sequence = sequence_number();
+        let formats = clipboard.formats()?;
+        let file_contents =
+            registered_format("FileContents").ok_or("Cannot register FileContents")?;
         Self::capture_with(
-            &clipboard.formats()?,
+            &formats,
+            file_contents,
             limit,
             || started.elapsed(),
             |format, remaining| {
@@ -400,6 +405,15 @@ impl ClipboardSnapshot {
                 Ok(Some(bits))
             },
         )
+        .map_err(|reason| {
+            format!(
+                "{reason}, owner_pid={:?} formats={} snapshot_ms={} sequence_changed={}",
+                clipboard.owner_pid(),
+                formats.len(),
+                started.elapsed().as_millis(),
+                sequence_number() != initial_sequence,
+            )
+        })
     }
 
     pub fn restore(&self, clipboard: &OpenClipboardGuard) -> Result<(), String> {

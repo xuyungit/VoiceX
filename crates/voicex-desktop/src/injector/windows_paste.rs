@@ -32,15 +32,24 @@ pub(super) fn check(
 ) -> Result<(), InjectorError> {
     let current = read_target();
     let revision = read_sequence();
-    guard.check_cancelled()?;
-    if target.is_none() || current != target {
-        return Err(InjectorError::FocusTargetMismatch(
-            "Windows paste destination changed or is unavailable".into(),
-        ));
-    }
+    check_target(guard, target, current)?;
     if !same_revision(sequence, revision) {
         return Err(InjectorError::ClipboardError(
             "Clipboard changed while preparing paste".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn check_target(
+    guard: &InjectionGuard,
+    target: Option<Target>,
+    current: Option<Target>,
+) -> Result<(), InjectorError> {
+    guard.check_cancelled()?;
+    if target.is_none() || current != target {
+        return Err(InjectorError::FocusTargetMismatch(
+            "Windows input destination changed or is unavailable".into(),
         ));
     }
     Ok(())

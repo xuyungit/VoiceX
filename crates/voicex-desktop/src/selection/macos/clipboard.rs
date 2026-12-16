@@ -12,7 +12,7 @@ use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation};
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
 
-use crate::mac_pasteboard::{PasteboardSnapshot, Unrestorable};
+use crate::mac_pasteboard::PasteboardSnapshot;
 use crate::selection::copy::{wait_for_copy, CopyReadOutcome, MAX_SNAPSHOT_BYTES};
 use crate::selection::{SelectionError, SelectionRequest};
 
@@ -43,8 +43,7 @@ fn refuse(reason: impl Into<String>) -> SelectionError {
 /// Capture the whole pasteboard or refuse: anything that cannot be put back
 /// faithfully means the copy fallback must not touch the clipboard.
 fn capture_snapshot(pasteboard: &NSPasteboard) -> Result<PasteboardSnapshot, SelectionError> {
-    PasteboardSnapshot::capture(pasteboard, MAX_SNAPSHOT_BYTES, Unrestorable::Refuse)
-        .map_err(refuse)
+    PasteboardSnapshot::capture(pasteboard, MAX_SNAPSHOT_BYTES).map_err(refuse)
 }
 
 fn ensure_revision(board: &NSPasteboard, expected: isize) -> Result<(), SelectionError> {

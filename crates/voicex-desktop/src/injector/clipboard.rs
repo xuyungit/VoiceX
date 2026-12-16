@@ -26,10 +26,10 @@ use super::receipt::DispatchTracker;
 use super::windows_paste;
 use super::InjectionGuard;
 #[cfg(target_os = "macos")]
-use crate::mac_pasteboard::{write_if_unchanged, PasteboardSnapshot, Unrestorable};
+use crate::mac_pasteboard::{write_if_unchanged, PasteboardSnapshot};
 
-/// Maximum characters to inject via typing mode before falling back to clipboard.
-/// Typing is slower but avoids clipboard sync issues; use clipboard for long text.
+/// Windows, remote sessions and typing after a refused paste use this limit.
+/// Local macOS dictation in typing mode can send longer text in Unicode events.
 const TYPING_MODE_MAX_CHARS: usize = 500;
 
 /// How long we wait for a clipboard write to become readable again.
@@ -64,12 +64,11 @@ const MACOS_SPACE_KEYCODE: u16 = 49;
 
 /// `CGEventKeyboardSetUnicodeString` truncates the string it is given to 20
 /// UTF-16 code units (undocumented; enigo and espanso both work around it).
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 const UNICODE_EVENT_MAX_UTF16_UNITS: usize = 20;
 
-/// How long each typed chunk is given to be processed before the event source
-/// is released; events still pending when it is released are dropped. The
-/// same budget enigo applies, so typing finishes on the same schedule.
+/// Keep the source alive briefly after the last post. Events are queued
+/// together, so sleeping once per chunk afterwards cannot pace delivery.
 #[cfg(target_os = "macos")]
 const UNICODE_EVENT_SETTLE_MS: u64 = 20;
 
@@ -622,42 +621,69 @@ fn restore_accessory_policy_best_effort() {
     );
 }
 
-/// Split `s` into slices of at most `max_units` UTF-16 code units, never
-/// inside a character: a surrogate pair cut in two would reach the target as
-/// two lone halves.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn utf16_chunks(s: &str, max_units: usize) -> Vec<&str> {
-    assert!(max_units >= 2, "a surrogate pair needs two code units");
+/// A macOS Unicode event starting with LF can lose its remaining text.
+/// Pack a scalar and all immediately following LFs as one indivisible group.
+/// Plan the whole string before dispatch so an impossible group still permits
+/// a single paste, without duplicating an already-typed prefix.
+#[cfg(any(target_os = "macos", test))]
+fn utf16_chunks(text: &str, max_units: usize) -> Option<Vec<&str>> {
     let mut chunks = Vec::new();
-    let mut chunk_start = 0;
+    let mut start = 0;
     let mut units = 0;
-
-    for (byte_idx, ch) in s.char_indices() {
-        let len = ch.len_utf16();
-        if units + len > max_units {
-            chunks.push(&s[chunk_start..byte_idx]);
-            chunk_start = byte_idx;
+    let mut chars = text.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        if ch == '\n' {
+            return None;
+        }
+        let mut group = ch.len_utf16();
+        while chars.next_if(|&(_, next)| next == '\n').is_some() {
+            group += 1;
+        }
+        if group > max_units {
+            return None;
+        }
+        if units + group > max_units {
+            chunks.push(&text[start..index]);
+            start = index;
             units = 0;
         }
-        units += len;
+        units += group;
     }
-
-    if chunk_start < s.len() {
-        chunks.push(&s[chunk_start..]);
+    if start < text.len() {
+        chunks.push(&text[start..]);
     }
-
-    chunks
+    Some(chunks)
 }
 
-/// Whether typing mode hands `text` to the pasteboard instead.
-///
-/// Typed, a line break or tab is a key with a meaning of its own: Return sends
-/// the message in a chat box and runs the line in a terminal, Tab moves focus
-/// out of a form field. A paste inserts them as text. On Windows, enigo types
-/// `\n` as a Return key press followed by the line feed itself; on macOS a
-/// line break inside a Unicode keyboard event loses the characters after it.
-fn typing_needs_pasteboard(text: &str) -> bool {
-    text.contains(['\n', '\r', '\t'])
+/// enigo on Windows would press Return or Tab. A clipboard refusal must
+/// never turn a paste into a submit, focus change or long typing sequence.
+fn typing_paste_reason(text: &str) -> Option<&'static str> {
+    if text.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
+        Some("paste_multiline")
+    } else if text.chars().any(char::is_control) {
+        Some("paste_control")
+    } else if text.chars().count() > TYPING_MODE_MAX_CHARS {
+        Some("paste_long_text")
+    } else {
+        None
+    }
+}
+
+/// Only explicit local typing can use multiline events. Validate the entire
+/// payload before dispatch. CR, tabs and other controls still require paste.
+#[cfg(any(target_os = "macos", test))]
+fn mac_typing_chunks(text: &str, local: bool) -> Result<Vec<&str>, &'static str> {
+    if !local {
+        if let Some(reason) = typing_paste_reason(text) {
+            return Err(reason);
+        }
+    } else if text
+        .chars()
+        .any(|ch| (ch != '\n' && ch.is_control()) || matches!(ch, '\u{2028}' | '\u{2029}'))
+    {
+        return Err("paste_control");
+    }
+    utf16_chunks(text, UNICODE_EVENT_MAX_UTF16_UNITS).ok_or("paste_multiline")
 }
 
 /// Type `text` as keyboard events that carry it as a Unicode string, one Space
@@ -665,11 +691,11 @@ fn typing_needs_pasteboard(text: &str) -> bool {
 ///
 /// The key-up matters: a key-down with no key-up leaves the key held in the
 /// session's key state, and some applications only finish handling a key on
-/// its release (espanso issue #159). `text` must not contain line breaks or
-/// tabs (see [`typing_needs_pasteboard`]).
+/// its release (espanso issue #159). Embedded LF stays in the Unicode
+/// payload. We never post a Return key for a paragraph break.
 #[cfg(target_os = "macos")]
 fn type_unicode_text_macos(
-    text: &str,
+    chunks: &[&str],
     guard: &InjectionGuard,
     tracker: Option<&DispatchTracker>,
 ) -> Result<usize, InjectorError> {
@@ -682,8 +708,6 @@ fn type_unicode_text_macos(
 
     let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState)
         .map_err(|_| InjectorError::TypingError("CGEventSource::new failed".to_string()))?;
-    let started = std::time::Instant::now();
-
     let make_key = |keydown: bool, chunk: Option<&str>| -> Result<CGEvent, InjectorError> {
         let event = CGEvent::new_keyboard_event(source.clone(), MACOS_SPACE_KEYCODE, keydown)
             .map_err(|_| {
@@ -701,10 +725,9 @@ fn type_unicode_text_macos(
         Ok(event)
     };
 
-    let chunks = utf16_chunks(text, UNICODE_EVENT_MAX_UTF16_UNITS);
     let mut posted = 0;
     let result = (|| {
-        for chunk in &chunks {
+        for chunk in chunks {
             guard.check_before_event()?;
             // Construct both halves before posting, and always release a key
             // we pressed even if cancellation arrives between the two posts.
@@ -725,8 +748,9 @@ fn type_unicode_text_macos(
 
     // Already-posted events still need the source to outlive them, including
     // when a later chunk was cancelled. Never resend the partial text.
-    let settle = Duration::from_millis(UNICODE_EVENT_SETTLE_MS * posted as u64);
-    thread::sleep(settle.saturating_sub(started.elapsed()));
+    if posted != 0 {
+        thread::sleep(Duration::from_millis(UNICODE_EVENT_SETTLE_MS));
+    }
     result.map(|()| posted)
 }
 
@@ -1025,10 +1049,63 @@ impl TextInjector {
     }
 
     pub(super) fn inject_ready(&self, text: &str) -> Result<(), InjectorError> {
-        match self.mode {
-            TextInjectionMode::Pasteboard => self.inject_via_pasteboard(text),
-            TextInjectionMode::Typing => self.inject_via_typing(text),
+        if self.mode == TextInjectionMode::Typing {
+            return self.inject_via_typing(text);
         }
+
+        // Snapshot refusal occurs before clearing the clipboard. No other
+        // error is safe to retry: even a failed shortcut may have been sent.
+        let result = self.inject_via_pasteboard(text);
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if let Err(InjectorError::ClipboardSnapshotRefused(reason)) = &result {
+            self.guard.check_cancelled()?;
+            #[cfg(target_os = "windows")]
+            {
+                // The foreground app may be local to a redirected desktop.
+                // Only a confirmed console session permits switching methods.
+                let protocol = crate::audio::windows_input::windows_session_protocol();
+                log::info!("Clipboard backup refused, session_protocol={protocol:?}");
+                if protocol != Some(0) {
+                    return result;
+                }
+            }
+            if let Some(pid) = self.typing_target_after_refusal(text) {
+                log::info!("Clipboard left intact ({reason}), switching to Unicode typing");
+                self.stage("backup_refused_typing");
+                #[cfg(target_os = "macos")]
+                verify_paste_destination(
+                    read_focus_snapshot_from_worker(),
+                    pid,
+                    std::process::id(),
+                )?;
+                #[cfg(target_os = "windows")]
+                {
+                    windows_paste::check_target(
+                        &self.guard,
+                        self.guard
+                            .paste_target
+                            .filter(|target| target.process_id == pid),
+                        windows_paste::Target::current(),
+                    )?;
+                    if crate::hotkey::keys::authoritative_modifiers().0 != 0 {
+                        return Err(InjectorError::ModifiersHeld);
+                    }
+                }
+                return self.inject_via_typing(text);
+            }
+        }
+        result
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn typing_target_after_refusal(&self, text: &str) -> Option<u32> {
+        if self.skip_clipboard_restore
+            || self.focus_roundtrip_pid.is_some()
+            || typing_paste_reason(text).is_some()
+        {
+            return None;
+        }
+        self.dispatch_tracker.as_ref()?.undispatched_local_pid()
     }
 
     #[cfg(target_os = "macos")]
@@ -1040,8 +1117,7 @@ impl TextInjector {
             let pasteboard = crate::input_host::pasteboard();
 
             let before = pasteboard.changeCount();
-            // 1. Back up every item and type. Promised or unreadable types cannot
-            // be put back, so they are left out instead of costing the rest.
+            // 1. A partial snapshot cannot safely replace the original.
             let backup = if self.skip_clipboard_restore {
                 None
             } else if let Some(original) = pending_backup(before) {
@@ -1049,29 +1125,10 @@ impl TextInjector {
                 Some(original)
             } else {
                 self.stage("clipboard_backup");
-                match PasteboardSnapshot::capture(
-                    &pasteboard,
-                    PASTEBOARD_BACKUP_MAX_BYTES,
-                    Unrestorable::Skip,
-                ) {
-                    Ok(snapshot) => {
-                        if !snapshot.skipped_types().is_empty() {
-                            self.stage("backup_partial");
-                            log::info!(
-                                "Clipboard backup leaves out types it cannot restore: {:?}",
-                                snapshot.skipped_types()
-                            );
-                        }
-                        Some(std::sync::Arc::new(snapshot))
-                    }
-                    Err(err) => {
-                        self.stage("backup_unavailable");
-                        log::warn!(
-                            "Clipboard not backed up ({err}); it will keep the dictated text after the paste"
-                        );
-                        None
-                    }
-                }
+                let snapshot =
+                    PasteboardSnapshot::capture(&pasteboard, PASTEBOARD_BACKUP_MAX_BYTES)
+                        .map_err(InjectorError::ClipboardSnapshotRefused)?;
+                Some(std::sync::Arc::new(snapshot))
             };
 
             // 2. Set new text
@@ -1509,32 +1566,32 @@ impl TextInjector {
     }
 
     fn inject_via_typing(&self, text: &str) -> Result<(), InjectorError> {
-        // For long text, fall back to clipboard as typing is too slow
-        let char_count = text.chars().count();
-        if char_count > TYPING_MODE_MAX_CHARS {
-            log::info!(
-                "Text too long ({} chars > {} limit); using clipboard mode for speed",
-                char_count,
-                TYPING_MODE_MAX_CHARS
-            );
-            return self.inject_via_pasteboard(text);
-        }
-
-        if typing_needs_pasteboard(text) {
-            log::info!(
-                "Typing mode falls back to pasteboard for text with line breaks or tabs, which typed would press Return/Tab"
-            );
-            return self.inject_via_pasteboard(text);
-        }
-
-        self.stage("typing");
         #[cfg(target_os = "macos")]
         {
+            let local = self.mode == TextInjectionMode::Typing
+                && !self.skip_clipboard_restore
+                && self.focus_roundtrip_pid.is_none()
+                && self
+                    .dispatch_tracker
+                    .as_ref()
+                    .is_some_and(DispatchTracker::allows_local_typing);
+            let chunks = match mac_typing_chunks(text, local) {
+                Ok(chunks) => chunks,
+                Err(reason) => {
+                    self.stage(reason);
+                    return self.inject_via_pasteboard(text);
+                }
+            };
+            self.stage(if text.contains('\n') {
+                "typing_multiline"
+            } else {
+                "typing"
+            });
             let chunks =
-                type_unicode_text_macos(text, &self.guard, self.dispatch_tracker.as_ref())?;
+                type_unicode_text_macos(&chunks, &self.guard, self.dispatch_tracker.as_ref())?;
             log::debug!(
                 "Injected {} characters via simulated typing on macOS ({} chunks of ≤{} UTF-16 units)",
-                char_count,
+                text.chars().count(),
                 chunks,
                 UNICODE_EVENT_MAX_UTF16_UNITS
             );
@@ -1543,9 +1600,15 @@ impl TextInjector {
 
         #[cfg(target_os = "windows")]
         {
+            if let Some(reason) = typing_paste_reason(text) {
+                self.stage(reason);
+                return self.inject_via_pasteboard(text);
+            }
+            self.stage("typing");
             let mut enigo = Enigo::new(&Settings::default()).map_err(|e| {
                 InjectorError::TypingError(format!("Failed to create Enigo: {}", e))
             })?;
+            self.guard.check_cancelled()?;
             self.tracked_input(|| {
                 enigo
                     .text(text)
@@ -1553,7 +1616,7 @@ impl TextInjector {
             })?;
             log::debug!(
                 "Injected {} characters via simulated typing on Windows",
-                char_count
+                text.chars().count()
             );
             Ok(())
         }
@@ -1717,25 +1780,101 @@ mod tests {
     #[test]
     fn utf16_chunks_respect_the_unit_limit_and_keep_characters_whole() {
         let ascii = "a".repeat(45);
-        let lens: Vec<usize> = utf16_chunks(&ascii, 20).iter().map(|c| c.len()).collect();
+        let lens: Vec<usize> = utf16_chunks(&ascii, 20)
+            .unwrap()
+            .iter()
+            .map(|c| c.len())
+            .collect();
         assert_eq!(lens, [20, 20, 5]);
 
         // 19 units of CJK, then an emoji (a surrogate pair) that would make 21.
         let text = format!("{}😀尾", "字".repeat(19));
-        let chunks = utf16_chunks(&text, 20);
+        let chunks = utf16_chunks(&text, 20).unwrap();
         assert_eq!(chunks, [&"字".repeat(19), "😀尾"]);
         assert!(chunks.iter().all(|c| c.encode_utf16().count() <= 20));
         assert_eq!(chunks.concat(), text);
 
-        assert!(utf16_chunks("", 20).is_empty());
+        assert!(utf16_chunks("", 20).unwrap().is_empty());
     }
 
     #[test]
-    fn line_breaks_and_tabs_go_to_the_pasteboard() {
-        assert!(typing_needs_pasteboard("第一行\n第二行"));
-        assert!(typing_needs_pasteboard("a\r\nb"));
-        assert!(typing_needs_pasteboard("名称\t值"));
-        assert!(!typing_needs_pasteboard("单行文字，没有换行。"));
+    fn local_mac_typing_keeps_paragraphs_intact_at_every_event_boundary() {
+        for offset in 0..20 {
+            let text = format!(
+                "{}甲\n乙😀\n\n丙{}丁",
+                "文".repeat(offset),
+                "字".repeat(501)
+            );
+            let chunks = mac_typing_chunks(&text, true).unwrap();
+            assert_eq!(chunks.concat(), text);
+            assert!(chunks.iter().all(|part| !part.starts_with('\n')
+                && !part.is_empty()
+                && part.encode_utf16().count() <= 20));
+        }
+        let edge = format!("{}😀\n\n乙", "文".repeat(18));
+        assert_eq!(mac_typing_chunks(&edge, true).unwrap()[1], "😀\n\n乙");
+    }
+
+    #[test]
+    fn mac_typing_requires_a_complete_plan_before_posting_any_keys() {
+        for text in ["\n首段", "首段\r\n次段", "标题\t内容", "a\u{2029}b", "a\0b"] {
+            assert!(mac_typing_chunks(text, true).is_err());
+        }
+        let impossible = format!("{}😀{}尾", "字".repeat(50), "\n".repeat(19));
+        assert!(mac_typing_chunks(&impossible, true).is_err());
+        assert!(mac_typing_chunks("甲\n乙", false).is_err());
+        assert!(mac_typing_chunks(&"字".repeat(501), false).is_err());
+    }
+
+    #[test]
+    fn conservative_typing_keeps_paragraphs_and_long_text_on_the_paste_path() {
+        for separator in ["\n", "\r\n", "\n\n", "\u{2028}", "\u{2029}"] {
+            let text = format!("{}{separator}第二段😀", "文".repeat(20));
+            assert_eq!(typing_paste_reason(&text), Some("paste_multiline"));
+        }
+        assert_eq!(typing_paste_reason("名称\t值"), Some("paste_control"));
+        let limit = "字".repeat(TYPING_MODE_MAX_CHARS);
+        assert_eq!(typing_paste_reason(&limit), None);
+        assert_eq!(
+            typing_paste_reason(&(limit + "😀")),
+            Some("paste_long_text")
+        );
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[test]
+    fn refused_backup_only_allows_safe_local_typing_before_dispatch() {
+        use super::super::{AttemptIdentity, ResolvedApp};
+        let tracker = DispatchTracker::new(AttemptIdentity {
+            session_id: uuid::Uuid::new_v4(),
+            record_id: uuid::Uuid::new_v4(),
+            injection_epoch: 1,
+        });
+        let injector = TextInjector::new().with_dispatch_tracker(tracker.clone());
+        let target = |text| injector.typing_target_after_refusal(text);
+        let local = std::process::id() + 1;
+        let resolve = |process_id, remote_bridge| {
+            tracker.resolved_app(Some(ResolvedApp {
+                process_id,
+                app_name: None,
+                remote_bridge,
+                target_app: None,
+            }))
+        };
+        assert_eq!(target("未知"), None);
+        resolve(local, true);
+        assert_eq!(target("远程"), None);
+        resolve(std::process::id(), false);
+        assert_eq!(target("自身"), None);
+        resolve(local, false);
+        for text in ["a\nb", "a\rb", "a\tb", "a\0b", "a\u{1b}b"] {
+            assert_eq!(target(text), None);
+        }
+        let long = "长".repeat(TYPING_MODE_MAX_CHARS + 1);
+        assert_eq!(target(&long), None);
+        assert_eq!(target("中文 😀"), Some(local));
+        tracker.attempting_input();
+        assert_eq!(target("不可重发"), None);
     }
 
     #[cfg(all(target_os = "macos", feature = "integration-tests"))]
@@ -1809,8 +1948,7 @@ mod tests {
             write_if_unchanged(pasteboard, pasteboard.changeCount(), &[item], false)
                 .unwrap()
                 .unwrap();
-            let backup =
-                PasteboardSnapshot::capture(pasteboard, 4096, Unrestorable::Refuse).unwrap();
+            let backup = PasteboardSnapshot::capture(pasteboard, 4096).unwrap();
 
             let written =
                 write_pasteboard_text(pasteboard, pasteboard.changeCount(), "dictated", true)

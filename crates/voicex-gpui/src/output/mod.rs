@@ -22,7 +22,7 @@ pub(crate) fn injection_stage(epoch: u64, name: &'static str) {
     // Keep the queue, target lookup, clipboard bridge and native dispatch
     // boundaries in the daily log. Internal scheduling is in the full trace.
     match name {
-        "worker" | "lock" | "prepare" | "typing" => {
+        "worker" | "lock" | "prepare" => {
             crate::trace::detail(epoch, format_args!("input_stage {name}"))
         }
         _ => crate::trace::mark(epoch, format_args!("input_stage {name}")),

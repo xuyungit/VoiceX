@@ -3,11 +3,8 @@
 //!
 //! `arboard` covers plain text and images. Putting the user's clipboard back
 //! after we borrowed it needs what it hides: every type of every item, and
-//! `changeCount` to tell whether anyone wrote since. Two flows borrow the
-//! clipboard and each keeps its own ordering and failure policy:
-//! `selection`'s copy fallback refuses outright when anything cannot be
-//! captured ([`Unrestorable::Refuse`]); the dictation injector has to paste
-//! regardless, so it keeps what it can ([`Unrestorable::Skip`]).
+//! `changeCount` to tell whether anyone wrote since. Both selection and dictation need
+//! a complete snapshot before replacing the user's clipboard.
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -30,16 +27,6 @@ pub(crate) fn is_promise_type(ty: &str) -> bool {
         .any(|prefix| ty.starts_with(prefix))
 }
 
-/// What the capture does with a type it cannot put back faithfully: a promised
-/// type, or lazily-provided data whose owner refused or went away.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Unrestorable {
-    /// Fail the whole capture; the caller leaves the clipboard alone.
-    Refuse,
-    /// Leave that type out and keep the rest of the item.
-    Skip,
-}
-
 /// Add one type's payload to the running snapshot size, refusing past
 /// `max_bytes`. Saturating on purpose — an overflow that wrapped would read as
 /// "plenty of room left".
@@ -58,66 +45,42 @@ pub(crate) fn accumulate_snapshot_bytes(
 /// A captured pasteboard, item by item and type by type.
 pub(crate) struct PasteboardSnapshot {
     items: Vec<Vec<(String, Vec<u8>)>>,
-    skipped: Vec<String>,
 }
 
 impl PasteboardSnapshot {
     /// Read every type of every item. Lazily-provided data is rendered on the
     /// spot, which is the cost of capturing it at all.
-    pub(crate) fn capture(
-        pasteboard: &NSPasteboard,
-        max_bytes: usize,
-        unrestorable: Unrestorable,
-    ) -> Result<Self, String> {
+    pub(crate) fn capture(pasteboard: &NSPasteboard, max_bytes: usize) -> Result<Self, String> {
         let mut items = Vec::new();
-        let mut skipped = Vec::new();
         let mut total_bytes = 0usize;
 
-        let Some(pasteboard_items) = pasteboard.pasteboardItems() else {
-            // No items at all: nothing to restore, and nothing that can fail.
-            return Ok(Self { items, skipped });
-        };
+        // AppKit returns nil on retrieval errors. Only an empty array
+        // establishes that there is nothing to restore.
+        let pasteboard_items = pasteboard
+            .pasteboardItems()
+            .ok_or("cannot enumerate pasteboard items")?;
 
         for item in pasteboard_items.iter() {
             let mut captured = Vec::new();
             for ty in item.types().iter() {
                 let type_name = ty.to_string();
-                let data = if is_promise_type(&type_name) {
-                    None
-                } else {
-                    item.dataForType(&ty)
-                };
-                let Some(data) = data else {
-                    match unrestorable {
-                        Unrestorable::Refuse => {
-                            return Err(if is_promise_type(&type_name) {
-                                format!("promised type {type_name}")
-                            } else {
-                                format!("unreadable type {type_name}")
-                            });
-                        }
-                        Unrestorable::Skip => {
-                            skipped.push(type_name);
-                            continue;
-                        }
-                    }
-                };
+                if is_promise_type(&type_name) {
+                    return Err(format!("promised type {type_name}"));
+                }
+                let data = item
+                    .dataForType(&ty)
+                    .ok_or_else(|| format!("unreadable type {type_name}"))?;
 
                 total_bytes = accumulate_snapshot_bytes(total_bytes, data.len(), max_bytes)?;
                 captured.push((type_name, data.to_vec()));
             }
-            // An item reduced to nothing by skipping has nothing to put back.
-            if !captured.is_empty() {
-                items.push(captured);
+            if captured.is_empty() {
+                return Err("pasteboard item has no restorable types".into());
             }
+            items.push(captured);
         }
 
-        Ok(Self { items, skipped })
-    }
-
-    /// Types left out under [`Unrestorable::Skip`], for the log.
-    pub(crate) fn skipped_types(&self) -> &[String] {
-        &self.skipped
+        Ok(Self { items })
     }
 
     /// Put the captured contents back.
@@ -210,10 +173,31 @@ mod tests {
 
     #[cfg(feature = "integration-tests")]
     #[test]
+    fn promised_files_prevent_a_partial_text_only_backup() {
+        with_test_pasteboard(|board| {
+            let item = NSPasteboardItem::new();
+            let promise = NSString::from_str("com.apple.pasteboard.promised-file-url");
+            let original = NSString::from_str("original");
+            let text = unsafe { objc2_app_kit::NSPasteboardTypeString };
+            assert!(item.setString_forType(&original, text));
+            assert!(item.setString_forType(&original, &promise));
+            let written = write_if_unchanged(board, board.changeCount(), &[item], false)
+                .unwrap()
+                .unwrap();
+            let error = PasteboardSnapshot::capture(board, BUDGET).err().unwrap();
+            assert!(error.contains("promised type"));
+            assert_eq!(board.changeCount(), written);
+            assert_eq!(board.stringForType(text).unwrap(), original);
+            assert_eq!(board.stringForType(&promise).unwrap(), original);
+        });
+    }
+
+    #[cfg(feature = "integration-tests")]
+    #[test]
     fn empty_and_multi_item_snapshots_round_trip_in_order() {
         with_test_pasteboard(|board| {
             board.clearContents();
-            let empty = PasteboardSnapshot::capture(board, BUDGET, Unrestorable::Refuse).unwrap();
+            let empty = PasteboardSnapshot::capture(board, BUDGET).unwrap();
             let items = ["first", "second"].map(|text| {
                 let item = NSPasteboardItem::new();
                 assert!(item.setString_forType(&NSString::from_str(text), unsafe {
@@ -224,21 +208,17 @@ mod tests {
             let written = write_if_unchanged(board, board.changeCount(), &items, false)
                 .unwrap()
                 .unwrap();
-            let original =
-                PasteboardSnapshot::capture(board, BUDGET, Unrestorable::Refuse).unwrap();
+            let original = PasteboardSnapshot::capture(board, BUDGET).unwrap();
             assert_eq!(original.items.len(), 2);
             assert!(empty.restore_if_unchanged(board, written, true).unwrap());
-            assert!(
-                PasteboardSnapshot::capture(board, BUDGET, Unrestorable::Refuse)
-                    .unwrap()
-                    .items
-                    .is_empty()
-            );
+            assert!(PasteboardSnapshot::capture(board, BUDGET)
+                .unwrap()
+                .items
+                .is_empty());
             assert!(original
                 .restore_if_unchanged(board, board.changeCount(), false)
                 .unwrap());
-            let restored =
-                PasteboardSnapshot::capture(board, BUDGET, Unrestorable::Refuse).unwrap();
+            let restored = PasteboardSnapshot::capture(board, BUDGET).unwrap();
             assert_eq!(restored.items, original.items);
         });
     }

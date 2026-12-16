@@ -21,7 +21,7 @@ pub fn windows_session_protocol() -> Option<u16> {
     };
     if success == 0 {
         log::warn!(
-            "Failed to query Windows audio session protocol: {}",
+            "Failed to query Windows session protocol: {}",
             std::io::Error::last_os_error()
         );
         return None;
@@ -31,7 +31,7 @@ pub fn windows_session_protocol() -> Option<u16> {
             unsafe { WTSFreeMemory(buffer.cast()) };
         }
         log::warn!(
-            "Invalid Windows audio session protocol response ({} bytes)",
+            "Invalid Windows session protocol response ({} bytes)",
             bytes
         );
         return None;
