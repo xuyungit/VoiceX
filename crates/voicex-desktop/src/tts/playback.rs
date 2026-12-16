@@ -21,15 +21,10 @@ use cpal::{ErrorKind, SampleFormat, Stream};
 
 use super::{log_event, CancelToken};
 
-/// Sample rates the cloud providers can render at, best first.
-///
-/// We ask the provider for a rate the output device already runs at, which
-/// keeps a resampler out of the playback path entirely — one less stage to get
-/// subtly wrong. Every provider in plan §5.4 offers all of these.
-///
-/// Not every provider added since does: `qwen3-tts-flash` renders only
-/// 8/16/24/48 kHz, so a backend whose model is fussier passes its own list to
-/// [`negotiate_sample_rate_among`] instead of using this one.
+mod resample;
+use resample::Resampler;
+
+/// Source rates, in preference order, for providers supporting this set.
 const NEGOTIABLE_RATES: [u32; 5] = [48_000, 44_100, 24_000, 22_050, 16_000];
 
 /// How long the device may go without consuming anything while samples are
@@ -80,7 +75,7 @@ pub enum PlaybackError {
     #[error("No audio output device is available")]
     NoDevice,
 
-    #[error("The output device supports none of the sample rates we can request")]
+    #[error("No usable audio sample rate")]
     NoUsableSampleRate,
 
     #[error("Unsupported output sample format: {0}")]
@@ -118,47 +113,28 @@ impl PlaybackError {
     }
 }
 
-/// Pick the sample rate to request from the provider.
-///
-/// Prefers whatever the device already runs at so nothing has to be resampled.
-/// Fails loudly rather than picking a rate the device cannot play — a silent
-/// mismatch would come out as chipmunk audio, which is far harder to diagnose
-/// than an error code.
 pub fn negotiate_sample_rate() -> Result<u32, PlaybackError> {
     negotiate_sample_rate_among(&NEGOTIABLE_RATES)
 }
 
-/// Pick a sample rate from `candidates`, best first.
-///
-/// For backends whose provider renders a narrower set than [`NEGOTIABLE_RATES`].
-/// The device's own rate still wins when it is on the list; otherwise the first
-/// candidate the device can open is taken and the device is opened at that rate,
-/// which cpal handles. Asking for a rate the *provider* does not render is the
-/// case this exists to prevent: the audio would come back at some other rate and
-/// surface as a `sample_rate_mismatch` decode error rather than as speech.
+/// Choose a source rate the provider or decoder can produce. A device may
+/// advertise other rates that cannot be selected while its mic is in use.
 pub fn negotiate_sample_rate_among(candidates: &[u32]) -> Result<u32, PlaybackError> {
     let device = cpal::default_host()
         .default_output_device()
         .ok_or(PlaybackError::NoDevice)?;
+    source_rate(candidates, device.default_output_config()?.sample_rate())
+}
 
-    if let Ok(default) = device.default_output_config() {
-        let rate = default.sample_rate();
-        if candidates.contains(&rate) {
-            return Ok(rate);
-        }
+fn source_rate(candidates: &[u32], current: u32) -> Result<u32, PlaybackError> {
+    if candidates.contains(&current) {
+        Ok(current)
+    } else {
+        candidates
+            .first()
+            .copied()
+            .ok_or(PlaybackError::NoUsableSampleRate)
     }
-
-    let supported: Vec<_> = device.supported_output_configs()?.collect();
-
-    candidates
-        .iter()
-        .copied()
-        .find(|rate| {
-            supported.iter().any(|config| {
-                config.min_sample_rate() <= *rate && *rate <= config.max_sample_rate()
-            })
-        })
-        .ok_or(PlaybackError::NoUsableSampleRate)
 }
 
 #[derive(Default)]
@@ -168,8 +144,10 @@ struct PlaybackShared {
     staging: Mutex<Vec<f32>>,
     /// Mono samples accepted from the decoder.
     pushed: AtomicU64,
-    /// Mono samples actually written to the device.
+    /// Source samples consumed by the device, including across output changes.
     played: AtomicU64,
+    /// Future source samples needed by the current output filter.
+    lookahead: AtomicU64,
     /// The producer will not push again.
     ended: AtomicBool,
     /// Stop now and discard whatever is still buffered.
@@ -218,8 +196,9 @@ impl PlaybackShared {
         let remaining = self.pushed.load(Ordering::SeqCst).saturating_sub(played);
         remaining > 0
             && (self.ended.load(Ordering::SeqCst)
-                || !self.gated.load(Ordering::Relaxed)
-                || remaining >= self.gate_resume.load(Ordering::Relaxed))
+                || (remaining > self.lookahead.load(Ordering::Relaxed)
+                    && (!self.gated.load(Ordering::Relaxed)
+                        || remaining >= self.gate_resume.load(Ordering::Relaxed))))
     }
 
     fn take_staged(&self, local: &mut VecDeque<f32>) {
@@ -279,10 +258,30 @@ pub struct Playback {
 #[derive(Default)]
 struct OutputBuffer {
     shared: Arc<PlaybackShared>,
-    pending: Mutex<VecDeque<f32>>,
+    pending: Mutex<Pending>,
+}
+
+#[derive(Default)]
+struct Pending {
+    samples: VecDeque<f32>,
+    converter: Option<Resampler>,
 }
 
 impl OutputBuffer {
+    /// Called before the first callback, including on a replacement stream.
+    fn configure(&self, source: u32, output: u32) -> Result<(), PlaybackError> {
+        if source == 0 || output == 0 {
+            return Err(PlaybackError::NoUsableSampleRate);
+        }
+        let converter = Resampler::new(source, output);
+        self.shared.lookahead.store(
+            converter.as_ref().map_or(0, Resampler::lookahead) as u64,
+            Ordering::Relaxed,
+        );
+        self.pending.lock().unwrap().converter = converter;
+        Ok(())
+    }
+
     fn render<T: Copy + Default>(
         &self,
         out: &mut [T],
@@ -318,16 +317,25 @@ fn open_output(
         .ok_or(PlaybackError::NoDevice)?;
     let default = device.default_output_config()?;
 
-    // Keep the negotiated PCM clock, including across a WASAPI device switch.
-    // WASAPI shared-mode output converts to the endpoint's mix rate.
-    let config = cpal::StreamConfig {
-        channels: default.channels(),
-        sample_rate,
-        buffer_size: cpal::BufferSize::Default,
-    };
+    let config = default.config();
+    log_event(
+        "output_open",
+        &[
+            ("source_hz", sample_rate.to_string()),
+            ("device_hz", config.sample_rate.to_string()),
+            ("channels", config.channels.to_string()),
+        ],
+    );
     // A fresh channel isolates late callbacks from a retired device.
     let (tx, rx) = mpsc::channel();
-    let stream = start_stream(buffer, device, config, default.sample_format(), tx)?;
+    let stream = start_stream(
+        buffer,
+        device,
+        config,
+        default.sample_format(),
+        sample_rate,
+        tx,
+    )?;
     Ok((stream, rx))
 }
 
@@ -336,8 +344,10 @@ fn start_stream(
     device: cpal::Device,
     config: cpal::StreamConfig,
     format: SampleFormat,
+    source_rate: u32,
     tx: mpsc::Sender<cpal::Error>,
 ) -> Result<Stream, PlaybackError> {
+    buffer.configure(source_rate, config.sample_rate)?;
     let channels = config.channels as usize;
     let on_error = move |err| output_event(err, &tx);
     let buffer = buffer.clone();
@@ -438,7 +448,7 @@ fn follow_output<S>(
 }
 
 impl Playback {
-    /// Open the default output device at `sample_rate`.
+    /// Play source PCM at `sample_rate` through the current default output.
     ///
     /// `prebuffer` is the hysteresis threshold from [`prebuffer_samples`]:
     /// with a non-zero value the stream holds silence until that much audio is
@@ -583,7 +593,7 @@ impl Drop for Playback {
 /// own growth, no blocking locks, no logging.
 fn fill<T, W>(
     shared: &Arc<PlaybackShared>,
-    local: &mut VecDeque<f32>,
+    pending: &mut Pending,
     out: &mut [T],
     channels: usize,
     write: W,
@@ -591,6 +601,11 @@ fn fill<T, W>(
     T: Copy + Default,
     W: Fn(f32, &mut T),
 {
+    let Pending {
+        samples: local,
+        converter,
+    } = pending;
+    let ended = shared.ended.load(Ordering::SeqCst);
     shared.take_staged(local);
 
     if shared.stopped.load(Ordering::SeqCst) {
@@ -602,7 +617,7 @@ fn fill<T, W>(
     let gate_resume = shared.gate_resume.load(Ordering::Relaxed);
     if gate_resume > 0 && shared.gated.load(Ordering::Relaxed) {
         // A finished stream has nothing more to wait for: drain what is left.
-        if shared.ended.load(Ordering::SeqCst) || local.len() as u64 >= gate_resume {
+        if ended || local.len() as u64 >= gate_resume {
             shared.gated.store(false, Ordering::Relaxed);
         } else {
             out.fill(T::default());
@@ -611,11 +626,16 @@ fn fill<T, W>(
     }
 
     let gain = f32::from_bits(shared.gain.load(Ordering::Relaxed));
-    let mut written = 0u64;
+    let before = local.len();
+    let mut written = 0usize;
     let mut squares = 0f32;
 
     for frame in out.chunks_mut(channels.max(1)) {
-        match local.pop_front() {
+        let sample = match &mut *converter {
+            Some(filter) => filter.next(local, ended),
+            None => local.pop_front(),
+        };
+        match sample {
             Some(sample) => {
                 let value = sample * gain;
                 squares += value * value;
@@ -630,16 +650,14 @@ fn fill<T, W>(
         }
     }
 
-    shared.played.fetch_add(written, Ordering::SeqCst);
+    shared
+        .played
+        .fetch_add((before - local.len()) as u64, Ordering::SeqCst);
 
     // Ran dry mid-stream: close the gate so the buffer refills to the
     // threshold before another sample plays. Doing it only on a true underrun
     // keeps a stream that ends exactly on a callback boundary gate-free.
-    if gate_resume > 0
-        && local.is_empty()
-        && (written as usize) < out.len() / channels.max(1)
-        && !shared.ended.load(Ordering::SeqCst)
-    {
+    if gate_resume > 0 && written < out.len() / channels.max(1) && !ended {
         shared.gated.store(true, Ordering::Relaxed);
     }
 
@@ -663,6 +681,49 @@ fn fill<T, W>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_uses_the_current_rate_when_possible() {
+        let rates = [48_000, 24_000, 16_000];
+        assert_eq!(source_rate(&rates, 16_000).unwrap(), 16_000);
+        assert_eq!(source_rate(&rates, 44_100).unwrap(), 48_000);
+        assert_eq!(source_rate(&[24_000], 16_000).unwrap(), 24_000);
+    }
+
+    #[test]
+    fn queued_audio_and_captions_keep_source_time_across_rate_changes() {
+        let buffer = OutputBuffer::default();
+        let shared = &buffer.shared;
+        shared.gain.store(1.0f32.to_bits(), Ordering::Relaxed);
+        shared.piece_starts.lock().unwrap().extend([0, 240]);
+        push(shared, &[0.5; 480]);
+        buffer.configure(24_000, 16_000).unwrap();
+        buffer.render(&mut [0.0; 160], 1, |s, dst| *dst = s);
+        assert_eq!(shared.position(), Some((0, 240)));
+
+        buffer.configure(24_000, 44_100).unwrap();
+        shared.ended.store(true, Ordering::SeqCst);
+        let mut tail = [0.0; 442];
+        buffer.render(&mut tail, 1, |s, dst| *dst = s);
+        assert!(tail[440] > 0.1);
+        assert_eq!(tail[441], 0.0);
+        assert_eq!(shared.position(), Some((1, 240)));
+    }
+
+    #[test]
+    fn waiting_for_filter_input_is_not_a_stall_and_a_short_tail_drains() {
+        let buffer = OutputBuffer::default();
+        buffer.configure(24_000, 16_000).unwrap();
+        let shared = &buffer.shared;
+        push(shared, &[0.25; 3]);
+        buffer.render(&mut [0.0; 4], 1, |s, dst| *dst = s);
+        assert_eq!(shared.played.load(Ordering::SeqCst), 0);
+        assert!(!shared.ready_to_play(0));
+        shared.ended.store(true, Ordering::SeqCst);
+        assert!(shared.ready_to_play(0));
+        buffer.render(&mut [0.0; 4], 1, |s, dst| *dst = s);
+        assert_eq!(shared.played.load(Ordering::SeqCst), 3);
+    }
 
     #[test]
     fn a_successful_reroute_keeps_the_live_stream() {
@@ -759,7 +820,7 @@ mod tests {
     fn silent_output_resumes_after_simulated_invalidation() {
         let device = cpal::default_host().default_output_device().unwrap();
         let default = device.default_output_config().unwrap();
-        let rate = default.sample_rate();
+        let rate = 24_000;
         let buffer = Arc::new(OutputBuffer::default());
         let shared = &buffer.shared;
         let (tx, rx) = mpsc::channel();
@@ -768,6 +829,7 @@ mod tests {
             device,
             default.config(),
             default.sample_format(),
+            rate,
             tx.clone(),
         )
         .unwrap();
@@ -828,7 +890,7 @@ mod tests {
         assert!(backend.audio_level().is_none());
         next.speaking.store(true, Ordering::SeqCst);
         push(&shared, &[0.8, -0.8]);
-        drain_into::<f32>(&shared, &mut VecDeque::new(), 2, 1);
+        drain_into::<f32>(&shared, &mut Pending::default(), 2, 1);
 
         assert_eq!(backend.status(), TtsStatus::Speaking);
         assert_eq!(backend.failure(), None);
@@ -866,7 +928,7 @@ mod tests {
 
     fn drain_into<T: Copy + Default + std::fmt::Debug>(
         shared: &Arc<PlaybackShared>,
-        local: &mut VecDeque<f32>,
+        local: &mut Pending,
         frames: usize,
         channels: usize,
     ) -> Vec<f32> {
@@ -888,7 +950,7 @@ mod tests {
             .unwrap()
             .extend_from_slice(&[0.5, -0.25]);
 
-        let mut local = VecDeque::new();
+        let mut local = Pending::default();
         let out = drain_into::<f32>(&shared, &mut local, 2, 2);
 
         assert_eq!(out, vec![0.5, 0.5, -0.25, -0.25]);
@@ -904,7 +966,7 @@ mod tests {
         shared.gain.store(1.0f32.to_bits(), Ordering::Relaxed);
         shared.staging.lock().unwrap().extend_from_slice(&[1.0]);
 
-        let mut local = VecDeque::new();
+        let mut local = Pending::default();
         let out = drain_into::<f32>(&shared, &mut local, 3, 1);
 
         assert_eq!(out, vec![1.0, 0.0, 0.0]);
@@ -924,11 +986,14 @@ mod tests {
             .extend_from_slice(&[1.0, 1.0, 1.0]);
         shared.stopped.store(true, Ordering::SeqCst);
 
-        let mut local = VecDeque::new();
+        let mut local = Pending::default();
         let out = drain_into::<f32>(&shared, &mut local, 3, 1);
 
         assert_eq!(out, vec![0.0, 0.0, 0.0]);
-        assert!(local.is_empty(), "buffered audio must be dropped, not held");
+        assert!(
+            local.samples.is_empty(),
+            "buffered audio must be dropped, not held"
+        );
     }
 
     #[test]
@@ -941,7 +1006,7 @@ mod tests {
             .unwrap()
             .extend_from_slice(&[1.0, -1.0]);
 
-        let mut local = VecDeque::new();
+        let mut local = Pending::default();
         let out = drain_into::<f32>(&shared, &mut local, 2, 1);
 
         assert_eq!(out, vec![0.5, -0.5]);
@@ -959,7 +1024,7 @@ mod tests {
         };
         assert_eq!(handle.level(), None, "no audio has played yet");
 
-        let mut local = VecDeque::new();
+        let mut local = Pending::default();
         shared
             .staging
             .lock()
@@ -1012,7 +1077,7 @@ mod tests {
         // Fast speech drains faster than the provider synthesizes; opening the
         // stream on the first sample would play a syllable and then stall.
         let shared = gated_shared(4);
-        let mut local = VecDeque::new();
+        let mut local = Pending::default();
 
         push(&shared, &[0.5, 0.5]);
         let out = drain_into::<f32>(&shared, &mut local, 2, 1);
@@ -1029,7 +1094,7 @@ mod tests {
         // The whole point of the hysteresis: one clean pause instead of a
         // crackle for every late network chunk.
         let shared = gated_shared(3);
-        let mut local = VecDeque::new();
+        let mut local = Pending::default();
 
         push(&shared, &[1.0, 1.0, 1.0]);
         drain_into::<f32>(&shared, &mut local, 4, 1); // drains dry: underrun
@@ -1051,7 +1116,7 @@ mod tests {
     fn the_end_of_the_stream_opens_the_gate_regardless_of_the_buffer() {
         // A short utterance may never reach the threshold; the tail must play.
         let shared = gated_shared(1_000);
-        let mut local = VecDeque::new();
+        let mut local = Pending::default();
 
         push(&shared, &[0.7]);
         assert_eq!(

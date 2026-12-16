@@ -32,7 +32,6 @@ use serde_json::{json, Value};
 use super::cloud_backend::{CloudProvider, CloudRead, ReadSlot};
 use super::cloud_playback;
 use super::piece::{require_api_key, PieceSink};
-use super::playback::negotiate_sample_rate;
 use super::{
     cloud_http_client, piece_limit_for, retry_cloud_request, retry_cloud_stream, split_for_backend,
     CancelToken, CloudStreamError, TtsError, TtsRequest, TtsVoice,
@@ -148,11 +147,6 @@ impl CloudProvider for MimoBackend {
         read: Arc<CloudRead>,
     ) -> Result<(), TtsError> {
         let config = self.config()?;
-        // The device's own preference, not the stream's fixed 24 kHz: the
-        // stream is resampled to whatever this returns.
-        let device_rate = negotiate_sample_rate()
-            .map_err(|err| TtsError::Backend(format!("{} ({})", err, err.code())))?;
-
         let voice = voice_for(&request);
         // `request.rate` is deliberately ignored: the API has no speed
         // parameter, and the settings page hides the rate slider for this
@@ -174,7 +168,7 @@ impl CloudProvider for MimoBackend {
             &token,
             "voicex-tts-cloud",
             "failed to spawn the decoder",
-            move |rx, token, read| cloud_playback::run_pcm(rx, device_rate, gain, token, read),
+            move |rx, token, read| cloud_playback::run_pcm(rx, gain, token, read),
         )?;
         crate::tts::runtime::spawn(async move {
             for piece in pieces.iter() {
@@ -620,15 +614,11 @@ mod tests {
     #[ignore = "requires network access and credentials"]
     fn live_synthesis_decodes_and_plays() {
         use crate::tts::SessionSlot;
-        use crate::audio::resample::LinearResampler;
         use crate::tts::cloud_playback::{PcmConverter, PCM_RATE};
         use crate::tts::playback::Playback;
         use std::time::Instant;
 
         let api_key = std::env::var("MIMO_TTS_API_KEY").expect("MIMO_TTS_API_KEY is not set");
-        let rate = negotiate_sample_rate().expect("no usable output sample rate");
-        eprintln!("device rate {rate} Hz, stream rate {PCM_RATE} Hz");
-
         let text = "小米 MiMo 语音合成，端到端链路验证：流式接收、PCM 转换、重采样与本地播放。";
         let slot = SessionSlot::default();
         let token = slot.claim();
@@ -637,7 +627,7 @@ mod tests {
         let decode_token = token.clone();
         let player = thread::spawn(move || {
             let playback =
-                Playback::open(rate, 1.0, 0).expect("failed to open the output device");
+                Playback::open(PCM_RATE, 1.0, 0).expect("failed to open the output device");
             let handle = playback.handle();
             // Sampled while audio is playing, because this drives the HUD
             // waveform and a level that only appears after the last sample
@@ -645,8 +635,6 @@ mod tests {
             let mut levels: Vec<f32> = Vec::new();
             let mut converter = PcmConverter::new();
             let mut samples = Vec::new();
-            let mut resampler = LinearResampler::new(PCM_RATE, rate);
-            let mut resampled = Vec::new();
             let mut source_samples = 0usize;
             for chunk in rx.iter() {
                 if let Some(level) = handle.level() {
@@ -654,8 +642,7 @@ mod tests {
                 }
                 converter.process(&chunk, &mut samples);
                 source_samples += samples.len();
-                resampler.process(&samples, &mut resampled);
-                assert!(playback.push(&resampled), "playback stopped early");
+                assert!(playback.push(&samples), "playback stopped early");
             }
             playback.mark_end_of_stream();
             playback

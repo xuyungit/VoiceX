@@ -16,7 +16,6 @@ use super::cloud_backend::CloudRead;
 use super::decode::{decode_mp3_stream, ChunkSource, RECV_POLL};
 use super::playback::Playback;
 use super::{log_event, CancelToken, TtsError};
-use crate::audio::resample::LinearResampler;
 
 /// One synthesis request's audio bytes, streamed as they arrive. The sender
 /// closing it is what tells the sink the piece is complete.
@@ -82,23 +81,19 @@ pub(super) fn start_mp3(
         "voicex-tts-cloud",
         "failed to spawn the decoder",
         move |rx, token, read| {
-            run_playback_with_rates(rx, sample_rate, sample_rate, gain, prebuffer, token, read);
+            run_mp3(rx, sample_rate, gain, prebuffer, token, read);
         },
     )
 }
 
-/// Edge streams at a fixed rate, so it may need resampling on the way to the device.
-pub(super) fn run_playback_with_rates(
+fn run_mp3(
     pieces: Receiver<PieceStream>,
-    stream_rate: u32,
     sample_rate: u32,
     gain: f32,
     prebuffer: u64,
     token: CancelToken,
     read: &CloudRead,
 ) {
-    let mut resampler = LinearResampler::new(stream_rate, sample_rate);
-    let mut samples_out = Vec::new();
     let Some(playback) = open_output(sample_rate, gain, prebuffer, &token, read) else {
         return;
     };
@@ -112,15 +107,14 @@ pub(super) fn run_playback_with_rates(
         let decoding = token.clone();
         decoded = decode_mp3_stream(
             ChunkSource::until(piece, move || decoding.is_cancelled() || handle.failed()),
-            stream_rate,
+            sample_rate,
             |samples| {
                 if !started {
                     started = true;
                     read.speaking.store(true, Ordering::SeqCst);
                     log_event("speak_started", &[]);
                 }
-                resampler.process(samples, &mut samples_out);
-                playback.push(&samples_out)
+                playback.push(samples)
             },
         );
         // A piece that failed to decode ends the read; so does a stop, which
@@ -217,22 +211,19 @@ impl PcmConverter {
 }
 
 /// MiMo and DeepSeek stream little-endian mono PCM at 24 kHz. Keep the
-/// converter and resampler running across both network and piece boundaries.
+/// converter running across both network and piece boundaries.
 pub(super) fn run_pcm(
     pieces: Receiver<PieceStream>,
-    device_rate: u32,
     gain: f32,
     token: CancelToken,
     read: &CloudRead,
 ) {
-    let Some(playback) = open_output(device_rate, gain, 0, &token, read) else {
+    let Some(playback) = open_output(PCM_RATE, gain, 0, &token, read) else {
         return;
     };
     let mut started = false;
     let mut converter = PcmConverter::new();
     let mut samples = Vec::new();
-    let mut resampler = LinearResampler::new(PCM_RATE, device_rate);
-    let mut resampled = Vec::new();
     'pieces: while let Some(piece) = receive(&pieces, &token, &playback) {
         // Marked before the piece's first byte, so the boundary is exactly
         // where the previous piece's samples ended.
@@ -247,8 +238,7 @@ pub(super) fn run_pcm(
                 read.speaking.store(true, Ordering::SeqCst);
                 log_event("speak_started", &[]);
             }
-            resampler.process(&samples, &mut resampled);
-            if !playback.push(&resampled) {
+            if !playback.push(&samples) {
                 break 'pieces;
             }
         }
@@ -289,45 +279,5 @@ mod tests {
         // i16::MIN, 0, i16::MAX in little-endian byte order.
         converter.process(&[0x00, 0x80, 0x00, 0x00, 0xFF, 0x7F], &mut out);
         assert_eq!(out, vec![-1.0, 0.0, 32767.0 / 32768.0]);
-    }
-
-    #[test]
-    fn resampling_to_the_same_rate_is_a_passthrough() {
-        let mut resampler = LinearResampler::new(24_000, 24_000);
-        assert!(resampler.is_identity());
-        let mut out = Vec::new();
-        resampler.process(&[0.1, 0.2, 0.3], &mut out);
-        assert_eq!(out, vec![0.1, 0.2, 0.3]);
-    }
-
-    #[test]
-    fn upsampling_doubles_the_sample_count_and_interpolates_between_points() {
-        let mut resampler = LinearResampler::new(24_000, 48_000);
-        let mut out = Vec::new();
-        resampler.process(&[0.0, 1.0], &mut out);
-        // Positions 0, 0.5 land inside the chunk; 1.0 (the last sample) and
-        // 1.5 wait for the next chunk's first sample to interpolate against.
-        assert_eq!(out, vec![0.0, 0.5]);
-
-        // The seam: position 1.0 relative to the previous chunk is -1.0 here,
-        // which is exactly `prev` — no sample is skipped or invented.
-        resampler.process(&[0.0], &mut out);
-        assert_eq!(out, vec![1.0, 0.5]);
-    }
-
-    #[test]
-    fn resampling_to_a_fractional_rate_keeps_the_long_run_ratio() {
-        // 24 kHz -> 44.1 kHz across many chunks: the output count must track
-        // input * 44100/24000 without drifting at chunk boundaries.
-        let mut resampler = LinearResampler::new(24_000, 44_100);
-        let mut produced = 0usize;
-        let mut out = Vec::new();
-        for _ in 0..100 {
-            resampler.process(&[0.5; 240], &mut out);
-            produced += out.len();
-        }
-        let expected = (240.0 * 100.0 * 44_100.0 / 24_000.0) as usize;
-        let drift = produced.abs_diff(expected);
-        assert!(drift <= 2, "produced {produced}, expected ~{expected}");
     }
 }

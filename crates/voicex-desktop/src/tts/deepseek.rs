@@ -1,7 +1,6 @@
 //! DeepSeek WebSocket TTS. Each piece requires an explicit successful finish.
 use super::cloud_backend::{CloudProvider, CloudRead, ReadSlot};
 use super::cloud_playback;
-use super::playback::negotiate_sample_rate;
 #[cfg(test)]
 use super::TtsBackend;
 use super::{piece_limit_for, CancelToken, TtsError, TtsRequest, TtsVoice};
@@ -63,7 +62,6 @@ impl CloudProvider for DeepSeekBackend {
                 "Unknown DeepSeek voice: {voice}"
             )));
         }
-        let device_rate = negotiate_sample_rate().map_err(|e| TtsError::Backend(e.to_string()))?;
         let pieces = read.split(
             &request.text,
             piece_limit_for(request.piece_limit, MAX_CHARS),
@@ -73,7 +71,7 @@ impl CloudProvider for DeepSeekBackend {
             &token,
             "voicex-tts-deepseek",
             "failed to spawn playback",
-            move |rx, token, read| cloud_playback::run_pcm(rx, device_rate, gain, token, read),
+            move |rx, token, read| cloud_playback::run_pcm(rx, gain, token, read),
         )?;
         crate::tts::runtime::spawn(async move {
             for piece in pieces.iter() {

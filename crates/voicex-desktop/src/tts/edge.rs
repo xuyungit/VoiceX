@@ -21,7 +21,7 @@ use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error as WsError
 use super::caption_timeline::CaptionTimeline;
 use super::cloud_backend::{CloudProvider, CloudRead, ReadSlot};
 use super::cloud_playback;
-use super::playback::{negotiate_sample_rate_among, prebuffer_samples, PlaybackHandle};
+use super::playback::{prebuffer_samples, PlaybackHandle};
 use super::piece::{collect_piece, PieceSink};
 use super::runtime;
 use super::{
@@ -278,26 +278,15 @@ impl CloudProvider for EdgeBackend {
         read: Arc<CloudRead>,
     ) -> Result<(), TtsError> {
         let (voice, pace, pitch, pieces) = prepare_pieces(&request).map_err(TtsError::Backend)?;
-        let rate = negotiate_sample_rate_among(&[48_000, 44_100, STREAM_RATE])
-            .map_err(|e| TtsError::Backend(e.to_string()))?;
         let caption_limit = request.piece_limit.unwrap_or(DEFAULT_CAPTION_CHARS);
-        let timeline = read.timeline(rate);
+        let timeline = read.timeline(STREAM_RATE);
         let gain = request.volume.unwrap_or(1.0).clamp(0.0, 1.0);
-        let tx = read.spawn(
+        let tx = cloud_playback::start_mp3(
+            &read,
             &token,
-            "voicex-tts-edge",
-            "Failed to start Edge playback",
-            move |rx, token, read| {
-                cloud_playback::run_playback_with_rates(
-                    rx,
-                    STREAM_RATE,
-                    rate,
-                    gain,
-                    prebuffer_samples(pace, rate),
-                    token,
-                    read,
-                );
-            },
+            STREAM_RATE,
+            gain,
+            prebuffer_samples(pace, STREAM_RATE),
         )?;
         let clock = self.clock.clone();
         runtime::spawn(async move {

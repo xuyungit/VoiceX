@@ -67,3 +67,48 @@ impl LinearResampler {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resampling_to_the_same_rate_is_a_passthrough() {
+        let mut resampler = LinearResampler::new(24_000, 24_000);
+        assert!(resampler.is_identity());
+        let mut out = Vec::new();
+        resampler.process(&[0.1, 0.2, 0.3], &mut out);
+        assert_eq!(out, vec![0.1, 0.2, 0.3]);
+    }
+
+    #[test]
+    fn upsampling_doubles_the_sample_count_and_interpolates_between_points() {
+        let mut resampler = LinearResampler::new(24_000, 48_000);
+        let mut out = Vec::new();
+        resampler.process(&[0.0, 1.0], &mut out);
+        // Positions 0, 0.5 land inside the chunk; 1.0 (the last sample) and
+        // 1.5 wait for the next chunk's first sample to interpolate against.
+        assert_eq!(out, vec![0.0, 0.5]);
+
+        // The seam: position 1.0 relative to the previous chunk is -1.0 here,
+        // which is exactly `prev` — no sample is skipped or invented.
+        resampler.process(&[0.0], &mut out);
+        assert_eq!(out, vec![1.0, 0.5]);
+    }
+
+    #[test]
+    fn resampling_to_a_fractional_rate_keeps_the_long_run_ratio() {
+        // 24 kHz -> 44.1 kHz across many chunks: the output count must track
+        // input * 44100/24000 without drifting at chunk boundaries.
+        let mut resampler = LinearResampler::new(24_000, 44_100);
+        let mut produced = 0usize;
+        let mut out = Vec::new();
+        for _ in 0..100 {
+            resampler.process(&[0.5; 240], &mut out);
+            produced += out.len();
+        }
+        let expected = (240.0 * 100.0 * 44_100.0 / 24_000.0) as usize;
+        let drift = produced.abs_diff(expected);
+        assert!(drift <= 2, "produced {produced}, expected ~{expected}");
+    }
+}
