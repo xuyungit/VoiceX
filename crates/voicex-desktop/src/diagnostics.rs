@@ -98,7 +98,7 @@ fn diagnostic_level(record: &Record<'_>) -> Option<Level> {
 
 /// A GUI launch has no terminal, so without this a panic on any thread would
 /// leave no trace in the diagnostic log. The default hook still runs after,
-/// keeping terminal output for `tauri dev`.
+/// keeping terminal output for `cargo xtask dev`.
 fn install_panic_hook() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {

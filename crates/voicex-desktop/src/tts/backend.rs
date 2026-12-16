@@ -1,16 +1,10 @@
 use std::future::Future;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Log target for the subsystem's structured events.
-///
-/// The automation harness under `scripts/tts/` asserts on these lines, so the
-/// `event=` vocabulary and field names are part of the test contract: change
-/// them and the scripts together.
-/// Kept under the crate's own module path so an ordinary `RUST_LOG=voicex_lib`
-/// filter still shows them.
-pub const LOG_TARGET: &str = "voicex_lib::tts";
+pub const LOG_TARGET: &str = "voicex_desktop::tts";
 
 /// Emit one structured event line: `event=<name> key=value ...`.
 ///
@@ -266,7 +260,12 @@ impl std::fmt::Display for CloudStreamError {
 }
 
 impl CloudStreamError {
-    fn new(detail: String, retryable: bool, audio_emitted: bool, reason: &'static str) -> Self {
+    fn new(
+        detail: String,
+        retryable: bool,
+        audio_emitted: bool,
+        reason: &'static str,
+    ) -> Self {
         Self {
             detail,
             retryable,
@@ -299,7 +298,12 @@ impl CloudStreamError {
 
     pub(crate) fn http(status: reqwest::StatusCode, detail: String) -> Self {
         let retryable = matches!(status.as_u16(), 408 | 425 | 429) || status.is_server_error();
-        Self::new(format!("HTTP {status}: {detail}"), retryable, false, "http")
+        Self::new(
+            format!("HTTP {status}: {detail}"),
+            retryable,
+            false,
+            "http",
+        )
     }
 
     pub(crate) fn response(detail: String, audio_emitted: bool) -> Self {
@@ -393,7 +397,12 @@ where
     Ok(None)
 }
 
-pub(crate) fn log_cloud_retry(backend: &str, retries_done: usize, delay_ms: u64, reason: &str) {
+pub(crate) fn log_cloud_retry(
+    backend: &str,
+    retries_done: usize,
+    delay_ms: u64,
+    reason: &str,
+) {
     log_event(
         "speak_retry",
         &[
@@ -401,10 +410,7 @@ pub(crate) fn log_cloud_retry(backend: &str, retries_done: usize, delay_ms: u64,
             // `retries_done == 0` follows failed attempt 1, so the request
             // about to be sent is attempt 2 of 3.
             ("attempt", (retries_done + 2).to_string()),
-            (
-                "max_attempts",
-                (CLOUD_RETRY_DELAYS_MS.len() + 1).to_string(),
-            ),
+            ("max_attempts", (CLOUD_RETRY_DELAYS_MS.len() + 1).to_string()),
             ("delay_ms", delay_ms.to_string()),
             ("reason", reason.to_string()),
         ],

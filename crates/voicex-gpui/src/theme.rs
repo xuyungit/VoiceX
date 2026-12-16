@@ -38,8 +38,7 @@ impl Appearance {
     }
 }
 
-/// Applies VoiceX's exact design system tokens (mirrored from `VoiceX/src/styles/variables.css`
-/// and `VoiceX/src/App.vue`) on top of `gpui-component`'s active `Theme`.
+/// Apply VoiceX colors to the active theme.
 ///
 /// - Dark mode: `#161719` sidebar, `#1b1c1f` page, `#232428` quiet card/panel,
 ///   `#2b2c31` popover/tertiary, `#4f8cff` accent blue, `rgba(255,255,255,0.06)` fields.

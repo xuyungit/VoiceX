@@ -21,10 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
-use base64::Engine as _;
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::foreground_app::{
@@ -55,8 +53,7 @@ pub struct AppIconEntry {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct AppIconLookupRequest {
     pub request_key: String,
     pub platform: Option<String>,
@@ -335,30 +332,7 @@ fn record_and_cache_foreground_app(app: &ForegroundAppInfo, seen_at: i64) -> Res
     .map(|_| ())
 }
 
-/// Batch-resolve icons for UI components. Returns a map of `request_key -> data:image/png;base64,...`.
-pub fn resolve_app_icons(
-    requests: &[AppIconLookupRequest],
-) -> Result<HashMap<String, String>, String> {
-    let Some(dir) = icons_dir() else {
-        return Ok(HashMap::new());
-    };
-    resolve_app_icons_in_dir(dir, requests)
-}
-
-pub fn resolve_app_icons_in_dir(
-    dir: &Path,
-    requests: &[AppIconLookupRequest],
-) -> Result<HashMap<String, String>, String> {
-    Ok(resolve_pngs_in_dir(dir, requests)?
-        .into_iter()
-        .map(|(key, bytes)| {
-            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-            (key, format!("data:image/png;base64,{b64}"))
-        })
-        .collect())
-}
-
-/// Native clients can use PNG data directly without the WebView data URI.
+/// Resolve the requested icons as PNG bytes keyed by request ID.
 pub fn resolve_pngs_in_dir(
     dir: &Path,
     requests: &[AppIconLookupRequest],

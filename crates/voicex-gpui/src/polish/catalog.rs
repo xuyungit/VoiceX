@@ -1,4 +1,4 @@
-//! Same local-only user_config entry as src/stores/llmModels.ts.
+//! Model lists are stored locally in user_config.
 //! The database worker serializes updates, never the network requests.
 use super::{BUILTINS, LLMConfig, address, llm};
 use serde::{Deserialize, Serialize};

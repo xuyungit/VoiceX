@@ -1,4 +1,4 @@
-//! HistoryRecordDetail.vue. Each open dialog owns its displayed edit heads.
+//! Each open dialog owns its displayed edit heads.
 use super::{
     inputs::{hint, line},
     *,
@@ -171,7 +171,7 @@ fn original(r: &HistoryRecord) -> Option<&str> {
         .or_else(|| (r.llm_invoked && !translation(r)).then_some(r.text.as_str()))
 }
 
-// Match historyRecord.ts: trailing punctuation alone is not an AI correction.
+// Trailing punctuation alone is not an AI correction.
 fn unchanged(r: &HistoryRecord) -> bool {
     fn trimmed(s: &str) -> &str {
         s.trim_start().trim_end_matches(|c: char| {

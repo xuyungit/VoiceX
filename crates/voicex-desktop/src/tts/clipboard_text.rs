@@ -211,7 +211,7 @@ mod tests {
 
     #[test]
     fn error_codes_match_what_the_hud_maps() {
-        // `hud.ts` maps these literally.
+        // The HUD resolves these exact error codes.
         assert_eq!(ClipboardTextError::Empty.code(), "clipboard_empty");
         assert_eq!(ClipboardTextError::NotText.code(), "clipboard_not_text");
         assert_eq!(ClipboardTextError::Concealed.code(), "clipboard_concealed");

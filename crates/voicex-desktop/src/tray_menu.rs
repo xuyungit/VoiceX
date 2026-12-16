@@ -1,4 +1,4 @@
-//! Tray presentation shared by the Tauri and GPUI hosts.
+//! Native tray actions and menu state.
 use crate::tts::reading::ReadKind;
 use voicex_core::settings::AppSettings;
 

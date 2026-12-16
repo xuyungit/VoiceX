@@ -1,4 +1,4 @@
-//! Hotkey edges shared by the Tauri session and the GPUI host.
+//! Hotkey transitions and dictation intent.
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 

@@ -564,7 +564,7 @@ impl Shell {
                 );
             }
         } else {
-            // Let the hover background extend into the gutter, as in History.vue.
+            // Let the hover background extend into the gutter.
             body = body.tab_group().mx(px(-10.)).child(
                 gpui_kit::list(b.list.clone(), move |ix, _, cx| {
                     view.update(cx, |s, cx| s.history_row(ix, cx).into_any_element())

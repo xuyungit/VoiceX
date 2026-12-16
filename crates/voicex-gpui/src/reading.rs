@@ -109,7 +109,7 @@ impl Engine {
             #[cfg(target_os = "macos")]
             Self::System if _default_voice => Arc::new(tts::mac_say::MacSayBackend::new()),
             #[cfg(target_os = "macos")]
-            Self::System => Arc::new(tts::mac_system::MacSystemBackend::new(MainThread::Native)),
+            Self::System => Arc::new(tts::mac_system::MacSystemBackend::new(MainThread)),
             _ => tts::voice::cloud_backend(self.id(), Some(s)).expect("registered cloud backend"),
         }
     }
@@ -572,7 +572,7 @@ impl Request {
                 };
                 validate_read_settings(kind, Some(&settings)).map_err(ReadError::Stage)?;
                 plan.run(
-                    MainThread::Native,
+                    MainThread,
                     target,
                     &self.token,
                     backend.as_ref(),

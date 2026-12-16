@@ -1,4 +1,4 @@
-//! Input-clock port of src/hud/recordingLevel.ts. Display reads are pure.
+//! Recording level driven by audio frame timestamps. Display reads are pure.
 use super::MicrophoneLevel;
 
 const MIC_LEVEL_HOLD_MS: f64 = 150.0;
@@ -334,62 +334,6 @@ mod tests {
                 reference = samples
             } else {
                 assert_eq!(reference, samples)
-            }
-        }
-    }
-
-    // Explicit comparison suite. The lab itself has no Node or Web dependencies.
-    #[test]
-    #[ignore = "generate with scripts/export-vectors.mjs and set LAB_VECTORS"]
-    fn web_fixtures() {
-        #[derive(serde::Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Frame {
-            level: f32,
-            bands: [f32; 5],
-            interval_ms: f32,
-        }
-        #[derive(serde::Deserialize)]
-        struct Vectors {
-            traces: Vec<Vec<(f64, Option<Frame>, f32, f64)>>,
-            captions: Vec<(String, String)>,
-        }
-        let file = std::fs::File::open(std::env::var("LAB_VECTORS").unwrap()).unwrap();
-        let data: Vectors = serde_json::from_reader(file).unwrap();
-        assert!(!data.traces.is_empty());
-        assert_eq!(data.captions.len(), 8);
-        for (input, expected) in data.captions {
-            assert_eq!(
-                crate::hud::state::trim_caption_punctuation(&input),
-                expected
-            )
-        }
-        for trace in data.traces {
-            let mut meter = RecordingLevelMeter::new();
-            let mut current = Signal::default();
-            for (ms, frame, expected, until) in trace {
-                if let Some(Frame {
-                    level,
-                    bands,
-                    interval_ms,
-                }) = frame
-                {
-                    current = meter.push(
-                        MicrophoneLevel {
-                            level,
-                            bands,
-                            interval_ms,
-                        },
-                        ms,
-                    );
-                }
-                let measured = current.at(ms);
-                assert!(
-                    (measured.activity - expected).abs() < 0.0001,
-                    "{ms}: {} != {expected}",
-                    measured.activity
-                );
-                assert_eq!(measured.signal_present, ms < until);
             }
         }
     }

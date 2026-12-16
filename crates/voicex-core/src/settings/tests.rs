@@ -179,8 +179,7 @@ fn the_old_system_default_becomes_edge_where_there_is_no_system_voice() {
 
 #[test]
 fn translate_read_settings_survive_the_persistence_round_trip() {
-    // Same contract as the reading settings: every key the frontend store
-    // writes must come back out of the blob under its camelCase name.
+    // Persist every setting under its existing camelCase key.
     let mut settings = AppSettings::default();
     settings.tts_translate_enabled = false;
     settings.tts_translate_hotkey_config = Some("84|2304|0".to_string());

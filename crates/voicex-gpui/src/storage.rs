@@ -60,7 +60,7 @@ pub fn attach(dir: &Path, bus: &Bus) -> anyhow::Result<()> {
 }
 
 pub fn capture(db: &Database) -> Result<Option<Vec<RecentTargetApp>>, String> {
-    let app = foreground_app::detect_foreground_app(&crate::output::MainThread::Native)?;
+    let app = foreground_app::detect_foreground_app(&crate::output::MainThread)?;
     if app.is_self {
         return Ok(None);
     }

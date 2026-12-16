@@ -1,4 +1,4 @@
-//! Host bindings for the same foreground lookup, injector and receipts as Tauri.
+//! Foreground lookup, text injection and dispatch receipts.
 use crate::{
     foreground_app::{TextInjectionAppOverride, detect_foreground_app},
     injector::{
@@ -62,7 +62,7 @@ pub fn deliver(
     settings: &Settings,
 ) -> InjectionOutcome {
     deliver_with(epoch, row, cancel, settings, || {
-        detect_foreground_app(&MainThread::Native)
+        detect_foreground_app(&MainThread)
     })
 }
 

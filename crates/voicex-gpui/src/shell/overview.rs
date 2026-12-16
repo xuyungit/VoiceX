@@ -1,4 +1,4 @@
-//! OverviewCore.vue and overviewFormat.ts use whole minutes for dictation,
+//! Use whole minutes for dictation,
 //! rounded seconds for short reads, and separate counts for all three read modes.
 use super::inputs::hint;
 use super::*;

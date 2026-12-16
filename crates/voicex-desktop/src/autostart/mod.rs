@@ -8,8 +8,6 @@
 //!   un-notarized release build; VoiceX shows under "Open at Login".
 //! - Windows: a `HKCU\…\Run` entry carrying [`AUTOSTART_ARG`], plus the
 //!   `StartupApproved` switch Windows keeps next to it.
-//!
-//! See `docs/launch-at-login-2026-12-05.md`.
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -71,7 +69,7 @@ pub fn settings_url() -> Option<&'static str> {
 /// Whether this process was started by the login item rather than the user.
 ///
 /// macOS reads the launch Apple event, which only exists while AppKit is
-/// finishing launch: call this from Tauri's `setup`, not later.
+/// finishing launch. Read it during application setup.
 pub fn launched_at_login() -> bool {
     #[cfg(target_os = "macos")]
     return macos::launched_at_login();

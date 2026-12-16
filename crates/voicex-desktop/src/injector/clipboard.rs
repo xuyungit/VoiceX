@@ -1113,7 +1113,7 @@ impl TextInjector {
 
     #[cfg(target_os = "macos")]
     fn inject_via_pasteboard(&self, text: &str) -> Result<(), InjectorError> {
-        // Tauri reuses these blocking worker threads without an AppKit event
+        // Blocking worker threads have no AppKit event
         // loop to drain their autoreleased clipboard objects.
         autoreleasepool(|_| {
             self.stage("clipboard_open");

@@ -1,5 +1,5 @@
-//! Requests for the Lab database worker. Full-text scans run separately on
-//! the same read-only, cancellable connections used by the original shell.
+//! Requests for the database worker. Full-text scans run separately on
+//! read-only, cancellable connections.
 use crate::i18n::tr;
 use crate::tts::CancelToken;
 use chrono::Local;

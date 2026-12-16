@@ -1,24 +1,14 @@
 //! Host dispatch for the foreground query, spoken selection and injection.
-#[cfg(target_os = "macos")]
-pub type Dispatch =
-    std::sync::Arc<dyn Fn(Box<dyn FnOnce() + Send>) -> Result<(), String> + Send + Sync>;
-
 #[derive(Clone)]
-pub enum MainThread {
-    Native,
-    #[cfg(target_os = "macos")]
-    Host(Dispatch),
-}
+pub struct MainThread;
+
 #[cfg(target_os = "macos")]
 impl MainThread {
     pub(crate) fn run_on_main_thread(
         &self,
         task: impl FnOnce() + Send + 'static,
     ) -> Result<(), String> {
-        match self {
-            Self::Host(dispatch) => dispatch(Box::new(task)),
-            Self::Native => native::schedule(Box::new(task)),
-        }
+        native::schedule(Box::new(task))
     }
 }
 

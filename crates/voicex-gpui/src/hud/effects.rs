@@ -1,7 +1,7 @@
 //! GPU optical effects for VoiceX GPUI HUD.
 //!
 //! Every effect supports both:
-//! - `VisualStyleMode::Classic`: faithful 1:1 reproduction of VoiceX's CSS HUD
+//! - `VisualStyleMode::Classic`: classic halo and level meter
 //! - `VisualStyleMode::Enhanced`: Metal-accelerated optical upgrade with
 //!   analytical Gaussian blooms, specular hardware rims, 5-band acoustic aurora,
 //!   voice-onset halo ripples, and direction-aware comet beams.
@@ -395,7 +395,7 @@ pub fn standard_halo_textures() -> &'static StandardHaloTextures {
     })
 }
 
-/// Computes exact VoiceX `hud.ts` `paintHaloMeter` scale & opacity curves.
+/// Compute the halo scale and opacity.
 pub fn halo_meter_params(activity: f32, signal_present: bool) -> (f32, f32, f32, f32) {
     let lit = signal_present || activity > 0.0;
     let act = if lit { activity.clamp(0.0, 1.0) } else { 0.0 };

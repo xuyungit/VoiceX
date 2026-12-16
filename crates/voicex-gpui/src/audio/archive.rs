@@ -12,7 +12,7 @@ use voicex_core::storage::{
 const SAVE: &str = "lab_save_recordings";
 
 pub fn selected(db: &Database) -> Result<Option<PathBuf>> {
-    // Tauri always archives dictation. Only Lab has a separate opt-in.
+    // Daily builds archive dictation. Only Lab has a separate opt-in.
     if crate::profile::DAILY {
         return Ok(Some(db.recordings_dir().to_owned()));
     }

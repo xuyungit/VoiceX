@@ -55,7 +55,6 @@ pub fn tr(text: &str) -> &str {
     }
 }
 
-// Wording follows src/i18n/locales/en-US.ts where the original label is shared.
 #[rustfmt::skip]
 fn english_text(text: &str) -> &str {
     match text {
@@ -206,7 +205,7 @@ fn english_text(text: &str) -> &str {
         "语言提示" => "Language hint",
         "填写服务支持的语言代码，例如 zh 或 en。" => "Enter a supported language code such as zh or en.",
         "更换地址后需重新输入密钥。请勿在地址内填写凭证。" => "Re-enter the key after changing the endpoint. Keep credentials out of the URL.",
-        "使用原版识别模型目录，按当前模式列出可用模型。" => "Models available in this mode.",
+        "按当前识别模式列出可用模型。" => "Models available in this mode.",
         "识别模式" => "Recognition mode",
         "实时模式边说边识别，批处理在录音结束后提交整段音频。" => "Realtime transcribes as you speak. Batch sends the entire recording when you stop.",
         "松键后将整段录音交给批处理模型校正，只回填一次。" => "A batch model revises the transcript after recording. Text is inserted once.",
@@ -542,7 +541,7 @@ fn english_text(text: &str) -> &str {
         "选择听写使用的麦克风，系统默认会跟随系统输入。" => "Select a microphone. System default follows the current input.",
         "正在获取输入设备…" => "Loading input devices…",
         "未检测到麦克风，请连接设备后刷新。" => "No microphone detected. Connect one and refresh.",
-        "指定设备当前不可用，将按原版规则使用系统默认设备。" => "Selected device unavailable. Using the system default.",
+        "指定设备当前不可用，将使用系统默认设备。" => "Selected device unavailable. Using the system default.",
         "音量电平" => "Input level",
         "测试当前输入设备的信号，不保存录音或发送给识别服务。" => "Test input without saving audio or sending it for recognition.",
         "麦克风就绪可开始说话时播放一声柔和提示音。" => "Play a gentle sound when the microphone is ready.",

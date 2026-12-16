@@ -1,4 +1,4 @@
-//! The original sidebar glyphs from src/components/Sidebar.vue, embedded for both hosts.
+//! Embedded sidebar glyphs.
 
 pub const LOGO: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" width="18" height="18"><circle cx="12" cy="12" r="10.2" stroke="currentColor" stroke-width="1.65" /><rect x="9.6" y="5.3" width="4.8" height="7.7" rx="2.4" fill="currentColor" /><path d="M 7.3 11.2 A 4.7 4.7 0 0 0 16.7 11.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /><rect x="11.15" y="15.7" width="1.7" height="2.9" rx="0.85" fill="currentColor" /><rect x="9.2" y="17.7" width="5.6" height="1.65" rx="0.82" fill="currentColor" /></svg>"#;
 pub const CHART: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M3 13h2v8H3v-8zm4-6h2v14H7V7zm4 3h2v11h-2V10zm4-6h2v17h-2V4z"/></svg>"#;
@@ -20,7 +20,7 @@ pub const COPY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
 pub const EDIT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>"#;
 pub const TRASH: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg>"#;
 
-// History.vue and HistoryRecordDetail.vue
+// History list and record details
 pub const DATE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 4h-1V2h-2v2H8V2H6v2H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm0 15H5V10h14v9zm0-11H5V6h14v2z"/></svg>"#;
 pub const LAPTOP: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 6h16a1 1 0 0 1 1 1v10H3V7a1 1 0 0 1 1-1zm-1 13h18v1H3v-1z"/></svg>"#;
 pub const MODE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 3 1 9l11 6 9-4.91V17h2V9L12 3zm0 9.82L5.04 9 12 5.18 18.96 9 12 12.82zM5 13.18l7 3.82 7-3.82V17l-7 4-7-4v-3.82z"/></svg>"#;

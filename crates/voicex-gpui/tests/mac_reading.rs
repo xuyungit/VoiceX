@@ -9,7 +9,7 @@ use voicex_desktop::{
 #[cfg(target_os = "macos")]
 fn exercise() -> anyhow::Result<()> {
     use std::time::{Duration, Instant};
-    let backend = mac_system::MacSystemBackend::new(input_host::MainThread::Native);
+    let backend = mac_system::MacSystemBackend::new(input_host::MainThread);
     let voices = backend.list_voices()?;
     let voice = voices
         .iter()

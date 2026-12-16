@@ -122,7 +122,7 @@ macro_rules! model {
             $key,
             $title,
             Kind::Model($service, $mode),
-            "使用原版识别模型目录，按当前模式列出可用模型。"
+            "按当前识别模式列出可用模型。"
         )
     };
 }

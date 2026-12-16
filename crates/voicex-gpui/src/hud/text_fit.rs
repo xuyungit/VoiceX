@@ -60,7 +60,7 @@ fn measure_wrapped(
     (total_lines, widest)
 }
 
-/// Exact GPUI equivalent of `fitText()` in VoiceX's `hud.ts`.
+/// Fit transcript and pending text within the HUD.
 pub fn fit_hud_text(
     raw_text: &str,
     presentation: HudPresentation,

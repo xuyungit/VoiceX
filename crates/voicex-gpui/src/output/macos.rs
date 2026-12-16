@@ -21,7 +21,7 @@ pub(crate) fn install(editor: Option<u32>) {
             })
             .is_ok()
     );
-    assert!(injector::MAIN_THREAD_APP.set(MainThread::Native).is_ok());
+    assert!(injector::MAIN_THREAD_APP.set(MainThread).is_ok());
 }
 
 // Only the process-scoped test editor with its own pasteboard can opt in.
@@ -30,7 +30,6 @@ pub(super) fn test_bridge(pid: u32) -> bool {
 }
 
 // The two-editor integration test uses only its own named pasteboard and PID.
-// Normal dispatch uses the same AppKit and HID endpoints as the Tauri host.
 #[cfg(not(test))]
 pub(crate) fn pasteboard() -> Retained<NSPasteboard> {
     match TEST_EDITOR.get() {

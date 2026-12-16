@@ -83,8 +83,7 @@ pub fn provider_voice_slot(settings: &mut AppSettings) -> &mut String {
 }
 
 /// Incompatible voice families have separate keys. Seed 2.0 keeps the original
-/// Volcengine key for previously saved overrides. Keep this in step with
-/// translationVoiceKey in src/utils/ttsOptions.ts.
+/// Volcengine key for previously saved overrides.
 pub fn translate_voice_key(settings: &AppSettings) -> String {
     if settings.tts_provider_type == PROVIDER_VOLCENGINE
         && settings.volc_tts_model == SeedTtsModel::V3

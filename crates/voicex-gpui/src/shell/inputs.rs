@@ -749,10 +749,7 @@ impl Shell {
                 d.child(hint(cx, tr("未检测到麦克风，请连接设备后刷新。")))
             })
             .when(devices.len() > 1 && missing, |d| {
-                d.child(hint(
-                    cx,
-                    tr("指定设备当前不可用，将按原版规则使用系统默认设备。"),
-                ))
+                d.child(hint(cx, tr("指定设备当前不可用，将使用系统默认设备。")))
             })
             .child(
                 setting(

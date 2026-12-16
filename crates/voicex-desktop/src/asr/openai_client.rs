@@ -256,15 +256,15 @@ mod tests {
     #[test]
     fn keywords_are_trimmed_deduped_and_stripped() {
         let input = vec![
-            "  Tauri  ".to_string(),
-            "Tauri".to_string(),
+            "  GPUI  ".to_string(),
+            "GPUI".to_string(),
             "".to_string(),
             "Vo<ice>X".to_string(),
             "multi\nline".to_string(),
         ];
         assert_eq!(
             cleaned_openai_keywords(&input),
-            vec!["Tauri", "VoiceX", "multiline"]
+            vec!["GPUI", "VoiceX", "multiline"]
         );
     }
 

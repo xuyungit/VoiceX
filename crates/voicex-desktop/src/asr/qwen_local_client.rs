@@ -278,7 +278,7 @@ mod tests {
         AsrConfig {
             qwen_local_language: "Chinese".to_string(),
             qwen_local_use_dictionary: true,
-            hotwords: vec!["Tauri".to_string(), "Pinia".to_string()],
+            hotwords: vec!["GPUI".to_string(), "SQLite".to_string()],
             ..Default::default()
         }
     }
@@ -356,10 +356,10 @@ mod tests {
     #[test]
     fn prompt_reflects_dictionary_toggle_and_dedupes() {
         let mut c = config();
-        c.hotwords = vec!["Tauri".into(), " Tauri ".into(), "".into(), "Pinia".into()];
+        c.hotwords = vec!["GPUI".into(), " GPUI ".into(), "".into(), "SQLite".into()];
         assert_eq!(
             build_prompt(&c).unwrap(),
-            "Technical terms that may appear: Tauri, Pinia"
+            "Technical terms that may appear: GPUI, SQLite"
         );
 
         c.qwen_local_use_dictionary = false;
