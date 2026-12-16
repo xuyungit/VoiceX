@@ -182,6 +182,10 @@ Translation, summaries and tidying share the reading LLM. The caption switch is 
 
 Cloud engines stream audio; startup time varies by provider and network, and long selections are synthesized in pieces. Voice and supported controls are saved per engine and can be previewed; some Alibaba Cloud models also accept a one-line description of the speaking style.
 
+Edge needs no key. With a saved speech key, Reading settings can look up Azure voices for the selected region or custom voices for the active Alibaba Cloud Qwen-Audio or CosyVoice model. For Azure and Alibaba Cloud, select **ID** to enter separate voice IDs for reading and translation.
+
+VoiceX caches these three services’ voice lists locally for 24 hours, even across engine switches and restarts. When you return after the cache expires, you can keep choosing voices while the list updates in the background. Use Refresh to query again at any time. Voice lookup sends no reading text.
+
 DeepSeek ASR and TTS share the DeepSeek LLM API key; speech rate is not adjustable.
 
 **Windows:** there is no system voice, so Edge online speech is the default. Apps running as administrator cannot be read unless VoiceX also runs as administrator.

@@ -73,6 +73,9 @@ impl Choice {
         }
     }
     fn voice(v: &TtsVoice, edge: bool) -> Self {
+        if v.language.is_empty() {
+            return Self::new(&v.id, &format!("{} · {}", tr("专属音色"), v.name), &v.name);
+        }
         let code = primary(&v.language);
         let (zh, en, language_order) = language(&code);
         let tag = v.language.replace('_', "-");
@@ -163,7 +166,7 @@ fn options(
         if v.id == override_id {
             explicit = Some(choice.clone());
         }
-        if seed3 || code == target {
+        if seed3 || code.is_empty() || code == target {
             translated.push(choice.clone());
         } else if v.id == effective {
             warning = Some(tr_format!(
@@ -176,7 +179,9 @@ fn options(
         if filter.is_empty() || code == filter {
             normal.push(choice);
         }
-        codes.push(code);
+        if !code.is_empty() {
+            codes.push(code);
+        }
     }
     codes.sort_unstable();
     codes.dedup();
@@ -318,23 +323,20 @@ impl Pickers {
         } else {
             (&self.normal, "reading-voice", tr("音色"))
         };
-        div()
-            .w(px(if translate {
-                inputs::FIELD_WIDTH
-            } else {
-                inputs::FIELD_WIDTH - 32.
-            }))
-            .h(px(28.))
-            .child(
-                Select::new(state)
-                    .text_size(px(inputs::FONT))
-                    .id(id)
-                    .disabled(locked)
-                    .search_placeholder(tr("搜索语言、音色名称或 ID"))
-                    .placeholder(self.current.clone())
-                    .accessibility_label(label)
-                    .menu_width(px(314.)),
-            )
+        div().flex_1().min_w_0().h(px(28.)).child(
+            Select::new(state)
+                .text_size(px(inputs::FONT))
+                .id(id)
+                .disabled(locked)
+                .search_placeholder(tr("搜索语言、音色名称或 ID"))
+                .placeholder(if self.current.is_empty() {
+                    tr("选择音色").to_owned()
+                } else {
+                    self.current.clone()
+                })
+                .accessibility_label(label)
+                .menu_width(px(314.)),
+        )
     }
 }
 
@@ -380,6 +382,20 @@ mod tests {
         assert_eq!(o.translated.len(), 3);
         assert!(o.warning.is_some());
     }
+    #[test]
+    fn custom_voices_are_searchable_for_reading_and_translation_without_a_locale() {
+        let voice = TtsVoice {
+            id: "cosyvoice-v3.5-flash-vd-news-123".into(),
+            name: "vd-news-123".into(),
+            language: String::new(),
+        };
+        let opts = options(&[voice], Engine::Aliyun, false, "", "ja", "saved-id", "");
+        assert_eq!(opts.normal[0].id, "saved-id");
+        assert!(opts.normal[1].matches("news"));
+        assert_eq!(opts.translated[1].id, opts.normal[1].id);
+        assert!(opts.warning.is_none());
+    }
+
     #[test]
     fn translation_retains_explicit_voice_when_target_or_catalog_changes() {
         let voices = voices();

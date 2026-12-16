@@ -626,6 +626,93 @@ async fn edit_tracking_and_restore_original(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn edge_pickers_are_enabled_while_cached_voices_refresh(cx: &mut TestAppContext) {
+    use crate::{reading::Engine, tts::TtsVoice};
+    let settings = AppSettings {
+        tts_provider_type: Engine::Edge.id().into(),
+        ..Default::default()
+    };
+    let (handle, shell, rx) = mount(cx, Page::Reading, &settings);
+    cx.simulate_window_resize(handle.into(), size(px(940.), px(3300.)));
+    cx.update_window(handle.into(), |_, w, cx| {
+        for cached in [false, true] {
+            shell.update(cx, |s, cx| {
+                s.inputs.loading = Some(Engine::Edge);
+                s.inputs.voices = cached.then(|| {
+                    vec![TtsVoice {
+                        id: "en-US-JennyNeural".into(),
+                        name: "Jenny".into(),
+                        language: "en-US".into(),
+                    }]
+                });
+                s.voice_pickers = None;
+                cx.notify();
+            });
+            w.render_frame(cx);
+            for control in ["voice-language", "reading-voice", "translated-voice"] {
+                w.click(control, cx);
+                w.render_frame(cx);
+                assert_eq!(w.find(control).expanded(), Some(cached), "{control}");
+                if cached {
+                    w.press("escape", cx);
+                    w.render_frame(cx);
+                }
+            }
+            assert_eq!(w.find("refresh-voices").disabled(), Some(true));
+        }
+    })
+    .unwrap();
+    assert!(rx.is_empty());
+}
+
+#[gpui_kit::test]
+async fn reading_voice_id_edit_preserves_the_translation_and_catalog(cx: &mut TestAppContext) {
+    let mut settings = AppSettings {
+        tts_provider_type: "aliyun".into(),
+        aliyun_tts_model: crate::tts::aliyun::MODEL_COSYVOICE_V35.into(),
+        aliyun_tts_voice_cosy_voice_v35: "old".into(),
+        ..Default::default()
+    };
+    Edit::TranslateVoice("translated".into())
+        .apply(&mut settings)
+        .unwrap();
+    let (handle, shell, rx) = mount(cx, Page::Reading, &settings);
+    cx.simulate_window_resize(handle.into(), size(px(940.), px(3300.)));
+    click(cx, handle, "reading-voice-mode");
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("translated-voice").is_some());
+        w.click("reading-voice-id", cx);
+        w.press("secondary-a", cx);
+        w.input("manual-id", cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let Event::Inputs(Action::SaveForm(Edit::Speech(edit), generation, _)) = rx.try_recv().unwrap()
+    else {
+        panic!("expected manual ID save")
+    };
+    assert_eq!(edit.custom, [Some("manual-id".to_owned()), None]);
+    edit.apply(&mut settings).unwrap();
+    let saved = Settings::try_from(&settings).unwrap();
+    assert_eq!(saved.read.voice_override.as_deref(), Some("translated"));
+    cx.update_window(handle.into(), |_, w, cx| {
+        shell.update(cx, |s, cx| {
+            s.form_saved(Page::Reading, generation, Ok(saved), w, cx)
+        });
+    })
+    .unwrap();
+    click(cx, handle, "reading-voice-mode");
+    click(cx, handle, "refresh-voices");
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Event::Inputs(Action::RefreshVoices))
+    ));
+    assert!(rx.is_empty());
+}
+
+#[gpui_kit::test]
 async fn reading_key_and_preview_use_the_selected_engine(cx: &mut TestAppContext) {
     let settings = AppSettings {
         tts_provider_type: "aliyun".into(),

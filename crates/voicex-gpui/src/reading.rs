@@ -144,7 +144,7 @@ pub struct SpeechFields {
     pub instruction: Option<String>,
     pub region: Option<String>,
     pub seed_resource: Option<String>,
-    pub custom: Option<(String, String)>,
+    pub custom: [Option<String>; 2],
 }
 
 pub(crate) fn prompt_error(value: &str, summary: bool) -> Option<&'static str> {
@@ -224,8 +224,11 @@ impl SpeechFields {
         if !self.key.trim().is_empty() {
             self.key.trim().clone_into(key);
         }
-        if let Some((ordinary, translated)) = self.custom {
+        let [ordinary, translated] = self.custom;
+        if let Some(ordinary) = ordinary {
             *tts::voice::provider_voice_slot(s) = ordinary;
+        }
+        if let Some(translated) = translated {
             crate::inputs::Edit::TranslateVoice(translated).apply(s)?;
         }
         Ok(())
@@ -1073,7 +1076,7 @@ mod tests {
             instruction: None,
             region: None,
             seed_resource: None,
-            custom: None,
+            custom: [None, None],
         };
         edit.clone().apply(&mut s).unwrap();
         assert_eq!(Engine::DeepSeek.credential(&s), Some("speech-fixture"));
@@ -1110,7 +1113,7 @@ mod tests {
             instruction: Some("style".into()),
             region: None,
             seed_resource: None,
-            custom: Some(("ordinary".into(), "translated".into())),
+            custom: [Some("ordinary".into()), Some("translated".into())],
         };
         draft.clone().apply(&mut s).unwrap();
         assert_eq!(s.aliyun_tts_api_key, "saved");

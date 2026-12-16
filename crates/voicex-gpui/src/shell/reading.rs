@@ -61,6 +61,7 @@ pub(crate) struct Form {
     seed_resource: Option<Entity<InputState>>,
     advanced: bool,
     custom: Option<[Entity<InputState>; 2]>,
+    manual: [bool; 2],
 }
 impl Form {
     pub(super) fn new(read: &Preferences, w: &mut Window, cx: &mut Context<Shell>) -> Self {
@@ -81,20 +82,21 @@ impl Form {
             .seed_resource
             .as_deref()
             .map(|id| input(id, voicex_core::settings::DEFAULT_RESOURCE_ID));
-        let custom = (read.engine == Some(Engine::Aliyun)
-            && read.aliyun == aliyun::MODEL_COSYVOICE_V35)
-            .then(|| {
-                [
-                    input(
-                        read.plan.request.voice.as_deref().unwrap_or_default(),
-                        "cosyvoice-v3.5-flash-vd-…",
-                    ),
-                    input(
-                        read.voice_override.as_deref().unwrap_or_default(),
-                        tr("沿用朗读音色"),
-                    ),
-                ]
-            });
+        let custom = (read.engine == Some(Engine::Azure)
+            || (read.engine == Some(Engine::Aliyun)
+                && aliyun::supports_custom_voices(&read.aliyun)))
+        .then(|| {
+            [
+                input(
+                    read.plan.request.voice.as_deref().unwrap_or_default(),
+                    tr("输入音色 ID"),
+                ),
+                input(
+                    read.voice_override.as_deref().unwrap_or_default(),
+                    tr("沿用朗读音色"),
+                ),
+            ]
+        });
         let mut editor = |text: &String| {
             cx.new(|cx| {
                 TextareaState::new(w, cx)
@@ -138,6 +140,7 @@ impl Form {
             switch_after_save: None,
             instruction,
             custom,
+            manual: [false; 2],
         };
         for field in form.fields() {
             cx.subscribe_in(field, w, |s, i, e: &InputEvent, _, cx| {
@@ -176,7 +179,12 @@ impl Form {
             region: self.region.as_ref().map(value),
             seed_resource: self.seed_resource.as_ref().map(value),
             instruction: self.instruction.as_ref().map(value),
-            custom: self.custom.as_ref().map(|[v, t]| (value(v), value(t))),
+            custom: std::array::from_fn(|i| {
+                self.custom
+                    .as_ref()
+                    .filter(|_| self.manual[i])
+                    .map(|v| value(&v[i]))
+            }),
         }
     }
     fn controls(
@@ -266,6 +274,27 @@ impl Form {
 }
 
 impl Shell {
+    fn toggle_voice_id(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.flush_form(cx);
+        let Some(form) = self.speech_form.as_mut() else {
+            return;
+        };
+        let Some(fields) = &form.custom else { return };
+        if !form.manual[index] {
+            let read = &self.inputs.settings.as_ref().unwrap().read;
+            let id = if index == 0 {
+                &read.plan.request.voice
+            } else {
+                &read.voice_override
+            };
+            fields[index].update(cx, |f, cx| {
+                f.set_value(id.clone().unwrap_or_default(), w, cx)
+            });
+        }
+        form.manual[index] = !form.manual[index];
+        cx.notify();
+    }
+
     fn speech_change(&mut self, edit: Edit, cx: &App) {
         self.flush_form(cx);
         if matches!(
@@ -620,25 +649,58 @@ impl Shell {
             )
             .child(engines),
         );
-        let custom = self.speech_form.as_ref().and_then(|f| f.custom.as_ref());
+        let form = self.speech_form.as_ref();
         let plan = &read.plan;
         let say = read.engine.is_some_and(|e| e.id() == "system") && plan.request.voice.is_none();
-        let busy = locked || pane.loading.is_some();
+        let waiting = pane.loading.is_some() && pane.voices.is_none();
         let pickers = self.voice_pickers.as_ref();
         let voice = |translation: bool| {
-            if let Some(fields) = custom {
-                div()
-                    .w(px(inputs::FIELD_WIDTH))
-                    .child(inputs::input(&fields[translation as usize]).disabled(locked))
+            let index = translation as usize;
+            let manual = form.is_some_and(|f| f.manual[index]);
+            let custom = form.and_then(|f| f.custom.as_ref());
+            let row = div()
+                .flex()
+                .w(px(inputs::FIELD_WIDTH))
+                .items_center()
+                .gap_1();
+            let row = if manual && let Some(fields) = custom {
+                row.child(
+                    div().flex_1().min_w_0().child(
+                        inputs::input(&fields[index])
+                            .id(if translation {
+                                "translated-voice-id"
+                            } else {
+                                "reading-voice-id"
+                            })
+                            .disabled(locked),
+                    ),
+                )
             } else if let Some(pickers) = pickers {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(pickers.voice(translation, busy))
+                row.child(pickers.voice(translation, locked || waiting))
             } else {
-                div().child(hint(cx, tr("请选择朗读引擎")))
-            }
+                row.child(hint(cx, tr("请选择朗读引擎")))
+            };
+            row.when(custom.is_some(), |row| {
+                let toggle = Button::new(if translation {
+                    "translated-voice-mode"
+                } else {
+                    "reading-voice-mode"
+                })
+                .small()
+                .ghost()
+                .disabled(locked)
+                .accessibility_label(if manual {
+                    tr("选择音色")
+                } else {
+                    tr("输入音色 ID")
+                })
+                .on_click(cx.listener(move |s, _, w, cx| s.toggle_voice_id(index, w, cx)));
+                row.child(if manual {
+                    toggle.icon(IconName::ChevronDown).tooltip(tr("选择音色"))
+                } else {
+                    toggle.label("ID").tooltip(tr("输入音色 ID"))
+                })
+            })
         };
         if let Some(engine) = read.engine {
             if let Some(form) = self.speech_form.as_ref().filter(|_| read.has_key.is_some()) {
@@ -647,7 +709,13 @@ impl Shell {
                 body = body.child(hint(cx, crate::polish::deepseek_speech_hint()));
             }
             let edge = engine == Engine::Edge;
-            if edge && let Some(pickers) = pickers {
+            let account_voices =
+                engine == Engine::Aliyun && aliyun::supports_custom_voices(&read.aliyun);
+            let missing_key =
+                (account_voices || engine == Engine::Azure) && read.catalog_scope.is_none();
+            if matches!(engine, Engine::Edge | Engine::Azure)
+                && let Some(pickers) = pickers
+            {
                 body = body.child(
                     setting(
                         cx,
@@ -655,15 +723,19 @@ impl Shell {
                         tr("只筛选普通朗读可选的音色，不会改变当前音色或翻译目标。"),
                         true,
                     )
-                    .child(pickers.language(busy)),
+                    .child(pickers.language(locked || waiting)),
                 );
             }
             let refresh = Button::new("refresh-voices")
                 .icon(gpui_kit::component::IconName::RefreshCw)
                 .small()
                 .ghost()
-                .disabled(busy)
-                .tooltip(tr("刷新音色列表"))
+                .disabled(locked || pane.loading.is_some())
+                .tooltip(if missing_key {
+                    tr("保存密钥后可查询在线音色。")
+                } else {
+                    tr("刷新音色列表")
+                })
                 .on_click(cx.listener(|s, _, _, _| {
                     let _ = s.bus.try_send(Event::Inputs(Action::RefreshVoices));
                 }));
@@ -672,18 +744,33 @@ impl Shell {
                     setting(
                         cx,
                         tr("音色"),
-                        if custom.is_some() {
-                            tr("填写在百炼创建的专属音色 ID。")
+                        if account_voices {
+                            tr("保存密钥后可选择当前模型的专属音色，也可以手填 ID。")
                         } else {
                             tr("可以按语言、名称或 ID 搜索。更换音色后在下一次朗读时生效。")
                         },
                         true,
                     )
-                    .child(voice(false).when(custom.is_none(), |d| d.child(refresh))),
+                    .child(voice(false).child(refresh)),
                 )
-                .when(pane.loading.is_some(), |d| {
-                    d.child(hint(cx, tr("正在加载音色列表…")))
-                })
+                .when(waiting, |d| d.child(hint(cx, tr("正在加载音色列表…"))))
+                .when(
+                    account_voices
+                        && read.aliyun == aliyun::MODEL_COSYVOICE_V35
+                        && pane.loading.is_none()
+                        && pane.voice_error.is_none()
+                        && pane.voices.as_ref().is_some_and(Vec::is_empty),
+                    |d| {
+                        d.child(hint(
+                            cx,
+                            if missing_key {
+                                tr("保存密钥后可查询在线音色。")
+                            } else {
+                                tr("当前模型没有可用的专属音色，可点 ID 手动填写。")
+                            },
+                        ))
+                    },
+                )
                 .when_some(pane.voice_error.as_ref(), |d, msg| {
                     d.child(hint(cx, msg.clone()).text_color(cx.theme().danger))
                 })
