@@ -8,6 +8,7 @@ SetCompressor /SOLID lzma
 InstallDir "$LOCALAPPDATA\VoiceX"
 InstallDirRegKey HKCU "Software\VoiceX\VoiceX" ""
 VIProductVersion "${PRODUCT_VERSION}"
+VIFileVersion "${PRODUCT_VERSION}"
 VIAddVersionKey "ProductName" "VoiceX"
 VIAddVersionKey "FileDescription" "VoiceX Setup"
 VIAddVersionKey "LegalCopyright" "VoiceX contributors"

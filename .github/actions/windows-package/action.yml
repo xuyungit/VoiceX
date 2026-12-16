@@ -4,10 +4,9 @@ runs:
   using: composite
   steps:
     - uses: dtolnay/rust-toolchain@stable
-    - uses: Swatinem/rust-cache@v2
+    - uses: ./.github/actions/desktop-cache
       with:
-        workspaces: .
-        shared-key: gpui-package
+        key: gpui-package
     - name: Prepare NSIS
       shell: pwsh
       run: |

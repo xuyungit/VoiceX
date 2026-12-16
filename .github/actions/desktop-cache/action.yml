@@ -1,0 +1,20 @@
+name: Restore VoiceX desktop build cache
+description: Keep Windows dependency extraction order stable across CI and packaging
+inputs:
+  key:
+    description: Cache namespace for this build
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: .
+        shared-key: ${{ inputs.key }}${{ runner.os == 'Windows' && '-aws-lc-first' || '' }}
+        save-if: ${{ github.event_name != 'pull_request' }}
+    # rust-cache restores archives without registry/src. aws-lc-sys tracks an
+    # NTFS short path, so unpack it before aws-lc-rs can take the same alias.
+    - name: Stabilize the aws-lc-sys short path
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: cargo info --locked aws-lc-sys
