@@ -1,6 +1,9 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/../.."
+. scripts/desktop-test.sh
+test_name=post_edit::platform::tests::live_browser_fixture
+prepare_desktop_test "$test_name"
 fixture_dir="$(mktemp -d "${TMPDIR:-/tmp}/voicex-post-edit-chrome.XXXXXX")"
 fixture_pid=""
 cleanup() {
@@ -17,4 +20,4 @@ case "${2:-}" in full) full_tree=1; set -- --force-renderer-accessibility ;; "")
 "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --user-data-dir="$fixture_dir/profile" --no-first-run --no-default-browser-check "$@" "file://$PWD/scripts/post-edit/browser-fixture.html$query#$kind" > "$fixture_dir/browser.log" 2>&1 &
 fixture_pid=$!
 sleep 3
-VOICEX_POST_EDIT_FIXTURE_PID="$fixture_pid" VOICEX_POST_EDIT_FIXTURE_KIND="$kind" VOICEX_POST_EDIT_BROWSER_SESSION="$session" VOICEX_POST_EDIT_EXPECT_READABLE="$full_tree" cargo test --manifest-path src-tauri/Cargo.toml --lib post_edit::platform::tests::live_browser_fixture -- --ignored --nocapture --test-threads=1
+VOICEX_POST_EDIT_FIXTURE_PID="$fixture_pid" VOICEX_POST_EDIT_FIXTURE_KIND="$kind" VOICEX_POST_EDIT_BROWSER_SESSION="$session" VOICEX_POST_EDIT_EXPECT_READABLE="$full_tree" run_desktop_test "$test_name"

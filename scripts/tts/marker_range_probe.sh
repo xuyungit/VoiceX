@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Live probe of the WebKit marker-range selection read (docs/tts_plan.md §5.1).
+# Live probe of the WebKit marker-range selection read.
 #
 # Stages a Safari page whose main text is selected, gives the web area keyboard
 # focus, then runs the ignored `live_marker_range_read` test against Safari's
@@ -78,7 +78,7 @@ write_marker_fixture() {
 HTML
 }
 
-# --- Safari driver (same shape as p0_survey.sh) ------------------------------
+# --- Safari driver ------------------------------
 
 setup_safari() {
   local fixture="$TMP_DIR/fixture-$RUN_ID.html"
@@ -161,7 +161,10 @@ trap cleanup EXIT
 # --- run ----------------------------------------------------------------------
 
 info "building the test binary"
-(cd "$REPO_ROOT/src-tauri" && cargo test --no-run --lib 2>&1 | grep -v '^\s*Compiling' | tail -3)
+cd "$REPO_ROOT"
+. scripts/desktop-test.sh
+test_name=selection::macos::ax::tests::live_marker_range_read
+prepare_desktop_test "$test_name"
 
 info "staging the fixture in Safari"
 setup_safari || { fail "Safari driver could not stage the fixture"; exit 1; }
@@ -173,9 +176,7 @@ info "running live_marker_range_read against Safari (pid $SAFARI_PID)"
 # The system-wide focused-element query answers kAXErrorCannotComplete for a
 # binary launched from a shell, so the test is pointed at Safari's application
 # element instead; the app itself keeps the system-wide read.
-if (cd "$REPO_ROOT/src-tauri" && VOICEX_LIVE_PID="$SAFARI_PID" \
-      cargo test --lib -- --ignored live_marker_range_read --nocapture 2>&1 \
-      | grep -v '^\s*\(Compiling\|Finished\|Running\)'); then
+if VOICEX_LIVE_PID="$SAFARI_PID" run_desktop_test "$test_name"; then
   pass "marker-range read produced text"
 else
   fail "marker-range read failed; see the output above"

@@ -1,6 +1,10 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/../.."
+. scripts/desktop-test.sh
+ime_test=post_edit::platform::macos_tests::live_appkit_marked_text
+webkit_test=post_edit::platform::macos_tests::live_webkit_marker_ranges
+prepare_desktop_test "$ime_test" "$webkit_test"
 fixture_dir="$(mktemp -d "${TMPDIR:-/tmp}/voicex-post-edit-interfaces.XXXXXX")"
 fixture_dir="$(cd "$fixture_dir" && pwd -P)"
 trap 'rm -rf "$fixture_dir"' EXIT
@@ -27,10 +31,5 @@ done
 
 export VOICEX_POST_EDIT_IME_FIXTURE="$fixture_dir/ime.app/Contents/MacOS/fixture"
 export VOICEX_POST_EDIT_WEBKIT_FIXTURE="$fixture_dir/webkit.app/Contents/MacOS/fixture"
-if [ -n "${VOICEX_POST_EDIT_TEST_BINARY:-}" ]; then
-  "$VOICEX_POST_EDIT_TEST_BINARY" post_edit::platform::macos_tests::live_appkit_marked_text --exact --ignored --nocapture --test-threads=1
-  "$VOICEX_POST_EDIT_TEST_BINARY" post_edit::platform::macos_tests::live_webkit_marker_ranges --exact --ignored --nocapture --test-threads=1
-else
-  cargo test --manifest-path src-tauri/Cargo.toml --lib post_edit::platform::macos_tests::live_appkit_marked_text -- --exact --ignored --nocapture --test-threads=1
-  cargo test --manifest-path src-tauri/Cargo.toml --lib post_edit::platform::macos_tests::live_webkit_marker_ranges -- --exact --ignored --nocapture --test-threads=1
-fi
+run_desktop_test "$ime_test"
+run_desktop_test "$webkit_test"

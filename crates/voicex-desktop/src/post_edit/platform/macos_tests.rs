@@ -250,7 +250,7 @@ fn live_macos_session_scenarios() {
         .unwrap();
     assert!(empty.text.is_empty());
     println!("synthetic AppKit AX ready after {:?}", startup_at.elapsed());
-    // Resource samples are emitted raw; summarize-reader.mjs does the analysis.
+    // Resource samples are emitted raw; summarize.py does the analysis.
     f.set("plain", &"测".repeat(4096), 2048);
     startup.read(0, Duration::from_millis(300)).unwrap();
     let measured_at = Instant::now();

@@ -38,7 +38,7 @@ ENDPOINT = "https://api.xiaomimimo.com/v1/chat/completions"
 MODEL = "mimo-v2.5-tts"
 
 ZH_TEXT = "这是一段测试文本，用来验证小米合成接口的基本行为。"
-MIX_TEXT = "VoiceX 使用 Rust 和 Tauri 构建，支持 streaming TTS 与 API key 配置。"
+MIX_TEXT = "VoiceX 使用 Rust 和 GPUI 构建，支持 streaming TTS 与 API key 配置。"
 
 
 def api_key() -> str:

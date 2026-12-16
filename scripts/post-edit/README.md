@@ -17,25 +17,23 @@ cargo test --locked -p voicex-desktop --lib post_edit::
 
 以下脚本会启动合成 AppKit 窗口或独立 Chrome 临时会话，并在测试输入框派发合成文字。需要测试进程具备辅助功能权限，测试期间保持目标前台且不操作键盘。仅在安排好的验证时段运行。
 
-平台测试已移到 `voicex-desktop`。先编译，再将 Cargo 输出的测试程序绝对路径填入下列环境变量。在同一终端运行需要的用例，检查输出中实际执行的测试数。
+脚本从仓库根目录调用 Cargo 编译 `voicex-desktop`，用 uv 解析测试程序路径。也可用 `VOICEX_POST_EDIT_TEST_BINARY` 指定已构建的测试程序。启动夹具前先检查测试名，匹配不到会报错。
 
 ```sh
-cargo test --locked -p voicex-desktop --lib --no-run
-export VOICEX_POST_EDIT_TEST_BINARY=/absolute/path/to/voicex_desktop-...
 scripts/post-edit/check-macos-sessions.sh
+scripts/post-edit/check-chrome-fixture.sh text full
+scripts/post-edit/check-macos-composer.sh
 ```
-
-> [Chrome 夹具](check-chrome-fixture.sh)和[派发采样](check-macos-dispatch.sh)两个旧脚本仍固定使用 `src-tauri`。它们可能匹配到零个测试，即使退出成功也无法证明原生用例通过。
 
 AppKit 会话回归把观察窗口缩短至 9 秒，覆盖短暂歧义恢复、持续歧义结束、稳定修改后通知清空、焦点离开、再次注入，以及 6 万字文档中部的局部读取和修改。测试等待真实观察线程结束，把结果经生产写入函数存入隔离的内存 SQLite，再读回检查原文、修改结果、稳定性和结束原因；不会连接用户的历史数据库。
 
 夹具启动时先检查 AX 端点就绪，准备阶段允许 800 ms；之后观察仍使用生产的 300 ms 读取预算。这项回归验证已就绪的控件，不覆盖冷启动：本机新启动 AppKit 的首次 `AXFocusedUIElement` 查询曾耗时约 400 ms，可能超出生产预算，仍需后续覆盖工作处理。
 
-前台会话回归还输出 `native_read_metric` 和 `native_target_metric`。以下旧版汇总脚本依赖 Node.js，仅供可选分析。
+前台会话回归还输出 `native_read_metric` 和 `native_target_metric`。用以下命令汇总。
 
 ```sh
 scripts/post-edit/check-macos-sessions.sh > /tmp/voicex-sessions.log 2>&1
-node scripts/post-edit/summarize-reader.mjs /tmp/voicex-sessions.log
+uv run python scripts/post-edit/summarize.py reader /tmp/voicex-sessions.log
 ```
 
 资源样本只针对自带 AppKit 测试进程，分别记录静置 1 秒和以 50 ms 间隔读取 20 次后的 CPU 时间与 RSS。日常复核、Electron、冷启动和能耗需单独验证。测试同时断言后续读取没有再次识别框架或完整验证控件能力。使用 `RUST_LOG=info,voicex_desktop::post_edit=debug` 时，AX 调试日志记录操作耗时、属性查询数和错误类型，不记录正文。
@@ -55,6 +53,9 @@ WebKit 编辑控件同样可能返回空 subrole，但没有 Chromium 节点 ID�
 实际应用的交互回归入口（当前包含 Grok Bot、WorkBuddy、DeepSeek Harness、Obsidian 源码模式、邮件正文及 Typora 即时渲染模式）使用已编译的测试二进制，避免开发服务在验证时重启抢焦点。Swift 启动器运行主循环跟踪前台，切到每个目标时分别启动一个测试进程；不要在同一个 libtest 进程内等待跨应用切换，AppKit 的前台属性可能停留在主循环未更新的缓存：
 
 ```sh
+. scripts/desktop-test.sh
+prepare_desktop_test post_edit::platform::macos_tests::live_macos_editors
+export VOICEX_POST_EDIT_TEST_BINARY="$desktop_test_bin"
 swift scripts/post-edit/check-macos-editors.swift "$VOICEX_POST_EDIT_TEST_BINARY"
 # 单独验证 Obsidian：提前准备临时空白笔记，并切到源码模式。
 swift scripts/post-edit/check-macos-editors.swift "$VOICEX_POST_EDIT_TEST_BINARY" md.obsidian
@@ -112,16 +113,6 @@ scripts/post-edit/check-macos-dispatch.sh /tmp/voicex-dispatch-samples.json
 
 该计时只衡量受控原生夹具中的派发路径，不代表完整 ASR、HUD、目标应用 CPU 或能耗验收。
 
-## 旧版 Vue 历史页的隔离验证
-
-项目 Vite 开发服务运行在 1520 端口时，另运行：
-
-```sh
-node scripts/post-edit/history-ui-preview.mjs
-```
-
-打开 `http://127.0.0.1:1522/history?scenario=edited`。可选场景为 `empty`、`edited`、`diff`（行内与上下对照两种差异显示、长文折叠）、`long`、`many`、`error`、`save-error` 和 `off`（开关关闭，修改记录 Tab 隐藏）。夹具同时提供全部听写行和 `set_history_final_text`，可核对两处原位编辑。此服务加载实际 Vue 页面并注入模拟 Tauri 接口，适合核对 Tab、空状态、长文、分页和错误提示；不能作为真实目标应用采集成功的证据。
-
 ## 当前验证边界
 
 - 用户已确认在 Codex 的修改记录 Tab 看到了原文和修改结果，基础采集、保存、展示闭环有用户实测反馈。
@@ -133,4 +124,3 @@ node scripts/post-edit/history-ui-preview.mjs
 - 输入法状态在平台提供能力时检查：macOS 探测 AppKit 的 `AXTextInputMarkedRange` 与 WebKit 的 `AXTextInputMarkedTextMarkerRange`，Windows 使用 TextEdit 的 active composition；未知能力不会标为已提交，历史页会提示。已知组词期间跳过正文，歧义样本可继续观察。最近稳定快照独立保留，后续续写、组词、范围失效或预算超限不会抹去它；结果降为部分观察，并保存 `hasNewerUnconfirmedInput`。只有新确认的稳定快照替换它，确认撤销回原文后仍不保存修改记录。取消、关闭和删除的许可规则保持有效。部分观察和输入法未知的记录不构成已验证最终稿或自动学习依据。原文与范围参考不因每个稳定样本重设，避免退格停顿后的重输再次失去范围。旧记录缺少稳定性证据时在页面标明，不自动改写或删除原记录。
 - Windows 目前没有 UIA 文本或焦点订阅，使用同一套有界定时复核与收尾；本轮通过编译检查，实际交互尚未验证，不能推断与 macOS 覆盖相当。
 - 本机截图、原始计时样本和逐次调试记录不纳入提交。
-- 全量默认并行测试仍有原生剪贴板异常及 TTS mock 超时的基线问题，应与本功能回归分别报告。本机代理还曾截获 localhost mock 请求，导致串行也失败；本轮全量通过使用仅对命令生效的 `NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost` 和 `--test-threads=1`。这不代表默认 CI 的测试隔离问题已修复。
