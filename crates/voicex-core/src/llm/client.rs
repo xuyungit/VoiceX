@@ -32,6 +32,7 @@ pub struct LlmCompletion {
 
 const DICTIONARY_PLACEHOLDER: &str = "{{DICTIONARY}}";
 const INPUT_HISTORY_PLACEHOLDER: &str = "{{INPUT_HISTORY}}";
+const HISTORY_GUIDANCE: &str = "以下历史记录可能含有识别或润色错误，仅用于辨别专有名词、区分同音词和理解上下文。只整理本次原文，不要照搬历史内容，也不要模仿历史中的标题、前后缀或排版。";
 /// The Messages API version header every Anthropic request carries.
 pub(crate) const ANTHROPIC_VERSION: &str = "2023-06-01";
 
@@ -1031,7 +1032,7 @@ fn build_system_prompt(
         if !options.append_history_if_missing {
             return prompt;
         }
-        prompt = format!("{prompt}\n\n用户输入历史供参考：\n{history_text}");
+        prompt = format!("{prompt}\n\n用户输入历史：\n{history_text}");
     }
 
     prompt
@@ -1041,6 +1042,24 @@ fn build_system_prompt(
 mod tests {
     use super::{extract_responses_output_from_value, parse_responses_sse};
     use serde_json::json;
+
+    #[test]
+    fn history_guidance_travels_with_nonempty_history_only() {
+        let options = super::PromptBuildOptions {
+            append_dictionary_if_missing: false,
+            append_history_if_missing: true,
+        };
+        let build = |template: &str, history: Option<&[String]>| {
+            super::build_system_prompt(template, "", history, options)
+        };
+        let history = ["标题\n正文".into(), "上一段".into()];
+        let block = format!("{}\n1. 标题\n正文\n2. 上一段", super::HISTORY_GUIDANCE);
+        assert!(build("整理", Some(&history)).ends_with(&block));
+        let template = "参考【{{INPUT_HISTORY}}】";
+        assert_eq!(build(template, Some(&history)), format!("参考【{block}】"));
+        assert_eq!(build(template, Some(&[])), "参考【（空）】");
+        assert_eq!(build(template, None), "参考【（已关闭）】");
+    }
 
     #[test]
     fn retry_classification_keeps_permanent_failures_visible() {
@@ -1405,12 +1424,13 @@ fn format_history(history: &[String]) -> String {
         return "（空）".to_string();
     }
 
-    cleaned
+    let entries = cleaned
         .iter()
         .enumerate()
         .map(|(idx, text)| format!("{}. {}", idx + 1, text))
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n");
+    format!("{HISTORY_GUIDANCE}\n{entries}")
 }
 
 fn mask_api_key(key: &str) -> String {
