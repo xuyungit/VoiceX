@@ -17,13 +17,13 @@ Run from the repository root:
   cargo xtask dev [--no-watch | --build-only]
   cargo xtask release|lab [--build-only]
   cargo xtask check|test|integration
-  cargo xtask clean [--apply] [--if-over-gib N]
+  cargo xtask clean [--dry-run] [--profile dev | --release] [--verbose]
   cargo xtask package [--notes-file PATH]
   cargo xtask verify DIRECTORY
   cargo xtask publish vX.Y.Z --notes-file PATH [--publish]
   cargo xtask upload-windows vX.Y.Z
 Dev watches desktop sources and restarts after VoiceX becomes idle.
-Clean previews workspace dev/test artifacts. Only --apply deletes them.
+Clean removes the entire Cargo target directory by default. Use --dry-run to preview.
 Package builds are local and signed with a disposable test key.
 Publication requires a clean, tagged main commit. Only --publish makes a draft public.";
 

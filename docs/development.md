@@ -48,7 +48,7 @@ No global Cargo plugin is required.
 | `cargo xtask check` | Check the desktop targets, official updater, offline repair CLI and dependency tree |
 | `cargo xtask test` | Run fast local tests without listening sockets or OS pasteboard access |
 | `cargo xtask integration` | Run extended suites with local HTTP/WebSocket fixtures, native platform tests and isolated two-device sync |
-| `cargo xtask clean` | Preview workspace dev/test artifacts eligible for cleanup |
+| `cargo xtask clean` | Delete the entire Cargo target directory. Add `--dry-run` to preview |
 | `cargo xtask package` | Build and validate a test installer without installing it |
 
 Append `--build-only` to `dev`, `release` or `lab` to print the executable path
@@ -87,14 +87,22 @@ between release decisions and identify development builds by Git commit.
 
 ### Build cache cleanup
 
-Run `cargo xtask clean` to preview, then `cargo xtask clean --apply` to remove
-the workspace packages' dev/test artifacts, including current builds. Cargo
-will rebuild them on demand. This keeps third-party dependencies, the running
-xtask, release builds, bundled apps, models and installers. Use the same
-`CARGO_TARGET_DIR` as the build. Old per-crate directories are outside its scope.
+**`cargo xtask clean` now deletes files immediately.** It runs `cargo clean`
+on the whole target directory, including dependencies, bundled apps, cached
+engines, installers and any other files stored there. Quit running builds
+of VoiceX first. If you set `CARGO_TARGET_DIR`, check its location before
+cleaning, especially if other projects share it.
 
-Use `cargo xtask clean --apply --if-over-gib 12` to clean only when Cargo's
-estimate exceeds 12 GiB. Hard links can make actual savings smaller.
+| Command | Scope |
+|---|---|
+| `cargo xtask clean --dry-run` | Estimate the cleanup size. Add `-v` to list files |
+| `cargo xtask clean --profile dev` | Delete `target/debug/`, including test builds and the debug app |
+| `cargo xtask clean --release` | Delete `target/release/` |
+| `cargo xtask clean` | Delete all of `target/` |
+
+You can combine `--dry-run` with either profile. The old `--apply` and
+`--if-over-gib` options are no longer accepted. To skip building xtask itself,
+use `cargo clean` directly with the same options.
 
 ### Platform prerequisites
 
