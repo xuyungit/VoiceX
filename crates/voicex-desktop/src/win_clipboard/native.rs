@@ -35,7 +35,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow
 /// the clipboard. Clipboard managers and `rdpclip` open it for a few
 /// milliseconds at a time; the copy fallback also opens it right behind the
 /// application that is still writing the copy.
-const OPEN_RETRY_INTERVAL_MS: u64 = 5;
+pub(crate) const OPEN_RETRY_INTERVAL: Duration = Duration::from_millis(5);
 
 /// The system-wide clipboard sequence number. It changes on every write —
 /// `EmptyClipboard` and each `SetClipboardData` — and needs no open clipboard.
@@ -54,13 +54,18 @@ pub fn registered_format(name: &str) -> Option<u32> {
     }
 }
 
-/// A registered format's name, for logs and refusal reasons. Predefined
-/// formats have no registered name and come back as their number.
+/// Only the known empty marker needs a name. Other registered names can
+/// contain arbitrary provider data, so diagnostics identify them by ID.
 pub fn format_name(format: u32) -> String {
     let mut buffer = [0u16; 256];
     let len = unsafe { GetClipboardFormatNameW(format, buffer.as_mut_ptr(), buffer.len() as i32) };
-    if len > 0 {
-        String::from_utf16_lossy(&buffer[..len as usize])
+    if len > 0
+        && buffer[..len as usize]
+            .iter()
+            .copied()
+            .eq(super::ENTERPRISE_MARKER.encode_utf16())
+    {
+        super::ENTERPRISE_MARKER.into()
     } else {
         format!("CF_{format}")
     }
@@ -127,7 +132,7 @@ impl OpenClipboardGuard {
                     budget.as_millis()
                 ));
             }
-            thread::sleep(Duration::from_millis(OPEN_RETRY_INTERVAL_MS));
+            thread::sleep(OPEN_RETRY_INTERVAL);
         }
     }
 
@@ -180,8 +185,7 @@ impl OpenClipboardGuard {
     /// The raw handle behind `format`. Asking for a format the owner offered
     /// with delayed rendering makes the owner render it now, synchronously.
     pub fn data_handle(&self, format: u32) -> Option<HANDLE> {
-        let handle = unsafe { GetClipboardData(format) };
-        (!handle.is_null()).then_some(handle)
+        request_handle(format).ok()
     }
 
     /// The clipboard's Unicode text, up to its terminating NUL. `None` when
@@ -370,51 +374,94 @@ impl ClipboardShortcut {
     }
 }
 
+/// Capture GetLastError before timing or looking up a format name. Some
+/// providers leave the previous thread error intact on a NULL result.
+fn request_handle(format: u32) -> Result<HANDLE, (u32, u128)> {
+    let start = Instant::now();
+    let (handle, error) = unsafe {
+        SetLastError(0);
+        let handle = GetClipboardData(format);
+        (handle, GetLastError())
+    };
+    let request_us = start.elapsed().as_micros();
+    log::trace!(
+        "GetClipboardData format_id={format} handle={} last_error={error} request_us={request_us}",
+        !handle.is_null()
+    );
+    if handle.is_null() {
+        Err((error, request_us))
+    } else {
+        Ok(handle)
+    }
+}
+
 impl ClipboardSnapshot {
     pub fn capture(clipboard: &OpenClipboardGuard, limit: usize) -> Result<Self, String> {
         let started = Instant::now();
-        let initial_sequence = sequence_number();
-        let formats = clipboard.formats()?;
+        let before = sequence_number();
+        let owner = unsafe { GetClipboardOwner() };
+        let owner_pid = window_pid(owner);
+        let listed = clipboard.formats()?;
         let file_contents =
             registered_format("FileContents").ok_or("Cannot register FileContents")?;
-        Self::capture_with(
-            &formats,
-            file_contents,
-            limit,
-            || started.elapsed(),
-            |format, remaining| {
-                // A NULL result can leave the previous thread error intact.
-                unsafe { SetLastError(0) };
-                let Some(handle) = clipboard.data_handle(format) else {
-                    let error = unsafe { GetLastError() };
-                    return super::missing_format(&format_name(format), error);
-                };
-                if format != cf::ENHMETAFILE {
-                    return unsafe { copy_global(handle, remaining) }.map(Some);
+        let unchanged = || {
+            owner_pid.is_some()
+                && unsafe { GetClipboardOwner() } == owner
+                && window_pid(owner) == owner_pid
+                && super::same_revision(before, sequence_number())
+        };
+        let read = |format, remaining| {
+            let (result, attempts) = match request_handle(format) {
+                Err((error, _))
+                    if super::retry_unicode_render(&listed, format, error, started.elapsed())
+                        && unchanged() =>
+                {
+                    let result = request_handle(format);
+                    if !unchanged() {
+                        return Err("clipboard changed during Unicode rendering".into());
+                    }
+                    (result, 2)
                 }
-                let size = unsafe { GetEnhMetaFileBits(handle, 0, null_mut()) };
-                if size == 0 {
-                    return Err("unreadable enhanced metafile".into());
+                result => (result, 1),
+            };
+            let handle = match result {
+                Ok(handle) => handle,
+                Err((error, request_us)) => {
+                    return super::missing_format(&format_name(format), error).map_err(|err| {
+                        format!(
+                            "{err} format_id={format} attempts={attempts} request_us={request_us}"
+                        )
+                    });
                 }
-                if size as usize > remaining {
-                    return Err("clipboard exceeds snapshot size limit".into());
-                }
-                let mut bits = vec![0; size as usize];
-                if unsafe { GetEnhMetaFileBits(handle, size, bits.as_mut_ptr()) } != size {
-                    return Err("incomplete enhanced metafile".into());
-                }
-                Ok(Some(bits))
-            },
-        )
-        .map_err(|reason| {
-            format!(
-                "{reason}, owner_pid={:?} formats={} snapshot_ms={} sequence_changed={}",
-                clipboard.owner_pid(),
-                formats.len(),
-                started.elapsed().as_millis(),
-                sequence_number() != initial_sequence,
-            )
-        })
+            };
+            if format != cf::ENHMETAFILE {
+                return unsafe { copy_global(handle, remaining) }.map(Some);
+            }
+            let size = unsafe { GetEnhMetaFileBits(handle, 0, null_mut()) };
+            if size == 0 {
+                return Err("unreadable enhanced metafile".into());
+            }
+            if size as usize > remaining {
+                return Err("clipboard exceeds snapshot size limit".into());
+            }
+            let mut bits = vec![0; size as usize];
+            if unsafe { GetEnhMetaFileBits(handle, size, bits.as_mut_ptr()) } != size {
+                return Err("incomplete enhanced metafile".into());
+            }
+            Ok(Some(bits))
+        };
+        Self::capture_with(&listed, file_contents, limit, || started.elapsed(), read)
+            .map_err(|err| {
+                let snapshot_ms = started.elapsed().as_millis();
+                let after = sequence_number();
+                let owner_changed = unsafe { GetClipboardOwner() } != owner;
+                let program = owner_pid.and_then(crate::foreground_app::process_name_for_pid);
+                format!(
+                    "{err} owner_pid={owner_pid:?} owner={program:?} owner_changed={owner_changed} \
+                     formats={listed:?} snapshot_ms={snapshot_ms} sequence={before}->{after} sequence_changed={}",
+                    before != after
+                )
+            })
     }
 
     pub fn restore(&self, clipboard: &OpenClipboardGuard) -> Result<(), String> {

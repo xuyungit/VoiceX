@@ -5,6 +5,28 @@ use super::{InjectionGuard, InjectorError};
 use crate::win_clipboard::same_revision;
 pub(super) use crate::win_clipboard::ClipboardTarget as Target;
 
+/// A Win32 edit can silently drop WM_PASTE if a clipboard listener has
+/// the lock. On contention, allow a handoff between readers (e.g. Explorer)
+/// and sample again. Never hold the lock across the shortcut or replay it.
+#[cfg(target_os = "windows")]
+pub(super) fn wait_for_readers(guard: &InjectionGuard) -> Result<(), InjectorError> {
+    use crate::win_clipboard::{OpenClipboardGuard, OPEN_RETRY_INTERVAL};
+    use std::time::{Duration, Instant};
+
+    if OpenClipboardGuard::open(Duration::ZERO).is_ok() {
+        return Ok(());
+    }
+    let deadline = Instant::now() + Duration::from_millis(200);
+    let wait = || {
+        OpenClipboardGuard::open(deadline.saturating_duration_since(Instant::now()))
+            .map(drop)
+            .map_err(InjectorError::ClipboardError)
+    };
+    wait()?;
+    guard.sleep(OPEN_RETRY_INTERVAL)?;
+    wait()
+}
+
 /// Only compare revisions after acquiring the write lock. A copy that
 /// happened while waiting for a clipboard manager must also win.
 #[cfg(target_os = "windows")]

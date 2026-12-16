@@ -12,6 +12,9 @@ pub(crate) use native::*;
 use std::time::Duration;
 
 const CF_UNICODETEXT: u32 = 13;
+const CF_TEXT: u32 = 1;
+const CF_OEMTEXT: u32 = 7;
+const ENTERPRISE_MARKER: &str = "EnterpriseDataProtectionId";
 const SNAPSHOT_TIME_BUDGET: Duration = Duration::from_millis(1500);
 
 /// The foreground window and focused control bound before a shortcut.
@@ -26,12 +29,26 @@ pub(crate) fn same_revision(written: u32, current: u32) -> bool {
     written != 0 && written == current
 }
 
+/// A delayed Unicode renderer can decline its first WM_RENDERFORMAT and
+/// answer the next one. Never reopen the clipboard, retry a synthesized
+/// text conversion, or repeat an input event.
+fn retry_unicode_render(listed: &[u32], format: u32, error: u32, elapsed: Duration) -> bool {
+    format == CF_UNICODETEXT
+        && error == 0
+        && elapsed < SNAPSHOT_TIME_BUDGET
+        && listed
+            .iter()
+            .copied()
+            .find(|id| matches!(*id, CF_TEXT | CF_OEMTEXT | CF_UNICODETEXT))
+            == Some(CF_UNICODETEXT)
+}
+
 /// Windows can advertise EnterpriseDataProtectionId alongside ordinary text
 /// but return NULL without an error. Only that absent marker has no payload
 /// to restore. A real identifier, an access error or missing user data must
 /// never be silently dropped.
 fn missing_format(name: &str, error: u32) -> Result<Option<Vec<u8>>, String> {
-    if error == 0 && name == "EnterpriseDataProtectionId" {
+    if error == 0 && name == ENTERPRISE_MARKER {
         return Ok(None);
     }
     Err(format!("unreadable format {name} (error {error})"))
@@ -167,6 +184,28 @@ mod tests {
     const HTML: u32 = 0xc001;
     const RTF: u32 = 0xc002;
     const FILE_CONTENTS: u32 = 0xc004;
+
+    #[test]
+    fn only_a_missing_native_unicode_render_can_be_requested_again() {
+        let listed = [HTML, TEXT, 16, 1, 7];
+        assert!(retry_unicode_render(&listed, TEXT, 0, Duration::ZERO));
+        assert!(!retry_unicode_render(&listed, TEXT, 5, Duration::ZERO));
+        assert!(!retry_unicode_render(&listed, HTML, 0, Duration::ZERO));
+        assert!(!retry_unicode_render(
+            &listed,
+            TEXT,
+            0,
+            SNAPSHOT_TIME_BUDGET
+        ));
+        for source in [1, 7] {
+            assert!(!retry_unicode_render(
+                &[source, TEXT],
+                TEXT,
+                0,
+                Duration::ZERO
+            ));
+        }
+    }
 
     #[test]
     fn only_a_successfully_enumerated_empty_clipboard_can_restore_as_empty() {

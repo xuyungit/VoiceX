@@ -369,6 +369,9 @@ fn is_tray_host_window_class(class: &str) -> bool {
 }
 
 #[cfg(target_os = "windows")]
+pub(crate) use windows::process_name_for_pid;
+
+#[cfg(target_os = "windows")]
 mod windows {
     use std::ptr::null_mut;
     use std::sync::atomic::{AtomicIsize, Ordering};
@@ -513,6 +516,18 @@ mod windows {
         info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
         let ok = unsafe { GetGUIThreadInfo(thread, &mut info) };
         ok != 0 && info.hwndActive == hwnd && !info.hwndFocus.is_null()
+    }
+
+    pub(crate) fn process_name_for_pid(pid: u32) -> Option<String> {
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return None;
+            }
+            let path = process_path(process);
+            CloseHandle(process);
+            path.as_deref().and_then(process_name_from_path)
+        }
     }
 
     unsafe fn process_path(process: HANDLE) -> Option<String> {

@@ -1064,7 +1064,10 @@ impl TextInjector {
                 // The foreground app may be local to a redirected desktop.
                 // Only a confirmed console session permits switching methods.
                 let protocol = crate::audio::windows_input::windows_session_protocol();
-                log::info!("Clipboard backup refused, session_protocol={protocol:?}");
+                log::info!(
+                    "Clipboard backup refused, session_protocol={protocol:?} target={:?}",
+                    self.guard.paste_target
+                );
                 if protocol != Some(0) {
                     return result;
                 }
@@ -1240,9 +1243,11 @@ impl TextInjector {
                 .sleep(Duration::from_millis(self.pre_paste_delay_ms))?;
             #[cfg(target_os = "windows")]
             {
+                use crate::win_clipboard::ClipboardShortcut;
                 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_V;
                 self.stage("recheck");
-                let shortcut = crate::win_clipboard::ClipboardShortcut::new(VK_V);
+                let shortcut = ClipboardShortcut::new(VK_V);
+                windows_paste::wait_for_readers(&self.guard)?;
                 self.check_windows_paste(written)?;
                 self.stage("paste");
                 self.tracked_input(|| shortcut.post().map_err(InjectorError::PasteCommandFailed))
@@ -1833,7 +1838,7 @@ mod tests {
             assert_eq!(typing_paste_reason(&text), Some("paste_multiline"));
         }
         assert_eq!(typing_paste_reason("名称\t值"), Some("paste_control"));
-        let limit = "字".repeat(TYPING_MODE_MAX_CHARS);
+        let limit = "字".repeat(TYPING_MODE_MAX_CHARS - 1) + "😀";
         assert_eq!(typing_paste_reason(&limit), None);
         assert_eq!(
             typing_paste_reason(&(limit + "😀")),
