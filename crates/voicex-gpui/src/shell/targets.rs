@@ -47,7 +47,7 @@ impl AppImages {
             }
         }
     }
-    fn image(&self, req: Request, cx: &App) -> Option<Arc<RenderImage>> {
+    fn image(&self, req: &Request, cx: &App) -> Option<Arc<RenderImage>> {
         let mut entries = self.entries.borrow_mut();
         let now = Instant::now();
         if let Some(entry) = entries.get_mut(&req.request_key) {
@@ -73,7 +73,7 @@ impl AppImages {
                 last_used: now,
             },
         );
-        let _ = self.requests.send(req);
+        let _ = self.requests.send(req.clone());
         None
     }
 }
@@ -92,6 +92,27 @@ fn request(platform: Option<&str>, key: Option<&str>, name: &str) -> Request {
         executable_path: None,
     }
 }
+// Synced records carry the display name, but icons stay on their source device.
+fn app_label(name: &str) -> Option<String> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut words = name.unicode_words();
+    let mut first = words.next()?.graphemes(true);
+    let initial = first.next()?;
+    if !initial.is_ascii() {
+        return Some(initial.to_owned());
+    }
+    let mut label = initial.to_ascii_uppercase();
+    if let Some(next) = words
+        .next()
+        .and_then(|word| word.graphemes(true).next())
+        .or_else(|| first.next())
+        .filter(|s| s.is_ascii())
+    {
+        label.push_str(&next.to_ascii_uppercase());
+    }
+    Some(label)
+}
+
 fn icon(req: Request, size: f32, cx: &App) -> Div {
     let frame = div()
         .size(px(size))
@@ -101,9 +122,22 @@ fn icon(req: Request, size: f32, cx: &App) -> Div {
         .justify_center();
     match cx
         .try_global::<AppImages>()
-        .and_then(|cache| cache.image(req, cx))
+        .and_then(|cache| cache.image(&req, cx))
     {
         Some(image) => frame.child(img(image).size(px(size))),
+        None if let Some(label) = req.app_name.as_deref().and_then(app_label) => frame
+            .rounded(px(size * 0.25))
+            .bg(cx.theme().primary.opacity(0.12))
+            .text_color(cx.theme().primary)
+            .text_size(px(size
+                * if label.is_ascii() && label.len() == 2 {
+                    0.46
+                } else {
+                    0.62
+                }))
+            .line_height(px(size))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(label),
         None => frame.child(
             Icon::default()
                 .data(icons::APP_WINDOW)
@@ -361,6 +395,19 @@ impl Shell {
 mod tests {
     use super::*;
     use crate::foreground_app::ForegroundAppInfo;
+
+    #[test]
+    fn missing_icons_use_compact_display_names() {
+        for (name, expected) in [
+            ("ChatGPT", "CH"),
+            ("Microsoft Edge", "ME"),
+            ("微信", "微"),
+            ("X", "X"),
+        ] {
+            assert_eq!(app_label(name).as_deref(), Some(expected));
+        }
+        assert_eq!(app_label("  "), None);
+    }
 
     #[test]
     fn configured_apps_are_pinned_once_and_keep_identity_hints() {

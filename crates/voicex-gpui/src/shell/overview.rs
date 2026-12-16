@@ -3,6 +3,7 @@
 use super::inputs::hint;
 use super::*;
 use crate::i18n::tr;
+use voicex_core::storage::UsageStats;
 
 pub(super) fn count(n: i64) -> String {
     let digits = n.to_string();
@@ -49,7 +50,31 @@ pub(super) fn short_duration(ms: f64) -> String {
     }
 }
 
-fn stat_row<const N: usize>(cx: &App, items: [(&'static str, String); N]) -> Div {
+struct Stat {
+    label: &'static str,
+    value: String,
+    local: Option<String>,
+}
+
+// Detail columns already show the unit above. Keep it for compound times
+// and whenever the local and total values use different units.
+fn comparison(value: &str, local: &str, headline: bool) -> Option<String> {
+    if value == local {
+        return None;
+    }
+    let mut text = local;
+    if !headline
+        && let Some((n, unit)) = local.split_once(' ')
+        && value
+            .split_once(' ')
+            .is_some_and(|(_, other)| other == unit)
+    {
+        text = n;
+    }
+    Some(format!("{} {text}", tr("本机")))
+}
+
+fn stat_row<const N: usize>(cx: &App, items: [Stat; N]) -> Div {
     let headline = N == 2;
     div()
         .flex()
@@ -59,40 +84,59 @@ fn stat_row<const N: usize>(cx: &App, items: [(&'static str, String); N]) -> Div
         .when(!headline, |d| {
             d.border_t_1().border_color(cx.theme().sidebar_border)
         })
-        .children(items.into_iter().map(|(label, value)| {
-            let size = if headline { 24. } else { 17. };
-            let number = |c: char| c.is_ascii_digit() || matches!(c, '.' | ',');
-            let mut values = div()
-                .flex()
-                .items_baseline()
-                .gap(px(3.))
-                .overflow_hidden()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(size))
-                .line_height(px(if headline { 29. } else { 22. }));
-            for part in value.as_str().split_whitespace() {
-                let end = part.find(|c| !number(c)).unwrap_or(part.len());
-                let (n, unit) = part.split_at(end);
-                if !n.is_empty() {
-                    values = values.child(n.to_owned());
+        .children(items.into_iter().map(
+            |Stat {
+                 label,
+                 value,
+                 local,
+             }| {
+                let size = if headline { 24. } else { 17. };
+                let number = |c: char| c.is_ascii_digit() || matches!(c, '.' | ',');
+                let mut values = div()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(3.))
+                    .overflow_hidden()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(size))
+                    .line_height(px(if headline { 29. } else { 22. }));
+                for part in value.as_str().split_whitespace() {
+                    let end = part.find(|c| !number(c)).unwrap_or(part.len());
+                    let (n, unit) = part.split_at(end);
+                    if !n.is_empty() {
+                        values = values.child(n.to_owned());
+                    }
+                    if !unit.is_empty() {
+                        values = values.child(
+                            hint(cx, unit.to_owned())
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_size(px(if headline { 13. } else { 12. })),
+                        );
+                    }
                 }
-                if !unit.is_empty() {
-                    values = values.child(
-                        hint(cx, unit.to_owned())
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_size(px(if headline { 13. } else { 12. })),
-                    );
-                }
-            }
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(if headline { 4. } else { 2. }))
-                .child(hint(cx, label).line_height(px(18.)))
-                .child(values)
-        }))
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(if headline { 4. } else { 2. }))
+                    .child(hint(cx, label).line_height(px(18.)))
+                    .child(values)
+                    .when_some(
+                        local
+                            .as_deref()
+                            .and_then(|n| comparison(&value, n, headline)),
+                        |d, text| {
+                            d.child(
+                                hint(cx, text)
+                                    .text_size(px(11.))
+                                    .line_height(px(16.))
+                                    .text_color(cx.theme().foreground.opacity(0.52)),
+                            )
+                        },
+                    )
+            },
+        ))
 }
 
 pub(super) fn pill(
@@ -160,23 +204,10 @@ impl Shell {
         let Some(history) = &self.history else {
             return page.child(hint(cx, tr("正在读取统计…")));
         };
-        let s = &history.totals;
-        let t = &s.tts;
-        let minutes = s.total_duration_ms / 60_000;
-        let speed = if minutes > 0 {
-            (s.total_characters as f64 / minutes as f64).round() as i64
-        } else {
-            0
-        };
-        let avg = if s.total_recording_count > 0 {
-            short_duration(s.total_duration_ms as f64 / s.total_recording_count as f64)
-        } else {
-            "—".into()
-        };
-        let reading_time = if t.duration_ms >= 3_600_000 {
-            duration(t.duration_ms)
-        } else {
-            short_duration(t.duration_ms as f64)
+        let stat = |label, format: fn(&UsageStats) -> String| Stat {
+            label,
+            value: format(&history.totals),
+            local: history.local_comparison.as_ref().map(format),
         };
         let panel = |label, head, details| {
             inputs::group(
@@ -193,30 +224,47 @@ impl Shell {
         page.child(panel(
             tr("听写"),
             [
-                (tr("总输入字符数"), characters(s.total_characters)),
-                (tr("总听写时长"), duration(s.total_duration_ms)),
+                stat(tr("总输入字符数"), |s| characters(s.total_characters)),
+                stat(tr("总听写时长"), |s| duration(s.total_duration_ms)),
             ],
             [
-                (
-                    tr("平均输入速度"),
-                    tr_format!("{} 字/分钟", "{} chars/min", count(speed)),
-                ),
-                (tr("平均录音时长"), avg),
-                (tr("录音启动次数"), count(s.total_recording_count)),
-                (tr("AI 纠错次数"), count(s.llm_correction_count)),
+                stat(tr("平均输入速度"), |s| {
+                    let minutes = s.total_duration_ms / 60_000;
+                    let speed = if minutes > 0 {
+                        (s.total_characters as f64 / minutes as f64).round() as i64
+                    } else {
+                        0
+                    };
+                    tr_format!("{} 字/分钟", "{} chars/min", count(speed))
+                }),
+                stat(tr("平均录音时长"), |s| {
+                    if s.total_recording_count > 0 {
+                        short_duration(s.total_duration_ms as f64 / s.total_recording_count as f64)
+                    } else {
+                        "—".into()
+                    }
+                }),
+                stat(tr("录音启动次数"), |s| count(s.total_recording_count)),
+                stat(tr("AI 纠错次数"), |s| count(s.llm_correction_count)),
             ],
         ))
         .child(panel(
             tr("朗读"),
             [
-                (tr("朗读字符数"), characters(t.characters)),
-                (tr("朗读时长"), reading_time),
+                stat(tr("朗读字符数"), |s| characters(s.tts.characters)),
+                stat(tr("朗读时长"), |s| {
+                    if s.tts.duration_ms >= 3_600_000 {
+                        duration(s.tts.duration_ms)
+                    } else {
+                        short_duration(s.tts.duration_ms as f64)
+                    }
+                }),
             ],
             [
-                (tr("普通朗读次数"), count(t.read_count)),
-                (tr("翻译朗读次数"), count(t.translate_count)),
-                (tr("概要朗读次数"), count(t.summary_count)),
-                (tr("朗读 AI 调用次数"), count(t.llm_count)),
+                stat(tr("普通朗读次数"), |s| count(s.tts.read_count)),
+                stat(tr("翻译朗读次数"), |s| count(s.tts.translate_count)),
+                stat(tr("概要朗读次数"), |s| count(s.tts.summary_count)),
+                stat(tr("朗读 AI 调用次数"), |s| count(s.tts.llm_count)),
             ],
         ))
         .when(!history.weekly.is_empty(), |page| {
@@ -264,6 +312,23 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_comparisons_skip_identical_values_and_redundant_detail_units() {
+        assert_eq!(comparison("406", "406", false), None);
+        assert_eq!(
+            comparison("198 字/分钟", "192 字/分钟", false).as_deref(),
+            Some("本机 192")
+        );
+        assert_eq!(
+            comparison("122 小时", "93 小时", true).as_deref(),
+            Some("本机 93 小时")
+        );
+        assert_eq!(
+            comparison("1 分 1 秒", "21 秒", false).as_deref(),
+            Some("本机 21 秒")
+        );
+    }
+
     #[test]
     fn overview_keeps_short_reading_seconds_and_compacts_character_totals() {
         assert_eq!(duration(59_999), "0 分钟");

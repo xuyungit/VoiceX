@@ -70,6 +70,7 @@ pub struct History {
     pub synced: bool,
     pub rows: Vec<HistoryRecord>,
     pub totals: UsageStats,
+    pub local_comparison: Option<UsageStats>,
     pub weekly: Vec<voicex_core::storage::AppUsageStat>,
 }
 
@@ -125,25 +126,29 @@ fn open_profile(root: &Path) -> anyhow::Result<Database> {
 fn snapshot(db: &Database, scope: OverviewScope) -> anyhow::Result<History> {
     let rows = db.history_page(50, 0, "", HistoryRecordType::All, None)?;
     let device = db.get_or_create_device_id()?;
-    let synced = store::active_space_in(db.connection())?.is_some_and(|s| s.scope_config().enabled);
-    let totals = match scope {
-        OverviewScope::Local => db.get_local_usage_stats(&device)?,
-        OverviewScope::All => store::get_overview_usage_stats_in(db.connection(), &device, scope)?,
-    };
+    // A concurrent sync must not split the totals and their per-device comparison.
+    let tx = db.connection().unchecked_transaction()?;
+    let synced = store::active_space_in(&tx)?.is_some_and(|s| s.scope_config().enabled);
+    let totals = store::get_overview_usage_stats_in(&tx, &device, scope)?;
+    let local_comparison = (scope == OverviewScope::All)
+        .then(|| store::get_overview_usage_stats_in(&tx, &device, OverviewScope::Local))
+        .transpose()?;
     use voicex_core::{storage::AppUsageRange, sync_v2::store::get_app_usage_stats_scoped_in};
     let weekly = get_app_usage_stats_scoped_in(
-        db.connection(),
+        &tx,
         &device,
         scope,
         AppUsageRange::Week,
         chrono::Local::now().date_naive(),
     )?;
+    tx.commit()?;
     Ok(History {
         committed: None,
         scope,
         synced,
         rows,
         totals,
+        local_comparison,
         weekly,
     })
 }
@@ -747,6 +752,30 @@ pub fn worker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overview_compares_both_features_with_the_same_local_only_totals() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Database::open(root.path()).unwrap();
+        let id = db.get_or_create_device_id().unwrap();
+        db.connection()
+            .execute(
+                "INSERT INTO device_usage_stats(device_id,total_characters,tts_read_count)
+             VALUES (?1,100,2),('other',30,5)",
+                [&id],
+            )
+            .unwrap();
+        let all = snapshot(&db, OverviewScope::All).unwrap();
+        let local = snapshot(&db, OverviewScope::Local).unwrap();
+        let counts = |s: &UsageStats| (s.total_characters, s.tts.read_count);
+        assert_eq!(counts(&all.totals), (130, 7));
+        assert_eq!(counts(&local.totals), (100, 2));
+        assert_eq!(
+            counts(&all.local_comparison.unwrap()),
+            counts(&local.totals)
+        );
+        assert!(local.local_comparison.is_none());
+    }
 
     #[cfg(feature = "stream-integration")]
     #[test]
