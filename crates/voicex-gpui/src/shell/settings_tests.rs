@@ -235,24 +235,37 @@ pub(crate) fn click(cx: &mut TestAppContext, handle: gpui::WindowHandle<Root>, i
 
 #[gpui_kit::test]
 async fn shortcut_review_routes_each_choice_on_both_settings_pages(cx: &mut TestAppContext) {
-    use crate::inputs::{Decision, Shortcut, ShortcutCapture};
+    use crate::inputs::{Decision, Shortcut, ShortcutCapture, shortcut_message};
     use crate::tts::reading::ReadKind;
+    use voicex_desktop::hotkey::conflict::{Assessment, Conflict, Usage};
     for (page, which) in [
         (Page::Input, Shortcut::Dictation),
         (Page::Reading, Shortcut::Reading(ReadKind::Translate)),
     ] {
         let (window, shell, rx) = mount(cx, page, &fixture());
         cx.simulate_window_resize(window.into(), size(px(800.), px(600.)));
+        let message = shortcut_message(Assessment {
+            registration: Ok(Some(Conflict::Registered)),
+            usage: Some(Usage::Dictation),
+        })
+        .unwrap();
         shell.update(cx, |s, cx| {
             s.inputs.capture = Some(ShortcutCapture::Review {
                 id: 7,
                 which,
-                binding: crate::hotkey::Binding::new(49, 0x1b00, false),
-                message: crate::i18n::tr("系统已使用此热键，可能影响原有功能。"),
+                binding: crate::hotkey::Binding::new(72, 0x0100, false),
+                message,
             });
             assert!(s.inputs.blocked() && s.inputs.recording().is_none());
             cx.notify();
         });
+        cx.update_window(window.into(), |_, w, cx| {
+            w.render_frame(cx);
+            let hint = w.find("shortcut-message");
+            assert!(hint.visible());
+            assert!(hint.bounds().right() <= w.find("shortcut-cancel").bounds().left());
+        })
+        .unwrap();
         for (button, decision) in [
             ("shortcut-keep", Decision::Keep),
             ("shortcut-retry", Decision::Retry),

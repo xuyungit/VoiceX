@@ -11,6 +11,7 @@
 //! - letters: ASCII `'A'..='Z'` (65..=90);
 //! - digits: tagged ASCII, `DIGIT_KEY_CODE_TAG | '0'..='9'` (304..=313).
 //! - macOS keys that previously collided: `MAC_KEY_TAG + virtual_keycode`.
+//! - Windows navigation and punctuation keys: `WINDOWS_KEY_TAG + VK`.
 //!
 //! Digits were plain ASCII (48..=57) once, which is the special keys' range:
 //! '1' was Space, '5' was Escape, '7' was a modifier key. See
@@ -26,6 +27,48 @@ const DIGIT_KEY_CODE_TAG: u32 = 0x100;
 // Separate namespace for Quartz keys which previously shared code zero or
 // collided with a VoiceX letter. Their native virtual keycode occupies 16 bits.
 pub const MAC_KEY_TAG: u32 = 0x10000;
+
+// Raw Windows VK_HOME (36) already means Return in saved VoiceX settings.
+// Only admit the extra keys we can name. OEM labels follow the same ANSI
+// conventions as rdev's Windows key table.
+const WINDOWS_KEY_TAG: u32 = 0x20000;
+
+#[cfg(windows)]
+pub fn windows_extended_key_code(vk: u16) -> Option<u32> {
+    let vk = u32::from(vk);
+    windows_key_name(vk).map(|_| WINDOWS_KEY_TAG + vk)
+}
+
+fn windows_key_name(vk: u32) -> Option<&'static str> {
+    Some(match vk {
+        0x21 => "Page Up",
+        0x22 => "Page Down",
+        0x23 => "End",
+        0x24 => "Home",
+        0x25 => "Left Arrow",
+        0x26 => "Up Arrow",
+        0x27 => "Right Arrow",
+        0x28 => "Down Arrow",
+        0x6a => "Keypad *",
+        0x6b => "Keypad +",
+        0x6d => "Keypad -",
+        0x6e => "Keypad Decimal",
+        0x6f => "Keypad /",
+        0xba => ";",
+        0xbb => "=",
+        0xbc => ",",
+        0xbd => "-",
+        0xbe => ".",
+        0xbf => "/",
+        0xc0 => "`",
+        0xdb => "[",
+        0xdc => "\\",
+        0xdd => "]",
+        0xde => "'",
+        0xe2 => "Intl Backslash",
+        _ => return None,
+    })
+}
 
 fn mac_key_name(native: u32) -> Option<String> {
     use std::{collections::HashMap, sync::LazyLock};
@@ -270,6 +313,11 @@ impl HotkeyConfiguration {
             code if (MAC_KEY_TAG..MAC_KEY_TAG * 2).contains(&code) => {
                 let native = code - MAC_KEY_TAG;
                 mac_key_name(native).unwrap_or_else(|| format!("Mac Key {native}"))
+            }
+            code if (WINDOWS_KEY_TAG..WINDOWS_KEY_TAG + 256).contains(&code) => {
+                windows_key_name(code - WINDOWS_KEY_TAG)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("Key {code}"))
             }
             49 => "Space".to_string(),
             36 => "Return".to_string(),

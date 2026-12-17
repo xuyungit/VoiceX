@@ -80,35 +80,8 @@ impl Hotkey {
     }
 }
 
-// The old Windows Key 0 cannot distinguish function keys. Feed their VKs
-// to the shared matcher in this isolated Lab, keeping F8 distinct from F9.
-#[cfg(windows)]
-const FUNCTION_KEYS: [Key; 12] = [
-    Key::F1,
-    Key::F2,
-    Key::F3,
-    Key::F4,
-    Key::F5,
-    Key::F6,
-    Key::F7,
-    Key::F8,
-    Key::F9,
-    Key::F10,
-    Key::F11,
-    Key::F12,
-];
-
-fn snapshot(key: Key, mods: &ModifierState) -> Option<HotkeySnapshot> {
-    #[cfg(windows)]
-    let key = FUNCTION_KEYS
-        .iter()
-        .position(|k| *k == key)
-        .map_or(key, |n| Key::Unknown(112 + n as u32));
-    HotkeySnapshot::from_event(key, mods)
-}
-
 pub fn default_binding() -> Binding {
-    snapshot(Key::F8, &ModifierState::default())
+    HotkeySnapshot::from_event(Key::F8, &ModifierState::default())
         .unwrap()
         .to_config()
 }
@@ -245,7 +218,7 @@ impl Keys {
         }
         // Ignore unrelated typing. Keep repeat state only for the configured
         // main key, Escape and keys consumed by an explicit capture request.
-        let sample = snapshot(key, mods);
+        let sample = HotkeySnapshot::from_event(key, mods);
         let matches = |binding: &Binding| {
             sample.as_ref().is_some_and(|s| {
                 s.matches_active(binding.key_code, binding.modifiers, binding.uses_fn)
@@ -267,7 +240,17 @@ impl Keys {
                 self.candidate = None;
                 Recorded(id, None)
             } else {
-                self.candidate = sample;
+                // While the keys overlap, a late modifier belongs to the
+                // held main key. Never replace that key with the modifier.
+                self.candidate = match &self.candidate {
+                    Some(main)
+                        if HotkeySnapshot::is_modifier(key)
+                            && !HotkeySnapshot::is_modifier(main.key) =>
+                    {
+                        HotkeySnapshot::from_event(main.key, mods)
+                    }
+                    _ => sample,
+                };
                 Swallow
             }
         } else if key == Key::Escape {
@@ -458,7 +441,7 @@ mod tests {
     fn disabled_listener_passes_all_keys_and_rebinding_preserves_held_keys() {
         let mut keys = Keys::default();
         let mods = ModifierState::default();
-        let read = snapshot(F9, &mods).unwrap().to_config();
+        let read = HotkeySnapshot::from_event(F9, &mods).unwrap().to_config();
         keys.apply(Control::Bind(
             Some(default_binding()),
             vec![(ReadKind::Read, read)],
@@ -486,7 +469,14 @@ mod tests {
 
         let mut keys = Keys::default();
         let mods = ModifierState::default();
-        let stored = |key| Some(snapshot(key, &mods).unwrap().to_config().to_storage());
+        let stored = |key| {
+            Some(
+                HotkeySnapshot::from_event(key, &mods)
+                    .unwrap()
+                    .to_config()
+                    .to_storage(),
+            )
+        };
         let mut saved = AppSettings {
             hotkey_config: stored(F7),
             tts_provider_type: Engine::Edge.id().into(),
@@ -601,6 +591,67 @@ mod tests {
         assert_eq!(keys.route(KeyPress(F9), &none, true, true), Pass);
         assert_eq!(keys.route(KeyRelease(F9), &none, true, true), Pass);
         assert_eq!(keys.route(KeyRelease(F8), &none, true, true), Finish);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn ctrl_f8_keeps_the_main_key_in_either_press_and_release_order() {
+        for ctrl in [ControlLeft, ControlRight] {
+            for order in [[ctrl, F8], [F8, ctrl]] {
+                for release in [order, [order[1], order[0]]] {
+                    let mut keys = Keys::default();
+                    keys.apply(Control::Capture(Some(1)));
+                    let up = ModifierState::default();
+                    for key in order {
+                        let mods = keys.windows_press(key, 0);
+                        assert_eq!(keys.route(KeyPress(key), &mods, true, false), Swallow);
+                    }
+                    let Recorded(1, Some(key)) =
+                        keys.route(KeyRelease(release[0]), &up, true, false)
+                    else {
+                        panic!("missing recording for {order:?}");
+                    };
+                    let binding = key.to_config();
+                    assert_eq!(binding.to_storage(), "119|4096|0");
+                    assert_eq!(label(&binding), "Ctrl + F8");
+                    keys.apply(Control::Bind(Some(binding), vec![]));
+                    assert_eq!(
+                        keys.route(KeyRelease(release[1]), &up, true, false),
+                        Swallow
+                    );
+                    let mods = keys.windows_press(F8, 0x1000);
+                    assert_eq!(keys.route(KeyPress(F8), &mods, true, false), Start);
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn punctuation_and_navigation_are_distinct_after_save_and_reload() {
+        let mut ids = std::collections::HashSet::new();
+        for (key, name) in [
+            (BackQuote, "`"),
+            (BackSlash, "\\"),
+            (Home, "Home"),
+            (End, "End"),
+            (PageUp, "Page Up"),
+            (PageDown, "Page Down"),
+            (LeftArrow, "Left Arrow"),
+            (Dot, "."),
+            (KpDelete, "Keypad Decimal"),
+        ] {
+            let sample = HotkeySnapshot::from_event(key, &ModifierState::default()).unwrap();
+            let stored = Some(sample.to_config().to_storage());
+            let binding = crate::inputs::stored_binding(&stored, None).unwrap();
+            assert_eq!(label(&binding), name);
+            assert!(ids.insert(binding.key_code));
+            assert!(sample.matches_active(binding.key_code, 0, false));
+            assert!(!keys::bindings_overlap(
+                &binding,
+                &Binding::new(36, 0, false)
+            ));
+        }
     }
 
     #[test]

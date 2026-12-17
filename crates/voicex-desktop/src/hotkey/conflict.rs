@@ -1,5 +1,8 @@
 //! Advisory only. Event taps and keyboard hooks don't register shortcuts.
-use super::{config::HotkeyConfiguration, keys::HotkeySnapshot};
+use super::keys::{self, HotkeySnapshot};
+
+mod rules;
+pub use rules::Usage;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Conflict {
@@ -7,15 +10,30 @@ pub enum Conflict {
     Registered,
 }
 
-/// Run once on the UI thread after recording, never inside the hook. Use the
-/// native key from the press: persisted IDs can combine keypad and row digits.
-pub fn check(key: &HotkeySnapshot) -> Result<Option<Conflict>, String> {
-    if HotkeyConfiguration::is_modifier_only_key_code(super::keys::key_code_from_key(key.key))
+/// Registration cannot identify the owner or establish that a default is enabled.
+#[derive(Debug)]
+pub struct Assessment {
+    pub registration: Result<Option<Conflict>, String>,
+    pub usage: Option<Usage>,
+}
+
+/// Run once on the UI thread after recording, never inside the hook.
+pub fn check(key: &HotkeySnapshot) -> Assessment {
+    let usage = rules::usage(key, cfg!(windows));
+    // Modifier presses cannot be probed reliably. Microsoft also explicitly
+    // reserves F12 for debuggers, so never attempt to register it.
+    let registration = if keys::own_modifier_bit(keys::key_code_from_key(key.key)) != 0
         || key.key == rdev::Key::Function
+        || usage == Some(Usage::Debugger)
     {
-        return Ok(None);
+        Ok(None)
+    } else {
+        platform::check(key)
+    };
+    Assessment {
+        registration,
+        usage,
     }
-    platform::check(key)
 }
 
 #[cfg(target_os = "macos")]
@@ -145,7 +163,8 @@ mod platform {
     use windows_sys::Win32::{
         Foundation::{ERROR_HOTKEY_ALREADY_REGISTERED, GetLastError},
         UI::Input::KeyboardAndMouse::{
-            MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey, VK_F12,
+            MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey, VK_0,
+            VK_NUMPAD0,
         },
     };
 
@@ -159,17 +178,33 @@ mod platform {
     }
 
     pub(super) fn check(key: &HotkeySnapshot) -> Result<Option<Conflict>, String> {
+        let mods = modifiers(key.modifiers);
+        probe_binding(key, |vk| probe(vk, mods))
+    }
+
+    fn probe_binding(
+        key: &HotkeySnapshot,
+        mut probe: impl FnMut(u16) -> Result<Option<Conflict>, String>,
+    ) -> Result<Option<Conflict>, String> {
+        if let Some(n) = keys::digit(key.key).map(u16::from) {
+            // Same order from either location. Stop as soon as a conflict is known.
+            return match probe(VK_0 + n)? {
+                Some(conflict) => Ok(Some(conflict)),
+                None => probe(VK_NUMPAD0 + n),
+            };
+        }
         let Some(vk) = rdev::windows_virtual_keycode(key.key) else {
             return Ok(None);
         };
-        if vk == VK_F12 {
-            return Ok(Some(Conflict::System)); // Reserved for the debugger.
-        }
+        probe(vk)
+    }
+
+    fn probe(vk: u16, mods: u32) -> Result<Option<Conflict>, String> {
         // A thread-local ID, used only for this synchronous registration.
         const PROBE_ID: i32 = 0x5658;
         let thread = std::ptr::null_mut();
         unsafe {
-            if RegisterHotKey(thread, PROBE_ID, modifiers(key.modifiers), vk.into()) == 0 {
+            if RegisterHotKey(thread, PROBE_ID, mods, vk.into()) == 0 {
                 return match GetLastError() {
                     ERROR_HOTKEY_ALREADY_REGISTERED => Ok(Some(Conflict::Registered)),
                     error => Err(format!("RegisterHotKey: {error}")),
@@ -180,6 +215,27 @@ mod platform {
             }
         }
         Ok(None)
+    }
+
+    #[test]
+    fn either_digit_location_can_conflict_with_the_same_binding() {
+        for main in [rdev::Key::Num1, rdev::Key::Kp1] {
+            let key = HotkeySnapshot {
+                key: main,
+                modifiers: keys::META,
+                uses_fn: false,
+            };
+            for occupied in [VK_0 + 1, VK_NUMPAD0 + 1] {
+                let result = probe_binding(&key, |vk| {
+                    Ok((vk == occupied).then_some(Conflict::Registered))
+                });
+                assert_eq!(result, Ok(Some(Conflict::Registered)));
+            }
+            assert_eq!(
+                probe_binding(&key, |_| Err("failed".into())),
+                Err("failed".into())
+            );
+        }
     }
 
     #[test]

@@ -23,7 +23,7 @@ use voicex_core::{
     dictation::{Source, Stage},
     settings::{AppSettings, ReplacementRule},
 };
-use voicex_desktop::hotkey::conflict::{self, Conflict};
+use voicex_desktop::hotkey::conflict::{self, Assessment, Conflict, Usage};
 
 /// Blank edits retain the saved interval. Use the production input range.
 pub fn double_tap_ms(raw: &str, saved: u32) -> u32 {
@@ -261,8 +261,65 @@ pub enum ShortcutCapture {
         id: u64,
         which: Shortcut,
         binding: Binding,
-        message: &'static str,
+        message: gpui_kit::SharedString,
     },
+}
+
+pub(crate) fn shortcut_message(assessment: Assessment) -> Option<gpui_kit::SharedString> {
+    let status = match assessment.registration {
+        Ok(None) => None,
+        Ok(Some(Conflict::System)) => Some(tr("系统已启用此快捷键。")),
+        Ok(Some(Conflict::Registered)) => Some(tr("此热键已被注册。")),
+        Err(error) => {
+            log::warn!("Shortcut check failed: {error}");
+            Some(tr("无法检查此热键是否被占用。"))
+        }
+    };
+    let impact = assessment.usage.map(|usage| {
+        tr(match usage {
+            Usage::Typing => "设为全局热键后，可能影响正常打字或编辑。",
+            Usage::Navigation => "此键常用于移动光标或切换焦点。",
+            Usage::ShiftKey => "按下即触发，可能影响大写输入和中英切换。",
+            Usage::Modifier => "按下即触发，可能影响其他包含此键的组合。",
+            Usage::ModifierPair => "按下组合就会触发，可能影响以它开头的其他快捷键。",
+            Usage::StartMenu => "按下即触发，可能影响开始菜单和其他 Windows 快捷键。",
+            Usage::MenuKey => "按下即触发，可能影响菜单操作或特殊字符输入。",
+            Usage::Globe => "按下即触发，可能影响输入源切换、表情或听写。",
+            Usage::CapsLockKey => "可能影响大小写或中英切换。",
+            Usage::InputSwitch => "此组合常用于切换输入语言或键盘布局。按更长的组合时也可能触发。",
+            Usage::Language => "此组合常用于切换输入法或键盘布局。",
+            Usage::Width => "部分输入法用此组合切换全角和半角。",
+            Usage::ChineseScript => "部分输入法用此组合切换简繁体，也可能影响应用内搜索。",
+            Usage::Punctuation => "部分输入法用此组合切换中英文标点。",
+            Usage::Dictation => "系统默认用此组合启动语音输入。",
+            Usage::Emoji => "系统通常用此组合打开表情面板。",
+            Usage::Copy => "可能影响其他应用中的复制操作。",
+            Usage::Paste => "可能影响其他应用中的粘贴操作。",
+            Usage::Editing => "此组合常用于文本编辑。",
+            Usage::AppCommand => "此组合常用于应用内操作，设为全局热键后可能无法使用原功能。",
+            Usage::Tabs => "可能影响浏览器或编辑器中的标签页操作。",
+            Usage::Close => "此组合常用于关闭窗口或标签页。",
+            Usage::WindowMenu => "此组合通常打开当前窗口的系统菜单。",
+            Usage::SwitchWindows => "此组合常用于切换窗口。",
+            Usage::Lock => "系统默认用此组合锁定屏幕。",
+            Usage::Clipboard => "Windows 默认用此组合打开剪贴板历史记录。",
+            Usage::Screenshot => "Windows 通常用此组合截屏或录屏。",
+            Usage::WindowsShortcut => "可能影响 Windows 的常用快捷操作。",
+            Usage::FunctionKey => "部分应用为此功能键分配了常用操作。",
+            Usage::Debugger => "F12 可能与调试器冲突。",
+            Usage::Quit => "此组合通常用于退出当前应用。",
+            Usage::Hide => "此组合通常用于隐藏应用窗口。",
+            Usage::Preferences => "此组合通常打开应用设置。",
+            Usage::FullScreen => "此组合通常用于切换全屏。",
+        })
+    });
+    match (status, impact) {
+        (None, None) => None,
+        (Some(text), None) | (None, Some(text)) => Some(text.into()),
+        (Some(status), Some(impact)) => {
+            Some(tr_format!("{status}{impact}", "{status} {impact}").into())
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -610,6 +667,12 @@ impl Panel {
         }
     }
 
+    fn recording_for(&self, request: u64) -> Option<Shortcut> {
+        self.recording()
+            .filter(|(id, _)| *id == request)
+            .map(|(_, which)| which)
+    }
+
     pub fn appearance(&self) -> Appearance {
         self.settings
             .as_ref()
@@ -699,7 +762,8 @@ impl Panel {
 
 pub enum Action {
     Navigate(Page),
-    Blur,
+    Hide,
+    WindowDeactivated(Option<u64>),
     Refresh,
     Devices(u64, Vec<AudioDevice>),
     Capture(Shortcut),
@@ -874,12 +938,9 @@ impl Lab {
         cx: &mut App,
     ) -> anyhow::Result<()> {
         let pane = &self.shell.read(cx).inputs;
-        let Some((request, which)) = pane.recording() else {
+        let Some(which) = pane.recording_for(id) else {
             return Ok(());
         };
-        if request != id {
-            return Ok(());
-        }
         let Some(sample) = sample else {
             self.cancel_capture(cx);
             return Ok(());
@@ -897,17 +958,9 @@ impl Lab {
         }
         // The hook has stopped recording. Keep the current binding installed
         // until the user decides and the worker commits the edit.
-        let message = match conflict::check(&sample) {
-            Ok(None) => {
-                self.end_capture("", cx);
-                return self.input_action(Action::Save(Edit::Hotkey(which, Some(binding))), cx);
-            }
-            Ok(Some(Conflict::System)) => tr("系统已使用此热键，可能影响原有功能。"),
-            Ok(Some(Conflict::Registered)) => tr("此热键已被注册，可能与其他功能冲突。"),
-            Err(error) => {
-                log::warn!("Shortcut check failed: {error}");
-                tr("无法检查此热键是否被占用。")
-            }
+        let Some(message) = shortcut_message(conflict::check(&sample)) else {
+            self.end_capture("", cx);
+            return self.input_action(Action::Save(Edit::Hotkey(which, Some(binding))), cx);
         };
         self.shell.update(cx, |s, cx| {
             s.inputs.capture = Some(ShortcutCapture::Review {
@@ -948,7 +1001,6 @@ impl Lab {
                 self.shell.update(cx, |s, cx| s.hide_keys(w, cx));
             })?;
         }
-        self.cancel_capture(cx);
         if self.session.stage() == Stage::Active(Source::Meter) && self.jobs.is_some() {
             self.stop(self.session.epoch(), cx)?;
         }
@@ -1072,6 +1124,7 @@ impl Lab {
         let idle = stage == Stage::Idle && !pane.blocked();
         match action {
             Navigate(page) if page != pane.page && !pane.saving() => {
+                self.cancel_capture(cx);
                 self.leave_controls(cx)?;
                 self.shell.update(cx, |s, cx| {
                     if s.inputs.page == Page::About {
@@ -1111,7 +1164,17 @@ impl Lab {
                     cx.notify();
                 })
             }
-            Blur => self.leave_controls(cx)?,
+            Hide => {
+                self.cancel_capture(cx);
+                self.leave_controls(cx)?;
+            }
+            WindowDeactivated(request) => {
+                // A queued blur must not dismiss a review or a newer recording.
+                if request.and_then(|id| pane.recording_for(id)).is_some() {
+                    self.end_capture(tr("窗口失去焦点，热键录制已取消，原设置已保留。"), cx);
+                }
+                self.leave_controls(cx)?;
+            }
             PreviewVoice if idle && pane.page == Page::Reading => self.preview_voice(cx)?,
             LoadVoices => self.load_voices(false, cx),
             RefreshVoices => self.load_voices(true, cx),
@@ -1172,7 +1235,7 @@ impl Lab {
                 self.end_capture("", cx);
                 self.input_action(next, cx)?;
             }
-            Timeout(request) if pane.recording().is_some_and(|(id, _)| id == request) => {
+            Timeout(request) if pane.recording_for(request).is_some() => {
                 self.end_capture(tr("热键录制超时，保留原设置"), cx);
             }
             Reveal(key, reply) => {
@@ -1227,6 +1290,45 @@ impl Lab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_single_review_preserves_both_probe_status_and_common_use() {
+        let message = |registration, usage| {
+            shortcut_message(Assessment {
+                registration,
+                usage,
+            })
+        };
+        assert!(message(Ok(None), None).is_none());
+        let impact = message(Ok(None), Some(Usage::Dictation)).unwrap();
+        for registration in [
+            Ok(Some(Conflict::Registered)),
+            Ok(Some(Conflict::System)),
+            Err("probe failed".into()),
+        ] {
+            let status = message(registration.clone(), None).unwrap();
+            let both = message(registration, Some(Usage::Dictation)).unwrap();
+            assert!(both.starts_with(status.as_ref()));
+            assert!(both.ends_with(impact.as_ref()));
+        }
+    }
+
+    #[test]
+    fn delayed_blur_or_timeout_only_targets_the_matching_recording() {
+        let mut panel = Panel {
+            capture: Some(ShortcutCapture::Recording(2, Shortcut::Dictation)),
+            ..Default::default()
+        };
+        assert!(panel.recording_for(1).is_none());
+        assert!(panel.recording_for(2).is_some());
+        panel.capture = Some(ShortcutCapture::Review {
+            id: 2,
+            which: Shortcut::Dictation,
+            binding: Binding::default_primary(),
+            message: "review".into(),
+        });
+        assert!(panel.recording_for(2).is_none());
+    }
 
     #[test]
     fn shortcut_review_checks_the_proposed_binding_against_each_enabled_mode() {
