@@ -87,7 +87,11 @@ pub fn default_binding() -> Binding {
 }
 
 pub fn label(config: &Binding) -> String {
-    let label = config.display_string();
+    let label = if crate::i18n::english() {
+        config.display_string()
+    } else {
+        config.display_string_with_sides("左", "右")
+    };
     #[cfg(windows)]
     if (112..=123).contains(&config.key_code) {
         return label.replace(
@@ -162,14 +166,16 @@ impl Keys {
     fn windows_press(&self, key: Key, bits: u32) -> ModifierState {
         let mut mods = ModifierState::default();
         mods.sync_from_bits(bits, None);
-        // During recording we consume the chord, including its modifiers.
-        // Those presses need not be visible to GetAsyncKeyState.
-        if let Some(id) = self.capture {
-            for (&held, &owner) in &self.held {
-                if owner == Owner::Capture(id) {
-                    mods.on_press(held);
-                }
+        // GetAsyncKeyState can omit a modifier consumed by our hook. Only
+        // restore keys owned by this capture or by the active hotkey router.
+        // Passed-through keys and old recordings must not seed another chord.
+        let owner = self.capture.map_or(Owner::Lab, Owner::Capture);
+        for (&held, &held_by) in &self.held {
+            if held_by == owner {
+                mods.on_press(held);
             }
+        }
+        if self.capture.is_some() {
             // Same-key repeats are filtered by route before updating the candidate.
             mods.opposite_side_held =
                 keys::own_modifier_bit(keys::key_code_from_key(key)) & mods.modifiers_bits() != 0;
@@ -570,7 +576,7 @@ mod tests {
             Read(ReadKind::Read)
         );
         assert_eq!(keys.route(KeyRelease(F9), &mods, true, true), Swallow);
-        crate::inputs::Edit::Hotkey(crate::inputs::Shortcut::Dictation, None)
+        crate::inputs::Edit::Hotkey(crate::inputs::Shortcut::Dictation.assign(), None)
             .apply(&mut legacy)
             .unwrap();
         update(&mut keys, &legacy, true);
@@ -643,6 +649,68 @@ mod tests {
         assert_eq!(keys.route(KeyPress(F9), &none, true, true), Pass);
         assert_eq!(keys.route(KeyRelease(F9), &none, true, true), Pass);
         assert_eq!(keys.route(KeyRelease(F8), &none, true, true), Finish);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn consumed_modifier_cannot_turn_a_chord_into_bare_f8() {
+        for key in [
+            ControlLeft,
+            ControlRight,
+            ShiftLeft,
+            ShiftRight,
+            Alt,
+            AltGr,
+            MetaLeft,
+            MetaRight,
+        ] {
+            let mut keys = Keys::default();
+            let modifier = HotkeySnapshot::from_event(key, &keys.windows_press(key, 0))
+                .unwrap()
+                .to_config();
+            let mut chord = default_binding();
+            chord.modifiers = keys::own_modifier_bit(modifier.key_code);
+            keys.apply(Control::Bind(
+                Some(default_binding()),
+                vec![(ReadKind::Read, modifier), (ReadKind::Translate, chord)],
+            ));
+            let press = |keys: &mut Keys, key| {
+                keys.route(KeyPress(key), &keys.windows_press(key, 0), true, false)
+            };
+            assert_eq!(press(&mut keys, key), Read(ReadKind::Read));
+            assert_eq!(press(&mut keys, F8), Read(ReadKind::Translate));
+            let up = ModifierState::default();
+            assert_eq!(keys.route(KeyRelease(F8), &up, true, false), Swallow);
+            assert_eq!(keys.route(KeyRelease(key), &up, true, false), Swallow);
+            assert_eq!(press(&mut keys, F8), Start);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_only_restores_modifiers_owned_by_the_current_context() {
+        let mut keys = Keys::default();
+        let up = ModifierState::default();
+        keys.held.insert(ControlLeft, Owner::Other);
+        assert!(!keys.windows_press(F8, 0).ctrl);
+        keys.held.insert(ControlLeft, Owner::Lab);
+        assert!(keys.windows_press(F8, 0).ctrl);
+        keys.apply(Control::Capture(Some(1)));
+        assert!(!keys.windows_press(F8, 0).ctrl);
+        keys.held.insert(ControlLeft, Owner::Capture(1));
+        assert!(keys.windows_press(F8, 0).ctrl);
+        keys.apply(Control::Capture(None));
+        assert!(!keys.windows_press(F8, 0).ctrl);
+        assert_eq!(
+            keys.route(KeyRelease(ControlLeft), &up, true, false),
+            Swallow
+        );
+        keys.held.insert(ControlLeft, Owner::Lab);
+        keys.apply(Control::Interrupted);
+        assert_eq!(
+            keys.route(KeyPress(F8), &keys.windows_press(F8, 0), true, false),
+            Start
+        );
     }
 
     #[test]

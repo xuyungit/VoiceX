@@ -318,14 +318,14 @@ impl Shell {
         use gpui_kit::TestSupportExt;
         let ShortcutCapture::Review {
             id,
-            which,
+            request,
             binding,
             issue,
         } = self.inputs.capture.as_ref()?
         else {
             return None;
         };
-        if *which != target {
+        if request.which() != target {
             return None;
         }
         let (title, divider) = match target {
@@ -432,7 +432,7 @@ impl Shell {
                     } else {
                         tr("录制")
                     },
-                    || Event::Inputs(Action::Capture(Shortcut::Dictation)),
+                    || Event::Inputs(Action::Capture(Shortcut::Dictation.assign())),
                 )
                 .disabled(locked && !capturing),
             )
@@ -441,7 +441,7 @@ impl Shell {
                     self.edit(
                         "reset-key",
                         tr("恢复默认"),
-                        Edit::Hotkey(Shortcut::Dictation, None),
+                        Edit::Hotkey(Shortcut::Dictation.assign(), None),
                     )
                     .ghost()
                     .disabled(locked),

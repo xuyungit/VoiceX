@@ -435,7 +435,7 @@ impl Shell {
                         } else {
                             tr("录制热键")
                         },
-                        move || Event::Inputs(Action::Capture(which)),
+                        move || Event::Inputs(Action::Capture(which.assign())),
                     )
                     .w(px(66.))
                     .flex_shrink_0()
@@ -449,7 +449,7 @@ impl Shell {
                         } else {
                             tr("恢复默认")
                         },
-                        Edit::Hotkey(which, None),
+                        Edit::Hotkey(which.assign(), None),
                     )
                     .ghost()
                     .w(reset_width)

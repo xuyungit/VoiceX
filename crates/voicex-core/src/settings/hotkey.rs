@@ -245,37 +245,44 @@ impl HotkeyConfiguration {
 
     /// Get display string
     pub fn display_string(&self) -> String {
+        self.display_string_with_sides("Left", "Right")
+    }
+
+    /// Only the main key has a fixed side, except when both sides of a
+    /// modifier are required. Ordinary chords accept either side.
+    pub fn display_string_with_sides(&self, left_label: &str, right_label: &str) -> String {
         if self.is_fn_only() {
             return "Fn".to_string();
-        }
-        if self.is_modifier_only() {
-            return self.key_name();
         }
 
         let mut parts = Vec::new();
         if self.uses_fn && self.key_code != 63 {
             parts.push("Fn".to_string());
         }
-        let mut main_key = self.key_name();
+        let mut main_key = None;
         for (bit, left, right, name) in [
             (0x1000, 59, 62, Self::ctrl_display_name()),
             (0x0800, 58, 61, Self::alt_display_name()),
             (0x0200, 56, 60, "Shift"),
             (0x0100, 55, 54, Self::meta_display_name()),
         ] {
+            let opposite = if self.key_code == left {
+                main_key = Some(format!("{left_label} {name}"));
+                Some(right_label)
+            } else if self.key_code == right {
+                main_key = Some(format!("{right_label} {name}"));
+                Some(left_label)
+            } else {
+                None
+            };
             if self.modifiers & bit != 0 {
-                let side = if self.key_code == left {
-                    main_key = format!("Left {name}");
-                    "Right "
-                } else if self.key_code == right {
-                    "Left "
-                } else {
-                    ""
-                };
-                parts.push(format!("{side}{name}"));
+                parts.push(match opposite {
+                    Some(side) => format!("{side} {name}"),
+                    None => name.to_string(),
+                });
             }
         }
-        parts.push(main_key);
+        parts.push(main_key.unwrap_or_else(|| self.key_name()));
 
         parts.join(" + ")
     }
@@ -324,14 +331,6 @@ impl HotkeyConfiguration {
             48 => "Tab".to_string(),
             53 => "Escape".to_string(),
             51 => "Delete".to_string(),
-            60 => "Right Shift".to_string(),
-            54 => format!("Right {}", Self::meta_display_name()),
-            55 => Self::meta_display_name().to_string(),
-            58 => Self::alt_display_name().to_string(),
-            61 => format!("Right {}", Self::alt_display_name()),
-            59 => Self::ctrl_display_name().to_string(),
-            62 => format!("Right {}", Self::ctrl_display_name()),
-            56 => "Shift".to_string(),
             63 => "Fn".to_string(),
             code if (65..=90).contains(&code) => {
                 // ASCII uppercase letter
@@ -399,6 +398,33 @@ mod tests {
             HotkeyConfiguration::legacy_default_primary().to_storage(),
             "49|6400|0"
         );
+    }
+
+    #[test]
+    fn only_side_specific_keys_show_a_side() {
+        for (left, right, name) in [
+            (59, 62, HotkeyConfiguration::ctrl_display_name()),
+            (58, 61, HotkeyConfiguration::alt_display_name()),
+            (56, 60, "Shift"),
+            (55, 54, HotkeyConfiguration::meta_display_name()),
+        ] {
+            for (code, en, zh) in [(left, "Left", "左"), (right, "Right", "右")] {
+                let key = HotkeyConfiguration::new(code, 0, false);
+                assert_eq!(key.display_string(), format!("{en} {name}"));
+                assert_eq!(
+                    key.display_string_with_sides("左", "右"),
+                    format!("{zh} {name}")
+                );
+            }
+        }
+        let ctrl = HotkeyConfiguration::ctrl_display_name();
+        let chord = HotkeyConfiguration::new(65, 0x1000, false);
+        assert_eq!(
+            chord.display_string_with_sides("左", "右"),
+            format!("{ctrl} + A")
+        );
+        let both = HotkeyConfiguration::new(59, 0x1000, false);
+        assert_eq!(both.display_string(), format!("Right {ctrl} + Left {ctrl}"));
     }
 
     #[test]

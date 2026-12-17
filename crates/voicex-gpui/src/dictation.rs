@@ -1221,8 +1221,14 @@ mod tests {
             })),
             Edit::ReadingLlm("openai".into()),
             Edit::ReadingEnabled(ReadKind::Summary, true),
-            Edit::Hotkey(Shortcut::Reading(ReadKind::Summary), Some(summary.clone())),
-            Edit::Hotkey(Shortcut::Reading(ReadKind::Read), Some(read.clone())),
+            Edit::Hotkey(
+                Shortcut::Reading(ReadKind::Summary).assign(),
+                Some(summary.clone()),
+            ),
+            Edit::Hotkey(
+                Shortcut::Reading(ReadKind::Read).assign(),
+                Some(read.clone()),
+            ),
             Edit::Provider(Engine::Edge),
             Edit::Voice(Engine::Edge, "synthetic-voice".into()),
             Edit::TranslateVoice("translated-voice".into()),
@@ -1235,7 +1241,7 @@ mod tests {
             Edit::Rate(Engine::Edge, 0.75),
             Edit::ReadClipboard(false),
             Edit::Captions(false),
-            Edit::Hotkey(Shortcut::Dictation, Some(chord.clone())),
+            Edit::Hotkey(Shortcut::Dictation.assign(), Some(chord.clone())),
             Edit::Asr(crate::asr::Change::Qwen(crate::asr::Qwen {
                 region: crate::asr::Region::Singapore,
                 language: "zh".into(),
@@ -1286,7 +1292,10 @@ mod tests {
             assert!(matches!(next(), Event::InputSaved(Ok(_))));
         }
         jobs.send(Job::SetInput(
-            Edit::Hotkey(Shortcut::Reading(ReadKind::Read), Some(chord.clone())),
+            Edit::Hotkey(
+                Shortcut::Reading(ReadKind::Read).assign(),
+                Some(chord.clone()),
+            ),
             None,
         ))
         .unwrap();

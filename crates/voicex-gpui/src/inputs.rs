@@ -268,6 +268,10 @@ pub enum Shortcut {
 }
 
 impl Shortcut {
+    pub fn assign(self) -> ShortcutRequest {
+        ShortcutRequest::Assign(self)
+    }
+
     pub(crate) fn default_binding(self) -> Option<Binding> {
         match self {
             Self::Dictation => Some(hotkey::default_binding()),
@@ -281,6 +285,23 @@ impl Shortcut {
         match self {
             Self::Dictation => tr("听写"),
             Self::Reading(kind) => crate::reading::kind_label(kind),
+        }
+    }
+}
+
+/// A duplicate can interrupt an explicit enable action. Carry that action
+/// through retries and reviews, without inferring it from a disabled switch.
+#[derive(Clone, Copy)]
+pub enum ShortcutRequest {
+    Assign(Shortcut),
+    EnableReading(ReadKind),
+}
+
+impl ShortcutRequest {
+    pub fn which(self) -> Shortcut {
+        match self {
+            Self::Assign(which) => which,
+            Self::EnableReading(kind) => Shortcut::Reading(kind),
         }
     }
 }
@@ -303,10 +324,10 @@ impl ShortcutIssue {
 }
 
 pub enum ShortcutCapture {
-    Recording(u64, Shortcut),
+    Recording(u64, ShortcutRequest),
     Review {
         id: u64,
-        which: Shortcut,
+        request: ShortcutRequest,
         binding: Binding,
         issue: ShortcutIssue,
     },
@@ -518,7 +539,7 @@ pub enum Edit {
     Rules(TextRules),
     Theme(Appearance),
     Language(&'static str),
-    Hotkey(Shortcut, Option<Binding>),
+    Hotkey(ShortcutRequest, Option<Binding>),
     ReadingEnabled(ReadKind, bool),
     Provider(Engine),
     Voice(Engine, String),
@@ -557,16 +578,29 @@ pub enum Edit {
     Polish(Box<crate::polish::Change>),
     DeleteCustom(String),
 }
+
+fn set_reading_enabled(settings: &mut AppSettings, kind: ReadKind, on: bool) {
+    match kind {
+        ReadKind::Read => settings.tts_enabled = on,
+        ReadKind::Translate => settings.tts_translate_enabled = on,
+        ReadKind::Summary => settings.tts_summary_enabled = on,
+    }
+}
+
 impl Edit {
     // A reset or re-enabled mode can claim a key without recording it.
-    fn shortcut_to_activate(&self, settings: &Settings) -> Option<(Shortcut, Binding)> {
+    fn shortcut_to_activate(&self, settings: &Settings) -> Option<(ShortcutRequest, Binding)> {
         match self {
-            Self::Hotkey(which, value) => {
-                Some((*which, value.clone().or_else(|| which.default_binding())?))
-            }
-            Self::ReadingEnabled(kind, true) => {
-                Some((Shortcut::Reading(*kind), settings.read.key(*kind)?.clone()))
-            }
+            Self::Hotkey(request, value) => Some((
+                *request,
+                value
+                    .clone()
+                    .or_else(|| request.which().default_binding())?,
+            )),
+            Self::ReadingEnabled(kind, true) => Some((
+                ShortcutRequest::EnableReading(*kind),
+                settings.read.key(*kind)?.clone(),
+            )),
             _ => None,
         }
     }
@@ -596,8 +630,8 @@ impl Edit {
     pub fn apply(self, settings: &mut AppSettings) -> Result<(), String> {
         if matches!(self, Self::Hotkey(..) | Self::ReadingEnabled(_, true)) {
             let current = Settings::try_from(&*settings)?;
-            if let Some((which, binding)) = self.shortcut_to_activate(&current) {
-                current.check_shortcut(which, &binding)?;
+            if let Some((request, binding)) = self.shortcut_to_activate(&current) {
+                current.check_shortcut(request.which(), &binding)?;
             }
         }
         match self {
@@ -605,17 +639,13 @@ impl Edit {
             Self::TextDays(n) => settings.text_retention_days = n,
             Self::AutoCheckUpdates(on) => settings.auto_check_updates = on,
             Self::AudioDays(n) => settings.audio_retention_days = n,
-            Self::ReadingEnabled(kind, on) => match kind {
-                ReadKind::Read => settings.tts_enabled = on,
-                ReadKind::Translate => settings.tts_translate_enabled = on,
-                ReadKind::Summary => settings.tts_summary_enabled = on,
-            },
-            Self::Hotkey(which, value) => {
+            Self::ReadingEnabled(kind, on) => set_reading_enabled(settings, kind, on),
+            Self::Hotkey(request, value) => {
                 if let Some(reason) = value.as_ref().and_then(unsupported_reason) {
                     return Err(reason.into());
                 }
                 let stored = value.map(|k| k.to_storage());
-                match which {
+                match request.which() {
                     Shortcut::Dictation => settings.hotkey_config = stored,
                     Shortcut::Reading(ReadKind::Read) => settings.tts_hotkey_config = stored,
                     Shortcut::Reading(ReadKind::Translate) => {
@@ -624,6 +654,9 @@ impl Edit {
                     Shortcut::Reading(ReadKind::Summary) => {
                         settings.tts_summary_hotkey_config = stored
                     }
+                }
+                if let ShortcutRequest::EnableReading(kind) = request {
+                    set_reading_enabled(settings, kind, true);
                 }
             }
             Self::Dictionary(words) => settings.dictionary_text = words.join("\n"),
@@ -781,15 +814,16 @@ pub struct Panel {
 impl Panel {
     pub fn recording(&self) -> Option<(u64, Shortcut)> {
         match self.capture {
-            Some(ShortcutCapture::Recording(id, which)) => Some((id, which)),
+            Some(ShortcutCapture::Recording(id, request)) => Some((id, request.which())),
             _ => None,
         }
     }
 
-    fn recording_for(&self, request: u64) -> Option<Shortcut> {
-        self.recording()
-            .filter(|(id, _)| *id == request)
-            .map(|(_, which)| which)
+    fn recording_for(&self, id: u64) -> Option<ShortcutRequest> {
+        match self.capture {
+            Some(ShortcutCapture::Recording(current, request)) if current == id => Some(request),
+            _ => None,
+        }
     }
 
     pub fn appearance(&self) -> Appearance {
@@ -889,7 +923,7 @@ pub enum Action {
     WindowDeactivated(Option<u64>),
     Refresh,
     Devices(u64, Vec<AudioDevice>),
-    Capture(Shortcut),
+    Capture(ShortcutRequest),
     ResolveShortcut(u64, Decision),
     PreviewVoice,
     LoadVoices,
@@ -1061,7 +1095,7 @@ impl Lab {
         cx: &mut App,
     ) -> anyhow::Result<()> {
         let pane = &self.shell.read(cx).inputs;
-        let Some(which) = pane.recording_for(id) else {
+        let Some(request) = pane.recording_for(id) else {
             return Ok(());
         };
         let Some(sample) = sample else {
@@ -1079,17 +1113,18 @@ impl Lab {
         };
         // The hook has stopped recording. Keep the current binding installed
         // until the user decides and the worker commits the edit.
-        let Some(issue) = settings.shortcut_issue(which, &binding, || conflict::check(&sample))
+        let Some(issue) =
+            settings.shortcut_issue(request.which(), &binding, || conflict::check(&sample))
         else {
             self.end_capture("", cx);
-            return self.input_action(Action::Save(Edit::Hotkey(which, Some(binding))), cx);
+            return self.input_action(Action::Save(Edit::Hotkey(request, Some(binding))), cx);
         };
-        self.review_shortcut(which, binding, issue, cx);
+        self.review_shortcut(request, binding, issue, cx);
         Ok(())
     }
     fn review_shortcut(
         &self,
-        which: Shortcut,
+        request: ShortcutRequest,
         binding: Binding,
         issue: ShortcutIssue,
         cx: &mut App,
@@ -1098,7 +1133,7 @@ impl Lab {
             s.inputs.next_capture += 1;
             s.inputs.capture = Some(ShortcutCapture::Review {
                 id: s.inputs.next_capture,
-                which,
+                request,
                 binding,
                 issue,
             });
@@ -1331,14 +1366,14 @@ impl Lab {
                 });
             }
             Capture(_) if pane.capture.is_some() => self.cancel_capture(cx),
-            Capture(which) if idle && pane.page.has_shortcuts() && pane.settings.is_some() => {
+            Capture(target) if idle && pane.page.has_shortcuts() && pane.settings.is_some() => {
                 if !self.ensure_hook(cx) {
                     return Ok(());
                 }
                 let request = self.shell.update(cx, |s, cx| {
                     s.inputs.next_capture += 1;
                     s.inputs.capture =
-                        Some(ShortcutCapture::Recording(s.inputs.next_capture, which));
+                        Some(ShortcutCapture::Recording(s.inputs.next_capture, target));
                     cx.notify();
                     s.inputs.next_capture
                 });
@@ -1349,7 +1384,7 @@ impl Lab {
             ResolveShortcut(request, decision) if stage == Stage::Idle && !pane.saving() => {
                 let Some(ShortcutCapture::Review {
                     id,
-                    which,
+                    request: target,
                     binding,
                     issue,
                 }) = &pane.capture
@@ -1360,8 +1395,8 @@ impl Lab {
                     return Ok(());
                 }
                 let next = match decision {
-                    Decision::Keep => Save(Edit::Hotkey(*which, Some(binding.clone()))),
-                    Decision::Retry => Capture(*which),
+                    Decision::Keep => Save(Edit::Hotkey(*target, Some(binding.clone()))),
+                    Decision::Retry => Capture(*target),
                     Decision::Cancel => {
                         self.cancel_capture(cx);
                         return Ok(());
@@ -1395,11 +1430,11 @@ impl Lab {
                     && (idle || (!pane.blocked() && matches!(edit, Edit::HudTransparent(_)))) =>
             {
                 if let Some(settings) = &pane.settings
-                    && let Some((which, binding)) = edit.shortcut_to_activate(settings)
-                    && let Err(message) = settings.check_shortcut(which, &binding)
+                    && let Some((request, binding)) = edit.shortcut_to_activate(settings)
+                    && let Err(message) = settings.check_shortcut(request.which(), &binding)
                 {
                     self.review_shortcut(
-                        which,
+                        request,
                         binding,
                         ShortcutIssue::Duplicate(message.into()),
                         cx,
@@ -1467,7 +1502,7 @@ mod tests {
     #[test]
     fn delayed_blur_or_timeout_only_targets_the_matching_recording() {
         let mut panel = Panel {
-            capture: Some(ShortcutCapture::Recording(2, Shortcut::Dictation)),
+            capture: Some(ShortcutCapture::Recording(2, Shortcut::Dictation.assign())),
             ..Default::default()
         };
         assert!(panel.recording_for(1).is_none());
@@ -1475,7 +1510,7 @@ mod tests {
         assert!(panel.blocks_session());
         panel.capture = Some(ShortcutCapture::Review {
             id: 2,
-            which: Shortcut::Dictation,
+            request: Shortcut::Dictation.assign(),
             binding: hotkey::default_binding(),
             issue: ShortcutIssue::Warning("review".into()),
         });
@@ -1557,8 +1592,8 @@ mod tests {
             ..Default::default()
         };
         for edit in [
-            Edit::Hotkey(Shortcut::Dictation, None),
-            Edit::Hotkey(Shortcut::Reading(read), None),
+            Edit::Hotkey(Shortcut::Dictation.assign(), None),
+            Edit::Hotkey(Shortcut::Reading(read).assign(), None),
             Edit::ReadingEnabled(read, true),
         ] {
             if matches!(edit, Edit::ReadingEnabled(..)) {
@@ -1566,7 +1601,8 @@ mod tests {
                 saved.hotkey_config = None;
             }
             let settings = Settings::try_from(&saved).unwrap();
-            let (which, key) = edit.shortcut_to_activate(&settings).unwrap();
+            let (request, key) = edit.shortcut_to_activate(&settings).unwrap();
+            let which = request.which();
             let message = settings.check_shortcut(which, &key).unwrap_err();
             let owner = if which == Shortcut::Dictation {
                 Shortcut::Reading(read)
@@ -1575,6 +1611,57 @@ mod tests {
             };
             assert!(message.contains(owner.name()));
             assert_eq!(edit.apply(&mut saved.clone()).unwrap_err(), message);
+        }
+    }
+
+    #[test]
+    fn replacing_a_duplicate_enables_only_the_requested_reading_mode() {
+        for kind in ReadKind::ALL {
+            let old = hotkey::default_binding();
+            let mut saved = AppSettings {
+                tts_enabled: false,
+                tts_translate_enabled: false,
+                tts_summary_enabled: false,
+                tts_hotkey_config: Some(old.to_storage()),
+                tts_translate_hotkey_config: Some(old.to_storage()),
+                tts_summary_hotkey_config: Some(old.to_storage()),
+                ..Default::default()
+            };
+            let settings = Settings::try_from(&saved).unwrap();
+            let (request, duplicate) = Edit::ReadingEnabled(kind, true)
+                .shortcut_to_activate(&settings)
+                .unwrap();
+            assert!(
+                settings
+                    .check_shortcut(request.which(), &duplicate)
+                    .is_err()
+            );
+            let panel = Panel {
+                capture: Some(ShortcutCapture::Recording(2, request)),
+                ..Default::default()
+            };
+            let retry = panel.recording_for(2).unwrap();
+            let replacement = Binding::new(65, 0x1000, false);
+            let edit = Edit::Hotkey(retry, Some(replacement.clone()));
+            // The binding may have become occupied while review was open.
+            saved.hotkey_config = Some(replacement.to_storage());
+            assert!(edit.clone().apply(&mut saved).is_err());
+            let rejected = Settings::try_from(&saved).unwrap();
+            assert!(!rejected.read.modes.enabled(kind));
+            assert_eq!(rejected.read.key(kind), Some(&old));
+
+            saved.hotkey_config = None;
+            edit.apply(&mut saved).unwrap();
+            let accepted = Settings::try_from(&saved).unwrap();
+            assert_eq!(accepted.read.key(kind), Some(&replacement));
+            for mode in ReadKind::ALL {
+                assert_eq!(accepted.read.modes.enabled(mode), mode == kind);
+            }
+            Edit::ReadingEnabled(kind, false).apply(&mut saved).unwrap();
+            Edit::Hotkey(Shortcut::Reading(kind).assign(), None)
+                .apply(&mut saved)
+                .unwrap();
+            assert!(!Settings::try_from(&saved).unwrap().read.modes.enabled(kind));
         }
     }
 

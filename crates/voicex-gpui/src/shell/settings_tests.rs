@@ -266,7 +266,7 @@ async fn shortcut_review_routes_each_choice_on_both_settings_pages(cx: &mut Test
         shell.update(cx, |s, cx| {
             s.inputs.capture = Some(ShortcutCapture::Review {
                 id: 7,
-                which,
+                request: which.assign(),
                 binding: crate::hotkey::Binding::new(72, 0x0100, false),
                 issue: ShortcutIssue::Warning(message),
             });
@@ -313,7 +313,7 @@ async fn shortcut_review_routes_each_choice_on_both_settings_pages(cx: &mut Test
             );
             s.inputs.capture = Some(ShortcutCapture::Review {
                 id: 8,
-                which,
+                request: which.assign(),
                 binding,
                 issue,
             });

@@ -873,7 +873,7 @@ mod tests {
             Some(&Binding::default_translate_selection())
         );
         let edit = crate::inputs::Edit::Hotkey(
-            crate::inputs::Shortcut::Reading(ReadKind::Summary),
+            crate::inputs::Shortcut::Reading(ReadKind::Summary).assign(),
             Some(Binding::default_translate_selection()),
         );
         s.tts_summary_enabled = true;
