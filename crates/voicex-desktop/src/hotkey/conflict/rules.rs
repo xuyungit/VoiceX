@@ -1,5 +1,6 @@
 //! Common uses of a binding, independent of what the OS can prove is registered.
 use super::{
+    super::config::HotkeyConfiguration,
     HotkeySnapshot,
     keys::{self, ALT, CTRL, META, SHIFT},
 };
@@ -23,8 +24,6 @@ pub enum Usage {
     Punctuation,
     Dictation,
     Emoji,
-    Copy,
-    Paste,
     Editing,
     AppCommand,
     Tabs,
@@ -51,6 +50,33 @@ const META_SHIFT: u32 = META | SHIFT;
 const CTRL_ALT: u32 = CTRL | ALT;
 const CTRL_META: u32 = CTRL | META;
 const ALT_META: u32 = ALT | META;
+
+fn edit_modifier(windows: bool) -> u32 {
+    if windows { CTRL } else { META }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reserved {
+    Copy,
+    Paste,
+}
+
+/// Apply the same policy to new recordings and saved bindings, even when
+/// the OS would allow the shortcut to be registered.
+pub fn reserved(binding: &HotkeyConfiguration) -> Option<Reserved> {
+    reserved_for(binding, cfg!(windows))
+}
+
+fn reserved_for(binding: &HotkeyConfiguration, windows: bool) -> Option<Reserved> {
+    if binding.uses_fn || binding.modifiers != edit_modifier(windows) {
+        return None;
+    }
+    match binding.key_code {
+        code if code == keys::key_code_from_key(Key::KeyC) => Some(Reserved::Copy),
+        code if code == keys::key_code_from_key(Key::KeyV) => Some(Reserved::Paste),
+        _ => None,
+    }
+}
 
 pub(super) fn usage(sample: &HotkeySnapshot, windows: bool) -> Option<Usage> {
     use Key::*;
@@ -106,11 +132,9 @@ pub(super) fn usage(sample: &HotkeySnapshot, windows: bool) -> Option<Usage> {
         }
     }
 
-    let edit = if windows { CTRL } else { META };
+    let edit = edit_modifier(windows);
     if modifiers == edit {
         match key {
-            KeyC => return Some(Copy),
-            KeyV => return Some(Paste),
             KeyX | KeyZ | KeyA | Backspace => return Some(Editing),
             KeyS | KeyF | KeyP | KeyN | KeyO | KeyR | KeyL | KeyK => return Some(AppCommand),
             KeyT => return Some(Tabs),
@@ -287,12 +311,31 @@ mod tests {
     }
 
     #[test]
+    fn only_exact_platform_copy_and_paste_are_reserved() {
+        for (windows, edit, other) in [(true, CTRL, META), (false, META, CTRL)] {
+            for (key, action) in [(KeyC, Reserved::Copy), (KeyV, Reserved::Paste)] {
+                let mut binding = sample(key, edit).to_config();
+                assert_eq!(reserved_for(&binding, windows), Some(action));
+                binding.uses_fn = true;
+                assert_eq!(reserved_for(&binding, windows), None);
+                for mods in [0, other, edit | SHIFT, edit | ALT, edit | other] {
+                    assert_eq!(reserved_for(&sample(key, mods).to_config(), windows), None);
+                }
+            }
+            for key in [KeyX, KeyZ, KeyA] {
+                let shortcut = sample(key, edit);
+                assert_eq!(reserved_for(&shortcut.to_config(), windows), None);
+                assert_eq!(usage(&shortcut, windows), Some(Usage::Editing));
+            }
+        }
+    }
+
+    #[test]
     fn rules_match_the_whole_chord_on_each_platform() {
         assert_eq!(usage(&sample(F8, 0), false), Some(Usage::FunctionKey));
         assert_eq!(usage(&sample(F8, 0), true), None);
         for windows in [false, true] {
             let edit = if windows { CTRL } else { META };
-            assert_eq!(usage(&sample(KeyV, edit), windows), Some(Usage::Paste));
             assert_eq!(usage(&sample(KeyA, SHIFT), windows), Some(Usage::Typing));
             assert_eq!(usage(&sample(Space, SHIFT), windows), Some(Usage::Width));
             assert_eq!(usage(&sample(KeyV, edit | ALT), windows), None);

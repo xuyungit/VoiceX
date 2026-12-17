@@ -298,41 +298,49 @@ async fn shortcut_review_routes_each_choice_on_both_settings_pages(cx: &mut Test
                 matches!(rx.try_recv(), Ok(Event::Inputs(Action::ResolveShortcut(7, d))) if d == decision)
             );
         }
-        // An exact duplicate uses the same row, without an override action.
-        shell.update(cx, |s, cx| {
-            let settings = s.inputs.settings.as_ref().unwrap();
-            let binding = settings.read.key(ReadKind::Read).unwrap().clone();
-            let issue = settings
-                .shortcut_issue(which, &binding, || panic!("duplicate probed"))
-                .unwrap();
-            assert!(!issue.can_keep());
-            assert!(
-                issue
-                    .message()
-                    .contains(crate::reading::kind_label(ReadKind::Read))
-            );
-            s.inputs.capture = Some(ShortcutCapture::Review {
-                id: 8,
-                request: which.assign(),
-                binding,
-                issue,
+        // Duplicates and protected editing shortcuts never offer an override.
+        let edit = if cfg!(windows) { 0x1000 } else { 0x0100 };
+        for reserved in [None, Some(b'C'), Some(b'V')] {
+            shell.update(cx, |s, cx| {
+                let settings = s.inputs.settings.as_ref().unwrap();
+                let binding = match reserved {
+                    Some(letter) => crate::hotkey::Binding::new(letter.into(), edit, false),
+                    None => settings.read.key(ReadKind::Read).unwrap().clone(),
+                };
+                let issue = settings
+                    .shortcut_issue(which, &binding, || panic!("blocked shortcut probed"))
+                    .unwrap();
+                assert!(!issue.can_keep());
+                if reserved.is_none() {
+                    assert!(
+                        issue
+                            .message()
+                            .contains(crate::reading::kind_label(ReadKind::Read))
+                    );
+                }
+                s.inputs.capture = Some(ShortcutCapture::Review {
+                    id: 8,
+                    request: which.assign(),
+                    binding,
+                    issue,
+                });
+                cx.notify();
             });
-            cx.notify();
-        });
-        cx.update_window(window.into(), |_, w, cx| {
-            w.render_frame(cx);
-            assert!(w.find("shortcut-message").visible());
-            assert!(w.try_find("shortcut-keep").is_none());
-        })
-        .unwrap();
-        for (button, decision) in [
-            ("shortcut-retry", Decision::Retry),
-            ("shortcut-cancel", Decision::Cancel),
-        ] {
-            click(cx, window, button);
-            assert!(
-                matches!(rx.try_recv(), Ok(Event::Inputs(Action::ResolveShortcut(8, d))) if d == decision)
-            );
+            cx.update_window(window.into(), |_, w, cx| {
+                w.render_frame(cx);
+                assert!(w.find("shortcut-message").visible());
+                assert!(w.try_find("shortcut-keep").is_none());
+            })
+            .unwrap();
+            for (button, decision) in [
+                ("shortcut-retry", Decision::Retry),
+                ("shortcut-cancel", Decision::Cancel),
+            ] {
+                click(cx, window, button);
+                assert!(
+                    matches!(rx.try_recv(), Ok(Event::Inputs(Action::ResolveShortcut(8, d))) if d == decision)
+                );
+            }
         }
     }
 }

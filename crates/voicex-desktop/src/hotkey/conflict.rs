@@ -1,8 +1,9 @@
-//! Advisory only. Event taps and keyboard hooks don't register shortcuts.
+//! Binding restrictions and advisory checks. Event taps and keyboard hooks
+//! don't register shortcuts.
 use super::keys::{self, HotkeySnapshot};
 
 mod rules;
-pub use rules::Usage;
+pub use rules::{Reserved, Usage, reserved};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Conflict {

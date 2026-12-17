@@ -23,7 +23,7 @@ use voicex_core::{
     dictation::{Source, Stage},
     settings::{AppSettings, ReplacementRule},
 };
-use voicex_desktop::hotkey::conflict::{self, Assessment, Conflict, Usage};
+use voicex_desktop::hotkey::conflict::{self, Assessment, Conflict, Reserved, Usage};
 
 /// Blank edits retain the saved interval. Use the production input range.
 pub fn double_tap_ms(raw: &str, saved: u32) -> u32 {
@@ -236,13 +236,14 @@ impl TryFrom<&AppSettings> for Settings {
         })
     }
 }
-// Only an absent setting gets a default. Keep an unreadable legacy value
-// in the database and leave that one shortcut inactive until re-recorded.
+// Keep invalid or reserved legacy values in storage, but never install them
+// or silently replace them with a default.
 pub(crate) fn stored_binding(raw: &Option<String>, default: Option<Binding>) -> Option<Binding> {
     match raw {
-        Some(value) => Binding::from_storage(value).filter(|k| unsupported_reason(k).is_none()),
+        Some(value) => Binding::from_storage(value),
         None => default,
     }
+    .filter(|k| unsupported_reason(k).is_none() && conflict::reserved(k).is_none())
 }
 pub(crate) fn unsupported_reason(cfg: &Binding) -> Option<&'static str> {
     #[cfg(target_os = "macos")]
@@ -307,7 +308,7 @@ impl ShortcutRequest {
 }
 
 pub enum ShortcutIssue {
-    Duplicate(gpui_kit::SharedString),
+    Blocked(gpui_kit::SharedString),
     Warning(gpui_kit::SharedString),
 }
 
@@ -318,7 +319,7 @@ impl ShortcutIssue {
 
     pub fn message(&self) -> gpui_kit::SharedString {
         match self {
-            Self::Duplicate(text) | Self::Warning(text) => text.clone(),
+            Self::Blocked(text) | Self::Warning(text) => text.clone(),
         }
     }
 }
@@ -367,8 +368,6 @@ pub(crate) fn shortcut_message(
             Usage::Punctuation => "部分输入法用此组合切换中英文标点。",
             Usage::Dictation => "此组合通常用于启动系统听写或语音输入。",
             Usage::Emoji => "系统通常用此组合打开表情面板。",
-            Usage::Copy => "可能影响其他应用中的复制操作。",
-            Usage::Paste => "可能影响其他应用中的粘贴操作。",
             Usage::Editing => "此组合常用于文本编辑。",
             Usage::AppCommand => "此组合常用于应用内操作，设为全局热键后可能无法使用原功能。",
             Usage::Tabs => "可能影响浏览器或编辑器中的标签页操作。",
@@ -439,6 +438,13 @@ impl Settings {
     }
 
     fn check_shortcut(&self, which: Shortcut, binding: &Binding) -> Result<(), String> {
+        if let Some(action) = conflict::reserved(binding) {
+            return Err(tr(match action {
+                Reserved::Copy => "此快捷键用于复制。为避免影响正常使用，请选择其他快捷键。",
+                Reserved::Paste => "此快捷键用于粘贴。为避免影响正常使用，请选择其他快捷键。",
+            })
+            .into());
+        }
         if let Some((other, _)) = self
             .other_shortcuts(which)
             .find(|(_, key)| hotkey::bindings_overlap(binding, key))
@@ -459,7 +465,7 @@ impl Settings {
         probe: impl FnOnce() -> Assessment,
     ) -> Option<ShortcutIssue> {
         if let Err(message) = self.check_shortcut(which, binding) {
-            return Some(ShortcutIssue::Duplicate(message.into()));
+            return Some(ShortcutIssue::Blocked(message.into()));
         }
         shortcut_message(probe(), self.prefix_warning(which, binding)).map(ShortcutIssue::Warning)
     }
@@ -1436,7 +1442,7 @@ impl Lab {
                     self.review_shortcut(
                         request,
                         binding,
-                        ShortcutIssue::Duplicate(message.into()),
+                        ShortcutIssue::Blocked(message.into()),
                         cx,
                     );
                     return Ok(());
@@ -1472,6 +1478,57 @@ impl Lab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_and_paste_cannot_be_installed_or_saved_for_any_action() {
+        let edit = if cfg!(windows) { 0x1000 } else { 0x0100 };
+        for letter in [b'C', b'V'] {
+            let key = Binding::new(letter.into(), edit, false);
+            let raw = Some(key.to_storage());
+            let mut saved = AppSettings {
+                hotkey_config: raw.clone(),
+                tts_hotkey_config: raw.clone(),
+                tts_translate_hotkey_config: raw.clone(),
+                tts_summary_hotkey_config: raw.clone(),
+                tts_enabled: false,
+                ..Default::default()
+            };
+            Edit::ReadingEnabled(ReadKind::Read, true)
+                .apply(&mut saved)
+                .unwrap();
+            let settings = Settings::try_from(&saved).unwrap();
+            assert!(settings.binding.is_none());
+            assert!(
+                ReadKind::ALL
+                    .into_iter()
+                    .all(|kind| settings.read.key(kind).is_none())
+            );
+            assert_eq!(saved.hotkey_config, raw);
+            assert_eq!(saved.tts_hotkey_config, raw);
+
+            let mut current = AppSettings::default();
+            let settings = Settings::try_from(&current).unwrap();
+            for which in
+                std::iter::once(Shortcut::Dictation).chain(ReadKind::ALL.map(Shortcut::Reading))
+            {
+                let issue = settings
+                    .shortcut_issue(which, &key, || panic!("reserved shortcut probed"))
+                    .unwrap();
+                assert!(!issue.can_keep());
+                let error = Edit::Hotkey(which.assign(), Some(key.clone()))
+                    .apply(&mut current)
+                    .unwrap_err();
+                assert_eq!(issue.message().as_ref(), error);
+            }
+            for extra in [0x0200, 0x0800] {
+                let allowed = Binding::new(letter.into(), edit | extra, false);
+                Edit::Hotkey(Shortcut::Dictation.assign(), Some(allowed.clone()))
+                    .apply(&mut current)
+                    .unwrap();
+                assert_eq!(Settings::try_from(&current).unwrap().binding, Some(allowed));
+            }
+        }
+    }
 
     #[test]
     fn a_single_review_preserves_both_probe_status_and_common_use() {
