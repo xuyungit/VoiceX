@@ -250,7 +250,7 @@ Choose an engine and model and adjust its parameters on the **ASR** page; each p
 | Fun-ASR Realtime | Cloud realtime | Alibaba Cloud Model Studio; low latency; some models use the dictionary as context |
 | Qwen (Model Studio ASR) | Cloud realtime streaming (default) / after recording | Qwen Audio requires a Model Studio workspace ID or a full workspace endpoint. It supports hotword weights and realtime context. Post-recording refinement defaults to off. Batch and realtime with refinement are limited to 5 minutes per recording |
 | Google Gemini | Cloud realtime / after recording (default) | Both dedicated realtime transcription models support recordings up to 10 minutes. `gemini-3.8-live` and `gemini-4-live` may return text only after recording and incur audio output charges. 4 Live missed words at the end in testing |
-| Cohere | After recording | Requires a language and offers an Arabic preset |
+| Cohere | After recording | 14 selectable languages, with auto-detection on Transcribe 2 / Nano |
 | Soniox | Cloud realtime | Supports hot words and language hints |
 | StepAudio (StepFun) | After recording | Recordings up to 30 minutes |
 | Xiaomi MiMo | After recording | Detects the language by default. You can also choose Chinese or English |

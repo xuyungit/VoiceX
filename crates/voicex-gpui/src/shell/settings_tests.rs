@@ -398,6 +398,42 @@ async fn funasr_region_change_never_reuses_another_regions_key(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+async fn cohere_language_picker_saves_the_language_code(cx: &mut TestAppContext) {
+    let mut settings = AppSettings {
+        asr_provider_type: "cohere".into(),
+        cohere_api_key: "fixture-key".into(),
+        cohere_model: "cohere-transcribe-2.0-nano".into(),
+        cohere_language: "zh".into(),
+        ..Default::default()
+    };
+    let (handle, _, rx) = mount(cx, Page::Recognition, &settings);
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("cohere_language").label(), Some("中文"));
+        w.click("cohere_language", cx);
+        w.render_frame(cx);
+        w.press("down", cx);
+        w.render_frame(cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let Event::Inputs(Action::SaveForm(Edit::Asr(crate::asr::Change::Provider(profile)), ..)) =
+        rx.try_recv().unwrap()
+    else {
+        panic!("expected a Cohere language change");
+    };
+    profile.apply(&mut settings).unwrap();
+    assert_eq!(settings.cohere_language, "auto");
+    assert_eq!(settings.cohere_api_key, "fixture-key");
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("cohere_language").label(), Some("自动检测"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 async fn asr_credentials_can_be_copied_without_submitting_a_new_key(cx: &mut TestAppContext) {
     let settings = AppSettings {
         asr_provider_type: "tencent".into(),

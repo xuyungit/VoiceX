@@ -71,25 +71,34 @@ impl Fields {
                     secrets.insert(f.id, key);
                     editor
                 }
-                k if k == Kind::Text || editable(engine, f.id, k) => cx.new(|cx| {
-                    let state = InputState::new(w, cx).default_value(profile.values[f.id].clone());
-                    match f.id {
-                        "soniox_max_endpoint_delay_ms" => state
-                            .placeholder(tr("服务默认值"))
-                            .min(500.)
-                            .max(3000.)
-                            .step(100.),
-                        "google_stt_phrase_boost" => state.min(0.).max(20.).step(1.),
-                        "coli_asr_interval_ms" => state.min(200.).max(5000.).step(100.),
-                        "google_stt_language_code" => state.placeholder("cmn-Hans-CN, en-US"),
-                        "google_stt_project_id" => state.placeholder(tr("例如 my-project-123456")),
-                        "elevenlabs_language" => state.placeholder(tr("留空表示 auto")),
-                        "cohere_language" => state.placeholder("zh"),
-                        "funasr_language" => state.placeholder(tr("留空自动检测")),
-                        "openai_asr_language" | "soniox_language" => state.placeholder("zh, en"),
-                        _ => state,
-                    }
-                }),
+                k if matches!(k, Kind::Text | Kind::CohereLanguage)
+                    || editable(engine, f.id, k) =>
+                {
+                    cx.new(|cx| {
+                        let state =
+                            InputState::new(w, cx).default_value(profile.values[f.id].clone());
+                        match f.id {
+                            "soniox_max_endpoint_delay_ms" => state
+                                .placeholder(tr("服务默认值"))
+                                .min(500.)
+                                .max(3000.)
+                                .step(100.),
+                            "google_stt_phrase_boost" => state.min(0.).max(20.).step(1.),
+                            "coli_asr_interval_ms" => state.min(200.).max(5000.).step(100.),
+                            "google_stt_language_code" => state.placeholder("cmn-Hans-CN, en-US"),
+                            "google_stt_project_id" => {
+                                state.placeholder(tr("例如 my-project-123456"))
+                            }
+                            "elevenlabs_language" => state.placeholder(tr("留空表示 auto")),
+                            "cohere_language" => state.placeholder("zh"),
+                            "funasr_language" => state.placeholder(tr("留空自动检测")),
+                            "openai_asr_language" | "soniox_language" => {
+                                state.placeholder("zh, en")
+                            }
+                            _ => state,
+                        }
+                    })
+                }
                 _ => continue,
             };
             cx.subscribe_in(&field, w, move |s, i, event: &InputEvent, _, cx| {
@@ -108,7 +117,7 @@ impl Fields {
                     if matches!(f.id, "coli_command_path" | "coli_sensevoice_model_path") {
                         form.check_coli_draft(true, cx);
                     }
-                    if matches!(f.kind, Kind::Model(..)) {
+                    if matches!(f.kind, Kind::Model(..) | Kind::CohereLanguage) {
                         form.other
                             .as_mut()
                             .unwrap()
@@ -287,7 +296,14 @@ impl Fields {
                 "openai_asr_model" | "gemini_model" => tr("Batch 转写模型"),
                 _ => tr(f.title),
             };
-            let row = setting(cx, title, tr(f.help), index > 0);
+            let custom_cohere_language =
+                f.kind == Kind::CohereLanguage && p.choices(f.kind).is_empty();
+            let help = if custom_cohere_language {
+                tr("填写服务支持的语言代码，例如 zh 或 en。")
+            } else {
+                tr(f.help)
+            };
+            let row = setting(cx, title, help, index > 0);
             let row =
                 match f.kind {
                     Kind::Prompt => row.flex_col().items_start().gap_2().child(
@@ -343,7 +359,7 @@ impl Fields {
                             cx,
                         ))
                     }
-                    Kind::Text => row.child(
+                    _ if f.kind == Kind::Text || custom_cohere_language => row.child(
                         div()
                             .w(px(FIELD_WIDTH))
                             .child(input(&self.fields[id]).disabled(locked)),
@@ -367,7 +383,16 @@ impl Fields {
                         let current = &p.values[id];
                         let mut options = p.choices(f.kind);
                         if !options.iter().any(|(_, v)| v == current) {
-                            options.push((current.clone(), current.clone()));
+                            let label = if f.kind == Kind::CohereLanguage {
+                                tr_format!(
+                                    "{}（当前模型不支持）",
+                                    "{} (unsupported by this model)",
+                                    current
+                                )
+                            } else {
+                                current.clone()
+                            };
+                            options.push((label, current.clone()));
                         }
                         row.child(selection(
                             id,

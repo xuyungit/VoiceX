@@ -43,6 +43,35 @@ const LOCAL_LANGUAGES: &[(&str, &str)] = &[
 const AUTO: (&str, &str) = ("auto", "自动检测");
 const ZH: (&str, &str) = ("zh", "中文");
 const EN: (&str, &str) = ("en", "英文");
+const AR: (&str, &str) = ("ar", "阿拉伯语");
+// https://docs.cohere.com/v2/docs/transcribe
+const COHERE_LANGUAGES: &[(&str, &str)] = &[
+    AUTO,
+    ZH,
+    EN,
+    ("ja", "日语"),
+    ("ko", "韩语"),
+    ("vi", "越南语"),
+    ("fr", "法语"),
+    ("de", "德语"),
+    ("it", "意大利语"),
+    ("es", "西班牙语"),
+    ("pt", "葡萄牙语"),
+    ("el", "希腊语"),
+    ("nl", "荷兰语"),
+    ("pl", "波兰语"),
+    AR,
+];
+
+fn cohere_languages(model: &str) -> Option<&'static [(&'static str, &'static str)]> {
+    match model.trim() {
+        "cohere-transcribe-2.0" | "cohere-transcribe-2.0-nano" => Some(COHERE_LANGUAGES),
+        "cohere-transcribe-03-2026" => Some(&COHERE_LANGUAGES[1..]),
+        "cohere-transcribe-arabic-07-2026" => Some(&[AR, EN]),
+        _ => None,
+    }
+}
+
 const COLI_MODES: &[(&str, &str)] = &[("true", MODES[0].1), ("false", MODES[1].1)];
 const MODES: &[(&str, &str)] = &[
     ("realtime", "Realtime 实时流式"),
@@ -60,6 +89,7 @@ pub enum Kind {
     Refine,
     Model(&'static str, &'static str),
     List(&'static [(&'static str, &'static str)]),
+    CohereLanguage,
 }
 pub struct Field {
     pub id: &'static str,
@@ -383,7 +413,12 @@ impl Engine {
             Self::Cohere => &[
                 key!(cohere_api_key),
                 model!(cohere_model, "模型", "cohere", "batch"),
-                language!(cohere_language),
+                field!(
+                    cohere_language,
+                    "语言提示",
+                    CohereLanguage,
+                    "选择模型支持的语言。已知语种的短句建议指定语言。"
+                ),
             ],
             Self::Step => &[
                 key!(stepaudio_api_key),
@@ -564,6 +599,7 @@ impl Profile {
             Kind::Mode => MODES,
             Kind::Refine => &[("off", "关闭"), ("batch_refine", "录后再做 Batch 精修")],
             Kind::List(items) => items,
+            Kind::CohereLanguage => cohere_languages(&self.values["cohere_model"]).unwrap_or(&[]),
             Kind::Model("transcribe-local", _) => {
                 return transcribe_models::catalog()
                     .models
@@ -659,6 +695,13 @@ impl Profile {
             return Err(tr("服务地址已更改，请重新输入对应的密钥。").into());
         }
         match self.engine {
+            Engine::Cohere
+                if cohere_languages(&next.cohere_model).is_some_and(|languages| {
+                    !languages.iter().any(|(id, _)| *id == next.cohere_language)
+                }) =>
+            {
+                return Err(tr("请为所选 Cohere 模型选择支持的语言。").into());
+            }
             Engine::Google if !(0.0..=20.0).contains(&next.google_stt_phrase_boost) => {
                 return Err(tr("热词权重需在 0 到 20 之间").into());
             }
@@ -734,6 +777,49 @@ mod tests {
             p.values.insert("tencent_asr_app_id", "1000".into());
         }
         p
+    }
+
+    #[test]
+    fn cohere_language_choices_follow_the_selected_model() {
+        let mut settings = AppSettings::default();
+        let mut profile = configured(Engine::Cohere, &settings);
+        for model in ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"] {
+            profile.choose("cohere_model", model.into());
+            let choices = profile.choices(Kind::CohereLanguage);
+            assert_eq!(choices.len(), 15);
+            assert_eq!(choices[0].1, "auto");
+            profile.choose("cohere_language", "auto".into());
+            profile.clone().apply(&mut settings).unwrap();
+            assert_eq!(AsrConfig::from(&settings).cohere_language, "auto");
+        }
+
+        profile.choose("cohere_model", "cohere-transcribe-03-2026".into());
+        let choices = profile.choices(Kind::CohereLanguage);
+        assert_eq!(choices.len(), 14);
+        assert!(!choices.iter().any(|(_, id)| id == "auto"));
+        assert!(profile.clone().apply(&mut settings).is_err());
+        assert_eq!(settings.cohere_model, "cohere-transcribe-2.0-nano");
+        profile.choose("cohere_language", "zh".into());
+        profile.clone().apply(&mut settings).unwrap();
+
+        profile.choose("cohere_model", "cohere-transcribe-arabic-07-2026".into());
+        let choices = profile.choices(Kind::CohereLanguage);
+        assert_eq!(
+            choices
+                .iter()
+                .map(|(_, id)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["ar", "en"]
+        );
+        assert!(profile.clone().apply(&mut settings).is_err());
+        profile.choose("cohere_language", "ar".into());
+        profile.clone().apply(&mut settings).unwrap();
+
+        profile.choose("cohere_model", "custom-model".into());
+        assert!(profile.choices(Kind::CohereLanguage).is_empty());
+        profile.choose("cohere_language", "fi".into());
+        profile.apply(&mut settings).unwrap();
+        assert_eq!(settings.cohere_language, "fi");
     }
 
     #[test]
