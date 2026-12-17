@@ -11,6 +11,7 @@ mod volcengine;
 use asr::providers::Engine;
 use gpui_kit::{
     Entity, Task,
+    component::IconName,
     component::input::{InputEvent, InputState},
 };
 
@@ -30,6 +31,7 @@ pub(crate) struct Form {
     result: Option<probe::ResultView>,
     playback: crate::tts::SessionSlot,
     audio_error: Option<String>,
+    advanced: bool,
     options: asr::Options,
     silence: Entity<InputState>,
     vocabulary: Entity<InputState>,
@@ -91,6 +93,7 @@ impl Form {
             save: Default::default(),
             playback: Default::default(),
             audio_error: None,
+            advanced: false,
             options: p.options.clone(),
             silence: cx
                 .new(|cx| InputState::new(w, cx).default_value(p.options.silence.to_string())),
@@ -146,7 +149,10 @@ impl Form {
     }
     pub(super) fn saved(&mut self, p: &Preferences, w: &mut Window, cx: &mut Context<Shell>) {
         match self.service {
-            Service::Qwen => self.key.reset(p.has_key, w, cx),
+            Service::Qwen => {
+                self.options.silence = p.options.silence;
+                self.key.reset(p.has_key, w, cx);
+            }
             Service::Volcengine => self.volc.clear_keys(&p.volc, w, cx),
             Service::Provider(_) => self.other.as_mut().unwrap().saved(p, w, cx),
             Service::Local => {}
@@ -166,8 +172,11 @@ impl Form {
     fn draft(&self, cx: &App) -> asr::Qwen {
         let mut options = self.options.clone();
         options.vocabulary = self.vocabulary.read(cx).value().to_string();
-        if self.mode != Mode::Batch && asr::inference(&options.model) {
-            options.silence = self.silence.read(cx).value().trim().parse().unwrap_or(0);
+        let silence = self.silence.read(cx).value().trim().parse().unwrap_or(0);
+        if (200..=6000).contains(&silence)
+            || (self.mode != Mode::Batch && asr::inference(&options.model))
+        {
+            options.silence = silence;
         }
         asr::Qwen {
             key: String::new(),
@@ -306,16 +315,15 @@ impl Form {
             "asr-mode",
             locked,
             [
-                (tr("Realtime 实时流式").into(), false),
-                (tr("Batch 整段上传").into(), true),
+                (tr("实时识别").into(), Mode::Realtime),
+                (tr("实时识别 + 录后精修").into(), Mode::Refine),
+                (tr("录完识别").into(), Mode::Batch),
             ],
-            self.mode == Mode::Batch,
-            |s, batch, _, _| {
-                if let Some(f) = &mut s.asr_form
-                    && batch != (f.mode == Mode::Batch)
-                {
+            self.mode,
+            |s, mode, _, _| {
+                if let Some(f) = &mut s.asr_form {
                     f.invalidate();
-                    f.mode = if batch { Mode::Batch } else { Mode::Realtime };
+                    f.mode = mode;
                 }
             },
             cx,
@@ -324,7 +332,7 @@ impl Form {
             setting(
                 cx,
                 tr("识别模式"),
-                tr("实时模式边录音边出字。批处理在录音结束后发送整段音频转写。"),
+                tr("实时识别边录音边出字。录后精修会在停止后再次转写整段音频，增加等待时间，失败时保留实时稿。录完识别在停止后一次性转写。"),
                 false,
             )
             .child(mode),
@@ -359,38 +367,6 @@ impl Form {
                 )
                 .child(realtime),
             );
-            if asr::message(&self.options.model) {
-                body = body.child(toggle(
-                    cx,
-                    tr("Message 原生润色"),
-                    tr("整理语气词、重复和改口。若只想使用原生润色，请关闭 AI 纠错和录后精修。"),
-                    self.options.native_polish,
-                    locked,
-                    |o, v| o.options.native_polish = v,
-                ));
-            }
-            let refine = selection(
-                "asr-refine",
-                locked,
-                [(tr("关闭").into(), false), (tr("批量精修").into(), true)],
-                self.mode == Mode::Refine,
-                |s, on, _, _| {
-                    if let Some(f) = &mut s.asr_form {
-                        f.invalidate();
-                        f.mode = if on { Mode::Refine } else { Mode::Realtime };
-                    }
-                },
-                cx,
-            );
-            body = body.child(
-                setting(
-                    cx,
-                    tr("录后精修"),
-                    tr("录音结束后再提交整段音频转写一次，会增加等待时间。精修失败时保留已有实时稿。"),
-                    true,
-                )
-                .child(refine),
-            );
         }
         if self.mode != Mode::Realtime {
             let batch = selection(
@@ -409,12 +385,26 @@ impl Form {
             body = body.child(
                 setting(
                     cx,
-                    tr("Batch 模型"),
+                    tr(if self.mode == Mode::Refine {
+                        "录后精修模型"
+                    } else {
+                        "批处理模型"
+                    }),
                     tr("用于整段录音识别或录后精修。列表只显示支持批量转写的模型。"),
                     true,
                 )
                 .child(batch),
             );
+        }
+        if self.mode != Mode::Batch && asr::message(&self.options.model) {
+            body = body.child(toggle(
+                cx,
+                tr("Message 原生润色"),
+                tr("整理语气词、重复和改口。若只想使用原生润色，请选择实时识别并关闭 AI 纠错。"),
+                self.options.native_polish,
+                locked,
+                |o, v| o.options.native_polish = v,
+            ));
         }
         body
     }
@@ -430,10 +420,10 @@ impl Form {
             |s, region, w, cx| s.switch_asr(AsrSwitch::Region(region), w, cx),
             cx,
         );
-        let field = |state: &Entity<InputState>| {
+        let field = |id: &'static str, state: &Entity<InputState>| {
             div()
                 .w(px(FIELD_WIDTH))
-                .child(input(state).disabled(locked))
+                .child(input(state).id(id).disabled(locked))
         };
         let mut body = self
             .models(locked, cx)
@@ -455,7 +445,7 @@ impl Form {
                     tr("从百炼控制台复制当前地域的业务空间 ID。"),
                     true,
                 )
-                .child(field(&self.workspace)),
+                .child(field("qwen-workspace", &self.workspace)),
             );
         }
         body = body.child(
@@ -475,40 +465,52 @@ impl Form {
         if let Err(error) = q.validate_endpoints() {
             body = body.child(hint(cx, error).text_color(cx.theme().warning).pb_1());
         }
-        body = body.child(section(cx, tr("识别选项"), true));
-        if q.needs_space() {
-            let badge = |title: &'static str| {
-                div()
-                    .text_size(px(12.))
-                    .rounded_xs()
-                    .px_2()
-                    .py_1()
-                    .text_color(cx.theme().success)
-                    .bg(cx.theme().success.opacity(0.1))
-                    .child(title)
-            };
-            body = body.child(
-                setting(
-                    cx,
-                    tr("Qwen-Audio 3.x 能力"),
-                    tr("用户词典可作为即时热词发送。实时识别还可使用最近的听写记录。"),
-                    false,
-                )
+        body = body.child(
+            div()
+                .border_t_1()
+                .border_color(cx.theme().sidebar_border)
                 .child(
-                    line()
-                        .child(badge(tr("即时热词")))
-                        .when(q.audio_realtime(), |d| d.child(badge(tr("上下文增强")))),
+                    Button::new("asr-advanced")
+                        .w_full()
+                        .ghost()
+                        .disabled(locked)
+                        .accessibility_label(tr("高级设置"))
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.flush_form(cx);
+                            if let Some(f) = &mut s.asr_form {
+                                f.advanced = !f.advanced;
+                            }
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Icon::new(if self.advanced {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    })
+                                    .xsmall(),
+                                )
+                                .child(tr("高级设置")),
+                        ),
                 ),
-            );
+        );
+        if !self.advanced {
+            return group(tr("千问语音识别配置"), body);
         }
         body = body.child(
             setting(
                 cx,
                 tr("语言提示"),
                 tr("留空自动检测。可填写语言代码，例如 zh、en，多种语言用英文逗号分隔。"),
-                q.needs_space(),
+                true,
             )
-            .child(field(&self.language)),
+            .child(field("qwen-language", &self.language)),
         );
         if q.audio_realtime() {
             body = body.child(toggle(
@@ -543,9 +545,32 @@ impl Form {
                 },
                 cx,
             );
-            body=body.child(setting(cx,tr("即时热词权重"),tr("建议从 4 开始。50 为超级热词，召回更强，也更容易误插入，最多发送 50 个。"),true).child(weight))
-                .child(setting(cx,tr("预编译热词表 ID"),tr("可选，填写阿里云 Vocabulary API 创建的列表 ID。用户词典非空时优先使用即时热词。"),true).child(field(&self.vocabulary)))
-                .when(o.dictionary&&has_words&&!o.vocabulary.trim().is_empty(),|d|d.child(hint(cx,tr("用户词典非空，将使用即时热词，预编译热词表 ID 不生效。")).text_color(cx.theme().warning).pb_1()));
+            body = body
+                .child(
+                    setting(
+                        cx,
+                        tr("即时热词权重"),
+                        tr("建议从 4 开始。50 为超级热词，召回更强，也更容易误插入，最多发送 50 个。"),
+                        true,
+                    )
+                    .child(weight),
+                )
+                .child(
+                    setting(
+                        cx,
+                        tr("预编译热词表 ID"),
+                        tr("可选，填写阿里云 Vocabulary API 创建的列表 ID。用户词典非空时优先使用即时热词。"),
+                        true,
+                    )
+                    .child(field("qwen-vocabulary", &self.vocabulary)),
+                )
+                .when(o.dictionary && has_words && !o.vocabulary.trim().is_empty(), |d| {
+                    d.child(
+                        hint(cx, tr("用户词典非空，将使用即时热词，预编译热词表 ID 不生效。"))
+                            .text_color(cx.theme().warning)
+                            .pb_1(),
+                    )
+                });
         }
         if q.audio_realtime() {
             if !asr::message(&o.model) {
@@ -566,7 +591,7 @@ impl Form {
                         tr("范围 200 到 6000 毫秒，默认 1300。调小出句更快，长停顿也更容易被切开。"),
                         true,
                     )
-                    .child(field(&self.silence)),
+                    .child(field("qwen-silence", &self.silence)),
                 )
                 .child(toggle(
                     cx,
@@ -759,8 +784,156 @@ impl Shell {
 mod tests {
     use super::*;
     use crate::inputs::{Action, Edit, Settings};
-    use gpui_kit::{AppContext, TestAppContext, test::TestWindowExt};
+    use gpui_kit::{AppContext, TestAppContext, size, test::TestWindowExt};
     use voicex_core::settings::AppSettings;
+
+    #[gpui_kit::test]
+    async fn qwen_mode_switches_preserve_models_and_advanced_settings(cx: &mut TestAppContext) {
+        use super::super::settings_tests::{click, mount};
+
+        let mut settings = AppSettings {
+            asr_provider_type: "qwen".into(),
+            qwen_asr_model: "qwen-audio-3.1-asr-flash-message".into(),
+            qwen_asr_batch_model: "qwen3-asr-flash".into(),
+            qwen_asr_api_key: "fixture-key".into(),
+            qwen_asr_workspace_id: "fixture-space".into(),
+            qwen_asr_language: "zh, en".into(),
+            qwen_asr_vocabulary_id: "fixture-vocabulary".into(),
+            qwen_asr_hotword_weight: 5,
+            qwen_asr_native_polish: true,
+            qwen_asr_max_sentence_silence_ms: 1700,
+            qwen_asr_heartbeat: true,
+            enable_asr_context: true,
+            ..Default::default()
+        };
+        let (handle, shell, rx) = mount(cx, Page::Recognition, &settings);
+        cx.simulate_window_resize(handle.into(), size(px(940.), px(1800.)));
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("asr-region").is_some());
+            assert!(w.try_find("qwen-workspace").is_some());
+            assert!(w.try_find("asr-realtime-model").is_some());
+            assert!(w.try_find("asr-batch-model").is_none());
+            assert!(w.try_find("qwen-language").is_none());
+            assert!(w.try_find("asr-weight").is_none());
+            assert!(w.try_find("qwen-silence").is_none());
+        })
+        .unwrap();
+        click(cx, handle, "asr-advanced");
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            for id in [
+                "qwen-language",
+                "qwen-vocabulary",
+                "asr-weight",
+                "qwen-silence",
+            ] {
+                assert!(w.try_find(id).is_some(), "{id}");
+            }
+            w.click("qwen-silence", cx);
+            w.press("secondary-a", cx);
+            w.input("1800", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(rx.is_empty());
+        click(cx, handle, "asr-advanced");
+        let Event::Inputs(Action::SaveForm(Edit::Asr(asr::Change::Qwen(change)), generation, _)) =
+            rx.try_recv().unwrap()
+        else {
+            panic!("expected the advanced edit to be saved on collapse");
+        };
+        asr::select(&mut settings, Some(change)).unwrap();
+        assert_eq!(settings.qwen_asr_max_sentence_silence_ms, 1800);
+        cx.update_window(handle.into(), |_, w, cx| {
+            shell.update(cx, |s, cx| {
+                s.form_saved(
+                    Page::Recognition,
+                    generation,
+                    Ok(Settings::try_from(&settings).unwrap()),
+                    w,
+                    cx,
+                );
+            });
+            w.render_frame(cx);
+            assert!(w.try_find("qwen-silence").is_none());
+        })
+        .unwrap();
+        click(cx, handle, "asr-advanced");
+        assert!(rx.is_empty());
+
+        for (index, mode) in [
+            (1usize, Mode::Refine),
+            (2, Mode::Batch),
+            (0, Mode::Realtime),
+        ] {
+            cx.update_window(handle.into(), |_, w, cx| {
+                w.render_frame(cx);
+                w.click("asr-mode", cx);
+                w.render_frame(cx);
+                w.within("popup-menu").click(index, cx);
+                w.render_frame(cx);
+                if mode != Mode::Batch {
+                    assert_eq!(
+                        w.find("asr-realtime-model").label(),
+                        Some(settings.qwen_asr_model.as_str())
+                    );
+                    assert!(w.try_find("qwen-workspace").is_some());
+                    assert!(w.try_find("qwen-silence").is_some());
+                } else {
+                    assert!(w.try_find("asr-realtime-model").is_none());
+                    assert!(w.try_find("qwen-workspace").is_none());
+                    assert!(w.try_find("qwen-silence").is_none());
+                }
+                if mode != Mode::Realtime {
+                    assert_eq!(
+                        w.find("asr-batch-model").label(),
+                        Some(settings.qwen_asr_batch_model.as_str())
+                    );
+                } else {
+                    assert!(w.try_find("asr-batch-model").is_none());
+                }
+            })
+            .unwrap();
+            cx.run_until_parked();
+            let Event::Inputs(Action::SaveForm(
+                Edit::Asr(asr::Change::Qwen(change)),
+                generation,
+                _,
+            )) = rx.try_recv().unwrap()
+            else {
+                panic!("expected a mode change");
+            };
+            assert_eq!(change.mode, mode);
+            asr::select(&mut settings, Some(change)).unwrap();
+            assert_eq!(Preferences::from(&settings).mode, mode);
+            assert_eq!(settings.qwen_asr_model, "qwen-audio-3.1-asr-flash-message");
+            assert_eq!(settings.qwen_asr_batch_model, "qwen3-asr-flash");
+            assert_eq!(settings.qwen_asr_max_sentence_silence_ms, 1800);
+            assert_eq!(settings.qwen_asr_hotword_weight, 5);
+            assert_eq!(settings.qwen_asr_vocabulary_id, "fixture-vocabulary");
+            assert_eq!(settings.qwen_asr_workspace_id, "fixture-space");
+            assert_eq!(settings.qwen_asr_language, "zh, en");
+            assert!(
+                settings.qwen_asr_heartbeat
+                    && settings.enable_asr_context
+                    && settings.qwen_asr_native_polish
+            );
+            cx.update_window(handle.into(), |_, w, cx| {
+                shell.update(cx, |s, cx| {
+                    s.form_saved(
+                        Page::Recognition,
+                        generation,
+                        Ok(Settings::try_from(&settings).unwrap()),
+                        w,
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+            assert!(rx.is_empty());
+        }
+    }
 
     #[gpui_kit::test]
     async fn service_switch_waits_for_the_draft_and_cancels_on_error(cx: &mut TestAppContext) {
