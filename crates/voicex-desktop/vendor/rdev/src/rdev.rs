@@ -266,6 +266,14 @@ pub struct Event {
     #[cfg(target_os = "macos")]
     #[cfg_attr(feature = "serialize", serde(default))]
     pub keyboard_flags: u64,
+    /// Keyboard event source process ID reported by Quartz.
+    #[cfg(target_os = "macos")]
+    #[cfg_attr(feature = "serialize", serde(default))]
+    pub keyboard_source_pid: u32,
+    /// dwExtraInfo only for injected keyboard events, never for physical keys.
+    #[cfg(target_os = "windows")]
+    #[cfg_attr(feature = "serialize", serde(default))]
+    pub injected_keyboard_extra_info: Option<usize>,
 }
 
 /// We can define a dummy Keyboard, that we will use to detect

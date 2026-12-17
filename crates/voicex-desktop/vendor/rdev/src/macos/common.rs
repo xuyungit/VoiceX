@@ -255,6 +255,8 @@ pub unsafe fn convert(
         return Some(Event {
             event_type,
             keyboard_flags,
+            keyboard_source_pid: cg_event
+                .get_integer_value_field(EventField::EVENT_SOURCE_UNIX_PROCESS_ID) as u32,
             time: SystemTime::now(),
             name: None,
         });

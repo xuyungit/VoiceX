@@ -41,6 +41,8 @@ pub enum Usage {
     Hide,
     Preferences,
     FullScreen,
+    Spotlight,
+    QuickNote,
 }
 
 const CTRL_SHIFT: u32 = CTRL | SHIFT;
@@ -58,6 +60,8 @@ pub(super) fn usage(sample: &HotkeySnapshot, windows: bool) -> Option<Usage> {
         modifiers,
         uses_fn,
     } = *sample;
+    #[cfg(target_os = "macos")]
+    let key = if windows { key } else { mac_usage_key(key) };
     let code = keys::key_code_from_key(key);
     let own = keys::own_modifier_bit(code);
     if uses_fn || key == Function {
@@ -65,6 +69,13 @@ pub(super) fn usage(sample: &HotkeySnapshot, windows: bool) -> Option<Usage> {
             (0, Function) => Some(Globe),
             (0, KeyD) => Some(Dictation),
             (0, KeyE) => Some(Emoji),
+            (0, KeyQ) if !windows => Some(QuickNote),
+            (0, LeftArrow | RightArrow | UpArrow | DownArrow | Home | End | PageUp | PageDown)
+                if !windows =>
+            {
+                Some(Navigation)
+            }
+            (0, Backspace | Delete) if !windows => Some(Editing),
             _ if own != 0 || key == Function => Some(ModifierPair),
             _ => None,
         };
@@ -89,13 +100,8 @@ pub(super) fn usage(sample: &HotkeySnapshot, windows: bool) -> Option<Usage> {
                 _,
                 Tab | LeftArrow | RightArrow | UpArrow | DownArrow | Home | End | PageUp | PageDown,
             ) => return Some(Navigation),
-            (
-                _,
-                Space | Return | KpReturn | Backspace | BackQuote | Minus | Equal | LeftBracket
-                | RightBracket | SemiColon | Quote | BackSlash | IntlBackslash | Comma | Dot
-                | Slash | KpPlus | KpMinus | KpMultiply | KpDivide | KpDelete,
-            ) => return Some(Typing),
-            _ if (65..=90).contains(&code) || keys::digit(key).is_some() => return Some(Typing),
+            (_, Return | KpReturn | Backspace | Delete) => return Some(Typing),
+            _ if is_character(key) => return Some(Typing),
             _ => {}
         }
     }
@@ -150,16 +156,98 @@ pub(super) fn usage(sample: &HotkeySnapshot, windows: bool) -> Option<Usage> {
     } else {
         Some(match (modifiers, key) {
             (0, CapsLock) => CapsLockKey,
+            (0, F1 | F2 | F3 | F4 | F5 | F6 | F7 | F8 | F9 | F10 | F11 | F12) => FunctionKey,
             (CTRL_META, KeyQ) => Lock,
             (CTRL_META, KeyF) => FullScreen,
+            (CTRL_META, Space) => Emoji,
+            (META, Space) => Spotlight,
+            (CTRL | CTRL_ALT, Space) => Language,
+            (META | META_SHIFT, Tab | BackQuote) => SwitchWindows,
+            (META_SHIFT, Num3 | Num4 | Num5) => Screenshot,
+            (_, Num3 | Num4 | Num5) if modifiers == (CTRL | META | SHIFT) => Screenshot,
             (META, KeyQ) => Quit,
             (META | ALT_META, KeyH) => Hide,
             (ALT_META, KeyW) => Close,
             (META, Comma) => Preferences,
-            (CTRL, KeyA | KeyE | KeyK) | (ALT, Backspace) => Editing,
-            (META | ALT, LeftArrow | RightArrow) => Navigation,
+            (META | ALT_META, KeyM) => AppCommand,
+            (
+                CTRL,
+                KeyA | KeyB | KeyD | KeyE | KeyF | KeyH | KeyK | KeyN | KeyP | KeyT | KeyU | KeyW
+                | Backspace,
+            )
+            | (ALT | META, Backspace | Delete) => Editing,
+            (
+                META | ALT | META_SHIFT | ALT_SHIFT | CTRL | CTRL_SHIFT,
+                LeftArrow | RightArrow | UpArrow | DownArrow | Home | End | PageUp | PageDown,
+            ) => Navigation,
+            (ALT | ALT_SHIFT, _) if is_character(key) => Typing,
             _ => return None,
         })
+    }
+}
+
+fn is_character(key: Key) -> bool {
+    use Key::*;
+    keys::digit(key).is_some()
+        || (65..=90).contains(&keys::key_code_from_key(key))
+        || matches!(
+            key,
+            Space
+                | BackQuote
+                | Minus
+                | Equal
+                | LeftBracket
+                | RightBracket
+                | SemiColon
+                | Quote
+                | BackSlash
+                | IntlBackslash
+                | Comma
+                | Dot
+                | Slash
+                | KpPlus
+                | KpMinus
+                | KpMultiply
+                | KpDivide
+                | KpDelete
+        )
+}
+
+// rdev's macOS table delivers these as Unknown(native). Keep their existing
+// storage and matching identity, but classify them by their actual purpose.
+#[cfg(target_os = "macos")]
+fn mac_usage_key(key: Key) -> Key {
+    use Key::*;
+    use core_graphics::event::KeyCode as Mac;
+    let Unknown(code) = key else { return key };
+    let Ok(code) = u16::try_from(code) else {
+        return key;
+    };
+    match code {
+        Mac::HOME => Home,
+        Mac::END => End,
+        Mac::PAGE_UP => PageUp,
+        Mac::PAGE_DOWN => PageDown,
+        Mac::FORWARD_DELETE => Delete,
+        Mac::ISO_SECTION => IntlBackslash,
+        Mac::ANSI_KEYPAD_ENTER => KpReturn,
+        Mac::ANSI_KEYPAD_DECIMAL => KpDelete,
+        Mac::ANSI_KEYPAD_MULTIPLY => KpMultiply,
+        Mac::ANSI_KEYPAD_PLUS => KpPlus,
+        Mac::ANSI_KEYPAD_MINUS => KpMinus,
+        Mac::ANSI_KEYPAD_DIVIDE => KpDivide,
+        Mac::ANSI_KEYPAD_EQUAL => Equal,
+        Mac::ANSI_KEYPAD_0 => Kp0,
+        Mac::ANSI_KEYPAD_1 => Kp1,
+        Mac::ANSI_KEYPAD_2 => Kp2,
+        Mac::ANSI_KEYPAD_3 => Kp3,
+        Mac::ANSI_KEYPAD_4 => Kp4,
+        Mac::ANSI_KEYPAD_5 => Kp5,
+        Mac::ANSI_KEYPAD_6 => Kp6,
+        Mac::ANSI_KEYPAD_7 => Kp7,
+        Mac::ANSI_KEYPAD_8 => Kp8,
+        Mac::ANSI_KEYPAD_9 => Kp9,
+        _ => key,
     }
 }
 
@@ -200,6 +288,8 @@ mod tests {
 
     #[test]
     fn rules_match_the_whole_chord_on_each_platform() {
+        assert_eq!(usage(&sample(F8, 0), false), Some(Usage::FunctionKey));
+        assert_eq!(usage(&sample(F8, 0), true), None);
         for windows in [false, true] {
             let edit = if windows { CTRL } else { META };
             assert_eq!(usage(&sample(KeyV, edit), windows), Some(Usage::Paste));
@@ -222,6 +312,60 @@ mod tests {
         assert_eq!(usage(&chord, false), Some(Usage::Dictation));
         chord.modifiers = CTRL;
         assert_eq!(usage(&chord, false), None);
+    }
+
+    #[test]
+    fn mac_common_shortcuts_require_the_expected_modifiers() {
+        for (key, modifiers, expected) in [
+            (Space, META, Usage::Spotlight),
+            (Space, CTRL, Usage::Language),
+            (Space, CTRL_ALT, Usage::Language),
+            (Space, CTRL_META, Usage::Emoji),
+            (Tab, META_SHIFT, Usage::SwitchWindows),
+            (BackQuote, META, Usage::SwitchWindows),
+            (KeyE, ALT, Usage::Typing),
+            (LeftArrow, ALT_SHIFT, Usage::Navigation),
+            (KeyB, CTRL, Usage::Editing),
+            (Num4, META_SHIFT, Usage::Screenshot),
+        ] {
+            assert_eq!(usage(&sample(key, modifiers), false), Some(expected));
+            assert_eq!(
+                usage(&sample(key, modifiers | CTRL_ALT | META | SHIFT), false),
+                None
+            );
+        }
+        let mut fn_arrow = sample(LeftArrow, 0);
+        fn_arrow.uses_fn = true;
+        assert_eq!(usage(&fn_arrow, false), Some(Usage::Navigation));
+        fn_arrow.key = KeyQ;
+        assert_eq!(usage(&fn_arrow, false), Some(Usage::QuickNote));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn raw_quartz_keycodes_are_classified_without_changing_bindings() {
+        use core_graphics::event::KeyCode as Mac;
+        let raw = |code| rdev::macos_key_from_code(code);
+        for code in [Mac::HOME, Mac::END, Mac::PAGE_UP, Mac::PAGE_DOWN] {
+            assert_eq!(usage(&sample(raw(code), 0), false), Some(Usage::Navigation));
+        }
+        for code in [
+            Mac::ANSI_KEYPAD_0,
+            Mac::ANSI_KEYPAD_1,
+            Mac::ANSI_KEYPAD_9,
+            Mac::ANSI_KEYPAD_DECIMAL,
+            Mac::ANSI_KEYPAD_ENTER,
+            Mac::ANSI_KEYPAD_EQUAL,
+            Mac::FORWARD_DELETE,
+            Mac::ISO_SECTION,
+        ] {
+            assert_eq!(usage(&sample(raw(code), 0), false), Some(Usage::Typing));
+        }
+        let row = sample(Num1, CTRL).to_config();
+        let keypad = sample(raw(Mac::ANSI_KEYPAD_1), CTRL).to_config();
+        assert_ne!(row.key_code, keypad.key_code);
+        assert_eq!(keypad.display_string(), "Control + Keypad 1");
+        assert!(!keys::bindings_overlap(&row, &keypad));
     }
 
     #[cfg(windows)]

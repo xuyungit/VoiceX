@@ -273,7 +273,7 @@ impl Lab {
             self.stop(self.session.epoch(), cx)?;
         }
         let pane = &self.shell.read(cx).inputs;
-        if pane.blocked() || (source.keeps_samples() && pane.settings.is_none()) {
+        if pane.blocks_session() || (source.keeps_samples() && pane.settings.is_none()) {
             return Ok(());
         }
         let prefs = pane.settings.as_ref();
@@ -1169,13 +1169,13 @@ impl Lab {
                 });
             }
             Event::GlobalEscape if !self.hotkey.enabled() && self.reader.is_none() => (),
-            Event::Cancel if self.shell.read(cx).inputs.capture.is_some() => {
-                self.cancel_capture(cx)
-            }
             Event::Cancel | Event::GlobalEscape if self.session.stage() != Stage::Idle => {
                 trace::mark(id, "cancel");
                 self.stop(id, cx)?;
                 self.status(tr("已取消"), cx);
+            }
+            Event::Cancel if self.shell.read(cx).inputs.capture.is_some() => {
+                self.cancel_capture(cx)
             }
             Event::End(seq) => self.stop(seq, cx)?,
             Event::Ready(seq, cue)

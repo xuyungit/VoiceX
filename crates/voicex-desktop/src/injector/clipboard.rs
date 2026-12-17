@@ -1612,9 +1612,11 @@ impl TextInjector {
                 return self.inject_via_pasteboard(text);
             }
             self.stage("typing");
-            let mut enigo = Enigo::new(&Settings::default()).map_err(|e| {
-                InjectorError::TypingError(format!("Failed to create Enigo: {}", e))
-            })?;
+            let mut enigo = Enigo::new(&Settings {
+                windows_dw_extra_info: Some(crate::hotkey::windows_input_marker()),
+                ..Settings::default()
+            })
+            .map_err(|e| InjectorError::TypingError(format!("Failed to create Enigo: {}", e)))?;
             self.guard.check_cancelled()?;
             self.tracked_input(|| {
                 enigo

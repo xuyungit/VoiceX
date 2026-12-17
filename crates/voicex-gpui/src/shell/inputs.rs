@@ -320,7 +320,7 @@ impl Shell {
             id,
             which,
             binding,
-            message,
+            issue,
         } = self.inputs.capture.as_ref()?
         else {
             return None;
@@ -336,11 +336,18 @@ impl Shell {
             ),
         };
         let id = *id;
+        let can_keep = issue.can_keep();
+        let color = if can_keep {
+            cx.theme().warning
+        } else {
+            cx.theme().danger
+        };
         let action = |name: &'static str, label: &'static str, decision| {
             self.button(name, label, move || {
                 Event::Inputs(Action::ResolveShortcut(id, decision))
             })
             .small()
+            .disabled(self.stage != Stage::Idle || self.inputs.saving())
         };
         let candidate = div()
             .flex()
@@ -356,7 +363,7 @@ impl Shell {
                     .rounded(px(5.))
                     .px(px(6.))
                     .py(px(1.))
-                    .bg(cx.theme().warning.opacity(0.13))
+                    .bg(color.opacity(0.13))
                     .font_weight(FontWeight::MEDIUM)
                     .child(hotkey::label(binding)),
             );
@@ -372,7 +379,8 @@ impl Shell {
                         .gap(px(3.))
                         .child(candidate)
                         .child(
-                            hint(cx, message.clone())
+                            hint(cx, issue.message())
+                                .when(!can_keep, |hint| hint.text_color(color))
                                 .id("shortcut-message")
                                 .test_support(),
                         ),
@@ -382,7 +390,9 @@ impl Shell {
                         .flex_shrink_0()
                         .gap_1()
                         .child(action("shortcut-cancel", tr("取消"), Decision::Cancel).ghost())
-                        .child(action("shortcut-keep", tr("仍然使用"), Decision::Keep))
+                        .when(can_keep, |row| {
+                            row.child(action("shortcut-keep", tr("仍然使用"), Decision::Keep))
+                        })
                         .child(action("shortcut-retry", tr("重新录制"), Decision::Retry).primary()),
                 ),
         )

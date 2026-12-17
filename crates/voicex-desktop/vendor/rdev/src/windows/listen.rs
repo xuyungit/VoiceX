@@ -29,6 +29,9 @@ unsafe extern "system" fn raw_callback(code: c_int, param: WPARAM, lpdata: LPARA
                 _ => None,
             };
             let event = Event {
+                injected_keyboard_extra_info: super::common::injected_keyboard_extra_info(
+                    event_type, lpdata,
+                ),
                 event_type,
                 time: SystemTime::now(),
                 name,

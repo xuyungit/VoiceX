@@ -98,6 +98,12 @@ pub fn label(config: &Binding) -> String {
     label
 }
 
+// On Windows the runtime only sees one bit per modifier family. During
+// capture we can still reject a two-sided chord before it loses its identity.
+pub fn unsupported_sides(binding: &Binding) -> bool {
+    cfg!(windows) && keys::own_modifier_bit(binding.key_code) & binding.modifiers != 0
+}
+
 #[derive(Debug, PartialEq)]
 enum Action {
     Pass,
@@ -139,6 +145,19 @@ impl Default for Keys {
     }
 }
 impl Keys {
+    #[cfg(target_os = "macos")]
+    fn mac_modifiers(&self, key: Key, flags: u64, fn_down: impl FnOnce() -> bool) -> ModifierState {
+        let mut mods = quartz::event_modifiers(key, flags, fn_down);
+        // The capture owns Fn's press even when the HID tap consumed it and
+        // Quartz cannot report its physical state on the following F-key.
+        if let Some(id) = self.capture
+            && self.held.get(&Key::Function) == Some(&Owner::Capture(id))
+        {
+            mods.fn_key = true;
+        }
+        mods
+    }
+
     #[cfg(any(windows, test))]
     fn windows_press(&self, key: Key, bits: u32) -> ModifierState {
         let mut mods = ModifierState::default();
@@ -151,6 +170,9 @@ impl Keys {
                     mods.on_press(held);
                 }
             }
+            // Same-key repeats are filtered by route before updating the candidate.
+            mods.opposite_side_held =
+                keys::own_modifier_bit(keys::key_code_from_key(key)) & mods.modifiers_bits() != 0;
         }
         mods.on_press(key);
         mods
@@ -187,6 +209,19 @@ impl Keys {
         cancellable: bool,
     ) -> Action {
         use Action::*;
+        #[cfg(target_os = "macos")]
+        if let Some(id) = self.capture
+            && matches!(
+                event,
+                EventType::KeyPress(Key::CapsLock) | EventType::KeyRelease(Key::CapsLock)
+            )
+        {
+            // A FlagsChanged event for Caps Lock describes its latch state.
+            // End recording immediately instead of waiting for a second toggle.
+            self.capture = None;
+            self.candidate = None;
+            return Recorded(id, HotkeySnapshot::from_event(Key::CapsLock, mods));
+        }
         let key = match event {
             EventType::KeyRelease(k) => {
                 let owner = self.held.remove(&k).unwrap_or(Owner::Other);
@@ -243,6 +278,10 @@ impl Keys {
                 // While the keys overlap, a late modifier belongs to the
                 // held main key. Never replace that key with the modifier.
                 self.candidate = match &self.candidate {
+                    // Keep the invalid chord through the first release even
+                    // if a non-modifier was pressed before or after it.
+                    Some(main) if unsupported_sides(&main.to_config()) => Some(main.clone()),
+                    _ if cfg!(windows) && mods.opposite_side_held => sample,
                     Some(main)
                         if HotkeySnapshot::is_modifier(key)
                             && !HotkeySnapshot::is_modifier(main.key) =>
@@ -296,6 +335,16 @@ pub fn install(tx: Bus, gate: Hotkey, exclusive: bool) -> bool {
         #[cfg(target_os = "macos")]
         let control = gate.control.0.clone();
         let handle = move |key: rdev::Event| {
+            #[cfg(windows)]
+            if voicex_desktop::hotkey::is_own_keyboard_input(key.injected_keyboard_extra_info) {
+                return Some(key);
+            }
+            #[cfg(target_os = "macos")]
+            if key.keyboard_source_pid == std::process::id() {
+                // Let our own Cmd+C, Cmd+V and Unicode injection reach the
+                // target. They must never re-enter recording or hotkey capture.
+                return Some(key);
+            }
             let Ok(mut keys) = keys.try_borrow_mut() else {
                 return Some(key);
             };
@@ -334,11 +383,8 @@ pub fn install(tx: Bus, gate: Hotkey, exclusive: bool) -> bool {
                 keys.apply(update);
             }
             #[cfg(target_os = "macos")]
-            let mods = quartz::event_modifiers(
-                edge,
-                key.keyboard_flags,
-                crate::mac_modifiers::fn_key_down,
-            );
+            let mods =
+                keys.mac_modifiers(edge, key.keyboard_flags, crate::mac_modifiers::fn_key_down);
             #[cfg(windows)]
             let mods = if matches!(key.event_type, EventType::KeyPress(_)) {
                 keys.windows_press(edge, keys::authoritative_modifiers().0)
@@ -377,7 +423,13 @@ pub fn install(tx: Bus, gate: Hotkey, exclusive: bool) -> bool {
                 Action::Pass => return Some(key),
                 Action::Swallow => return None,
             };
-            input.try_send(event).err().map(|_| key)
+            let sent = input.try_send(event);
+            #[cfg(target_os = "macos")]
+            if edge == Key::CapsLock {
+                // The rejected capture must not alter the keyboard's latch.
+                return Some(key);
+            }
+            sent.err().map(|_| key)
         };
         let ready = || {
             let _ = tx.try_send(Event::HookReady);
@@ -595,6 +647,36 @@ mod tests {
 
     #[test]
     #[cfg(windows)]
+    fn two_sides_never_collapse_to_a_single_windows_modifier() {
+        for (left, right) in [
+            (ShiftLeft, ShiftRight),
+            (ControlLeft, ControlRight),
+            (Alt, AltGr),
+            (MetaLeft, MetaRight),
+        ] {
+            for chord in [
+                vec![left, right],
+                vec![right, left, F8],
+                vec![F8, left, right],
+            ] {
+                let mut keys = Keys::default();
+                keys.apply(Control::Capture(Some(1)));
+                for &key in &chord {
+                    let mods = keys.windows_press(key, 0);
+                    assert_eq!(keys.route(KeyPress(key), &mods, true, false), Swallow);
+                }
+                let Recorded(1, Some(sample)) =
+                    keys.route(KeyRelease(chord[0]), &ModifierState::default(), true, false)
+                else {
+                    panic!("missing recording for {chord:?}");
+                };
+                assert!(crate::inputs::unsupported_reason(&sample.to_config()).is_some());
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn ctrl_f8_keeps_the_main_key_in_either_press_and_release_order() {
         for ctrl in [ControlLeft, ControlRight] {
             for order in [[ctrl, F8], [F8, ctrl]] {
@@ -651,6 +733,70 @@ mod tests {
                 &binding,
                 &Binding::new(36, 0, false)
             ));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn quartz_capture_preserves_f8_with_control_or_fn_in_either_order() {
+        use core_graphics::event::CGEventFlags as Flags;
+        let fn_flag = Flags::CGEventFlagSecondaryFn.bits();
+        let ctrl_flag = Flags::CGEventFlagControl.bits();
+        for (modifier, flag, device_flag, fn_held) in [
+            (ControlLeft, ctrl_flag, 0x01, false),
+            (ControlRight, ctrl_flag, 0x2000, false),
+            (Function, fn_flag, 0, true),
+        ] {
+            for order in [[modifier, F8], [F8, modifier]] {
+                for release in [order, [order[1], order[0]]] {
+                    let mut keys = Keys::default();
+                    keys.apply(Control::Capture(Some(1)));
+                    let mut flags = 0;
+                    for key in order {
+                        if key == modifier {
+                            flags |= flag | device_flag;
+                        }
+                        let event_flags = flags | if key == F8 { fn_flag } else { 0 };
+                        // A consumed Fn press may be absent from the HID state.
+                        let mods = keys.mac_modifiers(key, event_flags, || false);
+                        assert_eq!(keys.route(KeyPress(key), &mods, true, false), Swallow);
+                    }
+                    let up = ModifierState::default();
+                    let Recorded(1, Some(sample)) =
+                        keys.route(KeyRelease(release[0]), &up, true, false)
+                    else {
+                        panic!("missing recording for {order:?}");
+                    };
+                    assert_eq!(sample.key, F8);
+                    assert_eq!(sample.modifiers, if fn_held { 0 } else { 0x1000 });
+                    assert_eq!(sample.uses_fn, fn_held);
+                    keys.apply(Control::Bind(Some(sample.to_config()), vec![]));
+                    assert_eq!(
+                        keys.route(KeyRelease(release[1]), &up, true, false),
+                        Swallow
+                    );
+                    let mods = keys.mac_modifiers(F8, flag | fn_flag, || fn_held);
+                    assert_eq!(keys.route(KeyPress(F8), &mods, true, false), Start);
+                    assert_eq!(keys.route(KeyRelease(F8), &up, true, false), Finish);
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn caps_lock_capture_ends_at_either_latch_edge() {
+        let mut keys = Keys::default();
+        for edge in [KeyPress(CapsLock), KeyRelease(CapsLock)] {
+            keys.apply(Control::Capture(Some(1)));
+            let Recorded(1, Some(sample)) =
+                keys.route(edge, &ModifierState::default(), true, false)
+            else {
+                panic!("missing capture result");
+            };
+            assert!(crate::inputs::unsupported_reason(&sample.to_config()).is_some());
+            assert!(keys.capture.is_none());
+            assert!(keys.candidate.is_none());
         }
     }
 

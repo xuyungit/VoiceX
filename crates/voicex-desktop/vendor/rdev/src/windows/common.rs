@@ -28,6 +28,13 @@ pub unsafe fn get_code(lpdata: LPARAM) -> DWORD {
     let kb = *(lpdata as *const KBDLLHOOKSTRUCT);
     kb.vkCode
 }
+pub unsafe fn injected_keyboard_extra_info(event: EventType, lpdata: LPARAM) -> Option<usize> {
+    if !matches!(event, EventType::KeyPress(_) | EventType::KeyRelease(_)) {
+        return None;
+    }
+    let kb = &*(lpdata as *const KBDLLHOOKSTRUCT);
+    (kb.flags & winapi::um::winuser::LLKHF_INJECTED != 0).then_some(kb.dwExtraInfo)
+}
 pub unsafe fn get_scan_code(lpdata: LPARAM) -> DWORD {
     let kb = *(lpdata as *const KBDLLHOOKSTRUCT);
     kb.scanCode

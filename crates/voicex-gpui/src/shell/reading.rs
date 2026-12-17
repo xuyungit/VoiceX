@@ -389,10 +389,13 @@ impl Shell {
             .settings
             .as_ref()
             .is_some_and(|s| read.conflicts(kind, s.binding.as_ref()));
+        // Re-enabling a mode or restoring its default bypasses recording.
+        let prefix = binding
+            .filter(|_| enabled && !conflict && !capturing)
+            .and_then(|key| pane.settings.as_ref()?.prefix_warning(which, key));
         let reset = match kind {
-            ReadKind::Read => binding == Some(&hotkey::Binding::default_read_selection()),
-            ReadKind::Translate => binding == Some(&hotkey::Binding::default_translate_selection()),
             ReadKind::Summary => read.summary_unassigned,
+            _ => binding == which.default_binding().as_ref(),
         };
         // Keep the action columns stable for Clear, Restore default and Cancel.
         let reset_width = px(if crate::i18n::english() { 108. } else { 66. });
@@ -421,6 +424,7 @@ impl Shell {
                         .text_size(px(inputs::FONT))
                         .text_color(cx.theme().primary)
                         .child(label)
+                        .when_some(prefix, |d, message| d.child(hint(cx, message)))
                         .when(conflict, |d| d.child(hint(cx, tr("热键冲突")))),
                 )
                 .child(
@@ -435,7 +439,7 @@ impl Shell {
                     )
                     .w(px(66.))
                     .flex_shrink_0()
-                    .disabled(!enabled || (locked && !capturing)),
+                    .disabled((!enabled || locked) && !capturing),
                 )
                 .child(
                     self.edit(

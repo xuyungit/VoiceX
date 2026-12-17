@@ -212,7 +212,7 @@ impl Settings {
 impl TryFrom<&AppSettings> for Settings {
     type Error = String;
     fn try_from(value: &AppSettings) -> Result<Self, String> {
-        let binding = stored_binding(&value.hotkey_config, Some(hotkey::default_binding()));
+        let binding = stored_binding(&value.hotkey_config, Shortcut::Dictation.default_binding());
         Ok(Self {
             auto_check_updates: value.auto_check_updates,
             recordings: None,
@@ -240,13 +240,25 @@ impl TryFrom<&AppSettings> for Settings {
 // in the database and leave that one shortcut inactive until re-recorded.
 pub(crate) fn stored_binding(raw: &Option<String>, default: Option<Binding>) -> Option<Binding> {
     match raw {
-        Some(value) => Binding::from_storage(value).filter(supported),
+        Some(value) => Binding::from_storage(value).filter(|k| unsupported_reason(k).is_none()),
         None => default,
     }
 }
-pub(crate) fn supported(cfg: &Binding) -> bool {
+pub(crate) fn unsupported_reason(cfg: &Binding) -> Option<&'static str> {
+    #[cfg(target_os = "macos")]
+    if cfg.key_code == voicex_desktop::hotkey::keys::key_code_from_key(rdev::Key::CapsLock) {
+        // Quartz reports the Caps Lock latch, not a physical down/up pair.
+        return Some(tr(
+            "Caps Lock 只报告锁定状态，无法用于热键录制，请选择其他按键。",
+        ));
+    }
+    if hotkey::unsupported_sides(cfg) {
+        return Some(tr(
+            "在 Windows 上录制时，同一种修饰键请只按一侧。原设置已保留。",
+        ));
+    }
     // The original Key 0 lacks a distinct physical identity. Esc cancels.
-    !matches!(cfg.key_code, 0 | 53)
+    matches!(cfg.key_code, 0 | 53).then(|| tr("这个按键无法单独识别，请重新录制"))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -255,20 +267,61 @@ pub enum Shortcut {
     Reading(ReadKind),
 }
 
+impl Shortcut {
+    pub(crate) fn default_binding(self) -> Option<Binding> {
+        match self {
+            Self::Dictation => Some(hotkey::default_binding()),
+            Self::Reading(ReadKind::Read) => Some(Binding::default_read_selection()),
+            Self::Reading(ReadKind::Translate) => Some(Binding::default_translate_selection()),
+            Self::Reading(ReadKind::Summary) => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Dictation => tr("听写"),
+            Self::Reading(kind) => crate::reading::kind_label(kind),
+        }
+    }
+}
+
+pub enum ShortcutIssue {
+    Duplicate(gpui_kit::SharedString),
+    Warning(gpui_kit::SharedString),
+}
+
+impl ShortcutIssue {
+    pub fn can_keep(&self) -> bool {
+        matches!(self, Self::Warning(_))
+    }
+
+    pub fn message(&self) -> gpui_kit::SharedString {
+        match self {
+            Self::Duplicate(text) | Self::Warning(text) => text.clone(),
+        }
+    }
+}
+
 pub enum ShortcutCapture {
     Recording(u64, Shortcut),
     Review {
         id: u64,
         which: Shortcut,
         binding: Binding,
-        message: gpui_kit::SharedString,
+        issue: ShortcutIssue,
     },
 }
 
-pub(crate) fn shortcut_message(assessment: Assessment) -> Option<gpui_kit::SharedString> {
+pub(crate) fn shortcut_message(
+    assessment: Assessment,
+    prefix: Option<String>,
+) -> Option<gpui_kit::SharedString> {
     let status = match assessment.registration {
         Ok(None) => None,
         Ok(Some(Conflict::System)) => Some(tr("系统已启用此快捷键。")),
+        Ok(Some(Conflict::PossibleSystem)) => {
+            Some(tr("可能与系统快捷键重叠，系统无法区分此处的 Fn 标记。"))
+        }
         Ok(Some(Conflict::Registered)) => Some(tr("此热键已被注册。")),
         Err(error) => {
             log::warn!("Shortcut check failed: {error}");
@@ -291,7 +344,7 @@ pub(crate) fn shortcut_message(assessment: Assessment) -> Option<gpui_kit::Share
             Usage::Width => "部分输入法用此组合切换全角和半角。",
             Usage::ChineseScript => "部分输入法用此组合切换简繁体，也可能影响应用内搜索。",
             Usage::Punctuation => "部分输入法用此组合切换中英文标点。",
-            Usage::Dictation => "系统默认用此组合启动语音输入。",
+            Usage::Dictation => "此组合通常用于启动系统听写或语音输入。",
             Usage::Emoji => "系统通常用此组合打开表情面板。",
             Usage::Copy => "可能影响其他应用中的复制操作。",
             Usage::Paste => "可能影响其他应用中的粘贴操作。",
@@ -300,10 +353,10 @@ pub(crate) fn shortcut_message(assessment: Assessment) -> Option<gpui_kit::Share
             Usage::Tabs => "可能影响浏览器或编辑器中的标签页操作。",
             Usage::Close => "此组合常用于关闭窗口或标签页。",
             Usage::WindowMenu => "此组合通常打开当前窗口的系统菜单。",
-            Usage::SwitchWindows => "此组合常用于切换窗口。",
+            Usage::SwitchWindows => "此组合常用于切换应用或窗口。",
             Usage::Lock => "系统默认用此组合锁定屏幕。",
             Usage::Clipboard => "Windows 默认用此组合打开剪贴板历史记录。",
-            Usage::Screenshot => "Windows 通常用此组合截屏或录屏。",
+            Usage::Screenshot => "此组合通常用于截屏或录屏。",
             Usage::WindowsShortcut => "可能影响 Windows 的常用快捷操作。",
             Usage::FunctionKey => "部分应用为此功能键分配了常用操作。",
             Usage::Debugger => "F12 可能与调试器冲突。",
@@ -311,15 +364,19 @@ pub(crate) fn shortcut_message(assessment: Assessment) -> Option<gpui_kit::Share
             Usage::Hide => "此组合通常用于隐藏应用窗口。",
             Usage::Preferences => "此组合通常打开应用设置。",
             Usage::FullScreen => "此组合通常用于切换全屏。",
+            Usage::Spotlight => "此组合通常用于打开聚焦搜索。",
+            Usage::QuickNote => "此组合通常用于创建快速备忘录。",
         })
     });
-    match (status, impact) {
-        (None, None) => None,
-        (Some(text), None) | (None, Some(text)) => Some(text.into()),
-        (Some(status), Some(impact)) => {
-            Some(tr_format!("{status}{impact}", "{status} {impact}").into())
-        }
-    }
+    let parts = [status, prefix.as_deref(), impact]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    (!parts.is_empty()).then(|| {
+        parts
+            .join(if crate::i18n::english() { " " } else { "" })
+            .into()
+    })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -330,16 +387,60 @@ pub enum Decision {
 }
 
 impl Settings {
-    fn check_shortcuts(&self, proposed: Option<(Shortcut, &Binding)>) -> Result<(), &'static str> {
-        let (dictation, reading) = match proposed {
-            Some((Shortcut::Dictation, key)) => (Some(key), None),
-            Some((Shortcut::Reading(kind), key)) => (self.binding.as_ref(), Some((kind, key))),
-            None => (self.binding.as_ref(), None),
-        };
-        if self.read.has_conflict(dictation, reading) {
-            return Err(tr("听写和各朗读模式请使用不同热键"));
+    fn other_shortcuts(&self, which: Shortcut) -> impl Iterator<Item = (Shortcut, &Binding)> {
+        let reading = ReadKind::ALL
+            .into_iter()
+            .filter(|&kind| self.read.modes.enabled(kind))
+            .map(|kind| (Shortcut::Reading(kind), self.read.key(kind)));
+        std::iter::once((Shortcut::Dictation, self.binding.as_ref()))
+            .chain(reading)
+            .filter(move |(other, _)| *other != which)
+            .filter_map(|(other, key)| Some((other, key?)))
+    }
+
+    pub(crate) fn prefix_warning(&self, which: Shortcut, binding: &Binding) -> Option<String> {
+        use voicex_desktop::hotkey::keys::modifier_prefix;
+        let mut warnings = Vec::new();
+        for (other, saved) in self.other_shortcuts(which) {
+            let (first, key, later) = if modifier_prefix(saved, binding) {
+                (other.name(), hotkey::label(saved), which.name())
+            } else if modifier_prefix(binding, saved) {
+                (which.name(), hotkey::label(binding), other.name())
+            } else {
+                continue;
+            };
+            warnings.push(tr_format!(
+                "按「{later}」的组合键时，可能先触发「{first}」（{key}）。",
+                "Pressing the shortcut for {later} may trigger {first} ({key}) first."
+            ));
+        }
+        (!warnings.is_empty()).then(|| warnings.join(" "))
+    }
+
+    fn check_shortcut(&self, which: Shortcut, binding: &Binding) -> Result<(), String> {
+        if let Some((other, _)) = self
+            .other_shortcuts(which)
+            .find(|(_, key)| hotkey::bindings_overlap(binding, key))
+        {
+            let owner = other.name();
+            return Err(tr_format!(
+                "「{owner}」已使用此热键，请换一个。",
+                "{owner} already uses this shortcut. Choose a different one."
+            ));
         }
         Ok(())
+    }
+
+    pub(crate) fn shortcut_issue(
+        &self,
+        which: Shortcut,
+        binding: &Binding,
+        probe: impl FnOnce() -> Assessment,
+    ) -> Option<ShortcutIssue> {
+        if let Err(message) = self.check_shortcut(which, binding) {
+            return Some(ShortcutIssue::Duplicate(message.into()));
+        }
+        shortcut_message(probe(), self.prefix_warning(which, binding)).map(ShortcutIssue::Warning)
     }
 }
 
@@ -457,6 +558,19 @@ pub enum Edit {
     DeleteCustom(String),
 }
 impl Edit {
+    // A reset or re-enabled mode can claim a key without recording it.
+    fn shortcut_to_activate(&self, settings: &Settings) -> Option<(Shortcut, Binding)> {
+        match self {
+            Self::Hotkey(which, value) => {
+                Some((*which, value.clone().or_else(|| which.default_binding())?))
+            }
+            Self::ReadingEnabled(kind, true) => {
+                Some((Shortcut::Reading(*kind), settings.read.key(*kind)?.clone()))
+            }
+            _ => None,
+        }
+    }
+
     pub fn persist(
         self,
         db: &voicex_core::storage::Database,
@@ -480,6 +594,12 @@ impl Edit {
     }
 
     pub fn apply(self, settings: &mut AppSettings) -> Result<(), String> {
+        if matches!(self, Self::Hotkey(..) | Self::ReadingEnabled(_, true)) {
+            let current = Settings::try_from(&*settings)?;
+            if let Some((which, binding)) = self.shortcut_to_activate(&current) {
+                current.check_shortcut(which, &binding)?;
+            }
+        }
         match self {
             Self::ForgetSpeechKey(key) => key.clear(settings)?,
             Self::TextDays(n) => settings.text_retention_days = n,
@@ -491,8 +611,8 @@ impl Edit {
                 ReadKind::Summary => settings.tts_summary_enabled = on,
             },
             Self::Hotkey(which, value) => {
-                if value.as_ref().is_some_and(|k| !supported(k)) {
-                    return Err(tr("这个按键无法单独识别，请重新录制").into());
+                if let Some(reason) = value.as_ref().and_then(unsupported_reason) {
+                    return Err(reason.into());
                 }
                 let stored = value.map(|k| k.to_storage());
                 match which {
@@ -505,7 +625,6 @@ impl Edit {
                         settings.tts_summary_hotkey_config = stored
                     }
                 }
-                Settings::try_from(&*settings)?.check_shortcuts(None)?;
             }
             Self::Dictionary(words) => settings.dictionary_text = words.join("\n"),
             Self::Rules(text) => text.apply(settings)?,
@@ -758,6 +877,10 @@ impl Panel {
     pub fn blocked(&self) -> bool {
         self.saving() || self.capture.is_some()
     }
+    // Review locks the editor, but the installed shortcuts still work.
+    pub fn blocks_session(&self) -> bool {
+        self.saving() || self.recording().is_some()
+    }
 }
 
 pub enum Action {
@@ -946,33 +1069,42 @@ impl Lab {
             return Ok(());
         };
         let binding = sample.to_config();
-        if !supported(&binding) {
-            self.end_capture(tr("这个按键无法单独识别，请重新录制"), cx);
+        if let Some(reason) = unsupported_reason(&binding) {
+            self.end_capture(reason, cx);
             return Ok(());
         }
-        if let Some(settings) = &pane.settings
-            && let Err(message) = settings.check_shortcuts(Some((which, &binding)))
-        {
-            self.end_capture(message, cx);
+        let Some(settings) = &pane.settings else {
+            self.cancel_capture(cx);
             return Ok(());
-        }
+        };
         // The hook has stopped recording. Keep the current binding installed
         // until the user decides and the worker commits the edit.
-        let Some(message) = shortcut_message(conflict::check(&sample)) else {
+        let Some(issue) = settings.shortcut_issue(which, &binding, || conflict::check(&sample))
+        else {
             self.end_capture("", cx);
             return self.input_action(Action::Save(Edit::Hotkey(which, Some(binding))), cx);
         };
+        self.review_shortcut(which, binding, issue, cx);
+        Ok(())
+    }
+    fn review_shortcut(
+        &self,
+        which: Shortcut,
+        binding: Binding,
+        issue: ShortcutIssue,
+        cx: &mut App,
+    ) {
         self.shell.update(cx, |s, cx| {
+            s.inputs.next_capture += 1;
             s.inputs.capture = Some(ShortcutCapture::Review {
-                id,
+                id: s.inputs.next_capture,
                 which,
                 binding,
-                message,
+                issue,
             });
             s.status.clear();
             cx.notify();
         });
-        Ok(())
     }
     pub(crate) fn flush_settings(&mut self, cx: &mut App) -> anyhow::Result<()> {
         if let Some(edit) = self.shell.update(cx, |s, cx| s.take_form_edit(cx)) {
@@ -1214,14 +1346,17 @@ impl Lab {
                 self.later(15000, Event::Inputs(Timeout(request)), cx);
                 self.status(tr("按下想使用的热键或组合键，松开保存 · Esc 取消"), cx);
             }
-            ResolveShortcut(request, decision) => {
+            ResolveShortcut(request, decision) if stage == Stage::Idle && !pane.saving() => {
                 let Some(ShortcutCapture::Review {
-                    id, which, binding, ..
+                    id,
+                    which,
+                    binding,
+                    issue,
                 }) = &pane.capture
                 else {
                     return Ok(());
                 };
-                if *id != request {
+                if *id != request || (decision == Decision::Keep && !issue.can_keep()) {
                     return Ok(());
                 }
                 let next = match decision {
@@ -1259,6 +1394,18 @@ impl Lab {
                 if pane.settings.is_some()
                     && (idle || (!pane.blocked() && matches!(edit, Edit::HudTransparent(_)))) =>
             {
+                if let Some(settings) = &pane.settings
+                    && let Some((which, binding)) = edit.shortcut_to_activate(settings)
+                    && let Err(message) = settings.check_shortcut(which, &binding)
+                {
+                    self.review_shortcut(
+                        which,
+                        binding,
+                        ShortcutIssue::Duplicate(message.into()),
+                        cx,
+                    );
+                    return Ok(());
+                }
                 if matches!(edit, Edit::MuteOutput(_)) {
                     crate::audio::output_mute::refresh();
                 }
@@ -1294,16 +1441,20 @@ mod tests {
     #[test]
     fn a_single_review_preserves_both_probe_status_and_common_use() {
         let message = |registration, usage| {
-            shortcut_message(Assessment {
-                registration,
-                usage,
-            })
+            shortcut_message(
+                Assessment {
+                    registration,
+                    usage,
+                },
+                None,
+            )
         };
         assert!(message(Ok(None), None).is_none());
         let impact = message(Ok(None), Some(Usage::Dictation)).unwrap();
         for registration in [
             Ok(Some(Conflict::Registered)),
             Ok(Some(Conflict::System)),
+            Ok(Some(Conflict::PossibleSystem)),
             Err("probe failed".into()),
         ] {
             let status = message(registration.clone(), None).unwrap();
@@ -1321,13 +1472,110 @@ mod tests {
         };
         assert!(panel.recording_for(1).is_none());
         assert!(panel.recording_for(2).is_some());
+        assert!(panel.blocks_session());
         panel.capture = Some(ShortcutCapture::Review {
             id: 2,
             which: Shortcut::Dictation,
-            binding: Binding::default_primary(),
-            message: "review".into(),
+            binding: hotkey::default_binding(),
+            issue: ShortcutIssue::Warning("review".into()),
         });
         assert!(panel.recording_for(2).is_none());
+        assert!(panel.blocked());
+        assert!(!panel.blocks_session());
+    }
+
+    #[test]
+    fn gpui_defaults_use_f8_and_do_not_shadow_reading_shortcuts() {
+        let settings = Settings::try_from(&AppSettings {
+            tts_enabled: true,
+            tts_translate_enabled: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let binding = settings.binding.as_ref().unwrap();
+        assert_eq!(hotkey::label(binding), "F8");
+        assert!(
+            settings
+                .check_shortcut(Shortcut::Dictation, binding)
+                .is_ok()
+        );
+        assert!(
+            settings
+                .prefix_warning(Shortcut::Dictation, binding)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn modifier_prefix_warns_in_both_directions_without_blocking_save() {
+        let ctrl = Binding::new(59, 0, false);
+        let mut chord = hotkey::default_binding();
+        chord.modifiers = 0x1000;
+        let mut saved = AppSettings {
+            hotkey_config: Some(ctrl.to_storage()),
+            tts_enabled: true,
+            tts_translate_enabled: false,
+            tts_hotkey_config: Some(chord.to_storage()),
+            ..Default::default()
+        };
+        let settings = Settings::try_from(&saved).unwrap();
+        let read = Shortcut::Reading(ReadKind::Read);
+        let warning = settings.prefix_warning(read, &chord).unwrap();
+        assert!(warning.contains(tr("听写")));
+        assert!(warning.contains(crate::reading::kind_label(ReadKind::Read)));
+        assert_eq!(
+            settings.prefix_warning(Shortcut::Dictation, &ctrl),
+            Some(warning.clone())
+        );
+        assert!(settings.check_shortcut(read, &chord).is_ok());
+        assert!(
+            shortcut_message(
+                Assessment {
+                    registration: Ok(None),
+                    usage: None
+                },
+                Some(warning)
+            )
+            .is_some()
+        );
+        saved.tts_enabled = false;
+        assert!(
+            Settings::try_from(&saved)
+                .unwrap()
+                .prefix_warning(Shortcut::Dictation, &ctrl)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn restoring_or_enabling_a_duplicate_is_rejected_before_save() {
+        let read = ReadKind::Read;
+        let mut saved = AppSettings {
+            tts_enabled: true,
+            tts_hotkey_config: Some(hotkey::default_binding().to_storage()),
+            hotkey_config: Some(Binding::default_read_selection().to_storage()),
+            ..Default::default()
+        };
+        for edit in [
+            Edit::Hotkey(Shortcut::Dictation, None),
+            Edit::Hotkey(Shortcut::Reading(read), None),
+            Edit::ReadingEnabled(read, true),
+        ] {
+            if matches!(edit, Edit::ReadingEnabled(..)) {
+                saved.tts_enabled = false;
+                saved.hotkey_config = None;
+            }
+            let settings = Settings::try_from(&saved).unwrap();
+            let (which, key) = edit.shortcut_to_activate(&settings).unwrap();
+            let message = settings.check_shortcut(which, &key).unwrap_err();
+            let owner = if which == Shortcut::Dictation {
+                Shortcut::Reading(read)
+            } else {
+                Shortcut::Dictation
+            };
+            assert!(message.contains(owner.name()));
+            assert_eq!(edit.apply(&mut saved.clone()).unwrap_err(), message);
+        }
     }
 
     #[test]
@@ -1342,13 +1590,9 @@ mod tests {
         let settings = Settings::try_from(&saved).unwrap();
         for kind in ReadKind::ALL {
             let key = settings.read.key(kind).unwrap();
-            assert!(
-                settings
-                    .check_shortcuts(Some((Shortcut::Dictation, key)))
-                    .is_err()
-            );
+            assert!(settings.check_shortcut(Shortcut::Dictation, key).is_err());
             for target in ReadKind::ALL {
-                let result = settings.check_shortcuts(Some((Shortcut::Reading(target), key)));
+                let result = settings.check_shortcut(Shortcut::Reading(target), key);
                 assert_eq!(result.is_ok(), kind == target);
             }
         }

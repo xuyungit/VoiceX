@@ -235,37 +235,59 @@ pub(crate) fn click(cx: &mut TestAppContext, handle: gpui::WindowHandle<Root>, i
 
 #[gpui_kit::test]
 async fn shortcut_review_routes_each_choice_on_both_settings_pages(cx: &mut TestAppContext) {
-    use crate::inputs::{Decision, Shortcut, ShortcutCapture, shortcut_message};
+    use crate::inputs::{Decision, Shortcut, ShortcutCapture, ShortcutIssue, shortcut_message};
     use crate::tts::reading::ReadKind;
+    use voicex_core::dictation::{Source, Stage};
     use voicex_desktop::hotkey::conflict::{Assessment, Conflict, Usage};
-    for (page, which) in [
-        (Page::Input, Shortcut::Dictation),
-        (Page::Reading, Shortcut::Reading(ReadKind::Translate)),
+    for (page, which, conflict, usage) in [
+        (
+            Page::Input,
+            Shortcut::Dictation,
+            Conflict::Registered,
+            Usage::Dictation,
+        ),
+        (
+            Page::Reading,
+            Shortcut::Reading(ReadKind::Translate),
+            Conflict::PossibleSystem,
+            Usage::Navigation,
+        ),
     ] {
         let (window, shell, rx) = mount(cx, page, &fixture());
         cx.simulate_window_resize(window.into(), size(px(800.), px(600.)));
-        let message = shortcut_message(Assessment {
-            registration: Ok(Some(Conflict::Registered)),
-            usage: Some(Usage::Dictation),
-        })
+        let message = shortcut_message(
+            Assessment {
+                registration: Ok(Some(conflict)),
+                usage: Some(usage),
+            },
+            Some("按「普通朗读」的组合键时，可能先触发「听写」（Ctrl）。".into()),
+        )
         .unwrap();
         shell.update(cx, |s, cx| {
             s.inputs.capture = Some(ShortcutCapture::Review {
                 id: 7,
                 which,
                 binding: crate::hotkey::Binding::new(72, 0x0100, false),
-                message,
+                issue: ShortcutIssue::Warning(message),
             });
             assert!(s.inputs.blocked() && s.inputs.recording().is_none());
+            assert!(!s.inputs.blocks_session());
+            s.stage = Stage::Active(Source::Hold);
             cx.notify();
         });
         cx.update_window(window.into(), |_, w, cx| {
             w.render_frame(cx);
             let hint = w.find("shortcut-message");
             assert!(hint.visible());
+            assert_eq!(w.find("shortcut-keep").disabled(), Some(true));
+            assert_eq!(w.find("shortcut-retry").disabled(), Some(true));
             assert!(hint.bounds().right() <= w.find("shortcut-cancel").bounds().left());
         })
         .unwrap();
+        shell.update(cx, |s, cx| {
+            s.stage = Stage::Idle;
+            cx.notify();
+        });
         for (button, decision) in [
             ("shortcut-keep", Decision::Keep),
             ("shortcut-retry", Decision::Retry),
@@ -274,6 +296,42 @@ async fn shortcut_review_routes_each_choice_on_both_settings_pages(cx: &mut Test
             click(cx, window, button);
             assert!(
                 matches!(rx.try_recv(), Ok(Event::Inputs(Action::ResolveShortcut(7, d))) if d == decision)
+            );
+        }
+        // An exact duplicate uses the same row, without an override action.
+        shell.update(cx, |s, cx| {
+            let settings = s.inputs.settings.as_ref().unwrap();
+            let binding = settings.read.key(ReadKind::Read).unwrap().clone();
+            let issue = settings
+                .shortcut_issue(which, &binding, || panic!("duplicate probed"))
+                .unwrap();
+            assert!(!issue.can_keep());
+            assert!(
+                issue
+                    .message()
+                    .contains(crate::reading::kind_label(ReadKind::Read))
+            );
+            s.inputs.capture = Some(ShortcutCapture::Review {
+                id: 8,
+                which,
+                binding,
+                issue,
+            });
+            cx.notify();
+        });
+        cx.update_window(window.into(), |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.find("shortcut-message").visible());
+            assert!(w.try_find("shortcut-keep").is_none());
+        })
+        .unwrap();
+        for (button, decision) in [
+            ("shortcut-retry", Decision::Retry),
+            ("shortcut-cancel", Decision::Cancel),
+        ] {
+            click(cx, window, button);
+            assert!(
+                matches!(rx.try_recv(), Ok(Event::Inputs(Action::ResolveShortcut(8, d))) if d == decision)
             );
         }
     }

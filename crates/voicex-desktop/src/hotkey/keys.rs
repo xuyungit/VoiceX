@@ -210,6 +210,53 @@ pub fn bindings_overlap(a: &HotkeyConfiguration, b: &HotkeyConfiguration) -> boo
         && a.uses_fn == b.uses_fn
 }
 
+/// Can pressing the modifiers of `chord` already fire `first`? Only consider
+/// keys held *before* the chord's main key. A side-specific modifier can be
+/// chosen for a generic modifier, but cannot be pressed twice in one chord.
+pub fn modifier_prefix(first: &HotkeyConfiguration, chord: &HotkeyConfiguration) -> bool {
+    if first.key_code == chord.key_code || first.modifiers & !chord.modifiers != 0 {
+        return false;
+    }
+    let fn_code = key_code_from_key(Key::Function);
+    let fn_held = chord.uses_fn && chord.key_code != fn_code;
+    if first.uses_fn && !fn_held {
+        return false;
+    }
+    if first.key_code == fn_code {
+        return fn_held;
+    }
+    own_modifier_bit(first.key_code) & chord.modifiers != 0
+}
+
+#[test]
+fn prefix_requires_the_modifiers_before_the_main_press() {
+    let bind = |key, mods, uses_fn| HotkeyConfiguration::new(key_code_from_key(key), mods, uses_fn);
+    let ctrl_shift = bind(Key::ShiftRight, CTRL, false);
+    assert!(modifier_prefix(
+        &bind(Key::ControlLeft, 0, false),
+        &ctrl_shift
+    ));
+    assert!(!modifier_prefix(
+        &bind(Key::ShiftLeft, 0, false),
+        &ctrl_shift
+    ));
+    assert!(!modifier_prefix(
+        &ctrl_shift,
+        &bind(Key::KeyR, SHIFT, false)
+    ));
+    assert!(modifier_prefix(
+        &ctrl_shift,
+        &bind(Key::KeyR, CTRL | SHIFT, false)
+    ));
+    let globe = bind(Key::Function, 0, true);
+    assert!(modifier_prefix(&globe, &bind(Key::KeyR, 0, true)));
+    assert!(!modifier_prefix(&globe, &bind(Key::KeyR, 0, false)));
+    assert!(!modifier_prefix(
+        &bind(Key::KeyR, 0, false),
+        &bind(Key::KeyR, CTRL, false)
+    ));
+}
+
 pub fn binding_keys_overlap(a: u32, b: u32) -> bool {
     if a == b {
         return true;

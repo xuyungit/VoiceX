@@ -18,6 +18,9 @@ unsafe extern "system" fn raw_callback(code: i32, param: usize, lpdata: isize) -
                 _ => None,
             };
             let event = Event {
+                injected_keyboard_extra_info: super::common::injected_keyboard_extra_info(
+                    event_type, lpdata,
+                ),
                 event_type,
                 time: SystemTime::now(),
                 name,

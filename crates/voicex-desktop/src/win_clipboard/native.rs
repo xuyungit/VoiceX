@@ -326,7 +326,7 @@ fn key_input(key: VIRTUAL_KEY, up: bool) -> INPUT {
                 wScan: scan,
                 dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: crate::hotkey::windows_input_marker(),
             },
         },
     }
@@ -335,6 +335,20 @@ fn key_input(key: VIRTUAL_KEY, up: bool) -> INPUT {
 /// Prepare the whole shortcut before checking the paste destination. A single
 /// SendInput call keeps user keystrokes out of the middle of Ctrl+C or Ctrl+V.
 pub struct ClipboardShortcut([INPUT; 4]);
+
+#[test]
+fn only_our_injected_shortcuts_bypass_hotkey_capture() {
+    use crate::hotkey::is_own_keyboard_input;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_C, VK_V};
+    for key in [VK_C, VK_V] {
+        for event in ClipboardShortcut::new(key).0 {
+            let marker = unsafe { event.Anonymous.ki.dwExtraInfo };
+            assert!(is_own_keyboard_input(Some(marker)));
+            assert!(!is_own_keyboard_input(Some(marker ^ 1)));
+        }
+    }
+    assert!(!is_own_keyboard_input(None));
+}
 
 impl ClipboardShortcut {
     pub fn new(key: VIRTUAL_KEY) -> Self {

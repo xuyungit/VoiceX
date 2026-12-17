@@ -7,6 +7,7 @@ pub use rules::Usage;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Conflict {
     System,
+    PossibleSystem,
     Registered,
 }
 
@@ -70,13 +71,31 @@ mod platform {
         fn UnregisterEventHotKey(registration: *mut c_void) -> i32;
     }
 
-    fn matches_modifiers(key: &HotkeySnapshot, flags: u32) -> bool {
-        const FN: u32 = 1 << 17;
-        let intrinsic = super::super::quartz::has_intrinsic_fn_flag(key.key);
-        flags & !FN == key.modifiers && (intrinsic || (flags & FN != 0) == key.uses_fn)
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    enum SymbolicMatch {
+        None,
+        AmbiguousFn,
+        Exact,
     }
 
-    fn system_uses(code: u32, key: &HotkeySnapshot) -> Result<bool, String> {
+    fn symbolic_modifiers(key: &HotkeySnapshot, flags: u32) -> SymbolicMatch {
+        const FN: u32 = 1 << 17;
+        if flags & !FN != key.modifiers {
+            return SymbolicMatch::None;
+        }
+        // The symbolic table has no field distinguishing a physical Globe/Fn
+        // chord from the SecondaryFn flag carried by navigation and F-keys.
+        if flags & FN != 0 && super::super::quartz::has_intrinsic_fn_flag(key.key) {
+            return SymbolicMatch::AmbiguousFn;
+        }
+        if (flags & FN != 0) == key.uses_fn {
+            SymbolicMatch::Exact
+        } else {
+            SymbolicMatch::None
+        }
+    }
+
+    fn system_uses(code: u32, key: &HotkeySnapshot) -> Result<SymbolicMatch, String> {
         let mut raw = ptr::null();
         let status = unsafe { CopySymbolicHotKeys(&mut raw) };
         if status != 0 {
@@ -88,15 +107,19 @@ mod platform {
         let enabled = CFString::new("kHISymbolicHotKeyEnabled");
         let key_code = CFString::new("kHISymbolicHotKeyCode");
         let modifiers = CFString::new("kHISymbolicHotKeyModifiers");
-        Ok(shortcuts.iter().any(|entry| {
-            let number = |field: &CFString| entry.find(field)?.downcast::<CFNumber>()?.to_i32();
-            number(&key_code) == Some(code as i32)
-                && number(&modifiers).is_some_and(|flags| matches_modifiers(key, flags as u32))
-                && entry
-                    .find(&enabled)
-                    .and_then(|v| v.downcast::<CFBoolean>())
-                    .is_some_and(bool::from)
-        }))
+        Ok(shortcuts
+            .iter()
+            .filter_map(|entry| {
+                let number = |field: &CFString| entry.find(field)?.downcast::<CFNumber>()?.to_i32();
+                if number(&key_code)? != code as i32
+                    || !bool::from(entry.find(&enabled)?.downcast::<CFBoolean>()?)
+                {
+                    return None;
+                }
+                Some(symbolic_modifiers(key, number(&modifiers)? as u32))
+            })
+            .max()
+            .unwrap_or(SymbolicMatch::None))
     }
 
     pub(super) fn check(key: &HotkeySnapshot) -> Result<Option<Conflict>, String> {
@@ -106,13 +129,26 @@ mod platform {
         let Some(code) = rdev::macos_virtual_keycode(key.key).map(u32::from) else {
             return Ok(None);
         };
-        if system_uses(code, key)? {
+        let symbolic = system_uses(code, key)?;
+        decide(symbolic, key.uses_fn, || probe(code, key.modifiers))
+    }
+
+    fn decide(
+        symbolic: SymbolicMatch,
+        uses_fn: bool,
+        probe: impl FnOnce() -> Result<Option<Conflict>, String>,
+    ) -> Result<Option<Conflict>, String> {
+        if symbolic == SymbolicMatch::Exact {
             return Ok(Some(Conflict::System));
         }
         // RegisterEventHotKey cannot reliably distinguish physical Fn chords.
-        if key.uses_fn {
-            return Ok(None);
+        if !uses_fn && let Some(conflict) = probe()? {
+            return Ok(Some(conflict));
         }
+        Ok((symbolic == SymbolicMatch::AmbiguousFn).then_some(Conflict::PossibleSystem))
+    }
+
+    fn probe(code: u32, modifiers: u32) -> Result<Option<Conflict>, String> {
         const EXCLUSIVE: u32 = 1;
         const ALREADY_EXISTS: i32 = -9878;
         let mut registration = ptr::null_mut();
@@ -123,7 +159,7 @@ mod platform {
         let result = unsafe {
             RegisterEventHotKey(
                 code,
-                key.modifiers,
+                modifiers,
                 id,
                 GetApplicationEventTarget(),
                 EXCLUSIVE,
@@ -141,19 +177,45 @@ mod platform {
     }
 
     #[test]
-    fn symbolic_modifiers_distinguish_fn_except_on_intrinsically_marked_keys() {
+    fn symbolic_modifiers_distinguish_fn_and_preserve_ambiguous_matches() {
+        use SymbolicMatch::*;
         let mut key = HotkeySnapshot {
             key: rdev::Key::UpArrow,
             modifiers: 0x1000,
             uses_fn: false,
         };
-        assert!(matches_modifiers(&key, 0x21000));
-        assert!(!matches_modifiers(&key, 0x21200));
-        key.key = rdev::Key::Space;
-        assert!(!matches_modifiers(&key, 0x21000));
+        assert_eq!(symbolic_modifiers(&key, 0x21000), AmbiguousFn);
+        assert_eq!(symbolic_modifiers(&key, 0x21200), None);
+        assert_eq!(symbolic_modifiers(&key, 0x1000), Exact);
         key.uses_fn = true;
-        assert!(matches_modifiers(&key, 0x21000));
-        assert!(!matches_modifiers(&key, 0x1000));
+        assert_eq!(symbolic_modifiers(&key, 0x21000), AmbiguousFn);
+        assert_eq!(symbolic_modifiers(&key, 0x1000), None);
+        key.key = rdev::Key::Space;
+        assert_eq!(symbolic_modifiers(&key, 0x21000), Exact);
+        assert_eq!(symbolic_modifiers(&key, 0x1000), None);
+        key.uses_fn = false;
+        assert_eq!(symbolic_modifiers(&key, 0x21000), None);
+    }
+
+    #[test]
+    fn ambiguous_symbolic_match_is_not_a_confirmed_registration() {
+        let ambiguous = SymbolicMatch::AmbiguousFn;
+        assert_eq!(
+            decide(ambiguous, false, || Ok(None)),
+            Ok(Some(Conflict::PossibleSystem))
+        );
+        assert_eq!(
+            decide(ambiguous, false, || Ok(Some(Conflict::Registered))),
+            Ok(Some(Conflict::Registered))
+        );
+        assert_eq!(
+            decide(ambiguous, true, || panic!("Fn must not be registered")),
+            Ok(Some(Conflict::PossibleSystem))
+        );
+        assert_eq!(
+            decide(ambiguous, false, || Err("probe failed".into())),
+            Err("probe failed".into())
+        );
     }
 }
 
