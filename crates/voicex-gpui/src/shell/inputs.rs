@@ -315,6 +315,7 @@ impl Shell {
     }
 
     pub(super) fn shortcut_review(&self, target: Shortcut, cx: &App) -> Option<Div> {
+        use gpui_kit::TestSupportExt;
         let ShortcutCapture::Review {
             id,
             which,
@@ -370,7 +371,11 @@ impl Shell {
                         .flex_col()
                         .gap(px(3.))
                         .child(candidate)
-                        .child(hint(cx, *message)),
+                        .child(
+                            hint(cx, message.clone())
+                                .id("shortcut-message")
+                                .test_support(),
+                        ),
                 )
                 .child(
                     line()

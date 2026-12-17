@@ -758,7 +758,7 @@ impl Lab {
             #[cfg(windows)]
             Event::DisplaysChanged => self.window_actions.push(WindowAction::DisplaysChanged),
             Event::Hide => {
-                self.input_action(inputs::Action::Blur, cx)?;
+                self.input_action(inputs::Action::Hide, cx)?;
                 #[cfg(windows)]
                 self.window_actions.push(WindowAction::HideMain);
                 #[cfg(target_os = "macos")]
@@ -1747,7 +1747,7 @@ fn main() -> anyhow::Result<()> {
                     let _ = closing.try_send(Event::Hide);
                     #[cfg(target_os = "macos")]
                     {
-                        let _ = closing.try_send(Event::Inputs(inputs::Action::Blur));
+                        let _ = closing.try_send(Event::Inputs(inputs::Action::Hide));
                         platform::window::hide_window_to_tray(_w);
                     }
                     false
@@ -1772,7 +1772,8 @@ fn main() -> anyhow::Result<()> {
                                         | shell::Page::Sync
                                 ))
                         {
-                            let _ = s.bus.try_send(Event::Inputs(inputs::Action::Blur));
+                            let request = s.inputs.recording().map(|(id, _)| id);
+                            let _ = s.bus.try_send(Event::Inputs(inputs::Action::WindowDeactivated(request)));
                         }
                     })
                     .detach();

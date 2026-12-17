@@ -2,16 +2,21 @@
 use super::config::HotkeyConfiguration;
 use rdev::Key;
 
+pub(super) const SHIFT: u32 = 0x0200;
+pub(super) const CTRL: u32 = 0x1000;
+pub(super) const ALT: u32 = 0x0800;
+pub(super) const META: u32 = 0x0100;
+
 /// The modifier bit a key contributes to the flags itself, which
 /// [`HotkeySnapshot::from_event`] strips from its own snapshot. The diag
 /// comparison has to strip the same bit from the authoritative side, or every
 /// modifier press would read as a false desync.
 pub fn own_modifier_bit(key_code: u32) -> u32 {
     match key_code {
-        56 | 60 => 0x0200, // shift
-        59 | 62 => 0x1000, // control
-        58 | 61 => 0x0800, // option
-        55 | 54 => 0x0100, // command
+        56 | 60 => SHIFT, // shift
+        59 | 62 => CTRL,  // control
+        58 | 61 => ALT,   // option
+        55 | 54 => META,  // command
         _ => 0,
     }
 }
@@ -36,16 +41,16 @@ pub fn authoritative_modifiers() -> (u32, Option<bool>) {
     let down = |key: VIRTUAL_KEY| unsafe { GetAsyncKeyState(i32::from(key)) } as u16 & 0x8000 != 0;
     let mut bits = 0u32;
     if down(VK_CONTROL) {
-        bits |= 0x1000;
+        bits |= CTRL;
     }
     if down(VK_MENU) {
-        bits |= 0x0800;
+        bits |= ALT;
     }
     if down(VK_SHIFT) {
-        bits |= 0x0200;
+        bits |= SHIFT;
     }
     if down(VK_LWIN) || down(VK_RWIN) {
-        bits |= 0x0100;
+        bits |= META;
     }
     (bits, None)
 }
@@ -71,10 +76,10 @@ impl ModifierState {
     /// the platform has no Fn state to read (Windows); the tracked one stays.
     #[cfg(any(target_os = "windows", test, feature = "test-support"))]
     pub fn sync_from_bits(&mut self, bits: u32, fn_key: Option<bool>) {
-        self.ctrl = bits & 0x1000 != 0;
-        self.alt = bits & 0x0800 != 0;
-        self.shift = bits & 0x0200 != 0;
-        self.meta = bits & 0x0100 != 0;
+        self.ctrl = bits & CTRL != 0;
+        self.alt = bits & ALT != 0;
+        self.shift = bits & SHIFT != 0;
+        self.meta = bits & META != 0;
         if let Some(fn_key) = fn_key {
             self.fn_key = fn_key;
         }
@@ -107,16 +112,16 @@ impl ModifierState {
     pub fn modifiers_bits(&self) -> u32 {
         let mut bits = 0;
         if self.ctrl {
-            bits |= 0x1000;
+            bits |= CTRL;
         }
         if self.alt {
-            bits |= 0x0800;
+            bits |= ALT;
         }
         if self.shift {
-            bits |= 0x0200;
+            bits |= SHIFT;
         }
         if self.meta {
-            bits |= 0x0100;
+            bits |= META;
         }
         bits
     }
@@ -130,8 +135,8 @@ pub struct HotkeySnapshot {
 }
 
 impl HotkeySnapshot {
-    pub fn from_event(key: Key, mods: &ModifierState) -> Option<Self> {
-        let is_modifier = matches!(
+    pub fn is_modifier(key: Key) -> bool {
+        matches!(
             key,
             Key::ControlLeft
                 | Key::ControlRight
@@ -142,8 +147,11 @@ impl HotkeySnapshot {
                 | Key::MetaLeft
                 | Key::MetaRight
                 | Key::Function
-        );
+        )
+    }
 
+    pub fn from_event(key: Key, mods: &ModifierState) -> Option<Self> {
+        let is_modifier = Self::is_modifier(key);
         // For standard combos, only capture when a non-modifier key is pressed.
         if is_modifier
             && !HotkeyConfiguration::is_modifier_only_key_code(key_code_from_key(key))
@@ -179,6 +187,13 @@ impl HotkeySnapshot {
 
 pub fn key_code_from_key(key: Key) -> u32 {
     let code = legacy_key_code(key);
+    #[cfg(windows)]
+    if code == 0
+        && let Some(tagged) =
+            rdev::windows_virtual_keycode(key).and_then(super::config::windows_extended_key_code)
+    {
+        return tagged;
+    }
     #[cfg(target_os = "macos")]
     if code == 0 || matches!(key, Key::Unknown(65..=90)) {
         if let Some(native) = rdev::macos_virtual_keycode(key) {
@@ -216,6 +231,21 @@ pub fn binding_keys_overlap(a: u32, b: u32) -> bool {
 
 fn legacy_key_code(key: Key) -> u32 {
     match key {
+        // Keep the native key in the snapshot for conflict checks. Existing
+        // Windows settings store the virtual key for F1 through F12.
+        #[cfg(windows)]
+        Key::F1
+        | Key::F2
+        | Key::F3
+        | Key::F4
+        | Key::F5
+        | Key::F6
+        | Key::F7
+        | Key::F8
+        | Key::F9
+        | Key::F10
+        | Key::F11
+        | Key::F12 => u32::from(rdev::windows_virtual_keycode(key).expect("Windows function key")),
         Key::Space => 49,
         Key::Return | Key::KpReturn => 36,
         Key::Tab => 48,
@@ -256,17 +286,24 @@ fn legacy_key_code(key: Key) -> u32 {
         Key::KeyX => 'X' as u32,
         Key::KeyY => 'Y' as u32,
         Key::KeyZ => 'Z' as u32,
-        Key::Num0 | Key::Kp0 => HotkeyConfiguration::digit_key_code(0),
-        Key::Num1 | Key::Kp1 => HotkeyConfiguration::digit_key_code(1),
-        Key::Num2 | Key::Kp2 => HotkeyConfiguration::digit_key_code(2),
-        Key::Num3 | Key::Kp3 => HotkeyConfiguration::digit_key_code(3),
-        Key::Num4 | Key::Kp4 => HotkeyConfiguration::digit_key_code(4),
-        Key::Num5 | Key::Kp5 => HotkeyConfiguration::digit_key_code(5),
-        Key::Num6 | Key::Kp6 => HotkeyConfiguration::digit_key_code(6),
-        Key::Num7 | Key::Kp7 => HotkeyConfiguration::digit_key_code(7),
-        Key::Num8 | Key::Kp8 => HotkeyConfiguration::digit_key_code(8),
-        Key::Num9 | Key::Kp9 => HotkeyConfiguration::digit_key_code(9),
         Key::Unknown(code) => code,
-        _ => 0,
+        _ => digit(key).map_or(0, HotkeyConfiguration::digit_key_code),
+    }
+}
+
+// Both physical locations trigger the same saved binding.
+pub(super) fn digit(key: Key) -> Option<u8> {
+    match key {
+        Key::Num0 | Key::Kp0 => Some(0),
+        Key::Num1 | Key::Kp1 => Some(1),
+        Key::Num2 | Key::Kp2 => Some(2),
+        Key::Num3 | Key::Kp3 => Some(3),
+        Key::Num4 | Key::Kp4 => Some(4),
+        Key::Num5 | Key::Kp5 => Some(5),
+        Key::Num6 | Key::Kp6 => Some(6),
+        Key::Num7 | Key::Kp7 => Some(7),
+        Key::Num8 | Key::Kp8 => Some(8),
+        Key::Num9 | Key::Kp9 => Some(9),
+        _ => None,
     }
 }
