@@ -1,5 +1,6 @@
 mod edits;
 mod retention;
+mod scroller;
 mod tools;
 use super::inputs::{hint, line};
 use super::*;
@@ -7,12 +8,13 @@ use crate::i18n::tr;
 use crate::library::{Filter, PAGE, Reply, Request};
 use chrono::{DateTime, Datelike, Local};
 use gpui_kit::{
-    Entity, Focusable, HighlightStyle, ListAlignment, ListState, StyledText,
+    Entity, Focusable, HighlightStyle, StyledText,
     component::{
         IconName, WindowExt,
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
     },
 };
+use scroller::HistoryScroller;
 use voicex_core::storage::{
     AppUsageRange, AppUsageStat, HISTORY_MODE_TRANSLATE_PREFIX, HISTORY_MODE_TRANSLATE_READ,
     HistoryRecordType as Kind, history_search::SearchReaders,
@@ -64,7 +66,8 @@ pub(super) struct Browser {
     details: detail::Dialogs,
     player: crate::history_playback::Player,
     rows: Vec<HistoryRecord>,
-    list: ListState,
+    scroller: HistoryScroller,
+    keystrokes_bound: bool,
     draft: Option<Draft>,
     total: Option<u32>,
     loading: Option<usize>,
@@ -89,7 +92,8 @@ impl Browser {
             details: Default::default(),
             player: Default::default(),
             rows: Vec::new(),
-            list: ListState::new(0, ListAlignment::Top, px(160.)),
+            scroller: HistoryScroller::new(px(92.)),
+            keystrokes_bound: false,
             draft: None,
             total: None,
             loading: None,
@@ -142,7 +146,7 @@ impl Browser {
         rows.truncate(limit);
         if offset == 0 {
             self.displayed = self.filter.query.clone();
-            let mut anchor = self.list.logical_scroll_top();
+            let mut anchor = self.scroller.logical_scroll_top();
             let top = self.rows.get(anchor.item_ix).map(|row| &row.id);
             if !self.reset_scroll
                 && let Some(index) = top.and_then(|id| rows.iter().position(|row| &row.id == id))
@@ -150,16 +154,17 @@ impl Browser {
                 anchor.item_ix = index;
             }
             self.rows = rows;
-            self.list.reset(self.rows.len() + usize::from(self.more));
+            self.scroller
+                .reset(self.rows.len() + usize::from(self.more));
             if !self.reset_scroll && !self.rows.is_empty() {
                 anchor.item_ix = anchor.item_ix.min(self.rows.len() - 1);
-                self.list.scroll_to(anchor);
+                self.scroller.scroll_to(anchor);
             }
             self.reset_scroll = false;
         } else {
             self.rows.extend(rows);
-            self.list.splice(
-                offset..self.list.item_count(),
+            self.scroller.splice(
+                offset..self.scroller.item_count(),
                 self.rows.len() - offset + usize::from(self.more),
             );
         }
@@ -268,8 +273,8 @@ impl Shell {
                     match result {
                         Ok(()) => {
                             b.draft = None;
-                            b.list.remeasure();
-                            b.edits.list.remeasure();
+                            b.scroller.remeasure();
+                            b.edits.scroller.remeasure();
                         }
                         Err(reason) => {
                             draft.saving = false;
@@ -353,7 +358,124 @@ impl Shell {
         self.browser.search(&self.bus, true, debounce);
     }
 
+    pub(super) fn scroll_history_to_top(&self, window: &mut Window, cx: &Context<Self>) {
+        let view_id = cx.entity_id();
+        if self.browser.edits.open {
+            self.browser
+                .edits
+                .scroller
+                .scroll_to_top(view_id, window, cx);
+        } else {
+            self.browser.scroller.scroll_to_top(view_id, window, cx);
+        }
+    }
+
+    fn scroll_history_to_end(&self, window: &mut Window, cx: &Context<Self>) {
+        let view_id = cx.entity_id();
+        if self.browser.edits.open {
+            self.browser
+                .edits
+                .scroller
+                .scroll_to_end(view_id, window, cx);
+        } else {
+            self.browser.scroller.scroll_to_end(view_id, window, cx);
+        }
+    }
+
+    fn scroll_history_page(&self, direction: f32, window: &mut Window, cx: &Context<Self>) {
+        let view_id = cx.entity_id();
+        if self.browser.edits.open {
+            self.browser
+                .edits
+                .scroller
+                .scroll_page(direction, view_id, window, cx);
+        } else {
+            self.browser
+                .scroller
+                .scroll_page(direction, view_id, window, cx);
+        }
+    }
+
+    fn bind_history_keystrokes(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.browser.keystrokes_bound {
+            return;
+        }
+        self.browser.keystrokes_bound = true;
+        let owner = w.window_handle();
+        cx.observe_keystrokes(move |s, e, window, cx| {
+            let key = &e.keystroke;
+            let m = key.modifiers;
+            if s.inputs.page != Page::History
+                || window.window_handle() != owner
+                || window.has_active_dialog(cx)
+                || s.browser.draft.is_some()
+                || s.browser.edits.deleting
+            {
+                return;
+            }
+            if key.key == "f"
+                && (if cfg!(target_os = "macos") {
+                    m.platform && !m.control
+                } else {
+                    m.control && !m.platform
+                })
+                && !m.shift
+                && !m.alt
+                && let Some(input) = s.browser.input.clone()
+                && !input.read(cx).is_composing()
+            {
+                if s.browser.edits.open {
+                    s.change_view(View::EditTab(false), cx);
+                }
+                input.update(cx, |i, cx| {
+                    i.focus(window, cx);
+                    i.select_all(window, cx);
+                });
+                return;
+            }
+            if s.browser
+                .input
+                .as_ref()
+                .is_some_and(|i| i.read(cx).focus_handle(cx).is_focused(window))
+            {
+                return;
+            }
+            let plain = !m.control && !m.alt && !m.shift && !m.platform;
+            let cmd_only =
+                cfg!(target_os = "macos") && m.platform && !m.control && !m.alt && !m.shift;
+            match key.key.as_str() {
+                "home" if plain => {
+                    s.scroll_history_to_top(window, cx);
+                    cx.notify();
+                }
+                "up" if cmd_only => {
+                    s.scroll_history_to_top(window, cx);
+                    cx.notify();
+                }
+                "end" if plain => {
+                    s.scroll_history_to_end(window, cx);
+                    cx.notify();
+                }
+                "down" if cmd_only => {
+                    s.scroll_history_to_end(window, cx);
+                    cx.notify();
+                }
+                "pageup" if plain => {
+                    s.scroll_history_page(-1.0, window, cx);
+                    cx.notify();
+                }
+                "pagedown" if plain => {
+                    s.scroll_history_page(1.0, window, cx);
+                    cx.notify();
+                }
+                _ => {}
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn history_panel(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        self.bind_history_keystrokes(w, cx);
         let state = &self.browser.edits;
         if state.enabled != Some(true) {
             return self.dictations(w, cx);
@@ -361,7 +483,7 @@ impl Shell {
         let open = state.open;
         let tabs = self.history_tabs(cx);
         let panel = if open {
-            self.edit_records(cx)
+            self.edit_records(w, cx)
         } else {
             self.dictations(w, cx)
         };
@@ -370,8 +492,14 @@ impl Shell {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .gap(px(8.))
-            .child(tabs)
+            .w_full()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(32.))
+                    .pb(px(8.))
+                    .child(div().w_full().max_w(px(1080.)).child(tabs)),
+            )
             .child(panel)
     }
     fn dictations(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -382,36 +510,6 @@ impl Shell {
                 let input = cx.new(|cx| {
                     InputState::new(w, cx).placeholder(tr("搜索历史，空格分隔多个关键词"))
                 });
-                let owner = w.window_handle();
-                cx.observe_keystrokes(move |s, e, window, cx| {
-                    let key = &e.keystroke;
-                    let m = key.modifiers;
-                    if s.inputs.page == Page::History
-                        && window.window_handle() == owner
-                        && !window.has_active_dialog(cx)
-                        && key.key == "f"
-                        && (if cfg!(target_os = "macos") {
-                            m.platform && !m.control
-                        } else {
-                            m.control && !m.platform
-                        })
-                        && !m.shift
-                        && !m.alt
-                        && s.browser.draft.is_none()
-                        && !s.browser.edits.deleting
-                        && let Some(input) = s.browser.input.clone()
-                        && !input.read(cx).is_composing()
-                    {
-                        if s.browser.edits.open {
-                            s.change_view(View::EditTab(false), cx);
-                        }
-                        input.update(cx, |i, cx| {
-                            i.focus(window, cx);
-                            i.select_all(window, cx);
-                        });
-                    }
-                })
-                .detach();
                 cx.subscribe_in(&input, w, |s, i, event: &InputEvent, _, cx| {
                     if s.browser.edits.open
                         || !matches!(event, InputEvent::Change | InputEvent::PressEnter { .. })
@@ -495,7 +593,7 @@ impl Shell {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .gap(px(16.))
+            .w_full()
             .capture_key_down(cx.listener(move |_, e: &gpui_kit::KeyDownEvent, w, cx| {
                 if input.read(cx).is_composing() {
                     return;
@@ -509,29 +607,49 @@ impl Shell {
                 w.prevent_default();
                 cx.stop_propagation();
             }))
-            .child(tools);
-        let mut body = div().flex().flex_col().flex_1().min_h_0();
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(32.))
+                    .pb(px(14.))
+                    .child(div().w_full().max_w(px(1080.)).child(tools)),
+            );
+        let mut body = div().flex().flex_col().flex_1().min_h_0().w_full();
         if let Some(message) = &b.player.error {
             body = body.child(
-                hint(
-                    cx,
-                    tr_format!("录音播放失败 · {message}", "Playback failed · {message}"),
-                )
-                .text_color(cx.theme().danger),
+                div().flex_shrink_0().px(px(32.)).pb(px(8.)).child(
+                    div().w_full().max_w(px(1080.)).child(
+                        hint(
+                            cx,
+                            tr_format!("录音播放失败 · {message}", "Playback failed · {message}"),
+                        )
+                        .text_color(cx.theme().danger),
+                    ),
+                ),
             );
         }
         if let Some(message) = &b.error {
             body = body.child(
-                line()
-                    .child(hint(cx, message.clone()).text_color(cx.theme().danger))
-                    .child(self.button("retry-list", tr("重试"), || Event::Query(Request::Open))),
+                div().px(px(32.)).child(
+                    div().w_full().max_w(px(1080.)).child(
+                        line()
+                            .child(hint(cx, message.clone()).text_color(cx.theme().danger))
+                            .child(self.button("retry-list", tr("重试"), || {
+                                Event::Query(Request::Open)
+                            })),
+                    ),
+                ),
             );
         } else if b.rows.is_empty() {
             let loading = b.readers.is_none() || b.loading.is_some();
-            body = body
+            let mut empty = div()
+                .flex()
+                .flex_col()
                 .items_center()
                 .pt(px(52.))
                 .gap_3()
+                .w_full()
+                .max_w(px(1080.))
                 .child(
                     Icon::new(IconName::Search)
                         .with_size(px(28.))
@@ -548,7 +666,7 @@ impl Shell {
                     },
                 ));
             if !loading && b.filter.active() {
-                body = body.child(
+                empty = empty.child(
                     Button::new("clear-history-search")
                         .label(tr("清除搜索条件"))
                         .on_click(cx.listener(|s, _, w, cx| {
@@ -563,20 +681,37 @@ impl Shell {
                         })),
                 );
             }
+            body = body.child(div().px(px(32.)).child(empty));
         } else {
-            // Let the hover background extend into the gutter.
-            body = body.tab_group().mx(px(-10.)).child(
-                gpui_kit::list(b.list.clone(), move |ix, _, cx| {
-                    view.update(cx, |s, cx| s.history_row(ix, cx).into_any_element())
-                })
-                .size_full(),
-            );
+            let view_id = cx.entity_id();
+            let allow_back_to_top = b.draft.is_none();
+            let allow_wheel_smoothing = b.draft.is_none();
+            let on_back_to_top = {
+                let view = view.clone();
+                move |w: &mut Window, cx: &mut App| {
+                    view.update(cx, |s, cx| {
+                        s.browser.scroller.scroll_to_top(cx.entity_id(), w, cx);
+                        cx.notify();
+                    });
+                }
+            };
+            body = body.tab_group().child(self.browser.scroller.render(
+                "history-dictations",
+                view_id,
+                allow_back_to_top,
+                allow_wheel_smoothing,
+                move |ix, _, cx| view.update(cx, |s, cx| s.history_row(ix, cx).into_any_element()),
+                on_back_to_top,
+                w,
+                cx,
+            ));
         }
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
+            .w_full()
             .child(panel.child(body))
     }
 
@@ -600,8 +735,8 @@ impl Shell {
             }));
         } else {
             self.browser.draft = None;
-            self.browser.list.remeasure();
-            self.browser.edits.list.remeasure();
+            self.browser.scroller.remeasure();
+            self.browser.edits.scroller.remeasure();
         }
         cx.notify();
     }
@@ -764,24 +899,30 @@ impl Shell {
                     let _ = shell.update(cx, |s, cx| {
                         if let Some(d) = s.browser.draft.as_mut().filter(|d| d.text == editor) {
                             d.preview = Some(preview);
-                            s.browser.edits.list.remeasure();
+                            s.browser.edits.scroller.remeasure();
                             cx.notify();
                         }
                     });
                 }));
             }
         }
-        self.browser.list.remeasure();
-        self.browser.edits.list.remeasure();
+        self.browser.scroller.remeasure();
+        self.browser.edits.scroller.remeasure();
         cx.notify();
     }
     fn history_row(&self, ix: usize, cx: &mut Context<Self>) -> Div {
         let b = &self.browser;
+        let last = ix + 1 == b.rows.len() + usize::from(b.more);
         let Some(r) = b.rows.get(ix) else {
             if b.more && b.loading.is_none() {
                 let _ = self.bus.try_send(Event::View(View::More(b.generation)));
             }
-            return hint(cx, tr("正在加载…")).py_2();
+            return div().w_full().px(px(32.)).pb(px(16.)).child(
+                div()
+                    .w_full()
+                    .max_w(px(1080.))
+                    .child(hint(cx, tr("正在加载…")).py_2()),
+            );
         };
         let id = r.id.clone();
         let when = |r: &HistoryRecord| {
@@ -1056,28 +1197,41 @@ impl Shell {
                 );
             }
         }
+        let wrap = |content: Div| {
+            // Keep 32px text margins while letting the row hover surface extend
+            // 10px into the gutter (22px from the window edge, leaving 20px of
+            // clear space between the rightmost ⋮ control and the scrollbar).
+            div()
+                .w_full()
+                .pl(px(22.))
+                .pr(px(22.))
+                .when(last, |d| d.pb(px(16.)))
+                .child(content.max_w(px(1100.)))
+        };
         if editing.is_some() || deleting {
-            return item.child(body);
+            return wrap(item.child(body));
         }
         let key = r.id.clone();
         let by_key = key.clone();
-        item.child(
-            body.id(format!("history-{key}"))
-                .role(gpui_kit::Role::ListItem)
-                .group("history-row")
-                .hover(|d| d.bg(cx.theme().group_box))
-                .tab_index(0)
-                .focus_visible(|style| style.bg(cx.theme().primary.opacity(0.08)))
-                .cursor_pointer()
-                .on_click(cx.listener(move |s, _, w, cx| {
-                    s.browser.details.open(key.clone(), s.bus.clone(), w, cx);
-                }))
-                .on_key_down(cx.listener(move |s, e: &gpui_kit::KeyDownEvent, w, cx| {
-                    if e.keystroke.key == "enter" {
-                        s.browser.details.open(by_key.clone(), s.bus.clone(), w, cx);
-                        cx.stop_propagation();
-                    }
-                })),
+        wrap(
+            item.child(
+                body.id(format!("history-{key}"))
+                    .role(gpui_kit::Role::ListItem)
+                    .group("history-row")
+                    .hover(|d| d.bg(cx.theme().group_box))
+                    .tab_index(0)
+                    .focus_visible(|style| style.bg(cx.theme().primary.opacity(0.08)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        s.browser.details.open(key.clone(), s.bus.clone(), w, cx);
+                    }))
+                    .on_key_down(cx.listener(move |s, e: &gpui_kit::KeyDownEvent, w, cx| {
+                        if e.keystroke.key == "enter" {
+                            s.browser.details.open(by_key.clone(), s.bus.clone(), w, cx);
+                            cx.stop_propagation();
+                        }
+                    })),
+            ),
         )
     }
 }

@@ -70,7 +70,7 @@ pub(super) struct State {
     pub(super) key: u64,
     pub(super) more: bool,
     pub(super) error: Option<String>,
-    pub(super) list: ListState,
+    pub(super) scroller: HistoryScroller,
     tracking_error: Option<String>,
     save_failed: bool,
     rows: Vec<changes::Pair>,
@@ -87,7 +87,7 @@ impl State {
             key: 0,
             more: false,
             error: None,
-            list: ListState::new(0, ListAlignment::Top, px(160.)),
+            scroller: HistoryScroller::new(px(136.)),
             tracking_error: None,
             save_failed: false,
             rows: vec![],
@@ -107,7 +107,7 @@ impl State {
                     self.loading = false;
                     self.rows.clear();
                     self.expanded.clear();
-                    self.list.reset(0);
+                    self.scroller.reset(0);
                 }
             }
         }
@@ -144,10 +144,15 @@ impl State {
         self.save_failed = page.save_failed;
         self.rows.truncate(offset);
         self.rows.extend(page.rows);
-        self.list.splice(
-            offset..self.list.item_count(),
-            self.rows.len() - offset + usize::from(self.more),
-        );
+        if offset == 0 && self.scroller.item_count() == 0 {
+            self.scroller
+                .reset(self.rows.len() + usize::from(self.more));
+        } else {
+            self.scroller.splice(
+                offset..self.scroller.item_count(),
+                self.rows.len() - offset + usize::from(self.more),
+            );
+        }
     }
 }
 
@@ -214,52 +219,95 @@ impl Shell {
         row
     }
 
-    pub(super) fn edit_records(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn edit_records(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let e = &self.browser.edits;
-        let mut body = div().flex().flex_col().flex_1().min_h_0();
+        let mut body = div().flex().flex_col().flex_1().min_h_0().w_full();
         if e.save_failed {
-            body = body.child(hint(cx, tr("最近一次修改未能保存。")).text_color(cx.theme().danger));
+            body =
+                body.child(div().flex_shrink_0().px(px(32.)).pb(px(8.)).child(
+                    div().w_full().max_w(px(1080.)).child(
+                        hint(cx, tr("最近一次修改未能保存。")).text_color(cx.theme().danger),
+                    ),
+                ));
         }
         if let Some(err) = &e.error {
             return body.child(
-                line()
-                    .child(hint(cx, err.clone()).text_color(cx.theme().danger))
-                    .child(self.button("retry-edits", tr("重试"), || {
-                        Event::View(View::ReloadEdits)
-                    })),
+                div().px(px(32.)).child(
+                    div().w_full().max_w(px(1080.)).child(
+                        line()
+                            .child(hint(cx, err.clone()).text_color(cx.theme().danger))
+                            .child(self.button("retry-edits", tr("重试"), || {
+                                Event::View(View::ReloadEdits)
+                            })),
+                    ),
+                ),
             );
         }
         if e.rows.is_empty() {
-            body = body.pt(px(90.)).items_center().gap(px(8.));
+            let mut empty = div()
+                .flex()
+                .flex_col()
+                .pt(px(90.))
+                .items_center()
+                .gap(px(8.))
+                .w_full()
+                .max_w(px(1080.));
             if e.loading {
-                return body.child(hint(cx, tr("正在加载…")));
+                empty = empty.child(hint(cx, tr("正在加载…")));
+            } else {
+                empty = empty.child(tr("暂无修改记录")).child(
+                    hint(
+                        cx,
+                        tr("听写后在原输入框里修改，或在「全部听写」中直接编辑，修改会出现在这里。"),
+                    )
+                    .max_w(px(420.))
+                    .line_height(px(21.))
+                    .text_center(),
+                );
             }
-            return body.child(tr("暂无修改记录")).child(
-                hint(
-                    cx,
-                    tr("听写后在原输入框里修改，或在「全部听写」中直接编辑，修改会出现在这里。"),
-                )
-                .max_w(px(420.))
-                .line_height(px(21.))
-                .text_center(),
-            );
+            return body.child(div().px(px(32.)).child(empty));
         }
         let view = cx.entity();
-        body.child(
-            gpui_kit::list(e.list.clone(), move |ix, _, cx| {
-                view.update(cx, |s, cx| s.edit_row(ix, cx).into_any_element())
-            })
-            .size_full(),
-        )
+        let view_id = cx.entity_id();
+        let allow_back_to_top = self.browser.draft.is_none();
+        let allow_wheel_smoothing = self.browser.draft.is_none();
+        let on_back_to_top = {
+            let view = view.clone();
+            move |w: &mut Window, cx: &mut App| {
+                view.update(cx, |s, cx| {
+                    s.browser
+                        .edits
+                        .scroller
+                        .scroll_to_top(cx.entity_id(), w, cx);
+                    cx.notify();
+                });
+            }
+        };
+        body.child(self.browser.edits.scroller.render(
+            "history-edits",
+            view_id,
+            allow_back_to_top,
+            allow_wheel_smoothing,
+            move |ix, _, cx| view.update(cx, |s, cx| s.edit_row(ix, cx).into_any_element()),
+            on_back_to_top,
+            w,
+            cx,
+        ))
     }
 
     fn edit_row(&self, ix: usize, cx: &mut Context<Self>) -> Div {
         let state = &self.browser.edits;
+        let last = ix + 1 == state.rows.len() + usize::from(state.more);
         let Some(pair) = state.rows.get(ix) else {
             if state.more && !state.loading {
                 let _ = self.bus.try_send(Event::View(View::MoreEdits(state.key)));
             }
-            return hint(cx, tr("正在加载…"));
+            return div().w_full().px(px(32.)).pb(px(16.)).child(
+                div()
+                    .w_full()
+                    .max_w(px(1080.))
+                    .child(hint(cx, tr("正在加载…"))),
+            );
         };
         let r = &pair.entry.record;
         let id = r.id.clone();
@@ -400,7 +448,7 @@ impl Shell {
                                     inputs::menu_label(tr("删除")).on_click(move |_, _, cx| {
                                         let _ = target.update(cx, |s, cx| {
                                             s.confirm_delete = Some(key.clone());
-                                            s.browser.edits.list.remeasure();
+                                            s.browser.edits.scroller.remeasure();
                                             cx.notify();
                                         });
                                     }),
@@ -413,8 +461,15 @@ impl Shell {
         if deleting {
             row=row.child(hint(cx,tr("这条听写将恢复为听写原文，修改结果无法找回。目标应用中已有的文字不受影响。")).text_color(cx.theme().danger));
         }
+        let wrap = |content: Div| {
+            div()
+                .w_full()
+                .px(px(32.))
+                .when(last, |d| d.pb(px(16.)))
+                .child(content.max_w(px(1080.)))
+        };
         if let Some(d) = draft {
-            return item.child(row.id(format!("change-{}", r.id)).child(self.editor(d, cx)));
+            return wrap(item.child(row.id(format!("change-{}", r.id)).child(self.editor(d, cx))));
         }
         let expanded = state.expanded.contains(&r.id);
         let diff = &pair.diff;
@@ -436,13 +491,13 @@ impl Shell {
                             if !state.expanded.remove(&key) {
                                 state.expanded.insert(key.clone());
                             }
-                            state.list.remeasure();
+                            state.scroller.remeasure();
                             cx.notify();
                         })),
                 ),
             );
         }
-        item.child(row.id(format!("change-{}", r.id)))
+        wrap(item.child(row.id(format!("change-{}", r.id))))
     }
 }
 

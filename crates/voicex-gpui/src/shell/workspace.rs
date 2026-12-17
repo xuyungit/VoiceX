@@ -134,11 +134,17 @@ impl Shell {
         label: &'static str,
         page: Option<Page>,
         symbol: &'static [u8],
-        cx: &App,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let selected = page == Some(self.inputs.page);
         let theme = cx.theme();
         let tx = self.bus.clone();
+        let on_history_reclick = (selected && page == Some(Page::History)).then(|| {
+            cx.listener(|s, _, w, cx| {
+                s.scroll_history_to_top(w, cx);
+                cx.notify();
+            })
+        });
         div()
             .id(label)
             .flex()
@@ -162,8 +168,12 @@ impl Shell {
                         d.hover(|s| s.bg(theme.accent).text_color(theme.foreground))
                     })
                     .cursor_pointer()
-                    .on_click(move |_, _, _| {
-                        let _ = tx.try_send(Event::Inputs(Action::Navigate(page)));
+                    .on_click(move |event, w, cx| {
+                        if let Some(reclick) = &on_history_reclick {
+                            reclick(event, w, cx);
+                        } else {
+                            let _ = tx.try_send(Event::Inputs(Action::Navigate(page)));
+                        }
                     })
             })
             .child(
@@ -298,9 +308,60 @@ impl Shell {
         )
     }
 
-    fn sidebar(&self, cx: &App) -> Div {
+    fn sidebar(&self, cx: &mut Context<Self>) -> Div {
+        let nav = [
+            self.nav_item(
+                Page::Overview.title(),
+                Some(Page::Overview),
+                icons::CHART,
+                cx,
+            )
+            .into_any_element(),
+            self.nav_item(
+                Page::Dictionary.title(),
+                Some(Page::Dictionary),
+                icons::BOOK,
+                cx,
+            )
+            .into_any_element(),
+            self.nav_item(
+                Page::History.title(),
+                Some(Page::History),
+                icons::HISTORY,
+                cx,
+            )
+            .into_any_element(),
+        ];
+        let settings_nav = [
+            self.nav_item(Page::General.title(), Some(Page::General), icons::TUNE, cx)
+                .into_any_element(),
+            self.nav_item(
+                Page::Recognition.title(),
+                Some(Page::Recognition),
+                icons::MIC,
+                cx,
+            )
+            .into_any_element(),
+            self.nav_item(Page::Polish.title(), Some(Page::Polish), icons::BRAIN, cx)
+                .into_any_element(),
+            self.nav_item(Page::Input.title(), Some(Page::Input), icons::KEYBOARD, cx)
+                .into_any_element(),
+            self.nav_item(
+                Page::Reading.title(),
+                Some(Page::Reading),
+                icons::SPEAKER,
+                cx,
+            )
+            .into_any_element(),
+            self.nav_item(Page::Sync.title(), Some(Page::Sync), icons::SYNC, cx)
+                .into_any_element(),
+            self.nav_item(Page::Rules.title(), Some(Page::Rules), icons::WAND, cx)
+                .into_any_element(),
+        ];
+        let about_nav = self
+            .nav_item(Page::About.title(), Some(Page::About), icons::INFO, cx)
+            .into_any_element();
         let theme = cx.theme();
-        let item = |page: Page, icon| self.nav_item(page.title(), Some(page), icon, cx);
         div()
             .flex()
             .flex_col()
@@ -333,9 +394,7 @@ impl Shell {
                     .px(px(10.))
                     .gap(px(1.))
                     .tab_group()
-                    .child(item(Page::Overview, icons::CHART))
-                    .child(item(Page::Dictionary, icons::BOOK))
-                    .child(item(Page::History, icons::HISTORY))
+                    .children(nav)
                     .child(
                         hint(cx, tr("设置"))
                             .text_color(theme.foreground.opacity(0.48))
@@ -343,13 +402,7 @@ impl Shell {
                             .pt(px(14.))
                             .pb(px(4.)),
                     )
-                    .child(item(Page::General, icons::TUNE))
-                    .child(item(Page::Recognition, icons::MIC))
-                    .child(item(Page::Polish, icons::BRAIN))
-                    .child(item(Page::Input, icons::KEYBOARD))
-                    .child(item(Page::Reading, icons::SPEAKER))
-                    .child(item(Page::Sync, icons::SYNC))
-                    .child(item(Page::Rules, icons::WAND))
+                    .children(settings_nav)
                     .child(
                         div()
                             .mx(px(10.))
@@ -357,7 +410,7 @@ impl Shell {
                             .h(px(1.))
                             .bg(theme.sidebar_border),
                     )
-                    .child(item(Page::About, icons::INFO))
+                    .child(about_nav)
                     .min_h_0()
                     .overflow_y_scrollbar()
                     .id("sidebar-pages"),
@@ -376,7 +429,19 @@ impl Shell {
         line()
             .min_h(px(28.))
             .flex_shrink_0()
-            .child(
+            .child(if page == Page::History {
+                div()
+                    .id("history-page-title")
+                    .text_size(px(20.))
+                    .font_weight(FontWeight::BOLD)
+                    .cursor_pointer()
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        s.scroll_history_to_top(w, cx);
+                        cx.notify();
+                    }))
+                    .child(page.title())
+                    .into_any_element()
+            } else {
                 div()
                     .text_size(px(20.))
                     .font_weight(FontWeight::BOLD)
@@ -386,8 +451,9 @@ impl Shell {
                             hint(cx, tr_format!("{} 项", "{} items", self.word_count()))
                                 .font_weight(inputs::BODY_WEIGHT),
                         )
-                    }),
-            )
+                    })
+                    .into_any_element()
+            })
             .when(page == Page::Overview, |d| d.child(self.overview_tabs(cx)))
             .when(page == Page::History, |d| {
                 d.child(self.retention_controls(cx))
@@ -449,14 +515,46 @@ impl Shell {
             Page::History => 1080.,
             _ => 720.,
         };
-        let content = div()
-            .flex()
-            .flex_col()
-            .max_w(px(max_width))
-            .gap(px(if page == Page::Overview { 12. } else { 24. }))
-            .when(page == Page::History, |d| d.size_full())
-            .child(header)
-            .child(body);
+        let main_area = if page == Page::History {
+            // Keep header/search padded and capped to 1080px while the virtualized
+            // list viewport runs edge-to-edge so its auto-hide scrollbar sits flush
+            // against the window's right border, matching all other pages.
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(32.))
+                        .pt(px(36.))
+                        .pb(px(24.))
+                        .child(div().w_full().max_w(px(max_width)).child(header)),
+                )
+                .child(body)
+                .into_any_element()
+        } else {
+            let content = div()
+                .flex()
+                .flex_col()
+                .max_w(px(max_width))
+                .gap(px(if page == Page::Overview { 12. } else { 24. }))
+                .child(header)
+                .child(body);
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(div().px(px(32.)).pt(px(36.)).pb(px(32.)).child(content))
+                .overflow_y_scrollbar()
+                .id((
+                    "page-content",
+                    page as usize
+                        + usize::from(page == Page::Overview && self.overview_view.open) * 100,
+                ))
+                .into_any_element()
+        };
+        let sidebar = self.sidebar(cx);
         let theme = cx.theme();
         div()
             .size_full()
@@ -465,37 +563,14 @@ impl Shell {
             .text_color(theme.foreground)
             .text_size(px(13.))
             .font_weight(inputs::BODY_WEIGHT)
-            .child(self.sidebar(cx))
+            .child(sidebar)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(if page == Page::History {
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .px(px(32.))
-                            .pt(px(36.))
-                            .pb(px(12.))
-                            .child(content)
-                            .into_any_element()
-                    } else {
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .child(div().px(px(32.)).pt(px(36.)).pb(px(32.)).child(content))
-                            .overflow_y_scrollbar()
-                            .id((
-                                "page-content",
-                                page as usize
-                                    + usize::from(
-                                        page == Page::Overview && self.overview_view.open,
-                                    ) * 100,
-                            ))
-                            .into_any_element()
-                    })
+                    .child(main_area)
                     .when_some(self.save_error(page), |d, error| {
                         d.child(
                             inputs::line()

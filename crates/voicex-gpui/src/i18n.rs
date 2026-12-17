@@ -555,6 +555,7 @@ fn english_text(text: &str) -> &str {
         "保存" => "Save",
         "内容不能为空" => "Text cannot be empty",
         "查看全文" => "View full text",
+        "回到最新" => "Back to latest",
         "语音识别失败" => "Speech recognition failed",
         "选择输入设备" => "Select input device",
         "恢复默认" => "Restore default",
