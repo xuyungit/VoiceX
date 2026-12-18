@@ -67,7 +67,8 @@ pub fn show_window_from_tray(hwnd: HWND) {
     use windows::Win32::UI::WindowsAndMessaging::{
         IsIconic, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
     };
-    // GPUI activate_window can replay the original hidden placement.
+    // GPUI applies the initial placement on first show. Later restores use the
+    // current native rectangle so the user's resized window is preserved.
     unsafe {
         fit_to_work_area(hwnd);
         let _ = ShowWindow(

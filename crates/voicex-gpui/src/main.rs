@@ -114,6 +114,8 @@ enum Event {
     TaskbarTheme(bool),
     #[cfg(windows)]
     DisplaysChanged,
+    #[cfg(windows)]
+    MainShown,
     ReadStarted(u64, reading::Started),
     ReadTick(u64),
     Captured(u64, Audio),
@@ -183,6 +185,8 @@ struct Lab {
     show_main: bool,
     #[cfg(windows)]
     window_actions: smallvec::SmallVec<[WindowAction; 1]>,
+    #[cfg(windows)]
+    main_needs_initial_placement: bool,
     tray: tray::Tray,
     main: AnyWindowHandle,
     shell: Entity<Shell>,
@@ -752,8 +756,19 @@ impl Lab {
                     let _ = guide.update(cx, |_, w, _| w.remove_window());
                 }
                 #[cfg(windows)]
-                self.window_actions.push(WindowAction::ShowMain);
+                self.window_actions.push(
+                    if std::mem::take(&mut self.main_needs_initial_placement) {
+                        WindowAction::ShowInitialMain
+                    } else {
+                        WindowAction::ShowMain
+                    },
+                );
                 self.general_action(general::Action::Check, cx);
+            }
+            #[cfg(windows)]
+            Event::MainShown => {
+                self.main_needs_initial_placement = false;
+                self.window_actions.push(WindowAction::FitMain);
             }
             #[cfg(windows)]
             Event::DisplaysChanged => self.window_actions.push(WindowAction::DisplaysChanged),
@@ -1756,6 +1771,18 @@ fn main() -> anyhow::Result<()> {
                     }
                     false
                 });
+                #[cfg(windows)]
+                if hidden {
+                    let mut first_show = Some(tx.clone());
+                    w.observe_window_visibility(move |visibility, _, _| {
+                        if visibility == gpui_kit::WindowVisibility::Visible
+                            && let Some(tx) = first_show.take()
+                        {
+                            let _ = tx.try_send(Event::MainShown);
+                        }
+                    })
+                    .detach();
+                }
                 cx.new(|cx| {
                     cx.observe_window_activation(w, |s: &mut Shell, w, _| {
                         if w.is_window_active() {
@@ -1867,6 +1894,8 @@ fn main() -> anyhow::Result<()> {
                     show_main: false,
                     #[cfg(windows)]
                     window_actions: Default::default(),
+                    #[cfg(windows)]
+                    main_needs_initial_placement: hidden,
                     tray,
                     shutdown: None,
                     jobs,

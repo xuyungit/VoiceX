@@ -92,7 +92,9 @@ fn hwnd(handle: AnyWindowHandle, cx: &mut AsyncApp) -> anyhow::Result<HWND> {
 type Hud = WindowHandle<HudView>;
 
 pub enum WindowAction {
+    ShowInitialMain,
     ShowMain,
+    FitMain,
     HideMain,
     ShowHud,
     HideHud(u64, Option<(u32, usize)>),
@@ -105,7 +107,11 @@ impl WindowAction {
     pub fn apply(self, main: AnyWindowHandle, hud: Hud, cx: &mut AsyncApp) -> anyhow::Result<()> {
         use super::window;
         match self {
+            // A window created with show=false still has GPUI's initial placement pending.
+            // Its first activation applies that placement before making it visible.
+            Self::ShowInitialMain => main.update(cx, |_, w, _| w.activate_window())?,
             Self::ShowMain => window::show_window_from_tray(hwnd(main, cx)?),
+            Self::FitMain => window::fit_to_work_area(hwnd(main, cx)?),
             Self::HideMain => window::hide_window_to_tray(hwnd(main, cx)?),
             Self::ShowHud => {
                 let handle = hwnd(hud.into(), cx)?;
