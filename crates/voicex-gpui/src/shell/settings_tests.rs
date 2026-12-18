@@ -569,10 +569,10 @@ async fn x_asr_pickers_save_without_a_model_or_credentials(cx: &mut TestAppConte
         assert!(w.try_find("x_asr_hotword_score").is_none());
         w.click("asr-advanced", cx);
         w.render_frame(cx);
-        assert_eq!(w.find("x_asr_hotword_score").label(), Some("1.5（默认）"));
+        assert_eq!(w.find("x_asr_hotword_score").label(), Some("2.5（默认）"));
         assert_eq!(w.find("x_asr_threads").label(), Some("1（默认）"));
         assert_eq!(w.find("x_asr_paths").label(), Some("4（默认）"));
-        assert_eq!(w.find("x_asr_idle_minutes").label(), Some("5 分钟"));
+        assert_eq!(w.find("x_asr_idle_minutes").label(), Some("30 分钟"));
     })
     .unwrap();
     for (id, steps) in [("x_asr_hotword_score", 1), ("x_asr_idle_minutes", 2)] {

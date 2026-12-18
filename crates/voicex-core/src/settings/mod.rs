@@ -101,10 +101,10 @@ fn first_local_model(catalog: &str) -> String {
         .expect("local model ID")
         .to_owned()
 }
-pub const DEFAULT_X_ASR_IDLE_MINUTES: u16 = 5;
+pub const DEFAULT_X_ASR_IDLE_MINUTES: u16 = 30;
 pub const DEFAULT_X_ASR_THREADS: u8 = 1;
 pub const DEFAULT_X_ASR_PATHS: u8 = 4;
-pub const DEFAULT_X_ASR_HOTWORD_SCORE: f32 = 1.5;
+pub const DEFAULT_X_ASR_HOTWORD_SCORE: f32 = 2.5;
 
 /// Application settings
 #[derive(Debug, Clone, Serialize, Deserialize)]

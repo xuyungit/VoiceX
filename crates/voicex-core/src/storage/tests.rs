@@ -5,6 +5,18 @@ use crate::sync_v2::store::{
 };
 use chrono::NaiveDate;
 
+#[test]
+fn x_asr_defaults_only_fill_missing_preferences() {
+    let defaults = AppSettings::default();
+    let old = decode_settings(serde_json::json!({"xAsrHotwordScore": 1.5})).unwrap();
+    assert_eq!(old.x_asr_hotword_score, 1.5);
+    assert_eq!(old.x_asr_idle_minutes, defaults.x_asr_idle_minutes);
+
+    let pinned = decode_settings(serde_json::json!({"xAsrIdleMinutes": 0})).unwrap();
+    assert_eq!(pinned.x_asr_hotword_score, defaults.x_asr_hotword_score);
+    assert_eq!(pinned.x_asr_idle_minutes, 0);
+}
+
 fn migrate_schema(conn: &Connection) -> Result<(), StorageError> {
     migrate_schema_with(conn, |_| Ok(()))
 }

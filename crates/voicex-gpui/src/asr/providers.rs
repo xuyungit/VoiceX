@@ -927,7 +927,7 @@ mod tests {
     fn x_asr_retention_round_trips_without_enabling_a_second_pass() {
         let mut settings = AppSettings::default();
         let mut profile = Profile::read(Engine::XAsr, &settings);
-        assert_eq!(profile.values["x_asr_idle_minutes"], "5");
+        assert_eq!(profile.values["x_asr_idle_minutes"], "30");
         assert_eq!(profile.dictionary, Some(true));
         settings.dictionary_text = "反力".into();
         profile.choose("x_asr_threads", "2".into());
