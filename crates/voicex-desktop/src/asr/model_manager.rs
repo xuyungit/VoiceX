@@ -92,6 +92,12 @@ pub trait LocalModel: Clone + Send + Sync + 'static {
     fn info(&self) -> ModelInfo<'_>;
     fn required_space(&self) -> u64;
     fn url(&self, source: Self::Source, file: &ModelFile) -> String;
+    fn installed_files(&self) -> &[ModelFile] {
+        self.info().files
+    }
+    fn prepare_install(&self, _stage: &Path, _cancel: &CancellationToken) -> Result<(), String> {
+        Ok(())
+    }
     fn evict(_id: &str) {}
 }
 
@@ -257,12 +263,13 @@ impl<M: LocalModel> ModelManager<M> {
     }
 
     fn installation<'a>(&'a self, spec: &'a M) -> Installation<'a> {
+        let files = spec.installed_files();
         let spec = spec.info();
         Installation {
             root: &self.0.root,
             id: spec.id,
             revision: spec.revision,
-            files: spec.files,
+            files,
         }
     }
 
@@ -471,6 +478,18 @@ impl<M: LocalModel> ModelManager<M> {
             |phase, speed, bytes| self.progress(info.id, phase, speed, bytes),
         )
         .await?;
+        self.progress(
+            info.id,
+            Phase::Verifying,
+            0,
+            info.files.iter().map(|f| f.bytes).sum(),
+        );
+        let stage = self.staging(info.id);
+        let model = spec.clone();
+        let token = cancel.clone();
+        tokio::task::spawn_blocking(move || model.prepare_install(&stage, &token))
+            .await
+            .map_err(|e| e.to_string())??;
         self.publish_when_idle(spec, cancel).await
     }
 

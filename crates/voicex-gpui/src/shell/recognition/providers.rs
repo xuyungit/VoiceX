@@ -130,7 +130,7 @@ impl Fields {
             .detach();
             fields.insert(f.id, field);
         }
-        let managed = matches!(engine, Engine::Transcribe | Engine::QwenLocal).then(|| {
+        let managed = engine.managed().then(|| {
             cx.spawn(async move |shell, cx| {
                 let _ = shell.update(cx, |s, _| {
                     local::request(s.bus.clone(), engine, String::new(), Action::Refresh)
@@ -272,9 +272,14 @@ impl Fields {
             .child(input(state).disabled(locked).suffix(trigger))
     }
 
-    pub fn configuration(&self, locked: bool, cx: &Context<Shell>) -> Div {
+    pub fn configuration(&self, advanced: bool, locked: bool, cx: &Context<Shell>) -> Div {
         let p = &self.profile;
         let mut body = panel(cx);
+        if p.engine == Engine::XAsr
+            && let Some(session) = &self.managed
+        {
+            body = session.x_asr_rows(body, locked, cx);
+        }
         for (index, f) in p
             .engine
             .fields()
@@ -282,6 +287,12 @@ impl Fields {
             .filter(|f| p.visible(f))
             .enumerate()
         {
+            if p.engine == Engine::XAsr && f.id == "x_asr_hotword_score" {
+                body = body.child(advanced_toggle(advanced, locked, cx));
+                if !advanced {
+                    break;
+                }
+            }
             let id = f.id;
             let locked = locked || p.disabled(f);
             if let Some(session) = &self.managed
@@ -303,7 +314,7 @@ impl Fields {
             } else {
                 tr(f.help)
             };
-            let row = setting(cx, title, help, index > 0);
+            let row = setting(cx, title, help, index > 0 || p.engine == Engine::XAsr);
             let row =
                 match f.kind {
                     Kind::Prompt => row.flex_col().items_start().gap_2().child(

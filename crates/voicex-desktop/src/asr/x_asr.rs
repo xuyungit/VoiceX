@@ -1,0 +1,404 @@
+//! One streaming transducer and its platform-specific runtime form one install.
+//! Neither library is linked at build time or loaded on the settings path.
+mod hotwords;
+mod native;
+use super::{
+    AsrError, AsrEvent,
+    model_manager::{Catalog, Engine, LocalModel, ModelFile, ModelInfo, ModelManager},
+};
+use ring::digest;
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::File,
+    io::{self, Read, Write},
+    path::Path,
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+use tokio::sync::mpsc::Receiver;
+use tokio_util::sync::CancellationToken;
+
+pub const ID: &str = "x-asr-160ms-zh-en-punct-int8";
+pub const LABEL: &str = "X-ASR · 160 ms · INT8";
+pub type Models = ModelManager<Spec>;
+static GLOBAL: OnceLock<Models> = OnceLock::new();
+
+pub fn supported() -> bool {
+    cfg!(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    ))
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Github;
+
+#[derive(Deserialize)]
+struct Package {
+    archive: ModelFile,
+    files: Vec<ModelFile>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Manifest {
+    version: String,
+    revision: String,
+    model: Package,
+    macos_arm64: Package,
+    windows_x64: Package,
+}
+
+#[derive(Clone)]
+pub struct Spec {
+    revision: String,
+    archives: [ModelFile; 2],
+    files: Vec<ModelFile>,
+}
+
+impl LocalModel for Spec {
+    type Source = Github;
+    const EVENT: &'static str = "x-asr:updated";
+    const PREFERENCE_ERROR: &'static str = "X-ASR download preference";
+
+    fn catalog() -> &'static Catalog<Self> {
+        static CATALOG: OnceLock<Catalog<Spec>> = OnceLock::new();
+        CATALOG.get_or_init(|| {
+            let m: Manifest =
+                serde_json::from_str(include_str!("../../../../assets/config/asr/x_asr.json"))
+                    .expect("X-ASR manifest");
+            let runtime = if cfg!(windows) {
+                m.windows_x64
+            } else {
+                m.macos_arm64
+            };
+            let mut files = m.model.files;
+            files.extend(runtime.files);
+            Catalog {
+                engine: Engine { version: m.version },
+                models: vec![Spec {
+                    revision: m.revision,
+                    archives: [m.model.archive, runtime.archive],
+                    files,
+                }],
+            }
+        })
+    }
+    fn supported() -> bool {
+        supported()
+    }
+    fn engine_available(_: &Path) -> bool {
+        // No prerequisite bundled engine. Both libraries are receipt-checked.
+        supported()
+    }
+    fn info(&self) -> ModelInfo<'_> {
+        ModelInfo {
+            id: ID,
+            label: LABEL,
+            revision: &self.revision,
+            files: &self.archives,
+        }
+    }
+    fn installed_files(&self) -> &[ModelFile] {
+        &self.files
+    }
+    fn required_space(&self) -> u64 {
+        self.archives
+            .iter()
+            .chain(&self.files)
+            .map(|f| f.bytes)
+            .sum()
+    }
+    fn url(&self, _: Github, file: &ModelFile) -> String {
+        let tag = if file.name == self.archives[0].name {
+            "asr-models".into()
+        } else {
+            format!("v{}", Self::catalog().engine.version)
+        };
+        format!(
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/{tag}/{}",
+            file.name
+        )
+    }
+    fn prepare_install(&self, stage: &Path, cancel: &CancellationToken) -> Result<(), String> {
+        self.unpack(stage, cancel).map_err(|e| e.to_string())
+    }
+    fn evict(_: &str) {
+        CACHE.lock().unwrap().idle.take();
+    }
+}
+
+// Use the same accelerated SHA-256 during extraction and each cold start.
+// The caller only publishes the temporary file after verification succeeds.
+fn copy_verified(
+    spec: &ModelFile,
+    mut input: impl Read,
+    mut output: impl Write,
+    cancel: &CancellationToken,
+) -> io::Result<()> {
+    let mut hash = digest::Context::new(&digest::SHA256);
+    let mut buffer = vec![0; 256 * 1024];
+    let mut bytes = 0;
+    loop {
+        if cancel.is_cancelled() {
+            return Err(io::Error::other("cancelled"));
+        }
+        let n = input.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        bytes += n as u64;
+        hash.update(&buffer[..n]);
+        output.write_all(&buffer[..n])?;
+    }
+    if bytes != spec.bytes || hex::encode(hash.finish()) != spec.sha256 {
+        return Err(io::Error::other(format!("{}: SHA-256 mismatch", spec.name)));
+    }
+    Ok(())
+}
+
+impl Spec {
+    // Never unpack archive paths, links, executables or ancillary samples.
+    fn unpack(&self, stage: &Path, cancel: &CancellationToken) -> io::Result<()> {
+        let mut pending: Vec<_> = self.files.iter().collect();
+        for archive in &self.archives {
+            let file = File::open(stage.join(&archive.name))?;
+            let mut tar = tar::Archive::new(bzip2::read::BzDecoder::new(io::BufReader::new(file)));
+            for entry in tar.entries()? {
+                let entry = entry?;
+                if !entry.header().entry_type().is_file() {
+                    continue;
+                }
+                let path = entry.path()?;
+                let Some(index) = pending
+                    .iter()
+                    .position(|spec| path.file_name() == Some(spec.name.as_ref()))
+                else {
+                    continue;
+                };
+                let spec = pending.swap_remove(index);
+                if entry.size() != spec.bytes {
+                    return Err(io::Error::other(format!("{}: unexpected size", spec.name)));
+                }
+                let mut output = tempfile::NamedTempFile::new_in(stage)?;
+                copy_verified(spec, entry, &mut output, cancel)?;
+                output.persist(stage.join(&spec.name))?;
+            }
+        }
+        if !pending.is_empty() {
+            return Err(io::Error::other("Incomplete X-ASR package"));
+        }
+        for archive in &self.archives {
+            std::fs::remove_file(stage.join(&archive.name))?;
+        }
+        Ok(())
+    }
+}
+
+impl Models {
+    pub fn install_global(self) -> Result<(), String> {
+        GLOBAL
+            .set(self)
+            .map_err(|_| "X-ASR already initialized".into())
+    }
+    pub fn global() -> Result<&'static Self, String> {
+        GLOBAL.get().ok_or_else(|| "X-ASR is unavailable".into())
+    }
+}
+
+pub fn check_ready() -> Result<(), String> {
+    if !supported() {
+        return Err("unsupported_platform".into());
+    }
+    Models::global()?.check_ready(ID)
+}
+
+pub fn message(error: &str) -> String {
+    match error {
+        "unsupported_platform" => "X-ASR 仅支持 Apple Silicon Mac 和 Windows x64。".into(),
+        "model_not_installed" => "请先在语音识别设置中下载 X-ASR 模型和引擎。".into(),
+        "model_in_use" => "X-ASR 正在更新，请稍后重试。".into(),
+        _ => format!("X-ASR 加载失败，请检查本地模型或重新下载。({error})"),
+    }
+}
+
+// Reuse weights across consecutive dictations, never a hypothesis or audio state.
+struct Cache<T> {
+    // None when the user switches away. Zero keeps weights until eviction.
+    minutes: Option<u16>,
+    idle: Option<(Instant, T)>,
+}
+static CACHE: Mutex<Cache<native::Recognizer>> = Mutex::new(Cache {
+    minutes: None,
+    idle: None,
+});
+// Only blocking workers wait here. A retry after Esc can reuse the model
+// still being initialized by the cancelled session. Never hold CACHE over I/O.
+static LOADING: Mutex<()> = Mutex::new(());
+
+impl<T> Cache<T> {
+    fn deadline(&self) -> Option<Instant> {
+        let (since, _) = self.idle.as_ref()?;
+        match self.minutes {
+            None => Some(*since),
+            Some(0) => None,
+            Some(n) => Some(*since + Duration::from_secs(u64::from(n) * 60)),
+        }
+    }
+
+    fn expire(&mut self, now: Instant) {
+        if self.deadline().is_some_and(|at| now >= at) {
+            self.idle.take();
+        }
+    }
+}
+
+fn schedule_release(cache: &mut Cache<native::Recognizer>) {
+    cache.expire(Instant::now());
+    if let Some(at) = cache.deadline() {
+        crate::runtime::spawn(async move {
+            tokio::time::sleep_until(at.into()).await;
+            // Recheck the current policy and last-use time. An older timer
+            // must never unload a new session or override "keep loaded".
+            crate::runtime::spawn_blocking(|| CACHE.lock().unwrap().expire(Instant::now()));
+        });
+    }
+}
+
+/// Called after saving recognition preferences, including switching providers.
+pub fn set_retention(minutes: Option<u16>) {
+    let mut cache = CACHE.lock().unwrap();
+    if cache.minutes != minutes {
+        cache.minutes = minutes;
+        schedule_release(&mut cache);
+    }
+}
+
+pub(super) async fn stream(
+    config: super::AsrConfig,
+    rate: u32,
+    channels: u16,
+    mut rx: Receiver<Vec<u8>>,
+    cancel: CancellationToken,
+    on_event: impl Fn(AsrEvent) + Send + 'static,
+) -> Result<(), AsrError> {
+    if channels != 1 || rate == 0 {
+        return Err(AsrError::ProtocolError("X-ASR requires mono PCM".into()));
+    }
+    let options = native::Options {
+        threads: config.x_asr_threads,
+        paths: config.x_asr_paths,
+    };
+    let idle_minutes = config.x_asr_idle_minutes;
+    let score = config.x_asr_hotword_score;
+    let words = config.hotwords;
+    let token = cancel.child_token();
+    let _guard = token.clone().drop_guard();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let loading = LOADING.lock().unwrap();
+        if token.is_cancelled() {
+            return Ok(());
+        }
+        let manager = Models::global()?;
+        let spec = Models::model(ID)?;
+        let _lease = manager.acquire(spec)?;
+        let cached = {
+            let mut cache = CACHE.lock().unwrap();
+            cache.minutes = Some(idle_minutes);
+            cache
+                .idle
+                .take()
+                .filter(|(_, recognizer)| recognizer.options == options)
+        };
+        let mut recognizer = match cached {
+            Some((_, recognizer)) => recognizer,
+            None => native::Recognizer::load(&manager.directory(ID), &spec.files, options, &token)?,
+        };
+        if !token.is_cancelled() {
+            drop(loading);
+            let mut stream = recognizer.start(&words, score)?;
+            let mut last = String::new();
+            let runtime = tokio::runtime::Handle::current();
+            loop {
+                let frame = runtime.block_on(async {
+                    tokio::select! {
+                        biased;
+                        _ = token.cancelled() => None,
+                        frame = rx.recv() => frame,
+                    }
+                });
+                if token.is_cancelled() {
+                    break;
+                }
+                let Some(frame) = frame else {
+                    let text = stream.finish()?;
+                    if !token.is_cancelled() && !text.is_empty() {
+                        on_event(AsrEvent::committed(text));
+                    }
+                    break;
+                };
+                let samples = super::pcm::resampled_pcm16(&frame, rate, 16000)
+                    .map(|s| s as f32 / 32768.)
+                    .collect::<Vec<_>>();
+                if let Some(text) = stream.accept(&samples)?
+                    && !token.is_cancelled()
+                    && text != last
+                {
+                    last.clone_from(&text);
+                    on_event(AsrEvent::interim(text, 0));
+                }
+            }
+        }
+        let mut cache = CACHE.lock().unwrap();
+        cache.idle = Some((Instant::now(), recognizer));
+        schedule_release(&mut cache);
+        Ok(())
+    })
+    .await
+    .map_err(|e| AsrError::ConnectionFailed(e.to_string()))?
+    .map_err(AsrError::ConnectionFailed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_verification_rejects_same_size_changes_and_interrupted_reads() {
+        let spec = ModelFile {
+            name: "tokens.txt".into(),
+            bytes: 3,
+            sha256: hex::encode(digest::digest(&digest::SHA256, b"abc")),
+        };
+        let cancel = CancellationToken::new();
+        let mut output = Vec::new();
+        copy_verified(&spec, &b"abc"[..], &mut output, &cancel).unwrap();
+        assert_eq!(output, b"abc");
+        assert!(copy_verified(&spec, &b"abd"[..], io::sink(), &cancel).is_err());
+        cancel.cancel();
+        assert!(copy_verified(&spec, &b"abc"[..], io::sink(), &cancel).is_err());
+    }
+
+    #[test]
+    fn idle_policy_uses_last_finish_and_ignores_stale_timers() {
+        let now = Instant::now();
+        let after = |minutes: u64| now + Duration::from_secs(minutes * 60);
+        let mut cache = Cache {
+            minutes: Some(5),
+            idle: Some((now, ())),
+        };
+        assert_eq!(cache.deadline(), Some(after(5)));
+        cache.idle = Some((after(3), ()));
+        cache.expire(after(5));
+        assert!(cache.idle.is_some());
+        cache.minutes = Some(0);
+        cache.expire(after(20));
+        assert!(cache.idle.is_some());
+        cache.minutes = Some(1);
+        cache.expire(after(20));
+        assert!(cache.idle.is_none());
+        cache.idle = Some((now, ()));
+        cache.minutes = None;
+        cache.expire(now);
+        assert!(cache.idle.is_none());
+    }
+}

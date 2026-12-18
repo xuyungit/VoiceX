@@ -22,6 +22,7 @@ pub enum StreamClient {
     Soniox,
     Baidu,
     Tencent,
+    XAsr,
     Coli,
 }
 
@@ -48,6 +49,7 @@ impl StreamClient {
             Provider::Soniox => Self::Soniox,
             Provider::Baidu => Self::Baidu,
             Provider::Tencent => Self::Tencent,
+            Provider::XAsr => Self::XAsr,
             Provider::Coli => Self::Coli,
             Provider::Gemini
             | Provider::Cohere
@@ -127,6 +129,9 @@ impl StreamClient {
                 SonioxClient::new(config)
                     .stream_session(sample_rate, channels, rx, cancel, history, on_event)
                     .await
+            }
+            Self::XAsr => {
+                super::x_asr::stream(config, sample_rate, channels, rx, cancel, on_event).await
             }
             Self::Coli => {
                 ColiAsrClient::new(config)

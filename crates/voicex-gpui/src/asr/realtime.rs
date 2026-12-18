@@ -18,7 +18,7 @@ pub(super) enum Realtime {
 impl Realtime {
     pub fn new(s: &AppSettings, db: Option<&Database>) -> Self {
         let recent = || {
-            db.filter(|_| s.enable_asr_context)
+            db.filter(|_| s.enable_asr_context && s.asr_provider_type != super::Engine::XAsr.id())
                 .map(|db| voicex_core::llm::recent(db, 3))
                 .unwrap_or_default()
         };

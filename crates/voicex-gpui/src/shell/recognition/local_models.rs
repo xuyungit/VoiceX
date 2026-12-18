@@ -75,6 +75,11 @@ fn message(reason: &str) -> &str {
 }
 
 impl Session {
+    fn downloading(&self) -> bool {
+        self.catalog
+            .as_ref()
+            .is_some_and(|c| c.models.iter().any(active))
+    }
     pub(super) fn model_rows(
         &self,
         body: Div,
@@ -103,10 +108,6 @@ impl Session {
             },
             cx,
         );
-        let any_download = self
-            .catalog
-            .as_ref()
-            .is_some_and(|c| c.models.iter().any(active));
         let mirror = if engine == Engine::Transcribe {
             tr("HF Mirror（国内镜像）")
         } else {
@@ -115,7 +116,7 @@ impl Session {
         let source = inputs::picker(
             "model-source".into(),
             FIELD_WIDTH,
-            locked || any_download || self.catalog.is_none(),
+            locked || self.downloading() || self.catalog.is_none(),
             [
                 (mirror.into(), DownloadSource::Mirror),
                 ("Hugging Face".into(), DownloadSource::HuggingFace),
@@ -147,22 +148,40 @@ impl Session {
                 )
                 .child(source),
             );
+        self.status_row(
+            body,
+            engine,
+            Some((key, p.values[key].as_str())),
+            selected,
+            locked,
+            cx,
+        )
+    }
+
+    fn status_row(
+        &self,
+        body: Div,
+        engine: Engine,
+        choice: Option<(&'static str, &str)>,
+        selected: &str,
+        locked: bool,
+        cx: &Context<Shell>,
+    ) -> Div {
         let mut details = inputs::status(cx);
         let mut controls = div();
         let mut stacked = false;
         if let Some(catalog) = &self.catalog {
-            if let Some(m) = catalog.models.iter().find(|m| m.id == *selected) {
+            if let Some(m) = catalog.models.iter().find(|m| m.id == selected) {
                 let bundled = engine == Engine::Transcribe && local::bundled(&m.id);
                 stacked = active(m);
                 details = model_details(m, bundled, cx);
                 controls = ModelActions {
                     engine,
-                    key,
-                    current: p.values[key] == m.id,
+                    choice,
                     source: self.source,
                     locked: locked || !catalog.engine_available,
                     bundled,
-                    any_download,
+                    any_download: self.downloading(),
                 }
                 .render(m, cx);
             } else {
@@ -190,8 +209,35 @@ impl Session {
         )
     }
 
-    pub(super) fn section(&self, mut body: Div, engine: Engine, cx: &Context<Shell>) -> Div {
+    pub(super) fn x_asr_rows(&self, mut body: Div, locked: bool, cx: &Context<Shell>) -> Div {
+        body = body.child(
+            setting(
+                cx,
+                tr("本地模型"),
+                tr("自动识别中文和英文，支持混说和标点。分块长度由模型固定。"),
+                false,
+            )
+            .child(hint(cx, asr::x_asr::LABEL)),
+        );
+        body = self.status_row(body, Engine::XAsr, None, asr::x_asr::ID, locked, cx);
         if let Some(catalog) = &self.catalog {
+            body = body.child(
+                setting(
+                    cx,
+                    tr("推理引擎"),
+                    tr("从 GitHub 随模型一起下载，删除模型时一并移除。"),
+                    true,
+                )
+                .child(hint(cx, format!("sherpa-onnx {}", catalog.engine_version))),
+            );
+        }
+        body
+    }
+
+    pub(super) fn section(&self, mut body: Div, engine: Engine, cx: &Context<Shell>) -> Div {
+        if engine != Engine::XAsr
+            && let Some(catalog) = &self.catalog
+        {
             let prefix = if engine == Engine::Transcribe {
                 "transcribe.cpp "
             } else {
@@ -229,7 +275,11 @@ impl Session {
         let title = div().gap(px(6.)).child(engine.title()).child(inputs::help(
             cx,
             "local-configuration",
-            tr("录音结束后在本机识别，音频不会发送到云端。首次使用时请选择并下载模型。"),
+            if engine == Engine::XAsr {
+                tr("在本机实时识别。首次使用需下载模型和引擎，之后可离线识别。")
+            } else {
+                tr("录音结束后在本机识别，音频不会发送到云端。首次使用时请选择并下载模型。")
+            },
         ));
         inputs::group_title(title, body)
     }
@@ -268,22 +318,20 @@ fn model_details(m: &ModelStatus, bundled: bool, cx: &App) -> Div {
     details
 }
 
-struct ModelActions {
+struct ModelActions<'a> {
     engine: Engine,
-    key: &'static str,
-    current: bool,
+    choice: Option<(&'static str, &'a str)>,
     source: DownloadSource,
     locked: bool,
     bundled: bool,
     any_download: bool,
 }
 
-impl ModelActions {
+impl ModelActions<'_> {
     fn render(self, m: &ModelStatus, cx: &Context<Shell>) -> Div {
         let Self {
             engine,
-            key,
-            current,
+            choice,
             source,
             locked,
             bundled,
@@ -314,30 +362,33 @@ impl ModelActions {
             );
         } else {
             if m.installed {
-                let model = m.id.clone();
-                controls = controls.child(
-                    button(
-                        "model-use",
-                        if current {
-                            tr("正在使用")
-                        } else {
-                            tr("使用此模型")
-                        },
-                    )
-                    .when(!current, |b| b.primary())
-                    .disabled(locked || current)
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        if let Some(f) = &mut s.asr_form
-                            && f.service == Service::Provider(engine)
-                        {
-                            f.invalidate();
-                            if let Some(other) = &mut f.other {
-                                other.profile.choose(key, model.clone());
-                                s.commit_choice(cx);
+                if let Some((key, selected)) = choice {
+                    let current = selected == m.id;
+                    let model = m.id.clone();
+                    controls = controls.child(
+                        button(
+                            "model-use",
+                            if current {
+                                tr("正在使用")
+                            } else {
+                                tr("使用此模型")
+                            },
+                        )
+                        .when(!current, |b| b.primary())
+                        .disabled(locked || current)
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if let Some(f) = &mut s.asr_form
+                                && f.service == Service::Provider(engine)
+                            {
+                                f.invalidate();
+                                if let Some(other) = &mut f.other {
+                                    other.profile.choose(key, model.clone());
+                                    s.commit_choice(cx);
+                                }
                             }
-                        }
-                    })),
-                );
+                        })),
+                    );
+                }
                 if m.downloaded_bytes > 0 {
                     controls = controls.child(download(tr("继续下载")));
                 }

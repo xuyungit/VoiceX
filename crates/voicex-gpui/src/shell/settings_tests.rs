@@ -557,6 +557,42 @@ async fn asr_credentials_can_be_copied_without_submitting_a_new_key(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+async fn x_asr_idle_picker_saves_without_a_model_or_credentials(cx: &mut TestAppContext) {
+    let mut settings = AppSettings {
+        asr_provider_type: "x-asr".into(),
+        ..Default::default()
+    };
+    let (handle, _, rx) = mount(cx, Page::Recognition, &settings);
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("model-source").is_none());
+        assert!(w.try_find("x_asr_hotword_score").is_none());
+        w.click("asr-advanced", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("x_asr_hotword_score").label(), Some("1.5（默认）"));
+        assert_eq!(w.find("x_asr_threads").label(), Some("1（默认）"));
+        assert_eq!(w.find("x_asr_paths").label(), Some("4（默认）"));
+        assert_eq!(w.find("x_asr_idle_minutes").label(), Some("5 分钟"));
+        w.click("x_asr_idle_minutes", cx);
+        w.render_frame(cx);
+        w.press("up", cx);
+        w.render_frame(cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let edit = std::iter::from_fn(|| rx.try_recv().ok())
+        .find_map(|e| match e {
+            Event::Inputs(Action::SaveForm(edit, ..)) => Some(edit),
+            _ => None,
+        })
+        .expect("save idle policy");
+    edit.apply(&mut settings).unwrap();
+    assert_eq!(settings.x_asr_idle_minutes, 0);
+    assert_eq!(settings.asr_provider_type, "x-asr");
+}
+
+#[gpui_kit::test]
 async fn inspecting_a_model_only_commits_when_activated(cx: &mut TestAppContext) {
     use crate::asr::{
         self,

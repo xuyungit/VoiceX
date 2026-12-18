@@ -226,6 +226,11 @@ pub struct AsrConfig {
     pub mimo_base_url: String,
     pub mimo_language: String,
 
+    pub x_asr_idle_minutes: u16,
+    pub x_asr_threads: u8,
+    pub x_asr_paths: u8,
+    pub x_asr_hotword_score: f32,
+
     // Local ASR via the `qwen-asr` CLI (Qwen3-ASR)
     pub qwen_local_model: String,
     pub qwen_local_language: String,
@@ -344,6 +349,10 @@ impl Default for AsrConfig {
             mimo_model: crate::asr::models::default_model("mimo"),
             mimo_base_url: "https://api.xiaomimimo.com/v1".to_string(),
             mimo_language: "auto".to_string(),
+            x_asr_idle_minutes: voicex_core::settings::DEFAULT_X_ASR_IDLE_MINUTES,
+            x_asr_threads: voicex_core::settings::DEFAULT_X_ASR_THREADS,
+            x_asr_paths: voicex_core::settings::DEFAULT_X_ASR_PATHS,
+            x_asr_hotword_score: voicex_core::settings::DEFAULT_X_ASR_HOTWORD_SCORE,
             qwen_local_model: super::managed_models::default_model(),
             qwen_local_language: "Chinese".to_string(),
             qwen_local_use_dictionary: true,
@@ -450,6 +459,7 @@ impl From<&crate::asr::AppSettings> for AsrConfig {
             "baidu" => AsrProviderType::Baidu,
             "tencent" => AsrProviderType::Tencent,
             "coli" => AsrProviderType::Coli,
+            "x-asr" => AsrProviderType::XAsr,
             "qwen-local" => AsrProviderType::QwenLocal,
             "transcribe-local" => AsrProviderType::TranscribeLocal,
             _ => AsrProviderType::Volcengine,
@@ -544,6 +554,10 @@ impl From<&crate::asr::AppSettings> for AsrConfig {
             mimo_model: settings.mimo_model.clone(),
             mimo_base_url: settings.mimo_base_url.clone(),
             mimo_language: settings.mimo_language.clone(),
+            x_asr_idle_minutes: settings.x_asr_idle_minutes,
+            x_asr_threads: settings.x_asr_threads,
+            x_asr_paths: settings.x_asr_paths,
+            x_asr_hotword_score: settings.x_asr_hotword_score,
             qwen_local_model: settings.qwen_local_model.clone(),
             qwen_local_language: settings.qwen_local_language.clone(),
             qwen_local_use_dictionary: use_dictionary,
@@ -656,14 +670,15 @@ impl AsrConfig {
                 supports_batch: true,
                 supports_post_recording_batch_refine: true,
             },
-            AsrProviderType::Soniox | AsrProviderType::Baidu | AsrProviderType::Tencent => {
-                AsrProviderCapabilities {
-                    supports_realtime: true,
-                    supports_realtime_with_final_pass: false,
-                    supports_batch: false,
-                    supports_post_recording_batch_refine: false,
-                }
-            }
+            AsrProviderType::XAsr
+            | AsrProviderType::Soniox
+            | AsrProviderType::Baidu
+            | AsrProviderType::Tencent => AsrProviderCapabilities {
+                supports_realtime: true,
+                supports_realtime_with_final_pass: false,
+                supports_batch: false,
+                supports_post_recording_batch_refine: false,
+            },
             AsrProviderType::StepAudio => AsrProviderCapabilities {
                 supports_realtime: false,
                 supports_realtime_with_final_pass: false,
@@ -746,9 +761,10 @@ impl AsrConfig {
                 AsrPipelineMode::RealtimeWithFinalPass
             }
             AsrProviderType::ElevenLabs => AsrPipelineMode::Realtime,
-            AsrProviderType::Soniox | AsrProviderType::Baidu | AsrProviderType::Tencent => {
-                AsrPipelineMode::Realtime
-            }
+            AsrProviderType::XAsr
+            | AsrProviderType::Soniox
+            | AsrProviderType::Baidu
+            | AsrProviderType::Tencent => AsrPipelineMode::Realtime,
             AsrProviderType::StepAudio => AsrPipelineMode::Batch,
             AsrProviderType::Mimo => AsrPipelineMode::Batch,
             AsrProviderType::DeepSeek => AsrPipelineMode::Batch,
@@ -810,6 +826,14 @@ impl AsrConfig {
         &self,
         phase: super::AsrPhase,
     ) -> Result<(), super::AsrFailure> {
+        if self.provider_type == AsrProviderType::XAsr
+            && let Err(error) = super::x_asr::check_ready()
+        {
+            let mut failure =
+                super::AsrFailure::configuration(self.provider_type, phase, error.clone());
+            failure.display_message = super::x_asr::message(&error);
+            return Err(failure);
+        }
         if self.provider_type == AsrProviderType::QwenLocal {
             let ready = super::managed_models::ManagedModels::global()
                 .and_then(|m| m.check_ready(&self.qwen_local_model));
@@ -998,6 +1022,7 @@ impl AsrConfig {
                 require("mimo_model", "识别模型", &self.mimo_model);
                 require("mimo_base_url", "服务地址", &self.mimo_base_url);
             }
+            XAsr => {}
             QwenLocal => {
                 require("qwen_local_model", "本地模型", &self.qwen_local_model);
             }

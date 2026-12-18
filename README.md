@@ -260,6 +260,7 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save
 | OpenAI | 云端实时 / 录完识别（默认） | `gpt-live-transcribe` 边录音边出字；`gpt-transcribe` 在音频提交后出字。两者支持关键词和多语种提示，旧模型通过提示词接收词典 |
 | ElevenLabs | 云端实时（默认） / 录完识别 | 可在录音结束后整段精修；词典只在录完识别时传入 |
 | [Coli](https://www.npmjs.com/package/@marswave/coli) | 本地离线，实时（默认） / 录完识别 | 基于 SenseVoice / Whisper，需单独安装 |
+| [X-ASR（本地流式）](https://k2-fsa.github.io/sherpa/onnx/x-asr/index.html) | 本地离线，实时识别 | Windows x64 和 Apple Silicon Mac，支持中英双语和标点，模型和引擎按需下载 |
 | 本地模型（transcribe.cpp） | 本地离线，录完识别 | 跨平台支持 Windows（CPU）与 Apple Silicon Mac（Metal），内置 Silero VAD，完全离线；见下文 |
 | Qwen3-ASR（本地） | 本地离线，录完识别 | 仅 Apple Silicon Mac，阿里开源模型，完全离线；见下文 |
 
@@ -293,7 +294,7 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save
 
 ### 本地离线识别（Windows 与 macOS）
 
-VoiceX 提供两种内置本地离线识别引擎，音频均在本机识别、不离开设备，松开热键后整段出字。
+X-ASR 边说边识别。transcribe.cpp 和 Qwen3-ASR 在松开热键后整段识别。三者都在本机处理音频。
 
 #### 1. 本地模型（transcribe.cpp，支持 Windows 与 Apple Silicon Mac）
 
@@ -321,6 +322,18 @@ VoiceX 提供两种内置本地离线识别引擎，音频均在本机识别、�
 以前自行配置的模型目录不会自动导入，请在设置页下载所需模型。
 
 强制语种默认中文，建议保持；自动检测可能在句子中途切换为英文。词典默认开启，通过提示词传给模型，只使用前 60 条。松开热键后整段出字，口述数字不会自动转成阿拉伯数字。
+
+#### 3. X-ASR（本地流式，支持 Windows x64 与 Apple Silicon Mac）
+
+在 **ASR → 识别服务 → X-ASR（本地流式）** 点击「下载模型」。VoiceX 从 GitHub 下载 160 ms 分块的中英双语 INT8 标点模型和 sherpa-onnx 引擎，共约 142–143 MB。安装完成后点击「测试识别」可离线识别内置样例。模型自动识别中英文，支持混说，分块长度由模型固定。日常听写时，HUD 实时出字，停录后由同一个模型定稿。
+
+首次加载模型时即可录音。X-ASR 最多可缓冲约 30 秒尚未处理的音频，正常识别时可以持续听写。缓冲满后仍有新音频进入，VoiceX 会停止录音并提示重试。录音保存成功后可在历史记录里重新转录。
+
+X-ASR 默认使用现有用户词典，在本机给热词加权。词条可以包含中文、英文字母和空格，含词表外字符、数字或特殊符号的词条会整条跳过，原词典保持不变。「测试识别」不带词典，可通过日常听写比较开关前后的效果。
+
+「高级设置」中可调整词典增强强度（默认 1.5）、CPU 线程数（默认 1）和解码候选数（默认 4）。同音词误识别时可降低增强强度。修改词典或强度后，下次听写直接生效。修改线程数或候选数后，下次识别会重新加载模型。
+
+「空闲后释放模型」默认 5 分钟，可改为 1 分钟、15 分钟或常驻内存。首次识别时才加载模型，每次识别结束后重新计时。切换识别服务会释放模型内存。「更多 → 删除模型」会同时删除引擎。若启用了云端 AI 纠错或翻译，识别文本仍会进入相应的处理流程。
 
 ## 大模型（LLM）
 

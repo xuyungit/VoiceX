@@ -47,6 +47,7 @@ pub mod model_manager;
 pub mod model_name;
 mod model_state;
 mod model_storage;
+pub mod x_asr;
 #[cfg(feature = "test-support")]
 pub use model_storage::stage_files;
 pub mod models;

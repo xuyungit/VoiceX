@@ -101,6 +101,11 @@ fn first_local_model(catalog: &str) -> String {
         .expect("local model ID")
         .to_owned()
 }
+pub const DEFAULT_X_ASR_IDLE_MINUTES: u16 = 5;
+pub const DEFAULT_X_ASR_THREADS: u8 = 1;
+pub const DEFAULT_X_ASR_PATHS: u8 = 4;
+pub const DEFAULT_X_ASR_HOTWORD_SCORE: f32 = 1.5;
+
 /// Application settings
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -214,6 +219,12 @@ pub struct AppSettings {
     pub mimo_model: String,
     pub mimo_base_url: String,
     pub mimo_language: String,
+
+    // X-ASR retains weights after a dictation. Zero keeps them until switching away.
+    pub x_asr_idle_minutes: u16,
+    pub x_asr_threads: u8,
+    pub x_asr_paths: u8,
+    pub x_asr_hotword_score: f32,
 
     // Local ASR Provider: bundled Qwen3-ASR
     pub qwen_local_model: String,
@@ -607,6 +618,10 @@ impl Default for AppSettings {
             mimo_model: asr::default_model("mimo"),
             mimo_base_url: "https://api.xiaomimimo.com/v1".to_string(),
             mimo_language: "auto".to_string(),
+            x_asr_idle_minutes: DEFAULT_X_ASR_IDLE_MINUTES,
+            x_asr_threads: DEFAULT_X_ASR_THREADS,
+            x_asr_paths: DEFAULT_X_ASR_PATHS,
+            x_asr_hotword_score: DEFAULT_X_ASR_HOTWORD_SCORE,
             qwen_local_model: QWEN.clone(),
             qwen_local_language: "Chinese".to_string(),
             qwen_local_use_dictionary: true,

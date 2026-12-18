@@ -19,6 +19,17 @@ pub(crate) fn display_error(provider: AsrProviderType, reason: &str) -> String {
 }
 // Keep the shared classifier and expose only the safe failure category.
 pub(crate) fn failure_text(failure: AsrFailure) -> String {
+    if failure.provider == AsrProviderType::XAsr
+        && matches!(
+            failure.kind,
+            AsrFailureKind::NetworkTransient
+                | AsrFailureKind::Protocol
+                | AsrFailureKind::Unknown
+                | AsrFailureKind::ProviderUnavailable
+        )
+    {
+        return tr("X-ASR 本地识别失败，请检查模型和引擎，或重新下载。").into();
+    }
     if !crate::i18n::english() {
         return failure.display_message;
     }
@@ -208,6 +219,7 @@ impl Service {
                 .iter()
                 .copied()
                 .filter(|e| *e != Engine::QwenLocal || managed_models::supported())
+                .filter(|e| *e != Engine::XAsr || x_asr::supported())
                 .flat_map(|e| {
                     std::iter::once(Self::Provider(e))
                         .chain((e == Engine::Fun).then_some(Self::Qwen))
@@ -330,9 +342,7 @@ impl Route {
                 }
                 .validate_endpoints()
             }
-            Route::Provider(engine, _)
-                if !matches!(engine, Engine::Transcribe | Engine::QwenLocal) =>
-            {
+            Route::Provider(engine, _) if !engine.managed() => {
                 providers::validate_shared_key(s)?;
                 AsrConfig::from(s)
                     .validate_for_recognition(AsrPhase::Connect)
@@ -400,6 +410,15 @@ impl Preferences {
     pub fn preflight_error(&self) -> Option<String> {
         if self.config_error.is_some() {
             return self.config_error.clone();
+        }
+        if matches!(self.route, Route::Provider(Engine::XAsr, _)) {
+            return x_asr::check_ready().err().map(|error| {
+                if crate::i18n::english() {
+                    "Check the X-ASR model and runtime in Speech Recognition settings.".into()
+                } else {
+                    x_asr::message(&error)
+                }
+            });
         }
         let id = self.local_model.as_ref()?;
         let qwen = matches!(self.route, Route::Provider(Engine::QwenLocal, _));
@@ -633,6 +652,7 @@ pub fn begin(jobs: Sender<Job>, route: Route) -> (Live, Start) {
 pub struct Feed {
     recording: Option<Audio>,
     tx: mpsc::Sender<Vec<u8>>,
+    overflow: &'static str,
     chunker: chunker::AudioChunker,
     frames: i64,
     rate: u32,
@@ -640,8 +660,14 @@ pub struct Feed {
 
 impl Start {
     pub fn open(self, id: u64, rate: u32) -> anyhow::Result<Feed> {
-        // At 100 ms per frame the queue bounds a slow connection to 5 s.
-        let (tx, rx) = mpsc::channel(50);
+        // A cold X-ASR stream verifies and loads the model before reading PCM.
+        // Bound unconsumed audio only, independent of total recording length.
+        const CHUNK_MS: usize = 100;
+        let (seconds, overflow) = match self.route {
+            Route::Provider(Engine::XAsr, _) => (30, "X-ASR 本地识别积压过多，已停止录音，请重试"),
+            _ => (5, "识别服务连接过慢，已停止录音，请重试"),
+        };
+        let (tx, rx) = mpsc::channel(seconds * 1000 / CHUNK_MS);
         let recording = self.route.refine().then(|| Audio::new(rate)).transpose()?;
         self.jobs.send(Job::Stream(Connection {
             route: self.route,
@@ -653,8 +679,9 @@ impl Start {
         Ok(Feed {
             recording,
             tx,
+            overflow,
             rate,
-            chunker: chunker::AudioChunker::mono_pcm16(rate, 100),
+            chunker: chunker::AudioChunker::mono_pcm16(rate, CHUNK_MS as u32),
             frames: 0,
         })
     }
@@ -669,7 +696,7 @@ impl Feed {
         match self.tx.try_send(bytes) {
             Ok(()) => Ok(()),
             Err(mpsc::error::TrySendError::Full(_)) => {
-                anyhow::bail!("{}", tr("识别服务连接过慢，已停止录音，请重试"))
+                anyhow::bail!("{}", tr(self.overflow))
             }
             // A server error is already on the way to the UI. Preserve its reason.
             Err(mpsc::error::TrySendError::Closed(_)) => Ok(()),
@@ -790,6 +817,28 @@ impl Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cold_x_asr_buffers_more_than_cloud_and_reports_a_full_queue_on_key_up() {
+        for (route, seconds) in [
+            (Route::Provider(Engine::XAsr, AsrPipelineMode::Realtime), 30),
+            (Route::Qwen(Mode::Realtime), 5),
+        ] {
+            let (jobs, pending) = crossbeam_channel::unbounded();
+            let (_live, start) = begin(jobs, route);
+            let mut feed = start.open(1, 16000).unwrap();
+            let Job::Stream(mut connection) = pending.recv().unwrap() else {
+                panic!()
+            };
+            feed.append(&vec![0; seconds * 16000]).unwrap();
+            // Once recognition starts, consumed frames free capacity for new audio.
+            assert_eq!(connection.rx.try_recv().unwrap().len(), 3200);
+            feed.append(&[1; 1601]).unwrap();
+            let (bus, _events) = async_channel::unbounded();
+            let error = feed.finish(1, &bus).unwrap_err().to_string();
+            assert_eq!(error.contains("X-ASR"), seconds == 30);
+        }
+    }
 
     #[test]
     fn custom_qwen_ids_follow_shared_validation_and_timeouts_use_the_ui_language() {

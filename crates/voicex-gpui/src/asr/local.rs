@@ -6,6 +6,7 @@ use super::{
     managed_models::{ManagedModels, Source},
     providers::Engine,
     transcribe_models::{TranscribeModels, TranscribeSource},
+    x_asr,
 };
 use crate::i18n::tr;
 use crate::{Bus, Event, runtime};
@@ -20,13 +21,17 @@ pub enum DownloadSource {
 
 // Both managers default to their own regional mirror.
 trait Sources: Copy + Default + PartialEq {
-    const HUGGING_FACE: Self;
+    const HUGGING_FACE: Option<Self>;
 }
 impl Sources for TranscribeSource {
-    const HUGGING_FACE: Self = Self::Huggingface;
+    const HUGGING_FACE: Option<Self> = Some(Self::Huggingface);
 }
 impl Sources for Source {
-    const HUGGING_FACE: Self = Self::Huggingface;
+    const HUGGING_FACE: Option<Self> = Some(Self::Huggingface);
+}
+
+impl Sources for x_asr::Github {
+    const HUGGING_FACE: Option<Self> = None;
 }
 
 pub struct Catalog {
@@ -48,7 +53,7 @@ fn report<S: Sources>(bus: &Bus, engine: Engine, status: Status<S>) {
             models: status.models,
             engine_version: status.engine_version,
             engine_available: status.engine_available,
-            source: if status.source == S::HUGGING_FACE {
+            source: if Some(status.source) == S::HUGGING_FACE {
                 DownloadSource::HuggingFace
             } else {
                 DownloadSource::Mirror
@@ -70,6 +75,14 @@ pub fn init(root: &Path, resources: PathBuf, bus: Bus) -> Result<(), String> {
         move |status| report(&tx, Engine::Transcribe, status),
     )
     .install_global()?;
+    if x_asr::supported() {
+        let tx = bus.clone();
+        let root = models.join("x-asr");
+        x_asr::Models::with_events(root.clone(), root, gate.clone(), None, move |status| {
+            report(&tx, Engine::XAsr, status)
+        })
+        .install_global()?;
+    }
     if super::managed_models::supported() {
         let path = std::env::current_exe()
             .map_err(|e| e.to_string())?
@@ -112,7 +125,9 @@ where
         Action::Download { source, restart } => {
             let source = match source {
                 DownloadSource::Mirror => M::Source::default(),
-                DownloadSource::HuggingFace => M::Source::HUGGING_FACE,
+                DownloadSource::HuggingFace => {
+                    M::Source::HUGGING_FACE.ok_or("Unsupported download source")?
+                }
             };
             service.start(id, source, restart).await?
         }
@@ -131,6 +146,7 @@ pub fn request(bus: Bus, engine: Engine, id: String, action: Action) {
                 Engine::Transcribe => {
                     apply(&bus, engine, TranscribeModels::global()?, &id, action).await
                 }
+                Engine::XAsr => apply(&bus, engine, x_asr::Models::global()?, &id, action).await,
                 Engine::QwenLocal => {
                     apply(&bus, engine, ManagedModels::global()?, &id, action).await
                 }
@@ -154,6 +170,104 @@ pub fn bundled(id: &str) -> bool {
 mod tests {
     use super::*;
     use crate::asr::{self, batch, providers::Profile};
+    #[tokio::test]
+    #[ignore = "downloads X-ASR and its native runtime in a temporary profile"]
+    async fn x_asr_install_probe_stream_and_remove() {
+        use asr::{Realtime, file_stream};
+        use std::sync::{Arc, Mutex};
+        use tokio_util::sync::CancellationToken;
+        let temp = tempfile::tempdir().unwrap();
+        let (bus, events) = async_channel::unbounded();
+        init(temp.path(), temp.path().into(), bus).unwrap();
+        let manager = x_asr::Models::global().unwrap();
+        let mut settings = asr::AppSettings::default();
+        let profile = Profile::read(Engine::XAsr, &settings);
+        profile.clone().apply(&mut settings).unwrap();
+        let prefs = asr::Preferences::from(&settings);
+        assert!(prefs.preflight_error().is_some());
+        if let Some(dir) = std::env::var_os("LAB_X_ASR_ARCHIVES") {
+            let stage = manager.staging(x_asr::ID);
+            std::fs::create_dir_all(&stage).unwrap();
+            for f in x_asr::Spec::catalog().models[0].info().files {
+                std::fs::copy(Path::new(&dir).join(&f.name), stage.join(&f.name)).unwrap();
+            }
+        }
+        manager
+            .start(x_asr::ID, x_asr::Github, false)
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(300), async {
+            loop {
+                if let Event::Models(update) = events.recv().await.unwrap() {
+                    let catalog = update.result.unwrap();
+                    let m = &catalog.models[0];
+                    assert!(m.error.is_none(), "{:?}", m.error);
+                    if m.phase == Phase::Ready {
+                        break;
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(prefs.preflight_error().is_none());
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        asr::Sample {
+            change: asr::Change::Provider(profile),
+            reply: tx,
+        }
+        .start(Some(&settings));
+        let probe = rx.await.unwrap().unwrap();
+        assert!(!probe.trim().is_empty());
+        let pcm = crate::ogg_decoder::decode_ogg_opus(
+            std::io::Cursor::new(file_stream::PROBE_AUDIO),
+            opusic_c::SampleRate::Hz16000,
+            || false,
+        )
+        .unwrap();
+        // Cancel while the sender is still open. A subsequent stream must
+        // start with fresh audio state even when the recognizer stays warm.
+        let cancel = CancellationToken::new();
+        let stop = cancel.clone();
+        let (tx, rx) = tokio::sync::mpsc::channel(64);
+        for chunk in pcm.chunks(3200).take(64) {
+            tx.try_send(chunk.to_vec()).unwrap();
+        }
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            Realtime::new(&settings, None).stream(16000, rx, cancel.clone(), move |e| {
+                assert!(!e.is_final);
+                stop.cancel();
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(cancel.is_cancelled());
+        drop(tx);
+
+        let cancel = CancellationToken::new();
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let out = received.clone();
+        Realtime::new(&settings, None)
+            .stream(
+                16000,
+                file_stream::feed(pcm, 0, cancel.clone()),
+                cancel,
+                move |e| out.lock().unwrap().push(e),
+            )
+            .await
+            .unwrap();
+        let events = received.lock().unwrap();
+        assert!(events.iter().any(|e| !e.is_final && !e.text.is_empty()));
+        assert_eq!(events.iter().filter(|e| e.is_final).count(), 1);
+        assert_eq!(events.last().unwrap().text, probe);
+        eprintln!("X-ASR: {} events, {probe}", events.len());
+        manager.remove(x_asr::ID, false).unwrap();
+        assert!(prefs.preflight_error().is_some());
+        assert!(!manager.directory(x_asr::ID).exists());
+    }
+
     #[test]
     fn runtime_without_weights_uses_the_managed_installation() {
         use asr::{

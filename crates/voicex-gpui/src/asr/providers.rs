@@ -30,6 +30,7 @@ engines! {
     DeepSeek => ("deepseek", "DeepSeek 语音识别", "DeepSeek Batch 配置"),
     Baidu => ("baidu", "百度语音识别", "百度语音识别配置"),
     Tencent => ("tencent", "腾讯云语音识别", "腾讯云实时语音识别设置"),
+    XAsr => ("x-asr", "X-ASR（本地流式）", "X-ASR 本地流式识别"),
     QwenLocal => ("qwen-local", "Qwen3-ASR（本地）", "Qwen3-ASR 本地配置"),
     Transcribe => ("transcribe-local", "本地模型（transcribe.cpp）", "本地模型（transcribe.cpp）配置"),
     Coli => ("coli", "本地离线 ASR (coli)", "本地 coli 配置"),
@@ -199,7 +200,10 @@ fn model_label(provider: &str, id: &str) -> String {
 
 impl Engine {
     pub fn local(self) -> bool {
-        matches!(self, Self::QwenLocal | Self::Transcribe | Self::Coli)
+        self.managed() || self == Self::Coli
+    }
+    pub fn managed(self) -> bool {
+        matches!(self, Self::QwenLocal | Self::Transcribe | Self::XAsr)
     }
     pub fn clear_key(self, s: &mut AppSettings, id: &str) -> Result<(), String> {
         let field = self
@@ -221,6 +225,9 @@ impl Engine {
     }
 
     pub fn dictionary_hint(self) -> &'static str {
+        if self == Self::XAsr {
+            return tr("在本机增强中英文词条。含词表外字符、数字或特殊符号的词条会整条跳过。");
+        }
         match super::config::dictionary_channel(self.id()) {
             Some("native") => tr("使用服务原生的热词 / 短语提示。"),
             Some("context") => tr("通过上下文传递词典，是否生效取决于所选模型。"),
@@ -448,6 +455,37 @@ impl Engine {
                 Secret,
                 "与大语言模型设置中的 DeepSeek 共用密钥，修改会同时生效。"
             )],
+            Self::XAsr => &[
+                field!(
+                    x_asr_idle_minutes,
+                    "空闲后释放模型",
+                    List(&[
+                        ("1", "1 分钟"),
+                        ("5", "5 分钟"),
+                        ("15", "15 分钟"),
+                        ("0", "常驻内存")
+                    ]),
+                    "从上次识别结束开始计时。保留模型可加快下次识别，切换服务时会释放。"
+                ),
+                field!(
+                    x_asr_hotword_score,
+                    "词典增强强度",
+                    List(&[("1", "1.0"), ("1.5", "1.5（默认）"), ("2.5", "2.5")]),
+                    "提高强度有助于识别专有名词，也可能把同音词误识别为词典内容。"
+                ),
+                field!(
+                    x_asr_threads,
+                    "CPU 线程数",
+                    List(&[("1", "1（默认）"), ("2", "2"), ("4", "4")]),
+                    "增加线程可能加快识别，也会增加 CPU 占用。更改后下次识别会重新加载模型。"
+                ),
+                field!(
+                    x_asr_paths,
+                    "解码候选数",
+                    List(&[("2", "2"), ("4", "4（默认）"), ("8", "8")]),
+                    "同时保留的识别候选越多，计算量越大。更改后下次识别会重新加载模型。"
+                ),
+            ],
             Self::QwenLocal => &[
                 model!(qwen_local_model, "本地模型", "qwen-local", "batch"),
                 field!(
@@ -564,6 +602,7 @@ impl Profile {
     }
     pub fn disabled(&self, field: &Field) -> bool {
         match field.id {
+            "x_asr_hotword_score" => self.dictionary != Some(true),
             "elevenlabs_post_recording_refine" => !self.realtime(),
             "coli_final_refinement_mode" => self.values["coli_realtime"] == "false",
             _ => false,
@@ -866,6 +905,45 @@ mod tests {
         assert_eq!(settings.openai_asr_api_key, "fixture-openai");
         assert!(settings.llm_openai_api_key.is_empty());
         assert_eq!(settings.llm_deepseek_api_key, "fixture-deepseek");
+    }
+
+    #[test]
+    fn x_asr_retention_round_trips_without_enabling_a_second_pass() {
+        let mut settings = AppSettings::default();
+        let mut profile = Profile::read(Engine::XAsr, &settings);
+        assert_eq!(profile.values["x_asr_idle_minutes"], "5");
+        assert_eq!(profile.dictionary, Some(true));
+        settings.dictionary_text = "反力".into();
+        profile.choose("x_asr_threads", "2".into());
+        profile.choose("x_asr_paths", "8".into());
+        profile.choose("x_asr_hotword_score", "1".into());
+        for minutes in [0, 1, 5, 15] {
+            profile.choose("x_asr_idle_minutes", minutes.to_string());
+            profile.clone().apply(&mut settings).unwrap();
+            let config = AsrConfig::from(&settings);
+            assert_eq!(config.x_asr_idle_minutes, minutes);
+            assert_eq!((config.x_asr_threads, config.x_asr_paths), (2, 8));
+            assert_eq!(config.x_asr_hotword_score, 1.);
+            assert_eq!(config.hotwords, ["反力"]);
+            assert_eq!(config.pipeline_mode(), AsrPipelineMode::Realtime);
+            assert!(!config.capabilities().supports_batch);
+            assert!(!config.post_recording_batch_refine_enabled());
+            assert_eq!(StreamClient::select(&config), Some(StreamClient::XAsr));
+        }
+        profile.dictionary = Some(false);
+        profile.apply(&mut settings).unwrap();
+        assert!(AsrConfig::from(&settings).hotwords.is_empty());
+        assert_eq!(settings.dictionary_text, "反力");
+        Profile::read(Engine::Transcribe, &settings)
+            .apply(&mut settings)
+            .unwrap();
+        assert_eq!(AsrConfig::from(&settings).hotwords, ["反力"]);
+        let mut back = Profile::read(Engine::XAsr, &settings);
+        assert_eq!(back.dictionary, Some(false));
+        back.dictionary = Some(true);
+        back.apply(&mut settings).unwrap();
+        assert_eq!(AsrConfig::from(&settings).hotwords, ["反力"]);
+        assert_eq!(settings.x_asr_hotword_score, 1.);
     }
 
     #[test]

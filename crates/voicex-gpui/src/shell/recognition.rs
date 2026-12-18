@@ -43,6 +43,42 @@ pub(crate) struct Form {
     language: Entity<InputState>,
 }
 
+fn advanced_toggle(expanded: bool, locked: bool, cx: &Context<Shell>) -> Div {
+    div()
+        .border_t_1()
+        .border_color(cx.theme().sidebar_border)
+        .child(
+            Button::new("asr-advanced")
+                .w_full()
+                .ghost()
+                .disabled(locked)
+                .accessibility_label(tr("高级设置"))
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.flush_form(cx);
+                    if let Some(f) = &mut s.asr_form {
+                        f.advanced = !f.advanced;
+                    }
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Icon::new(if expanded {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .xsmall(),
+                        )
+                        .child(tr("高级设置")),
+                ),
+        )
+}
+
 impl Drop for Form {
     fn drop(&mut self) {
         self.stop_preview();
@@ -465,41 +501,7 @@ impl Form {
         if let Err(error) = q.validate_endpoints() {
             body = body.child(hint(cx, error).text_color(cx.theme().warning).pb_1());
         }
-        body = body.child(
-            div()
-                .border_t_1()
-                .border_color(cx.theme().sidebar_border)
-                .child(
-                    Button::new("asr-advanced")
-                        .w_full()
-                        .ghost()
-                        .disabled(locked)
-                        .accessibility_label(tr("高级设置"))
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.flush_form(cx);
-                            if let Some(f) = &mut s.asr_form {
-                                f.advanced = !f.advanced;
-                            }
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    Icon::new(if self.advanced {
-                                        IconName::ChevronDown
-                                    } else {
-                                        IconName::ChevronRight
-                                    })
-                                    .xsmall(),
-                                )
-                                .child(tr("高级设置")),
-                        ),
-                ),
-        );
+        body = body.child(advanced_toggle(self.advanced, locked, cx));
         if !self.advanced {
             return group(tr("千问语音识别配置"), body);
         }
@@ -746,7 +748,7 @@ impl Shell {
                     .child(test),
             );
         let details = if let Some(other) = &form.other {
-            other.configuration(locked, cx)
+            other.configuration(form.advanced, locked, cx)
         } else if form.service == Service::Volcengine {
             form.volc.configuration(locked, cx)
         } else if form.service == Service::Qwen {

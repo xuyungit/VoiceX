@@ -623,10 +623,15 @@ impl Edit {
             Some(v) => v.clone().before(&current),
             None => voicex_core::sync_v2::knowledge::KnowledgeFields::from(&current),
         };
+        let recognition_changed = matches!(self, Self::Asr(_));
         self.apply(&mut current)?;
         let saved = db
             .save_settings_from_base(&current, Some(before))
             .map_err(|e| e.to_string())?;
+        if recognition_changed {
+            let active = saved.asr_provider_type == crate::asr::providers::Engine::XAsr.id();
+            crate::asr::x_asr::set_retention(active.then_some(saved.x_asr_idle_minutes));
+        }
         if let Some(ref mut v) = base {
             **v = v.submitted(&current);
         }
