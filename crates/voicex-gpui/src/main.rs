@@ -438,11 +438,7 @@ impl Lab {
             if source.keeps_samples()
                 && let Some(jobs) = &self.jobs
             {
-                let tx = matches!(
-                    route,
-                    asr::Route::Local | asr::Route::Provider(asr::providers::Engine::Transcribe, _)
-                )
-                .then(|| {
+                let tx = route.uses_transcribe().then(|| {
                     let (tx, rx) = tokio::sync::oneshot::channel();
                     self.prewarm = Some(rx);
                     tx

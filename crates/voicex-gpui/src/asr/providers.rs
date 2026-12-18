@@ -118,6 +118,23 @@ macro_rules! field {
         }
     };
 }
+macro_rules! idle_minutes {
+    ($key:ident) => {
+        field!(
+            $key,
+            "空闲后释放模型",
+            Kind::List(&[
+                ("1", "1 分钟"),
+                ("5", "5 分钟"),
+                ("15", "15 分钟"),
+                ("30", "30 分钟"),
+                ("60", "1 小时"),
+                ("0", "常驻内存")
+            ]),
+            "从上次识别结束开始计时。保留模型可加快下次识别，切换服务时会释放。"
+        )
+    };
+}
 macro_rules! key {
     ($key:ident) => {
         field!(
@@ -457,19 +474,7 @@ impl Engine {
                 "与大语言模型设置中的 DeepSeek 共用密钥，修改会同时生效。"
             )],
             Self::XAsr => &[
-                field!(
-                    x_asr_idle_minutes,
-                    "空闲后释放模型",
-                    List(&[
-                        ("1", "1 分钟"),
-                        ("5", "5 分钟"),
-                        ("15", "15 分钟"),
-                        ("30", "30 分钟"),
-                        ("60", "1 小时"),
-                        ("0", "常驻内存")
-                    ]),
-                    "从上次识别结束开始计时。保留模型可加快下次识别，切换服务时会释放。"
-                ),
+                idle_minutes!(x_asr_idle_minutes),
                 field!(
                     x_asr_hotword_score,
                     "词典增强强度",
@@ -511,6 +516,7 @@ impl Engine {
                     List(LOCAL_LANGUAGES),
                     "指定主要语种。自动检测有时会将中文转写成英文。"
                 ),
+                idle_minutes!(transcribe_local_idle_minutes),
             ],
             Self::Coli => &[
                 field!(

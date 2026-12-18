@@ -12,14 +12,14 @@
 //! - Silero VAD v6.2 (CPU, 1 thread, ~1.2 MB) gates inference so silence and steady
 //!   room/fan background noise do not trigger Qwen3-ASR hotword hallucinations.
 //! - Background prewarm loads the runtime and model while the user is speaking, then
-//!   unloads automatically after 60 s of inactivity (and immediately on model delete/replace).
+//!   unloads the model according to the selected idle policy (immediately on delete/replace).
 
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_double, c_float, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use libloading::Library;
 use tokio_util::sync::CancellationToken;
@@ -35,10 +35,6 @@ const MAX_VOCAB_HOTWORDS: usize = 60;
 /// Maximum CPU thread count on x86_64 CPU backends. Keeping it at 4 avoids spilling
 /// onto E-cores on hybrid Intel CPUs where 8 threads is measurably slower.
 const CPU_MAX_THREADS: c_int = 4;
-
-/// Automatically release the cached ASR model after this much idle time once no
-/// recording session or transcription holds it.
-const IDLE_UNLOAD_DELAY: Duration = Duration::from_secs(60);
 
 /// Target maximum speech chunk duration (25 s at 16 kHz) when grouping Silero VAD
 /// segments. Short dictations stay a single inference call; long recordings split
@@ -279,8 +275,53 @@ struct NativeState {
 struct LifecycleState {
     shutting_down: bool,
     active_holds: usize,
-    asr_generation: u64,
-    has_cached_asr: bool,
+    cached_model: Option<String>,
+    retention: Option<(String, u16)>,
+    idle_since: Option<Instant>,
+    timer: Option<tokio_util::sync::DropGuard>,
+}
+
+impl LifecycleState {
+    fn deadline(&self) -> Option<Instant> {
+        if self.shutting_down || self.active_holds != 0 {
+            return None;
+        }
+        let id = self.cached_model.as_ref()?;
+        let minutes = self
+            .retention
+            .as_ref()
+            .filter(|(selected, _)| selected == id)
+            .map(|(_, minutes)| *minutes);
+        super::idle_deadline(self.idle_since?, minutes)
+    }
+
+    fn reschedule(&mut self) {
+        self.timer = None;
+        let Some(at) = self.deadline() else { return };
+        let cancel = CancellationToken::new();
+        self.timer = Some(cancel.clone().drop_guard());
+        super::spawn(async move {
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = tokio::time::sleep_until(at.into()) => {}
+            }
+            crate::runtime::spawn_blocking(try_unload_idle);
+        });
+    }
+}
+
+/// Only the saved selection may retain a model. History retries can use a different one.
+pub fn set_retention(selection: Option<(&str, u16)>) {
+    let mut lc = lifecycle_state().lock().unwrap_or_else(|e| e.into_inner());
+    if lc
+        .retention
+        .as_ref()
+        .map(|(id, minutes)| (id.as_str(), *minutes))
+        != selection
+    {
+        lc.retention = selection.map(|(id, minutes)| (id.to_owned(), minutes));
+        lc.reschedule();
+    }
 }
 
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
@@ -411,15 +452,11 @@ impl Drop for AsrAbortGuard<'_> {
 /// recording session or transcription is active. When the last hold drops, a
 /// single idle auto-unload countdown starts.
 pub struct ModelHoldGuard {
-    idle_delay: Duration,
     prewarm_cancel: Option<CancellationToken>,
 }
 
 impl ModelHoldGuard {
-    fn acquire_with_delay(
-        idle_delay: Duration,
-        prewarm_cancel: Option<CancellationToken>,
-    ) -> Option<Self> {
+    fn acquire(prewarm_cancel: Option<CancellationToken>) -> Option<Self> {
         let mut lc = lifecycle_state()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -427,16 +464,9 @@ impl ModelHoldGuard {
             return None;
         }
         lc.active_holds += 1;
-        // Invalidate any pending idle unload timer while a session holds the model.
-        lc.asr_generation = lc.asr_generation.wrapping_add(1);
-        Some(Self {
-            idle_delay,
-            prewarm_cancel,
-        })
-    }
-
-    fn acquire() -> Option<Self> {
-        Self::acquire_with_delay(IDLE_UNLOAD_DELAY, None)
+        lc.idle_since = None;
+        lc.timer = None;
+        Some(Self { prewarm_cancel })
     }
 }
 
@@ -445,20 +475,11 @@ impl Drop for ModelHoldGuard {
         if let Some(cancel) = self.prewarm_cancel.take() {
             cancel.cancel();
         }
-        let schedule_gen = {
-            let mut lc = lifecycle_state()
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            lc.active_holds = lc.active_holds.saturating_sub(1);
-            if lc.active_holds == 0 && !lc.shutting_down && lc.has_cached_asr {
-                lc.asr_generation = lc.asr_generation.wrapping_add(1);
-                Some(lc.asr_generation)
-            } else {
-                None
-            }
-        };
-        if let Some(generation) = schedule_gen {
-            schedule_idle_unload_after(generation, self.idle_delay);
+        let mut lc = lifecycle_state().lock().unwrap_or_else(|e| e.into_inner());
+        lc.active_holds -= 1;
+        if lc.active_holds == 0 {
+            lc.idle_since = Some(Instant::now());
+            lc.reschedule();
         }
     }
 }
@@ -638,8 +659,8 @@ pub fn evict_model_cache(model_id: Option<&str>) {
             let mut lc = lifecycle_state()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            lc.has_cached_asr = false;
-            lc.asr_generation = lc.asr_generation.wrapping_add(1);
+            lc.cached_model = None;
+            lc.timer = None;
             log::info!(
                 "Unloaded cached transcribe.cpp model ({})",
                 dropped.model_id
@@ -660,7 +681,7 @@ pub fn shutdown_before_exit() {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         lc.shutting_down = true;
-        lc.asr_generation = lc.asr_generation.wrapping_add(1);
+        lc.timer = None;
     }
     if RUNTIME_API.get().is_none() {
         return;
@@ -674,7 +695,7 @@ pub fn shutdown_before_exit() {
         let mut lc = lifecycle_state()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        lc.has_cached_asr = false;
+        lc.cached_model = None;
     }
     if let Some(asr) = dropped_asr {
         log::info!(
@@ -687,55 +708,21 @@ pub fn shutdown_before_exit() {
     }
 }
 
-fn try_unload_idle_generation(generation: u64, delay: Duration) {
-    let should_attempt = {
-        let lc = lifecycle_state()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        !lc.shutting_down
-            && lc.active_holds == 0
-            && lc.has_cached_asr
-            && lc.asr_generation == generation
-    };
-    if !should_attempt {
-        return;
-    }
-    let mut native = native_state()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let should_unload = {
-        let lc = lifecycle_state()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        !lc.shutting_down && lc.active_holds == 0 && lc.asr_generation == generation
-    };
-    if should_unload {
-        if let Some(dropped) = native.asr.take() {
-            let mut lc = lifecycle_state()
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            lc.has_cached_asr = false;
-            log::info!(
-                "Auto-unloaded idle transcribe.cpp model ({}) after {}s",
-                dropped.model_id,
-                delay.as_secs()
-            );
+fn try_unload_idle() {
+    // The timer may already have fired when a new recording or preference change
+    // cancels it. Recheck while taking the model, then free it outside LIFECYCLE.
+    let mut native = native_state().lock().unwrap_or_else(|e| e.into_inner());
+    let dropped = {
+        let mut lc = lifecycle_state().lock().unwrap_or_else(|e| e.into_inner());
+        if !lc.deadline().is_some_and(|at| Instant::now() >= at) {
+            return;
         }
-    }
-}
-
-fn schedule_idle_unload_after(generation: u64, delay: Duration) {
-    let task = async move {
-        tokio::time::sleep(delay).await;
-        let _ = tokio::task::spawn_blocking(move || {
-            try_unload_idle_generation(generation, delay);
-        })
-        .await;
+        lc.cached_model = None;
+        lc.timer = None;
+        native.asr.take()
     };
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        handle.spawn(task);
-    } else {
-        super::spawn(task);
+    if let Some(model) = dropped {
+        log::info!("Unloaded idle transcribe.cpp model ({})", model.model_id);
     }
 }
 
@@ -743,8 +730,8 @@ fn schedule_idle_unload_after(generation: u64, delay: Duration) {
 /// in the background when recording starts. Never blocks microphone opening.
 ///
 /// Returns an RAII `ModelHoldGuard` owned by the recording session. While the
-/// guard is alive, the model will not be auto-unloaded (even on recordings longer
-/// than 60s). Dropping the guard (on completion, cancellation, or error) starts
+/// guard is alive, the model will not be auto-unloaded. Dropping the guard
+/// (on completion, cancellation, or error) starts
 /// the idle auto-unload countdown once no other hold remains.
 pub fn prewarm_for_recording(model_id: String) -> Option<ModelHoldGuard> {
     if is_shutting_down() {
@@ -763,7 +750,7 @@ pub fn prewarm_for_recording(model_id: String) -> Option<ModelHoldGuard> {
         return None;
     };
     let prewarm_cancel = CancellationToken::new();
-    let hold = ModelHoldGuard::acquire_with_delay(IDLE_UNLOAD_DELAY, Some(prewarm_cancel.clone()))?;
+    let hold = ModelHoldGuard::acquire(Some(prewarm_cancel.clone()))?;
     let model_file = lease.model_file.clone();
 
     super::spawn(async move {
@@ -778,8 +765,7 @@ pub fn prewarm_for_recording(model_id: String) -> Option<ModelHoldGuard> {
         })
         .await;
         match res {
-            Ok(Ok(Some(generation))) => schedule_idle_unload_after(generation, IDLE_UNLOAD_DELAY),
-            Ok(Ok(None)) => {}
+            Ok(Ok(())) => {}
             Ok(Err(e)) => log::warn!("Transcribe background prewarm failed: {e}"),
             Err(e) => log::warn!("Transcribe background prewarm task failed: {e}"),
         }
@@ -789,21 +775,18 @@ pub fn prewarm_for_recording(model_id: String) -> Option<ModelHoldGuard> {
 }
 
 /// Loads VAD and ASR into cache for an active recording hold.
-/// Returns `Some(generation)` only if the session hold already dropped while
-/// loading was in progress, so the caller schedules an idle unload instead of
-/// leaving the freshly loaded model resident forever.
 fn prewarm_blocking(
     engine_dir: &Path,
     vad_path: &Path,
     model_id: &str,
     model_file: &Path,
-) -> Result<Option<u64>, String> {
+) -> Result<(), String> {
     {
         let lc = lifecycle_state()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if lc.shutting_down || lc.active_holds == 0 {
-            return Ok(None);
+            return Ok(());
         }
     }
 
@@ -816,29 +799,13 @@ fn prewarm_blocking(
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if lc.shutting_down || lc.active_holds == 0 {
-            return Ok(None);
+            return Ok(());
         }
     }
 
     ensure_vad_loaded(&api, &mut native, vad_path)?;
     ensure_asr_loaded(&api, &mut native, model_id, model_file)?;
-
-    let mut lc = lifecycle_state()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if lc.shutting_down {
-        native.asr = None;
-        native.vad = None;
-        lc.has_cached_asr = false;
-        return Ok(None);
-    }
-    lc.has_cached_asr = native.asr.is_some();
-    if lc.active_holds == 0 && lc.has_cached_asr {
-        lc.asr_generation = lc.asr_generation.wrapping_add(1);
-        Ok(Some(lc.asr_generation))
-    } else {
-        Ok(None)
-    }
+    Ok(())
 }
 
 fn ensure_vad_loaded(
@@ -1093,6 +1060,29 @@ fn ensure_asr_loaded(
     model_id: &str,
     model_file: &Path,
 ) -> Result<bool, String> {
+    let result = load_or_reuse_asr(api, state, model_id, model_file);
+    let mut lc = lifecycle_state().lock().unwrap_or_else(|e| e.into_inner());
+    if lc.shutting_down {
+        lc.cached_model = None;
+        drop(lc);
+        state.asr = None;
+        state.vad = None;
+        return Err(CANCELLED_MESSAGE.into());
+    }
+    lc.cached_model = state.asr.as_ref().map(|model| model.model_id.clone());
+    // A cancelled recording may have dropped its last hold during native loading.
+    if lc.active_holds == 0 {
+        lc.reschedule();
+    }
+    result
+}
+
+fn load_or_reuse_asr(
+    api: &Arc<TranscribeApi>,
+    state: &mut NativeState,
+    model_id: &str,
+    model_file: &Path,
+) -> Result<bool, String> {
     if state
         .asr
         .as_ref()
@@ -1192,7 +1182,7 @@ impl TranscribeLocalAsrClient {
         // hold guard, or blocking worker thread.
         let permit = acquire_engine_permit(&worker_cancel).await?;
 
-        let Some(hold) = ModelHoldGuard::acquire() else {
+        let Some(hold) = ModelHoldGuard::acquire(None) else {
             return Err(AsrError::ServerError(CANCELLED_MESSAGE.into()));
         };
         let lease = models.lease(&model_id).map_err(local_error)?;
@@ -1293,19 +1283,6 @@ fn transcribe_file_blocking_with_cache(
     } else {
         0
     };
-    {
-        let mut lc = lifecycle_state()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if lc.shutting_down {
-            native.asr = None;
-            native.vad = None;
-            lc.has_cached_asr = false;
-            return Err(AsrError::ServerError(CANCELLED_MESSAGE.into()));
-        }
-        lc.has_cached_asr = native.asr.is_some();
-    }
-
     let cached = native.asr.as_ref().expect("cached ASR model");
 
     let lang_cstr = language
@@ -1482,6 +1459,29 @@ unsafe fn cstr_to_string(ptr: *const c_char) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn idle_deadline_tracks_last_use_and_only_retains_the_selected_model() {
+        let since = Instant::now();
+        let mut lc = LifecycleState {
+            cached_model: Some("q4".into()),
+            retention: Some(("q4".into(), 5)),
+            idle_since: Some(since),
+            ..Default::default()
+        };
+        assert_eq!(lc.deadline(), Some(since + Duration::from_secs(300)));
+        lc.retention = Some(("q4".into(), 60));
+        assert_eq!(lc.deadline(), Some(since + Duration::from_secs(3600)));
+        lc.retention = Some(("q4".into(), 0));
+        assert_eq!(lc.deadline(), None);
+        lc.retention = Some(("q8".into(), 0));
+        assert_eq!(lc.deadline(), Some(since));
+        lc.retention = None;
+        assert_eq!(lc.deadline(), Some(since));
+        lc.active_holds = 1;
+        assert_eq!(lc.deadline(), None);
+    }
 
     fn dev_engine_and_vad() -> (PathBuf, PathBuf) {
         let manifest_dir = PathBuf::from(crate::asr::RESOURCE_ROOT);
@@ -1711,16 +1711,17 @@ mod tests {
         let probe_ogg = PathBuf::from(crate::asr::RESOURCE_ROOT).join("provider-probe.ogg");
 
         // 1. Prewarm model under an active recording hold (simulates background load while recording)
-        let hold1 = ModelHoldGuard::acquire_with_delay(Duration::from_millis(120), None).unwrap();
+        let id = "qwen3-asr-0.6b-q4_k_m";
+        set_retention(Some((id, 5)));
+        let hold1 = ModelHoldGuard::acquire(None).unwrap();
         let t_pre = Instant::now();
-        let post_gen =
-            prewarm_blocking(&engine_dir, &vad_path, "qwen3-asr-0.6b-q4_k_m", &model_file)
-                .expect("prewarm should succeed");
-        assert!(post_gen.is_none(), "active hold must defer idle unload");
+        prewarm_blocking(&engine_dir, &vad_path, id, &model_file).expect("prewarm should succeed");
         println!("prewarm_blocking: {} ms", t_pre.elapsed().as_millis());
 
-        // Hold exceeds idle delay -> model must STAY loaded during long recordings.
-        tokio::time::sleep(Duration::from_millis(180)).await;
+        // Switching away during recording must wait for the active hold.
+        set_retention(None);
+        try_unload_idle();
+        set_retention(Some((id, 5)));
         assert!(
             native_state().lock().unwrap().asr.is_some(),
             "model must remain resident while recording hold is active"
@@ -1796,19 +1797,29 @@ mod tests {
         // 5. Warm prewarm hit followed by immediate cancel (dropping hold without transcribing)
         //    must still schedule idle unload and release the model once idle delay elapses.
         drop(hold1);
-        let hold2 = ModelHoldGuard::acquire_with_delay(Duration::from_millis(120), None).unwrap();
-        let _ = prewarm_blocking(&engine_dir, &vad_path, "qwen3-asr-0.6b-q4_k_m", &model_file)
+        let hold2 = ModelHoldGuard::acquire(None).unwrap();
+        prewarm_blocking(&engine_dir, &vad_path, id, &model_file)
             .expect("second warm prewarm should succeed");
         drop(hold2);
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        assert!(
-            native_state().lock().unwrap().asr.is_none(),
-            "model must auto-unload after warm prewarm hold is released"
-        );
+        // Simulate two minutes of inactivity. Pinning invalidates the previous
+        // timer; shortening to one minute must release without another session.
+        lifecycle_state().lock().unwrap().idle_since =
+            Some(Instant::now() - Duration::from_secs(120));
+        set_retention(Some((id, 0)));
+        try_unload_idle();
+        assert!(native_state().lock().unwrap().asr.is_some());
+        set_retention(Some((id, 1)));
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while native_state().lock().unwrap().asr.is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("idle model must unload");
 
         // 6. Reload and invoke shutdown_before_exit() so process exit never triggers Metal GGML_ASSERT.
-        let _hold3 = ModelHoldGuard::acquire_with_delay(Duration::from_secs(60), None).unwrap();
-        let _ = prewarm_blocking(&engine_dir, &vad_path, "qwen3-asr-0.6b-q4_k_m", &model_file)
+        let _hold3 = ModelHoldGuard::acquire(None).unwrap();
+        prewarm_blocking(&engine_dir, &vad_path, id, &model_file)
             .expect("reload before shutdown test should succeed");
         shutdown_before_exit();
         assert!(native_state().lock().unwrap().asr.is_none());

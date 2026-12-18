@@ -601,6 +601,37 @@ async fn x_asr_pickers_save_without_a_model_or_credentials(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+async fn transcribe_idle_picker_preserves_x_asr_retention(cx: &mut TestAppContext) {
+    let mut settings = AppSettings {
+        asr_provider_type: "transcribe-local".into(),
+        x_asr_idle_minutes: 15,
+        ..Default::default()
+    };
+    let (handle, _, rx) = mount(cx, Page::Recognition, &settings);
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        let id = "transcribe_local_idle_minutes";
+        assert_eq!(w.find(id).label(), Some("5 分钟"));
+        w.click(id, cx);
+        w.render_frame(cx);
+        w.press("up", cx);
+        w.render_frame(cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let edit = std::iter::from_fn(|| rx.try_recv().ok())
+        .find_map(|e| match e {
+            Event::Inputs(Action::SaveForm(edit, ..)) => Some(edit),
+            _ => None,
+        })
+        .expect("save transcribe.cpp settings");
+    edit.apply(&mut settings).unwrap();
+    assert_eq!(settings.transcribe_local_idle_minutes, 0);
+    assert_eq!(settings.x_asr_idle_minutes, 15);
+}
+
+#[gpui_kit::test]
 async fn inspecting_a_model_only_commits_when_activated(cx: &mut TestAppContext) {
     use crate::asr::{
         self,

@@ -199,6 +199,12 @@ impl Settings {
         settings.recordings = crate::audio::archive::selected(db).map_err(|e| e.to_string())?;
         let active = value.asr_provider_type == crate::asr::providers::Engine::XAsr.id();
         crate::asr::x_asr::set_retention(active.then_some(value.x_asr_idle_minutes));
+        crate::asr::transcribe_local_client::set_retention(
+            settings.asr.route.uses_transcribe().then_some((
+                value.transcribe_local_model.as_str(),
+                value.transcribe_local_idle_minutes,
+            )),
+        );
         Ok(settings)
     }
     pub fn bind_hotkeys(&self, hotkey: &hotkey::Hotkey, include_reading: bool) {

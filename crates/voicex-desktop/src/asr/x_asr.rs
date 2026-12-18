@@ -13,7 +13,7 @@ use std::{
     io::{self, Read, Write},
     path::Path,
     sync::{Mutex, OnceLock},
-    time::{Duration, Instant},
+    time::Instant,
 };
 use tokio::sync::mpsc::Receiver;
 use tokio_util::sync::CancellationToken;
@@ -284,11 +284,7 @@ static SESSION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 impl<T> Cache<T> {
     fn deadline(&self) -> Option<Instant> {
         let (since, _) = self.idle.as_ref()?;
-        match self.minutes {
-            None => Some(*since),
-            Some(0) => None,
-            Some(n) => Some(*since + Duration::from_secs(u64::from(n) * 60)),
-        }
+        super::idle_deadline(*since, self.minutes)
     }
 
     fn expire(&mut self, now: Instant) {
@@ -487,7 +483,7 @@ mod tests {
     #[test]
     fn idle_policy_uses_last_finish_and_ignores_stale_timers() {
         let now = Instant::now();
-        let after = |minutes: u64| now + Duration::from_secs(minutes * 60);
+        let after = |minutes: u64| now + std::time::Duration::from_secs(minutes * 60);
         let mut cache = Cache {
             minutes: Some(5),
             idle: Some((now, ())),

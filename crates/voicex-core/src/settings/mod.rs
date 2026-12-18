@@ -105,6 +105,7 @@ pub const DEFAULT_X_ASR_IDLE_MINUTES: u16 = 30;
 pub const DEFAULT_X_ASR_THREADS: u8 = 1;
 pub const DEFAULT_X_ASR_PATHS: u8 = 4;
 pub const DEFAULT_X_ASR_HOTWORD_SCORE: f32 = 2.5;
+pub const DEFAULT_TRANSCRIBE_LOCAL_IDLE_MINUTES: u16 = 5;
 
 /// Application settings
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -234,6 +235,7 @@ pub struct AppSettings {
     // Local ASR Provider: cross-platform transcribe.cpp (GGUF)
     pub transcribe_local_model: String,
     pub transcribe_local_language: String,
+    pub transcribe_local_idle_minutes: u16,
     // Local ASR Provider: `coli`
     pub coli_command_path: String,
     pub coli_sensevoice_model_path: String,
@@ -627,6 +629,7 @@ impl Default for AppSettings {
             qwen_local_use_dictionary: true,
             transcribe_local_model: TRANSCRIBE.clone(),
             transcribe_local_language: "Chinese".to_string(),
+            transcribe_local_idle_minutes: DEFAULT_TRANSCRIBE_LOCAL_IDLE_MINUTES,
             coli_command_path: String::new(),
             coli_sensevoice_model_path: String::new(),
             coli_language: "auto".to_string(),

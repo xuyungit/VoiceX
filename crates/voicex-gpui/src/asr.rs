@@ -365,6 +365,9 @@ impl Route {
             Self::Provider(e, _) => Service::Provider(e),
         }
     }
+    pub fn uses_transcribe(self) -> bool {
+        matches!(self, Self::Local | Self::Provider(Engine::Transcribe, _))
+    }
     pub fn file_batch(self) -> bool {
         matches!(
             self,

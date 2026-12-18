@@ -5,7 +5,17 @@
 //! offline ASR.
 
 use crate::runtime::spawn;
+use std::time::{Duration, Instant};
 use voicex_core::settings::AppSettings;
+
+/// None releases an inactive model immediately. Zero keeps the selected model loaded.
+fn idle_deadline(since: Instant, minutes: Option<u16>) -> Option<Instant> {
+    match minutes {
+        None => Some(since),
+        Some(0) => None,
+        Some(n) => Some(since + Duration::from_secs(u64::from(n) * 60)),
+    }
+}
 
 /// Reuse connections for uploads. Never follow redirects with provider credentials.
 pub fn upload_client() -> reqwest::Client {
