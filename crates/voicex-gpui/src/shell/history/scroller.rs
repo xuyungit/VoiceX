@@ -277,6 +277,12 @@ fn cubic_remaining(t: f32) -> f32 {
     inv * inv * inv
 }
 
+fn should_animate_to_top(current_y: f32, reduce_motion: bool, remote_session: bool) -> bool {
+    // Windows Remote Desktop can disable all client-area effects for the session.
+    // Keep explicit back-to-top navigation smooth there, like the custom HUD.
+    current_y > 0.5 && (!reduce_motion || remote_session)
+}
+
 fn wheel_boost(streak: u8) -> f32 {
     (1.0 + streak as f32 * 0.11).min(WHEEL_MAX_BOOST)
 }
@@ -355,7 +361,11 @@ impl HistoryScroller {
 
     pub(super) fn scroll_to_top(&self, view_id: EntityId, window: &mut Window, cx: &App) {
         let current = f32::from(self.scroll_top_px());
-        if current <= 0.5 || cx.reduce_motion() {
+        if !should_animate_to_top(
+            current,
+            cx.reduce_motion(),
+            crate::platform::is_remote_session(),
+        ) {
             self.motion.borrow_mut().cancel();
             self.list.scroll_to(ListOffset {
                 item_ix: 0,
@@ -770,5 +780,18 @@ impl Element for SmoothWheelLayer {
         });
 
         self.child.paint(window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn return_motion_respects_local_preference_and_remote_navigation() {
+        assert!(should_animate_to_top(600.0, false, false));
+        assert!(!should_animate_to_top(600.0, true, false));
+        assert!(should_animate_to_top(600.0, true, true));
+        assert!(!should_animate_to_top(0.0, true, true));
     }
 }

@@ -1338,6 +1338,74 @@ mod ui_tests {
     use gpui_kit::{TestAppContext, test::TestWindowExt};
 
     #[gpui_kit::test]
+    async fn back_to_latest_uses_the_session_motion_policy(cx: &mut TestAppContext) {
+        let (handle, shell, _) =
+            super::super::settings_tests::mount(cx, Page::History, &Default::default());
+        shell.update(cx, |s, cx| {
+            let rows = (0..60)
+                .map(|index| {
+                    let mut row = HistoryRecord::translated_reading(
+                        format!("sample {index}"),
+                        "样本".into(),
+                        "fixture".into(),
+                    );
+                    row.id = format!("test-{index}");
+                    row
+                })
+                .collect::<Vec<_>>();
+            s.browser.loading = Some(0);
+            s.browser.accept(rows.len(), Ok(rows));
+            cx.notify();
+        });
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+        shell.update(cx, |s, cx| {
+            s.browser.scroller.scroll_to(gpui_kit::ListOffset {
+                item_ix: 30,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
+        });
+        cx.update_window(handle.into(), |_, w, cx| w.render_frame(cx))
+            .unwrap();
+        let start = shell.read_with(cx, |s, _| s.browser.scroller.scroll_top_px());
+        assert!(start > px(280.));
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.click("history-dictations-back-to-top", cx);
+        })
+        .unwrap();
+        let after_click = shell.read_with(cx, |s, _| s.browser.scroller.scroll_top_px());
+        if crate::platform::is_remote_session() {
+            assert_eq!(after_click, start);
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(100));
+            cx.update_window(handle.into(), |_, w, cx| {
+                w.simulate_next_frame(cx);
+                w.render_frame(cx);
+            })
+            .unwrap();
+            let during = shell.read_with(cx, |s, _| s.browser.scroller.scroll_top_px());
+            assert!(during > px(0.) && during < start);
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            cx.update_window(handle.into(), |_, w, cx| {
+                w.simulate_next_frame(cx);
+                w.render_frame(cx);
+            })
+            .unwrap();
+            assert_eq!(
+                shell.read_with(cx, |s, _| s.browser.scroller.scroll_top_px()),
+                px(0.)
+            );
+        } else {
+            assert_eq!(after_click, px(0.));
+        }
+    }
+
+    #[gpui_kit::test]
     async fn play_and_stop_keep_the_same_hit_target(cx: &mut TestAppContext) {
         let (handle, shell, rx) =
             super::super::settings_tests::mount(cx, Page::History, &Default::default());

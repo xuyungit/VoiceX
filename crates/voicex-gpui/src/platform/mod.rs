@@ -50,6 +50,16 @@ pub use macos::{setup, target, visible};
 #[cfg(windows)]
 pub use windows::{setup, target, visible};
 
+pub fn is_remote_session() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION};
+        unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }
+    }
+    #[cfg(not(target_os = "windows"))]
+    false
+}
+
 // Preserve the last usable layout while display enumeration is unavailable.
 fn previous_screen_width(window: &Window) -> f32 {
     let HudWidth::ScreenShare(share) = MAX_HUD_WINDOW_WIDTH;
