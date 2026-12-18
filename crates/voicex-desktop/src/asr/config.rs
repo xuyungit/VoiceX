@@ -226,7 +226,6 @@ pub struct AsrConfig {
     pub mimo_base_url: String,
     pub mimo_language: String,
 
-    pub x_asr_idle_minutes: u16,
     pub x_asr_threads: u8,
     pub x_asr_paths: u8,
     pub x_asr_hotword_score: f32,
@@ -349,7 +348,6 @@ impl Default for AsrConfig {
             mimo_model: crate::asr::models::default_model("mimo"),
             mimo_base_url: "https://api.xiaomimimo.com/v1".to_string(),
             mimo_language: "auto".to_string(),
-            x_asr_idle_minutes: voicex_core::settings::DEFAULT_X_ASR_IDLE_MINUTES,
             x_asr_threads: voicex_core::settings::DEFAULT_X_ASR_THREADS,
             x_asr_paths: voicex_core::settings::DEFAULT_X_ASR_PATHS,
             x_asr_hotword_score: voicex_core::settings::DEFAULT_X_ASR_HOTWORD_SCORE,
@@ -554,7 +552,6 @@ impl From<&crate::asr::AppSettings> for AsrConfig {
             mimo_model: settings.mimo_model.clone(),
             mimo_base_url: settings.mimo_base_url.clone(),
             mimo_language: settings.mimo_language.clone(),
-            x_asr_idle_minutes: settings.x_asr_idle_minutes,
             x_asr_threads: settings.x_asr_threads,
             x_asr_paths: settings.x_asr_paths,
             x_asr_hotword_score: settings.x_asr_hotword_score,

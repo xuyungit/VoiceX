@@ -1,14 +1,11 @@
 //! Minimal C ABI from sherpa-onnx v2.0.4, sherpa-onnx/c-api/c-api.h.
 //! The manifest pins both runtime binaries. Review these layouts on upgrades.
-use super::{ModelFile, hotwords::Vocabulary};
+use super::hotwords::Vocabulary;
 use libloading::Library;
 use std::{
     ffi::{CStr, CString, c_char, c_void},
-    fs::File,
-    io,
     path::Path,
 };
-use tokio_util::sync::CancellationToken;
 
 type Str = *const c_char;
 type Handle = *const c_void;
@@ -102,17 +99,6 @@ impl Drop for Recognizer {
     }
 }
 
-fn verify(dir: &Path, file: &ModelFile, cancel: &CancellationToken) -> io::Result<()> {
-    let path = dir.join(&file.name);
-    if !path.symlink_metadata()?.is_file() {
-        return Err(io::Error::other(format!(
-            "{}: expected a regular file",
-            file.name
-        )));
-    }
-    super::copy_verified(file, File::open(path)?, io::sink(), cancel)
-}
-
 fn library(path: &Path) -> Result<Library, libloading::Error> {
     // Restrict dependency lookup to the verified package and system libraries.
     #[cfg(windows)]
@@ -133,19 +119,9 @@ fn library(path: &Path) -> Result<Library, libloading::Error> {
 }
 
 impl Recognizer {
-    pub(super) fn load(
-        dir: &Path,
-        files: &[ModelFile],
-        options: Options,
-        cancel: &CancellationToken,
-    ) -> Result<Self, String> {
+    pub(super) fn load(dir: &Path, options: Options) -> Result<Self, String> {
         if !matches!(options.threads, 1 | 2 | 4) || !matches!(options.paths, 2 | 4 | 8) {
             return Err("Invalid X-ASR CPU threads or search width".into());
-        }
-        // The fast model receipt checks only sizes. Recheck content before
-        // executing native code or passing an ONNX graph to its parser.
-        for file in files {
-            verify(dir, file, cancel).map_err(|e| e.to_string())?;
         }
         let path = |name: &str| {
             CString::new(dir.join(name).to_str().ok_or("Invalid model path")?)

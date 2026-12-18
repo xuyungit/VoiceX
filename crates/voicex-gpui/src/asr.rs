@@ -20,6 +20,11 @@ pub(crate) fn display_error(provider: AsrProviderType, reason: &str) -> String {
 // Keep the shared classifier and expose only the safe failure category.
 pub(crate) fn failure_text(failure: AsrFailure) -> String {
     if failure.provider == AsrProviderType::XAsr
+        && failure.technical_message.contains("model_corrupt")
+    {
+        return tr(x_asr::CORRUPT_MESSAGE).into();
+    }
+    if failure.provider == AsrProviderType::XAsr
         && matches!(
             failure.kind,
             AsrFailureKind::NetworkTransient
@@ -413,7 +418,9 @@ impl Preferences {
         }
         if matches!(self.route, Route::Provider(Engine::XAsr, _)) {
             return x_asr::check_ready().err().map(|error| {
-                if crate::i18n::english() {
+                if error == "model_corrupt" {
+                    tr(x_asr::CORRUPT_MESSAGE).into()
+                } else if crate::i18n::english() {
                     "Check the X-ASR model and runtime in Speech Recognition settings.".into()
                 } else {
                     x_asr::message(&error)
@@ -649,6 +656,9 @@ pub fn begin(jobs: Sender<Job>, route: Route) -> (Live, Start) {
     )
 }
 
+const CHUNK_MS: usize = 100;
+const X_ASR_BUFFER_SECONDS: usize = 30;
+
 pub struct Feed {
     recording: Option<Audio>,
     tx: mpsc::Sender<Vec<u8>>,
@@ -662,9 +672,11 @@ impl Start {
     pub fn open(self, id: u64, rate: u32) -> anyhow::Result<Feed> {
         // A cold X-ASR stream verifies and loads the model before reading PCM.
         // Bound unconsumed audio only, independent of total recording length.
-        const CHUNK_MS: usize = 100;
         let (seconds, overflow) = match self.route {
-            Route::Provider(Engine::XAsr, _) => (30, "X-ASR 本地识别积压过多，已停止录音，请重试"),
+            Route::Provider(Engine::XAsr, _) => (
+                X_ASR_BUFFER_SECONDS,
+                "X-ASR 本地识别积压过多，已停止录音，请重试",
+            ),
             _ => (5, "识别服务连接过慢，已停止录音，请重试"),
         };
         let (tx, rx) = mpsc::channel(seconds * 1000 / CHUNK_MS);
@@ -720,8 +732,25 @@ impl Feed {
         // Publish microphone release BEFORE dropping tx, which lets the
         // writer send session.finish and the reader publish StreamDone.
         let ms = self.frames * 1000 / i64::from(self.rate);
-        bus.try_send(Event::StreamClosed(id, ms, self.recording))
+        let pending_ms = (self.tx.max_capacity() - self.tx.capacity()) * CHUNK_MS;
+        bus.try_send(Event::StreamClosed(id, ms, self.recording, pending_ms))
             .map_err(|_| anyhow::anyhow!("{}", tr("会话已退出")))
+    }
+}
+
+impl Route {
+    pub fn final_wait_ms(self, pending_ms: usize, recorded_ms: i64) -> u64 {
+        if !matches!(self, Route::Provider(Engine::XAsr, _)) || pending_ms == 0 {
+            return 15_000;
+        }
+        // A full recording still queued at key-up may be waiting for cold
+        // start. Allow one additional real-time pass over the remaining PCM.
+        let base = if pending_ms >= recorded_ms as usize {
+            X_ASR_BUFFER_SECONDS * 1000
+        } else {
+            15_000
+        };
+        (base + pending_ms) as u64
     }
 }
 
@@ -817,6 +846,18 @@ impl Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_stop_budget_includes_cold_start_and_only_the_unconsumed_audio() {
+        let local = Route::Provider(Engine::XAsr, AsrPipelineMode::Realtime);
+        assert_eq!(local.final_wait_ms(0, 120_000), 15_000);
+        assert_eq!(local.final_wait_ms(2000, 2000), 32_000);
+        assert_eq!(local.final_wait_ms(2000, 120_000), 17_000);
+        assert_eq!(
+            Route::Qwen(Mode::Realtime).final_wait_ms(2000, 2000),
+            15_000
+        );
+    }
 
     #[test]
     fn cold_x_asr_buffers_more_than_cloud_and_reports_a_full_queue_on_key_up() {

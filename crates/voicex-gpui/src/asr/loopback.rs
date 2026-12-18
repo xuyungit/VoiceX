@@ -111,7 +111,7 @@ async fn message_uses_inference_frames_and_commits_only_confirmed_speech() {
         send(&mut ws,json!({"header":{"event":"task-started"}})).await;
         assert_eq!(ws.next().await.unwrap().unwrap().into_data(),[7,0].repeat(1600));
         audio.finish(1,&bus).unwrap();
-        assert!(matches!(events.recv().await,Ok(Event::StreamClosed(1,100,None))));
+        assert!(matches!(events.recv().await,Ok(Event::StreamClosed(1,100,None, _))));
         assert_eq!(read(&mut ws).await["header"]["action"],"finish-task");
         for (id,text,end) in [(1,"已确认",true),(2,"预览",false)]{
             send(&mut ws,json!({"header":{"event":"result-generated"},"payload":{"output":{"sentence":{"sentence_id":id,"text":text,"sentence_end":end}}}})).await;
@@ -148,7 +148,7 @@ async fn interim_revisions_continue_after_one_sentence_and_release_flushes_the_t
         audio.finish(1, &bus).unwrap();
         assert!(matches!(
             events.recv().await,
-            Ok(Event::StreamClosed(1, 110, None))
+            Ok(Event::StreamClosed(1, 110, None, _))
         ));
         let chunk = read(&mut ws).await;
         assert_eq!(
@@ -214,7 +214,7 @@ async fn soniox_faults_never_commit_a_partial_and_allow_the_next_session() {
         feed.finish(1, &bus).unwrap();
         assert!(matches!(
             events.try_recv(),
-            Ok(Event::StreamClosed(1, 200, None))
+            Ok(Event::StreamClosed(1, 200, None, _))
         ));
         timeout(Duration::from_secs(22), connection.run(bus.clone(), config))
             .await
@@ -253,7 +253,7 @@ async fn disconnect_after_partial_and_empty_session_never_deliver_text() {
 
         let (_live, audio, mut ws) = open(&bus, 2,false).await;
         audio.finish(2, &bus).unwrap();
-        assert!(matches!(events.recv().await, Ok(Event::StreamClosed(2, _,None))));
+        assert!(matches!(events.recv().await, Ok(Event::StreamClosed(2, _,None, _))));
         assert_eq!(read(&mut ws).await["type"], "session.finish");
         send(&mut ws, json!({"type":"session.finished"})).await;
         assert!(matches!(events.recv().await, Ok(Event::Failed(2, msg)) if msg.contains("没有检测到语音")));
@@ -284,7 +284,7 @@ async fn rejection_during_capture_cancel_during_finalization_and_retry() {
         audio.finish(2, &bus).unwrap();
         assert!(matches!(
             events.recv().await,
-            Ok(Event::StreamClosed(2, _, None))
+            Ok(Event::StreamClosed(2, _, None, _))
         ));
         assert_eq!(read(&mut ws).await["type"], "session.finish");
         drop(session);
@@ -294,7 +294,7 @@ async fn rejection_during_capture_cancel_during_finalization_and_retry() {
         audio.finish(3, &bus).unwrap();
         assert!(matches!(
             events.recv().await,
-            Ok(Event::StreamClosed(3, _, None))
+            Ok(Event::StreamClosed(3, _, None, _))
         ));
         assert_eq!(read(&mut ws).await["type"], "session.finish");
         send(
@@ -405,7 +405,7 @@ async fn refine_after_stream_finish_posts_one_full_wav_including_tail() {
         let (_live, mut feed, mut ws) = open(&bus, 1, true).await;
         feed.append(&[9; 480]).unwrap();
         feed.finish(1, &bus).unwrap();
-        let Event::StreamClosed(1, 110, Some(audio)) = events.recv().await.unwrap() else {
+        let Event::StreamClosed(1, 110, Some(audio), _) = events.recv().await.unwrap() else {
             panic!()
         };
         assert_eq!(read(&mut ws).await["type"], "input_audio_buffer.append");

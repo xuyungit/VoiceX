@@ -327,7 +327,9 @@ Force Language defaults to Chinese; auto-detect can switch to English mid-senten
 
 Select **ASR → X-ASR (local streaming)** and click **Download model**. VoiceX downloads the bilingual INT8 model with punctuation and 160 ms chunks plus the sherpa-onnx runtime from GitHub (about 142–143 MB total). Choose **Test recognition** to try the built-in sample offline. The bilingual model recognizes both languages automatically, including mixed speech. Its chunk size is fixed. The HUD shows live text and the same model finalizes it when recording stops.
 
-Recording can start while the model loads. X-ASR buffers up to about 30 seconds of unprocessed audio. You can keep dictating as the model processes it. If more audio arrives while the buffer is full, VoiceX stops recording and prompts you to retry. Saved audio can be transcribed again from History.
+Recording can start while the model loads. Dictation, recognition tests and history transcription share one X-ASR instance, so overlapping requests queue up. X-ASR buffers up to about 30 seconds of unprocessed audio. You can keep dictating as the model processes it. If more audio arrives while the buffer is full, VoiceX stops recording and prompts you to retry. Saved audio can be transcribed again from History.
+
+Resume an interrupted download to continue installation. If extraction finished, VoiceX verifies the files locally and installs them without downloading the packages again. If the files are corrupt, download the model again.
 
 X-ASR uses your existing dictionary by default and boosts matching terms locally. Entries may contain Chinese characters, English letters and spaces. X-ASR skips entire entries with unknown characters, digits or special symbols and leaves your dictionary intact. Use dictation to compare results with and without the dictionary. **Test recognition** omits dictionary hints.
 

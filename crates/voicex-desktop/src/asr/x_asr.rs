@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 pub const ID: &str = "x-asr-160ms-zh-en-punct-int8";
 pub const LABEL: &str = "X-ASR · 160 ms · INT8";
+pub const CORRUPT_MESSAGE: &str = "X-ASR 文件校验失败，请在语音识别设置中重新下载。";
 pub type Models = ModelManager<Spec>;
 static GLOBAL: OnceLock<Models> = OnceLock::new();
 
@@ -101,6 +102,14 @@ impl LocalModel for Spec {
     fn installed_files(&self) -> &[ModelFile] {
         &self.files
     }
+    fn staged_package(&self, stage: &Path) -> bool {
+        self.files.iter().all(|f| {
+            stage
+                .join(&f.name)
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.len() == f.bytes)
+        })
+    }
     fn required_space(&self) -> u64 {
         self.archives
             .iter()
@@ -120,7 +129,28 @@ impl LocalModel for Spec {
         )
     }
     fn prepare_install(&self, stage: &Path, cancel: &CancellationToken) -> Result<(), String> {
-        self.unpack(stage, cancel).map_err(|e| e.to_string())
+        if self.staged_package(stage) {
+            self.verify_files(stage, cancel)
+        } else {
+            self.unpack(stage, cancel)
+        }
+        .map_err(|e| {
+            if e.kind() == io::ErrorKind::InvalidData {
+                log::warn!("X-ASR package verification failed: {e}");
+                "staged_model_corrupt".to_owned()
+            } else {
+                e.to_string()
+            }
+        })?;
+        // A previous interruption may have removed just one archive.
+        for archive in &self.archives {
+            if let Err(e) = std::fs::remove_file(stage.join(&archive.name))
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                return Err(e.to_string());
+            }
+        }
+        Ok(())
     }
     fn evict(_: &str) {
         CACHE.lock().unwrap().idle.take();
@@ -151,12 +181,29 @@ fn copy_verified(
         output.write_all(&buffer[..n])?;
     }
     if bytes != spec.bytes || hex::encode(hash.finish()) != spec.sha256 {
-        return Err(io::Error::other(format!("{}: SHA-256 mismatch", spec.name)));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: SHA-256 mismatch", spec.name),
+        ));
     }
     Ok(())
 }
 
 impl Spec {
+    fn verify_files(&self, dir: &Path, cancel: &CancellationToken) -> io::Result<()> {
+        for file in &self.files {
+            let path = dir.join(&file.name);
+            if !path.symlink_metadata()?.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{}: expected a regular file", file.name),
+                ));
+            }
+            copy_verified(file, File::open(path)?, io::sink(), cancel)?;
+        }
+        Ok(())
+    }
+
     // Never unpack archive paths, links, executables or ancillary samples.
     fn unpack(&self, stage: &Path, cancel: &CancellationToken) -> io::Result<()> {
         let mut pending: Vec<_> = self.files.iter().collect();
@@ -187,9 +234,6 @@ impl Spec {
         if !pending.is_empty() {
             return Err(io::Error::other("Incomplete X-ASR package"));
         }
-        for archive in &self.archives {
-            std::fs::remove_file(stage.join(&archive.name))?;
-        }
         Ok(())
     }
 }
@@ -217,6 +261,7 @@ pub fn message(error: &str) -> String {
         "unsupported_platform" => "X-ASR 仅支持 Apple Silicon Mac 和 Windows x64。".into(),
         "model_not_installed" => "请先在语音识别设置中下载 X-ASR 模型和引擎。".into(),
         "model_in_use" => "X-ASR 正在更新，请稍后重试。".into(),
+        "model_corrupt" => CORRUPT_MESSAGE.into(),
         _ => format!("X-ASR 加载失败，请检查本地模型或重新下载。({error})"),
     }
 }
@@ -231,9 +276,9 @@ static CACHE: Mutex<Cache<native::Recognizer>> = Mutex::new(Cache {
     minutes: None,
     idle: None,
 });
-// Only blocking workers wait here. A retry after Esc can reuse the model
-// still being initialized by the cancelled session. Never hold CACHE over I/O.
-static LOADING: Mutex<()> = Mutex::new(());
+// Serialize whole sessions, including the interval between taking the idle
+// recognizer and putting it back. Waiters don't occupy blocking threads.
+static SESSION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 impl<T> Cache<T> {
     fn deadline(&self) -> Option<Instant> {
@@ -264,7 +309,8 @@ fn schedule_release(cache: &mut Cache<native::Recognizer>) {
     }
 }
 
-/// Called after saving recognition preferences, including switching providers.
+/// Only the persisted provider selection owns retention. A one-off history
+/// transcription must not opt the application back into keeping weights.
 pub fn set_retention(minutes: Option<u16>) {
     let mut cache = CACHE.lock().unwrap();
     if cache.minutes != minutes {
@@ -288,22 +334,27 @@ pub(super) async fn stream(
         threads: config.x_asr_threads,
         paths: config.x_asr_paths,
     };
-    let idle_minutes = config.x_asr_idle_minutes;
     let score = config.x_asr_hotword_score;
     let words = config.hotwords;
     let token = cancel.child_token();
     let _guard = token.clone().drop_guard();
+    let session = tokio::select! {
+        biased;
+        _ = token.cancelled() => return Ok(()),
+        guard = SESSION.lock() => guard,
+    };
     tokio::task::spawn_blocking(move || -> Result<(), String> {
-        let loading = LOADING.lock().unwrap();
+        // A cancelled future can return before the native call. The worker
+        // retains exclusive ownership until it actually exits.
+        let _session = session;
         if token.is_cancelled() {
             return Ok(());
         }
         let manager = Models::global()?;
         let spec = Models::model(ID)?;
-        let _lease = manager.acquire(spec)?;
+        let lease = manager.acquire(spec)?;
         let cached = {
             let mut cache = CACHE.lock().unwrap();
-            cache.minutes = Some(idle_minutes);
             cache
                 .idle
                 .take()
@@ -311,10 +362,20 @@ pub(super) async fn stream(
         };
         let mut recognizer = match cached {
             Some((_, recognizer)) => recognizer,
-            None => native::Recognizer::load(&manager.directory(ID), &spec.files, options, &token)?,
+            None => {
+                let dir = manager.directory(ID);
+                if let Err(error) = spec.verify_files(&dir, &token) {
+                    if error.kind() == io::ErrorKind::InvalidData {
+                        log::warn!("X-ASR: {error}");
+                        lease.mark_corrupt()?;
+                        return Err("model_corrupt".into());
+                    }
+                    return Err(error.to_string());
+                }
+                native::Recognizer::load(&dir, options)?
+            }
         };
         if !token.is_cancelled() {
-            drop(loading);
             let mut stream = recognizer.start(&words, score)?;
             let mut last = String::new();
             let runtime = tokio::runtime::Handle::current();
@@ -361,6 +422,50 @@ pub(super) async fn stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resume_verifies_extracted_files_even_when_archives_are_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tokens.txt");
+        let mut spec = Spec::catalog().models[0].clone();
+        spec.files = vec![ModelFile {
+            name: "tokens.txt".into(),
+            bytes: 3,
+            sha256: hex::encode(digest::digest(&digest::SHA256, b"abc")),
+        }];
+        let cancel = CancellationToken::new();
+        assert!(!spec.staged_package(dir.path()));
+        std::fs::write(&path, b"bad").unwrap();
+        assert!(spec.staged_package(dir.path()));
+        assert_eq!(
+            spec.prepare_install(dir.path(), &cancel).unwrap_err(),
+            "staged_model_corrupt"
+        );
+        std::fs::write(path, b"abc").unwrap();
+        spec.prepare_install(dir.path(), &cancel).unwrap();
+    }
+
+    #[tokio::test]
+    async fn waiting_stream_can_cancel_before_the_current_session_finishes() {
+        let _busy = SESSION.lock().await;
+        let (_tx, rx) = tokio::sync::mpsc::channel(1);
+        let cancel = CancellationToken::new();
+        let waiting = stream(
+            Default::default(),
+            16000,
+            1,
+            rx,
+            cancel.clone(),
+            |_| panic!(),
+        );
+        tokio::pin!(waiting);
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        cancel.cancel();
+        assert!(matches!(
+            futures_util::poll!(&mut waiting),
+            std::task::Poll::Ready(Ok(()))
+        ));
+    }
 
     #[test]
     fn package_verification_rejects_same_size_changes_and_interrupted_reads() {

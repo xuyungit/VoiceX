@@ -95,6 +95,11 @@ pub trait LocalModel: Clone + Send + Sync + 'static {
     fn installed_files(&self) -> &[ModelFile] {
         self.info().files
     }
+    /// Extracted packages can outlive their archives. This is only a fast
+    /// availability check. prepare_install must still verify the contents.
+    fn staged_package(&self, _stage: &Path) -> bool {
+        false
+    }
     fn prepare_install(&self, _stage: &Path, _cancel: &CancellationToken) -> Result<(), String> {
         Ok(())
     }
@@ -129,6 +134,15 @@ impl<M: LocalModel> Drop for LeaseGuard<M> {
         *state.leases.get_mut(self.id).expect("active model lease") -= 1;
         drop(state);
         self.manager.emit();
+    }
+}
+
+impl<M: LocalModel> LeaseGuard<M> {
+    pub(super) fn mark_corrupt(&self) -> Result<(), String> {
+        // The lease prevents replacement/removal until Drop refreshes status.
+        self.manager
+            .installation(ModelManager::<M>::model(self.id)?)
+            .mark_corrupt()
     }
 }
 
@@ -282,12 +296,17 @@ impl<M: LocalModel> ModelManager<M> {
 
     fn read_model_files(&self, spec: &M) -> Result<ModelFiles, String> {
         let info = spec.info();
-        ModelFiles::read(
+        let stage = self.staging(info.id);
+        let mut files = ModelFiles::read(
             &self.directory(info.id),
-            &self.staging(info.id),
+            &stage,
             info.files,
             self.installed(spec),
-        )
+        )?;
+        if spec.staged_package(&stage) {
+            files.downloaded_bytes = info.files.iter().map(|f| f.bytes).sum();
+        }
+        Ok(files)
     }
 
     fn refresh_model(&self, state: &mut ModelState<M::Source>, id: &str) -> Result<(), String> {
@@ -349,10 +368,15 @@ impl<M: LocalModel> ModelManager<M> {
         let started = {
             let mut state = self.initialized()?;
             state.begin_download(id, source, |state| {
+                let stage = self.staging(id);
                 let prepared = prepare_download(
-                    &self.staging(id),
+                    &stage,
                     spec.info().files,
-                    spec.required_space(),
+                    if !restart && spec.staged_package(&stage) {
+                        0
+                    } else {
+                        spec.required_space()
+                    },
                     restart,
                     || available_space(&self.0.root),
                 );
@@ -470,21 +494,23 @@ impl<M: LocalModel> ModelManager<M> {
         cancel: &CancellationToken,
     ) -> Result<(), String> {
         let info = spec.info();
-        super::model_download::download_files(
-            &self.staging(info.id),
-            info.files,
-            |file| spec.url(source, file),
-            cancel,
-            |phase, speed, bytes| self.progress(info.id, phase, speed, bytes),
-        )
-        .await?;
+        let stage = self.staging(info.id);
+        if !spec.staged_package(&stage) {
+            super::model_download::download_files(
+                &stage,
+                info.files,
+                |file| spec.url(source, file),
+                cancel,
+                |phase, speed, bytes| self.progress(info.id, phase, speed, bytes),
+            )
+            .await?;
+        }
         self.progress(
             info.id,
             Phase::Verifying,
             0,
             info.files.iter().map(|f| f.bytes).sum(),
         );
-        let stage = self.staging(info.id);
         let model = spec.clone();
         let token = cancel.clone();
         tokio::task::spawn_blocking(move || model.prepare_install(&stage, &token))

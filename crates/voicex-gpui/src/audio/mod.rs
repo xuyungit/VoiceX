@@ -458,7 +458,7 @@ mod tests {
                 // 20 ms of input plus 10 ms queued by LastPacket::drop.
                 assert!(matches!(
                     events.try_recv(),
-                    Ok(Event::StreamClosed(1, 30, None))
+                    Ok(Event::StreamClosed(1, 30, None, _))
                 ));
             }
             assert!(events.is_empty());

@@ -921,7 +921,7 @@ mod tests {
             profile.choose("x_asr_idle_minutes", minutes.to_string());
             profile.clone().apply(&mut settings).unwrap();
             let config = AsrConfig::from(&settings);
-            assert_eq!(config.x_asr_idle_minutes, minutes);
+            assert_eq!(settings.x_asr_idle_minutes, minutes);
             assert_eq!((config.x_asr_threads, config.x_asr_paths), (2, 8));
             assert_eq!(config.x_asr_hotword_score, 1.);
             assert_eq!(config.hotwords, ["反力"]);

@@ -65,7 +65,7 @@ async fn openai_live_pcm_and_final_pass_use_the_selected_profile() {
         assert_eq!(read(&mut peer).await["type"],"input_audio_buffer.commit");
         send(&mut peer,json!({"type":"input_audio_buffer.committed","item_id":"a"})).await;
         send(&mut peer,json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"a","transcript":"初稿"})).await;
-        let Event::StreamClosed(51,200,Some(audio))=events.recv().await.unwrap() else {panic!()};
+        let Event::StreamClosed(51,200,Some(audio), _)=events.recv().await.unwrap() else {panic!()};
         assert!(matches!(events.recv().await,Ok(Event::Transcript(51,e)) if e.is_final));
         let Event::StreamDone(51,text,_)=events.recv().await.unwrap() else{panic!()};
         assert_eq!(text,"初稿");

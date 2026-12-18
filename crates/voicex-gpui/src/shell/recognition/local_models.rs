@@ -67,6 +67,8 @@ fn message(reason: &str) -> &str {
     match reason {
         "insufficient_space" => tr("磁盘空间不足，请清理空间后重试。"),
         "model_in_use" => tr("模型正在使用，请稍后重试。"),
+        "model_corrupt" => tr(asr::x_asr::CORRUPT_MESSAGE),
+        "staged_model_corrupt" => tr("下载的模型文件校验失败，请重新下载。"),
         "download_in_progress" => tr("已有模型正在下载，请先暂停或等待下载完成。"),
         "bundled_engine_missing" => tr("未找到内置引擎，请检查应用是否完整。"),
         "model_not_installed" => tr("模型尚未安装，请先下载。"),
@@ -296,6 +298,7 @@ fn model_details(m: &ModelStatus, bundled: bool, cx: &App) -> Div {
         Phase::Paused => tr("已暂停，可继续下载"),
         Phase::Verifying => tr("正在校验已下载文件"),
         Phase::WaitingForIdle => tr("文件已就绪，等待应用空闲"),
+        Phase::Error if m.error.as_deref() == Some("model_corrupt") => tr("文件损坏"),
         Phase::Error => tr("下载或文件检查失败"),
     };
     let mut size = tr_format!("下载 {}", "Download {}", bytes(m.download_bytes));
@@ -344,16 +347,19 @@ impl ModelActions<'_> {
                 local::request(s.bus.clone(), engine, model.clone(), action);
             }))
         };
-        let download = |name| {
-            request(
-                "model-download",
-                name,
-                Action::Download {
-                    source,
-                    restart: false,
-                },
-            )
-            .disabled(locked || any_download)
+        let restart = m.error.as_deref() == Some("staged_model_corrupt");
+        let download = || {
+            let name = if restart
+                || (m.error.as_deref() == Some("model_corrupt") && m.downloaded_bytes == 0)
+            {
+                tr("重新下载")
+            } else if m.downloaded_bytes > 0 || m.phase == Phase::Paused {
+                tr("继续下载")
+            } else {
+                tr("下载模型")
+            };
+            request("model-download", name, Action::Download { source, restart })
+                .disabled(locked || any_download)
         };
         if active(m) {
             controls = controls.w_full().child(progress(m, cx)).child(
@@ -390,17 +396,10 @@ impl ModelActions<'_> {
                     );
                 }
                 if m.downloaded_bytes > 0 {
-                    controls = controls.child(download(tr("继续下载")));
+                    controls = controls.child(download());
                 }
             } else {
-                controls = controls.child(
-                    download(if m.downloaded_bytes > 0 || m.phase == Phase::Paused {
-                        tr("继续下载")
-                    } else {
-                        tr("下载模型")
-                    })
-                    .primary(),
-                );
+                controls = controls.child(download().primary());
             }
             if !bundled {
                 controls = controls.child(more(engine, m, source, any_download, locked, cx));

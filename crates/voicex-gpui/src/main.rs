@@ -118,7 +118,7 @@ enum Event {
     ReadTick(u64),
     Captured(u64, Audio),
     Transcript(u64, asr::AsrEvent),
-    StreamClosed(u64, i64, Option<Audio>),
+    StreamClosed(u64, i64, Option<Audio>, usize),
     BatchDone(u64, asr::batch::Transcript),
     StreamDone(u64, String, String),
     StreamDeadline(u64),
@@ -942,7 +942,7 @@ impl Lab {
                     cx.notify();
                 })?;
             }
-            Event::StreamClosed(seq, ms, audio) if self.session.accepts(seq) => {
+            Event::StreamClosed(seq, ms, audio, pending_ms) if self.session.accepts(seq) => {
                 if self.input_closed(seq, cx)?
                     && let Some(live) = &mut self.streaming
                 {
@@ -950,7 +950,11 @@ impl Lab {
                     if live.done.is_some() {
                         self.finish_stream(seq, cx)?;
                     } else {
-                        self.later(15_000, Event::StreamDeadline(seq), cx);
+                        self.later(
+                            self.route.final_wait_ms(pending_ms, ms),
+                            Event::StreamDeadline(seq),
+                            cx,
+                        );
                     }
                 }
             }

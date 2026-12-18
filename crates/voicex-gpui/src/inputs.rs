@@ -197,6 +197,8 @@ impl Settings {
     pub fn load(value: &AppSettings, db: &voicex_core::storage::Database) -> Result<Self, String> {
         let mut settings = Self::try_from(value)?;
         settings.recordings = crate::audio::archive::selected(db).map_err(|e| e.to_string())?;
+        let active = value.asr_provider_type == crate::asr::providers::Engine::XAsr.id();
+        crate::asr::x_asr::set_retention(active.then_some(value.x_asr_idle_minutes));
         Ok(settings)
     }
     pub fn bind_hotkeys(&self, hotkey: &hotkey::Hotkey, include_reading: bool) {
@@ -623,15 +625,10 @@ impl Edit {
             Some(v) => v.clone().before(&current),
             None => voicex_core::sync_v2::knowledge::KnowledgeFields::from(&current),
         };
-        let recognition_changed = matches!(self, Self::Asr(_));
         self.apply(&mut current)?;
         let saved = db
             .save_settings_from_base(&current, Some(before))
             .map_err(|e| e.to_string())?;
-        if recognition_changed {
-            let active = saved.asr_provider_type == crate::asr::providers::Engine::XAsr.id();
-            crate::asr::x_asr::set_retention(active.then_some(saved.x_asr_idle_minutes));
-        }
         if let Some(ref mut v) = base {
             **v = v.submitted(&current);
         }

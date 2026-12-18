@@ -72,6 +72,9 @@ impl Installation<'_> {
             Ok(receipt) => receipt,
             Err(e) => return Ok(Health::Invalid(e.to_string())),
         };
+        if receipt["corrupt"] == true {
+            return Ok(Health::Invalid("model_corrupt".into()));
+        }
         if receipt["id"] != self.id || receipt["revision"] != self.revision {
             return Ok(Health::Invalid(
                 "Model receipt does not match this application; download again".into(),
@@ -83,6 +86,17 @@ impl Installation<'_> {
             ));
         }
         Ok(Health::Ready)
+    }
+
+    // A matching length is no longer sufficient after a digest failure.
+    // Publication of a replacement writes a fresh receipt.
+    pub fn mark_corrupt(&self) -> Result<(), String> {
+        write_json(
+            &self.directory().join(RECEIPT),
+            &serde_json::json!({
+                "id": self.id, "revision": self.revision, "corrupt": true
+            }),
+        )
     }
 
     pub fn installed(&self) -> Result<bool, String> {
@@ -198,6 +212,12 @@ mod tests {
         model.publish(|| {}).unwrap();
         assert!(model.installed().unwrap());
         assert!(!model.backup().exists());
+        model.mark_corrupt().unwrap();
+        assert_eq!(model.installed().unwrap_err(), "model_corrupt");
+        fs::create_dir_all(&stage).unwrap();
+        fs::write(stage.join("weights"), b"fix").unwrap();
+        model.publish(|| {}).unwrap();
+        assert!(model.installed().unwrap());
         fs::create_dir(model.backup()).unwrap();
         model.remove().unwrap();
         model.recover().unwrap();
