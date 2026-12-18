@@ -90,6 +90,7 @@ pub enum Kind {
     Refine,
     Model(&'static str, &'static str),
     List(&'static [(&'static str, &'static str)]),
+    XAsrBoost,
     CohereLanguage,
 }
 pub struct Field {
@@ -463,6 +464,8 @@ impl Engine {
                         ("1", "1 分钟"),
                         ("5", "5 分钟"),
                         ("15", "15 分钟"),
+                        ("30", "30 分钟"),
+                        ("60", "1 小时"),
                         ("0", "常驻内存")
                     ]),
                     "从上次识别结束开始计时。保留模型可加快下次识别，切换服务时会释放。"
@@ -470,8 +473,8 @@ impl Engine {
                 field!(
                     x_asr_hotword_score,
                     "词典增强强度",
-                    List(&[("1", "1.0"), ("1.5", "1.5（默认）"), ("2.5", "2.5")]),
-                    "提高强度有助于识别专有名词，也可能把同音词误识别为词典内容。"
+                    XAsrBoost,
+                    "提高强度有助于识别专有名词，也可能增加同音词误识别。纯英文词条最高按 2.5 处理。"
                 ),
                 field!(
                     x_asr_threads,
@@ -638,6 +641,19 @@ impl Profile {
             Kind::Mode => MODES,
             Kind::Refine => &[("off", "关闭"), ("batch_refine", "录后再做 Batch 精修")],
             Kind::List(items) => items,
+            Kind::XAsrBoost => {
+                return super::x_asr::HOTWORD_SCORES
+                    .iter()
+                    .map(|&score| {
+                        let label = if score == voicex_core::settings::DEFAULT_X_ASR_HOTWORD_SCORE {
+                            tr_format!("{:.1}（默认）", "{:.1} (default)", score)
+                        } else {
+                            format!("{score:.1}")
+                        };
+                        (label, score.to_string())
+                    })
+                    .collect();
+            }
             Kind::CohereLanguage => cohere_languages(&self.values["cohere_model"]).unwrap_or(&[]),
             Kind::Model("transcribe-local", _) => {
                 return transcribe_models::catalog()
@@ -916,14 +932,14 @@ mod tests {
         settings.dictionary_text = "反力".into();
         profile.choose("x_asr_threads", "2".into());
         profile.choose("x_asr_paths", "8".into());
-        profile.choose("x_asr_hotword_score", "1".into());
-        for minutes in [0, 1, 5, 15] {
+        profile.choose("x_asr_hotword_score", "5".into());
+        for minutes in [0, 1, 5, 15, 30, 60] {
             profile.choose("x_asr_idle_minutes", minutes.to_string());
             profile.clone().apply(&mut settings).unwrap();
             let config = AsrConfig::from(&settings);
             assert_eq!(settings.x_asr_idle_minutes, minutes);
             assert_eq!((config.x_asr_threads, config.x_asr_paths), (2, 8));
-            assert_eq!(config.x_asr_hotword_score, 1.);
+            assert_eq!(config.x_asr_hotword_score, 5.);
             assert_eq!(config.hotwords, ["反力"]);
             assert_eq!(config.pipeline_mode(), AsrPipelineMode::Realtime);
             assert!(!config.capabilities().supports_batch);
@@ -943,7 +959,7 @@ mod tests {
         back.dictionary = Some(true);
         back.apply(&mut settings).unwrap();
         assert_eq!(AsrConfig::from(&settings).hotwords, ["反力"]);
-        assert_eq!(settings.x_asr_hotword_score, 1.);
+        assert_eq!(settings.x_asr_hotword_score, 5.);
     }
 
     #[test]

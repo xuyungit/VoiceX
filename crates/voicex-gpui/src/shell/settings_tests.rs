@@ -557,7 +557,7 @@ async fn asr_credentials_can_be_copied_without_submitting_a_new_key(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-async fn x_asr_idle_picker_saves_without_a_model_or_credentials(cx: &mut TestAppContext) {
+async fn x_asr_pickers_save_without_a_model_or_credentials(cx: &mut TestAppContext) {
     let mut settings = AppSettings {
         asr_provider_type: "x-asr".into(),
         ..Default::default()
@@ -573,22 +573,30 @@ async fn x_asr_idle_picker_saves_without_a_model_or_credentials(cx: &mut TestApp
         assert_eq!(w.find("x_asr_threads").label(), Some("1（默认）"));
         assert_eq!(w.find("x_asr_paths").label(), Some("4（默认）"));
         assert_eq!(w.find("x_asr_idle_minutes").label(), Some("5 分钟"));
-        w.click("x_asr_idle_minutes", cx);
-        w.render_frame(cx);
-        w.press("up", cx);
-        w.render_frame(cx);
-        w.press("enter", cx);
     })
     .unwrap();
-    cx.run_until_parked();
-    let edit = std::iter::from_fn(|| rx.try_recv().ok())
-        .find_map(|e| match e {
-            Event::Inputs(Action::SaveForm(edit, ..)) => Some(edit),
-            _ => None,
+    for (id, steps) in [("x_asr_hotword_score", 1), ("x_asr_idle_minutes", 2)] {
+        click(cx, handle, id);
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            for _ in 0..steps {
+                w.press("up", cx);
+                w.render_frame(cx);
+            }
+            w.press("enter", cx);
         })
-        .expect("save idle policy");
-    edit.apply(&mut settings).unwrap();
-    assert_eq!(settings.x_asr_idle_minutes, 0);
+        .unwrap();
+        cx.run_until_parked();
+        let edit = std::iter::from_fn(|| rx.try_recv().ok())
+            .find_map(|e| match e {
+                Event::Inputs(Action::SaveForm(edit, ..)) => Some(edit),
+                _ => None,
+            })
+            .expect("save X-ASR settings");
+        edit.apply(&mut settings).unwrap();
+    }
+    assert_eq!(settings.x_asr_hotword_score, 5.);
+    assert_eq!(settings.x_asr_idle_minutes, 60);
     assert_eq!(settings.asr_provider_type, "x-asr");
 }
 

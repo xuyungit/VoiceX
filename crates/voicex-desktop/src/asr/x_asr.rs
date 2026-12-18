@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 pub const ID: &str = "x-asr-160ms-zh-en-punct-int8";
 pub const LABEL: &str = "X-ASR · 160 ms · INT8";
+pub const HOTWORD_SCORES: &[f32] = &[1., 1.5, 2.5, 3., 5.];
 pub const CORRUPT_MESSAGE: &str = "X-ASR 文件校验失败，请在语音识别设置中重新下载。";
 pub type Models = ModelManager<Spec>;
 static GLOBAL: OnceLock<Models> = OnceLock::new();
@@ -495,11 +496,14 @@ mod tests {
         cache.idle = Some((after(3), ()));
         cache.expire(after(5));
         assert!(cache.idle.is_some());
+        cache.minutes = Some(60);
+        cache.expire(after(33));
+        assert_eq!(cache.deadline(), Some(after(63)));
         cache.minutes = Some(0);
-        cache.expire(after(20));
+        cache.expire(after(63));
         assert!(cache.idle.is_some());
-        cache.minutes = Some(1);
-        cache.expire(after(20));
+        cache.minutes = Some(30);
+        cache.expire(after(63));
         assert!(cache.idle.is_none());
         cache.idle = Some((now, ()));
         cache.minutes = None;

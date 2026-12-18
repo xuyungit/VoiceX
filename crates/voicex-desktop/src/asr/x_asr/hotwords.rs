@@ -21,12 +21,18 @@ impl Vocabulary {
         if words.is_empty() {
             return Ok(None);
         }
-        if ![1., 1.5, 2.5].contains(&score) {
+        if !super::HOTWORD_SCORES.contains(&score) {
             return Err("Invalid X-ASR hotword score".into());
         }
         let mut lines = Vec::new();
         for word in words {
             if let Some(phrase) = self.phrase(word) {
+                // As in Vibe XASR, avoid over-boosting pure English phrases.
+                let score = if word.split_whitespace().all(str::is_ascii) {
+                    score.min(2.5)
+                } else {
+                    score
+                };
                 lines.push(format!("{phrase} :{score}"));
             }
         }
@@ -85,6 +91,18 @@ impl Vocabulary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strong_boost_only_caps_english_entries() {
+        let vocab = Vocabulary::new("▁反 1\n▁力 2\n▁voice 3\nX 4");
+        let words = ["反力", "voiceX", "voiceX 反力"].map(String::from);
+        let encoded = vocab.encode(&words, 5.).unwrap().unwrap();
+        assert_eq!(
+            encoded.to_str().unwrap(),
+            "▁反 ▁力 :5\n▁voice X :2.5\n▁voice X ▁反 ▁力 :5"
+        );
+        assert!(vocab.encode(&words, 7.).is_err());
+    }
 
     #[test]
     fn whole_phrases_only_and_no_native_control_syntax() {
