@@ -238,10 +238,8 @@ fn mimo_mime_type(ext: Option<&str>) -> &'static str {
 /// Encode 16 kHz mono signed-16-bit-LE PCM into a MiMo-accepted container.
 ///
 /// macOS/Linux use MP3 (~0.36 MB/min) so multi-minute recordings stay well under
-/// MiMo's 10 MB input cap. Windows falls back to WAV: `mp3lame-sys` builds
-/// libmp3lame via autotools, which is unreliable on the GitHub Actions Windows
-/// runners, so the crate is excluded there entirely. WAV is ~5× larger, so
-/// Windows recordings are effectively limited to ~5 min by the 10 MB cap.
+/// MiMo's 10 MB input cap. VoiceX currently sends WAV on Windows, where
+/// the same recording takes roughly five times as much space.
 #[cfg(not(target_os = "windows"))]
 fn encode_pcm16_mono_16k(pcm: &[u8]) -> Result<PreparedAudio, AsrError> {
     Ok(PreparedAudio {
@@ -262,7 +260,7 @@ fn encode_pcm16_mono_16k(pcm: &[u8]) -> Result<PreparedAudio, AsrError> {
 /// speech, ~0.36 MB/min).
 #[cfg(not(target_os = "windows"))]
 fn pcm16_mono_16k_to_mp3(pcm: &[u8]) -> Result<Vec<u8>, AsrError> {
-    use mp3lame_encoder::{Bitrate, Builder, FlushNoGap, MonoPcm, Quality};
+    use mp3lame_encoder::{Bitrate, Builder, FlushGap, MonoPcm, Quality};
 
     let samples: Vec<i16> = pcm
         .chunks_exact(2)
@@ -286,10 +284,11 @@ fn pcm16_mono_16k_to_mp3(pcm: &[u8]) -> Result<Vec<u8>, AsrError> {
     encoder
         .encode_to_vec(MonoPcm(&samples), &mut mp3)
         .map_err(|e| AsrError::ProtocolError(format!("MP3 encode failed: {}", e)))?;
-    // flush needs room for the final frame (the crate documents ≥7200 bytes).
+    // Each upload is a standalone MP3. A gapless flush leaves the final PCM buffered.
+    // LAME requires at least 7200 bytes of spare capacity for the final flush.
     mp3.reserve(7200);
     encoder
-        .flush_to_vec::<FlushNoGap>(&mut mp3)
+        .flush_to_vec::<FlushGap>(&mut mp3)
         .map_err(|e| AsrError::ProtocolError(format!("MP3 flush failed: {}", e)))?;
     Ok(mp3)
 }
@@ -415,14 +414,30 @@ mod tests {
 
     #[cfg(not(target_os = "windows"))]
     #[test]
-    fn mp3_encoding_is_smaller_than_pcm_and_nonempty() {
-        // 1s of 16 kHz mono PCM (a quiet sine-ish ramp is fine for a size check).
-        let pcm: Vec<u8> = (0..16_000)
-            .flat_map(|i| ((i as i16).wrapping_mul(7)).to_le_bytes())
-            .collect();
+    fn mp3_preserves_audio_in_the_last_40_ms() {
+        use crate::tts::SessionSlot;
+        use crate::tts::decode::{ChunkSource, decode_mp3_stream};
+
+        // One second of silence except for a 1 kHz tone right at the end.
+        let mut pcm = vec![0u8; 16_000 * 2];
+        for (i, sample) in pcm[15_360 * 2..].chunks_exact_mut(2).enumerate() {
+            let phase = std::f32::consts::TAU * i as f32 / 16.0;
+            sample.copy_from_slice(&((phase.sin() * 16_000.0) as i16).to_le_bytes());
+        }
         let mp3 = super::pcm16_mono_16k_to_mp3(&pcm).unwrap();
-        assert!(!mp3.is_empty());
-        assert!(mp3.len() < pcm.len(), "MP3 should be smaller than raw PCM");
+        assert!(mp3.len() < pcm.len());
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(mp3).unwrap();
+        drop(tx);
+        let source = ChunkSource::new(rx, SessionSlot::default().claim());
+        let mut audible = 0;
+        decode_mp3_stream(source, 16_000, |samples| {
+            audible += samples.iter().filter(|s| s.abs() > 0.1).count();
+            true
+        })
+        .unwrap();
+        assert!(audible > 320, "only {audible} audible samples survived");
     }
 
     #[test]
