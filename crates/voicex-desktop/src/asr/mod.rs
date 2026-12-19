@@ -55,6 +55,7 @@ mod client;
 pub mod cohere_client;
 pub mod coli_client;
 pub mod config;
+mod dashscope_audio;
 pub mod deepseek_client;
 pub mod elevenlabs_client;
 pub mod elevenlabs_realtime_client;

@@ -42,7 +42,7 @@ pub(crate) fn resampled_pcm16(
     })
 }
 
-fn resample_pcm(chunk: &[u8], src_rate: u32, dst_rate: u32) -> Vec<u8> {
+pub(super) fn resample_pcm(chunk: &[u8], src_rate: u32, dst_rate: u32) -> Vec<u8> {
     if src_rate == dst_rate {
         return chunk.to_vec();
     }

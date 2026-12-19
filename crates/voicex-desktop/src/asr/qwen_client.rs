@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::Receiver;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::HeaderValue};
 
-use super::pcm::resample_to_16k;
+use super::dashscope_audio::DashScopeAudio;
 use super::protocol::{AsrError, AsrEvent};
 use super::transcript_accumulator::TranscriptAccumulator;
 
@@ -49,11 +49,7 @@ impl QwenRealtimeClient {
     where
         F: FnMut(AsrEvent) + Send,
     {
-        let stream_rate = if sample_rate == 16_000 {
-            sample_rate
-        } else {
-            16_000
-        };
+        let stream_rate = 16_000;
         let ws_url = build_ws_url(&self.config.qwen_ws_url, &self.config.qwen_model);
         let diagnostics_enabled = self.config.enable_diagnostics;
 
@@ -83,6 +79,14 @@ impl QwenRealtimeClient {
             headers.insert("OpenAI-Beta", HeaderValue::from_static("realtime=v1"));
         }
 
+        let mut audio = DashScopeAudio::new(
+            audio_rx,
+            sample_rate,
+            channels,
+            stream_rate,
+            &self.config.qwen_model,
+            req.uri().host(),
+        )?;
         let (ws_stream, _) = tokio::select! {
             _ = cancel.cancelled() => return Ok(()),
             result = connect_async(req) => result,
@@ -257,7 +261,8 @@ impl QwenRealtimeClient {
 
         let writer = async {
             let session_update = build_session_update(
-                stream_rate,
+                audio.rate,
+                audio.format,
                 &self.config.qwen_language,
                 &self.config.hotwords,
             );
@@ -271,34 +276,20 @@ impl QwenRealtimeClient {
                     AsrError::ConnectionFailed(format!("Failed to send Qwen session.update: {e}"))
                 })?;
 
-            let resample_needed = sample_rate != stream_rate;
-            if resample_needed {
-                log::debug!(
-                    "Qwen ASR resampling input {} Hz -> {} Hz",
-                    sample_rate,
-                    stream_rate
-                );
-            }
-
-            let mut audio_rx = audio_rx;
             let mut event_seq: u64 = 1;
-            while let Some(chunk) = audio_rx.recv().await {
-                let pcm = if resample_needed {
-                    resample_to_16k(&chunk, sample_rate)
-                } else {
-                    chunk
-                };
-                if pcm.is_empty() {
-                    continue;
-                }
-
+            let mut audio_bytes = 0usize;
+            let mut message_bytes = 0usize;
+            while let Some(chunk) = audio.next().await? {
+                audio_bytes += chunk.len();
                 let append_event = json!({
                     "event_id": format!("audio_{}", event_seq),
                     "type": "input_audio_buffer.append",
-                    "audio": STANDARD.encode(pcm),
-                });
+                    "audio": STANDARD.encode(chunk),
+                })
+                .to_string();
+                message_bytes += append_event.len();
                 ws_write
-                    .send(Message::Text(append_event.to_string().into()))
+                    .send(Message::Text(append_event.into()))
                     .await
                     .map_err(|e| {
                         AsrError::ConnectionFailed(format!("Failed to send Qwen audio chunk: {e}"))
@@ -320,6 +311,12 @@ impl QwenRealtimeClient {
                     AsrError::ConnectionFailed(format!("Failed to send Qwen session.finish: {e}"))
                 })?;
 
+            log::info!(
+                "Qwen ASR audio sent (model={}, format={}, sent_audio_ms={}, audio_bytes={audio_bytes}, message_bytes={message_bytes})",
+                self.config.qwen_model,
+                audio.format,
+                audio.duration_ms()
+            );
             Ok::<(), AsrError>(())
         };
         tokio::pin!(reader);
@@ -356,7 +353,12 @@ pub fn build_ws_url(base_url: &str, model: &str) -> String {
     )
 }
 
-fn build_session_update(sample_rate: u32, language: &str, hotwords: &[String]) -> Value {
+fn build_session_update(
+    sample_rate: u32,
+    format: &str,
+    language: &str,
+    hotwords: &[String],
+) -> Value {
     let mut transcription = serde_json::Map::new();
     if !language.trim().is_empty() {
         transcription.insert(
@@ -380,7 +382,7 @@ fn build_session_update(sample_rate: u32, language: &str, hotwords: &[String]) -
         "type": "session.update",
         "session": {
             "modalities": ["text"],
-            "input_audio_format": "pcm",
+            "input_audio_format": format,
             "sample_rate": sample_rate,
             "input_audio_transcription": Value::Object(transcription),
             "turn_detection": {
@@ -530,7 +532,7 @@ mod tests {
 
     #[test]
     fn test_session_update_omits_empty_language() {
-        let payload = build_session_update(16000, "", &[]);
+        let payload = build_session_update(16000, "pcm", "", &[]);
         let language = payload["session"]["input_audio_transcription"]["language"].as_str();
         assert!(language.is_none());
         // No corpus when hotwords empty
@@ -544,7 +546,8 @@ mod tests {
             "阿里巴巴".to_string(),
             "语音识别".to_string(),
         ];
-        let payload = build_session_update(16000, "zh", &hotwords);
+        let payload = build_session_update(16000, "opus", "zh", &hotwords);
+        assert_eq!(payload["session"]["input_audio_format"], "opus");
         let corpus_text = payload["session"]["input_audio_transcription"]["corpus"]["text"]
             .as_str()
             .unwrap();

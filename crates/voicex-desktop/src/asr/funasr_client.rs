@@ -8,8 +8,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::Receiver;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::HeaderValue};
 
-use super::pcm::{downmix_to_mono, resample_to_8k, resample_to_16k};
-
+use super::dashscope_audio::DashScopeAudio;
 use super::models::{QwenAudioProtocol, qwen_audio_protocol};
 use super::protocol::{AsrError, AsrEvent, AsrPhase};
 use super::qwen_options::{build_instant_vocabulary, language_hints, qwen_endpoint, qwen_host};
@@ -84,6 +83,14 @@ impl FunAsrRealtimeClient {
             headers.insert("Authorization", auth_value);
         }
 
+        let audio = DashScopeAudio::new(
+            audio_rx,
+            sample_rate,
+            channels,
+            stream_rate,
+            &model,
+            req.uri().host(),
+        )?;
         let (ws_stream, _) = tokio::select! {
             _ = cancel.cancelled() => return Ok(()),
             result = connect_async(req) => result,
@@ -137,7 +144,8 @@ impl FunAsrRealtimeClient {
         let task_id = uuid::Uuid::new_v4().to_string();
         let start_message = build_run_task_message(
             &task_id,
-            stream_rate,
+            audio.rate,
+            audio.format,
             &model,
             &self.config.language,
             context_payload.as_ref(),
@@ -155,16 +163,7 @@ impl FunAsrRealtimeClient {
             })?;
         wait_for_task_started(&mut ws_read, &task_id).await?;
 
-        let writer = write_audio_and_finish(
-            &model,
-            sample_rate,
-            channels,
-            stream_rate,
-            audio_rx,
-            cancel.clone(),
-            &mut ws_write,
-            &task_id,
-        );
+        let writer = write_audio_and_finish(&model, audio, cancel.clone(), &mut ws_write, &task_id);
         let reader = read_events(ws_read, cancel, qwen_is_message_model(&model), on_event);
         tokio::try_join!(writer, reader)?;
         Ok(())
@@ -434,26 +433,20 @@ impl MessageTranscript {
 
 async fn write_audio_and_finish(
     model: &str,
-    sample_rate: u32,
-    channels: u16,
-    stream_rate: u32,
-    mut audio_rx: Receiver<Vec<u8>>,
+    mut audio: DashScopeAudio,
     cancel: tokio_util::sync::CancellationToken,
     ws_write: &mut futures_util::stream::SplitSink<crate::network::WsStream, Message>,
     task_id: &str,
 ) -> Result<(), AsrError> {
     let mut sent_bytes = 0u64;
     while let Some(chunk) = tokio::select! {
+        biased;
         _ = cancel.cancelled() => None,
-        next = audio_rx.recv() => next,
+        next = audio.next() => next?,
     } {
-        let pcm = prepare_pcm_chunk(chunk, sample_rate, channels, stream_rate);
-        if pcm.is_empty() {
-            continue;
-        }
-        let bytes = pcm.len() as u64;
+        let bytes = chunk.len() as u64;
         ws_write
-            .send(Message::Binary(pcm.into()))
+            .send(Message::Binary(chunk.into()))
             .await
             .map_err(|e| {
                 AsrError::ConnectionFailed(format!("Fun-ASR audio send failed: {}", e))
@@ -485,10 +478,10 @@ async fn write_audio_and_finish(
         })?;
 
     log::info!(
-        "DashScope inference finish-task sent (model={}, stream_rate={}, sent_audio_ms={})",
-        model,
-        stream_rate,
-        sent_bytes * 1000 / (2 * u64::from(stream_rate))
+        "DashScope inference finish-task sent (model={model}, stream_rate={}, format={}, sent_audio_ms={}, audio_bytes={sent_bytes})",
+        audio.rate,
+        audio.format,
+        audio.duration_ms()
     );
     Ok(())
 }
@@ -496,13 +489,14 @@ async fn write_audio_and_finish(
 fn build_run_task_message(
     task_id: &str,
     sample_rate: u32,
+    format: &str,
     model: &str,
     language: &str,
     context: Option<&Value>,
     qwen_config: Option<&InferenceConfig>,
 ) -> Result<String, AsrError> {
     let mut parameters = json!({
-        "format": "pcm",
+        "format": format,
         "sample_rate": sample_rate
     });
 
@@ -726,14 +720,6 @@ pub fn qwen_inference_ws_url(raw_url: &str, workspace_id: &str) -> Result<String
     inference_ws_url(&format!("{}://{host}", url.scheme()))
 }
 
-fn prepare_pcm_chunk(chunk: Vec<u8>, sample_rate: u32, channels: u16, stream_rate: u32) -> Vec<u8> {
-    let mono = downmix_to_mono(&chunk, channels);
-    match stream_rate {
-        8_000 => resample_to_8k(&mono, sample_rate),
-        _ => resample_to_16k(&mono, sample_rate),
-    }
-}
-
 fn target_sample_rate(model: &str) -> u32 {
     if model.trim().contains("8k") {
         8_000
@@ -773,6 +759,7 @@ mod tests {
         let msg = build_run_task_message(
             "task-1",
             16_000,
+            "pcm",
             &config.model,
             &config.language,
             None,
@@ -803,6 +790,7 @@ mod tests {
         let msg = build_run_task_message(
             "task-2",
             16_000,
+            "pcm",
             &config.model,
             &config.language,
             Some(&context),
@@ -851,6 +839,7 @@ mod tests {
         let msg = build_run_task_message(
             "task-qwen",
             16_000,
+            "opus",
             &config.model,
             &config.language,
             None,
@@ -883,11 +872,19 @@ mod tests {
         assert!(!qwen_uses_inference_protocol(&format!("{model}custom")));
         assert!(model_supports_context(model));
         assert_eq!(target_sample_rate(model), 16_000);
-        let request =
-            build_run_task_message("task-message", 16_000, model, "zh", None, Some(&config))
-                .unwrap();
+        let request = build_run_task_message(
+            "task-message",
+            16_000,
+            "opus",
+            model,
+            "zh",
+            None,
+            Some(&config),
+        )
+        .unwrap();
         let value: serde_json::Value = serde_json::from_str(&request).unwrap();
         let params = &value["payload"]["parameters"];
+        assert_eq!(params["format"], "opus");
         assert_eq!(params["intermediate_result_enabled"], true);
         assert_eq!(params["disfluency_removal_enabled"], true);
         assert_eq!(params["language_hints"], serde_json::json!(["zh"]));
