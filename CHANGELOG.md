@@ -4,6 +4,37 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.25.0] - 2026-12-19
+
+### Added
+
+- **Cross-platform local streaming ASR with X-ASR.** Added **X-ASR (local streaming)** for Apple Silicon macOS and Windows x64. Recognizes Chinese and English with punctuation, downloads the model and runtime on demand, streams live text as you speak, supports local hotword boosting, and lets you configure idle auto-unload timing.
+- **Configurable idle unloading for Local ASR (`transcribe.cpp`).** Choose when idle `transcribe.cpp` models unload from memory (1, 5, 15, or 30 minutes, 1 hour, or **Keep loaded**), with a new 5-minute default.
+- **Model-aware language selection for Cohere ASR.** Available languages now match the selected Cohere model, supporting 14 selectable languages and automatic language detection on `cohere-transcribe-2.0` and `cohere-transcribe-2.0-nano`.
+- **History scrolling controls.** Added an auto-hiding scrollbar and a smooth **Back to latest** button to the History list.
+
+### Changed
+
+- **More efficient compressed audio uploads across cloud ASR engines.**
+  - Batch recognition and post-recording refinement for Qwen, Google Gemini, Cohere, OpenAI, ElevenLabs, StepAudio, and DeepSeek now reuse compressed local Opus recordings instead of re-encoding WAV.
+  - Volcengine (Doubao) and official Qwen realtime models now stream compressed Opus audio, reducing upload bandwidth.
+  - Google Gemini `gemini-transcribe-1` sends shorter recordings inline with the request to avoid an extra upload round-trip, while keeping file uploads for larger recordings.
+  - Xiaomi MiMo now uses compressed MP3 uploads on Windows as well as macOS, keeping longer recordings well within size limits.
+  - Re-transcribing from History with a final refinement model skips the separate realtime pass and sends the recording directly to the final model.
+- **Tencent Cloud ASR upgraded to stable Hunyuan ASR 3.0 (`Hy-ASR`).** Switched the default from `Hy-ASR-3.0-preview` to `Hy-ASR` (migrating saved preview selections automatically while preserving `16k_zh_en_2.0`) and raised the Hunyuan hotword limit from 100 to 128.
+- **Simplified Qwen ASR settings.** Consolidated recognition setup into three clear modes (**Realtime recognition**, **Realtime + final refinement**, and **After-recording recognition**) and grouped extra options under **Advanced settings**.
+- **Improved hotkey conflict detection and Windows shortcut capture.** Displayed conflicts inline, prevented duplicate bindings while keeping advisory warnings optional, and expanded Windows shortcut capture to support navigation and punctuation keys with left/right modifier labels.
+- **Reduced duplicate Gemini Live interim updates** to avoid redundant transcript refreshes during streaming.
+
+### Fixed
+
+- **Dropdown alignment and dismissal.** Aligned fixed dropdowns with the selected row without clipping near window edges, revealed the saved choice on open, separated hover highlights from committed selections, unified single-line highlighting across fixed and searchable lists, and closed menus consistently on a second click or window resize.
+- **History list and remote desktop scrolling.** Kept scroll positions steady across pagination and dynamic row height changes, kept menu navigation local, and kept the **Back to latest** animation working in Windows remote desktop sessions.
+- **Windows main window placement.** Restored proper initial placement and work-area fitting the first time a tray-hidden Windows main window is shown, while preserving user-resized dimensions on later restores.
+- **Hotkey capture and protection.** Prevented binding global platform copy/paste shortcuts (`Cmd+C`/`V` on macOS, `Ctrl+C`/`V` on Windows), kept active shortcuts working during conflict review, distinguished ambiguous macOS `Fn` shortcuts, ignored VoiceX's own simulated keystrokes, preserved Windows chord modifiers, and saved replacement shortcuts together with enabling the requested reading mode on retry.
+- **X-ASR stability and download recovery.** Queued overlapping local recognition requests cleanly, improved cancellation and idle-unload handling, and improved recovery when a model download or installation is interrupted.
+- **Audio tail, ASR settings, and LLM fixes.** Fixed occasional clipping at the end of Xiaomi MiMo MP3 uploads; allowed switching away from an incomplete ASR provider configuration without entering credentials first; defaulted `gemini-helium` / `gemini-4-helium` to minimal thinking while supporting all reasoning effort levels; and fixed desktop library test compilation on Linux.
+
 ## [0.24.0] - 2026-12-16
 
 ### Changed
