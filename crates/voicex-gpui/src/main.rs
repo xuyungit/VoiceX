@@ -83,7 +83,6 @@ use std::{
 };
 use voicex_core::{
     dictation::{Session, Source, Stage},
-    local_asr::Audio,
     storage::HistoryRecord,
 };
 type Bus = async_channel::Sender<Event>;
@@ -118,9 +117,9 @@ enum Event {
     MainShown,
     ReadStarted(u64, reading::Started),
     ReadTick(u64),
-    Captured(u64, Audio, Option<audio::archive::SealedOpus>),
+    Captured(u64, asr::batch::Recording),
     Transcript(u64, asr::AsrEvent),
-    StreamClosed(u64, i64, Option<Audio>, usize),
+    StreamClosed(u64, i64, Option<asr::batch::Recording>, usize),
     BatchDone(u64, asr::batch::Transcript),
     StreamDone(u64, String, String),
     StreamDeadline(u64),
@@ -531,7 +530,7 @@ impl Lab {
                     cx.notify();
                 })?;
                 self.status(tr("正在进行录音后精修 · Esc 取消"), cx);
-                self.batch(seq, audio, None, Some(text))?;
+                self.batch(seq, audio, Some(text))?;
             } else {
                 self.recognize(
                     seq,
@@ -574,8 +573,7 @@ impl Lab {
     fn batch(
         &self,
         id: u64,
-        audio: Audio,
-        opus: Option<audio::archive::SealedOpus>,
+        recording: asr::batch::Recording,
         realtime: Option<String>,
     ) -> anyhow::Result<()> {
         if let (Some(jobs), Some(cancel)) = (&self.jobs, self.session.recognition(id)) {
@@ -590,8 +588,8 @@ impl Lab {
             jobs.send(Job::Batch(asr::batch::Request {
                 id,
                 route: self.route,
-                audio,
-                opus,
+                audio: recording.audio,
+                opus: recording.opus,
                 realtime,
                 cancel,
             }))?;
@@ -989,9 +987,9 @@ impl Lab {
                 }
                 self.finish_stream(seq, cx)?;
             }
-            Event::Captured(seq, audio, opus) if self.session.accepts(seq) => {
+            Event::Captured(seq, audio) if self.session.accepts(seq) => {
                 if self.input_closed(seq, cx)? {
-                    self.batch(seq, audio, opus, None)?;
+                    self.batch(seq, audio, None)?;
                 }
             }
             Event::BatchDone(seq, result) if self.session.recognition(seq).is_some() => {

@@ -545,7 +545,7 @@ impl Default for AppSettings {
             asr_app_key: String::new(),
             asr_access_key: String::new(),
             asr_resource_id: "volc.seedasr.sauc.duration".to_string(),
-            asr_ws_url: "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async".to_string(),
+            asr_ws_url: asr::VOLCENGINE_ASYNC.to_string(),
             enable_nonstream: false,
             end_window_size: Some(1400),
             force_to_speech_time: Some(3500),

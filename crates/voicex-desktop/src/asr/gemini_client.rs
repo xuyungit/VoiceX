@@ -71,7 +71,7 @@ fn build_transcribe_request(
 
 fn inline_request(config: &AsrConfig, mime: &str, audio_bytes: usize) -> Option<Value> {
     let model = config.gemini_model.trim();
-    if !config.is_batch() || model != "gemini-transcribe-1" {
+    if model != "gemini-transcribe-1" {
         return None;
     }
     let spec = gemini_transcription("gemini", model)?;
@@ -274,7 +274,7 @@ impl GeminiTranscriptionClient {
         }
 
         let started = Instant::now();
-        let upload = prepare_upload(path, self.config.pipeline_mode())?;
+        let upload = prepare_upload(path)?;
         let model = self.config.gemini_model.trim();
         let inline = inline_request(&self.config, upload.mime_type, upload.bytes.len());
         log::info!(
@@ -491,20 +491,9 @@ fn json_error(stage: &str, error: serde_json::Error) -> AsrError {
     ))
 }
 
-fn prepare_upload(path: &Path, mode: super::AsrPipelineMode) -> Result<PreparedUpload, AsrError> {
+fn prepare_upload(path: &Path) -> Result<PreparedUpload, AsrError> {
     let filename = audio_filename(path, "audio.wav");
     let ext = extension(path);
-
-    // Live final passes retain their existing PCM conversion.
-    if !mode.is_batch() && matches!(ext.as_deref(), Some("opus" | "ogg")) {
-        let pcm = crate::asr::ogg_decoder::decode_ogg_opus_to_pcm16k(path)
-            .map_err(AsrError::ProtocolError)?;
-        return Ok(PreparedUpload {
-            display_name: replace_extension(filename, "wav"),
-            mime_type: "audio/wav",
-            bytes: crate::audio::wav::encode_mono_16k(&pcm).map_err(AsrError::ProtocolError)?,
-        });
-    }
 
     let bytes = std::fs::read(path)
         .map_err(|e| AsrError::ConnectionFailed(format!("Failed to read audio file: {}", e)))?;
@@ -666,7 +655,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_batch_transcribe_one_inlines_audio_that_fits_with_vocabulary() {
+    fn transcribe_one_inlines_batch_and_refinement_within_the_request_limit() {
         use crate::asr::AsrProviderType;
         let mut config = AsrConfig {
             provider_type: AsrProviderType::Gemini,
@@ -685,25 +674,24 @@ mod tests {
         assert!(inline_request(&config, "audio/ogg", max).is_none());
         assert!(inline_request(&config, "audio/wav", 1024).is_some());
         config.provider_type = AsrProviderType::GeminiLive;
-        assert!(inline_request(&config, "audio/wav", 1024).is_none());
+        config.gemini_post_recording_refine = crate::asr::PostRecordingBatchRefineMode::BatchRefine;
+        assert!(inline_request(&config, "audio/ogg", 1024).is_some());
+        assert!(inline_request(&config, "audio/ogg", max).is_none());
         config.provider_type = AsrProviderType::Gemini;
         config.gemini_model = "gemini-3.5-transcribe".into();
         assert!(inline_request(&config, "audio/ogg", 1024).is_none());
     }
 
     #[test]
-    fn batch_upload_keeps_ogg_bytes_and_live_refinement_keeps_wav() {
-        use crate::asr::{AsrPipelineMode, file_stream::PROBE_AUDIO};
+    fn opus_upload_keeps_archived_bytes() {
+        use crate::asr::file_stream::PROBE_AUDIO;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("recording.opus");
         std::fs::write(&path, PROBE_AUDIO).unwrap();
-        let batch = prepare_upload(&path, AsrPipelineMode::Batch).unwrap();
+        let batch = prepare_upload(&path).unwrap();
         assert_eq!(batch.display_name, "recording.ogg");
         assert_eq!(batch.mime_type, "audio/ogg");
         assert_eq!(batch.bytes, PROBE_AUDIO);
-        let live = prepare_upload(&path, AsrPipelineMode::RealtimeWithFinalPass).unwrap();
-        assert_eq!(live.mime_type, "audio/wav");
-        assert!(live.bytes.starts_with(b"RIFF"));
     }
 
     #[cfg(feature = "integration-tests")]

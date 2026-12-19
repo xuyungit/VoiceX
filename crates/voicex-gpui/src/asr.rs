@@ -623,14 +623,14 @@ pub fn select(s: &mut AppSettings, change: Option<Qwen>) -> Result<(), String> {
 /// gap after microphone release. New sessions never reuse this token.
 pub struct Live {
     _cancel: DropGuard,
-    pub closed: Option<(i64, Option<Audio>)>,
+    pub closed: Option<(i64, Option<batch::Recording>)>,
     pub done: Option<(String, String)>,
 }
 
 impl Live {
     // Either the microphone or the server can finish first. Neither alone
     // owns the final handoff to history / refinement.
-    pub fn completed(&mut self) -> Option<(i64, Option<Audio>, String, String)> {
+    pub fn completed(&mut self) -> Option<(i64, Option<batch::Recording>, String, String)> {
         self.closed.as_ref()?;
         let (text, model) = self.done.take()?;
         let (ms, audio) = self.closed.take()?;
@@ -729,7 +729,12 @@ impl Feed {
         }
         Ok(())
     }
-    pub fn finish(mut self, id: u64, bus: &Bus) -> anyhow::Result<()> {
+    pub fn finish(
+        mut self,
+        id: u64,
+        bus: &Bus,
+        opus: Option<crate::audio::archive::SealedOpus>,
+    ) -> anyhow::Result<()> {
         if let Some(tail) = self.chunker.flush() {
             self.send(tail)?;
         }
@@ -737,7 +742,8 @@ impl Feed {
         // writer send session.finish and the reader publish StreamDone.
         let ms = self.frames * 1000 / i64::from(self.rate);
         let pending_ms = (self.tx.max_capacity() - self.tx.capacity()) * CHUNK_MS;
-        bus.try_send(Event::StreamClosed(id, ms, self.recording, pending_ms))
+        let recording = self.recording.map(|audio| batch::Recording { audio, opus });
+        bus.try_send(Event::StreamClosed(id, ms, recording, pending_ms))
             .map_err(|_| anyhow::anyhow!("{}", tr("会话已退出")))
     }
 }
@@ -880,7 +886,7 @@ mod tests {
             assert_eq!(connection.rx.try_recv().unwrap().len(), 3200);
             feed.append(&[1; 1601]).unwrap();
             let (bus, _events) = async_channel::unbounded();
-            let error = feed.finish(1, &bus).unwrap_err().to_string();
+            let error = feed.finish(1, &bus, None).unwrap_err().to_string();
             assert_eq!(error.contains("X-ASR"), seconds == 30);
         }
     }

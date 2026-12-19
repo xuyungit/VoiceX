@@ -61,23 +61,79 @@ async fn openai_live_pcm_and_final_pass_use_the_selected_profile() {
         send(&mut peer,json!({"type":"session.updated"})).await;
         audio.append(&[42;3200]).unwrap();
         for _ in 0..2{assert_eq!(read(&mut peer).await["type"],"input_audio_buffer.append");}
-        audio.finish(51,&bus).unwrap();
+        let dir=tempfile::tempdir().unwrap();
+        let (opus,pending)=archived_audio(dir.path(),route,audio.recording.as_ref().unwrap());
+        audio.finish(51,&bus,opus).unwrap();
         assert_eq!(read(&mut peer).await["type"],"input_audio_buffer.commit");
         send(&mut peer,json!({"type":"input_audio_buffer.committed","item_id":"a"})).await;
         send(&mut peer,json!({"type":"conversation.item.input_audio_transcription.completed","item_id":"a","transcript":"初稿"})).await;
-        let Event::StreamClosed(51,200,Some(audio), _)=events.recv().await.unwrap() else {panic!()};
+        let Event::StreamClosed(51,200,Some(batch::Recording {audio,opus}), _)=events.recv().await.unwrap() else {panic!()};
         assert!(matches!(events.recv().await,Ok(Event::Transcript(51,e)) if e.is_final));
         let Event::StreamDone(51,text,_)=events.recv().await.unwrap() else{panic!()};
         assert_eq!(text,"初稿");
-        batch::Request{id:51,route,audio, opus: None,realtime:Some(text),cancel:Default::default()}.start(bus,Some(&s),None);
+        batch::Request{id:51,route,audio,opus,realtime:Some(text),cancel:Default::default()}.start(bus,Some(&s),None);
         let (peer,h,body)=request(&listener).await;
         assert!(h.starts_with("post /v1/audio/transcriptions "));
         assert!(h.contains("authorization: bearer only-asr"));
-        assert!(body.windows(4).any(|w|w==b"RIFF"));
+        assert!(String::from_utf8_lossy(&body).contains("audio/ogg"));
+        let mut row=voicex_core::local_asr::dictation_record("test".into(),200,"openai".into());
+        pending.attach(&mut row).unwrap();
+        let saved=std::fs::read(row.audio_path.unwrap()).unwrap();
+        assert!(body.windows(saved.len()).any(|w|w==saved));
         reply(peer,200,json!({"text":"最终稿"})).await;
         assert!(matches!(events.recv().await,Ok(Event::BatchDone(51,t)) if t.text=="最终稿" && t.model.contains("refine")));
         assert!(events.is_empty());
     }).await.unwrap();
+}
+
+#[tokio::test]
+async fn history_retry_posts_archived_opus_directly_to_the_refinement_model() {
+    use crate::history_task::{Action, Request};
+    use voicex_core::storage::{Database, HistoryRecord};
+
+    timeout(Duration::from_secs(5), async {
+        let (listener, mut s) = fixture().await;
+        s.openai_asr_mode = "realtime".into();
+        s.openai_asr_post_recording_refine = "batch_refine".into();
+        s.openai_asr_model = "unused-realtime-model".into();
+        s.openai_asr_refine_model = "gpt-4o-transcribe".into();
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().canonicalize().unwrap()).unwrap();
+        crate::audio::archive::directory(db.recordings_dir()).unwrap();
+        db.save_settings(&s).unwrap();
+        let mut audio = Audio::new(16_000).unwrap();
+        audio.append(&[42; 1601]).unwrap();
+        let (_, pending) = archived_audio(db.recordings_dir(), Preferences::from(&s).route, &audio);
+        let mut row =
+            HistoryRecord::failed_asr(String::new(), "assistant_raw", None, "offline".into());
+        pending.attach(&mut row).unwrap();
+        let saved = std::fs::read(row.audio_path.as_ref().unwrap()).unwrap();
+        let id = row.id.clone();
+        db.persist_record(row).unwrap();
+        let (reply_tx, result) = tokio::sync::oneshot::channel();
+        Request {
+            action: Action::Retry {
+                id,
+                service: Service::Provider(Engine::OpenAI),
+                llm: None,
+            },
+            reply: reply_tx,
+        }
+        .start(Some(&db));
+        let (peer, headers, body) = request(&listener).await;
+        assert!(headers.starts_with("post /v1/audio/transcriptions "));
+        assert!(String::from_utf8_lossy(&body).contains("gpt-4o-transcribe"));
+        assert!(String::from_utf8_lossy(&body).contains("audio/ogg"));
+        assert!(body.windows(saved.len()).any(|w| w == saved));
+        reply(peer, 200, json!({"text":"重试成功"})).await;
+        assert_eq!(
+            result.await.unwrap().unwrap().transcript.unwrap(),
+            ("重试成功".into(), "OpenAI / gpt-4o-transcribe".into())
+        );
+        assert_eq!(db.get_settings().unwrap().openai_asr_mode, "realtime");
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

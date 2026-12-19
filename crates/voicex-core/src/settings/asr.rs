@@ -1,6 +1,10 @@
 use serde::Deserialize;
 use std::{collections::HashMap, sync::OnceLock};
 
+pub const VOLCENGINE_ASYNC: &str = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async";
+pub const VOLCENGINE_NOSTREAM: &str =
+    "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_nostream";
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Catalog {

@@ -80,10 +80,10 @@ impl StepAudioTranscriptionClient {
         let hotwords = normalize_hotwords(&self.config.hotwords);
 
         log::info!(
-            "Starting StepAudio transcription (model={}, language={}, file={}, bytes={}, format={}, hotwords={})",
+            "Starting StepAudio transcription (model={}, language={}, ogg_opus={}, bytes={}, format={}, hotwords={})",
             self.config.stepaudio_model,
             language.as_deref().unwrap_or("auto"),
-            path.display(),
+            super::audio_upload::is_ogg_opus(&bytes),
             bytes.len(),
             format.format_type,
             hotwords.len()

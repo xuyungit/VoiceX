@@ -301,9 +301,9 @@ fn record<S>(
         }
         match audio {
             Capture::Local(audio) => bus
-                .try_send(Event::Captured(id, audio, opus))
+                .try_send(Event::Captured(id, asr::batch::Recording { audio, opus }))
                 .map_err(|_| anyhow::anyhow!("{}", tr("会话已退出")))?,
-            Capture::Online(feed) => feed.finish(id, bus)?,
+            Capture::Online(feed) => feed.finish(id, bus, opus)?,
         }
     }
     trace::mark(
@@ -556,7 +556,14 @@ mod tests {
             )
             .unwrap();
             if matches!(result, Command::Finish(_)) {
-                let Event::Captured(2, audio, Some(opus)) = events.try_recv().unwrap() else {
+                let Event::Captured(
+                    2,
+                    asr::batch::Recording {
+                        audio,
+                        opus: Some(opus),
+                    },
+                ) = events.try_recv().unwrap()
+                else {
                     panic!("missing sealed upload")
                 };
                 // Includes the 10 ms callback emitted when the stream was dropped.
@@ -608,7 +615,8 @@ mod tests {
             &bus,
         )
         .unwrap();
-        let Event::Captured(2, audio, _) = events.try_recv().unwrap() else {
+        let Event::Captured(2, asr::batch::Recording { audio, .. }) = events.try_recv().unwrap()
+        else {
             panic!()
         };
         assert_eq!(audio.duration_ms(), 30);
@@ -777,7 +785,7 @@ mod tests {
             panic!("expected a cue")
         };
         assert!(cue.is_cancelled());
-        assert!(matches!(events.try_recv(), Ok(Event::Captured(5, _, _))));
+        assert!(matches!(events.try_recv(), Ok(Event::Captured(5, _))));
         assert!(events.is_empty());
     }
 
@@ -806,7 +814,8 @@ mod tests {
         assert!(matches!(command, Command::Finish(3)));
         assert!(matches!(events.try_recv(), Ok(Event::Countdown(3, 1))));
         assert!(matches!(events.try_recv(), Ok(Event::Ready(3, None))));
-        let Event::Captured(3, audio, _) = events.try_recv().unwrap() else {
+        let Event::Captured(3, asr::batch::Recording { audio, .. }) = events.try_recv().unwrap()
+        else {
             panic!()
         };
         assert_eq!(audio.duration_ms(), 1000);
@@ -838,7 +847,7 @@ mod tests {
         assert!(matches!(events.try_recv(), Ok(Event::Countdown(4, 1))));
         assert!(matches!(events.try_recv(), Ok(Event::Ready(4, None))));
         assert!(
-            matches!(events.try_recv(), Ok(Event::Captured(4, audio, _)) if audio.duration_ms() == 30)
+            matches!(events.try_recv(), Ok(Event::Captured(4, asr::batch::Recording {audio,..})) if audio.duration_ms() == 30)
         );
         assert!(events.is_empty());
     }

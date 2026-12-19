@@ -116,7 +116,7 @@ async fn live_and_native_final_pass_only_deliver_the_terminal_revision() {
             reply(&mut ws,0x90,json!({"text":"今天晴添","prefetch":true,"utterances":[{"text":"今天","definite":true}]})).await;
             display(&events,&mut hud,"今天晴添",2).await;
             assert!(events.is_empty());
-            feed.finish(1,&bus).unwrap();
+            feed.finish(1,&bus,None).unwrap();
             assert!(matches!(events.recv().await,Ok(Event::StreamClosed(1,100,None, _))));
             assert_eq!(frame(&mut ws).await,(0x22,vec![]));
             reply(&mut ws,0x92,json!({"text":"今天晴天。"})).await;

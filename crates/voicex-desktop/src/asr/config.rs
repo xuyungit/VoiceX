@@ -278,7 +278,7 @@ impl Default for AsrConfig {
     fn default() -> Self {
         Self {
             provider_type: AsrProviderType::default(),
-            ws_url: "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async".to_string(),
+            ws_url: super::models::VOLCENGINE_ASYNC.to_string(),
             app_key: String::new(),
             access_key: String::new(),
             resource_id: "volc.seedasr.sauc.duration".to_string(),
@@ -593,6 +593,27 @@ impl From<&crate::asr::AppSettings> for AsrConfig {
 }
 
 impl AsrConfig {
+    /// A history retry already has a complete file. Select the final model
+    /// before validation so an unused realtime model cannot block the retry.
+    pub fn into_history_retry(mut self) -> Self {
+        use super::refinement::PostRecordingRefineProvider as Refine;
+        match Refine::from_config(&self) {
+            Some(Refine::Qwen) => self.qwen_recognition_mode = QwenRecognitionMode::Batch,
+            Some(Refine::ElevenLabs) => {
+                self.elevenlabs_recognition_mode = ElevenLabsRecognitionMode::Batch
+            }
+            Some(Refine::Gemini) => self.provider_type = AsrProviderType::Gemini,
+            Some(Refine::OpenAI) => {
+                self = self.openai_refinement_config();
+                self.openai_asr_mode = "batch".into();
+            }
+            // Coli handles files directly. Native two-pass ASR uses one connection.
+            Some(Refine::Coli) | None => return self,
+        }
+        self.normalize_provider_settings();
+        self
+    }
+
     fn normalize_provider_settings(&mut self) {
         if self.provider_type == AsrProviderType::Qwen
             && self.qwen_recognition_mode == QwenRecognitionMode::Batch
@@ -1165,6 +1186,37 @@ mod tests {
         AsrConfig, AsrPipelineMode, AsrProviderType, ElevenLabsRecognitionMode,
         PostRecordingBatchRefineMode, QwenRecognitionMode,
     };
+
+    #[test]
+    fn history_skips_only_a_separate_realtime_first_pass() {
+        use AsrProviderType::*;
+        use PostRecordingBatchRefineMode::BatchRefine;
+        for provider_type in [Qwen, GeminiLive, OpenAI, ElevenLabs, Volcengine, Soniox] {
+            let retry = AsrConfig {
+                provider_type,
+                qwen_recognition_mode: QwenRecognitionMode::Realtime,
+                qwen_post_recording_refine: true,
+                gemini_post_recording_refine: BatchRefine,
+                openai_asr_mode: "realtime".into(),
+                openai_asr_refine_model: "gpt-4o-transcribe".into(),
+                openai_asr_post_recording_refine: BatchRefine,
+                elevenlabs_recognition_mode: ElevenLabsRecognitionMode::Realtime,
+                elevenlabs_post_recording_refine: BatchRefine,
+                enable_nonstream: true,
+                ..Default::default()
+            }
+            .into_history_retry();
+            let expected = match provider_type {
+                Volcengine => AsrPipelineMode::RealtimeWithFinalPass,
+                Soniox => AsrPipelineMode::Realtime,
+                _ => AsrPipelineMode::Batch,
+            };
+            assert_eq!(retry.pipeline_mode(), expected, "{provider_type:?}");
+            if provider_type == OpenAI {
+                assert_eq!(retry.openai_asr_model, "gpt-4o-transcribe");
+            }
+        }
+    }
 
     #[test]
     fn soniox_pipeline_mode_is_realtime_only() {

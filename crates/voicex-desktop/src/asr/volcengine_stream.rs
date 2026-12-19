@@ -1,5 +1,7 @@
 //! Shared Volcengine WebSocket transport for bigmodel_async and bigmodel_nostream.
 
+use super::models::{VOLCENGINE_ASYNC, VOLCENGINE_NOSTREAM};
+use crate::audio::opus::StreamingOpus;
 use crate::network::connect_async;
 use std::io::Write;
 use std::time::Duration;
@@ -42,6 +44,11 @@ pub struct VolcengineConfig {
 }
 
 impl VolcengineConfig {
+    fn uses_opus(&self, channels: u16) -> bool {
+        // Custom servers may implement only the original gzip/PCM transport.
+        channels == 1 && matches!(self.ws_url.as_str(), VOLCENGINE_ASYNC | VOLCENGINE_NOSTREAM)
+    }
+
     pub(super) fn from_settings(settings: &super::AppSettings, hotwords: Vec<String>) -> Self {
         Self {
             ws_url: settings.asr_ws_url.clone(),
@@ -102,9 +109,15 @@ impl AsrClient {
         }
 
         let stream_rate = 16_000;
+        let uses_opus = self.config.uses_opus(channels);
+        let encoding = if uses_opus { "ogg_opus" } else { "pcm_gzip" };
+        let mut opus = uses_opus
+            .then(StreamingOpus::new)
+            .transpose()
+            .map_err(compression_error)?;
 
         log::info!(
-            "ASR connecting (capture {} Hz -> stream {} Hz, {} ch)",
+            "ASR connecting (capture {} Hz -> stream {} Hz, {} ch, encoding={encoding})",
             sample_rate,
             stream_rate,
             channels
@@ -340,40 +353,51 @@ impl AsrClient {
             );
         }
 
-        // Writer: stream audio (gzip each chunk)
         let write = async {
             let mut audio_rx = audio_rx;
-            let mut seq: u32 = 2;
-            while let Some(chunk) = tokio::select! {
-                _ = cancel.cancelled() => None,
-                v = audio_rx.recv() => v,
-            } {
+            let mut seq = 2;
+            let mut bytes = 0usize;
+            let mut send_audio = async |payload: &[u8]| {
+                let packet = encode_audio_packet(Some(seq), payload, !uses_opus);
+                bytes += packet.len();
+                ws_write
+                    .send(Message::Binary(packet.into()))
+                    .await
+                    .map_err(|e| AsrError::ConnectionFailed(format!("Send audio failed: {e}")))?;
+                seq += 1;
+                Ok::<(), AsrError>(())
+            };
+            while let Some(chunk) = audio_rx.recv().await {
                 let pcm = if resample_needed {
                     resample_to_16k(&chunk, sample_rate)
                 } else {
                     chunk
                 };
-                let compressed = gzip_compress(&pcm)?;
-                let packet = encode_audio_packet(seq, &compressed, false);
-                if let Err(e) = ws_write.send(Message::Binary(packet.into())).await {
-                    return Err(AsrError::ConnectionFailed(format!(
-                        "Send audio failed: {e}"
-                    )));
+                let payload = match &mut opus {
+                    Some(stream) => stream.push(&pcm).map_err(compression_error)?,
+                    None => gzip_compress(&pcm)?,
+                };
+                if !payload.is_empty() {
+                    send_audio(&payload).await?;
                 }
-                seq += 1;
             }
-            // Last flag, no sequence number.
-            let last_audio = gzip_compress(&[])?;
-            let last = encode_audio_packet(seq, &last_audio, true);
-            log::debug!(
-                "ASR last packet (flags last, payload_len={})",
-                last_audio.len()
-            );
+            // An Ogg EOS page is audio. The separate WebSocket last flag follows it.
+            let terminal = if let Some(stream) = opus {
+                send_audio(&stream.finish().map_err(compression_error)?).await?;
+                Vec::new()
+            } else {
+                gzip_compress(&[])?
+            };
+            let last = encode_audio_packet(None, &terminal, !uses_opus);
+            bytes += last.len();
             ws_write
                 .send(Message::Binary(last.into()))
                 .await
                 .map_err(|e| AsrError::ConnectionFailed(format!("Send last packet failed: {e}")))?;
-
+            log::info!(
+                "Volcengine audio sent (encoding={encoding}, packets={}, protocol_bytes={bytes})",
+                seq - 2
+            );
             Ok::<(), AsrError>(())
         };
         tokio::pin!(read);
@@ -424,13 +448,18 @@ pub(super) fn build_full_request_payload(
         request_obj["corpus"] = json!({ "context": context });
     }
 
+    let (format, codec) = if config.uses_opus(channels) {
+        ("ogg", "opus")
+    } else {
+        ("pcm", "raw")
+    };
     let req = json!({
         "user": {
             "uid": "voicex-desktop"
         },
         "audio": {
-            "format": "pcm",
-            "codec": "raw",
+            "format": format,
+            "codec": codec,
             "rate": sample_rate,
             "bits": 16,
             "channel": channels
@@ -474,6 +503,10 @@ pub(super) fn build_corpus_context(hotwords: &[String], history: Vec<String>) ->
     }
 
     serde_json::to_string(&context_obj).unwrap_or_default()
+}
+
+fn compression_error(e: crate::audio::device::AudioCaptureError) -> AsrError {
+    AsrError::CompressionFailed(e.to_string())
 }
 
 pub(super) fn gzip_compress(data: &[u8]) -> Result<Vec<u8>, AsrError> {

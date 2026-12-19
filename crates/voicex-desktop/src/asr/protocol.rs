@@ -679,39 +679,24 @@ pub fn encode_full_request(payload: &[u8]) -> Vec<u8> {
     data
 }
 
-/// Encode an audio-only packet (raw PCM, no compression).
-pub fn encode_audio_packet(seq: u32, audio: &[u8], is_last: bool) -> Vec<u8> {
-    if is_last {
-        // flags 0b0010 -> last packet, no sequence field
-        let header = header_bytes(
-            MessageType::ClientAudioOnlyRequest,
-            0b0010,
-            0b0000,
-            0b0001,
-            0b0001,
-        );
-        let mut data = Vec::with_capacity(8 + audio.len());
-        data.extend_from_slice(&header);
-        data.extend_from_slice(&(audio.len() as u32).to_be_bytes());
-        data.extend_from_slice(audio);
-        data
-    } else {
-        // flags 0b0001 -> sequence present and positive
-        let header = header_bytes(
-            MessageType::ClientAudioOnlyRequest,
-            0b0001,
-            0b0000,
-            0b0001,
-            0b0001,
-        );
-
-        let mut data = Vec::with_capacity(8 + 4 + audio.len());
-        data.extend_from_slice(&header);
-        data.extend_from_slice(&(seq as i32).to_be_bytes());
-        data.extend_from_slice(&(audio.len() as u32).to_be_bytes());
-        data.extend_from_slice(audio);
-        data
+/// A positive sequence carries audio. The terminal packet has no sequence field.
+pub fn encode_audio_packet(sequence: Option<u32>, audio: &[u8], gzip: bool) -> Vec<u8> {
+    let flags = if sequence.is_some() { 0b0001 } else { 0b0010 };
+    let header = header_bytes(
+        MessageType::ClientAudioOnlyRequest,
+        flags,
+        0,
+        u8::from(gzip),
+        1,
+    );
+    let mut data = Vec::with_capacity(12 + audio.len());
+    data.extend_from_slice(&header);
+    if let Some(seq) = sequence {
+        data.extend_from_slice(&seq.to_be_bytes());
     }
+    data.extend_from_slice(&(audio.len() as u32).to_be_bytes());
+    data.extend_from_slice(audio);
+    data
 }
 
 /// Decode server full response payload to text/is_final.

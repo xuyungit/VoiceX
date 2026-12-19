@@ -3,8 +3,7 @@ use super::{AsrPipelineMode, custom_endpoint};
 use crate::i18n::tr;
 use voicex_core::settings::AppSettings;
 
-pub const ASYNC: &str = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async";
-pub const NOSTREAM: &str = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_nostream";
+pub use voicex_core::settings::asr::{VOLCENGINE_ASYNC as ASYNC, VOLCENGINE_NOSTREAM as NOSTREAM};
 
 pub fn same_destination(a: &str, b: &str) -> bool {
     a == b || matches!(a, ASYNC | NOSTREAM) && matches!(b, ASYNC | NOSTREAM)

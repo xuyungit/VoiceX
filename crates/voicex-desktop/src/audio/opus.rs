@@ -2,17 +2,25 @@
 use super::{device::AudioCaptureError, resample::LinearResampler};
 use chrono::Utc;
 use ogg::writing::{PacketWriteEndInfo, PacketWriter};
-use opusic_c::{Application, Channels, Encoder as OpusEncoder, SampleRate as OpusSampleRate};
+use opusic_c::{
+    Application, Bitrate, Channels, Encoder as OpusEncoder, SampleRate as OpusSampleRate,
+};
 use rand::RngCore;
 use std::{
     fs::File,
+    io::Write,
     path::{Path, PathBuf},
     time::Instant,
 };
 
 pub struct OggOpusSink {
     pub(crate) path: PathBuf,
-    writer: PacketWriter<'static, File>,
+    stream: OggOpusEncoder<File>,
+}
+
+struct OggOpusEncoder<W: Write> {
+    writer: PacketWriter<'static, W>,
+    frames_per_page: u64,
     encoder: OpusEncoder,
     resampler: Option<LinearResampler>,
     pcm_buffer: Vec<i16>,
@@ -21,11 +29,8 @@ pub struct OggOpusSink {
     encoder_sample_rate: u32,
     granule_pos: u64,
     stream_serial: u32,
-    first_packet_logged: bool,
     start_instant: Instant,
     packet_count: u64,
-    // Keep the last encoded packet until stop so it can carry the EOS flag.
-    pending_packet: Option<(Vec<u8>, u64, PacketWriteEndInfo)>,
 }
 
 impl OggOpusSink {
@@ -50,6 +55,31 @@ impl OggOpusSink {
         let filename = format!("recording-{}.opus", Utc::now().format("%Y%m%d-%H%M%S%.3f"));
         let path = dir.join(filename);
 
+        let stream = OggOpusEncoder::new(|| open(&path), sample_rate, 20, Bitrate::Auto)?;
+        Ok(Self { path, stream })
+    }
+
+    pub fn write(&mut self, samples: &[i16]) -> Result<(), AudioCaptureError> {
+        self.stream.write(samples)
+    }
+
+    pub fn finish(self) -> Result<(PathBuf, u64), AudioCaptureError> {
+        let file = self.stream.finish()?;
+        let bytes = file
+            .metadata()
+            .map_err(|e| AudioCaptureError::StopFailed(format!("Failed to stat opus file: {}", e)))?
+            .len();
+        Ok((self.path, bytes))
+    }
+}
+
+impl<W: Write> OggOpusEncoder<W> {
+    fn new(
+        open: impl FnOnce() -> std::io::Result<W>,
+        sample_rate: u32,
+        frames_per_page: u64,
+        bitrate: Bitrate,
+    ) -> Result<Self, AudioCaptureError> {
         let opus_rate = match sample_rate {
             8000 => OpusSampleRate::Hz8000,
             12000 => OpusSampleRate::Hz12000,
@@ -68,6 +98,14 @@ impl OggOpusSink {
                     err.message()
                 ))
             })?;
+        if bitrate != Bitrate::Auto {
+            encoder.set_bitrate(bitrate).map_err(|err| {
+                AudioCaptureError::StartFailed(format!(
+                    "Failed to set Opus bitrate: {}",
+                    err.message()
+                ))
+            })?;
+        }
         let lookahead = encoder.get_look_ahead().map_err(|err| {
             AudioCaptureError::StartFailed(format!(
                 "Failed to query Opus encoder delay: {}",
@@ -77,9 +115,9 @@ impl OggOpusSink {
         let pre_skip = ((lookahead as u64) * 48_000 / u64::from(encoder_sample_rate))
             .min(u64::from(u16::MAX)) as u16;
 
-        let file = open(&path)
+        let file = open()
             .map_err(|e| AudioCaptureError::StartFailed(format!("Failed to create file: {}", e)))?;
-        let mut writer: PacketWriter<'static, File> = PacketWriter::new(file);
+        let mut writer: PacketWriter<'static, W> = PacketWriter::new(file);
         let stream_serial = rand::thread_rng().next_u32();
 
         // OpusHead
@@ -111,7 +149,7 @@ impl OggOpusSink {
             })?;
 
         Ok(Self {
-            path,
+            frames_per_page,
             writer,
             encoder,
             resampler,
@@ -121,10 +159,8 @@ impl OggOpusSink {
             encoder_sample_rate,
             granule_pos: 0,
             stream_serial,
-            first_packet_logged: false,
             start_instant: Instant::now(),
             packet_count: 0,
-            pending_packet: None,
         })
     }
 
@@ -144,13 +180,17 @@ impl OggOpusSink {
     fn encode_buffered_frames(&mut self) -> Result<(), AudioCaptureError> {
         while self.pcm_buffer.len() >= self.frame_samples {
             let frame: Vec<i16> = self.pcm_buffer.drain(..self.frame_samples).collect();
-            self.encode_and_write(&frame)?;
+            self.encode_and_write(&frame, None)?;
         }
 
         Ok(())
     }
 
-    fn encode_and_write(&mut self, frame: &[i16]) -> Result<(), AudioCaptureError> {
+    fn encode_and_write(
+        &mut self,
+        frame: &[i16],
+        end_granule: Option<u64>,
+    ) -> Result<(), AudioCaptureError> {
         let mut output = vec![0u8; 4000];
         // opusic-c exposes signed PCM as the same bits in a u16 slice.
         let len = self
@@ -165,23 +205,25 @@ impl OggOpusSink {
         let frame_samples_48k = (frame.len() as u64) * 48_000 / u64::from(self.encoder_sample_rate);
         let next_granule = self.granule_pos + frame_samples_48k;
 
-        let end_info = if self.packet_count % 20 == 19 {
+        let end_info = if end_granule.is_some() {
+            PacketWriteEndInfo::EndStream
+        } else if (self.packet_count + 1).is_multiple_of(self.frames_per_page) {
             PacketWriteEndInfo::EndPage
         } else {
             PacketWriteEndInfo::NormalPacket
         };
+        self.writer
+            .write_packet(
+                output,
+                self.stream_serial,
+                end_info,
+                end_granule.unwrap_or(next_granule),
+            )
+            .map_err(|e| {
+                AudioCaptureError::StopFailed(format!("Failed to write opus packet: {}", e))
+            })?;
 
-        if let Some((packet, granule, ending)) = self.pending_packet.take() {
-            self.writer
-                .write_packet(packet, self.stream_serial, ending, granule)
-                .map_err(|e| {
-                    AudioCaptureError::StartFailed(format!("Failed to write Opus packet: {}", e))
-                })?;
-        }
-        self.pending_packet = Some((output, next_granule, end_info));
-
-        if !self.first_packet_logged {
-            self.first_packet_logged = true;
+        if self.packet_count == 0 {
             let elapsed = self.start_instant.elapsed();
             log::debug!("First Opus packet written after {:.2?}", elapsed);
         }
@@ -190,7 +232,7 @@ impl OggOpusSink {
         Ok(())
     }
 
-    pub fn finish(mut self) -> Result<(PathBuf, u64), AudioCaptureError> {
+    fn finish(mut self) -> Result<W, AudioCaptureError> {
         if let Some(resampler) = &mut self.resampler {
             let mut output = Vec::new();
             resampler.finish(&mut output);
@@ -204,33 +246,106 @@ impl OggOpusSink {
         let tail = self.pcm_buffer.len() + self.lookahead;
         let end_granule =
             self.granule_pos + tail as u64 * 48_000 / u64::from(self.encoder_sample_rate);
-        if self.pending_packet.is_some() || !self.pcm_buffer.is_empty() {
-            self.pcm_buffer
-                .resize(tail.next_multiple_of(self.frame_samples), 0);
-            self.encode_buffered_frames()?;
+        if self.packet_count == 0 && self.pcm_buffer.is_empty() {
+            return Err(AudioCaptureError::StopFailed(
+                "No audio samples captured".into(),
+            ));
         }
+        // Encoder delay always leaves a final frame, even for an exact page.
+        self.pcm_buffer
+            .resize(tail.max(1).next_multiple_of(self.frame_samples), 0);
+        let buffered = std::mem::take(&mut self.pcm_buffer);
+        let mut frames = buffered.chunks_exact(self.frame_samples);
+        let last = frames.next_back().unwrap();
+        for frame in frames {
+            self.encode_and_write(frame, None)?;
+        }
+        self.encode_and_write(last, Some(end_granule))?;
+        Ok(self.writer.into_inner())
+    }
+}
 
-        let (last_packet, _, _) = self.pending_packet.take().ok_or_else(|| {
-            AudioCaptureError::StopFailed("No audio samples captured".to_string())
-        })?;
-        self.writer
-            .write_packet(
-                last_packet,
-                self.stream_serial,
-                PacketWriteEndInfo::EndStream,
-                end_granule,
-            )
-            .map_err(|e| {
-                AudioCaptureError::StopFailed(format!("Failed to finalize opus stream: {}", e))
-            })?;
+/// A continuous 16 kHz mono stream. The first audio page carries both headers.
+pub(crate) struct StreamingOpus(OggOpusEncoder<Vec<u8>>);
 
-        let file = self.writer.into_inner();
+impl StreamingOpus {
+    pub(crate) fn new() -> Result<Self, AudioCaptureError> {
+        OggOpusEncoder::new(|| Ok(Vec::new()), 16_000, 5, Bitrate::Value(32_000)).map(Self)
+    }
 
-        let bytes = file
-            .metadata()
-            .map_err(|e| AudioCaptureError::StopFailed(format!("Failed to stat opus file: {}", e)))?
-            .len();
+    pub(crate) fn push(&mut self, pcm: &[u8]) -> Result<Vec<u8>, AudioCaptureError> {
+        let encoder = &mut self.0;
+        let before = encoder.writer.inner().len();
+        encoder.pcm_buffer.extend(
+            pcm.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&s| i16::from_le_bytes(s)),
+        );
+        encoder.encode_buffered_frames()?;
+        if encoder.writer.inner().len() == before {
+            return Ok(Vec::new());
+        }
+        Ok(std::mem::take(encoder.writer.inner_mut()))
+    }
 
-        Ok((self.path, bytes))
+    pub(crate) fn finish(mut self) -> Result<Vec<u8>, AudioCaptureError> {
+        // Volcengine reports durations in whole 20 ms frames. Round the
+        // network tail up with silence so that no speech falls past that boundary.
+        let encoder = &mut self.0;
+        if !encoder.pcm_buffer.is_empty() {
+            encoder.pcm_buffer.resize(encoder.frame_samples, 0);
+        }
+        self.0.finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::asr::ogg_decoder::decode_ogg_opus;
+    use std::io::Cursor;
+
+    #[test]
+    fn streaming_pages_arrive_every_100ms_and_keep_the_last_tone() {
+        for n in [320usize, 1599, 1600, 1601, 3200, 3510] {
+            let pcm: Vec<u8> = (0..n)
+                .flat_map(|i| {
+                    let tone = (i as f32 * std::f32::consts::FRAC_PI_8).sin() * 12000.;
+                    (if i < n - 320 { 0 } else { tone as i16 }).to_le_bytes()
+                })
+                .collect();
+            let mut stream = StreamingOpus::new().unwrap();
+            let mut wire = Vec::new();
+            for (i, chunk) in pcm.chunks(640).enumerate() {
+                let page = stream.push(chunk).unwrap();
+                let complete = (i + 1).is_multiple_of(5) && chunk.len() == 640;
+                assert_eq!(!page.is_empty(), complete);
+                wire.extend(page);
+            }
+            wire.extend(stream.finish().unwrap());
+            let mut reader = ogg::reading::PacketReader::new(Cursor::new(&wire));
+            let head = reader.read_packet().unwrap().unwrap();
+            assert!(head.data.starts_with(b"OpusHead"));
+            loop {
+                let p = reader.read_packet().unwrap().unwrap();
+                assert_eq!(p.stream_serial(), head.stream_serial());
+                assert!(!p.data.is_empty());
+                if p.last_in_stream() {
+                    break;
+                }
+            }
+            assert!(reader.read_packet().unwrap().is_none());
+            let decoded =
+                decode_ogg_opus(Cursor::new(&wire), OpusSampleRate::Hz16000, || false).unwrap();
+            assert_eq!(decoded.len(), n.next_multiple_of(320) * 2);
+            assert!(
+                decoded[(n - 100) * 2..n * 2]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .any(|&s| i16::from_le_bytes(s).unsigned_abs() > 1000)
+            );
+        }
     }
 }

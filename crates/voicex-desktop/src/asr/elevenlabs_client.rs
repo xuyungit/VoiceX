@@ -61,14 +61,14 @@ impl ElevenLabsTranscriptionClient {
         );
 
         log::info!(
-            "Starting ElevenLabs batch transcription (model={}, language={}, file={}, bytes={}, keyterms={})",
+            "Starting ElevenLabs batch transcription (model={}, language={}, ogg_opus={}, bytes={}, keyterms={})",
             self.config.elevenlabs_batch_model,
             if self.config.elevenlabs_language.trim().is_empty() {
                 "auto"
             } else {
                 self.config.elevenlabs_language.as_str()
             },
-            path.display(),
+            super::audio_upload::is_ogg_opus(&bytes),
             bytes.len(),
             keyterms.len()
         );

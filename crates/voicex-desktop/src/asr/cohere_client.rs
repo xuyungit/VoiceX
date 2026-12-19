@@ -36,10 +36,10 @@ impl CohereTranscriptionClient {
         let bytes = read_audio_file(path).await?;
 
         log::info!(
-            "Starting Cohere transcription (model={}, language={}, file={}, bytes={})",
+            "Starting Cohere transcription (model={}, language={}, ogg_opus={}, bytes={})",
             self.config.cohere_model,
             self.config.cohere_language,
-            path.display(),
+            super::audio_upload::is_ogg_opus(&bytes),
             bytes.len()
         );
 

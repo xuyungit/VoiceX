@@ -41,14 +41,14 @@ impl OpenAITranscriptionClient {
         );
 
         log::info!(
-            "Starting OpenAI transcription (model={}, language={}, file={}, bytes={})",
+            "Starting OpenAI transcription (model={}, language={}, ogg_opus={}, bytes={})",
             self.config.openai_asr_model,
             if self.config.openai_asr_language.trim().is_empty() {
                 "auto"
             } else {
                 self.config.openai_asr_language.as_str()
             },
-            path.display(),
+            super::audio_upload::is_ogg_opus(&bytes),
             bytes.len()
         );
 

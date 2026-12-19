@@ -131,7 +131,7 @@ impl Task {
     async fn run(mut self, cancel: CancellationToken) -> Result<Output, String> {
         let s = &self.settings;
         let transcript = if let Some((path, duration_ms)) = self.recording {
-            let mut cfg = asr::AsrConfig::from(s);
+            let mut cfg = asr::AsrConfig::from(s).into_history_retry();
             cfg.validate_for_recognition(asr::AsrPhase::Finalizing)
                 .map_err(asr::failure_text)?;
             let timeout =

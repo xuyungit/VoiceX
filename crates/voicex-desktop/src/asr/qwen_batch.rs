@@ -55,14 +55,15 @@ impl QwenBatchConfig {
         };
 
         log::info!(
-            "Starting Qwen batch transcription (model={}, language={}, file={}, endpoint={})",
+            "Starting Qwen batch transcription (model={}, language={}, mime={mime}, ogg_opus={}, bytes={}, endpoint={})",
             self.qwen_batch_model,
             if self.qwen_language.trim().is_empty() {
                 "auto"
             } else {
                 self.qwen_language.as_str()
             },
-            filename,
+            super::audio_upload::is_ogg_opus(bytes),
+            bytes.len(),
             endpoint
         );
 

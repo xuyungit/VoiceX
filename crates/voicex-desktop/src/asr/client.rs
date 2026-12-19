@@ -126,6 +126,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_official_mono_requests_advertise_opus() {
+        use crate::asr::models::{VOLCENGINE_ASYNC, VOLCENGINE_NOSTREAM};
+        for (url, channels, format, codec) in [
+            (VOLCENGINE_ASYNC, 1, "ogg", "opus"),
+            (VOLCENGINE_NOSTREAM, 1, "ogg", "opus"),
+            (VOLCENGINE_ASYNC, 2, "pcm", "raw"),
+            (
+                "wss://example.org/api/v3/sauc/bigmodel_async",
+                1,
+                "pcm",
+                "raw",
+            ),
+        ] {
+            let config = AsrConfig {
+                ws_url: url.into(),
+                ..Default::default()
+            };
+            let bytes = build_full_request_payload(&config.into(), 16000, channels, vec![]);
+            let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(payload["audio"]["format"], format);
+            assert_eq!(payload["audio"]["codec"], codec);
+        }
+    }
+
+    #[test]
     fn test_build_corpus_context_merged() {
         let hotwords = vec!["VoiceX".to_string(), "Antigravity".to_string()];
         let history = vec!["Hello world".to_string()];

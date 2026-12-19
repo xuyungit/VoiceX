@@ -110,7 +110,7 @@ async fn message_uses_inference_frames_and_commits_only_confirmed_speech() {
         assert_eq!(params["heartbeat"],true);
         send(&mut ws,json!({"header":{"event":"task-started"}})).await;
         assert_eq!(ws.next().await.unwrap().unwrap().into_data(),[7,0].repeat(1600));
-        audio.finish(1,&bus).unwrap();
+        audio.finish(1, &bus, None).unwrap();
         assert!(matches!(events.recv().await,Ok(Event::StreamClosed(1,100,None, _))));
         assert_eq!(read(&mut ws).await["header"]["action"],"finish-task");
         for (id,text,end) in [(1,"已确认",true),(2,"预览",false)]{
@@ -145,7 +145,7 @@ async fn interim_revisions_continue_after_one_sentence_and_release_flushes_the_t
         display(&events, &mut state, "今天。晴", 3).await;
         assert!(events.is_empty());
         audio.append(&[9; 480]).unwrap();
-        audio.finish(1, &bus).unwrap();
+        audio.finish(1, &bus, None).unwrap();
         assert!(matches!(
             events.recv().await,
             Ok(Event::StreamClosed(1, 110, None, _))
@@ -211,7 +211,7 @@ async fn soniox_faults_never_commit_a_partial_and_allow_the_next_session() {
             panic!()
         };
         feed.append(&[7; 3200]).unwrap();
-        feed.finish(1, &bus).unwrap();
+        feed.finish(1, &bus, None).unwrap();
         assert!(matches!(
             events.try_recv(),
             Ok(Event::StreamClosed(1, 200, None, _))
@@ -252,7 +252,7 @@ async fn disconnect_after_partial_and_empty_session_never_deliver_text() {
         drop((session, audio));
 
         let (_live, audio, mut ws) = open(&bus, 2,false).await;
-        audio.finish(2, &bus).unwrap();
+        audio.finish(2, &bus, None).unwrap();
         assert!(matches!(events.recv().await, Ok(Event::StreamClosed(2, _,None, _))));
         assert_eq!(read(&mut ws).await["type"], "session.finish");
         send(&mut ws, json!({"type":"session.finished"})).await;
@@ -281,7 +281,7 @@ async fn rejection_during_capture_cancel_during_finalization_and_retry() {
         drop((session, audio));
 
         let (session, audio, mut ws) = open(&bus, 2, false).await;
-        audio.finish(2, &bus).unwrap();
+        audio.finish(2, &bus, None).unwrap();
         assert!(matches!(
             events.recv().await,
             Ok(Event::StreamClosed(2, _, None, _))
@@ -291,7 +291,7 @@ async fn rejection_during_capture_cancel_during_finalization_and_retry() {
         assert!(!matches!(ws.next().await, Some(Ok(Message::Text(_)))));
 
         let (_live, audio, mut ws) = open(&bus, 3, false).await;
-        audio.finish(3, &bus).unwrap();
+        audio.finish(3, &bus, None).unwrap();
         assert!(matches!(
             events.recv().await,
             Ok(Event::StreamClosed(3, _, None, _))
@@ -373,7 +373,7 @@ fn archived_audio(
 }
 
 async fn batch_request(
-    audio: Audio,
+    recording: batch::Recording,
     realtime: Option<&str>,
     status: u16,
     response: &str,
@@ -384,9 +384,12 @@ async fn batch_request(
     } else {
         Mode::Batch
     });
-    let dir = tempfile::tempdir().unwrap();
-    let (opus, pending) = archived_audio(dir.path(), route, &audio);
-    let batch = realtime.is_none();
+    let batch::Recording { audio, opus } = recording;
+    let prefix = if opus.is_some() {
+        "data:audio/ogg;base64,"
+    } else {
+        "data:audio/wav;base64,"
+    };
     let req = batch::Request {
         route,
         id: 7,
@@ -408,36 +411,33 @@ async fn batch_request(
         let uri = body["messages"][0]["content"][0]["input_audio"]["data"]
             .as_str()
             .unwrap();
-        let prefix = if batch {
-            "data:audio/ogg;base64,"
-        } else {
-            "data:audio/wav;base64,"
-        };
         let bytes = STANDARD.decode(uri.strip_prefix(prefix).unwrap()).unwrap();
         http::reply(&mut peer, status, response);
         bytes
     })
     .await
     .unwrap();
-    let event = request.await.unwrap().unwrap();
-    if batch {
-        let mut row = voicex_core::local_asr::dictation_record("test".into(), 100, "qwen".into());
-        pending.attach(&mut row).unwrap();
-        assert_eq!(bytes, std::fs::read(row.audio_path.unwrap()).unwrap());
-    }
-    (event, bytes)
+    (request.await.unwrap().unwrap(), bytes)
 }
 
 #[tokio::test]
-async fn refine_after_stream_finish_posts_one_full_wav_including_tail() {
+async fn refine_after_stream_finish_posts_one_full_opus_including_tail() {
     timeout(Duration::from_secs(5), async {
         let (bus, events) = async_channel::unbounded();
-        let (_live, mut feed, mut ws) = open(&bus, 1, true).await;
+        let (mut live, mut feed, mut ws) = open(&bus, 1, true).await;
         feed.append(&[9; 480]).unwrap();
-        feed.finish(1, &bus).unwrap();
-        let Event::StreamClosed(1, 110, Some(audio), _) = events.recv().await.unwrap() else {
+        let dir = tempfile::tempdir().unwrap();
+        let (opus, pending) = archived_audio(
+            dir.path(),
+            Route::Qwen(Mode::Refine),
+            feed.recording.as_ref().unwrap(),
+        );
+        feed.finish(1, &bus, opus).unwrap();
+        let Event::StreamClosed(1, 110, recording, _) = events.recv().await.unwrap() else {
             panic!()
         };
+        live.closed = Some((110, recording));
+        assert!(live.completed().is_none());
         assert_eq!(read(&mut ws).await["type"], "input_audio_buffer.append");
         assert_eq!(read(&mut ws).await["type"], "session.finish");
         send(
@@ -446,16 +446,24 @@ async fn refine_after_stream_finish_posts_one_full_wav_including_tail() {
         )
         .await;
         assert!(matches!(events.recv().await, Ok(Event::Transcript(1, _))));
-        let Event::StreamDone(1, text, _) = events.recv().await.unwrap() else {
+        let Event::StreamDone(1, text, model) = events.recv().await.unwrap() else {
             panic!()
         };
-        let (event, wav) = batch_request(audio, Some(&text), 200, " 精修稿 ").await;
-        assert_eq!(&wav[..4], b"RIFF");
-        assert_eq!(&wav[24..28], &48000u32.to_le_bytes());
-        assert_eq!(
-            wav[44..],
-            [[7, 0].repeat(4800), [9, 0].repeat(480)].concat()
-        );
+        live.done = Some((text, model));
+        let Some((110, Some(recording), text, _)) = live.completed() else {
+            panic!()
+        };
+        let (event, ogg) = batch_request(recording, Some(&text), 200, " 精修稿 ").await;
+        let mut row = voicex_core::local_asr::dictation_record("test".into(), 110, "qwen".into());
+        pending.attach(&mut row).unwrap();
+        assert_eq!(ogg, std::fs::read(row.audio_path.unwrap()).unwrap());
+        let pcm = crate::ogg_decoder::decode_ogg_opus(
+            std::io::Cursor::new(ogg),
+            opusic_c::SampleRate::Hz48000,
+            || false,
+        )
+        .unwrap();
+        assert_eq!(pcm.len(), (4800 + 480) * 2);
         let Event::BatchDone(7, result) = event else {
             panic!()
         };
@@ -474,7 +482,11 @@ async fn refine_after_stream_finish_posts_one_full_wav_including_tail() {
 #[tokio::test]
 async fn batch_and_refine_distinguish_empty_results_and_service_failures() {
     timeout(Duration::from_secs(6),async{
-        let audio=||{let mut a=Audio::new(16_000).unwrap();a.append(&[3;1600]).unwrap();a};
+        let audio=||{
+            let mut audio=Audio::new(16_000).unwrap();
+            audio.append(&[3;1600]).unwrap();
+            batch::Recording {audio,opus:None}
+        };
         for (code,body) in [(503,"fixture-key"),(200,"  ")]{
             let (event,_)=batch_request(audio(),Some("实时稿"),code,body).await;
             let Event::BatchDone(7,result)=event else {panic!()};
@@ -487,7 +499,15 @@ async fn batch_and_refine_distinguish_empty_results_and_service_failures() {
             }
         }
         for previous in [None,Some("")] {
-            let (event,_)=batch_request(audio(),previous,200,"新稿").await;
+            let mut recording=audio();
+            let dir=tempfile::tempdir().unwrap();
+            let mode=if previous.is_some() { Mode::Refine } else { Mode::Batch };
+            let (opus,pending)=archived_audio(dir.path(), Route::Qwen(mode), &recording.audio);
+            recording.opus=opus;
+            let (event,bytes)=batch_request(recording,previous,200,"新稿").await;
+            let mut row=voicex_core::local_asr::dictation_record("test".into(),100,"qwen".into());
+            pending.attach(&mut row).unwrap();
+            assert_eq!(bytes,std::fs::read(row.audio_path.unwrap()).unwrap());
             assert!(matches!(event,Event::BatchDone(7,result) if result.text=="新稿" && result.notice.is_none()));
         }
     }).await.unwrap()

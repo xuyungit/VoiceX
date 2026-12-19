@@ -85,7 +85,7 @@ impl super::Route {
         use super::{AsrPipelineMode, Engine};
         matches!(
             self,
-            Self::Qwen(Mode::Batch)
+            Self::Qwen(Mode::Batch | Mode::Refine)
                 | Self::Provider(
                     Engine::Gemini
                         | Engine::Cohere
@@ -93,10 +93,16 @@ impl super::Route {
                         | Engine::Eleven
                         | Engine::Step
                         | Engine::DeepSeek,
-                    AsrPipelineMode::Batch
+                    AsrPipelineMode::Batch | AsrPipelineMode::RealtimeWithFinalPass
                 )
         )
     }
+}
+
+// Keep the sealed file with its PCM source while waiting for the final stream result.
+pub struct Recording {
+    pub audio: Audio,
+    pub opus: Option<SealedOpus>,
 }
 
 pub struct Request {
@@ -263,7 +269,7 @@ impl Request {
         ))
     }
 
-    // The nostream endpoint still consumes a paced PCM WebSocket stream.
+    // The WebSocket client encodes the paced PCM feed for the nostream endpoint.
     // Build it only after the device has been released. No audio file is needed.
     pub(super) async fn run_volcengine(self, config: super::Realtime) -> Option<Event> {
         let id = self.id;
@@ -386,13 +392,17 @@ impl Request {
 }
 
 #[test]
-fn mimo_and_realtime_final_passes_keep_the_original_pcm_source() {
-    use super::{AsrPipelineMode, Engine, Route};
-    assert!(!Route::Provider(Engine::Mimo, AsrPipelineMode::Batch).uploads_opus());
-    for &engine in Engine::ALL {
-        assert!(!Route::Provider(engine, AsrPipelineMode::RealtimeWithFinalPass).uploads_opus());
+fn cloud_final_passes_use_the_same_upload_as_batch() {
+    use super::{AsrPipelineMode::*, Engine, Route};
+    for engine in [Engine::Gemini, Engine::Eleven, Engine::OpenAI] {
+        assert!(Route::Provider(engine, Batch).uploads_opus());
+        assert!(Route::Provider(engine, RealtimeWithFinalPass).uploads_opus());
+        assert!(!Route::Provider(engine, Realtime).uploads_opus());
     }
-    assert!(!Route::Qwen(Mode::Refine).uploads_opus());
+    assert!(Route::Qwen(Mode::Refine).uploads_opus());
+    assert!(!Route::Provider(Engine::Mimo, Batch).uploads_opus());
+    assert!(!Route::Provider(Engine::Coli, RealtimeWithFinalPass).uploads_opus());
+    assert!(!Route::Volcengine(RealtimeWithFinalPass).uploads_opus());
 }
 
 #[test]
