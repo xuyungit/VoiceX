@@ -405,6 +405,7 @@ mod tests {
             id: 21,
             route: asr::Preferences::from(&settings).route,
             audio,
+            opus: None,
             realtime: None,
             cancel: Default::default(),
         }

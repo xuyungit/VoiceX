@@ -57,10 +57,16 @@ impl DeepSeekTranscriptionClient {
         if mime == "audio/ogg" {
             bytes = normalize_legacy_opus(bytes).map_err(AsrError::ProtocolError)?;
         }
+        let size = bytes.len();
+        let opus = super::audio_upload::is_ogg_opus(&bytes);
         let part = Part::bytes(bytes)
             .file_name(name)
             .mime_str(mime)
             .map_err(|e| AsrError::ProtocolError(e.to_string()))?;
+        log::info!(
+            "Starting DeepSeek transcription (file={name}, mime={mime}, ogg_opus={opus}, bytes={size})"
+        );
+        let started = std::time::Instant::now();
         let response = self
             .http
             .post(ENDPOINT)
@@ -75,6 +81,11 @@ impl DeepSeekTranscriptionClient {
             .bytes()
             .await
             .map_err(|e| AsrError::ConnectionFailed(e.to_string()))?;
+        log::info!(
+            "DeepSeek transcription response (status={}, elapsed_ms={})",
+            status.as_u16(),
+            started.elapsed().as_millis()
+        );
         if !status.is_success() {
             return Err(AsrError::ServerError(format!(
                 "DeepSeek HTTP {}: {}",

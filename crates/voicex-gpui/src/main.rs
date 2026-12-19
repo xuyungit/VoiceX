@@ -118,7 +118,7 @@ enum Event {
     MainShown,
     ReadStarted(u64, reading::Started),
     ReadTick(u64),
-    Captured(u64, Audio),
+    Captured(u64, Audio, Option<audio::archive::SealedOpus>),
     Transcript(u64, asr::AsrEvent),
     StreamClosed(u64, i64, Option<Audio>, usize),
     BatchDone(u64, asr::batch::Transcript),
@@ -321,7 +321,8 @@ impl Lab {
             && let Some(r) = &mut recording
             && let Some(dir) = directory
         {
-            let (request, pending) = audio::archive::pair(dir);
+            let (mut request, pending) = audio::archive::pair(dir);
+            request.share_for_batch = route.uploads_opus();
             r.archive = Some(request);
             self.pending_recording = Some(pending);
         }
@@ -530,7 +531,7 @@ impl Lab {
                     cx.notify();
                 })?;
                 self.status(tr("正在进行录音后精修 · Esc 取消"), cx);
-                self.batch(seq, audio, Some(text))?;
+                self.batch(seq, audio, None, Some(text))?;
             } else {
                 self.recognize(
                     seq,
@@ -570,7 +571,13 @@ impl Lab {
             .map(|key| key.intent())
             .unwrap_or_default()
     }
-    fn batch(&self, id: u64, audio: Audio, realtime: Option<String>) -> anyhow::Result<()> {
+    fn batch(
+        &self,
+        id: u64,
+        audio: Audio,
+        opus: Option<audio::archive::SealedOpus>,
+        realtime: Option<String>,
+    ) -> anyhow::Result<()> {
         if let (Some(jobs), Some(cancel)) = (&self.jobs, self.session.recognition(id)) {
             trace::mark(
                 id,
@@ -584,6 +591,7 @@ impl Lab {
                 id,
                 route: self.route,
                 audio,
+                opus,
                 realtime,
                 cancel,
             }))?;
@@ -981,9 +989,9 @@ impl Lab {
                 }
                 self.finish_stream(seq, cx)?;
             }
-            Event::Captured(seq, audio) if self.session.accepts(seq) => {
+            Event::Captured(seq, audio, opus) if self.session.accepts(seq) => {
                 if self.input_closed(seq, cx)? {
-                    self.batch(seq, audio, None)?;
+                    self.batch(seq, audio, opus, None)?;
                 }
             }
             Event::BatchDone(seq, result) if self.session.recognition(seq).is_some() => {

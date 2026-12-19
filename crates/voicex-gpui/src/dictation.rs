@@ -1106,10 +1106,11 @@ mod tests {
         assert!(matches!(next(), Event::History(_)));
         let blocked = root.path().join("blocked");
         std::fs::write(&blocked, b"untouched").unwrap();
-        let (request, pending) = crate::audio::archive::pair(blocked.clone());
+        let (mut request, pending) = crate::audio::archive::pair(blocked.clone());
+        request.share_for_batch = true;
         let mut writer = request.start(16000);
         writer.append(&[1; 480]);
-        writer.finish();
+        assert!(writer.finish().is_none());
         let row = voicex_core::local_asr::dictation_record("test".into(), 30, "local".into());
         jobs.send(Job::Save(Box::new(row), Some(pending))).unwrap();
         jobs.send(Job::Quit).unwrap();

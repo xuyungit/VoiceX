@@ -139,6 +139,7 @@ async fn nostream_uses_the_closed_recording_and_a_single_batch_result() {
             route: Route::Volcengine(mode),
             id: 3,
             audio,
+            opus: None,
             realtime: None,
             cancel: Cancel::default(),
         };

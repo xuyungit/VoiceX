@@ -5,6 +5,15 @@ use reqwest::multipart::Part;
 
 use super::AsrError;
 
+/// Inspect the first Ogg packet, independent of the filename and MIME label.
+pub(super) fn is_ogg_opus(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"OggS")
+        && bytes.get(26).is_some_and(|&segments| {
+            let start = 27 + usize::from(segments);
+            segments > 0 && bytes.get(start..start + 8) == Some(b"OpusHead")
+        })
+}
+
 pub(super) async fn read_audio_file(path: &Path) -> Result<Vec<u8>, AsrError> {
     tokio::fs::read(path)
         .await
@@ -89,8 +98,19 @@ impl MultipartUpload {
 
 #[cfg(test)]
 mod tests {
-    use super::{MultipartUpload::*, mime_type_for_filename};
+    use super::{MultipartUpload::*, is_ogg_opus, mime_type_for_filename};
     use std::path::Path;
+
+    #[test]
+    fn opus_diagnostics_require_the_identification_packet() {
+        let audio = crate::asr::file_stream::PROBE_AUDIO;
+        assert!(is_ogg_opus(audio));
+        assert!(!is_ogg_opus(&audio[..30]));
+        let mut other = audio.to_vec();
+        let first = 27 + usize::from(other[26]);
+        other[first..first + 7].copy_from_slice(b"\x01vorbis");
+        assert!(!is_ogg_opus(&other));
+    }
 
     #[test]
     fn multipart_preserves_non_ascii_names_and_only_renames_lowercase_opus() {

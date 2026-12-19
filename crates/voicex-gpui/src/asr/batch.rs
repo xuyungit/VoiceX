@@ -1,6 +1,7 @@
 //! The device is already closed here. Only the originating dictation session
 //! can accept the result and proceed to correction or delivery.
 use super::{AsrFailure, AsrProviderType, Mode, file_request, qwen_batch::QwenBatchConfig};
+use crate::audio::archive::SealedOpus;
 use crate::i18n::tr;
 use crate::{Bus, Event, runtime, trace};
 use voicex_core::{
@@ -79,10 +80,30 @@ fn encode(audio: Audio, mut out: impl std::io::Write) -> Result<(), String> {
     Ok(())
 }
 
+impl super::Route {
+    pub fn uploads_opus(self) -> bool {
+        use super::{AsrPipelineMode, Engine};
+        matches!(
+            self,
+            Self::Qwen(Mode::Batch)
+                | Self::Provider(
+                    Engine::Gemini
+                        | Engine::Cohere
+                        | Engine::OpenAI
+                        | Engine::Eleven
+                        | Engine::Step
+                        | Engine::DeepSeek,
+                    AsrPipelineMode::Batch
+                )
+        )
+    }
+}
+
 pub struct Request {
     pub id: u64,
     pub route: super::Route,
     pub audio: Audio,
+    pub opus: Option<SealedOpus>,
     pub realtime: Option<String>,
     pub cancel: Cancel,
 }
@@ -195,10 +216,15 @@ impl Request {
         }
 
         let task = async {
-            let audio =
-                runtime::blocking(move || file("wav", |out| encode(self.audio, out))).await?;
+            let wav;
+            let path = if let Some(opus) = self.opus {
+                drop(self.audio);
+                opus.into_path()
+            } else {
+                wav = runtime::blocking(move || file("wav", |out| encode(self.audio, out))).await?;
+                wav.to_path_buf()
+            };
             let _guard = token.clone().drop_guard();
-            let path = audio.to_path_buf();
             if let Some(provider) = PostRecordingRefineProvider::from_config(&config) {
                 let model = provider.target_model_name(&config);
                 let (text, resolved) = provider.refine_file(config, &path).await?;
@@ -286,6 +312,7 @@ impl Request {
             route: _,
             id,
             audio,
+            opus,
             realtime,
             cancel,
         } = self;
@@ -293,6 +320,13 @@ impl Request {
         let timeout =
             file_request::file_asr_timeout(AsrProviderType::Qwen, Some(duration_ms as u64));
         let task = async {
+            if let Some(opus) = opus {
+                drop(audio);
+                let data = tokio::fs::read(opus.into_path())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                return transcribe(&config, "recording.ogg", "audio/ogg", &data).await;
+            }
             let data = runtime::blocking(move || {
                 let mut bytes = Vec::new();
                 bytes
@@ -349,6 +383,16 @@ impl Request {
             },
         ))
     }
+}
+
+#[test]
+fn mimo_and_realtime_final_passes_keep_the_original_pcm_source() {
+    use super::{AsrPipelineMode, Engine, Route};
+    assert!(!Route::Provider(Engine::Mimo, AsrPipelineMode::Batch).uploads_opus());
+    for &engine in Engine::ALL {
+        assert!(!Route::Provider(engine, AsrPipelineMode::RealtimeWithFinalPass).uploads_opus());
+    }
+    assert!(!Route::Qwen(Mode::Refine).uploads_opus());
 }
 
 #[test]

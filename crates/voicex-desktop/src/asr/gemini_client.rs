@@ -1,6 +1,7 @@
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use reqwest::{
     Method, RequestBuilder,
     header::{HeaderMap, HeaderValue},
@@ -14,6 +15,8 @@ use super::{AsrConfig, AsrError, models::gemini_transcription};
 const GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com";
 const FILE_STATE_ACTIVE: &str = "ACTIVE";
 const FILE_STATE_PROCESSING: &str = "PROCESSING";
+// https://ai.google.dev/gemini-api/docs/file-input-methods#inline-data
+const INLINE_REQUEST_BYTES: usize = 100_000_000;
 pub(super) const GENERAL_MODEL_MAX_HOTWORDS: usize = 100;
 
 pub(crate) fn transcription_languages(language: &str) -> Vec<&str> {
@@ -39,7 +42,7 @@ pub(super) fn cleaned_vocabulary(hotwords: &[String], limit: usize) -> Vec<Strin
 
 fn build_transcribe_request(
     config: &AsrConfig,
-    uri: &str,
+    uri: Option<&str>,
     mime: &str,
     max_hotwords: usize,
 ) -> Value {
@@ -52,14 +55,31 @@ fn build_transcribe_request(
     if !vocabulary.is_empty() {
         transcription["custom_vocabulary"] = json!(vocabulary);
     }
+    let audio = match uri {
+        Some(uri) => json!({"type": "audio", "mime_type": mime, "uri": uri}),
+        None => json!({"type": "audio", "mime_type": mime, "data": ""}),
+    };
     json!({
         "model": config.gemini_model.trim(),
         "store": false,
-        "input": [{"type": "audio", "uri": uri, "mime_type": mime}],
+        "input": [audio],
         "generation_config": {
             "transcription_config": transcription
         }
     })
+}
+
+fn inline_request(config: &AsrConfig, mime: &str, audio_bytes: usize) -> Option<Value> {
+    let model = config.gemini_model.trim();
+    if !config.is_batch() || model != "gemini-transcribe-1" {
+        return None;
+    }
+    let spec = gemini_transcription("gemini", model)?;
+    let body = build_transcribe_request(config, None, mime, spec.max_hotwords);
+    // Base64 needs no JSON escaping. Measure the empty data field and all
+    // metadata (including vocabulary) before allocating an encoded recording.
+    let encoded = base64::encoded_len(audio_bytes, true)?;
+    (body.to_string().len().checked_add(encoded)? <= INLINE_REQUEST_BYTES).then_some(body)
 }
 
 fn build_generate_content_request(
@@ -253,10 +273,13 @@ impl GeminiTranscriptionClient {
             ));
         }
 
-        let upload = prepare_upload(path)?;
+        let started = Instant::now();
+        let upload = prepare_upload(path, self.config.pipeline_mode())?;
+        let model = self.config.gemini_model.trim();
+        let inline = inline_request(&self.config, upload.mime_type, upload.bytes.len());
         log::info!(
-            "Starting Gemini transcription (model={}, language={}, bytes={}, mime={})",
-            self.config.gemini_model,
+            "Starting Gemini transcription (model={model}, transport={}, language={}, bytes={}, mime={}, ogg_opus={})",
+            if inline.is_some() { "inline" } else { "files" },
             if self.config.gemini_language.trim().is_empty() {
                 "auto"
             } else {
@@ -264,22 +287,58 @@ impl GeminiTranscriptionClient {
             },
             upload.bytes.len(),
             upload.mime_type,
+            super::audio_upload::is_ogg_opus(&upload.bytes),
         );
 
+        if let Some(mut body) = inline {
+            body["input"][0]["data"] = Value::String(STANDARD.encode(upload.bytes));
+            let result = self.transcribe_interaction(body).await;
+            log::info!(
+                "Gemini transcription finished (model={model}, transport=inline, ok={}, total_ms={})",
+                result.is_ok(),
+                started.elapsed().as_millis()
+            );
+            return result;
+        }
+
         let mut file = self.upload_file(upload).await?;
+        let uploaded = Instant::now();
         let delete = self.api_request(Method::DELETE, &format!("/v1beta/{}", file.name))?;
-        with_upload_cleanup(delete, async {
+        let mut ready = uploaded;
+        let mut finished = uploaded;
+        let result = with_upload_cleanup(delete, async {
             if matches!(file.state.as_deref(), Some(FILE_STATE_PROCESSING)) {
-                file = self.wait_until_active(file).await?;
+                let active = self.wait_until_active(file).await;
+                ready = Instant::now();
+                finished = ready;
+                file = active?;
             }
-            if let Some(transcription) = gemini_transcription("gemini", &self.config.gemini_model) {
-                self.transcribe_interaction(&file, transcription.max_hotwords)
-                    .await
+            let result = if let Some(spec) = gemini_transcription("gemini", model) {
+                let body = build_transcribe_request(
+                    &self.config,
+                    Some(&file.uri),
+                    &file.mime_type,
+                    spec.max_hotwords,
+                );
+                self.transcribe_interaction(body).await
             } else {
                 self.generate_transcript(&file).await
-            }
+            };
+            finished = Instant::now();
+            result
         })
-        .await
+        .await;
+        let end = Instant::now();
+        log::info!(
+            "Gemini transcription finished (model={model}, transport=files, ok={}, upload_ms={}, processing_ms={}, transcription_ms={}, cleanup_ms={}, total_ms={})",
+            result.is_ok(),
+            (uploaded - started).as_millis(),
+            (ready - uploaded).as_millis(),
+            (finished - ready).as_millis(),
+            (end - finished).as_millis(),
+            (end - started).as_millis(),
+        );
+        result
     }
 
     async fn upload_file(&self, upload: PreparedUpload) -> Result<GeminiFile, AsrError> {
@@ -331,21 +390,13 @@ impl GeminiTranscriptionClient {
         ))
     }
 
-    async fn transcribe_interaction(
-        &self,
-        file: &GeminiFile,
-        max_hotwords: usize,
-    ) -> Result<String, AsrError> {
+    async fn transcribe_interaction(&self, body: Value) -> Result<String, AsrError> {
         let request = self
             .api_request(Method::POST, "/v1beta/interactions")?
             .header("Api-Revision", "2026-05-20")
             .timeout(Duration::from_secs(120))
-            .json(&build_transcribe_request(
-                &self.config,
-                &file.uri,
-                &file.mime_type,
-                max_hotwords,
-            ));
+            .json(&body);
+        drop(body);
         let (_, body) = send(request, "transcription").await?;
         parse_transcribe_response(body.as_ref())
     }
@@ -440,11 +491,12 @@ fn json_error(stage: &str, error: serde_json::Error) -> AsrError {
     ))
 }
 
-fn prepare_upload(path: &Path) -> Result<PreparedUpload, AsrError> {
+fn prepare_upload(path: &Path, mode: super::AsrPipelineMode) -> Result<PreparedUpload, AsrError> {
     let filename = audio_filename(path, "audio.wav");
     let ext = extension(path);
 
-    if matches!(ext.as_deref(), Some("opus" | "ogg")) {
+    // Live final passes retain their existing PCM conversion.
+    if !mode.is_batch() && matches!(ext.as_deref(), Some("opus" | "ogg")) {
         let pcm = crate::asr::ogg_decoder::decode_ogg_opus_to_pcm16k(path)
             .map_err(AsrError::ProtocolError)?;
         return Ok(PreparedUpload {
@@ -457,7 +509,11 @@ fn prepare_upload(path: &Path) -> Result<PreparedUpload, AsrError> {
     let bytes = std::fs::read(path)
         .map_err(|e| AsrError::ConnectionFailed(format!("Failed to read audio file: {}", e)))?;
     Ok(PreparedUpload {
-        display_name: filename.to_string(),
+        display_name: if ext.as_deref() == Some("opus") {
+            replace_extension(filename, "ogg")
+        } else {
+            filename.to_owned()
+        },
         mime_type: common_mime_type(ext.as_deref()),
         bytes,
     })
@@ -609,6 +665,47 @@ fn http_error(stage: &str, status: u16, body: &[u8]) -> AsrError {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_batch_transcribe_one_inlines_audio_that_fits_with_vocabulary() {
+        use crate::asr::AsrProviderType;
+        let mut config = AsrConfig {
+            provider_type: AsrProviderType::Gemini,
+            gemini_model: "gemini-transcribe-1".into(),
+            ..Default::default()
+        };
+        let body = inline_request(&config, "audio/ogg", 1).unwrap();
+        assert_eq!(
+            body["input"][0],
+            json!({"type":"audio","mime_type":"audio/ogg","data":""})
+        );
+        let max = (INLINE_REQUEST_BYTES - body.to_string().len()) / 4 * 3;
+        assert!(inline_request(&config, "audio/ogg", max).is_some());
+        assert!(inline_request(&config, "audio/ogg", max + 1).is_none());
+        config.hotwords = vec![r#"VoiceX "听写""#.into()];
+        assert!(inline_request(&config, "audio/ogg", max).is_none());
+        assert!(inline_request(&config, "audio/wav", 1024).is_some());
+        config.provider_type = AsrProviderType::GeminiLive;
+        assert!(inline_request(&config, "audio/wav", 1024).is_none());
+        config.provider_type = AsrProviderType::Gemini;
+        config.gemini_model = "gemini-3.5-transcribe".into();
+        assert!(inline_request(&config, "audio/ogg", 1024).is_none());
+    }
+
+    #[test]
+    fn batch_upload_keeps_ogg_bytes_and_live_refinement_keeps_wav() {
+        use crate::asr::{AsrPipelineMode, file_stream::PROBE_AUDIO};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recording.opus");
+        std::fs::write(&path, PROBE_AUDIO).unwrap();
+        let batch = prepare_upload(&path, AsrPipelineMode::Batch).unwrap();
+        assert_eq!(batch.display_name, "recording.ogg");
+        assert_eq!(batch.mime_type, "audio/ogg");
+        assert_eq!(batch.bytes, PROBE_AUDIO);
+        let live = prepare_upload(&path, AsrPipelineMode::RealtimeWithFinalPass).unwrap();
+        assert_eq!(live.mime_type, "audio/wav");
+        assert!(live.bytes.starts_with(b"RIFF"));
+    }
+
     #[cfg(feature = "integration-tests")]
     #[tokio::test]
     async fn cancelling_after_upload_still_deletes_the_remote_file() {
@@ -684,7 +781,7 @@ mod tests {
         settings.asr_provider_type = "gemini".into();
         settings.dictionary_text = "NeverSpokenBrand".into();
         let config = AsrConfig::from(&settings);
-        let request = build_transcribe_request(&config, "files/test", "audio/wav", 100);
+        let request = build_transcribe_request(&config, Some("files/test"), "audio/wav", 100);
         assert!(
             request["generation_config"]["transcription_config"]
                 .get("custom_vocabulary")
@@ -770,9 +867,10 @@ mod tests {
         let limit = gemini_transcription("gemini", &config.gemini_model)
             .unwrap()
             .max_hotwords;
-        let request = build_transcribe_request(&config, "files/test", "audio/ogg", limit);
+        let request = build_transcribe_request(&config, Some("files/test"), "audio/ogg", limit);
         assert_eq!(request["store"], false);
         assert_eq!(request["input"][0]["uri"], "files/test");
+        assert!(request["input"][0].get("data").is_none());
         assert_eq!(
             request["generation_config"]["transcription_config"]["language_codes"],
             json!(["cmn-Hans-CN", "en-US"])
@@ -788,7 +886,7 @@ mod tests {
         ] {
             config.gemini_model = model.into();
             let limit = gemini_transcription("gemini", model).unwrap().max_hotwords;
-            let request = build_transcribe_request(&config, "files/test", "audio/ogg", limit);
+            let request = build_transcribe_request(&config, Some("files/test"), "audio/ogg", limit);
             let terms = request["generation_config"]["transcription_config"]["custom_vocabulary"]
                 .as_array()
                 .unwrap();

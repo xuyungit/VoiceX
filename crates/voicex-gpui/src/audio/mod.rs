@@ -292,9 +292,7 @@ fn record<S>(
                 Input::Xrun => notices += 1,
             }
         }
-        if let Some(clip) = archive {
-            clip.finish();
-        }
+        let opus = archive.and_then(archive::Writer::finish);
         if matches!(command, Command::SaveFailed(_)) {
             return Ok(command);
         }
@@ -303,7 +301,7 @@ fn record<S>(
         }
         match audio {
             Capture::Local(audio) => bus
-                .try_send(Event::Captured(id, audio))
+                .try_send(Event::Captured(id, audio, opus))
                 .map_err(|_| anyhow::anyhow!("{}", tr("会话已退出")))?,
             Capture::Online(feed) => feed.finish(id, bus)?,
         }
@@ -536,7 +534,8 @@ mod tests {
             Command::Quit,
         ] {
             let dir = tempfile::tempdir().unwrap();
-            let (request, pending) = archive::pair(dir.path().canonicalize().unwrap());
+            let (mut request, pending) = archive::pair(dir.path().canonicalize().unwrap());
+            request.share_for_batch = true;
             let (tx, rx) = crossbeam_channel::unbounded();
             let (bus, events) = async_channel::unbounded();
             tx.send(Command::SaveFailed(1)).unwrap();
@@ -557,7 +556,13 @@ mod tests {
             )
             .unwrap();
             if matches!(result, Command::Finish(_)) {
-                assert!(matches!(events.try_recv(), Ok(Event::Captured(2, _))));
+                let Event::Captured(2, audio, Some(opus)) = events.try_recv().unwrap() else {
+                    panic!("missing sealed upload")
+                };
+                // Includes the 10 ms callback emitted when the stream was dropped.
+                let pcm = crate::ogg_decoder::decode_ogg_opus_to_pcm16k(&opus.into_path()).unwrap();
+                assert_eq!(pcm.len(), 480 * 2);
+                assert_eq!(audio.pcm16().1.len(), 480);
                 drop(pending); // cancelled while waiting for recognition
             } else if matches!(result, Command::SaveFailed(_)) {
                 let mut row = HistoryRecord::failed_asr(
@@ -603,7 +608,7 @@ mod tests {
             &bus,
         )
         .unwrap();
-        let Event::Captured(2, audio) = events.try_recv().unwrap() else {
+        let Event::Captured(2, audio, _) = events.try_recv().unwrap() else {
             panic!()
         };
         assert_eq!(audio.duration_ms(), 30);
@@ -772,7 +777,7 @@ mod tests {
             panic!("expected a cue")
         };
         assert!(cue.is_cancelled());
-        assert!(matches!(events.try_recv(), Ok(Event::Captured(5, _))));
+        assert!(matches!(events.try_recv(), Ok(Event::Captured(5, _, _))));
         assert!(events.is_empty());
     }
 
@@ -801,7 +806,7 @@ mod tests {
         assert!(matches!(command, Command::Finish(3)));
         assert!(matches!(events.try_recv(), Ok(Event::Countdown(3, 1))));
         assert!(matches!(events.try_recv(), Ok(Event::Ready(3, None))));
-        let Event::Captured(3, audio) = events.try_recv().unwrap() else {
+        let Event::Captured(3, audio, _) = events.try_recv().unwrap() else {
             panic!()
         };
         assert_eq!(audio.duration_ms(), 1000);
@@ -833,7 +838,7 @@ mod tests {
         assert!(matches!(events.try_recv(), Ok(Event::Countdown(4, 1))));
         assert!(matches!(events.try_recv(), Ok(Event::Ready(4, None))));
         assert!(
-            matches!(events.try_recv(), Ok(Event::Captured(4, audio)) if audio.duration_ms() == 30)
+            matches!(events.try_recv(), Ok(Event::Captured(4, audio, _)) if audio.duration_ms() == 30)
         );
         assert!(events.is_empty());
     }

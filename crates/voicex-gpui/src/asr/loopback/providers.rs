@@ -69,7 +69,7 @@ async fn openai_live_pcm_and_final_pass_use_the_selected_profile() {
         assert!(matches!(events.recv().await,Ok(Event::Transcript(51,e)) if e.is_final));
         let Event::StreamDone(51,text,_)=events.recv().await.unwrap() else{panic!()};
         assert_eq!(text,"初稿");
-        batch::Request{id:51,route,audio,realtime:Some(text),cancel:Default::default()}.start(bus,Some(&s),None);
+        batch::Request{id:51,route,audio, opus: None,realtime:Some(text),cancel:Default::default()}.start(bus,Some(&s),None);
         let (peer,h,body)=request(&listener).await;
         assert!(h.starts_with("post /v1/audio/transcriptions "));
         assert!(h.contains("authorization: bearer only-asr"));
@@ -102,20 +102,37 @@ async fn sample_uses_ogg_without_private_context_and_rejected_capture_can_retry(
         let route = Preferences::from(&s).route;
         for (id, code) in [(1, 403), (2, 200)] {
             let mut audio = Audio::new(16000).unwrap();
-            audio.append(&[42; 1600]).unwrap();
+            audio.append(&[42; 1601]).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let (opus, pending) = archived_audio(dir.path(), route, &audio);
             batch::Request {
                 id,
                 route,
                 audio,
+                opus: if id == 1 { opus } else { None },
                 realtime: None,
                 cancel: Default::default(),
             }
             .start(bus.clone(), Some(&s), None);
             let (peer, _, body) = request(&listener).await;
-            assert!(body.windows(4).any(|w| w == b"RIFF"));
+            if id == 1 {
+                assert!(String::from_utf8_lossy(&body).contains("audio/ogg"));
+            } else {
+                assert!(body.windows(4).any(|w| w == b"RIFF"));
+            }
             reply(peer, code, json!({"text":"听写"})).await;
             match rx.recv().await.unwrap() {
-                Event::Failed(1, _) if id == 1 => {}
+                Event::Failed(1, _) if id == 1 => {
+                    let mut row = voicex_core::storage::HistoryRecord::failed_asr(
+                        String::new(),
+                        "assistant_raw",
+                        None,
+                        "rejected".into(),
+                    );
+                    pending.attach(&mut row).unwrap();
+                    let saved = std::fs::read(row.audio_path.unwrap()).unwrap();
+                    assert!(body.windows(saved.len()).any(|w| w == saved));
+                }
                 Event::BatchDone(2, t) if id == 2 => assert_eq!(t.text, "听写"),
                 _ => panic!("unexpected response"),
             }

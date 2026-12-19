@@ -46,7 +46,18 @@ struct Clip {
     duration_ms: i64,
 }
 
+/// Only published after the final real packet, padding and EOS have been written.
+/// Pending owns the temporary file until the session saves or cancels it.
+pub struct SealedOpus(PathBuf);
+
+impl SealedOpus {
+    pub fn into_path(self) -> PathBuf {
+        self.0
+    }
+}
+
 pub struct Request {
+    pub share_for_batch: bool,
     dir: PathBuf,
     send: Sender<Result<Clip>>,
 }
@@ -54,11 +65,18 @@ pub struct Pending(Receiver<Result<Clip>>);
 
 pub fn pair(dir: PathBuf) -> (Request, Pending) {
     let (send, receive) = bounded(1);
-    (Request { dir, send }, Pending(receive))
+    (
+        Request {
+            dir,
+            send,
+            share_for_batch: false,
+        },
+        Pending(receive),
+    )
 }
 
 pub struct Writer {
-    send: Sender<Result<Clip>>,
+    request: Request,
     sink: Result<(OggOpusSink, TempPath)>,
     frames: u64,
     rate: u32,
@@ -70,14 +88,18 @@ impl Request {
             directory(&self.dir)?;
             let (file, temp) = tempfile::Builder::new()
                 .prefix(".capture-")
-                .suffix(".part")
+                .suffix(if self.share_for_batch {
+                    ".ogg"
+                } else {
+                    ".part"
+                })
                 .tempfile_in(&self.dir)?
                 .into_parts();
             let sink = OggOpusSink::new(&self.dir, rate, |_| Ok(file))?;
             Ok((sink, temp))
         })();
         Writer {
-            send: self.send,
+            request: self,
             sink,
             frames: 0,
             rate,
@@ -96,9 +118,9 @@ impl Writer {
         }
     }
 
-    pub fn finish(self) {
+    pub fn finish(self) -> Option<SealedOpus> {
         if self.frames == 0 {
-            return;
+            return None;
         }
         let result = self.sink.and_then(|(sink, temp)| {
             let (path, _) = sink.finish()?;
@@ -108,7 +130,19 @@ impl Writer {
                 duration_ms: (self.frames * 1000 / u64::from(self.rate)) as i64,
             })
         });
-        let _ = self.send.send(result);
+        let upload = if self.request.share_for_batch {
+            match &result {
+                Ok(clip) => Some(SealedOpus(clip.temp.to_path_buf())),
+                Err(e) => {
+                    log::warn!("Opus archive failed, using PCM for batch recognition: {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        self.request.send.send(result).ok()?;
+        upload
     }
 }
 
@@ -150,5 +184,35 @@ impl Pending {
             &crossbeam_channel::after(std::time::Duration::from_secs(1)),
         )?;
         Ok(())
+    }
+}
+
+#[test]
+fn sealed_opus_keeps_the_last_tone_at_and_between_frame_boundaries() {
+    use opusic_c::SampleRate;
+    let dir = tempfile::tempdir().unwrap();
+    for (rate, frames) in [(48_000, 19_200), (44_100, 17_777)] {
+        let (mut request, _pending) = pair(dir.path().canonicalize().unwrap());
+        request.share_for_batch = true;
+        let mut writer = request.start(rate);
+        let mut input = vec![0i16; frames];
+        for (i, x) in input[frames - 480..].iter_mut().enumerate() {
+            *x = (16_000. * (std::f32::consts::TAU * i as f32 / 48.).sin()) as i16;
+        }
+        for chunk in input.chunks(512) {
+            writer.append(chunk);
+        }
+        let file = std::fs::File::open(writer.finish().unwrap().into_path()).unwrap();
+        let pcm = crate::ogg_decoder::decode_ogg_opus(file, SampleRate::Hz48000, || false).unwrap();
+        assert_eq!(pcm.len() / 2, (frames * 48_000).div_ceil(rate as usize));
+        // Check the signal, not just a duration that could include silent padding.
+        assert!(
+            pcm.as_chunks::<2>()
+                .0
+                .iter()
+                .rev()
+                .take(120)
+                .any(|&b| i16::from_le_bytes(b).unsigned_abs() > 4000)
+        );
     }
 }

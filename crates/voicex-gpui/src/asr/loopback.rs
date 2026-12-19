@@ -356,6 +356,22 @@ async fn batch_server() -> (TcpListener, qwen_batch::QwenBatchConfig) {
     (listener, config)
 }
 
+fn archived_audio(
+    dir: &std::path::Path,
+    route: Route,
+    audio: &Audio,
+) -> (
+    Option<crate::audio::archive::SealedOpus>,
+    crate::audio::archive::Pending,
+) {
+    let (mut request, pending) = crate::audio::archive::pair(dir.canonicalize().unwrap());
+    request.share_for_batch = route.uploads_opus();
+    let (rate, samples) = audio.pcm16();
+    let mut writer = request.start(rate);
+    writer.append(samples);
+    (writer.finish(), pending)
+}
+
 async fn batch_request(
     audio: Audio,
     realtime: Option<&str>,
@@ -363,14 +379,19 @@ async fn batch_request(
     response: &str,
 ) -> (Event, Vec<u8>) {
     let (listener, config) = batch_server().await;
+    let route = Route::Qwen(if realtime.is_some() {
+        Mode::Refine
+    } else {
+        Mode::Batch
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let (opus, pending) = archived_audio(dir.path(), route, &audio);
+    let batch = realtime.is_none();
     let req = batch::Request {
-        route: Route::Qwen(if realtime.is_some() {
-            Mode::Refine
-        } else {
-            Mode::Batch
-        }),
+        route,
         id: 7,
         audio,
+        opus,
         realtime: realtime.map(str::to_owned),
         cancel: Default::default(),
     };
@@ -387,15 +408,24 @@ async fn batch_request(
         let uri = body["messages"][0]["content"][0]["input_audio"]["data"]
             .as_str()
             .unwrap();
-        let bytes = STANDARD
-            .decode(uri.strip_prefix("data:audio/wav;base64,").unwrap())
-            .unwrap();
+        let prefix = if batch {
+            "data:audio/ogg;base64,"
+        } else {
+            "data:audio/wav;base64,"
+        };
+        let bytes = STANDARD.decode(uri.strip_prefix(prefix).unwrap()).unwrap();
         http::reply(&mut peer, status, response);
         bytes
     })
     .await
     .unwrap();
-    (request.await.unwrap().unwrap(), bytes)
+    let event = request.await.unwrap().unwrap();
+    if batch {
+        let mut row = voicex_core::local_asr::dictation_record("test".into(), 100, "qwen".into());
+        pending.attach(&mut row).unwrap();
+        assert_eq!(bytes, std::fs::read(row.audio_path.unwrap()).unwrap());
+    }
+    (event, bytes)
 }
 
 #[tokio::test]
@@ -475,6 +505,7 @@ async fn escape_during_refine_aborts_http_without_delivering_realtime_text() {
                 route: Route::Qwen(Mode::Batch),
                 id: 1,
                 audio,
+                opus: None,
                 realtime: Some("实时稿".into()),
                 cancel: cancel.clone(),
             }
