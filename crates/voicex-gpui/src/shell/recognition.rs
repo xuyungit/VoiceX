@@ -24,6 +24,7 @@ pub(crate) struct Form {
     pub(super) save: super::autosave::Draft,
     service: Service,
     pub(super) switch_after_save: Option<AsrSwitch>,
+    selection_only: bool,
     volc: volcengine::Fields,
     other: Option<providers::Fields>,
     coli: coli::Detection,
@@ -142,6 +143,7 @@ impl Form {
             result: None,
             service,
             switch_after_save: None,
+            selection_only: false,
             other: providers::Fields::new(service, p, w, cx),
             volc: volcengine::Fields::new(&p.volc, w, cx),
             region: p.region,
@@ -184,6 +186,7 @@ impl Form {
         self.stop_preview();
     }
     pub(super) fn saved(&mut self, p: &Preferences, w: &mut Window, cx: &mut Context<Shell>) {
+        self.selection_only = false;
         match self.service {
             Service::Qwen => {
                 self.options.silence = p.options.silence;
@@ -225,6 +228,7 @@ impl Form {
         }
     }
     fn invalidate(&mut self) {
+        self.selection_only = false;
         self.pending = None;
         self.result = None;
     }
@@ -612,22 +616,28 @@ impl Shell {
     fn switch_asr(&mut self, target: AsrSwitch, w: &mut Window, cx: &mut Context<Self>) {
         self.flush_form(cx);
         if let Some(f) = &mut self.asr_form {
-            f.switch_after_save = (f.save.clean() || f.save.saving()).then_some(target);
+            f.switch_after_save = Some(target);
         }
         self.resume_asr_switch(w, cx);
     }
     pub(super) fn resume_asr_switch(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = &mut self.asr_form else { return };
-        if !f.save.clean() {
+        // Wait for edits, but a provider selection alone can be superseded.
+        // A rejected selection must never require a valid key just to leave.
+        if f.save.saving() && !f.selection_only {
             return;
         }
         let p = &self.inputs.settings.as_ref().unwrap().asr;
         match f.switch_after_save.take() {
             Some(AsrSwitch::Service(service)) if service != f.service => {
                 f.hide_keys(w, cx);
-                self.asr_form = Some(Form::new(p, service, w, cx));
+                *f = Form::new(p, service, w, cx);
             }
-            Some(AsrSwitch::Region(region)) if f.service == Service::Qwen && f.region != region => {
+            Some(AsrSwitch::Region(region))
+                if f.service == Service::Qwen
+                    && f.region != region
+                    && (f.save.clean() || f.selection_only) =>
+            {
                 f.key.reset(
                     p.has_key
                         && region == p.region
@@ -640,6 +650,7 @@ impl Shell {
             }
             _ => return,
         }
+        f.selection_only = true;
         self.commit_choice(cx);
     }
     pub(super) fn recognition_section(
