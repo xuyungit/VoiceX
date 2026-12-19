@@ -409,7 +409,9 @@ impl Shell {
                 || window.window_handle() != owner
                 || window.has_active_dialog(cx)
                 || e.context_stack.iter().any(|context| {
-                    context.contains("PopupMenu") || context.contains("PopoverContent")
+                    context.contains("PopupMenu")
+                        || context.contains("PopoverContent")
+                        || context.contains(dropdown::CHOICE_CONTEXT)
                 })
                 || s.browser.draft.is_some()
                 || s.browser.edits.deleting
@@ -556,7 +558,6 @@ impl Shell {
                 self.choice(
                     "record-type",
                     176.,
-                    gpui_kit::Anchor::TopRight,
                     saving,
                     TYPES
                         .into_iter()
@@ -580,7 +581,6 @@ impl Shell {
                 self.choice(
                     "record-app",
                     150.,
-                    gpui_kit::Anchor::TopRight,
                     saving,
                     options,
                     |key| Event::View(View::App(key)),
@@ -1367,6 +1367,26 @@ mod ui_tests {
         })
         .unwrap();
         (handle.into(), shell)
+    }
+
+    #[gpui_kit::test]
+    async fn resizing_closes_history_actions(cx: &mut TestAppContext) {
+        let (handle, _) = mount_history(cx);
+        cx.update_window(handle, |_, w, cx| {
+            w.simulate_mouse_move(w.find("more-test-0").bounds().center(), cx);
+            w.render_frame(cx);
+            w.click("more-test-0", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("popup-menu").is_some());
+        })
+        .unwrap();
+        cx.simulate_window_resize(handle, gpui_kit::size(px(840.), px(650.)));
+        cx.run_until_parked();
+        cx.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("popup-menu").is_none());
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

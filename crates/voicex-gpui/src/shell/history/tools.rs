@@ -37,7 +37,8 @@ impl Shell {
             .opacity(0.)
             .group_hover("history-row", |style| style.opacity(1.))
             .in_focus(|style| style.opacity(1.))
-            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |mut menu, _, _| {
+            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |mut menu, w, cx| {
+                dropdown::dismiss_commands_on_resize(w, cx);
                 for (label, enabled) in [
                     ("重新转录", audio),
                     ("翻译成英文…", text),

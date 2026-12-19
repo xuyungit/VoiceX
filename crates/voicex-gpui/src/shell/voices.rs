@@ -8,13 +8,14 @@ use crate::{
     tts::TtsVoice,
 };
 use gpui_kit::{
-    Entity, SharedString,
+    self as gpui, Entity, Focusable, SharedString, TestSupportExt,
+    base::{ElementExt, Popup, Selectable},
     component::{
-        IndexPath,
-        select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
+        IndexPath, ThemeStyled,
+        list::{List, ListDelegate, ListEvent, ListState},
     },
 };
-use std::{collections::HashMap, sync::LazyLock};
+use std::{collections::HashMap, rc::Rc, sync::LazyLock};
 
 type Names = (&'static str, &'static str, usize);
 struct Labels {
@@ -113,21 +114,6 @@ impl Choice {
         );
         item.order = (language_order, region_order);
         item
-    }
-}
-impl SelectItem for Choice {
-    type Value = String;
-    fn value(&self) -> &String {
-        &self.id
-    }
-    fn title(&self) -> SharedString {
-        self.label.clone()
-    }
-    fn render(&self, w: &mut Window, _: &mut App) -> impl IntoElement {
-        // Select already pads medium rows by 0.25 rem on each side vertically.
-        dropdown::label(self.label.clone())
-            .min_h(px(dropdown::ROW_HEIGHT) - w.rem_size() * 0.5)
-            .truncate()
     }
     fn matches(&self, query: &str) -> bool {
         query
@@ -229,13 +215,244 @@ fn options(
     }
 }
 
-type State = SelectState<SearchableVec<Choice>>;
 pub struct Pickers {
-    languages: Entity<State>,
-    normal: Entity<State>,
-    translated: Entity<State>,
+    languages: Entity<Picker>,
+    normal: Entity<Picker>,
+    translated: Entity<Picker>,
     current: String,
     pub warning: Option<String>,
+}
+
+struct Catalog {
+    items: Rc<[Choice]>,
+    matches: Vec<usize>,
+    selected: Option<usize>,
+}
+
+#[derive(IntoElement)]
+struct VoiceRow {
+    label: SharedString,
+    checked: bool,
+    active: bool,
+    index: IndexPath,
+    list: Entity<ListState<Catalog>>,
+}
+impl Selectable for VoiceRow {
+    fn selected(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+    fn is_selected(&self) -> bool {
+        self.active
+    }
+}
+impl gpui::RenderOnce for VoiceRow {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        let ix = self.index;
+        div()
+            .id(("voice-option", ix.row))
+            .test_support()
+            .aria_label(self.label.clone())
+            .aria_selected(self.checked)
+            .when(self.active, |d| d.aria_active_descendant())
+            .cursor_pointer()
+            .on_hover(w.listener_for(&self.list, move |list, over: &bool, w, cx| {
+                if *over && list.selected_index() != Some(ix) {
+                    list.set_selected_index(Some(ix), w, cx);
+                    cx.notify();
+                }
+            }))
+            .child(dropdown::option(
+                dropdown::label(self.label),
+                self.active,
+                self.checked,
+                cx,
+            ))
+    }
+}
+
+impl ListDelegate for Catalog {
+    type Item = VoiceRow;
+    fn items_count(&self, _: usize, _: &App) -> usize {
+        self.matches.len()
+    }
+    fn perform_search(
+        &mut self,
+        query: &str,
+        _: &mut Window,
+        cx: &mut Context<ListState<Self>>,
+    ) -> gpui::Task<()> {
+        self.matches = self
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, item)| item.matches(query).then_some(ix))
+            .collect();
+        cx.notify();
+        gpui::Task::ready(())
+    }
+    fn set_selected_index(
+        &mut self,
+        _: Option<IndexPath>,
+        _: &mut Window,
+        _: &mut Context<ListState<Self>>,
+    ) {
+    }
+    fn render_item(
+        &mut self,
+        index: IndexPath,
+        _: &mut Window,
+        cx: &mut Context<ListState<Self>>,
+    ) -> Option<VoiceRow> {
+        let ix = *self.matches.get(index.row)?;
+        Some(VoiceRow {
+            label: self.items[ix].label.clone(),
+            checked: self.selected == Some(ix),
+            active: false,
+            index,
+            list: cx.entity(),
+        })
+    }
+}
+
+struct Picker {
+    items: Rc<[Choice]>,
+    selected: Option<usize>,
+    trigger: gpui::FocusHandle,
+    bounds: gpui::Bounds<gpui::Pixels>,
+    open: Option<Open>,
+}
+struct Open {
+    list: Entity<ListState<Catalog>>,
+    _menu: dropdown::OpenMenu,
+    _blur: gpui::Subscription,
+}
+impl gpui::EventEmitter<String> for Picker {}
+impl Picker {
+    fn close(&mut self, cx: &mut Context<Self>) {
+        if self.open.take().is_some() {
+            cx.notify();
+        }
+    }
+    fn show(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let data = Catalog {
+            items: self.items.clone(),
+            matches: (0..self.items.len()).collect(),
+            selected: self.selected,
+        };
+        // Each opening starts with an unfiltered virtual list. Queue the reveal
+        // before its first layout, even if the previous search was cancelled.
+        let list = cx.new(|cx| {
+            let mut list = ListState::new(data, w, cx).searchable(true);
+            if let Some(ix) = self.selected.map(IndexPath::new) {
+                list.set_selected_index(Some(ix), w, cx);
+                list.scroll_to_item(ix, gpui::ScrollStrategy::Center, w, cx);
+            }
+            list
+        });
+        cx.subscribe_in(&list, w, |s, list, event: &ListEvent, w, cx| {
+            if let ListEvent::Confirm(ix) = event {
+                let data = list.read(cx).delegate();
+                let Some(&index) = data.matches.get(ix.row) else {
+                    return;
+                };
+                s.close(cx);
+                s.trigger.focus(w, cx);
+                if s.selected != Some(index) {
+                    cx.emit(s.items[index].id.clone());
+                }
+            }
+        })
+        .detach();
+        let focus = list.focus_handle(cx);
+        self.open = Some(Open {
+            _menu: dropdown::OpenMenu::new(w, cx, |s, w, cx| {
+                s.close(cx);
+                s.trigger.focus(w, cx);
+            }),
+            _blur: cx.on_blur(&focus, w, |s, _, cx| s.close(cx)),
+            list,
+        });
+        focus.focus(w, cx);
+        cx.notify();
+    }
+}
+
+#[derive(IntoElement)]
+struct Select {
+    state: Entity<Picker>,
+    id: &'static str,
+    label: &'static str,
+    placeholder: &'static str,
+    fallback: String,
+    locked: bool,
+}
+
+impl gpui::RenderOnce for Select {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = self.state;
+        if self.locked && state.read(cx).open.is_some() {
+            state.update(cx, |s, cx| s.close(cx));
+        }
+        let s = state.read(cx);
+        let current = s
+            .selected
+            .map(|ix| s.items[ix].label.clone())
+            .unwrap_or_else(|| self.fallback.into());
+        let trigger = dropdown::field(current.clone(), self.locked, &s.trigger, w, cx)
+            .when(!self.locked, |d| {
+                d.on_click(w.listener_for(&state, |s, _, w, cx| s.show(w, cx)))
+            })
+            .on_prepaint({
+                let state = state.clone();
+                move |bounds, _, cx| state.update(cx, |s, _| s.bounds = bounds)
+            });
+        let mut popup = Popup::new("voices", trigger)
+            .size_full()
+            .offset(px(dropdown::FIELD_GAP));
+        if let Some(open) = &s.open {
+            // List applies max_h to the items only. Reserve the medium input
+            // and its bottom border separately.
+            let header = w.rem_size() * 2. + px(1.);
+            let full_height = dropdown::list_height(s.items.len(), w) + header;
+            let (above, space) = dropdown::adjacent(s.bounds, w, full_height);
+            popup = popup
+                .when(above, |p| p.anchor(gpui::Anchor::BottomLeft))
+                .content(
+                    div()
+                        .id("voice-menu")
+                        .test_support()
+                        // Keep the search field still as the result set shrinks.
+                        .when(above, |d| d.h(full_height.min(space)))
+                        .w(s.bounds.size.width)
+                        .flex()
+                        .flex_col()
+                        .popover_style(cx)
+                        .occlude()
+                        .on_mouse_down_out(w.listener_for(&state, |s, event, w, cx| {
+                            dropdown::dismiss_trigger(event, s.bounds, &s.trigger, w, cx);
+                            s.close(cx);
+                        }))
+                        .child(
+                            List::new(&open.list)
+                                .search_placeholder(self.placeholder)
+                                .max_h(full_height.min(space) - header)
+                                .p(px(dropdown::INSET)),
+                        ),
+                );
+        }
+        gpui::base::Select::new(self.id)
+            .size_full()
+            .open(s.open.is_some())
+            .disabled(self.locked)
+            .focus_handle(&s.trigger)
+            .accessibility_label(self.label)
+            .accessibility_value(current)
+            .on_open_change(move |open, w, cx| {
+                state.update(cx, |s, cx| if open { s.show(w, cx) } else { s.close(cx) })
+            })
+            .child(popup)
+    }
 }
 #[derive(Clone, Copy)]
 enum Field {
@@ -247,35 +464,30 @@ fn picker(
     items: Vec<Choice>,
     selected: &str,
     field: Field,
-    w: &mut Window,
     cx: &mut Context<Shell>,
-) -> Entity<State> {
-    let index = items
-        .iter()
-        .position(|item| item.id == selected)
-        .map(IndexPath::new);
-    let state =
-        cx.new(|cx| SelectState::new(SearchableVec::from(items), index, w, cx).searchable(true));
-    cx.subscribe_in(
-        &state,
-        w,
-        move |s, _, event: &SelectEvent<SearchableVec<Choice>>, _, cx| {
-            let SelectEvent::Confirm(Some(id)) = event else {
+) -> Entity<Picker> {
+    let selected = items.iter().position(|item| item.id == selected);
+    let state = cx.new(|cx| Picker {
+        items: items.into(),
+        selected,
+        trigger: cx.focus_handle(),
+        bounds: Default::default(),
+        open: None,
+    });
+    cx.observe(&state, |_, _, cx| cx.notify()).detach();
+    cx.subscribe(&state, move |s, _, id: &String, cx| {
+        let edit = match field {
+            Field::Language => {
+                s.inputs.voice_language = id.clone();
+                s.voice_pickers = None;
+                cx.notify();
                 return;
-            };
-            let edit = match field {
-                Field::Language => {
-                    s.inputs.voice_language = id.clone();
-                    s.voice_pickers = None;
-                    cx.notify();
-                    return;
-                }
-                Field::Voice(engine) => Edit::Voice(engine, id.clone()),
-                Field::Translation => Edit::TranslateVoice(id.clone()),
-            };
-            let _ = s.bus.try_send(Event::Inputs(Action::Save(edit)));
-        },
-    )
+            }
+            Field::Voice(engine) => Edit::Voice(engine, id.clone()),
+            Field::Translation => Edit::TranslateVoice(id.clone()),
+        };
+        let _ = s.bus.try_send(Event::Inputs(Action::Save(edit)));
+    })
     .detach();
     state
 }
@@ -285,7 +497,6 @@ impl Pickers {
         read: &Preferences,
         voices: &[TtsVoice],
         filter: &str,
-        w: &mut Window,
         cx: &mut Context<Shell>,
     ) -> Self {
         let id = read.plan.request.voice.as_deref().unwrap_or_default();
@@ -306,48 +517,44 @@ impl Pickers {
             .map(|v| Choice::voice(v, engine == Engine::Edge).label.to_string())
             .unwrap_or_else(|| id.to_string());
         Self {
-            languages: picker(opts.languages, filter, Field::Language, w, cx),
-            normal: picker(opts.normal, id, Field::Voice(engine), w, cx),
-            translated: picker(opts.translated, translated, Field::Translation, w, cx),
+            languages: picker(opts.languages, filter, Field::Language, cx),
+            normal: picker(opts.normal, id, Field::Voice(engine), cx),
+            translated: picker(opts.translated, translated, Field::Translation, cx),
             current,
             warning: opts.warning,
         }
     }
-    pub fn language(&self, locked: bool) -> impl IntoElement + use<> {
-        div().w(px(inputs::FIELD_WIDTH)).h(px(28.)).child(
-            Select::new(&self.languages)
-                .h(px(28.))
-                .menu_max_h(px(dropdown::MAX_HEIGHT))
-                .text_size(px(inputs::FONT))
-                .font_weight(inputs::BODY_WEIGHT)
-                .id("voice-language")
-                .disabled(locked)
-                .search_placeholder(tr("搜索语言"))
-                .accessibility_label(tr("音色语言")),
-        )
+    pub fn language(&self, locked: bool, cx: &App) -> impl IntoElement + use<> {
+        dropdown::frame(cx, inputs::FIELD_WIDTH, locked).child(Select {
+            state: self.languages.clone(),
+            id: "voice-language",
+            label: tr("音色语言"),
+            placeholder: tr("搜索语言"),
+            fallback: tr("全部语言").into(),
+            locked,
+        })
     }
-    pub fn voice(&self, translate: bool, locked: bool) -> impl IntoElement + use<> {
+    pub fn voice(&self, translate: bool, locked: bool, cx: &App) -> impl IntoElement + use<> {
         let (state, id, label) = if translate {
             (&self.translated, "translated-voice", tr("翻译朗读音色"))
         } else {
             (&self.normal, "reading-voice", tr("音色"))
         };
-        div().flex_1().min_w_0().h(px(28.)).child(
-            Select::new(state)
-                .h(px(28.))
-                .menu_max_h(px(dropdown::MAX_HEIGHT))
-                .text_size(px(inputs::FONT))
-                .font_weight(inputs::BODY_WEIGHT)
-                .id(id)
-                .disabled(locked)
-                .search_placeholder(tr("搜索语言、音色名称或 ID"))
-                .placeholder(if self.current.is_empty() {
+        dropdown::frame(cx, inputs::FIELD_WIDTH, locked)
+            .flex_1()
+            .min_w_0()
+            .child(Select {
+                state: state.clone(),
+                id,
+                label,
+                locked,
+                placeholder: tr("搜索语言、音色名称或 ID"),
+                fallback: if self.current.is_empty() {
                     tr("选择音色").to_owned()
                 } else {
                     self.current.clone()
-                })
-                .accessibility_label(label),
-        )
+                },
+            })
     }
 }
 
@@ -389,7 +596,7 @@ mod tests {
             .iter()
             .find(|v| v.matches("中文 XIAOXIAOneural"))
             .unwrap();
-        assert!(!x.title().contains("Microsoft") && !x.matches("中文 en-US"));
+        assert!(!x.label.contains("Microsoft") && !x.matches("中文 en-US"));
         assert_eq!(o.translated.len(), 3);
         assert!(o.warning.is_some());
     }

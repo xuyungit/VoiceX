@@ -16,10 +16,10 @@ use voicex_core::{
     settings::OpenAiServiceTier,
 };
 
-#[derive(Clone, Copy, Default)]
-struct ModelAnchor {
-    bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+struct ModelMenu {
+    _open: dropdown::OpenMenu,
     above: bool,
+    items_height: gpui_kit::Pixels,
 }
 
 struct Fields {
@@ -32,10 +32,10 @@ struct Fields {
     search: Entity<InputState>,
     restore: bool,
     models: Vec<String>,
-    expanded: bool,
+    menu: Option<ModelMenu>,
     cursor: usize,
     scroll: ScrollHandle,
-    model_anchor: std::rc::Rc<std::cell::Cell<ModelAnchor>>,
+    model_anchor: std::rc::Rc<std::cell::Cell<gpui_kit::Bounds<gpui_kit::Pixels>>>,
     pending: Option<(Operation, Task<()>)>,
     feedback: Option<Result<String, String>>,
     report: Option<probe::ResultView>,
@@ -120,12 +120,12 @@ impl Fields {
                 return;
             };
             let f = &mut form.fields;
-            if *input != f.search || !f.expanded {
+            if *input != f.search || f.menu.is_none() {
                 return;
             }
             match e {
                 InputEvent::Change => f.highlight(0),
-                InputEvent::Blur => f.expanded = false,
+                InputEvent::Blur => f.menu = None,
                 _ => return,
             }
             cx.notify();
@@ -145,7 +145,7 @@ impl Fields {
             endpoint,
             restore: true,
             models: vec![],
-            expanded: false,
+            menu: None,
             cursor: 0,
             scroll: ScrollHandle::new(),
             model_anchor: Default::default(),
@@ -160,13 +160,25 @@ impl Fields {
     }
     fn open_models(&mut self, w: &mut Window, cx: &mut Context<Shell>) {
         let current = self.model.read(cx).value();
+        self.scroll = ScrollHandle::new();
         self.highlight(
             self.models
                 .iter()
                 .position(|name| name == current.as_str())
                 .unwrap_or(0),
         );
-        self.expanded = true;
+        let height = dropdown::list_height(self.models.len(), w);
+        let (above, space) = dropdown::adjacent(self.model_anchor.get(), w, height);
+        self.menu = Some(ModelMenu {
+            _open: dropdown::OpenMenu::new(w, cx, |s, _, cx| {
+                if let Some(form) = &mut s.polish_form {
+                    form.fields.menu = None;
+                    cx.notify();
+                }
+            }),
+            above,
+            items_height: height.min(space) - px(2. * dropdown::INSET),
+        });
         self.search.update(cx, |input, cx| {
             input.set_value("", w, cx);
             input.set_placeholder(
@@ -197,7 +209,7 @@ impl Fields {
         if catalog {
             self.restore = true;
             self.models.clear();
-            self.expanded = false;
+            self.menu = None;
         }
     }
     fn config(&self, cx: &App) -> LLMConfig {
@@ -426,7 +438,7 @@ impl Shell {
             return;
         };
         let f = &mut form.fields;
-        f.expanded = false;
+        f.menu = None;
         cx.notify();
         if f.model.read(cx).value().as_str() != id {
             f.model.update(cx, |m, cx| m.set_value(id, w, cx));
@@ -435,13 +447,14 @@ impl Shell {
         }
     }
 
-    fn model_options(&self, f: &Fields, cx: &mut Context<Self>) -> Div {
+    fn model_options(&self, f: &Fields, menu: &ModelMenu, cx: &mut Context<Self>) -> Div {
         let current = f.model.read(cx).value();
         let mut items = div()
             .id("model-options-scroll")
+            .role(gpui_kit::Role::ListBox)
             .flex()
             .flex_col()
-            .max_h(px(dropdown::ITEMS_HEIGHT))
+            .max_h(menu.items_height)
             .overflow_y_scroll()
             .track_scroll(&f.scroll);
         let mut empty = true;
@@ -452,29 +465,27 @@ impl Shell {
                 div()
                     .id(("model-id", i))
                     .test_support()
-                    .flex()
-                    .items_center()
+                    .role(gpui_kit::Role::ListBoxOption)
+                    .aria_label(id.clone())
+                    .aria_selected(current.as_str() == name)
+                    .when(i == f.cursor, |d| d.aria_active_descendant())
                     .flex_shrink_0()
-                    .px(px(8.))
-                    .gap_1()
-                    .rounded(px(5.))
                     .cursor_pointer()
-                    .when(i == f.cursor, |d| d.bg(cx.theme().primary.opacity(0.1)))
-                    .hover(|style| style.bg(cx.theme().accent))
-                    .child(
-                        dropdown::label(id.clone())
-                            .flex_1()
-                            .flex_col()
-                            .items_start()
-                            .justify_center()
-                            .overflow_hidden()
-                            .whitespace_normal()
-                            .py(px(5.)),
-                    )
-                    .when(current.as_str() == name, |d| {
-                        d.text_color(cx.theme().primary)
-                            .child(Icon::new(gpui_kit::component::IconName::Check).small())
-                    })
+                    .child(dropdown::option(
+                        dropdown::label(id.clone()),
+                        i == f.cursor,
+                        current.as_str() == name,
+                        cx,
+                    ))
+                    .on_hover(cx.listener(move |s, over: &bool, _, cx| {
+                        if *over
+                            && let Some(form) = &mut s.polish_form
+                            && form.fields.cursor != i
+                        {
+                            form.fields.cursor = i;
+                            cx.notify();
+                        }
+                    }))
                     .on_click(
                         cx.listener(move |s, _, w, cx| s.choose_model(id.to_string(), w, cx)),
                     ),
@@ -486,13 +497,13 @@ impl Shell {
         div()
             .w(px(inputs::FIELD_WIDTH))
             .popover_style(cx)
-            .p_1()
+            .p(px(dropdown::INSET))
             .on_mouse_down(gpui_kit::MouseButton::Left, |_, w, _| w.prevent_default())
             .on_mouse_down_out(cx.listener(|s, e: &gpui_kit::MouseDownEvent, _, cx| {
                 if let Some(form) = &mut s.polish_form
-                    && !form.fields.model_anchor.get().bounds.contains(&e.position)
+                    && !form.fields.model_anchor.get().contains(&e.position)
                 {
-                    form.fields.expanded = false;
+                    form.fields.menu = None;
                     cx.notify();
                 }
             }))
@@ -505,11 +516,11 @@ impl Shell {
             return;
         };
         let f = &mut form.fields;
-        if !f.expanded || f.search.read(cx).is_composing() {
+        if f.menu.is_none() || f.search.read(cx).is_composing() {
             return;
         }
         match e.keystroke.key.as_str() {
-            "escape" => f.expanded = false,
+            "escape" => f.menu = None,
             "up" => f.highlight(f.cursor.saturating_sub(1)),
             "down" => f.highlight((f.cursor + 1).min(f.matches(cx).count().saturating_sub(1))),
             "enter" => {
@@ -835,7 +846,7 @@ impl Shell {
             group = group.child(hint(cx, tr("地址已更改，原密钥不会沿用。请重新填写。")).pb_2());
         }
         let models = dropdown::arrow_button("show-models", cx)
-            .accessibility_label(if f.expanded {
+            .accessibility_label(if f.menu.is_some() {
                 tr("收起模型列表")
             } else {
                 tr("选择模型")
@@ -847,8 +858,8 @@ impl Shell {
                     let fields = &mut form.fields;
                     if fields.models.is_empty() {
                         fields.load(Operation::Models, false, &s.bus, w, cx);
-                    } else if fields.expanded {
-                        fields.expanded = false;
+                    } else if fields.menu.is_some() {
+                        fields.menu = None;
                     } else {
                         fields.open_models(w, cx);
                     }
@@ -856,16 +867,12 @@ impl Shell {
                 }
             }));
         // Filtering never edits the saved model or moves the rows below it.
-        let expanded = f.expanded && !busy;
-        let field = if expanded { &f.search } else { &f.model };
+        let menu = f.menu.as_ref().filter(|_| !busy);
+        let field = if menu.is_some() { &f.search } else { &f.model };
         let anchor = f.model_anchor.clone();
-        let count = f.models.len();
         let input = div()
             .w(px(inputs::FIELD_WIDTH))
-            .on_prepaint(move |bounds, w, _| {
-                let above = dropdown::above(bounds, w, count);
-                anchor.set(ModelAnchor { bounds, above });
-            })
+            .on_prepaint(move |bounds, _, _| anchor.set(bounds))
             .child(
                 inputs::input(field)
                     .id("llm-model")
@@ -874,10 +881,10 @@ impl Shell {
             );
         let picker = Popup::new("llm-model-picker", input)
             .w(px(inputs::FIELD_WIDTH))
-            .offset(px(4.))
-            .when(expanded, |picker| {
+            .offset(px(dropdown::FIELD_GAP))
+            .when_some(menu, |picker, menu| {
                 picker
-                    .anchor(if f.model_anchor.get().above {
+                    .anchor(if menu.above {
                         gpui_kit::Anchor::BottomLeft
                     } else {
                         gpui_kit::Anchor::TopLeft
@@ -887,7 +894,7 @@ impl Shell {
                         div()
                             .id("model-options")
                             .test_support()
-                            .child(self.model_options(f, cx)),
+                            .child(self.model_options(f, menu, cx)),
                     )
             });
         group = group.child(

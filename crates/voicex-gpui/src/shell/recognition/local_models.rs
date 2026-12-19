@@ -475,7 +475,8 @@ fn more(
     let model = m.clone();
     button("model-more", tr("更多"))
         .disabled(locked)
-        .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, _| {
+        .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, w, cx| {
+            dropdown::dismiss_commands_on_resize(w, cx);
             let action = |label: &'static str, op: Action| {
                 let handle = handle.clone();
                 let id = model.id.clone();

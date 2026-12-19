@@ -377,14 +377,7 @@ impl Shell {
                     })
                     .child(icon(req, 30., cx))
                     .child(details)
-                    .child(self.picker(
-                        "override",
-                        210.,
-                        gpui_kit::Anchor::BottomRight,
-                        locked,
-                        options,
-                        cx,
-                    )),
+                    .child(self.picker("override", 210., locked, options, cx)),
             );
         }
         body

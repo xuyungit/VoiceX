@@ -73,7 +73,7 @@ impl Shell {
                 .into_iter()
                 .map(|n| (days(n), current == n, edit(n)))
                 .collect();
-            self.picker(id, 132., gpui_kit::Anchor::TopRight, locked, choices, cx)
+            self.picker(id, 132., locked, choices, cx)
         };
         div()
             .flex()

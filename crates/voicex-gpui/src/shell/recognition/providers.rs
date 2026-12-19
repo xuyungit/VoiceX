@@ -221,52 +221,40 @@ impl Fields {
         let shell = cx.entity().downgrade();
         let options = self.profile.choices(kind);
         let field = state.clone();
-        let trigger = dropdown::arrow_button(id, cx)
-            .disabled(locked)
-            .accessibility_label(tr("显示可选项"));
-        let trigger = dropdown::Menu {
-            id: id.into(),
-            trigger,
-            width: FIELD_WIDTH,
-            count: options.len(),
-            anchor: gpui_kit::Anchor::TopRight,
-            build: move |mut menu: gpui_kit::component::menu::PopupMenu| {
-                for (label, value) in &options {
-                    let handle = shell.clone();
-                    let value = value.clone();
-                    let entity = field.clone();
-                    menu = menu.item(
-                        dropdown::option(label)
-                            .checked(value == current.as_str())
-                            .on_click(move |_, w, cx| {
-                                let _ = handle.update(cx, |s, cx| {
-                                    let Some(form) = s.asr_form.as_mut() else {
-                                        return;
-                                    };
-                                    let Some(other) = form.other.as_mut() else {
-                                        return;
-                                    };
-                                    if other.fields.get(id) != Some(&entity)
-                                        || entity.read(cx).value().as_str() == value
-                                    {
-                                        return;
-                                    }
-                                    other.choose(
-                                        id,
-                                        value.clone(),
-                                        &s.inputs.settings.as_ref().unwrap().asr,
-                                        w,
-                                        cx,
-                                    );
-                                    form.invalidate();
-                                    s.commit_choice(cx);
-                                });
-                            }),
+        let selected = options
+            .iter()
+            .position(|(_, value)| value == current.as_str());
+        let (labels, values): (Vec<_>, Vec<_>) = options.into_iter().unzip();
+        let trigger = dropdown::button_picker(
+            id,
+            dropdown::arrow_button(id, cx).accessibility_label(tr("显示可选项")),
+            FIELD_WIDTH,
+            locked,
+            labels.into_iter().map(|name| (name, None)),
+            selected,
+            move |index, w, cx| {
+                let _ = shell.update(cx, |s, cx| {
+                    let Some(form) = s.asr_form.as_mut() else {
+                        return;
+                    };
+                    let Some(other) = form.other.as_mut() else {
+                        return;
+                    };
+                    if other.fields.get(id) != Some(&field) {
+                        return;
+                    }
+                    other.choose(
+                        id,
+                        values[index].clone(),
+                        &s.inputs.settings.as_ref().unwrap().asr,
+                        w,
+                        cx,
                     );
-                }
-                menu
+                    form.invalidate();
+                    s.commit_choice(cx);
+                });
             },
-        };
+        );
         div()
             .w(px(FIELD_WIDTH))
             .child(input(state).disabled(locked).suffix(trigger))

@@ -238,37 +238,28 @@ impl Shell {
     fn theme_menu(&self) -> impl IntoElement + use<> {
         let tx = self.bus.clone();
         let selected = self.inputs.appearance();
-        let (_, label, symbol) = APPEARANCES
+        let index = APPEARANCES
             .iter()
-            .find(|(value, _, _)| *value == selected)
+            .position(|(value, _, _)| *value == selected)
             .unwrap();
-        Button::new("appearance")
-            .ghost()
-            .icon(glyph(symbol))
-            .accessibility_label(tr("外观"))
-            .tooltip(tr(label))
-            .disabled(
-                self.stage != Stage::Idle
-                    || self.inputs.blocked()
-                    || self.inputs.settings.is_none(),
-            )
-            .dropdown_menu_with_anchor(gpui_kit::Anchor::BottomRight, move |mut menu, _, _| {
-                for (value, label, symbol) in APPEARANCES {
-                    let tx = tx.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(tr(label))
-                            .icon(glyph(symbol))
-                            .checked(value == selected)
-                            .on_click(move |_, _, _| {
-                                if value != selected {
-                                    let _ = tx
-                                        .try_send(Event::Inputs(Action::Save(Edit::Theme(value))));
-                                }
-                            }),
-                    );
-                }
-                menu
-            })
+        let (_, label, symbol) = APPEARANCES[index];
+        dropdown::button_picker(
+            "appearance",
+            Button::new("appearance")
+                .ghost()
+                .icon(glyph(symbol))
+                .accessibility_label(tr("外观"))
+                .tooltip(tr(label)),
+            144.,
+            self.stage != Stage::Idle || self.inputs.blocked() || self.inputs.settings.is_none(),
+            APPEARANCES.map(|(_, label, symbol)| (tr(label).to_owned(), Some(glyph(symbol)))),
+            Some(index),
+            move |index, _, _| {
+                let _ = tx.try_send(Event::Inputs(Action::Save(Edit::Theme(
+                    APPEARANCES[index].0,
+                ))));
+            },
+        )
     }
 
     fn language_switch(&self, cx: &App) -> impl IntoElement + use<> {
@@ -489,7 +480,6 @@ impl Shell {
                             read,
                             self.inputs.voices.as_deref().unwrap_or_default(),
                             &self.inputs.voice_language,
-                            w,
                             cx,
                         )
                     });

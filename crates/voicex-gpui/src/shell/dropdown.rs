@@ -1,71 +1,159 @@
 //! Shared presentation for fixed choices, editable fields and searchable lists.
 use super::*;
-use gpui_kit::component::{Size, menu::PopupMenu, select::Caret};
-use gpui_kit::{self as gpui, Anchor, base::ElementExt};
+use gpui_kit::component::{IconName, Size, ThemeStyled, select::Caret};
+use gpui_kit::{self as gpui, TestSupportExt, base::ElementExt};
 
-pub(super) const ROW_HEIGHT: f32 = 34.;
-pub(super) const ITEMS_HEIGHT: f32 = 8. * ROW_HEIGHT;
-pub(super) const MAX_HEIGHT: f32 = ITEMS_HEIGHT + 8.;
+mod fixed;
+pub(super) use fixed::{button_picker, fixed};
 
-pub(super) fn label(text: impl Into<gpui_kit::SharedString>) -> Div {
+pub(super) const CHOICE_CONTEXT: &str = "FixedChoiceList";
+const ROW_HEIGHT: f32 = 34.;
+const MAX_ROWS: usize = 8;
+pub(super) const INSET: f32 = 4.;
+const WINDOW_MARGIN: f32 = 8.;
+pub(super) const FIELD_GAP: f32 = 4.;
+const TEXT_INSET: f32 = 10.;
+
+pub(super) fn list_height(count: usize, w: &Window) -> gpui::Pixels {
+    w.pixel_snap(px(ROW_HEIGHT)) * count.clamp(1, MAX_ROWS) as f32 + px(2. * INSET)
+}
+
+// Moving the window without changing its content size leaves the menu open.
+fn on_resize<T: 'static>(
+    w: &mut Window,
+    cx: &Context<T>,
+    dismiss: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) -> gpui::Subscription {
+    let size = w.viewport_size();
+    cx.observe_window_bounds(w, move |state, w, cx| {
+        if w.viewport_size() != size {
+            dismiss(state, w, cx);
+        }
+    })
+}
+
+pub(super) fn dismiss_commands_on_resize(
+    w: &mut Window,
+    cx: &mut Context<gpui::component::menu::PopupMenu>,
+) {
+    let resize = on_resize(w, cx, |_, _, cx| cx.emit(gpui::DismissEvent));
+    cx.on_release(move |_, _| drop(resize)).detach();
+}
+
+pub(super) struct OpenMenu {
+    _context: gpui::base::DeferredPopover,
+    _resize: gpui::Subscription,
+}
+
+impl OpenMenu {
+    pub(super) fn new<T: 'static>(
+        w: &mut Window,
+        cx: &mut Context<T>,
+        dismiss: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+    ) -> Self {
+        Self {
+            _context: gpui::base::GlobalState::register_deferred_popover(cx),
+            _resize: on_resize(w, cx, dismiss),
+        }
+    }
+}
+
+pub(super) fn label(text: impl Into<gpui::SharedString>) -> Div {
     div()
-        .flex()
-        .items_center()
+        .flex_1()
         .min_w_0()
-        .min_h(px(ROW_HEIGHT))
-        .text_size(px(14.))
-        .line_height(px(21.))
+        .truncate()
+        .text_size(px(inputs::FONT))
         .font_weight(inputs::BODY_WEIGHT)
+        .line_height(px(19.5))
         .child(text.into())
 }
 
-pub(super) fn option(name: &str) -> PopupMenuItem {
-    let title = gpui_kit::SharedString::from(name.to_owned());
-    PopupMenuItem::element(move |w, _| {
-        // PopupMenu inserts a 0.125 rem gap between options.
-        label(title.clone())
-            .flex_1()
-            .min_h(px(ROW_HEIGHT) - w.rem_size() * 0.125)
-    })
-    .accessibility_label(name.to_owned())
-}
-
-pub(super) fn above(bounds: gpui::Bounds<gpui::Pixels>, w: &Window, count: usize) -> bool {
-    let needed = px((ROW_HEIGHT * count as f32).min(ITEMS_HEIGHT) + 20.);
-    let below = w.viewport_size().height - bounds.bottom();
-    below < needed && bounds.top() > below
-}
-
-// DropdownMenu clamps to the window edge without flipping. Pick the side
-// from the last trigger bounds, leaving room for the active field.
-#[derive(IntoElement)]
-pub(super) struct Menu<F: Fn(PopupMenu) -> PopupMenu + 'static> {
-    pub id: gpui::ElementId,
-    pub trigger: Button,
-    pub width: f32,
-    pub count: usize,
-    pub anchor: Anchor,
-    pub build: F,
-}
-
-impl<F: Fn(PopupMenu) -> PopupMenu + 'static> gpui::RenderOnce for Menu<F> {
-    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
-        let side = w.use_keyed_state((self.id, "menu-side"), cx, |_, _| false);
-        let anchor = if self.anchor == Anchor::TopRight && *side.read(cx) {
-            Anchor::BottomRight
-        } else {
-            self.anchor
-        };
-        let trigger = self.trigger.on_prepaint(move |bounds, w, cx| {
-            side.update(cx, |up, _| *up = above(bounds, w, self.count));
-        });
-        trigger.dropdown_menu_with_anchor(anchor, move |menu, _, _| {
-            (self.build)(menu)
-                .check_side(gpui_kit::component::Side::Right)
-                .scrollable(true)
-                .max_h(px(MAX_HEIGHT))
-                .min_w(px(self.width - 2.))
+pub(super) fn field(
+    text: impl Into<gpui::SharedString>,
+    disabled: bool,
+    focus: &gpui::FocusHandle,
+    w: &Window,
+    cx: &App,
+) -> gpui::Stateful<Div> {
+    div()
+        .id("field")
+        .size_full()
+        .flex()
+        .items_center()
+        .px(px(TEXT_INSET))
+        .gap_1()
+        .rounded(px(5.))
+        .when(!disabled, |d| {
+            d.cursor_pointer()
+                .when(focus.is_focused(w) && w.last_input_was_keyboard(), |d| {
+                    d.focus_ring_style(w, cx)
+                })
         })
+        .child(
+            label(text).text_color(cx.theme().foreground.opacity(if disabled {
+                0.4
+            } else {
+                0.88
+            })),
+        )
+        .child(caret(cx))
+}
+
+// Keep the whole row clickable. Only the inner 26px carry the highlight.
+pub(super) fn option(label: impl IntoElement, active: bool, checked: bool, cx: &App) -> Div {
+    div().py(px(INSET)).child(
+        div()
+            .id(if active {
+                "choice-highlight"
+            } else {
+                "choice-fill"
+            })
+            .test_support()
+            .flex()
+            .items_center()
+            .h(px(ROW_HEIGHT - INSET * 2.))
+            .px(px(TEXT_INSET - INSET))
+            .gap_2()
+            .rounded(px(5.))
+            .when(active, |d| {
+                d.bg(cx.theme().primary)
+                    .text_color(cx.theme().primary_foreground)
+            })
+            .child(label)
+            .when(checked, |d| d.child(Icon::new(IconName::Check).small())),
+    )
+}
+
+// Handle a second press on the trigger during outside-click capture. Otherwise
+// the button's click handler opens the popup again on mouse-up.
+pub(super) fn dismiss_trigger(
+    event: &gpui::MouseDownEvent,
+    bounds: gpui::Bounds<gpui::Pixels>,
+    trigger: &gpui::FocusHandle,
+    w: &mut Window,
+    cx: &mut App,
+) {
+    if event.button == gpui::MouseButton::Left && bounds.contains(&event.position) {
+        cx.stop_propagation();
+        w.prevent_default();
+        trigger.focus(w, cx);
+    }
+}
+
+// Leave the trigger accessible even when neither side fits the whole list.
+pub(super) fn adjacent(
+    bounds: gpui::Bounds<gpui::Pixels>,
+    w: &Window,
+    preferred: gpui::Pixels,
+) -> (bool, gpui::Pixels) {
+    let reserve = px(FIELD_GAP + WINDOW_MARGIN);
+    let above = bounds.top() - reserve;
+    let below = w.viewport_size().height - bounds.bottom() - reserve;
+    if below < preferred && above > below {
+        (true, above)
+    } else {
+        (false, below)
     }
 }
 
@@ -88,8 +176,6 @@ pub(super) fn arrow_button(id: &'static str, cx: &App) -> Button {
         .child(caret(cx))
 }
 
-// The button clips tall children and replaces its own hover style.
-// Paint the border outside it so the whole ring remains visible.
 pub(super) fn frame(cx: &App, width: f32, disabled: bool) -> Div {
     div()
         .flex()
@@ -102,38 +188,4 @@ pub(super) fn frame(cx: &App, width: f32, disabled: bool) -> Div {
         .when(!disabled, |d| {
             d.hover(|s| s.border_color(cx.theme().primary))
         })
-}
-pub(super) fn trigger(
-    cx: &App,
-    id: impl Into<gpui_kit::ElementId>,
-    width: f32,
-    title: String,
-    disabled: bool,
-) -> Button {
-    Button::new(id)
-        .ghost()
-        .compact()
-        .accessibility_label(title.clone())
-        .disabled(disabled)
-        .w(px(width - 2.))
-        .h_full()
-        .px(px(10.))
-        .py_0()
-        .rounded(px(5.))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(inputs::FONT))
-                .font_weight(inputs::BODY_WEIGHT)
-                .line_height(px(19.5))
-                .text_color(
-                    cx.theme()
-                        .foreground
-                        .opacity(if disabled { 0.4 } else { 0.88 }),
-                )
-                .child(title),
-        )
-        .child(caret(cx))
 }

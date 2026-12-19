@@ -436,7 +436,8 @@ impl Shell {
                         .disabled(self.browser.draft.is_some() || state.deleting)
                         .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, {
                             let shell = cx.entity().downgrade();
-                            move |menu, _, _| {
+                            move |menu, w, cx| {
+                                dropdown::dismiss_commands_on_resize(w, cx);
                                 let key = entry_id.clone();
                                 let original = before.clone();
                                 let target = shell.clone();

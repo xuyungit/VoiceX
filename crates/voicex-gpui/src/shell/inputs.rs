@@ -191,7 +191,6 @@ impl Shell {
         &self,
         id: &'static str,
         width: f32,
-        anchor: gpui_kit::Anchor,
         disabled: bool,
         options: Vec<(String, bool, Edit)>,
         cx: &App,
@@ -199,49 +198,36 @@ impl Shell {
         self.choice(
             id,
             width,
-            anchor,
             disabled,
             options,
             |edit| Event::Inputs(Action::Save(edit)),
             cx,
         )
     }
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn choice<T: Clone + 'static>(
         &self,
         id: &'static str,
         width: f32,
-        anchor: gpui_kit::Anchor,
         disabled: bool,
         options: Vec<(String, bool, T)>,
         event: fn(T) -> Event,
         cx: &App,
     ) -> Div {
-        let name = options
-            .iter()
-            .find(|(_, active, _)| *active)
-            .map(|(name, _, _)| name.clone())
-            .unwrap_or_else(|| tr_format!("请选择", "Select…").into());
+        let selected = options.iter().position(|(_, active, _)| *active);
         let bus = self.bus.clone();
-        dropdown::frame(cx, width, disabled).child(dropdown::Menu {
-            id: id.into(),
-            trigger: dropdown::trigger(cx, id, width, name, disabled),
+        dropdown::fixed(
+            id.into(),
             width,
-            count: options.len(),
-            anchor,
-            build: move |mut menu: gpui_kit::component::menu::PopupMenu| {
-                for (name, active, edit) in &options {
-                    let tx = bus.clone();
-                    let edit = edit.clone();
-                    menu = menu.item(dropdown::option(name).checked(*active).on_click(
-                        move |_, _, _| {
-                            let _ = tx.try_send(event(edit.clone()));
-                        },
-                    ));
-                }
-                menu
+            disabled,
+            options
+                .into_iter()
+                .map(|(title, _, edit)| (title, edit, true)),
+            selected,
+            move |edit, _, _| {
+                let _ = bus.try_send(event(edit));
             },
-        })
+            cx,
+        )
     }
 
     fn hold_settings(&self, ms: u32, locked: bool, cx: &App) -> Div {
@@ -461,7 +447,6 @@ impl Shell {
         let trigger = self.picker(
             "double-tap",
             300.,
-            gpui_kit::Anchor::TopRight,
             locked || !timing.translation,
             vec![
                 (tr("双击热键").into(), on, Edit::DoubleTap(true)),
@@ -537,7 +522,6 @@ impl Shell {
         let picker = self.picker(
             "injection-mode",
             300.,
-            gpui_kit::Anchor::BottomRight,
             locked,
             vec![
                 (
@@ -617,14 +601,7 @@ impl Shell {
                 (title, n == timing.minutes, Edit::RecordingMinutes(n))
             })
             .collect();
-        row.child(self.picker(
-            "recording-minutes",
-            140.,
-            gpui_kit::Anchor::TopRight,
-            locked,
-            options,
-            cx,
-        ))
+        row.child(self.picker("recording-minutes", 140., locked, options, cx))
     }
 
     fn output_mute_row(&self, enabled: bool, locked: bool, cx: &App) -> Div {
@@ -698,7 +675,6 @@ impl Shell {
         let picker = self.picker(
             "device-picker",
             264.,
-            gpui_kit::Anchor::TopRight,
             locked || devices.len() <= 1,
             options,
             cx,
@@ -847,7 +823,7 @@ pub(super) fn menu_label(name: &str) -> PopupMenuItem {
             .text_size(px(FONT))
             .line_height(px(19.5))
             .font_weight(BODY_WEIGHT)
-            .child(title.clone())
+            .child(div().min_w_0().truncate().child(title.clone()))
     })
     .accessibility_label(name.to_string())
 }
@@ -931,39 +907,20 @@ where
     F: Fn(&mut V, T, &mut Window, &mut Context<V>) + Copy + 'static,
 {
     let options: Vec<_> = choices.into_iter().collect();
-    let title = options
-        .iter()
-        .find(|(_, v, _)| *v == value)
-        .map(|(label, _, _)| label.clone())
-        .unwrap_or_else(|| tr_format!("请选择", "Select…"));
+    let selected = options.iter().position(|(_, v, _)| *v == value);
     let shell = cx.entity().downgrade();
-    dropdown::frame(cx, width, disabled).child(dropdown::Menu {
-        id: id.clone(),
-        trigger: dropdown::trigger(cx, id, width, title, disabled),
+    dropdown::fixed(
+        id,
         width,
-        count: options.len(),
-        anchor: gpui_kit::Anchor::TopRight,
-        build: move |mut menu: gpui_kit::component::menu::PopupMenu| {
-            for (label, v, enabled) in &options {
-                let handle = shell.clone();
-                let picked = v.clone();
-                let selected = *v == value;
-                menu = menu.item(
-                    dropdown::option(label)
-                        .checked(selected)
-                        .disabled(!*enabled)
-                        .on_click(move |_, w, cx| {
-                            let _ = handle.update(cx, |s, cx| {
-                                if selected {
-                                    return;
-                                }
-                                change(s, picked.clone(), w, cx);
-                                cx.notify();
-                            });
-                        }),
-                );
-            }
-            menu
+        disabled,
+        options,
+        selected,
+        move |picked, w, cx| {
+            let _ = shell.update(cx, |s, cx| {
+                change(s, picked, w, cx);
+                cx.notify();
+            });
         },
-    })
+        cx,
+    )
 }

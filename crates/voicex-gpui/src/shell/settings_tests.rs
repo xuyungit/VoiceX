@@ -133,20 +133,61 @@ async fn model_popup_filters_without_editing_or_reflowing_the_form(cx: &mut Test
         w.click("llm-mode", cx);
         w.render_frame(cx);
         assert!(w.try_find("model-options").is_none());
-        assert!(w.find("popup-menu").bounds().top() >= w.find("llm-mode").bounds().bottom());
+        let selected = w.within("popup-menu").find(0usize);
+        assert_eq!(selected.selected(), Some(true));
+        assert_eq!(
+            selected.bounds().center().y,
+            w.find("llm-mode").bounds().center().y
+        );
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+async fn long_model_list_reveals_the_saved_model_on_every_open(cx: &mut TestAppContext) {
+    let (handle, _, rx) = mount(cx, Page::Polish, &fixture());
+    restore_models(cx, handle, &rx, true);
+    let Event::Provider(req) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    let mut models: Vec<_> = (0..30).map(|i| format!("other-model-{i}")).collect();
+    models.push("test-model".into());
+    assert!(
+        req.reply
+            .send(Ok(crate::polish::Answer::Models(models)))
+            .is_ok()
+    );
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, w, cx| {
+        for _ in 0..2 {
+            w.click("show-models", cx);
+            let menu = w.find("model-options").bounds();
+            let row = w.find(("model-id", 30usize));
+            assert_eq!(row.selected(), Some(true));
+            assert!(menu.contains(&row.bounds().center()));
+            assert_eq!(
+                w.find("choice-highlight").bounds().center().y,
+                row.bounds().center().y
+            );
+            w.press("up", cx);
+            w.press("escape", cx);
+        }
+    })
+    .unwrap();
+    assert!(rx.is_empty());
 }
 
 #[gpui_kit::test]
 async fn model_popup_commits_only_the_chosen_match(cx: &mut TestAppContext) {
     for keyboard in [false, true] {
         let (handle, _, rx) = mount(cx, Page::Polish, &fixture());
+        cx.simulate_window_resize(handle.into(), size(px(940.), px(700.)));
         restore_models(cx, handle, &rx, true);
         let Event::Provider(req) = rx.try_recv().unwrap() else {
             panic!()
         };
-        let models = vec!["test-model".into(), "other-a".repeat(16), "other-b".into()];
+        let long_id = format!("{}-other-b", "long-model-name".repeat(12));
+        let models = vec!["test-model".into(), "other-a".into(), long_id.clone()];
         assert!(
             req.reply
                 .send(Ok(crate::polish::Answer::Models(models)))
@@ -158,10 +199,15 @@ async fn model_popup_commits_only_the_chosen_match(cx: &mut TestAppContext) {
             w.render_frame(cx);
             w.input("OTHER", cx);
             w.render_frame(cx);
+            assert!(
+                !w.find("model-options")
+                    .bounds()
+                    .intersects(&w.find("llm-model").bounds())
+            );
             let first = w.find(("model-id", 0usize)).bounds();
             let second = w.find(("model-id", 1usize)).bounds();
-            assert_eq!(first.size.width, second.size.width);
-            assert!(first.size.height > second.size.height);
+            assert_eq!(first.size, second.size);
+            assert_eq!(w.find(("model-id", 1usize)).label(), Some(long_id.as_str()));
             if keyboard {
                 w.press("down", cx);
                 w.press("enter", cx);
@@ -176,7 +222,7 @@ async fn model_popup_commits_only_the_chosen_match(cx: &mut TestAppContext) {
         let Event::Inputs(Action::SaveForm(Edit::Polish(edit), ..)) = rx.try_recv().unwrap() else {
             panic!()
         };
-        assert_eq!(edit.endpoint.config.model_name, "other-b");
+        assert_eq!(edit.endpoint.config.model_name, long_id);
         assert!(rx.is_empty());
     }
 }
@@ -477,6 +523,152 @@ async fn funasr_region_change_never_reuses_another_regions_key(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+async fn sidebar_appearance_shows_every_theme_at_the_window_edge(cx: &mut TestAppContext) {
+    use crate::theme::Appearance;
+    let themes = [Appearance::System, Appearance::Light, Appearance::Dark];
+    for (selected, theme) in themes.into_iter().enumerate() {
+        let settings = AppSettings {
+            ui_theme: theme.key().into(),
+            ..Default::default()
+        };
+        let (handle, _, rx) = mount(cx, Page::General, &settings);
+        let next = (selected + themes.len() - 1) % themes.len();
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.click("appearance", cx);
+            let button = w.find("appearance").bounds();
+            let menu = w.find("popup-menu").bounds();
+            assert!(menu.bottom() <= w.viewport_size().height);
+            if theme == Appearance::Dark {
+                let row = w.within("popup-menu").find(selected).bounds();
+                assert!((row.center().y - button.center().y).abs() <= px(1.));
+            } else {
+                assert!(
+                    menu.bottom() <= button.top(),
+                    "{theme:?}: {menu:?} over {button:?}"
+                );
+            }
+            for ix in 0..themes.len() {
+                let row = w.within("popup-menu").find(ix);
+                assert_eq!(row.selected(), Some(ix == selected));
+                assert!(
+                    row.bounds().top() >= menu.top() && row.bounds().bottom() <= menu.bottom(),
+                    "{theme:?}: row {ix} {:?} outside {menu:?}",
+                    row.bounds()
+                );
+                if ix == selected {
+                    assert_eq!(
+                        w.find("choice-highlight").bounds().center().y,
+                        row.bounds().center().y
+                    );
+                }
+            }
+        })
+        .unwrap();
+        // GPUI defers hover changes caused by a new layout under a stationary pointer.
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            let current = w.within("popup-menu").find(selected).bounds();
+            assert!(current.contains(&w.find("choice-highlight").bounds().center()));
+            w.click("appearance", cx);
+            assert!(w.try_find("popup-menu").is_none(), "{theme:?}");
+            assert!(rx.is_empty());
+            w.click("appearance", cx);
+            w.within("popup-menu").hover(next, cx);
+            w.render_frame(cx);
+            let hovered = w.within("popup-menu").find(next).bounds();
+            assert!(hovered.contains(&w.find("choice-highlight").bounds().center()));
+            w.within("popup-menu").click(next, cx);
+        })
+        .unwrap();
+        assert!(
+            matches!(rx.try_recv(), Ok(Event::Inputs(Action::Save(Edit::Theme(value)))) if value == themes[next])
+        );
+    }
+}
+
+#[gpui_kit::test]
+async fn resizing_closes_open_choices_without_saving(cx: &mut TestAppContext) {
+    for (page, trigger, popup) in [
+        (Page::General, "appearance", "popup-menu"),
+        (Page::Recognition, "cohere_model", "popup-menu"),
+        (Page::Polish, "show-models", "model-options"),
+        (Page::Reading, "reading-voice", "voice-menu"),
+    ] {
+        let mut settings = fixture();
+        settings.tts_provider_type = "edge".into();
+        settings.asr_provider_type = "cohere".into();
+        settings.cohere_model = "custom-model".into();
+        let (handle, shell, rx) = mount(cx, page, &settings);
+        if page == Page::Polish {
+            restore_models(cx, handle, &rx, false);
+        } else if page == Page::Reading {
+            shell.update(cx, |s, cx| {
+                s.inputs.voices = Some(vec![crate::tts::TtsVoice {
+                    id: "en-US-JennyNeural".into(),
+                    name: "Jenny".into(),
+                    language: "en-US".into(),
+                }]);
+                cx.notify();
+            });
+        }
+        click(cx, handle, trigger);
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find(popup).is_some(), "{trigger}");
+        })
+        .unwrap();
+        cx.simulate_window_resize(handle.into(), size(px(900.), px(650.)));
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find(popup).is_none(), "{trigger}");
+            w.click(trigger, cx);
+            assert!(w.try_find(popup).is_some(), "{trigger}");
+            w.click(trigger, cx);
+            assert!(w.try_find(popup).is_none(), "{trigger}");
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(rx.is_empty(), "{trigger}");
+    }
+}
+
+#[gpui_kit::test]
+async fn editable_model_opens_over_its_selection_and_accepts_keyboard(cx: &mut TestAppContext) {
+    let mut settings = AppSettings {
+        asr_provider_type: "cohere".into(),
+        cohere_api_key: "fixture-key".into(),
+        cohere_model: "cohere-transcribe-2.0-nano".into(),
+        ..Default::default()
+    };
+    let (handle, _, rx) = mount(cx, Page::Recognition, &settings);
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        let y = w.find("cohere_model").bounds().center().y;
+        w.click("cohere_model", cx);
+        assert_eq!(w.within("popup-menu").find(1usize).selected(), Some(true));
+        assert!((w.find("choice-highlight").bounds().center().y - y).abs() <= px(1.));
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("popup-menu").is_none());
+        w.click("cohere_model", cx);
+        w.press("up", cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let Event::Inputs(Action::SaveForm(Edit::Asr(crate::asr::Change::Provider(profile)), ..)) =
+        rx.try_recv().unwrap()
+    else {
+        panic!("expected a model change");
+    };
+    profile.apply(&mut settings).unwrap();
+    assert_eq!(settings.cohere_model, "cohere-transcribe-2.0");
+    assert!(rx.is_empty());
+}
+
+#[gpui_kit::test]
 async fn cohere_language_picker_saves_the_language_code(cx: &mut TestAppContext) {
     let mut settings = AppSettings {
         asr_provider_type: "cohere".into(),
@@ -491,7 +683,7 @@ async fn cohere_language_picker_saves_the_language_code(cx: &mut TestAppContext)
         assert_eq!(w.find("cohere_language").label(), Some("中文"));
         w.click("cohere_language", cx);
         w.render_frame(cx);
-        w.press("down", cx);
+        w.press("up", cx);
         w.render_frame(cx);
         w.press("enter", cx);
     })
@@ -575,12 +767,12 @@ async fn x_asr_pickers_save_without_a_model_or_credentials(cx: &mut TestAppConte
         assert_eq!(w.find("x_asr_idle_minutes").label(), Some("30 分钟"));
     })
     .unwrap();
-    for (id, steps) in [("x_asr_hotword_score", 1), ("x_asr_idle_minutes", 2)] {
+    for (id, steps) in [("x_asr_hotword_score", 2), ("x_asr_idle_minutes", 1)] {
         click(cx, handle, id);
         cx.update_window(handle.into(), |_, w, cx| {
             w.render_frame(cx);
             for _ in 0..steps {
-                w.press("up", cx);
+                w.press("down", cx);
                 w.render_frame(cx);
             }
             w.press("enter", cx);
@@ -613,6 +805,8 @@ async fn transcribe_idle_picker_preserves_x_asr_retention(cx: &mut TestAppContex
         let id = "transcribe_local_idle_minutes";
         assert_eq!(w.find(id).label(), Some("5 分钟"));
         w.click(id, cx);
+        w.render_frame(cx);
+        w.press("up", cx);
         w.render_frame(cx);
         w.press("up", cx);
         w.render_frame(cx);
@@ -913,6 +1107,93 @@ async fn edit_tracking_and_restore_original(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn voice_search_reopens_on_the_saved_voice_and_commits_the_filtered_id(
+    cx: &mut TestAppContext,
+) {
+    use crate::{reading::Engine, tts::TtsVoice};
+    let settings = AppSettings {
+        tts_provider_type: Engine::Edge.id().into(),
+        edge_tts_voice: "en-US-Voice25Neural".into(),
+        ..Default::default()
+    };
+    let (handle, shell, rx) = mount(cx, Page::Reading, &settings);
+    cx.simulate_window_resize(handle.into(), size(px(940.), px(600.)));
+    cx.update_window(handle.into(), |_, w, cx| {
+        shell.update(cx, |s, cx| {
+            s.inputs.voices = Some(
+                (0..40)
+                    .map(|ix| TtsVoice {
+                        id: format!("en-US-Voice{ix:02}Neural"),
+                        name: format!("Voice{ix:02}"),
+                        language: "en-US".into(),
+                    })
+                    .collect(),
+            );
+            s.voice_pickers = None;
+            cx.notify();
+        });
+        w.render_frame(cx);
+        // Place the trigger near mid-window, where neither side fits eight rows.
+        w.scroll(
+            "reading-voice",
+            gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-140.))),
+            cx,
+        );
+        w.render_frame(cx);
+        w.click("reading-voice", cx);
+        assert!(
+            !w.find("voice-menu")
+                .bounds()
+                .intersects(&w.find("reading-voice").bounds())
+        );
+        w.click("reading-voice", cx);
+        assert!(w.try_find("voice-menu").is_none());
+    })
+    .unwrap();
+    for cancel in [true, false] {
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.click("reading-voice", cx);
+            let menu = w.find("voice-menu").bounds();
+            let row = w.find(("voice-option", 25usize));
+            assert_eq!(row.selected(), Some(true));
+            assert!(menu.contains(&row.bounds().center()));
+            assert_eq!(
+                w.find("choice-highlight").bounds().center().y,
+                row.bounds().center().y
+            );
+            w.input("VOICE07", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            assert!(
+                w.find(("voice-option", 0usize))
+                    .label()
+                    .unwrap()
+                    .contains("Voice07")
+            );
+            if cancel {
+                w.press("escape", cx);
+            } else {
+                w.click(("voice-option", 0usize), cx);
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("voice-menu").is_none());
+        })
+        .unwrap();
+    }
+    assert!(
+        matches!(rx.try_recv(), Ok(Event::Inputs(Action::Save(Edit::Voice(Engine::Edge, id)))) if id == "en-US-Voice07Neural")
+    );
+    assert!(rx.is_empty());
+}
+
+#[gpui_kit::test]
 async fn edge_pickers_are_enabled_while_cached_voices_refresh(cx: &mut TestAppContext) {
     use crate::{reading::Engine, tts::TtsVoice};
     let settings = AppSettings {
@@ -1070,7 +1351,9 @@ async fn recording_settings_dispatch_immediate_edits(cx: &mut TestAppContext) {
     click(cx, handle, "recording-minutes");
     cx.update_window(handle.into(), |_, w, cx| {
         w.render_frame(cx);
-        w.press("up", cx);
+        w.press("down", cx);
+        w.render_frame(cx);
+        w.press("down", cx);
         w.render_frame(cx);
         w.press("enter", cx);
     })
@@ -1495,4 +1778,197 @@ async fn restored_profile(cx: &mut TestAppContext) {
         _ => panic!("Unknown rehearsal action"),
     }
     db.close().unwrap();
+}
+
+struct FixedChoices {
+    top: f32,
+    selected: usize,
+    saved: Vec<usize>,
+}
+
+impl gpui::Render for FixedChoices {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::{InteractiveElement, ParentElement, Styled, TestSupportExt};
+        gpui::div()
+            .pt(px(self.top))
+            .pl(px(60.))
+            .child(super::inputs::picker_with_availability(
+                "choices-test".into(),
+                200.,
+                false,
+                (0..24).map(|ix| (format!("Choice {ix}"), ix, ix != 13)),
+                self.selected,
+                |s: &mut Self, ix, _, _| s.saved.push(ix),
+                cx,
+            ))
+            .child(
+                gpui::div()
+                    .id("outside")
+                    .test_support()
+                    .absolute()
+                    .top(px(12.))
+                    .left(px(12.))
+                    .size(px(12.)),
+            )
+    }
+}
+
+#[gpui_kit::test]
+async fn fixed_choices_align_on_first_frame_and_reopen_at_the_committed_row(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    for (top, selected, scale) in [
+        (40., 12usize, 1.),
+        (360., 12, 1.),
+        (710., 12, 1.),
+        (360., 0, 1.),
+        (360., 23, 1.),
+        (519., 0, 1.), // The last row just fits above the bottom margin.
+        (360., 19, 1.25),
+        (360., 12, 1.5),
+        (360., 12, 2.),
+    ] {
+        let h = cx.open_window(size(px(720.), px(800.)), |w, cx| {
+            let view = cx.new(|_| FixedChoices {
+                top,
+                selected,
+                saved: vec![],
+            });
+            Root::new(view, w, cx)
+        });
+        cx.simulate_window_scale_factor_change(h.into(), scale);
+        cx.update_window(h.into(), |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.scale_factor(), scale);
+            let field = w.find("choices-test").bounds();
+            for _ in 0..2 {
+                w.click("choices-test", cx);
+                for _ in 0..2 {
+                    let menu = w.find("popup-menu").bounds();
+                    let row = w.within("popup-menu").find(selected);
+                    assert!(menu.top() >= px(0.) && menu.bottom() <= px(800.));
+                    let error = (row.bounds().center().y - field.center().y).abs();
+                    assert!(
+                        error * scale <= px(1.),
+                        "alignment {error:?} at {scale}x, row {selected}, {menu:?}"
+                    );
+                    assert_eq!(row.selected(), Some(true));
+                    let fill = w.find("choice-highlight").bounds();
+                    assert!((fill.top() - row.bounds().top() - px(4.)).abs() * scale <= px(1.));
+                    assert!(
+                        (row.bounds().bottom() - fill.bottom() - px(4.)).abs() * scale <= px(1.)
+                    );
+                    w.render_frame(cx);
+                }
+                w.press("down", cx);
+                w.press("escape", cx);
+                w.render_frame(cx);
+                assert!(w.try_find("popup-menu").is_none());
+                assert_eq!(w.find("choices-test").focused(), Some(true));
+            }
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+async fn unaligned_choices_open_clear_of_the_trigger_and_scroll_to_selection(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    for (top, selected, first, height, count) in [
+        (710., 0usize, 0usize, 800., 8usize),
+        (520., 0, 0, 800., 8), // One pixel too low to align.
+        (70., 23, 16, 800., 8),
+        (90., 0, 0, 180., 2),
+        (60., 23, 22, 180., 2),
+    ] {
+        let h = cx.open_window(size(px(720.), px(height)), |w, cx| {
+            let view = cx.new(|_| FixedChoices {
+                top,
+                selected,
+                saved: vec![],
+            });
+            Root::new(view, w, cx)
+        });
+        cx.update_window(h.into(), |_, w, cx| {
+            w.click("choices-test", cx);
+            let menu = w.find("popup-menu").bounds();
+            let field = w.find("choices-test").bounds();
+            assert!(menu.top() >= px(8.) && menu.bottom() <= px(height - 8.));
+            if selected == 0 {
+                assert!(menu.bottom() <= field.top(), "{menu:?} over {field:?}");
+            } else {
+                assert!(menu.top() >= field.bottom(), "{menu:?} over {field:?}");
+            }
+            for ix in first..first + count {
+                let row = w.within("popup-menu").find(ix).bounds();
+                assert!(row.top() >= menu.top() && row.bottom() <= menu.bottom());
+            }
+            let fill = w.find("choice-highlight").bounds();
+            assert_eq!(
+                fill.center().y,
+                w.within("popup-menu").find(selected).bounds().center().y
+            );
+            w.render_frame(cx);
+            assert_eq!(fill, w.find("choice-highlight").bounds());
+            w.click("choices-test", cx);
+            assert!(w.try_find("popup-menu").is_none());
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+async fn fixed_choices_separate_highlight_from_selection_and_skip_disabled_rows(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    let mut view = None;
+    let h = cx.open_window(size(px(720.), px(800.)), |w, cx| {
+        let picker = cx.new(|_| FixedChoices {
+            top: 360.,
+            selected: 12,
+            saved: vec![],
+        });
+        view = Some(picker.clone());
+        Root::new(picker, w, cx)
+    });
+    cx.update_window(h.into(), |_, w, cx| {
+        w.click("choices-test", cx);
+        let before = w.within("popup-menu").find(12usize).bounds().top();
+        w.scroll(
+            "popup-menu",
+            gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-68.))),
+            cx,
+        );
+        w.render_frame(cx);
+        assert!(w.within("popup-menu").find(12usize).bounds().top() < before);
+        w.click("outside", cx);
+        assert!(w.try_find("popup-menu").is_none());
+        w.click("choices-test", cx);
+        w.within("popup-menu").click(13usize, cx);
+        assert_eq!(w.within("popup-menu").find(13usize).disabled(), Some(true));
+        w.press("down", cx);
+        w.press("enter", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("popup-menu").is_none());
+        w.press("space", cx);
+        w.render_frame(cx);
+        w.within("popup-menu").hover(10usize, cx);
+        w.render_frame(cx);
+        assert_eq!(w.within("popup-menu").find(12usize).selected(), Some(true));
+        w.press("enter", cx);
+        w.render_frame(cx);
+        w.click("choices-test", cx);
+        w.within("popup-menu").click(12usize, cx);
+        assert!(w.try_find("popup-menu").is_none());
+        assert_eq!(view.unwrap().read(cx).saved, [14, 10]);
+    })
+    .unwrap();
 }

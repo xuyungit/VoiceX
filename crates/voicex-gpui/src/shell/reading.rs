@@ -680,7 +680,7 @@ impl Shell {
                     ),
                 )
             } else if let Some(pickers) = pickers {
-                row.child(pickers.voice(translation, locked || waiting))
+                row.child(pickers.voice(translation, locked || waiting, cx))
             } else {
                 row.child(hint(cx, tr("请选择朗读引擎")))
             };
@@ -727,7 +727,7 @@ impl Shell {
                         tr("只筛选普通朗读可选的音色，不会改变当前音色或翻译目标。"),
                         true,
                     )
-                    .child(pickers.language(locked || waiting)),
+                    .child(pickers.language(locked || waiting, cx)),
                 );
             }
             let refresh = Button::new("refresh-voices")
