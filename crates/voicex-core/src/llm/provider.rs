@@ -393,6 +393,27 @@ mod tests {
     }
 
     #[test]
+    fn helium_defaults_to_minimal_and_respects_reasoning_overrides() {
+        for model in ["gemini-helium", "gemini-4-helium"] {
+            for (choice, level) in [
+                (ReasoningChoice::Lowest, Some("MINIMAL")),
+                (effort("xhigh"), Some("XHIGH")),
+                (ReasoningChoice::ServerDefault, None),
+            ] {
+                let mut config = config_for(LLMProviderType::Gemini, choice);
+                config.model_name = model.into();
+                let request = GeminiProvider.build_chat_request(user_message(), &config);
+                let expected = level.map(|level| serde_json::json!({"thinkingLevel": level}));
+                assert_eq!(
+                    request["generation_config"].get("thinkingConfig"),
+                    expected.as_ref(),
+                    "{model}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn gemini_request_omits_sampling_and_uses_model_specific_thinking() {
         let mut config = config_for(LLMProviderType::Gemini, ReasoningChoice::Lowest);
         for (model, thinking) in [

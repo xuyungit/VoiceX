@@ -3,6 +3,7 @@
 //! https://ai.google.dev/gemini-api/docs/generate-content/thinking
 //! https://ai.google.dev/gemini-api/docs/whats-new-gemini-3.5
 //! https://ai.google.dev/gemini-api/docs/latest-model
+//! Helium (2026-12-19): https://aistudio.google.com/docs/thinking?generate-content=true
 
 use serde::Serialize;
 
@@ -114,6 +115,15 @@ fn support(model: &str) -> Support {
             minimal: false,
             default_minimal: false,
             xhigh: false,
+        }
+    } else if ["gemini-helium", "gemini-4-helium"]
+        .iter()
+        .any(|name| family(&model, name))
+    {
+        Support::Levels {
+            minimal: true,
+            default_minimal: false,
+            xhigh: true,
         }
     } else if ["gemini-4-hydrogen", "gemini-4-neon"]
         .iter()
@@ -510,6 +520,12 @@ mod tests {
             supported_efforts("gemini-3.8-flash"),
             vec!["low", "medium", "high"]
         );
+        for model in ["gemini-helium", "gemini-4-helium"] {
+            assert_eq!(
+                supported_efforts(model),
+                ["minimal", "low", "medium", "high", "xhigh"]
+            );
+        }
         assert_eq!(
             supported_efforts("gemini-4-hydrogen"),
             vec!["low", "medium", "high", "xhigh"]
