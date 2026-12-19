@@ -49,6 +49,7 @@ mod native {
 #[cfg(target_os = "macos")]
 pub use native::cancel_native_dispatch;
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) use crate::post_edit::coordinator::dispatch_boundary;
 use std::sync::OnceLock;
 pub static INJECTION_STAGE: OnceLock<fn(u64, &'static str)> = OnceLock::new();

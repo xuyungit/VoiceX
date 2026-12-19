@@ -146,6 +146,22 @@ in place of the offline suite. Pull requests only restore caches. The separate
 **windows-release** workflow builds test installers on request and automatically
 packages published stable [releases](../RELEASE.md).
 
+### Linux development without the GUI
+
+On Linux you can also test the desktop library's speech protocols, audio
+processing, reading and download logic. On Debian 13, install the development
+dependencies alongside stable Rust, then run from the repository root:
+
+```sh
+sudo apt-get install build-essential cmake pkg-config libssl-dev libasound2-dev libevdev-dev libx11-dev libxi-dev libxtst-dev libxdo-dev libxkbcommon-dev libxrandr-dev libxcb1-dev libxkbcommon-x11-dev
+cargo check --locked -p voicex-desktop --all-targets
+cargo test --locked -p voicex-desktop --lib --features integration-tests
+```
+
+The integration suite uses local test servers. Tests requiring live providers,
+audio devices or native models stay opt-in. Use macOS or Windows for the GPUI
+app, global hotkeys, cross-application input and HUD behavior.
+
 ### Focused checks
 
 - [Reading and captions](tts-regression-testing.md) covers speech, selection and HUD checks.
