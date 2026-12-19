@@ -208,7 +208,7 @@ fn model_label(provider: &str, id: &str) -> String {
         Some("modelAliasV5") => tr("自动指向 v5"),
         Some("modelGemini31EarliestShutdown") => tr("最早 2027-05-07 停用"),
         Some("modelGemini4LiveCandidate") => tr("实验，通常停录后出字"),
-        Some("modelTencentHunyuan") => tr("混元 ASR"),
+        Some("modelTencentHunyuan") => tr("混元 ASR 3.0 正式版"),
         Some("modelTencentChineseEnglish") => tr("中英大模型 2.0"),
         Some("modelArabic") => tr("阿拉伯语／英语"),
         _ => "",

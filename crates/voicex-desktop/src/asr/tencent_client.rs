@@ -88,6 +88,7 @@ pub(crate) async fn stream_session(
             })?;
             let max_audio_bytes = config.max_recording_minutes_limit()
                 .map(|minutes| minutes as usize * 60 * PCM_BYTES_PER_SECOND);
+            log::info!("Tencent ASR connected (model={}, encoding=pcm, stream_rate={SAMPLE_RATE})", config.tencent_asr_model);
             exchange(&mut socket, sample_rate, channels, audio_rx, max_audio_bytes, redact, on_event).await
         } => result,
     }
@@ -431,12 +432,12 @@ mod tests {
             ..AsrConfig::default()
         };
         let (url, _) = signed_url(&config, false, 1_700_000_000, 7, "test-voice", "");
-        assert!(url.starts_with(
-            "wss://asr.cloud.tencent.com/asr/v2/123456?engine_model_type=Hy-ASR-3.0-preview&"
-        ));
+        assert!(
+            url.starts_with("wss://asr.cloud.tencent.com/asr/v2/123456?engine_model_type=Hy-ASR&")
+        );
         assert!(!url.contains("result_mod"));
         assert!(!url.contains("hotword_list"));
-        assert!(url.ends_with("signature=8GIrxqBwo%2FXTn5BTrWZzt57%2F0r0%3D"));
+        assert!(url.ends_with("signature=9m59C6PuUJUHl0yj6yZ7APzq2Q8%3D"));
         assert!(!url.contains("test-key"));
 
         config.tencent_asr_model = "16k_zh_en_2.0".into();
@@ -460,7 +461,7 @@ mod tests {
             ..AppSettings::default()
         };
         for (model, limit, expected_signature) in [
-            ("Hy-ASR-3.0-preview", 100, "HvhCqU8H92hzYx7E2DOitOYS/2I="),
+            ("Hy-ASR", 128, "LZJ4/j0M9eMAKAqQ1fiXaZzua44="),
             ("16k_zh_en_2.0", 128, "FvPn0chMzM2mst8x1onvj8LZ5SQ="),
         ] {
             settings.tencent_asr_model = model.into();

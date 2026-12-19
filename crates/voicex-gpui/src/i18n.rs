@@ -244,7 +244,7 @@ fn english_text(text: &str) -> &str {
         "自动指向 v5" => "Routes to v5",
         "最早 2027-05-07 停用" => "Shutdown no earlier than 2027-05-07",
         "实验，通常停录后出字" => "Trial, text after recording",
-        "混元 ASR" => "Hunyuan ASR",
+        "混元 ASR 3.0 正式版" => "Hunyuan ASR 3.0 (stable)",
         "中英大模型 2.0" => "Chinese-English large model 2.0",
         "阿拉伯语／英语" => "Arabic / English",
         "旧版本" => "Legacy",

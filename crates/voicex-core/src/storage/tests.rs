@@ -404,6 +404,37 @@ fn startup_leaves_current_and_unreadable_settings_intact() {
 }
 
 #[test]
+fn hunyuan_rename_upgrades_only_the_preview_engine_once() {
+    for (before, after) in [
+        ("Hy-ASR-3.0-preview", "Hy-ASR"),
+        ("16k_zh_en_2.0", "16k_zh_en_2.0"),
+    ] {
+        let conn = setup_conn();
+        let settings = AppSettings {
+            asr_provider_type: "tencent".into(),
+            tencent_asr_model: before.into(),
+            tencent_asr_app_id: "123456".into(),
+            tencent_asr_secret_id: "test-id".into(),
+            tencent_asr_secret_key: "test-key".into(),
+            ..AppSettings::default()
+        };
+        let mut expected = serde_json::to_value(settings).unwrap();
+        set_user_config_value_in(&conn, "app_settings", &expected.to_string()).unwrap();
+        let writes = conn.total_changes();
+        assert_eq!(
+            read_settings_for_update(&conn).unwrap().tencent_asr_model,
+            after
+        );
+        assert_eq!(conn.total_changes(), writes);
+        expected["tencentAsrModel"] = after.into();
+        migrate_settings_blob(&conn);
+        assert_eq!(read_settings_blob(&conn), expected);
+        migrate_settings_blob(&conn);
+        assert_eq!(conn.total_changes(), writes + u64::from(before != after));
+    }
+}
+
+#[test]
 fn migrate_settings_blob_upgrades_model_settings_without_changing_custom_endpoints() {
     let conn = setup_conn();
     let mut raw = serde_json::to_value(AppSettings::default()).unwrap();

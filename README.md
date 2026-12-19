@@ -256,7 +256,7 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save
 | 小米 MiMo | 录完识别 | 默认自动检测语言，可指定中文或英文 |
 | DeepSeek | 录完识别 | 自动检测语言；单次最长 120 秒、8 MiB，不支持热词 |
 | [百度语音识别](https://cloud.baidu.com/doc/SPEECH/s/rmwdj6ina) | 云端实时 | `qianfan-asr-v1` 边录音边出字；需百度智能云 API Key，并开通实时语音识别大模型邀测权限 |
-| [腾讯云语音识别](https://cloud.tencent.com/document/product/1093/135476) | 云端实时 | 需开通腾讯云语音识别并填写 App ID、Secret ID 和 Secret Key。默认混元 ASR（`Hy-ASR-3.0-preview`，单次最长 5 分钟），也可选择中英大模型 2.0（`16k_zh_en_2.0`）。可用「测试识别」验证选中的模型 |
+| [腾讯云语音识别](https://cloud.tencent.com/document/product/1093/135476) | 云端实时 | 需开通腾讯云语音识别并填写 App ID、Secret ID 和 Secret Key。默认混元 ASR 3.0 正式版（`Hy-ASR`，单次最长 5 分钟）。升级时自动迁移混元预览版，保留已选的中英大模型 2.0（`16k_zh_en_2.0`）。可用「测试识别」验证选中的模型 |
 | OpenAI | 云端实时 / 录完识别（默认） | `gpt-live-transcribe` 边录音边出字；`gpt-transcribe` 在音频提交后出字。两者支持关键词和多语种提示，旧模型通过提示词接收词典 |
 | ElevenLabs | 云端实时（默认） / 录完识别 | 可在录音结束后整段精修；词典只在录完识别时传入 |
 | [Coli](https://www.npmjs.com/package/@marswave/coli) | 本地离线，实时（默认） / 录完识别 | 基于 SenseVoice / Whisper，需单独安装 |
@@ -280,7 +280,7 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save
 | StepAudio | 录完识别 | `stepaudio-3-asr-max` | `stepaudio-2.5-asr` |
 | 小米 MiMo | 录完识别 | `mimo-v2.5-asr` | |
 | 百度语音识别 | 实时 | `qianfan-asr-v1` | |
-| 腾讯云语音识别 | 实时 | `Hy-ASR-3.0-preview` | `16k_zh_en_2.0` |
+| 腾讯云语音识别 | 实时 | `Hy-ASR` | `16k_zh_en_2.0` |
 | OpenAI | 实时 | `gpt-live-transcribe` | `gpt-transcribe`、`gpt-4o-transcribe`、`gpt-4o-mini-transcribe`、`whisper-1` |
 | OpenAI | 录完识别 | `gpt-transcribe` | `gpt-4o-transcribe`、`gpt-4o-mini-transcribe`、`whisper-1` |
 | ElevenLabs | 实时 | `scribe_v3_live` | `scribe_v2_realtime` |
@@ -385,7 +385,7 @@ X-ASR 默认使用现有用户词典，在本机给热词加权。词条可以�
 </p>
 
 - **词典** — 在 ASR 页为当前引擎打开「此服务使用热词 / 词典」，即可把词典作为识别提示传给该引擎。开关按引擎分别保存。Google Gemini 和腾讯云语音识别默认关闭。百度语音识别、Cohere、小米 MiMo、DeepSeek 和 Coli 的词典开关不可用。大模型纠错独立使用词典。
-- **腾讯云热词** — 打开词典开关后，混元 ASR 单次最多发送 100 个词条，中英大模型 2.0 最多发送 128 个。每条最多 30 个字符，其中汉字最多 10 个，且不能含空白、英文逗号或竖线。
+- **腾讯云热词** — 打开词典开关后，混元 ASR 3.0 和中英大模型 2.0 每次均可发送最多 128 个词条。每条最多 30 个字符，其中汉字最多 10 个，且不能含空白、英文逗号或竖线。
 - **替换规则** — 精确、包含或正则匹配，在输入前替换识别结果；精确匹配忽略末尾标点。
 - **文本格式** — 自动去掉短句末尾的标点（字数阈值可调），也可选删除多余空行。
 

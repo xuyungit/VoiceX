@@ -256,7 +256,7 @@ Choose an engine and model and adjust its parameters on the **ASR** page; each p
 | Xiaomi MiMo | After recording | Detects the language by default. You can also choose Chinese or English |
 | DeepSeek | After recording | Automatic language detection; up to 120 seconds and 8 MiB; no hotwords |
 | [Baidu ASR](https://cloud.baidu.com/doc/SPEECH/s/rmwdj6ina) | Cloud realtime | `qianfan-asr-v1` streams text while you record. Requires a Baidu AI Cloud API Key and access to the realtime ASR preview |
-| [Tencent Cloud ASR](https://cloud.tencent.com/document/product/1093/135476) | Cloud realtime | Enable Speech Recognition in Tencent Cloud and enter an App ID, Secret ID, and Secret Key. Choose Hunyuan ASR (`Hy-ASR-3.0-preview`, default, up to 5 minutes per session) or the Chinese-English large model 2.0 (`16k_zh_en_2.0`). Use **Test recognition** to check the selected model |
+| [Tencent Cloud ASR](https://cloud.tencent.com/document/product/1093/135476) | Cloud realtime | Enable Speech Recognition in Tencent Cloud and enter an App ID, Secret ID, and Secret Key. Hunyuan ASR 3.0 (`Hy-ASR`, up to 5 minutes per session) is the default. Upgrades migrate the Hunyuan preview and preserve an existing Chinese-English 2.0 selection (`16k_zh_en_2.0`). Use **Test recognition** to check the selected model |
 | OpenAI | Cloud realtime / after recording (default) | `gpt-live-transcribe` shows text while you record. `gpt-transcribe` returns text after the audio is submitted. Both accept keywords and multiple language hints. Legacy models receive dictionary terms in the prompt |
 | ElevenLabs | Cloud realtime (default) / after recording | Optional full-recording refinement after realtime. Sends the dictionary only after recording |
 | [Coli](https://www.npmjs.com/package/@marswave/coli) | Local, offline, realtime (default) / after recording | SenseVoice / Whisper based. Install separately |
@@ -280,7 +280,7 @@ The table lists the selectable presets in the [VoiceX model catalog](assets/conf
 | StepAudio | After recording | `stepaudio-3-asr-max` | `stepaudio-2.5-asr` |
 | Xiaomi MiMo | After recording | `mimo-v2.5-asr` | |
 | Baidu ASR | Realtime | `qianfan-asr-v1` | |
-| Tencent Cloud ASR | Realtime | `Hy-ASR-3.0-preview` | `16k_zh_en_2.0` |
+| Tencent Cloud ASR | Realtime | `Hy-ASR` | `16k_zh_en_2.0` |
 | OpenAI | Realtime | `gpt-live-transcribe` | `gpt-transcribe`, `gpt-4o-transcribe`, `gpt-4o-mini-transcribe`, `whisper-1` |
 | OpenAI | After recording | `gpt-transcribe` | `gpt-4o-transcribe`, `gpt-4o-mini-transcribe`, `whisper-1` |
 | ElevenLabs | Realtime | `scribe_v3_live` | `scribe_v2_realtime` |
@@ -385,7 +385,7 @@ On the **Hotwords** page, type a term and press Enter to add it. Click × next t
 </p>
 
 - **Dictionary** — Turn on **Use hotwords / dictionary for this provider** on the ASR page to send the dictionary as recognition hints. The switch is saved per engine and starts off for Google Gemini and Tencent Cloud ASR. The switch is unavailable for Baidu ASR, Cohere, Xiaomi MiMo, DeepSeek, and Coli. LLM correction uses the dictionary independently.
-- **Tencent Cloud hotwords** — with the dictionary enabled, Hunyuan ASR sends up to 100 terms per session and the Chinese-English large model 2.0 sends up to 128. Each term can have up to 30 characters, including up to 10 Chinese characters. Terms containing whitespace, commas, or vertical bars are skipped.
+- **Tencent Cloud hotwords** — with the dictionary enabled, VoiceX sends up to 128 terms per session for both Hunyuan ASR 3.0 and the Chinese-English large model 2.0. Each term can have up to 30 characters, including up to 10 Chinese characters. Terms containing whitespace, commas, or vertical bars are skipped.
 - **Replacement rules** — exact, contains, or regex rules applied to the text before it is typed; exact matches ignore trailing punctuation.
 - **Text formatting** — trailing punctuation is removed from short sentences with an adjustable length threshold, with an option to remove extra blank lines.
 

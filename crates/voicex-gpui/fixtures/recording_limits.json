@@ -3,7 +3,7 @@
     "limit": 5,
     "durations": [[0, 5], [1, 1], [5, 5], [10, 5], [30, 5]],
     "settings": [
-      { "asrProviderType": "tencent", "tencentAsrModel": "Hy-ASR-3.0-preview" },
+      { "asrProviderType": "tencent", "tencentAsrModel": "Hy-ASR" },
       { "asrProviderType": "qwen", "qwenAsrRecognitionMode": "batch" },
       { "asrProviderType": "qwen", "qwenAsrRecognitionMode": "realtime", "qwenAsrPostRecordingRefine": true }
     ]

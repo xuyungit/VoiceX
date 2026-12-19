@@ -15,16 +15,16 @@
     "stepaudio": "stepaudio-3-asr-max",
     "mimo": "mimo-v2.5-asr",
     "baidu": "qianfan-asr-v1",
-    "tencent": "Hy-ASR-3.0-preview"
+    "tencent": "Hy-ASR"
   },
   "models": [
     {
       "provider": "tencent",
-      "id": "Hy-ASR-3.0-preview",
+      "id": "Hy-ASR",
       "note": "modelTencentHunyuan",
       "modes": ["realtime"],
       "maxRecordingMinutes": 5,
-      "maxHotwords": 100
+      "maxHotwords": 128
     },
     {
       "provider": "tencent",
@@ -455,6 +455,11 @@
     }
   ],
   "replacedModels": [
+    {
+      "field": "tencentAsrModel",
+      "previous": "Hy-ASR-3.0-preview",
+      "replacement": "Hy-ASR"
+    },
     {
       "field": "geminiLiveModel",
       "previous": "gemini-3.1-flash-live-preview",
