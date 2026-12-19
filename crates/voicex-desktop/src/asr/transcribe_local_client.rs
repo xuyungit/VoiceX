@@ -296,17 +296,9 @@ impl LifecycleState {
     }
 
     fn reschedule(&mut self) {
-        self.timer = None;
-        let Some(at) = self.deadline() else { return };
-        let cancel = CancellationToken::new();
-        self.timer = Some(cancel.clone().drop_guard());
-        super::spawn(async move {
-            tokio::select! {
-                _ = cancel.cancelled() => return,
-                _ = tokio::time::sleep_until(at.into()) => {}
-            }
-            crate::runtime::spawn_blocking(try_unload_idle);
-        });
+        self.timer = self
+            .deadline()
+            .map(|at| super::idle_timer(at, try_unload_idle));
     }
 }
 

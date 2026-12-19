@@ -12,6 +12,11 @@ use tokio_util::sync::CancellationToken;
 
 use super::model_manager::{ModelFile, Phase};
 
+pub(super) fn corrupt(reason: impl std::fmt::Display) -> String {
+    log::warn!("Local model verification failed: {reason}");
+    "staged_model_corrupt".into()
+}
+
 fn client() -> Result<reqwest::Client, String> {
     crate::network::with_rustls(reqwest::Client::builder())
         .user_agent("VoiceX-Models")
@@ -72,10 +77,10 @@ async fn download_file(
         Err(error) => return Err(error.to_string()),
     };
     if offset > spec.bytes {
-        return Err(format!(
-            "{}: partial file is too large; download again",
+        return Err(corrupt(format_args!(
+            "{}: partial file is too large",
             spec.name
-        ));
+        )));
     }
     let mut hash = Sha256::new();
     if offset > 0 {
@@ -161,7 +166,7 @@ async fn download_file(
         }
     }
     if hex::encode(hash.finalize()) != spec.sha256 {
-        return Err(format!("{}: SHA-256 mismatch; download again", spec.name));
+        return Err(corrupt(format_args!("{}: SHA-256 mismatch", spec.name)));
     }
     Ok(())
 }

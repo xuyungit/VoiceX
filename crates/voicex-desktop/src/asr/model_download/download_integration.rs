@@ -87,7 +87,7 @@ async fn corrupt_complete_files_are_rejected_without_a_network_request() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("weights");
     tokio::fs::write(&path, b"abcdeg").await.unwrap();
-    assert!(
+    assert_eq!(
         download_file(
             &client().unwrap(),
             "http://127.0.0.1:1",
@@ -97,8 +97,8 @@ async fn corrupt_complete_files_are_rejected_without_a_network_request() {
             |_, _, _| {}
         )
         .await
-        .unwrap_err()
-        .contains("SHA-256")
+        .unwrap_err(),
+        "staged_model_corrupt"
     );
 }
 
@@ -166,6 +166,6 @@ async fn a_failed_file_stops_the_manifest_before_the_next_request() {
     )
     .await
     .unwrap_err();
-    assert!(err.contains("second: SHA-256 mismatch"), "{err}");
+    assert_eq!(err, "staged_model_corrupt");
     assert!(!directory.path().join("third").exists());
 }

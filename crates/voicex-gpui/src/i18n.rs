@@ -198,8 +198,6 @@ fn english_text(text: &str) -> &str {
         "词典增强强度" => "Dictionary boost",
         "CPU 线程数" => "CPU threads",
         "解码候选数" => "Decoding paths",
-        "1（默认）" => "1 (default)",
-        "4（默认）" => "4 (default)",
         "在本机增强中英文词条。含词表外字符、数字或特殊符号的词条会整条跳过。" => "Boost Chinese and English terms locally. Entries with unknown characters, digits or special symbols are skipped.",
         "提高强度有助于识别专有名词，也可能增加同音词误识别。纯英文词条最高按 2.5 处理。" => "A higher boost can help with names but may replace similar-sounding words. English-only entries are capped at 2.5.",
         "增加线程可能加快识别，也会增加 CPU 占用。更改后下次识别会重新加载模型。" => "More threads may speed up recognition and increase CPU use. Changes reload the model on next use.",

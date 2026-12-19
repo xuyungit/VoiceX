@@ -1,8 +1,11 @@
 //! The settings snapshot holds only values and credential presence. The database
 //! worker overlays edits onto its current settings before validating a route.
-use super::{AppSettings, AsrConfig, AsrPhase, managed_models, models, transcribe_models};
+use super::{AppSettings, AsrConfig, AsrPhase, managed_models, models, transcribe_models, x_asr};
 use crate::i18n::tr;
 use std::collections::BTreeMap;
+use voicex_core::settings::{
+    DEFAULT_X_ASR_HOTWORD_SCORE, DEFAULT_X_ASR_PATHS, DEFAULT_X_ASR_THREADS,
+};
 
 macro_rules! engines {
     ($($variant:ident => ($key:literal, $label:literal, $title:literal)),+ $(,)?) => {
@@ -91,6 +94,7 @@ pub enum Kind {
     Model(&'static str, &'static str),
     List(&'static [(&'static str, &'static str)]),
     XAsrBoost,
+    Number(&'static [u8], u8),
     CohereLanguage,
 }
 pub struct Field {
@@ -484,13 +488,13 @@ impl Engine {
                 field!(
                     x_asr_threads,
                     "CPU 线程数",
-                    List(&[("1", "1（默认）"), ("2", "2"), ("4", "4")]),
+                    Number(x_asr::THREADS, DEFAULT_X_ASR_THREADS),
                     "增加线程可能加快识别，也会增加 CPU 占用。更改后下次识别会重新加载模型。"
                 ),
                 field!(
                     x_asr_paths,
                     "解码候选数",
-                    List(&[("2", "2"), ("4", "4（默认）"), ("8", "8")]),
+                    Number(x_asr::PATHS, DEFAULT_X_ASR_PATHS),
                     "同时保留的识别候选越多，计算量越大。更改后下次识别会重新加载模型。"
                 ),
             ],
@@ -579,6 +583,35 @@ pub struct Profile {
     pub saved: Vec<&'static str>,
     pub dictionary: Option<bool>,
 }
+fn numeric_choices<T: std::fmt::Display + PartialEq>(
+    values: &[T],
+    default: T,
+    precision: usize,
+) -> Vec<(String, String)> {
+    values
+        .iter()
+        .map(|value| {
+            let mut label = format!("{value:.precision$}");
+            if value == &default {
+                label.push_str(tr("（默认）"));
+            }
+            (label, value.to_string())
+        })
+        .collect()
+}
+
+pub(super) fn validate_x_asr(s: &AppSettings) -> Result<(), String> {
+    x_asr::validate_options(s.x_asr_threads, s.x_asr_paths, s.x_asr_hotword_score).map_err(
+        |field| {
+            tr_format!(
+                "请检查 X-ASR 的{}设置。",
+                "Check the X-ASR setting for {}.",
+                tr(field)
+            )
+        },
+    )
+}
+
 impl Profile {
     pub fn read(engine: Engine, s: &AppSettings) -> Self {
         let mut values = BTreeMap::new();
@@ -647,18 +680,9 @@ impl Profile {
             Kind::Mode => MODES,
             Kind::Refine => &[("off", "关闭"), ("batch_refine", "录后再做 Batch 精修")],
             Kind::List(items) => items,
+            Kind::Number(values, default) => return numeric_choices(values, default, 0),
             Kind::XAsrBoost => {
-                return super::x_asr::HOTWORD_SCORES
-                    .iter()
-                    .map(|&score| {
-                        let label = if score == voicex_core::settings::DEFAULT_X_ASR_HOTWORD_SCORE {
-                            tr_format!("{:.1}（默认）", "{:.1} (default)", score)
-                        } else {
-                            format!("{score:.1}")
-                        };
-                        (label, score.to_string())
-                    })
-                    .collect();
+                return numeric_choices(x_asr::HOTWORD_SCORES, DEFAULT_X_ASR_HOTWORD_SCORE, 1);
             }
             Kind::CohereLanguage => cohere_languages(&self.values["cohere_model"]).unwrap_or(&[]),
             Kind::Model("transcribe-local", _) => {
@@ -756,6 +780,7 @@ impl Profile {
             return Err(tr("服务地址已更改，请重新输入对应的密钥。").into());
         }
         match self.engine {
+            Engine::XAsr => validate_x_asr(&next)?,
             Engine::Cohere
                 if cohere_languages(&next.cohere_model).is_some_and(|languages| {
                     !languages.iter().any(|(id, _)| *id == next.cohere_language)
@@ -927,6 +952,30 @@ mod tests {
         assert_eq!(settings.openai_asr_api_key, "fixture-openai");
         assert!(settings.llm_openai_api_key.is_empty());
         assert_eq!(settings.llm_deepseek_api_key, "fixture-deepseek");
+    }
+
+    #[test]
+    fn invalid_x_asr_options_are_rejected_before_model_checks() {
+        let mut settings = AppSettings {
+            asr_provider_type: "x-asr".into(),
+            ..Default::default()
+        };
+        for (id, bad) in [
+            ("x_asr_threads", "3"),
+            ("x_asr_paths", "0"),
+            ("x_asr_hotword_score", "NaN"),
+        ] {
+            let mut profile = Profile::read(Engine::XAsr, &settings);
+            profile.choose(id, bad.into());
+            assert!(profile.apply(&mut settings).is_err());
+        }
+        settings.x_asr_threads = 3;
+        let prefs = Preferences::from(&settings);
+        assert!(prefs.preflight_error().unwrap().contains("CPU"));
+        let failure = AsrConfig::from(&settings)
+            .validate_for_recognition(AsrPhase::Connect)
+            .unwrap_err();
+        assert!(super::super::failure_text(failure).contains("CPU"));
     }
 
     #[test]

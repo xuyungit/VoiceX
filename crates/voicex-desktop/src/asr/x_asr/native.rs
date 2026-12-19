@@ -120,9 +120,6 @@ fn library(path: &Path) -> Result<Library, libloading::Error> {
 
 impl Recognizer {
     pub(super) fn load(dir: &Path, options: Options) -> Result<Self, String> {
-        if !matches!(options.threads, 1 | 2 | 4) || !matches!(options.paths, 2 | 4 | 8) {
-            return Err("Invalid X-ASR CPU threads or search width".into());
-        }
         let path = |name: &str| {
             CString::new(dir.join(name).to_str().ok_or("Invalid model path")?)
                 .map_err(|e| e.to_string())

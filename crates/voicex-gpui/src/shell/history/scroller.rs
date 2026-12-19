@@ -33,25 +33,30 @@ const WHEEL_TAU_SECS: f32 = 0.048;
 const WHEEL_SNAP_PX: f32 = 0.45;
 const WHEEL_BOOST_WINDOW: Duration = Duration::from_millis(120);
 const WHEEL_MAX_BOOST: f32 = 1.55;
-const TO_TOP_MIN_DURATION: Duration = Duration::from_millis(300);
-const TO_TOP_MAX_DURATION: Duration = Duration::from_millis(520);
-const TO_TOP_MAX_DISTANCE: f32 = 4500.0;
+const EDGE_MIN_DURATION: Duration = Duration::from_millis(300);
+const EDGE_MAX_DURATION: Duration = Duration::from_millis(520);
+const EDGE_MAX_DISTANCE: f32 = 4500.0;
 const PAGE_SCROLL_DURATION: Duration = Duration::from_millis(210);
 const MIN_DT_SECS: f32 = 1.0 / 240.0;
 const MAX_DT_SECS: f32 = 1.0 / 20.0;
 
+#[derive(Clone, Copy, Debug)]
+enum Edge {
+    Top,
+    End,
+}
+
 #[derive(Clone, Debug)]
 enum ActiveAnimation {
-    /// Non-linear cubic ease-out to the top of the list. Uses live remaining
-    /// distance scaling so newly measured rows above the viewport never stall
-    /// or jump the landing.
-    ToTop {
+    /// Scale the remaining distance as rows are measured, then anchor to the edge.
+    ToEdge {
+        edge: Edge,
         started_at: Instant,
         duration: Duration,
         last_progress: f32,
         last_anchor: ListOffset,
     },
-    /// Smooth cubic ease-out for keyboard jumps (PageUp / PageDown / End).
+    /// Smooth cubic ease-out for keyboard jumps (PageUp / PageDown).
     ToOffset {
         started_at: Instant,
         duration: Duration,
@@ -88,23 +93,20 @@ impl MotionState {
 
     fn set_last_anchor(&mut self, anchor: ListOffset) {
         match &mut self.animation {
-            Some(ActiveAnimation::ToTop { last_anchor, .. })
+            Some(ActiveAnimation::ToEdge { last_anchor, .. })
             | Some(ActiveAnimation::ToOffset { last_anchor, .. })
             | Some(ActiveAnimation::Wheel { last_anchor, .. }) => *last_anchor = anchor,
             None => {}
         }
     }
 
-    fn start_to_top(&mut self, current_y: f32, anchor: ListOffset, now: Instant) {
-        if current_y <= 0.5 {
-            self.animation = None;
-            return;
-        }
-        let ratio = (current_y / TO_TOP_MAX_DISTANCE).clamp(0.0, 1.0);
-        let min_ms = TO_TOP_MIN_DURATION.as_secs_f32() * 1000.0;
-        let max_ms = TO_TOP_MAX_DURATION.as_secs_f32() * 1000.0;
+    fn start_to_edge(&mut self, edge: Edge, distance: f32, anchor: ListOffset, now: Instant) {
+        let ratio = (distance / EDGE_MAX_DISTANCE).clamp(0.0, 1.0);
+        let min_ms = EDGE_MIN_DURATION.as_secs_f32() * 1000.0;
+        let max_ms = EDGE_MAX_DURATION.as_secs_f32() * 1000.0;
         let duration = Duration::from_secs_f32((min_ms + (max_ms - min_ms) * ratio) / 1000.0);
-        self.animation = Some(ActiveAnimation::ToTop {
+        self.animation = Some(ActiveAnimation::ToEdge {
+            edge,
             started_at: now,
             duration,
             last_progress: 0.0,
@@ -174,17 +176,18 @@ impl MotionState {
         }
     }
 
-    /// Advance the active animation to `now`, returning `(next_y, keep_animating, snap_to_top)`.
+    /// Advance the active animation to `now`, returning `(next_y, keep_animating, snap_to_edge)`.
     fn advance(
         &mut self,
         current_y: f32,
         max_y: f32,
         current_anchor: ListOffset,
         now: Instant,
-    ) -> Option<(f32, bool, bool)> {
+    ) -> Option<(f32, bool, Option<Edge>)> {
         let animation = self.animation.as_mut()?;
         match animation {
-            ActiveAnimation::ToTop {
+            ActiveAnimation::ToEdge {
+                edge,
                 started_at,
                 duration,
                 last_progress,
@@ -197,19 +200,20 @@ impl MotionState {
                 let t = (now.saturating_duration_since(*started_at).as_secs_f32()
                     / duration.as_secs_f32())
                 .clamp(0.0, 1.0);
-                if t >= 1.0 || current_y <= 0.5 {
-                    self.animation = None;
-                    return Some((0.0, false, true));
-                }
-                let prev_rem = cubic_remaining(*last_progress);
-                let next_rem = cubic_remaining(t);
-                let next_y = if prev_rem > f32::EPSILON {
-                    (current_y * (next_rem / prev_rem)).clamp(0.0, max_y)
-                } else {
-                    0.0
+                let edge = *edge;
+                let target = match edge {
+                    Edge::Top => 0.,
+                    Edge::End => max_y,
                 };
+                let prev_rem = cubic_remaining(*last_progress);
+                if t >= 1.0 || (target - current_y).abs() <= 0.5 || prev_rem <= f32::EPSILON {
+                    self.animation = None;
+                    return Some((target, false, Some(edge)));
+                }
+                let next_y = (target + (current_y - target) * (cubic_remaining(t) / prev_rem))
+                    .clamp(0., max_y);
                 *last_progress = t;
-                Some((next_y, true, false))
+                Some((next_y, true, None))
             }
             ActiveAnimation::ToOffset {
                 started_at,
@@ -228,11 +232,15 @@ impl MotionState {
                 .clamp(0.0, 1.0);
                 if t >= 1.0 {
                     self.animation = None;
-                    return Some((clamped_target, false, clamped_target <= 0.5));
+                    return Some((
+                        clamped_target,
+                        false,
+                        (clamped_target <= 0.5).then_some(Edge::Top),
+                    ));
                 }
                 let eased = ease_out_cubic(t);
                 let next_y = (*from_y + (clamped_target - *from_y) * eased).clamp(0.0, max_y);
-                Some((next_y, true, false))
+                Some((next_y, true, None))
             }
             ActiveAnimation::Wheel {
                 remaining_px,
@@ -264,9 +272,9 @@ impl MotionState {
                         (next_y + *remaining_px).clamp(0.0, max_y)
                     };
                     self.animation = None;
-                    return Some((final_y, false, final_y <= 0.5));
+                    return Some((final_y, false, (final_y <= 0.5).then_some(Edge::Top)));
                 }
-                Some((next_y, true, false))
+                Some((next_y, true, None))
             }
         }
     }
@@ -294,17 +302,14 @@ fn wheel_boost(streak: u8) -> f32 {
 /// window-edge scrollbar, top scroll hairline, and the top «回到最新» pill.
 pub(super) struct HistoryScroller {
     list: ListState,
-    estimated_row_height: Pixels,
-    hint_pending: bool,
     motion: Rc<RefCell<MotionState>>,
 }
 
 impl HistoryScroller {
     pub(super) fn new(estimated_row_height: Pixels) -> Self {
         Self {
-            list: ListState::new(0, ListAlignment::Top, LIST_OVERDRAW),
-            estimated_row_height,
-            hint_pending: true,
+            list: ListState::new(0, ListAlignment::Top, LIST_OVERDRAW)
+                .with_uniform_item_height(estimated_row_height),
             motion: Rc::new(RefCell::new(MotionState::default())),
         }
     }
@@ -328,27 +333,11 @@ impl HistoryScroller {
 
     pub(super) fn reset(&mut self, count: usize) {
         self.motion.borrow_mut().cancel();
-        if self.hint_pending {
-            self.list.reset(count);
-        } else {
-            self.list
-                .reset_with_uniform_height(count, self.estimated_row_height);
-        }
+        self.list.reset(count);
     }
 
     pub(super) fn splice(&mut self, old_range: Range<usize>, count: usize) {
-        let added_below = count > old_range.len()
-            && old_range
-                .start
-                .checked_sub(1)
-                .is_some_and(|before| self.list.item_is_below_viewport(before) != Some(false));
         self.list.splice(old_range, count);
-        if !self.hint_pending && added_below {
-            let _ = self
-                .list
-                .clone()
-                .with_uniform_item_height(self.estimated_row_height);
-        }
     }
 
     pub(super) fn scroll_top_px(&self) -> Pixels {
@@ -373,7 +362,8 @@ impl HistoryScroller {
             });
             return;
         }
-        self.motion.borrow_mut().start_to_top(
+        self.motion.borrow_mut().start_to_edge(
+            Edge::Top,
             current,
             self.list.logical_scroll_top(),
             cx.background_executor().now(),
@@ -389,11 +379,10 @@ impl HistoryScroller {
             self.list.scroll_to_end();
             return;
         }
-        self.motion.borrow_mut().start_to_offset(
-            current,
-            max_y,
+        self.motion.borrow_mut().start_to_edge(
+            Edge::End,
+            max_y - current,
             self.list.logical_scroll_top(),
-            TO_TOP_MIN_DURATION,
             cx.background_executor().now(),
         );
         schedule_frame(view_id, window);
@@ -433,19 +422,8 @@ impl HistoryScroller {
         schedule_frame(view_id, window);
     }
 
-    /// Advance frame-driven smooth scrolling and lazily apply the initial uniform
-    /// height hint once the list has completed its first width layout.
+    /// Advance frame-driven smooth scrolling.
     pub(super) fn tick(&mut self, view_id: EntityId, window: &mut Window, cx: &App) {
-        if self.hint_pending && self.list.viewport_bounds().size.width > px(0.) {
-            self.hint_pending = false;
-            if self.list.item_count() > 0 {
-                let _ = self
-                    .list
-                    .clone()
-                    .with_uniform_item_height(self.estimated_row_height);
-            }
-        }
-
         if self.list.is_scrollbar_dragging() {
             self.motion.borrow_mut().cancel();
             return;
@@ -460,15 +438,16 @@ impl HistoryScroller {
             current_anchor,
             cx.background_executor().now(),
         );
-        if let Some((next_y, keep_animating, snap_to_top)) = result {
-            if snap_to_top {
-                self.list.scroll_to(ListOffset {
+        if let Some((next_y, keep_animating, snap_to_edge)) = result {
+            match snap_to_edge {
+                Some(Edge::Top) => self.list.scroll_to(ListOffset {
                     item_ix: 0,
                     offset_in_item: px(0.),
-                });
-            } else {
-                self.list
-                    .set_offset_from_scrollbar(point(px(0.), px(-next_y)));
+                }),
+                Some(Edge::End) => self.list.scroll_to_end(),
+                None => self
+                    .list
+                    .set_offset_from_scrollbar(point(px(0.), px(-next_y))),
             }
             self.motion
                 .borrow_mut()

@@ -304,7 +304,7 @@ Choose **ASR → Local ASR (transcribe.cpp)**, pick a model and download source,
 
 - **Qwen3-ASR 0.6B (Q4_K_M, recommended)**: about 590 MB, smaller and faster; **Qwen3-ASR 0.6B (Q8_0)**: about 850 MB, higher quantization precision.
 - **HF Mirror (China mirror) and Hugging Face** serve identical GGUF files verified with SHA-256. Supports pause/resume across restarts and switching sources after pausing.
-- Prewarms the runtime and model in the background while recording and automatically unloads after 60 seconds idle. Silero VAD trims silence, and long speech is chunked automatically.
+- Prewarms the runtime and model in the background while recording and unloads the model after 5 idle minutes by default. You can change the interval or select **Keep loaded**. Silero VAD trims silence, and long speech is chunked automatically.
 - Supports force-language selection (defaults to Chinese, with English and Auto available) and dictionary biasing (enabled by default).
 - Models are stored separately from legacy `Qwen3-ASR (Local)` models. Engine updates ship with VoiceX while downloaded models are preserved.
 
@@ -333,9 +333,9 @@ Resume an interrupted download to continue installation. If extraction finished,
 
 X-ASR uses your existing dictionary by default and boosts matching terms locally. Entries may contain Chinese characters, English letters and spaces. X-ASR skips entire entries with unknown characters, digits or special symbols and leaves your dictionary intact. Use dictation to compare results with and without the dictionary. **Test recognition** omits dictionary hints.
 
-**Advanced settings** include dictionary boost (default 1.5), CPU threads (1) and decoding paths (4). Reduce the boost if similar-sounding words get confused. Dictionary changes apply to the next session. Changing threads or paths reloads the model on next use.
+**Advanced settings** include dictionary boost (default 2.5), CPU threads (1) and decoding paths (4). Reduce the boost if similar-sounding words get confused. Dictionary changes apply to the next session. Changing threads or paths reloads the model on next use.
 
-**Unload when idle** defaults to 5 minutes. Choose 1 minute, 15 minutes or **Keep loaded** to change it. The model loads on first use. The timer restarts after each session. Switching providers releases the model from memory. **More → Delete model** also removes the runtime. If you enable cloud correction or translation, the selected service still receives the transcript.
+**Unload when idle** defaults to 30 minutes. Choose 1 minute, 5 minutes, 15 minutes, 1 hour or **Keep loaded** to change it. The model loads on first use. The timer restarts after each session. Switching providers releases the model from memory. **More → Delete model** also removes the runtime. If you enable cloud correction or translation, the selected service still receives the transcript.
 
 ## LLM
 

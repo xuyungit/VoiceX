@@ -21,9 +21,6 @@ impl Vocabulary {
         if words.is_empty() {
             return Ok(None);
         }
-        if !super::HOTWORD_SCORES.contains(&score) {
-            return Err("Invalid X-ASR hotword score".into());
-        }
         let mut lines = Vec::new();
         for word in words {
             if let Some(phrase) = self.phrase(word) {
@@ -101,7 +98,6 @@ mod tests {
             encoded.to_str().unwrap(),
             "▁反 ▁力 :5\n▁voice X :2.5\n▁voice X ▁反 ▁力 :5"
         );
-        assert!(vocab.encode(&words, 7.).is_err());
     }
 
     #[test]
@@ -123,6 +119,5 @@ mod tests {
             "▁反 ▁力 :1.5\n▁voice X ▁反 ▁力 :1.5"
         );
         assert!(vocab.encode(&words[2..], 1.).unwrap().is_none());
-        assert!(vocab.encode(&words, f32::NAN).is_err());
     }
 }

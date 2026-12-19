@@ -347,6 +347,7 @@ impl Route {
                 }
                 .validate_endpoints()
             }
+            Route::Provider(Engine::XAsr, _) => providers::validate_x_asr(s),
             Route::Provider(engine, _) if !engine.managed() => {
                 providers::validate_shared_key(s)?;
                 AsrConfig::from(s)

@@ -183,6 +183,7 @@ mod tests {
         let mut settings = asr::AppSettings::default();
         let profile = Profile::read(Engine::XAsr, &settings);
         profile.clone().apply(&mut settings).unwrap();
+        x_asr::set_retention(Some(settings.x_asr_idle_minutes));
         let prefs = asr::Preferences::from(&settings);
         assert!(prefs.preflight_error().is_some());
         if let Some(dir) = std::env::var_os("LAB_X_ASR_ARCHIVES") {
@@ -263,6 +264,7 @@ mod tests {
         assert_eq!(events.iter().filter(|e| e.is_final).count(), 1);
         assert_eq!(events.last().unwrap().text, probe);
         eprintln!("X-ASR: {} events, {probe}", events.len());
+        x_asr::set_retention(None);
         manager.remove(x_asr::ID, false).unwrap();
         assert!(prefs.preflight_error().is_some());
         assert!(!manager.directory(x_asr::ID).exists());

@@ -17,6 +17,21 @@ fn idle_deadline(since: Instant, minutes: Option<u16>) -> Option<Instant> {
     }
 }
 
+// Replacing the guard cancels the old sleep. A callback already dispatched
+// to a blocking worker must still recheck the current deadline.
+fn idle_timer(at: Instant, unload: fn()) -> tokio_util::sync::DropGuard {
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let guard = cancel.clone().drop_guard();
+    spawn(async move {
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = tokio::time::sleep_until(at.into()) => {}
+        }
+        crate::runtime::spawn_blocking(unload);
+    });
+    guard
+}
+
 /// Reuse connections for uploads. Never follow redirects with provider credentials.
 pub fn upload_client() -> reqwest::Client {
     try_upload_client().expect("ASR HTTP client")

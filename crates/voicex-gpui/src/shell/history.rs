@@ -408,6 +408,9 @@ impl Shell {
             if s.inputs.page != Page::History
                 || window.window_handle() != owner
                 || window.has_active_dialog(cx)
+                || e.context_stack.iter().any(|context| {
+                    context.contains("PopupMenu") || context.contains("PopoverContent")
+                })
                 || s.browser.draft.is_some()
                 || s.browser.edits.deleting
             {
@@ -1337,8 +1340,9 @@ mod ui_tests {
     use super::*;
     use gpui_kit::{TestAppContext, test::TestWindowExt};
 
-    #[gpui_kit::test]
-    async fn back_to_latest_uses_the_session_motion_policy(cx: &mut TestAppContext) {
+    fn mount_history(
+        cx: &mut TestAppContext,
+    ) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<Shell>) {
         let (handle, shell, _) =
             super::super::settings_tests::mount(cx, Page::History, &Default::default());
         shell.update(cx, |s, cx| {
@@ -1346,7 +1350,7 @@ mod ui_tests {
                 .map(|index| {
                     let mut row = HistoryRecord::translated_reading(
                         format!("sample {index}"),
-                        "样本".into(),
+                        "样本\n".repeat(if index >= 42 { 8 } else { 1 }),
                         "fixture".into(),
                     );
                     row.id = format!("test-{index}");
@@ -1362,6 +1366,68 @@ mod ui_tests {
             w.render_frame(cx);
         })
         .unwrap();
+        (handle.into(), shell)
+    }
+
+    #[gpui_kit::test]
+    async fn menu_navigation_does_not_scroll_history(cx: &mut TestAppContext) {
+        let (handle, shell) = mount_history(cx);
+        for menu in ["record-type", "more-test-0"] {
+            cx.update_window(handle, |_, w, cx| {
+                w.simulate_mouse_move(w.find(menu).bounds().center(), cx);
+                w.render_frame(cx);
+                w.click(menu, cx);
+                w.render_frame(cx);
+                w.press("end", cx);
+                w.render_frame(cx);
+                w.press("escape", cx);
+                w.render_frame(cx);
+            })
+            .unwrap();
+            assert_eq!(
+                shell.read_with(cx, |s, _| s.browser.scroller.scroll_top_px()),
+                px(0.),
+                "{menu}"
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn end_reaches_the_last_row_after_measuring_long_records(cx: &mut TestAppContext) {
+        let (handle, shell) = mount_history(cx);
+        cx.update_window(handle, |_, w, cx| {
+            cx.set_reduce_motion(false);
+            w.press("end", cx);
+        })
+        .unwrap();
+        for _ in 0..12 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(50));
+            cx.update_window(handle, |_, w, cx| {
+                w.simulate_next_frame(cx);
+                w.render_frame(cx);
+            })
+            .unwrap();
+        }
+        shell.read_with(cx, |s, _| {
+            let list = &s.browser.scroller;
+            assert!(list.max_scroll_px() > px(0.));
+            assert_eq!(list.scroll_top_px(), list.max_scroll_px());
+        });
+    }
+
+    #[gpui_kit::test]
+    async fn back_to_latest_animates(cx: &mut TestAppContext) {
+        check_back_to_latest(cx, false);
+    }
+
+    #[gpui_kit::test]
+    async fn back_to_latest_respects_reduced_motion(cx: &mut TestAppContext) {
+        check_back_to_latest(cx, true);
+    }
+
+    fn check_back_to_latest(cx: &mut TestAppContext, reduce_motion: bool) {
+        let (handle, shell) = mount_history(cx);
         shell.update(cx, |s, cx| {
             s.browser.scroller.scroll_to(gpui_kit::ListOffset {
                 item_ix: 30,
@@ -1369,20 +1435,21 @@ mod ui_tests {
             });
             cx.notify();
         });
-        cx.update_window(handle.into(), |_, w, cx| w.render_frame(cx))
+        cx.update_window(handle, |_, w, cx| w.render_frame(cx))
             .unwrap();
         let start = shell.read_with(cx, |s, _| s.browser.scroller.scroll_top_px());
         assert!(start > px(280.));
-        cx.update_window(handle.into(), |_, w, cx| {
+        cx.update_window(handle, |_, w, cx| {
+            cx.set_reduce_motion(reduce_motion);
             w.click("history-dictations-back-to-top", cx);
         })
         .unwrap();
         let after_click = shell.read_with(cx, |s, _| s.browser.scroller.scroll_top_px());
-        if crate::platform::is_remote_session() {
+        if !reduce_motion || crate::platform::is_remote_session() {
             assert_eq!(after_click, start);
             cx.executor()
                 .advance_clock(std::time::Duration::from_millis(100));
-            cx.update_window(handle.into(), |_, w, cx| {
+            cx.update_window(handle, |_, w, cx| {
                 w.simulate_next_frame(cx);
                 w.render_frame(cx);
             })
@@ -1391,7 +1458,7 @@ mod ui_tests {
             assert!(during > px(0.) && during < start);
             cx.executor()
                 .advance_clock(std::time::Duration::from_secs(1));
-            cx.update_window(handle.into(), |_, w, cx| {
+            cx.update_window(handle, |_, w, cx| {
                 w.simulate_next_frame(cx);
                 w.render_frame(cx);
             })

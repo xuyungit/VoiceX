@@ -20,10 +20,25 @@ use tokio_util::sync::CancellationToken;
 
 pub const ID: &str = "x-asr-160ms-zh-en-punct-int8";
 pub const LABEL: &str = "X-ASR · 160 ms · INT8";
+pub const THREADS: &[u8] = &[1, 2, 4];
+pub const PATHS: &[u8] = &[2, 4, 8];
 pub const HOTWORD_SCORES: &[f32] = &[1., 1.5, 2.5, 3., 5.];
 pub const CORRUPT_MESSAGE: &str = "X-ASR 文件校验失败，请在语音识别设置中重新下载。";
 pub type Models = ModelManager<Spec>;
 static GLOBAL: OnceLock<Models> = OnceLock::new();
+
+pub fn validate_options(threads: u8, paths: u8, score: f32) -> Result<(), &'static str> {
+    if !THREADS.contains(&threads) {
+        return Err("CPU 线程数");
+    }
+    if !PATHS.contains(&paths) {
+        return Err("解码候选数");
+    }
+    if !HOTWORD_SCORES.contains(&score) {
+        return Err("词典增强强度");
+    }
+    Ok(())
+}
 
 pub fn supported() -> bool {
     cfg!(any(
@@ -137,8 +152,7 @@ impl LocalModel for Spec {
         }
         .map_err(|e| {
             if e.kind() == io::ErrorKind::InvalidData {
-                log::warn!("X-ASR package verification failed: {e}");
-                "staged_model_corrupt".to_owned()
+                super::model_download::corrupt(e)
             } else {
                 e.to_string()
             }
@@ -154,7 +168,10 @@ impl LocalModel for Spec {
         Ok(())
     }
     fn evict(_: &str) {
-        CACHE.lock().unwrap().idle.take();
+        // Wait for any in-flight destructor before replacing Windows DLLs.
+        let _unload = UNLOAD.lock().unwrap();
+        let idle = CACHE.lock().unwrap().take();
+        drop(idle);
     }
 }
 
@@ -173,7 +190,7 @@ fn copy_verified(
         if cancel.is_cancelled() {
             return Err(io::Error::other("cancelled"));
         }
-        let n = input.read(&mut buffer)?;
+        let n = input.read(&mut buffer).map_err(archive_error)?;
         if n == 0 {
             break;
         }
@@ -188,6 +205,21 @@ fn copy_verified(
         ));
     }
     Ok(())
+}
+
+// tar reports malformed headers as Other, bzip2 reports invalid streams as
+// InvalidInput or UnexpectedEof. Preserve actual filesystem errors.
+fn archive_error(error: io::Error) -> io::Error {
+    if error.raw_os_error().is_none()
+        && matches!(
+            error.kind(),
+            io::ErrorKind::Other | io::ErrorKind::InvalidInput | io::ErrorKind::UnexpectedEof
+        )
+    {
+        io::Error::new(io::ErrorKind::InvalidData, error)
+    } else {
+        error
+    }
 }
 
 impl Spec {
@@ -212,11 +244,14 @@ impl Spec {
             let file = File::open(stage.join(&archive.name))?;
             let mut tar = tar::Archive::new(bzip2::read::BzDecoder::new(io::BufReader::new(file)));
             for entry in tar.entries()? {
-                let entry = entry?;
+                if cancel.is_cancelled() {
+                    return Err(io::Error::other("cancelled"));
+                }
+                let entry = entry.map_err(archive_error)?;
                 if !entry.header().entry_type().is_file() {
                     continue;
                 }
-                let path = entry.path()?;
+                let path = entry.path().map_err(archive_error)?;
                 let Some(index) = pending
                     .iter()
                     .position(|spec| path.file_name() == Some(spec.name.as_ref()))
@@ -225,7 +260,10 @@ impl Spec {
                 };
                 let spec = pending.swap_remove(index);
                 if entry.size() != spec.bytes {
-                    return Err(io::Error::other(format!("{}: unexpected size", spec.name)));
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("{}: unexpected size", spec.name),
+                    ));
                 }
                 let mut output = tempfile::NamedTempFile::new_in(stage)?;
                 copy_verified(spec, entry, &mut output, cancel)?;
@@ -233,7 +271,10 @@ impl Spec {
             }
         }
         if !pending.is_empty() {
-            return Err(io::Error::other("Incomplete X-ASR package"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Incomplete X-ASR package",
+            ));
         }
         Ok(())
     }
@@ -272,11 +313,16 @@ struct Cache<T> {
     // None when the user switches away. Zero keeps weights until eviction.
     minutes: Option<u16>,
     idle: Option<(Instant, T)>,
+    timer: Option<tokio_util::sync::DropGuard>,
 }
 static CACHE: Mutex<Cache<native::Recognizer>> = Mutex::new(Cache {
     minutes: None,
     idle: None,
+    timer: None,
 });
+// Only native workers and synchronous eviction wait on a pending unload.
+// Never hold CACHE while destroying a recognizer or unloading its libraries.
+static UNLOAD: Mutex<()> = Mutex::new(());
 // Serialize whole sessions, including the interval between taking the idle
 // recognizer and putting it back. Waiters don't occupy blocking threads.
 static SESSION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -287,23 +333,29 @@ impl<T> Cache<T> {
         super::idle_deadline(*since, self.minutes)
     }
 
-    fn expire(&mut self, now: Instant) {
-        if self.deadline().is_some_and(|at| now >= at) {
-            self.idle.take();
+    fn take(&mut self) -> Option<T> {
+        self.timer = None;
+        self.idle.take().map(|(_, recognizer)| recognizer)
+    }
+
+    fn expire(&mut self, now: Instant) -> Option<T> {
+        if now >= self.deadline()? {
+            return self.take();
         }
+        None
+    }
+
+    fn reschedule(&mut self) {
+        self.timer = self
+            .deadline()
+            .map(|at| super::idle_timer(at, try_unload_idle));
     }
 }
 
-fn schedule_release(cache: &mut Cache<native::Recognizer>) {
-    cache.expire(Instant::now());
-    if let Some(at) = cache.deadline() {
-        crate::runtime::spawn(async move {
-            tokio::time::sleep_until(at.into()).await;
-            // Recheck the current policy and last-use time. An older timer
-            // must never unload a new session or override "keep loaded".
-            crate::runtime::spawn_blocking(|| CACHE.lock().unwrap().expire(Instant::now()));
-        });
-    }
+fn try_unload_idle() {
+    let _unload = UNLOAD.lock().unwrap();
+    let expired = CACHE.lock().unwrap().expire(Instant::now());
+    drop(expired);
 }
 
 /// Only the persisted provider selection owns retention. A one-off history
@@ -312,7 +364,7 @@ pub fn set_retention(minutes: Option<u16>) {
     let mut cache = CACHE.lock().unwrap();
     if cache.minutes != minutes {
         cache.minutes = minutes;
-        schedule_release(&mut cache);
+        cache.reschedule();
     }
 }
 
@@ -332,6 +384,9 @@ pub(super) async fn stream(
         paths: config.x_asr_paths,
     };
     let score = config.x_asr_hotword_score;
+    validate_options(options.threads, options.paths, score).map_err(|field| {
+        AsrError::ProtocolError(format!("Invalid configuration: X-ASR {field}"))
+    })?;
     let words = config.hotwords;
     let token = cancel.child_token();
     let _guard = token.clone().drop_guard();
@@ -351,17 +406,18 @@ pub(super) async fn stream(
         let spec = Models::model(ID)?;
         let lease = manager.acquire(spec)?;
         let cached = {
-            let mut cache = CACHE.lock().unwrap();
-            cache
-                .idle
-                .take()
-                .filter(|(_, recognizer)| recognizer.options == options)
+            let _unload = UNLOAD.lock().unwrap();
+            CACHE.lock().unwrap().take()
         };
-        let mut recognizer = match cached {
-            Some((_, recognizer)) => recognizer,
+        let mut recognizer = match cached.filter(|r| r.options == options) {
+            Some(recognizer) => recognizer,
             None => {
                 let dir = manager.directory(ID);
-                if let Err(error) = spec.verify_files(&dir, &token) {
+                let verification = spec.verify_files(&dir, &token);
+                if token.is_cancelled() {
+                    return Ok(());
+                }
+                if let Err(error) = verification {
                     if error.kind() == io::ErrorKind::InvalidData {
                         log::warn!("X-ASR: {error}");
                         lease.mark_corrupt()?;
@@ -407,8 +463,10 @@ pub(super) async fn stream(
             }
         }
         let mut cache = CACHE.lock().unwrap();
-        cache.idle = Some((Instant::now(), recognizer));
-        schedule_release(&mut cache);
+        if cache.minutes.is_some() {
+            cache.idle = Some((Instant::now(), recognizer));
+            cache.reschedule();
+        }
         Ok(())
     })
     .await
@@ -440,6 +498,40 @@ mod tests {
         );
         std::fs::write(path, b"abc").unwrap();
         spec.prepare_install(dir.path(), &cancel).unwrap();
+    }
+
+    #[test]
+    fn broken_archives_require_restart_but_cancellation_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = &Spec::catalog().models[0];
+        let cancel = CancellationToken::new();
+        let prepare = || spec.prepare_install(dir.path(), &cancel).unwrap_err();
+        let archive = dir.path().join(&spec.archives[0].name);
+        for bytes in [b"BZh9".as_slice(), b"invalid"] {
+            std::fs::write(&archive, bytes).unwrap();
+            assert_eq!(prepare(), "staged_model_corrupt");
+        }
+        for file in &spec.archives {
+            let writer = bzip2::write::BzEncoder::new(
+                File::create(dir.path().join(&file.name)).unwrap(),
+                bzip2::Compression::fast(),
+            );
+            let mut tar = tar::Builder::new(writer);
+            let mut header = tar::Header::new_gnu();
+            header.set_size(1);
+            tar.append_data(&mut header, "tokens.txt", &b"x"[..])
+                .unwrap();
+            tar.into_inner().unwrap().finish().unwrap();
+        }
+        assert_eq!(prepare(), "staged_model_corrupt");
+        let mut missing = spec.clone();
+        missing.files.retain(|f| f.name != "tokens.txt");
+        assert_eq!(
+            missing.prepare_install(dir.path(), &cancel).unwrap_err(),
+            "staged_model_corrupt"
+        );
+        cancel.cancel();
+        assert_eq!(prepare(), "cancelled");
     }
 
     #[tokio::test]
@@ -487,23 +579,23 @@ mod tests {
         let mut cache = Cache {
             minutes: Some(5),
             idle: Some((now, ())),
+            timer: None,
         };
         assert_eq!(cache.deadline(), Some(after(5)));
         cache.idle = Some((after(3), ()));
-        cache.expire(after(5));
+        assert_eq!(cache.expire(after(5)), None);
         assert!(cache.idle.is_some());
         cache.minutes = Some(60);
-        cache.expire(after(33));
+        assert_eq!(cache.expire(after(33)), None);
         assert_eq!(cache.deadline(), Some(after(63)));
         cache.minutes = Some(0);
-        cache.expire(after(63));
-        assert!(cache.idle.is_some());
+        assert_eq!(cache.expire(after(63)), None);
         cache.minutes = Some(30);
-        cache.expire(after(63));
+        assert_eq!(cache.expire(after(63)), Some(()));
         assert!(cache.idle.is_none());
         cache.idle = Some((now, ()));
         cache.minutes = None;
-        cache.expire(now);
+        assert_eq!(cache.expire(now), Some(()));
         assert!(cache.idle.is_none());
     }
 }

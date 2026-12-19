@@ -824,6 +824,17 @@ impl AsrConfig {
         phase: super::AsrPhase,
     ) -> Result<(), super::AsrFailure> {
         if self.provider_type == AsrProviderType::XAsr
+            && let Err(field) = super::x_asr::validate_options(
+                self.x_asr_threads,
+                self.x_asr_paths,
+                self.x_asr_hotword_score,
+            )
+        {
+            let mut failure = super::AsrFailure::configuration(self.provider_type, phase, field);
+            failure.display_message = format!("请检查 X-ASR 的{field}设置。");
+            return Err(failure);
+        }
+        if self.provider_type == AsrProviderType::XAsr
             && let Err(error) = super::x_asr::check_ready()
         {
             let mut failure =
