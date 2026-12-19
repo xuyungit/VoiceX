@@ -235,31 +235,8 @@ fn mimo_mime_type(ext: Option<&str>) -> &'static str {
     }
 }
 
-/// Encode 16 kHz mono signed-16-bit-LE PCM into a MiMo-accepted container.
-///
-/// macOS/Linux use MP3 (~0.36 MB/min) so multi-minute recordings stay well under
-/// MiMo's 10 MB input cap. VoiceX currently sends WAV on Windows, where
-/// the same recording takes roughly five times as much space.
-#[cfg(not(target_os = "windows"))]
+/// Encode 16 kHz mono signed-16-bit-LE PCM as a standalone 48 kbps CBR MP3.
 fn encode_pcm16_mono_16k(pcm: &[u8]) -> Result<PreparedAudio, AsrError> {
-    Ok(PreparedAudio {
-        mime_type: "audio/mpeg",
-        bytes: pcm16_mono_16k_to_mp3(pcm)?,
-    })
-}
-
-#[cfg(target_os = "windows")]
-fn encode_pcm16_mono_16k(pcm: &[u8]) -> Result<PreparedAudio, AsrError> {
-    Ok(PreparedAudio {
-        mime_type: "audio/wav",
-        bytes: crate::audio::wav::encode_mono_16k(pcm).map_err(AsrError::ProtocolError)?,
-    })
-}
-
-/// Encode 16 kHz mono signed-16-bit-LE PCM to MP3 (48 kbps CBR — ample for
-/// speech, ~0.36 MB/min).
-#[cfg(not(target_os = "windows"))]
-fn pcm16_mono_16k_to_mp3(pcm: &[u8]) -> Result<Vec<u8>, AsrError> {
     use mp3lame_encoder::{Bitrate, Builder, FlushGap, MonoPcm, Quality};
 
     let samples: Vec<i16> = pcm
@@ -290,7 +267,10 @@ fn pcm16_mono_16k_to_mp3(pcm: &[u8]) -> Result<Vec<u8>, AsrError> {
     encoder
         .flush_to_vec::<FlushGap>(&mut mp3)
         .map_err(|e| AsrError::ProtocolError(format!("MP3 flush failed: {}", e)))?;
-    Ok(mp3)
+    Ok(PreparedAudio {
+        mime_type: "audio/mpeg",
+        bytes: mp3,
+    })
 }
 
 fn extract_text(response: MimoAsrResponse) -> Result<String, AsrError> {
@@ -412,7 +392,6 @@ mod tests {
         serde_json::from_str(body).unwrap()
     }
 
-    #[cfg(not(target_os = "windows"))]
     #[test]
     fn mp3_preserves_audio_in_the_last_40_ms() {
         use crate::tts::SessionSlot;
@@ -424,11 +403,12 @@ mod tests {
             let phase = std::f32::consts::TAU * i as f32 / 16.0;
             sample.copy_from_slice(&((phase.sin() * 16_000.0) as i16).to_le_bytes());
         }
-        let mp3 = super::pcm16_mono_16k_to_mp3(&pcm).unwrap();
-        assert!(mp3.len() < pcm.len());
+        let audio = super::encode_pcm16_mono_16k(&pcm).unwrap();
+        assert_eq!(audio.mime_type, "audio/mpeg");
+        assert!(audio.bytes.len() < pcm.len());
 
         let (tx, rx) = std::sync::mpsc::channel();
-        tx.send(mp3).unwrap();
+        tx.send(audio.bytes).unwrap();
         drop(tx);
         let source = ChunkSource::new(rx, SessionSlot::default().claim());
         let mut audible = 0;

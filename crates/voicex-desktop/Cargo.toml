@@ -16,14 +16,12 @@ tonic-prost-build = "0.14"
 protoc-bin-vendored = "3"
 serde_json = "1"
 
-[target.'cfg(not(target_os = "windows"))'.dependencies]
-mp3lame-encoder = "0.2.4"
-
 [dev-dependencies]
 http = "1"
 tokio = { version = "1", features = ["test-util"] }
 
 [dependencies]
+mp3lame-encoder = "0.2.4"
 env_logger = { version = "0.11", default-features = false, features = ["humantime"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 png = "0.18"
