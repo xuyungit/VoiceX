@@ -145,7 +145,7 @@ impl Browser {
         self.more = rows.len() > limit;
         rows.truncate(limit);
         if offset == 0 {
-            self.displayed = self.filter.query.clone();
+            self.displayed = voicex_core::storage::history_keywords(&self.filter.query).join(" ");
             let mut anchor = self.scroller.logical_scroll_top();
             let top = self.rows.get(anchor.item_ix).map(|row| &row.id);
             if !self.reset_scroll
@@ -1281,7 +1281,7 @@ fn excerpt<'a>(text: &'a str, query: &str) -> std::borrow::Cow<'a, str> {
     .into()
 }
 
-// SQLite LIKE folds only ASCII here. Keep byte offsets valid for Unicode and
+// SQLite lower() folds only ASCII here. Keep byte offsets valid for Unicode and
 // merge intersecting highlights before handing them to GPUI.
 fn matches(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
     if query.is_empty() {

@@ -11,7 +11,7 @@ use uuid::Uuid;
 pub(crate) mod audio_delete;
 mod history_query;
 use history_query::count_history_in;
-pub use history_query::{HistoryRecordType, search_history_in};
+pub use history_query::{HistoryRecordType, history_keywords, search_history_in};
 pub mod edits;
 #[cfg(feature = "history-search")]
 pub mod history_search;

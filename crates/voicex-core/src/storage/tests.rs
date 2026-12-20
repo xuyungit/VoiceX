@@ -72,6 +72,33 @@ fn history_search_matches_all_keywords_across_text_versions_and_literal_symbols(
 }
 
 #[test]
+fn history_search_handles_long_literal_terms_and_many_keywords_without_truncation() {
+    let conn = search_conn();
+    let kind = HistoryRecordType::All;
+    let repeated = "OpenAI OPENAI ".repeat(500);
+    assert_eq!(search_ids(&conn, &repeated, kind), ["c", "b"]);
+    assert_eq!(count_history_in(&conn, &repeated, kind, None).unwrap(), 2);
+
+    let words = (0..1100)
+        .map(|i| format!("term{i:04}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let literal = "中%_".repeat(11000);
+    conn.execute(
+        "UPDATE history_record SET text = ?1, edited_text = ?2 WHERE id = 'a'",
+        [&words, &literal],
+    )
+    .unwrap();
+    for query in [&words, &literal] {
+        assert_eq!(search_ids(&conn, query, kind), ["a"]);
+        assert_eq!(count_history_in(&conn, query, kind, None).unwrap(), 1);
+        let missing = format!("{query}z");
+        assert!(search_ids(&conn, &missing, kind).is_empty());
+        assert_eq!(count_history_in(&conn, &missing, kind, None).unwrap(), 0);
+    }
+}
+
+#[test]
 fn history_count_matches_the_search_it_summarizes() {
     let conn = search_conn();
     for (query, kind) in [
