@@ -412,7 +412,7 @@ pub fn install(tx: Bus, gate: Hotkey, exclusive: bool) -> bool {
                             keys.binding.as_ref().expect("matched dictation key")
                         };
                         if let Some(mask) = &mask
-                            && menu_mask::needs_mask(binding.modifiers)
+                            && menu_mask::needs_mask_for_key(binding.key_code, binding.modifiers)
                         {
                             mask.request();
                         }
