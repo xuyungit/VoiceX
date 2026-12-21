@@ -28,6 +28,14 @@ pub fn needs_mask(modifiers: u32) -> bool {
     modifiers & (ALT | META) != 0
 }
 
+/// Whether swallowing a hotkey with `key_code` and `modifiers` can leave a bare
+/// Alt or Win tap — either because Alt/Win is held as a modifier, or because
+/// the main key itself is Alt/Win (e.g., when an upstream hook like Remote
+/// Desktop `mstsc.exe` forwards the modifier before our hook swallows it).
+pub fn needs_mask_for_key(key_code: u32, modifiers: u32) -> bool {
+    needs_mask(modifiers | super::keys::own_modifier_bit(key_code))
+}
+
 /// Sends the mask key from a thread of its own.
 ///
 /// The hook callback must never call `SendInput` itself. Windows can run the
@@ -107,7 +115,7 @@ fn send() {
 
 #[cfg(test)]
 mod tests {
-    use super::needs_mask;
+    use super::{needs_mask, needs_mask_for_key};
 
     #[test]
     fn only_alt_and_win_taps_need_masking() {
@@ -122,5 +130,18 @@ mod tests {
         assert!(!needs_mask(0x1000), "Ctrl");
         assert!(!needs_mask(0x0200 | 0x1000), "Ctrl + Shift");
         assert!(!needs_mask(0));
+    }
+
+    #[test]
+    fn bare_alt_and_win_bindings_need_masking() {
+        assert!(needs_mask_for_key(58, 0), "Left Alt");
+        assert!(needs_mask_for_key(61, 0), "Right Alt");
+        assert!(needs_mask_for_key(55, 0), "Left Win");
+        assert!(needs_mask_for_key(54, 0), "Right Win");
+        assert!(!needs_mask_for_key(59, 0), "Left Ctrl");
+        assert!(!needs_mask_for_key(62, 0), "Right Ctrl");
+        assert!(!needs_mask_for_key(56, 0), "Left Shift");
+        assert!(!needs_mask_for_key(60, 0), "Right Shift");
+        assert!(!needs_mask_for_key(100, 0), "F8");
     }
 }
