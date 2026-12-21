@@ -10101,7 +10101,7 @@ dependencies = [
 
 [[package]]
 name = "voicex-gpui"
-version = "0.25.0"
+version = "0.25.1"
 dependencies = [
  "anyhow",
  "arboard",

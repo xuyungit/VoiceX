@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.25.1] - 2026-12-22
+
+### Changed
+
+- Soniox streams compressed Ogg Opus audio to its official endpoint. History retries allow more time for the service to finish processing long recordings.
+- Qwen batch recognition and post-recording refinement default to Audio 3.1. New history records use consistent model names, and incoming usage statistics combine known legacy names.
+
+### Fixed
+
+- Windows dictation can paste into the target when the clipboard is empty and has no sequence number. Binding Alt or Win on its own also masks the menu shortcut, including when using Windows Remote Desktop.
+- Post-edit tracking discards superseded corrections after undo or replacement and reduces unnecessary reads and macOS wakeups. The edit list hides automatic changes limited to surrounding whitespace or a final period while preserving the final text in History.
+- History search accepts long text and large numbers of keywords without hitting SQLite pattern or expression limits.
+
 ## [0.25.0] - 2026-12-19
 
 ### Added
