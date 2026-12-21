@@ -441,42 +441,64 @@ pub fn insert(conn: &Connection, record: &Record) -> Result<bool, StorageError> 
     Ok(count > 0)
 }
 
+/// Compare only for display. History and sync keep the exact final text.
+fn only_spacing_or_final_period(original: &str, edited: &str) -> bool {
+    let original = original.trim();
+    let edited = edited.trim();
+    let added_period = |before: &str, after: &str| {
+        // Keep replacements and changes to runs of dots (e.g. ellipses).
+        !before.ends_with(['。', '.'])
+            && after
+                .strip_suffix(['。', '.'])
+                .is_some_and(|body| body.trim_end() == before)
+    };
+    original == edited || added_period(original, edited) || added_period(edited, original)
+}
+
 pub fn list_in(
     conn: &Connection,
     limit: u32,
     offset: u32,
 ) -> Result<Vec<ListedRecord>, StorageError> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT p.payload, h.text, h.edited_text, h.target_app_platform, h.target_app_key, h.active_edit_id
-             FROM post_edit_record p
-             JOIN history_record h ON h.id = p.source_id
-             WHERE h.edited_text IS NOT NULL
-             ORDER BY p.timestamp DESC, p.id DESC LIMIT ?1 OFFSET ?2",
-        )?;
-    let rows = stmt.query_map(params![limit.clamp(1, 100), offset], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get(1)?,
-            r.get(2)?,
-            r.get(3)?,
-            r.get(4)?,
-            r.get(5)?,
-        ))
-    })?;
-    rows.map(|row| {
-        let (payload, original, edited, target_app_platform, target_app_key, active_edit_id) = row?;
-        let mut record: Record = serde_json::from_str(&payload).map_err(json)?;
-        record.original_text = original;
-        record.edited_text = edited;
-        Ok(ListedRecord {
+    let mut stmt = conn.prepare(
+        "SELECT p.payload, h.text, h.edited_text, h.target_app_platform, h.target_app_key,
+                h.active_edit_id, p.manual OR h.edit_source IS 'manual'
+         FROM post_edit_record p
+         JOIN history_record h ON h.id = p.source_id
+         WHERE h.edited_text IS NOT NULL
+         ORDER BY p.timestamp DESC, p.id DESC",
+    )?;
+    // Offsets count visible comparisons. Stream in index order and decode only
+    // the requested page so hidden rows cannot truncate or repeat a page.
+    let limit = limit.clamp(1, 100) as usize;
+    let mut skip = offset;
+    let mut page = Vec::with_capacity(limit);
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let text = |i: usize| -> rusqlite::Result<&str> { Ok(row.get_ref(i)?.as_str()?) };
+        let (original, edited) = (text(1)?, text(2)?);
+        let manual: bool = row.get(6)?;
+        if !manual && only_spacing_or_final_period(original, edited) {
+            continue;
+        }
+        if skip > 0 {
+            skip -= 1;
+            continue;
+        }
+        let mut record: Record = serde_json::from_str(text(0)?).map_err(json)?;
+        record.original_text = original.to_owned();
+        record.edited_text = edited.to_owned();
+        page.push(ListedRecord {
             record,
-            active_edit_id,
-            target_app_platform,
-            target_app_key,
-        })
-    })
-    .collect()
+            target_app_platform: row.get(3)?,
+            target_app_key: row.get(4)?,
+            active_edit_id: row.get(5)?,
+        });
+        if page.len() == limit {
+            break;
+        }
+    }
+    Ok(page)
 }
 
 fn discard_edit(

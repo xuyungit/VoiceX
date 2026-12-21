@@ -1077,7 +1077,7 @@ fn english_text(text: &str) -> &str {
         "全部听写" => "All dictations",
         "修改记录" => "Edits",
         "暂无修改记录" => "No edits yet",
-        "听写后在原输入框里修改，或在「全部听写」中直接编辑，修改会出现在这里。" => "Edit a dictation in the field you dictated into, or edit it directly under All dictations. Edits appear here.",
+        "在原输入框里只增删末尾的句号或首尾空白时，这里不单独列出。你仍可在「全部听写」中查看和编辑最终文本。" => "Changes in the original field that only add or remove a final period or surrounding whitespace are hidden here. You can still view and edit the final text in All dictations.",
         "听写原文" => "Dictated text",
         "修改结果" => "Edited text",
         "已修改" => "Edited",

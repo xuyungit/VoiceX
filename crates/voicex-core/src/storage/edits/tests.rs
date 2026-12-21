@@ -57,26 +57,71 @@ fn final_text(conn: &Connection, id: &str) -> (Option<String>, Option<String>) {
     .unwrap()
 }
 fn listed(conn: &Connection) -> Vec<Record> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT p.payload, h.text, h.edited_text FROM post_edit_record p
-             JOIN history_record h ON h.id = p.source_id WHERE h.edited_text IS NOT NULL
-             ORDER BY p.timestamp DESC",
-        )
-        .unwrap();
-    let rows = stmt
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?)))
-        .unwrap();
-    rows.map(|row| {
-        let (payload, original, edited) = row.unwrap();
-        let mut record: Record = serde_json::from_str(&payload).unwrap();
-        (record.original_text, record.edited_text) = (original, edited);
-        record
-    })
-    .collect()
+    list_in(conn, 100, 0)
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.record)
+        .collect()
 }
 fn entry(conn: &Connection, id: &str) -> Option<Record> {
     listed(conn).into_iter().find(|r| r.record_id == id)
+}
+
+#[test]
+fn only_edge_whitespace_and_one_added_or_removed_period_are_hidden() {
+    for (a, b) in [
+        ("好的。", "好的"),
+        ("  OK.\r\n", "OK"),
+        ("\t反力　", "反力\n"),
+        ("支座反力", " 支座反力 。 "),
+    ] {
+        assert!(only_spacing_or_final_period(a, b));
+        assert!(only_spacing_or_final_period(b, a));
+    }
+    for (a, b) in [
+        ("返利。", "反力"),
+        ("Voice X", "VoiceX"),
+        ("3.14", "314"),
+        ("好。", "好！"),
+        ("好。", "好."),
+        ("好？", "好"),
+        ("等...", "等.."),
+        ("等...", "等"),
+    ] {
+        assert!(!only_spacing_or_final_period(a, b));
+    }
+}
+
+#[test]
+fn observed_formatting_keeps_final_text_without_taking_a_page_slot() {
+    let conn = db();
+    let now = Utc::now();
+    dictation(&conn, "third", "assistant_raw", now);
+    for (i, (id, edited)) in [
+        ("source", "反力"),
+        ("other-source", " 反力。"),
+        ("third", " 返利。\n"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut edit = record();
+        edit.id = format!("edit-{i}");
+        edit.record_id = id.into();
+        edit.timestamp = timestamp(now + Duration::seconds(i as i64));
+        edit.edited_text = edited.into();
+        assert!(insert(&conn, &edit).unwrap());
+    }
+    let page = |offset| list_in(&conn, 1, offset).unwrap();
+    assert_eq!(page(0)[0].record.edited_text, " 反力。");
+    assert_eq!(page(1)[0].record.record_id, "source");
+    assert!(page(2).is_empty());
+    assert_eq!(final_text(&conn, "third").0.as_deref(), Some(" 返利。\n"));
+
+    apply_final_text(&conn, "third", "返利.", true, now).unwrap();
+    let manual = &page(0)[0].record;
+    assert_eq!(manual.source, Source::Manual);
+    assert_eq!(manual.edited_text, "返利.");
 }
 
 #[test]
