@@ -349,7 +349,8 @@ async fn batch_server() -> (TcpListener, qwen_batch::QwenBatchConfig) {
     let config = qwen_batch::QwenBatchConfig {
         qwen_ws_url: format!("ws://{}/api-ws/v1/realtime", listener.local_addr().unwrap()),
         qwen_api_key: "fixture-key".into(),
-        qwen_batch_model: models::default_model("qwenBatch"),
+        // The loopback peer implements the legacy chat completions API.
+        qwen_batch_model: "qwen3-asr-flash".into(),
         qwen_language: "zh".into(),
         ..Default::default()
     };

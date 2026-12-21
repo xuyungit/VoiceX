@@ -476,7 +476,7 @@ fn migrate_settings_blob_upgrades_model_settings_without_changing_custom_endpoin
     expected["llmOpenaiModel"] = crate::settings::llm::default_openai_model().into();
     expected["geminiLiveModel"] = "gemini-3.8-live".into();
     expected["qwenAsrModel"] = "qwen3-asr-flash-realtime".into();
-    expected["qwenAsrBatchModel"] = crate::settings::asr::default_model("qwenBatch").into();
+    expected["qwenAsrBatchModel"] = "qwen3-asr-flash".into();
     expected["funasrModel"] = crate::settings::asr::default_model("funasr").into();
     conn.execute(
         "INSERT INTO user_config (key,value) VALUES ('app_settings',?1)",

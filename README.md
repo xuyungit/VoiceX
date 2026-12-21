@@ -271,7 +271,7 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save
 | 引擎 | 识别模式 | 默认模型 | 其他可选模型 |
 |---|---|---|---|
 | 通义千问 | 实时 | `qwen-audio-3.1-asr-flash-message` | `qwen-audio-3.1-asr-flash-streaming`、`qwen-audio-3.0-asr-flash-streaming`、`qwen3-asr-flash-realtime` |
-| 通义千问 | 录完识别 | `qwen3-asr-flash` | `qwen-audio-3.1-asr-flash`、`qwen-audio-3.0-asr-flash` |
+| 通义千问 | 录完识别 | `qwen-audio-3.1-asr-flash` | `qwen3-asr-flash`、`qwen-audio-3.0-asr-flash` |
 | Fun-ASR | 实时 | `fun-asr-realtime` | `fun-asr-realtime-2026-02-28`、`fun-asr-flash-8k-realtime`、`fun-asr-flash-8k-realtime-2026-01-28` |
 | Google Gemini | 实时 | `gemini-3.5-transcribe-live` | `gemini-transcribe-live-1`、`gemini-3.8-live`、`gemini-4-live`（实验候选） |
 | Google Gemini | 录完识别 | `gemini-3.5-flash-lite` | `gemini-transcribe-1`、`gemini-3.1-flash-lite`、`gemini-3.5-transcribe` |

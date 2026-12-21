@@ -913,6 +913,9 @@ mod tests {
             batch_model: s.qwen_asr_batch_model.clone(),
             ..Default::default()
         };
+        assert_eq!(change.batch_model, "qwen-audio-3.1-asr-flash");
+        assert!(select(&mut s, Some(change.clone())).is_err());
+        change.workspace = "test-space".into();
         select(&mut s, Some(change.clone())).unwrap();
         let prefs = Preferences::from(&s);
         assert!(prefs.route != Route::Local && !prefs.streaming());
@@ -920,7 +923,7 @@ mod tests {
         change.mode = Mode::Refine;
         change.batch_model = MODEL.into();
         assert!(select(&mut s, Some(change.clone())).is_err());
-        change.batch_model = "qwen-audio-3.1-asr-flash".into();
+        change.batch_model = s.qwen_asr_batch_model.clone();
         for bad in ["", "not/a/host"] {
             change.workspace = bad.into();
             assert!(select(&mut s, Some(change.clone())).is_err());
