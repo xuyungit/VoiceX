@@ -202,6 +202,9 @@ fn coverage_includes_every_online_service_and_selectable_model() {
     let catalog: serde_json::Value =
         serde_json::from_str(include_str!("../../../assets/config/asr/models.json")).unwrap();
     for model in catalog["models"].as_array().unwrap() {
+        if model["hidden"] == true {
+            continue;
+        }
         let provider = match model["provider"].as_str().unwrap() {
             "gemini-live" => "gemini",
             "baidu" => continue,

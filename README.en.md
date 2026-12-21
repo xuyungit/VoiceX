@@ -251,7 +251,7 @@ Choose an engine and model and adjust its parameters on the **ASR** page; each p
 | Qwen (Model Studio ASR) | Cloud realtime streaming (default) / after recording | Qwen Audio requires a Model Studio workspace ID or a full workspace endpoint. It supports hotword weights and realtime context. Post-recording refinement defaults to off. Batch and realtime with refinement are limited to 5 minutes per recording |
 | Google Gemini | Cloud realtime / after recording (default) | Both dedicated realtime transcription models support recordings up to 10 minutes. `gemini-3.8-live` and `gemini-4-live` may return text only after recording and incur audio output charges. 4 Live missed words at the end in testing |
 | Cohere | After recording | 14 selectable languages, with auto-detection on Transcribe 2 / Nano |
-| Soniox | Cloud realtime | Supports hot words and language hints |
+| Soniox | Cloud realtime | Uses Ogg Opus for live dictation and history retranscription. Supports hot words and language hints. Preserves saved V4 and V5 settings |
 | StepAudio (StepFun) | After recording | Recordings up to 30 minutes |
 | Xiaomi MiMo | After recording | Detects the language by default. You can also choose Chinese or English |
 | DeepSeek | After recording | Automatic language detection; up to 120 seconds and 8 MiB; no hotwords |
@@ -276,7 +276,7 @@ The table lists the selectable presets in the [VoiceX model catalog](assets/conf
 | Google Gemini | Realtime | `gemini-3.5-transcribe-live` | `gemini-transcribe-live-1`, `gemini-3.8-live`, `gemini-4-live` (experimental for dictation) |
 | Google Gemini | After recording | `gemini-3.5-flash-lite` | `gemini-transcribe-1`, `gemini-3.1-flash-lite`, `gemini-3.5-transcribe` |
 | Cohere | After recording | `cohere-transcribe-03-2026` | `cohere-transcribe-2.0`, `cohere-transcribe-2.0-nano`, `cohere-transcribe-arabic-07-2026` |
-| Soniox | Realtime | `stt-rt-v6` | `stt-rt-v5`, `stt-rt-v4` |
+| Soniox | Realtime | `stt-rt-v6` | |
 | StepAudio | After recording | `stepaudio-3-asr-max` | `stepaudio-2.5-asr` |
 | Xiaomi MiMo | After recording | `mimo-v2.5-asr` | |
 | Baidu ASR | Realtime | `qianfan-asr-v1` | |

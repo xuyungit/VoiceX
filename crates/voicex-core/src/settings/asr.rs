@@ -38,6 +38,9 @@ struct Model {
     modes: Vec<String>,
     note: Option<String>,
     status: Option<String>,
+    // Keep the mode constraints for saved IDs even after removing a preset.
+    #[serde(default)]
+    hidden: bool,
     supports_context: Option<bool>,
     supports_hotword: Option<bool>,
     #[serde(default)]
@@ -123,7 +126,7 @@ pub fn choices(provider: &'static str, mode: &'static str) -> impl Iterator<Item
     catalog()
         .models
         .iter()
-        .filter(move |m| m.provider == provider && m.modes.iter().any(|v| v == mode))
+        .filter(move |m| !m.hidden && m.provider == provider && m.modes.iter().any(|v| v == mode))
         .map(|m| m.id.as_str())
 }
 

@@ -1,4 +1,4 @@
-//! Both DashScope transports consume the same audio, as binary frames or Base64.
+//! Mono PCM or continuous Ogg Opus for streaming recognition.
 use super::{
     AsrError,
     models::choices,
@@ -7,7 +7,7 @@ use super::{
 use crate::audio::{device::AudioCaptureError, opus::StreamingOpus};
 use tokio::sync::mpsc::Receiver;
 
-pub(super) struct DashScopeAudio {
+pub(super) struct StreamAudio {
     input: Receiver<Vec<u8>>,
     source_rate: u32,
     channels: u16,
@@ -21,8 +21,8 @@ fn compression_error(error: AudioCaptureError) -> AsrError {
     AsrError::CompressionFailed(error.to_string())
 }
 
-impl DashScopeAudio {
-    pub fn new(
+impl StreamAudio {
+    pub fn for_dashscope(
         input: Receiver<Vec<u8>>,
         source_rate: u32,
         channels: u16,
@@ -38,6 +38,16 @@ impl DashScopeAudio {
                     || h.ends_with(".maas.aliyuncs.com")
             })
             && choices("qwen", "realtime").any(|id| id == model.trim());
+        Self::new(input, source_rate, channels, rate, use_opus)
+    }
+
+    pub fn new(
+        input: Receiver<Vec<u8>>,
+        source_rate: u32,
+        channels: u16,
+        rate: u32,
+        use_opus: bool,
+    ) -> Result<Self, AsrError> {
         let opus = use_opus
             .then(StreamingOpus::new)
             .transpose()
@@ -53,11 +63,16 @@ impl DashScopeAudio {
         })
     }
 
+    /// Duration before compression and before the encoder pads the last frame.
     pub fn duration_ms(&self) -> u64 {
         self.pcm_bytes * 1000 / (2 * u64::from(self.rate))
     }
 
-    /// Drain the final Ogg page before the caller sends finish-task or session.finish.
+    pub fn pcm_bytes(&self) -> u64 {
+        self.pcm_bytes
+    }
+
+    /// Drain the final Ogg page before the caller signals end-of-audio.
     pub async fn next(&mut self) -> Result<Option<Vec<u8>>, AsrError> {
         while let Some(chunk) = self.input.recv().await {
             let mut pcm = if self.channels > 1 {
@@ -116,7 +131,8 @@ mod tests {
             ("dashscope-intl.aliyuncs.com", "qwen3-asr-flash-realtime"),
         ] {
             let (tx, rx) = mpsc::channel(2);
-            let mut audio = DashScopeAudio::new(rx, 48_000, 1, 16_000, model, Some(host)).unwrap();
+            let mut audio =
+                StreamAudio::for_dashscope(rx, 48_000, 1, 16_000, model, Some(host)).unwrap();
             assert_eq!(audio.format, "opus");
             tx.try_send(vec![0; 9600]).unwrap();
             let mut wire = audio.next().await.unwrap().unwrap();
@@ -142,7 +158,8 @@ mod tests {
             ("qwen3-asr-flash-realtime", "example.org", 16_000),
         ] {
             let (tx, rx) = mpsc::channel(1);
-            let mut audio = DashScopeAudio::new(rx, 16_000, 1, rate, model, Some(host)).unwrap();
+            let mut audio =
+                StreamAudio::for_dashscope(rx, 16_000, 1, rate, model, Some(host)).unwrap();
             assert_eq!(audio.format, "pcm");
             tx.try_send([1, 2].repeat(1600)).unwrap();
             drop(tx);

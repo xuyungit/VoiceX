@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::Receiver;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::HeaderValue};
 
-use super::dashscope_audio::DashScopeAudio;
 use super::protocol::{AsrError, AsrEvent};
+use super::stream_audio::StreamAudio;
 use super::transcript_accumulator::TranscriptAccumulator;
 
 /// Only the settings used on this connection. Host validation and model
@@ -79,7 +79,7 @@ impl QwenRealtimeClient {
             headers.insert("OpenAI-Beta", HeaderValue::from_static("realtime=v1"));
         }
 
-        let mut audio = DashScopeAudio::new(
+        let mut audio = StreamAudio::for_dashscope(
             audio_rx,
             sample_rate,
             channels,

@@ -251,7 +251,7 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save
 | 通义千问（百炼 ASR） | 云端实时流式（默认） / 录完识别 | Qwen Audio 需要百炼业务空间 ID 或完整的业务空间端点，支持热词权重和实时上下文。录后整段精修默认关闭；录完识别和启用录后精修时单次最长 5 分钟 |
 | Google Gemini | 云端实时 / 录完识别（默认） | 两个专用实时转写模型单次最长 10 分钟。`gemini-3.8-live` 和 `gemini-4-live` 可能在录音结束后才出字，也可能产生语音输出费用。4 Live 实测可能漏掉句尾 |
 | Cohere | 录完识别 | 14 种语言可选，Transcribe 2 / Nano 支持自动检测 |
-| Soniox | 云端实时 | 支持热词和语言提示 |
+| Soniox | 云端实时 | 实时听写和历史重新转录均使用 Ogg Opus 上传，支持热词和语言提示。保留已有的 V4、V5 配置 |
 | StepAudio（阶跃星辰） | 录完识别 | 单次录音最长 30 分钟 |
 | 小米 MiMo | 录完识别 | 默认自动检测语言，可指定中文或英文 |
 | DeepSeek | 录完识别 | 自动检测语言；单次最长 120 秒、8 MiB，不支持热词 |
@@ -276,7 +276,7 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save
 | Google Gemini | 实时 | `gemini-3.5-transcribe-live` | `gemini-transcribe-live-1`、`gemini-3.8-live`、`gemini-4-live`（实验候选） |
 | Google Gemini | 录完识别 | `gemini-3.5-flash-lite` | `gemini-transcribe-1`、`gemini-3.1-flash-lite`、`gemini-3.5-transcribe` |
 | Cohere | 录完识别 | `cohere-transcribe-03-2026` | `cohere-transcribe-2.0`、`cohere-transcribe-2.0-nano`、`cohere-transcribe-arabic-07-2026` |
-| Soniox | 实时 | `stt-rt-v6` | `stt-rt-v5`、`stt-rt-v4` |
+| Soniox | 实时 | `stt-rt-v6` | |
 | StepAudio | 录完识别 | `stepaudio-3-asr-max` | `stepaudio-2.5-asr` |
 | 小米 MiMo | 录完识别 | `mimo-v2.5-asr` | |
 | 百度语音识别 | 实时 | `qianfan-asr-v1` | |

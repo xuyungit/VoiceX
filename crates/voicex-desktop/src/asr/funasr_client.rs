@@ -8,10 +8,10 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::Receiver;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::HeaderValue};
 
-use super::dashscope_audio::DashScopeAudio;
 use super::models::{QwenAudioProtocol, qwen_audio_protocol};
 use super::protocol::{AsrError, AsrEvent, AsrPhase};
 use super::qwen_options::{build_instant_vocabulary, language_hints, qwen_endpoint, qwen_host};
+use super::stream_audio::StreamAudio;
 
 /// Transport inputs are independent of the storage and desktop shell.
 #[derive(Default)]
@@ -83,7 +83,7 @@ impl FunAsrRealtimeClient {
             headers.insert("Authorization", auth_value);
         }
 
-        let audio = DashScopeAudio::new(
+        let audio = StreamAudio::for_dashscope(
             audio_rx,
             sample_rate,
             channels,
@@ -433,7 +433,7 @@ impl MessageTranscript {
 
 async fn write_audio_and_finish(
     model: &str,
-    mut audio: DashScopeAudio,
+    mut audio: StreamAudio,
     cancel: tokio_util::sync::CancellationToken,
     ws_write: &mut futures_util::stream::SplitSink<crate::network::WsStream, Message>,
     task_id: &str,

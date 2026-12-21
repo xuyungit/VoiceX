@@ -4,7 +4,7 @@
 //! - Connect to `wss://stt-rt.soniox.com/transcribe-websocket`
 //! - Authenticate the upgrade with `Authorization: Bearer <api_key>`
 //! - Send JSON config as first text message
-//! - Stream raw PCM audio as binary frames
+//! - Stream continuous Ogg Opus as binary frames (raw PCM for endpoint overrides)
 //! - Receive JSON responses with `tokens` array (each token has `text` and `is_final`)
 //! - Send empty string `""` to signal end-of-audio
 //! - Session ends when response contains `"finished": true`
@@ -24,15 +24,14 @@ use tokio_tungstenite::tungstenite::{
     http::{HeaderValue, header::AUTHORIZATION},
 };
 
-use super::audio_utils::resample_to_16k;
 use super::config::AsrConfig;
 use super::protocol::{AsrError, AsrEvent, AsrPhase};
+use super::stream_audio::StreamAudio;
 
 const SONIOX_DEFAULT_WS_URL: &str = "wss://stt-rt.soniox.com/transcribe-websocket";
 const SONIOX_MIN_COMPLETION_WAIT_MS: u64 = 15_000;
 const SONIOX_COMPLETION_SLACK_MS: u64 = 10_000;
-const SONIOX_MAX_COMPLETION_WAIT_MS: u64 = 180_000;
-const SONIOX_PCM16_MONO_BYTES_PER_MS: u64 = 32;
+const STREAM_RATE: u32 = 16_000;
 
 pub struct SonioxClient {
     config: AsrConfig,
@@ -62,11 +61,12 @@ impl SonioxClient {
             );
         }
 
-        let stream_rate: u32 = 16_000;
-        // Validate before opening a connection; never clamp legacy settings.
-        let mut config_msg = build_soniox_config_message(&self.config, stream_rate)?;
-        let diagnostics_enabled = self.config.enable_diagnostics;
         let ws_url = resolve_soniox_ws_url();
+        let use_opus = ws_url == SONIOX_DEFAULT_WS_URL;
+        // Validate before opening a connection; never clamp legacy settings.
+        let mut config_msg = build_soniox_config_message(&self.config, use_opus)?;
+        let mut audio = StreamAudio::new(audio_rx, sample_rate, channels, STREAM_RATE, use_opus)?;
+        let diagnostics_enabled = self.config.enable_diagnostics;
         let injected_fault = SonioxFaultMode::from_env();
 
         if let Some(fault) = injected_fault {
@@ -76,7 +76,7 @@ impl SonioxClient {
         log::info!(
             "Soniox ASR connecting (capture {} Hz -> stream {} Hz, {} ch, model={}, lang={:?}, ws={})",
             sample_rate,
-            stream_rate,
+            audio.rate,
             channels,
             self.config.soniox_model,
             self.config.soniox_language,
@@ -323,44 +323,27 @@ impl SonioxClient {
             result
         });
 
-        // Stream audio — also watch writer_cancel so we stop if reader hit an error
-        let resample_needed = sample_rate != stream_rate;
-        if resample_needed {
-            log::debug!(
-                "Soniox ASR resampling input {} Hz -> {} Hz",
-                sample_rate,
-                stream_rate
-            );
-        }
-
-        let mut audio_rx = audio_rx;
+        // StreamAudio drains the encoder, including EOS, before returning None.
         let mut writer_error: Option<AsrError> = None;
         let mut sent_audio_chunks: u32 = 0;
-        let mut audio_byte_count: u64 = 0;
+        let mut sent_bytes = 0u64;
         let stream_started_at = Instant::now();
-        while let Some(chunk) = tokio::select! {
-            _ = cancel.cancelled() => None,
-            _ = writer_cancel.cancelled() => None,
-            v = audio_rx.recv() => v,
-        } {
-            let pcm = if resample_needed {
-                resample_to_16k(&chunk, sample_rate)
-            } else {
-                chunk
+        loop {
+            let next = tokio::select! {
+                biased;
+                _ = writer_cancel.cancelled() => break,
+                next = audio.next() => next,
             };
-            if pcm.is_empty() {
-                continue;
-            }
-
-            // Downmix to mono if stereo
-            let mono = if channels > 1 {
-                downmix_to_mono(&pcm, channels)
-            } else {
-                pcm
+            let chunk = match next {
+                Ok(Some(chunk)) => chunk,
+                Ok(None) => break,
+                Err(error) => {
+                    writer_error = Some(error.in_phase(AsrPhase::Streaming));
+                    break;
+                }
             };
-            let mono_len = mono.len() as u64;
-
-            if let Err(e) = ws_write.send(Message::Binary(mono.into())).await {
+            let len = chunk.len() as u64;
+            if let Err(e) = ws_write.send(Message::Binary(chunk.into())).await {
                 log::debug!("Soniox ASR audio send stopped: {e}");
                 writer_error = Some(
                     AsrError::ConnectionFailed(format!("Soniox ASR audio send failed: {e}"))
@@ -370,7 +353,7 @@ impl SonioxClient {
             }
 
             sent_audio_chunks = sent_audio_chunks.saturating_add(1);
-            audio_byte_count = audio_byte_count.saturating_add(mono_len);
+            sent_bytes += len;
             if injected_fault == Some(SonioxFaultMode::DropAfterFirstAudio)
                 && sent_audio_chunks >= 1
             {
@@ -424,12 +407,14 @@ impl SonioxClient {
         }
 
         let stream_elapsed_ms = stream_started_at.elapsed().as_millis() as u64;
-        let completion_wait_ms = soniox_completion_wait_ms(audio_byte_count, stream_elapsed_ms);
+        let audio_ms = audio.duration_ms();
+        let completion_wait_ms = soniox_completion_wait_ms(audio_ms, stream_elapsed_ms);
         log::info!(
-            "Soniox ASR waiting for session finish (audio_ms={}, send_elapsed_ms={}, wait_ms={})",
-            audio_byte_count / SONIOX_PCM16_MONO_BYTES_PER_MS,
-            stream_elapsed_ms,
-            completion_wait_ms,
+            "Soniox ASR waiting for session finish (model={}, format={}, stream_rate={}, chunks={sent_audio_chunks}, pcm_bytes={}, audio_bytes={sent_bytes}, audio_ms={audio_ms}, send_elapsed_ms={stream_elapsed_ms}, wait_ms={completion_wait_ms})",
+            self.config.soniox_model,
+            audio.format,
+            audio.rate,
+            audio.pcm_bytes(),
         );
 
         if injected_fault == Some(SonioxFaultMode::FinalTimeout) {
@@ -458,13 +443,14 @@ impl SonioxClient {
     }
 }
 
-fn soniox_completion_wait_ms(audio_byte_count: u64, stream_elapsed_ms: u64) -> u64 {
-    let audio_duration_ms = audio_byte_count / SONIOX_PCM16_MONO_BYTES_PER_MS;
+fn soniox_completion_wait_ms(audio_duration_ms: u64, stream_elapsed_ms: u64) -> u64 {
+    // History replays at ~2x. Its outer file timeout already bounds the whole
+    // request; a fixed cap here can be shorter than the remaining audio.
     let backlog_ms = audio_duration_ms.saturating_sub(stream_elapsed_ms);
 
     backlog_ms
         .saturating_add(SONIOX_COMPLETION_SLACK_MS)
-        .clamp(SONIOX_MIN_COMPLETION_WAIT_MS, SONIOX_MAX_COMPLETION_WAIT_MS)
+        .max(SONIOX_MIN_COMPLETION_WAIT_MS)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -556,7 +542,7 @@ fn build_soniox_ws_request(ws_url: &str, api_key: &str) -> Result<Request, AsrEr
     Ok(request)
 }
 
-fn build_soniox_config_message(config: &AsrConfig, stream_rate: u32) -> Result<Value, AsrError> {
+fn build_soniox_config_message(config: &AsrConfig, use_opus: bool) -> Result<Value, AsrError> {
     // https://soniox.com/docs/api-reference/stt/websocket-api
     if let Some(delay) = config.soniox_max_endpoint_delay_ms {
         if !(500..=3000).contains(&delay) {
@@ -568,10 +554,12 @@ fn build_soniox_config_message(config: &AsrConfig, stream_rate: u32) -> Result<V
     let mut config_msg = json!({
         "model": config.soniox_model,
         "enable_endpoint_detection": true,
-        "audio_format": "s16le",
-        "sample_rate": stream_rate,
-        "num_channels": 1,
+        "audio_format": if use_opus { "auto" } else { "s16le" },
     });
+    if !use_opus {
+        config_msg["sample_rate"] = json!(STREAM_RATE);
+        config_msg["num_channels"] = json!(1);
+    }
 
     if let Some(max_delay_ms) = config.soniox_max_endpoint_delay_ms {
         config_msg["max_endpoint_delay_ms"] = json!(max_delay_ms);
@@ -608,16 +596,25 @@ mod tests {
     fn soniox_config_contains_no_credential() {
         let mut config = AsrConfig::default();
         config.soniox_api_key = "fake-key-never-in-json".into();
-        let payload = build_soniox_config_message(&config, 16_000).unwrap();
+        let payload = build_soniox_config_message(&config, true).unwrap();
         assert!(payload.get("api_key").is_none());
         assert!(!payload.to_string().contains(&config.soniox_api_key));
         assert_eq!(payload["model"], config.soniox_model);
         assert_eq!(payload["model"], "stt-rt-v6");
         assert!(payload.get("enable_agent_text_input").is_none());
-        assert_eq!(payload["audio_format"], "s16le");
-        assert_eq!(payload["sample_rate"], 16_000);
-        assert_eq!(payload["num_channels"], 1);
         assert_eq!(payload["enable_endpoint_detection"], true);
+        for id in ["stt-rt-v4", "stt-rt-v5", "stt-rt-v6"] {
+            config.soniox_model = id.into();
+            let payload = build_soniox_config_message(&config, true).unwrap();
+            assert_eq!(payload["model"], id);
+            assert_eq!(payload["audio_format"], "auto");
+            assert!(payload.get("sample_rate").is_none());
+            assert!(payload.get("num_channels").is_none());
+        }
+        let raw = build_soniox_config_message(&config, false).unwrap();
+        assert_eq!(raw["audio_format"], "s16le");
+        assert_eq!(raw["sample_rate"], 16_000);
+        assert_eq!(raw["num_channels"], 1);
     }
 
     #[test]
@@ -682,7 +679,7 @@ mod tests {
                 let request = build_soniox_ws_request(&url, &config.soniox_api_key).unwrap();
                 let (mut ws, _) = connect_async(request).await.unwrap();
                 ws.send(Message::Text(
-                    build_soniox_config_message(&config, 16_000)
+                    build_soniox_config_message(&config, false)
                         .unwrap()
                         .to_string()
                         .into(),
@@ -752,26 +749,18 @@ mod tests {
     }
 
     #[test]
-    fn completion_wait_scales_with_backlog() {
-        let audio_ms = 56_500u64;
-        let audio_bytes = audio_ms * 32;
-
-        assert_eq!(soniox_completion_wait_ms(audio_bytes, 28_250), 38_250);
-    }
-
-    #[test]
-    fn completion_wait_stays_at_floor_for_near_realtime_streams() {
-        let audio_ms = 56_500u64;
-        let audio_bytes = audio_ms * 32;
-
-        assert_eq!(soniox_completion_wait_ms(audio_bytes, 54_000), 15_000);
+    fn completion_wait_covers_replay_backlog_and_keeps_the_realtime_floor() {
+        assert_eq!(soniox_completion_wait_ms(56_500, 28_250), 38_250);
+        assert_eq!(soniox_completion_wait_ms(600_000, 300_000), 310_000);
+        assert_eq!(soniox_completion_wait_ms(56_500, 54_000), 15_000);
+        assert_eq!(soniox_completion_wait_ms(500, 900), 15_000);
     }
 
     #[test]
     fn soniox_config_omits_endpoint_delay_when_unset() {
         let config = AsrConfig::default();
 
-        let payload = build_soniox_config_message(&config, 16_000).unwrap();
+        let payload = build_soniox_config_message(&config, true).unwrap();
 
         assert!(payload.get("max_endpoint_delay_ms").is_none());
     }
@@ -781,7 +770,7 @@ mod tests {
         for delay in [500, 2000, 3000] {
             let mut config = AsrConfig::default();
             config.soniox_max_endpoint_delay_ms = Some(delay);
-            let payload = build_soniox_config_message(&config, 16_000).unwrap();
+            let payload = build_soniox_config_message(&config, true).unwrap();
             assert_eq!(
                 payload["max_endpoint_delay_ms"].as_u64(),
                 Some(delay as u64)
@@ -817,7 +806,7 @@ mod tests {
         for delay in [0, 499, 3001, 10_000, 120_000, u32::MAX] {
             let mut config = AsrConfig::default();
             config.soniox_max_endpoint_delay_ms = Some(delay);
-            let error = build_soniox_config_message(&config, 16_000).unwrap_err();
+            let error = build_soniox_config_message(&config, true).unwrap_err();
             assert!(
                 error
                     .to_string()
@@ -831,27 +820,4 @@ mod tests {
             assert_eq!(config.soniox_max_endpoint_delay_ms, Some(delay));
         }
     }
-}
-
-/// Downmix interleaved 16-bit PCM from N channels to mono by averaging.
-fn downmix_to_mono(pcm: &[u8], channels: u16) -> Vec<u8> {
-    let ch = channels as usize;
-    if ch <= 1 {
-        return pcm.to_vec();
-    }
-    let samples: Vec<i16> = pcm
-        .chunks_exact(2)
-        .map(|b| i16::from_le_bytes([b[0], b[1]]))
-        .collect();
-    let frames = samples.len() / ch;
-    let mut out = Vec::with_capacity(frames * 2);
-    for f in 0..frames {
-        let mut sum: i32 = 0;
-        for c in 0..ch {
-            sum += samples[f * ch + c] as i32;
-        }
-        let avg = (sum / ch as i32).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-        out.extend_from_slice(&avg.to_le_bytes());
-    }
-    out
 }

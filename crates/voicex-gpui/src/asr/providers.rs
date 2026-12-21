@@ -866,6 +866,25 @@ mod tests {
     }
 
     #[test]
+    fn soniox_only_offers_v6_and_preserves_saved_legacy_ids() {
+        for id in ["stt-rt-v4", "stt-rt-v5", "stt-rt-v6"] {
+            let mut settings = AppSettings {
+                soniox_model: id.into(),
+                ..Default::default()
+            };
+            let profile = configured(Engine::Soniox, &settings);
+            let options = profile.choices(Kind::Model("soniox", "realtime"));
+            assert_eq!(options.len(), 1);
+            assert_eq!(options[0].1, "stt-rt-v6");
+            profile.apply(&mut settings).unwrap();
+            assert_eq!(settings.soniox_model, id);
+            let retry = AsrConfig::from(&settings).into_history_retry();
+            assert_eq!(retry.soniox_model, id);
+            assert_eq!(StreamClient::select(&retry), Some(StreamClient::Soniox));
+        }
+    }
+
+    #[test]
     fn cohere_language_choices_follow_the_selected_model() {
         let mut settings = AppSettings::default();
         let mut profile = configured(Engine::Cohere, &settings);

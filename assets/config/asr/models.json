@@ -172,6 +172,7 @@
     {
       "provider": "soniox",
       "id": "stt-rt-v5",
+      "hidden": true,
       "modes": [
         "realtime"
       ],
@@ -180,6 +181,7 @@
     {
       "provider": "soniox",
       "id": "stt-rt-v4",
+      "hidden": true,
       "modes": [
         "realtime"
       ],
