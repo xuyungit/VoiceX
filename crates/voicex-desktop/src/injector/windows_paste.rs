@@ -34,7 +34,12 @@ pub(super) fn restore(backup: crate::win_clipboard::ClipboardSnapshot, written: 
     use crate::win_clipboard::{OpenClipboardGuard, sequence_number};
     let result = OpenClipboardGuard::open_for_write(std::time::Duration::from_secs(1)).and_then(
         |clipboard| {
-            if same_revision(written, sequence_number()) {
+            let current = sequence_number();
+            let restore = same_revision(written, current);
+            log::info!(
+                "clipboard_sequence stage=restore written={written} current={current} restore={restore}"
+            );
+            if restore {
                 backup.restore(&clipboard)?;
             }
             Ok(())
@@ -43,6 +48,39 @@ pub(super) fn restore(backup: crate::win_clipboard::ClipboardSnapshot, written: 
     if let Err(err) = result {
         log::warn!("Failed to restore clipboard after injection: {err}");
     }
+}
+
+/// Only the original clipboard, while locked for writing, can be accepted
+/// without a usable revision. A failed enumeration never proves emptiness.
+pub(super) fn check_locked_sequence(
+    before: u32,
+    after_render: Option<u32>,
+    current: u32,
+    is_empty: impl FnOnce() -> Result<bool, String>,
+) -> Result<(), InjectorError> {
+    let (stage, expected) = match after_render {
+        Some(sequence) => ("write", sequence),
+        None => ("open", before),
+    };
+    log::info!(
+        "clipboard_sequence stage={stage} before={before} expected={expected} current={current}"
+    );
+    if before != 0 && same_revision(expected, current) {
+        return Ok(());
+    }
+    if before == 0 && expected == 0 && current == 0 {
+        let empty = is_empty().map_err(InjectorError::ClipboardError)?;
+        log::info!("clipboard_sequence stage={stage} zero_sequence=true empty={empty}");
+        if empty {
+            return Ok(());
+        }
+        return Err(InjectorError::ClipboardError(
+            "Clipboard sequence unavailable for non-empty clipboard".into(),
+        ));
+    }
+    Err(InjectorError::ClipboardError(
+        "Clipboard changed while preparing paste".into(),
+    ))
 }
 
 pub(super) fn check(
@@ -54,6 +92,7 @@ pub(super) fn check(
 ) -> Result<(), InjectorError> {
     let current = read_target();
     let revision = read_sequence();
+    log::info!("clipboard_sequence stage=paste written={sequence} current={revision}");
     check_target(guard, target, current)?;
     if !same_revision(sequence, revision) {
         return Err(InjectorError::ClipboardError(
@@ -90,6 +129,35 @@ mod tests {
         window: 7,
         focus: 9,
     });
+
+    #[test]
+    fn zero_sequence_requires_confirmed_empty_at_open_and_before_write() {
+        for rendered in [None, Some(0)] {
+            let verify = |empty| check_locked_sequence(0, rendered, 0, || empty);
+            assert!(verify(Ok(true)).is_ok());
+            assert!(verify(Ok(false)).is_err());
+            assert!(verify(Err("enumeration failed".into())).is_err());
+        }
+        // Dispatch still requires a real revision.
+        assert!(check(&InjectionGuard::default(), TARGET, 0, || TARGET, || 0).is_err());
+    }
+
+    #[test]
+    fn a_changed_sequence_cannot_claim_the_empty_clipboard_exception() {
+        for (before, rendered, current) in [
+            (0, None, 1),
+            (1, None, 0),
+            (1, None, 2),
+            (0, Some(1), 1),
+            (1, Some(0), 0),
+            (1, Some(2), 3),
+        ] {
+            assert!(check_locked_sequence(before, rendered, current, || Ok(true)).is_err());
+        }
+        assert!(check_locked_sequence(1, None, 1, || panic!()).is_ok());
+        // Delayed rendering can advance the sequence under the same lock.
+        assert!(check_locked_sequence(1, Some(2), 2, || panic!()).is_ok());
+    }
 
     #[test]
     fn paste_requires_the_same_foreground_window_and_focused_control() {

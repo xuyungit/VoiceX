@@ -1281,10 +1281,20 @@ impl TextInjector {
         };
         let before = sequence_number();
         let clipboard = OpenClipboardGuard::open_for_write(Duration::from_millis(500))
-            .map_err(InjectorError::ClipboardError)?;
+            .map_err(|err| InjectorError::ClipboardError(format!("{err} sequence={before}")))?;
         // Any copy while we waited for the lock wins. Keep the same lock
         // through delayed rendering, target revalidation and the write.
-        self.check_windows_paste(before)?;
+        let check_locked = |after_render| {
+            windows_paste::check_target(
+                &self.guard,
+                self.guard.paste_target,
+                windows_paste::Target::current(),
+            )?;
+            windows_paste::check_locked_sequence(before, after_render, sequence_number(), || {
+                clipboard.formats().map(|formats| formats.is_empty())
+            })
+        };
+        check_locked(None)?;
         let (paste, backup) = ClipboardSnapshot::for_paste(
             text,
             self.skip_clipboard_restore,
@@ -1297,7 +1307,7 @@ impl TextInjector {
         .map_err(InjectorError::ClipboardSnapshotRefused)?;
         // Rendering may advance the sequence under our lock.
         self.stage("clipboard_write");
-        self.check_windows_paste(sequence_number())?;
+        check_locked(Some(sequence_number()))?;
         paste
             .publish(&clipboard, backup.as_ref())
             .map_err(InjectorError::ClipboardError)?;

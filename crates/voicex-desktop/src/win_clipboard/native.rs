@@ -143,7 +143,9 @@ impl OpenClipboardGuard {
         let owner = self.owner.take().ok_or("Missing clipboard owner")?;
         drop(self);
         let revision = sequence_number();
-        if revision == 0 || unsafe { GetClipboardOwner() } != owner.0 {
+        let owned = unsafe { GetClipboardOwner() } == owner.0;
+        log::info!("clipboard_sequence stage=publish written={revision} owned={owned}");
+        if revision == 0 || !owned {
             return Err("Clipboard changed while publishing paste".into());
         }
         Ok(revision)
@@ -156,6 +158,7 @@ impl OpenClipboardGuard {
         let mut formats = Vec::new();
         let mut format = 0u32;
         loop {
+            unsafe { SetLastError(0) };
             format = unsafe { EnumClipboardFormats(format) };
             if format == 0 {
                 break;
