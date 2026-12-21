@@ -1,6 +1,6 @@
 use std::cell::Cell;
 use std::ffi::c_void;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use core_foundation::array::{CFArray, CFArrayRef};
@@ -9,8 +9,9 @@ use core_foundation::base::{
 };
 use core_foundation::number::CFNumber;
 use core_foundation::runloop::{
-    CFRunLoopAddSource, CFRunLoopGetCurrent, CFRunLoopRemoveSource, CFRunLoopRunInMode,
-    CFRunLoopSourceRef, kCFRunLoopDefaultMode,
+    CFRunLoop, CFRunLoopAddSource, CFRunLoopGetCurrent, CFRunLoopRemoveSource, CFRunLoopRunInMode,
+    CFRunLoopSource, CFRunLoopSourceContext, CFRunLoopSourceCreate, CFRunLoopSourceRef,
+    CFRunLoopSourceSignal, CFRunLoopWakeUp, kCFRunLoopDefaultMode,
 };
 use core_foundation::string::{CFString, CFStringGetCharacters, CFStringRef};
 use objc2::rc::autoreleasepool;
@@ -304,6 +305,82 @@ impl Drop for Subscription {
     }
 }
 
+#[derive(Default)]
+pub(super) struct WakeOnDisconnect(pub(super) Arc<OnceLock<RequestWake>>);
+
+impl WakeOnDisconnect {
+    pub(super) fn signal(&self) {
+        if let Some(wake) = self.0.get() {
+            wake.signal();
+        }
+    }
+}
+
+impl Drop for WakeOnDisconnect {
+    fn drop(&mut self) {
+        self.signal();
+    }
+}
+
+/// The channel carries commands. This source only interrupts the AX run loop
+/// so the worker can check the channel without waking on a timer.
+pub(super) struct RequestWake {
+    run_loop: CFRunLoop,
+    source: CFRunLoopSource,
+}
+
+// SAFETY: CFRunLoopSourceSignal and CFRunLoopWakeUp are cross-thread operations.
+// The source has no context data and never touches the worker's AX handles.
+unsafe impl Send for RequestWake {}
+unsafe impl Sync for RequestWake {}
+
+impl RequestWake {
+    pub(super) fn install() -> Self {
+        extern "C" fn perform(_: *const c_void) {}
+        let mut context = CFRunLoopSourceContext {
+            version: 0,
+            info: std::ptr::null_mut(),
+            retain: None,
+            release: None,
+            copyDescription: None,
+            equal: None,
+            hash: None,
+            schedule: None,
+            cancel: None,
+            perform,
+        };
+        let run_loop = CFRunLoop::get_current();
+        unsafe {
+            let raw = CFRunLoopSourceCreate(std::ptr::null(), 0, &mut context);
+            let source = CFRunLoopSource::wrap_under_create_rule(raw);
+            run_loop.add_source(&source, kCFRunLoopDefaultMode);
+            Self { run_loop, source }
+        }
+    }
+
+    fn signal(&self) {
+        unsafe {
+            CFRunLoopSourceSignal(self.source.as_concrete_TypeRef());
+            CFRunLoopWakeUp(self.run_loop.as_concrete_TypeRef());
+        }
+    }
+
+    pub(super) fn wait(&self) {
+        autoreleasepool(|_| unsafe {
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 60.0, 1);
+        });
+    }
+}
+
+impl Drop for RequestWake {
+    fn drop(&mut self) {
+        unsafe {
+            self.run_loop
+                .remove_source(&self.source, kCFRunLoopDefaultMode)
+        };
+    }
+}
+
 impl NativeReader {
     pub(super) fn clear(&mut self) {
         self.observer = None;
@@ -323,11 +400,6 @@ impl NativeReader {
     }
     pub(super) fn watching(&self) -> bool {
         self.observer.is_some()
-    }
-    pub(super) fn pump(&mut self) {
-        autoreleasepool(|_| unsafe {
-            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, true as u8);
-        });
     }
 
     pub(super) fn capture(

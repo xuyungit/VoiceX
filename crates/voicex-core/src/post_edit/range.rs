@@ -37,6 +37,7 @@ pub struct RangeTracker {
     pub evidence: RangeEvidence,
     reference: String,
     range: Range<usize>,
+    original_bytes: Range<usize>,
 }
 
 fn check_size(text: &str) -> Result<(), RangeError> {
@@ -87,6 +88,10 @@ fn grapheme_boundary(text: &str, offset: usize) -> bool {
 }
 
 impl RangeTracker {
+    pub(super) fn baseline_graphemes(&self) -> usize {
+        self.range.len()
+    }
+
     /// Verify that replacing the exact pre-injection selection explains the
     /// entire post-injection snapshot. No normalization is assumed here.
     pub fn from_before_after(
@@ -160,7 +165,8 @@ impl RangeTracker {
         let length = text[range.clone()].graphemes(true).count();
         Self {
             target,
-            baseline: text[range].to_string(),
+            baseline: text[range.clone()].to_string(),
+            original_bytes: range,
             evidence,
             reference: text.to_string(),
             range: start..start + length,
@@ -183,6 +189,10 @@ impl RangeTracker {
         // a zero-width caret anchor.
         if snapshot.text.chars().all(is_blank) {
             return Err(RangeError::FieldCleared);
+        }
+        // The verified reference is already bounded and grapheme-aligned.
+        if snapshot.text == self.reference {
+            return Ok(&snapshot.text[self.original_bytes.clone()]);
         }
         let (changes, mapped) =
             diff::track_changes(&self.reference, snapshot.text, self.range.clone()).map_err(

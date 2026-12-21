@@ -145,7 +145,7 @@ pub fn within_text_budget(text: &str) -> bool {
     text.encode_utf16().nth(16_384).is_none()
 }
 
-fn compute(before: &str, after: &str) -> Result<(NetEdits, Vec<Change>), DiffError> {
+pub(super) fn compute(before: &str, after: &str) -> Result<(NetEdits, Vec<Change>), DiffError> {
     if !within_text_budget(before) || !within_text_budget(after) {
         return Err(DiffError::BudgetExceeded);
     }

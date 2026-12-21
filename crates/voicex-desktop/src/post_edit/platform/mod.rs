@@ -128,6 +128,9 @@ pub struct ObserverWorker {
     generation: Arc<AtomicU64>,
     busy: Arc<AtomicBool>,
     sender: mpsc::SyncSender<Request>,
+    // Drop after the sender so the awakened worker sees Disconnected.
+    #[cfg(target_os = "macos")]
+    wake: macos::WakeOnDisconnect,
     pub events: Arc<EventSignal>,
 }
 
@@ -148,7 +151,7 @@ pub(super) trait Reader {
     ) -> Result<OwnedSnapshot, ReadError>;
     fn clear(&mut self);
     fn set_events(&mut self, _events: Arc<EventSignal>) {}
-    fn pump(&mut self) {}
+    #[cfg(target_os = "macos")]
     fn watching(&self) -> bool {
         false
     }
@@ -183,10 +186,6 @@ impl Reader for NativeReader {
         self.set_events(events);
     }
     #[cfg(target_os = "macos")]
-    fn pump(&mut self) {
-        self.pump();
-    }
-    #[cfg(target_os = "macos")]
     fn watching(&self) -> bool {
         self.watching()
     }
@@ -202,6 +201,10 @@ impl ObserverWorker {
         create: impl FnOnce() -> R + Send + 'static,
     ) -> std::io::Result<Self> {
         let (sender, receiver) = mpsc::sync_channel(1);
+        #[cfg(target_os = "macos")]
+        let wake = macos::WakeOnDisconnect::default();
+        #[cfg(target_os = "macos")]
+        let worker_wake = Arc::clone(&wake.0);
         let generation = Arc::new(AtomicU64::new(0));
         let current = Arc::clone(&generation);
         let busy = Arc::new(AtomicBool::new(false));
@@ -220,12 +223,18 @@ impl ObserverWorker {
                         reader.clear();
                         owned_generation = generation;
                     }
+                    #[cfg(target_os = "macos")]
                     let request = if reader.watching() {
-                        reader.pump();
-                        match receiver.recv_timeout(Duration::from_millis(20)) {
+                        // Register before checking the queue. A signal sent between
+                        // try_recv and wait stays pending on the run loop source.
+                        let wake = worker_wake.get_or_init(macos::RequestWake::install);
+                        match receiver.try_recv() {
                             Ok(request) => request,
-                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                            Err(_) => break,
+                            Err(mpsc::TryRecvError::Empty) => {
+                                wake.wait();
+                                continue;
+                            }
+                            Err(mpsc::TryRecvError::Disconnected) => break,
                         }
                     } else {
                         match receiver.recv() {
@@ -233,6 +242,8 @@ impl ObserverWorker {
                             Err(_) => break,
                         }
                     };
+                    #[cfg(target_os = "windows")]
+                    let Ok(request) = receiver.recv() else { break };
                     let (id, target, reply) = match request {
                         Request::Read(id, target, reply) => (id, target, reply),
                         Request::Reset(generation) => {
@@ -277,8 +288,17 @@ impl ObserverWorker {
             generation,
             busy,
             sender,
+            #[cfg(target_os = "macos")]
+            wake,
             events,
         })
+    }
+
+    fn try_send(&self, request: Request) -> Result<(), mpsc::TrySendError<Request>> {
+        self.sender.try_send(request)?;
+        #[cfg(target_os = "macos")]
+        self.wake.signal();
+        Ok(())
     }
 
     /// Invalidates queued requests and in-flight responses without waiting for
@@ -288,7 +308,7 @@ impl ObserverWorker {
             .generation
             .fetch_add(1, Ordering::SeqCst)
             .wrapping_add(1);
-        let _ = self.sender.try_send(Request::Reset(generation));
+        let _ = self.try_send(Request::Reset(generation));
         self.events.reset(generation);
         generation
     }
@@ -309,9 +329,7 @@ impl ObserverWorker {
             .is_ok()
         {
             self.events.reset(generation.wrapping_add(1));
-            let _ = self
-                .sender
-                .try_send(Request::Reset(generation.wrapping_add(1)));
+            let _ = self.try_send(Request::Reset(generation.wrapping_add(1)));
         }
     }
 
@@ -384,7 +402,7 @@ impl ObserverWorker {
         let deadline = Instant::now() + timeout;
         let mut request = request;
         loop {
-            match self.sender.try_send(request) {
+            match self.try_send(request) {
                 Ok(()) => break,
                 Err(mpsc::TrySendError::Full(returned))
                     if Instant::now() < deadline && self.is_current(generation) =>
@@ -410,9 +428,7 @@ impl ObserverWorker {
                 );
                 if invalidated.is_ok() {
                     self.events.reset(generation.wrapping_add(1));
-                    let _ = self
-                        .sender
-                        .try_send(Request::Reset(generation.wrapping_add(1)));
+                    let _ = self.try_send(Request::Reset(generation.wrapping_add(1)));
                 } else {
                     return Err(ReadError::StaleGeneration);
                 }
@@ -457,6 +473,11 @@ mod tests {
     }
     #[cfg(feature = "integration-tests")]
     impl Reader for BlockingReader {
+        // Exercise the subscribed worker's actual run loop without requesting AX access.
+        #[cfg(target_os = "macos")]
+        fn watching(&self) -> bool {
+            true
+        }
         fn capture(
             &mut self,
             generation: u64,
@@ -492,7 +513,7 @@ mod tests {
     fn completed_reads_release_the_worker_before_replying() {
         let (started, _started_rx) = mpsc::channel();
         let (release, release_rx) = mpsc::channel();
-        let (cleared, _cleared_rx) = mpsc::channel();
+        let (cleared, cleared_rx) = mpsc::channel();
         let worker = ObserverWorker::start_with(move || BlockingReader {
             started,
             release: release_rx,
@@ -507,6 +528,13 @@ mod tests {
                 "reply published before worker became available"
             );
         }
+        worker.invalidate();
+        cleared_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        drop(worker);
+        // A generation change can issue more than one clear. The worker's
+        // sender must disconnect even if there are no more AX events.
+        while cleared_rx.recv_timeout(Duration::from_secs(1)).is_ok() {}
+        assert_eq!(cleared_rx.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     }
 
     #[cfg(feature = "integration-tests")]

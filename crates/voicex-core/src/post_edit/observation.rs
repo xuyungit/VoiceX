@@ -5,6 +5,7 @@ use super::diff::{self, NetEdits};
 use super::range::{RangeError, RangeTracker, Snapshot};
 
 pub const STABLE_FOR: Duration = Duration::from_millis(400);
+const REFILL_STABLE_FOR: Duration = Duration::from_millis(200);
 pub const MAX_READS: usize = 120;
 const MIN_REPLACED_GRAPHEMES: usize = 4;
 
@@ -38,6 +39,7 @@ pub struct ConfirmedSnapshot {
     pub text: String,
     pub read_at: Instant,
     pub composition: CompositionState,
+    edits: NetEdits,
 }
 
 #[derive(Debug)]
@@ -70,7 +72,9 @@ pub struct Observation {
     tracker: RangeTracker,
     last: String,
     last_valid_at: Option<Instant>,
-    stable_since: Instant,
+    stable_at: Instant,
+    last_edits: NetEdits,
+    deleted_span: Option<std::ops::Range<usize>>,
     had_intermediate_changes: bool,
     reads: usize,
     unresolved: bool,
@@ -85,9 +89,14 @@ impl Observation {
         Self {
             generation,
             last: tracker.baseline.clone(),
+            last_edits: NetEdits {
+                baseline_graphemes: tracker.baseline_graphemes(),
+                ..Default::default()
+            },
+            deleted_span: None,
             tracker,
             last_valid_at: Some(baseline_at),
-            stable_since: baseline_at,
+            stable_at: baseline_at + STABLE_FOR,
             had_intermediate_changes: false,
             reads: 0,
             unresolved: false,
@@ -132,43 +141,96 @@ impl Observation {
                 return Err(SampleError::Range(error));
             }
         };
-        if !self.reset_detection && self.last != slice {
-            // Without a native reset signal, a composer that shows its hint
-            // after sending looks like a whole rewrite. Keep short corrections
-            // and gradual edits, but not most of the text changing at once.
-            let edits = diff::analyze(&self.last, slice).map_err(|_| {
-                self.unresolved_input();
-                SampleError::Range(RangeError::BudgetExceeded)
-            })?;
-            let replaced = edits.deletions + edits.substitutions;
-            if replaced >= MIN_REPLACED_GRAPHEMES && replaced > edits.baseline_graphemes / 2 {
-                self.unresolved_input();
-                return Err(SampleError::Range(RangeError::Ambiguous));
-            }
-        }
-        if self.last != slice || self.unresolved {
-            self.stable_since = read_at;
+        if self.last != slice {
+            self.changed_slice(slice, read_at)?;
+        } else if self.unresolved {
+            self.stable_at = read_at + STABLE_FOR;
         }
         self.unresolved = false;
         self.notified = false;
-        if self.last != slice {
-            self.last.clear();
-            self.last.push_str(slice);
-            self.had_intermediate_changes = true;
-        }
         self.last_valid_at = Some(read_at);
         if self.is_stable() {
-            self.confirmed = Some(ConfirmedSnapshot {
-                text: self.last.clone(),
-                read_at,
-                composition,
-            });
+            if let Some(confirmed) = self.confirmed.as_mut().filter(|s| s.text == self.last) {
+                confirmed.read_at = read_at;
+                confirmed.composition = composition;
+            } else {
+                self.confirmed = Some(ConfirmedSnapshot {
+                    text: self.last.clone(),
+                    read_at,
+                    composition,
+                    edits: self.last_edits,
+                });
+            }
         }
         Ok(())
     }
 
+    fn changed_slice(&mut self, slice: &str, read_at: Instant) -> Result<(), SampleError> {
+        let (edits, changes) = diff::compute(&self.tracker.baseline, slice).map_err(|_| {
+            self.unresolved_input();
+            SampleError::Range(RangeError::BudgetExceeded)
+        })?;
+        if slice != self.tracker.baseline && !self.reset_detection {
+            // Without a native reset signal, a composer that shows its hint
+            // after sending looks like a whole rewrite. Keep short corrections
+            // and gradual edits, but not most of the text changing at once.
+            let step = if self.last == self.tracker.baseline {
+                edits
+            } else {
+                diff::analyze(&self.last, slice).map_err(|_| {
+                    self.unresolved_input();
+                    SampleError::Range(RangeError::BudgetExceeded)
+                })?
+            };
+            let replaced = step.deletions + step.substitutions;
+            if replaced >= MIN_REPLACED_GRAPHEMES && replaced > step.baseline_graphemes / 2 {
+                self.unresolved_input();
+                return Err(SampleError::Range(RangeError::Ambiguous));
+            }
+        }
+        let single = match changes.as_slice() {
+            [one] => Some(one),
+            _ => None,
+        };
+        // A deletion followed by an equal-length replacement of that
+        // exact span provides more evidence than a pause during typing.
+        // Move the one confirmation read earlier, never add a second one.
+        let refilled = !self.unresolved
+            && single.is_some_and(|c| {
+                Some(&c.before) == self.deleted_span.as_ref() && c.before == c.after
+            });
+        self.stable_at = read_at
+            + if refilled {
+                REFILL_STABLE_FOR
+            } else {
+                STABLE_FOR
+            };
+        self.deleted_span = single
+            .filter(|c| c.after.is_empty())
+            .map(|c| c.before.clone());
+        // Don't publish a deletion or a superseded substitution if the user
+        // sends before the new text settles. A mere notification, ambiguous
+        // read or temporary backspace is not evidence of another correction.
+        if slice == self.tracker.baseline
+            || self.confirmed.as_ref().is_some_and(|s| {
+                let was_deletion =
+                    s.edits.deletions > 0 && s.edits.insertions == 0 && s.edits.substitutions == 0;
+                let replacement =
+                    edits.substitutions > 0 && edits.deletions == 0 && edits.insertions == 0;
+                s.text != slice && (was_deletion || replacement)
+            })
+        {
+            self.confirmed = None;
+        }
+        self.last_edits = edits;
+        self.last.clear();
+        self.last.push_str(slice);
+        self.had_intermediate_changes = true;
+        Ok(())
+    }
+
     pub fn stable_at(&self) -> Instant {
-        self.stable_since + STABLE_FOR
+        self.stable_at
     }
 
     /// A notification alone does not tell whether this is another edit or send.
@@ -222,18 +284,22 @@ impl Observation {
         &self.tracker.baseline
     }
 
+    pub fn edits(&self) -> NetEdits {
+        self.confirmed.as_ref().map_or(self.last_edits, |s| s.edits)
+    }
+
+    pub fn had_intermediate_changes(&self) -> bool {
+        self.had_intermediate_changes
+    }
+
     /// Cached evidence is useful on send, loss of focus, and the next input.
     /// A partial count is never promoted to a valid terminal comparison.
     pub fn progress(&self, reason: EndReason) -> ObservationResult {
         let confirmed = self.confirmed.clone();
-        let text = confirmed
-            .as_ref()
-            .map_or(self.last.as_str(), |s| s.text.as_str());
-        let edits = diff::analyze(&self.tracker.baseline, text).ok();
         ObservationResult {
             status: ObservationStatus::Partial,
             reason,
-            edits,
+            edits: Some(self.edits()),
             had_intermediate_changes: self.had_intermediate_changes,
             last_valid_at: confirmed.as_ref().map(|s| s.read_at).or(self.last_valid_at),
             read_count: self.reads,
@@ -257,15 +323,11 @@ impl Observation {
             && self.is_stable()
             && result.confirmed.is_some()
         {
-            if let Some(edits) = result.edits {
-                result.status = if edits.insertions + edits.deletions + edits.substitutions == 0 {
-                    ObservationStatus::ObservedUnchanged
-                } else {
-                    ObservationStatus::ObservedEdited
-                };
+            result.status = if self.last == self.tracker.baseline {
+                ObservationStatus::ObservedUnchanged
             } else {
-                result.reason = EndReason::BudgetExceeded;
-            }
+                ObservationStatus::ObservedEdited
+            };
         }
         result
     }
@@ -543,6 +605,34 @@ mod tests {
         assert_eq!(result.status, ObservationStatus::Partial);
         assert!(result.has_newer_unconfirmed_input);
         assert_eq!(result.confirmed.unwrap().text, "支座反力");
+    }
+
+    #[test]
+    fn only_an_exact_refill_can_settle_early_and_it_still_needs_a_second_read() {
+        let now = Instant::now();
+        for (first, interrupted, early) in [
+            ("请复核支座", false, true),
+            ("请复核支座", true, false),
+            ("请复核支座返", false, false),
+            ("请复核支座返利", false, false),
+        ] {
+            let mut o = whole_field(now, "请复核支座返利");
+            let at = |ms| now + Duration::from_millis(ms);
+            o.sample(5, &snapshot(first), at(100)).unwrap();
+            o.sample(5, &snapshot(first), at(600)).unwrap();
+            if interrupted {
+                o.unresolved_input();
+            }
+            let correction = snapshot("请复核支座反力");
+            o.sample(5, &correction, at(700)).unwrap();
+            assert!(!o.is_stable());
+            o.sample(5, &correction, at(950)).unwrap();
+            assert_eq!(o.is_stable(), early);
+            o.sample(5, &correction, at(1100)).unwrap();
+            let result = o.finish(EndReason::Timeout);
+            assert_eq!(result.confirmed.unwrap().text, correction.text);
+            assert_eq!(result.edits.unwrap().substitutions, 2);
+        }
     }
 
     #[test]

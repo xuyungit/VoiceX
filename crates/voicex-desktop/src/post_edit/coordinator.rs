@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 const READ_TIMEOUT: Duration = Duration::from_millis(300);
 const DEBOUNCE_FOR: Duration = Duration::from_millis(150);
+const FAST_RETRIES: usize = 2;
 
 type Stop = Arc<Mutex<Option<EndReason>>>;
 struct Coordinator {
@@ -527,6 +528,7 @@ fn observe(
     let mut poll_due = last_read + poll_interval(Duration::ZERO);
     let mut dirty_due: Option<Instant> = None;
     let mut settle_due: Option<Instant> = None;
+    let mut unresolved_reads = 0;
     let mut settling_next_recording = false;
     let mut retried_next_recording_no_value = false;
     let mut awaiting_next_recording_retry = false;
@@ -607,6 +609,23 @@ fn observe(
         ) {
             return Completion::cached(observation, generation, stop_reason.unwrap());
         }
+        // A failed read also consumed a native call. Coalesce notifications
+        // against that call, and share one retry budget across transient errors.
+        let now = clock.now();
+        last_read = read.as_ref().map_or(now, |s| s.read_at);
+        poll_due =
+            now.max(last_read) + poll_interval(last_read.saturating_duration_since(baseline.at));
+        while checkpoint + 1 < deadlines.len() && deadlines[checkpoint] <= now {
+            checkpoint += 1;
+        }
+        let mut retry = |final_read: bool| {
+            unresolved_reads += 1;
+            // Repeated ambiguity can otherwise spend the entire 60 s budget
+            // in ~18 s. Native notifications still wake a backed-off session.
+            dirty_due = (final_read || unresolved_reads <= FAST_RETRIES)
+                .then_some(now.max(last_read) + DEBOUNCE_FOR);
+            settle_due = None;
+        };
         let snapshot = match read {
             Ok(snapshot) => snapshot,
             Err(ReadError::FieldCleared) => {
@@ -648,13 +667,7 @@ fn observe(
                     retried_next_recording_no_value = true;
                     awaiting_next_recording_retry = true;
                 }
-                dirty_due = Some(clock.now() + DEBOUNCE_FOR);
-                poll_due =
-                    clock.now() + poll_interval(clock.now().saturating_duration_since(baseline.at));
-                settle_due = None;
-                while checkpoint + 1 < deadlines.len() && deadlines[checkpoint] <= clock.now() {
-                    checkpoint += 1;
-                }
+                retry(can_retry_next_recording);
                 continue;
             }
             Err(error) => {
@@ -673,9 +686,6 @@ fn observe(
                 stop_reason.unwrap_or(EndReason::Interrupted),
             );
         }
-        last_read = snapshot.read_at;
-        poll_due = clock.now().max(last_read)
-            + poll_interval(last_read.saturating_duration_since(baseline.at));
         let sample = observation.sample_read(generation, &snapshot);
         let can_settle_next_recording = stop_reason == Some(EndReason::NextRecording)
             && !settling_next_recording
@@ -687,7 +697,7 @@ fn observe(
             || last_read >= end
             || clock.now() >= end;
         if let Err(error) = sample {
-            let (reason, retry) = match error {
+            let (reason, retryable) = match error {
                 SampleError::CompositionActive => (Reason::CompositionActive, true),
                 SampleError::Range(
                     super::range::RangeError::Ambiguous
@@ -703,12 +713,8 @@ fn observe(
                 | SampleError::ReadBudgetExceeded => (Reason::BudgetExceeded, false),
                 _ => (Reason::Interrupted, false),
             };
-            if retry && !terminal {
-                dirty_due = Some(clock.now().max(last_read) + DEBOUNCE_FOR);
-                settle_due = None;
-                while checkpoint + 1 < deadlines.len() && deadlines[checkpoint] <= last_read {
-                    checkpoint += 1;
-                }
+            if retryable && !terminal {
+                retry(false);
                 continue;
             }
             let end_reason = match reason {
@@ -719,7 +725,7 @@ fn observe(
             };
             let mut done = Completion::cached(observation, generation, end_reason);
             done.reason = reason;
-            if retry && done.result.confirmed.is_none() {
+            if retryable && done.result.confirmed.is_none() {
                 done.result.status = ObservationStatus::Ambiguous;
             }
             return done;
@@ -737,14 +743,20 @@ fn observe(
         if can_settle_next_recording {
             settling_next_recording = true;
         }
-        let result = observation.progress(EndReason::Timeout);
-        diagnostics::publish(attempt, Status::Observing, Reason::None, None, result.edits);
+        unresolved_reads = 0;
+        diagnostics::publish(
+            attempt,
+            Status::Observing,
+            Reason::None,
+            None,
+            Some(observation.edits()),
+        );
         diagnostics::context(
             attempt,
             baseline.strategy,
             baseline.evidence,
             last_read.saturating_duration_since(baseline.at).as_millis() as u64,
-            result.had_intermediate_changes,
+            observation.had_intermediate_changes(),
         );
         dirty_due = None;
         settle_due = (!observation.is_stable()).then(|| {
@@ -753,9 +765,6 @@ fn observe(
                 .max(last_read + DEBOUNCE_FOR)
                 .min(end)
         });
-        while checkpoint + 1 < deadlines.len() && deadlines[checkpoint] <= last_read {
-            checkpoint += 1;
-        }
     }
 }
 
@@ -1292,6 +1301,7 @@ mod tests {
         start: Instant,
         advertises_events: bool,
         clear_at: Option<Duration>,
+        unresolved_until: Option<Duration>,
         reads: Arc<std::sync::atomic::AtomicUsize>,
     }
     impl Reader for SilentReader {
@@ -1299,10 +1309,18 @@ mod tests {
             self.read(0)
         }
         fn read(&mut self, _: u64) -> Result<OwnedSnapshot, ReadError> {
-            self.reads.fetch_add(1, Ordering::SeqCst);
+            let index = self.reads.fetch_add(1, Ordering::SeqCst);
             let elapsed = self.clock.now().duration_since(self.start);
             let text = if self.clear_at.is_some_and(|at| elapsed >= at) {
                 ""
+            } else if elapsed >= Duration::from_secs(2)
+                && self.unresolved_until.is_some_and(|at| elapsed < at)
+            {
+                return match index % 3 {
+                    0 => Err(ReadError::NoValue),
+                    1 => Err(ReadError::CompositionActive),
+                    _ => Ok(snapshot("支座返力继续写", self.clock.now())),
+                };
             } else if elapsed >= Duration::from_secs(2) {
                 "支座反力"
             } else {
@@ -1328,7 +1346,12 @@ mod tests {
         let _guard = diagnostics::TEST_LOCK.lock().unwrap();
         diagnostics::set_enabled(true);
         for advertises_events in [false, true] {
-            for clear_at in [None, Some(Duration::from_secs(5))] {
+            for (clear_at, unresolved_until) in [
+                (None, None),
+                (Some(Duration::from_secs(5)), None),
+                // A long unresolved interval must leave enough reads to catch a late correction.
+                (None, Some(Duration::from_secs(50))),
+            ] {
                 let clock = VirtualClock(Arc::new(Mutex::new(Instant::now())));
                 let start = clock.now();
                 let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1337,6 +1360,7 @@ mod tests {
                     start,
                     advertises_events,
                     clear_at,
+                    unresolved_until,
                     reads: Arc::clone(&reads),
                 };
                 let worker = ObserverWorker::start_with(move || reader).unwrap();
@@ -1396,6 +1420,30 @@ mod tests {
         diagnostics::set_enabled(false);
     }
 
+    #[test]
+    fn quick_send_after_an_undo_or_refill_does_not_save_the_superseded_version() {
+        let _guard = diagnostics::TEST_LOCK.lock().unwrap();
+        diagnostics::set_enabled(true);
+        for (stable, newer) in [
+            ("支座反力", "支座返力"),
+            ("支座返", "支座反力"),
+            ("支座返利", "支座反力"),
+        ] {
+            for clear in [Step::Reset, Step::Text("")] {
+                assert!(
+                    scripted_run(vec![
+                        Step::Text("支座返力"),
+                        Step::Text(stable),
+                        Step::TextThenNotify(stable),
+                        Step::TextThenNotify(newer),
+                        clear,
+                    ])
+                    .is_none()
+                );
+            }
+        }
+        diagnostics::set_enabled(false);
+    }
     #[test]
     fn stable_correction_survives_clear_with_or_without_a_text_change_notification() {
         let _guard = diagnostics::TEST_LOCK.lock().unwrap();
