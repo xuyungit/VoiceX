@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use voicex_sync_protocol::{EditKind, LlmUsageState, SyncDomain};
 
+use crate::settings::asr::legacy_asr_history_model;
 use crate::storage::{
     AppUsageRange, AppUsageStat, DailyActivityPoint, DailyActivityResponse, FEATURE_KIND_DICTATION,
     HistoryRecord, StorageError, UNTRACKED_APP_KEY, UsageStats, ensure_column,
@@ -392,6 +393,22 @@ fn backfill_daily_model_usage_and_corrections(conn: &Connection) -> Result<(), S
     Ok(())
 }
 
+const UPSERT_MODEL_STATS: &str = "INSERT INTO daily_model_usage_stats (
+            device_id, local_date, asr_model_name, llm_state, llm_model_name,
+            usage_count, total_characters, total_duration_ms, ai_correction_count, last_used_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT(device_id, local_date, asr_model_name, llm_state, llm_model_name)
+         DO UPDATE SET
+            usage_count = daily_model_usage_stats.usage_count + excluded.usage_count,
+            total_characters = daily_model_usage_stats.total_characters + excluded.total_characters,
+            total_duration_ms = daily_model_usage_stats.total_duration_ms + excluded.total_duration_ms,
+            ai_correction_count = daily_model_usage_stats.ai_correction_count + excluded.ai_correction_count,
+            last_used_at = CASE
+                WHEN excluded.last_used_at > daily_model_usage_stats.last_used_at
+                THEN excluded.last_used_at
+                ELSE daily_model_usage_stats.last_used_at
+            END";
+
 #[allow(clippy::too_many_arguments)]
 pub fn upsert_daily_model_usage_stats_tx(
     conn: &Connection,
@@ -408,27 +425,14 @@ pub fn upsert_daily_model_usage_stats_tx(
     let asr = asr_model_name.map(str::trim).unwrap_or("");
     let (llm_state, llm_model) = LlmUsageState::from_record_fields(llm_invoked, llm_model_name);
     conn.execute(
-        "INSERT INTO daily_model_usage_stats (
-            device_id, local_date, asr_model_name, llm_state, llm_model_name,
-            usage_count, total_characters, total_duration_ms, ai_correction_count, last_used_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7, ?8, ?9)
-         ON CONFLICT(device_id, local_date, asr_model_name, llm_state, llm_model_name)
-         DO UPDATE SET
-            usage_count = daily_model_usage_stats.usage_count + 1,
-            total_characters = daily_model_usage_stats.total_characters + excluded.total_characters,
-            total_duration_ms = daily_model_usage_stats.total_duration_ms + excluded.total_duration_ms,
-            ai_correction_count = daily_model_usage_stats.ai_correction_count + excluded.ai_correction_count,
-            last_used_at = CASE
-                WHEN excluded.last_used_at > daily_model_usage_stats.last_used_at
-                THEN excluded.last_used_at
-                ELSE daily_model_usage_stats.last_used_at
-            END",
+        UPSERT_MODEL_STATS,
         params![
             device_id,
             local_date,
             asr,
             llm_state.as_str(),
             llm_model,
+            1,
             characters.max(0),
             duration_ms.max(0),
             i64::from(ai_correction_applied),
@@ -1575,15 +1579,13 @@ pub fn apply_remote_stats_daily_month_tx(
     }
 
     for row in &payload.model_rows {
+        let canonical = legacy_asr_history_model(&row.asr_model_name);
         conn.execute(
-            "INSERT INTO daily_model_usage_stats (
-                device_id, local_date, asr_model_name, llm_state, llm_model_name,
-                usage_count, total_characters, total_duration_ms, ai_correction_count, last_used_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            UPSERT_MODEL_STATS,
             params![
                 payload.device_id,
                 row.local_date,
-                row.asr_model_name,
+                canonical.as_deref().unwrap_or(&row.asr_model_name),
                 row.llm_state.as_str(),
                 row.llm_model_name,
                 row.usage_count.max(0),

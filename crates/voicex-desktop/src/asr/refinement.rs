@@ -1,7 +1,6 @@
 //! Separate final passes for microphone dictation and file transcription.
 use std::path::Path;
 
-use super::model_name::ModelName;
 use super::{
     AsrConfig, AsrPipelineMode, AsrProviderType, ColiAsrClient, ElevenLabsTranscriptionClient,
     GeminiTranscriptionClient, OpenAITranscriptionClient, QwenTranscriptionClient,
@@ -75,29 +74,13 @@ impl PostRecordingRefineProvider {
         }
     }
 
-    pub fn target_model_name(self, config: &AsrConfig) -> Option<String> {
-        match self {
-            Self::Coli => config
-                .coli_final_refinement_mode
-                .display_name()
-                .map(str::to_owned),
-            _ => ModelName::asr_model_from_config(config),
-        }
-    }
-
-    /// Coli reports its resolved model. Cloud services use the configured pair.
-    pub async fn refine_file(
-        self,
-        config: AsrConfig,
-        path: &Path,
-    ) -> Result<(String, Option<String>), String> {
+    pub async fn refine_file(self, config: AsrConfig, path: &Path) -> Result<String, String> {
         let refined = match self {
             Self::Coli => {
                 return ColiAsrClient::new(config)
                     .refine_file(path)
                     .await
                     .map_err(|err| err.to_string())?
-                    .map(|(text, model)| (text, Some(model)))
                     .ok_or_else(|| self.empty_result_message());
             }
             Self::Qwen => {
@@ -126,6 +109,6 @@ impl PostRecordingRefineProvider {
         if text.is_empty() {
             return Err(self.empty_result_message());
         }
-        Ok((text.to_owned(), None))
+        Ok(text.to_owned())
     }
 }

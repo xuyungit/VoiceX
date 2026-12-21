@@ -418,10 +418,7 @@ impl ColiAsrClient {
         }
     }
 
-    pub async fn refine_file(
-        &self,
-        audio_path: &Path,
-    ) -> Result<Option<(String, String)>, AsrError> {
+    pub async fn refine_file(&self, audio_path: &Path) -> Result<Option<String>, AsrError> {
         let mode = self.config.coli_final_refinement_mode.clone();
         let Some(model) = mode.cli_model_name() else {
             return Ok(None);
@@ -492,10 +489,7 @@ impl ColiAsrClient {
             return Ok(None);
         }
 
-        Ok(Some((
-            text,
-            mode.display_name().unwrap_or(model).to_string(),
-        )))
+        Ok(Some(text))
     }
 }
 

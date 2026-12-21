@@ -35,7 +35,7 @@ impl ModelName {
                     )
                 }
                 AsrPipelineMode::Realtime => {
-                    Self::format_provider_model("Qwen", &config.qwen_model)
+                    Some(super::models::qwen_history_model(&config.qwen_model))
                 }
             },
             AsrProviderType::Gemini => Self::format_provider_model("Gemini", &config.gemini_model),
@@ -96,10 +96,9 @@ impl ModelName {
             AsrProviderType::QwenLocal => {
                 Self::format_provider_model("Local / Qwen3-ASR", &config.qwen_local_model)
             }
-            AsrProviderType::TranscribeLocal => Self::format_provider_model(
-                "Local / transcribe.cpp",
+            AsrProviderType::TranscribeLocal => Some(super::models::transcribe_history_model(
                 &config.transcribe_local_model,
-            ),
+            )),
             AsrProviderType::Coli => match mode {
                 AsrPipelineMode::Batch => Some(format!(
                     "Local / coli / batch / {}",

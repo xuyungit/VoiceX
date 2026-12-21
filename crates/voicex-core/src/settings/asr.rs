@@ -107,10 +107,38 @@ pub fn qwen_audio_protocol(id: &str) -> Option<QwenAudioProtocol> {
 }
 
 /// Keep model labels stable across stored history records.
+pub fn qwen_history_model(id: &str) -> String {
+    format!("Qwen / {}", id.trim())
+}
+
+pub fn transcribe_history_model(id: &str) -> String {
+    format!("Local / transcribe.cpp / {}", id.trim())
+}
+
+// Only repair labels emitted by known older recording paths.
+pub(crate) fn legacy_asr_history_model(name: &str) -> Option<String> {
+    if let Some(id) = name.strip_prefix("transcribe.cpp / ") {
+        return Some(transcribe_history_model(id));
+    }
+    if name.contains(" / ") {
+        return None;
+    }
+    if name == crate::local_asr::model_label() {
+        return Some(crate::local_asr::default_history_model());
+    }
+    provider_model("qwen", name)
+        .filter(|model| model.modes.iter().any(|mode| mode == "realtime"))
+        .map(|_| qwen_history_model(name))
+}
+
 pub fn qwen_batch_history_model(realtime: Option<&str>, batch: &str) -> String {
     match realtime {
-        Some(model) => format!("Qwen / {model} + batch refine({batch})"),
-        None => format!("Qwen / {batch}"),
+        Some(model) => format!(
+            "{} + batch refine({})",
+            qwen_history_model(model),
+            batch.trim()
+        ),
+        None => qwen_history_model(batch),
     }
 }
 

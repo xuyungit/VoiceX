@@ -818,7 +818,7 @@ impl Connection {
         let last = std::sync::Arc::new(file_stream::FileTranscript::default());
         let final_text = last.clone();
         let output = bus.clone();
-        let model = config.model().to_owned();
+        let model = config.history_model();
         let provider = config.provider();
         let result = config
             .stream(rate, rx, cancel.clone(), move |event| {
@@ -974,7 +974,9 @@ mod tests {
             assert!(prefs.streaming() && prefs.has_key);
             assert_eq!(prefs.options.model, model);
             assert_eq!(s.qwen_asr_api_key, "fixture");
-            match Realtime::new(&s, None) {
+            let stream = Realtime::new(&s, None);
+            assert_eq!(stream.history_model(), format!("Qwen / {model}"));
+            match stream {
                 Realtime::Inference(mut c, history) => {
                     assert!(
                         history.is_empty()

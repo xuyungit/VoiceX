@@ -43,14 +43,14 @@ impl Realtime {
             Self::Legacy(_) | Self::Inference(..) => AsrProviderType::Qwen,
         }
     }
-    pub fn model(&self) -> &str {
+    pub fn history_model(&self) -> String {
         match self {
-            Self::Volcengine(c, _) => {
-                AsrPipelineMode::volcengine(&c.ws_url, c.enable_nonstream).volcengine_model()
-            }
-            Self::Shared(_, _, name) => name,
-            Self::Legacy(c) => &c.qwen_model,
-            Self::Inference(c, _) => c.model(),
+            Self::Volcengine(c, _) => AsrPipelineMode::volcengine(&c.ws_url, c.enable_nonstream)
+                .volcengine_model()
+                .to_owned(),
+            Self::Shared(_, _, name) => name.clone(),
+            Self::Legacy(c) => super::models::qwen_history_model(&c.qwen_model),
+            Self::Inference(c, _) => super::models::qwen_history_model(c.model()),
         }
     }
     pub async fn stream(

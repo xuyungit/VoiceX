@@ -725,3 +725,54 @@ fn s1_s2_s3_s8_n1_cross_space_repair_editor_parents_audio_cleanup_and_device_tim
         .unwrap();
     assert_eq!(synced_at, "2026-11-22T05:00:00Z");
 }
+
+#[test]
+fn remote_month_merges_legacy_asr_labels_without_double_counting() {
+    let conn = open_test_db();
+    let raw = "qwen-audio-3.1-asr-flash-message";
+    let canonical = format!("Qwen / {raw}");
+    for name in [raw, raw, &canonical, "transcribe.cpp / local-id", "custom"] {
+        upsert_daily_model_usage_stats_tx(
+            &conn,
+            "mac-dev",
+            "2026-12-15",
+            Some(name),
+            true,
+            Some("llm"),
+            5,
+            100,
+            true,
+            "2026-12-15T12:00:00Z",
+        )
+        .unwrap();
+    }
+    let mut legacy = build_local_daily_month_shard_in(&conn, "mac-dev", "2026-12", 1).unwrap();
+    legacy.device_id = "win-dev".into();
+    for revision in [1, 2] {
+        legacy.revision = revision;
+        assert!(apply_remote_stats_daily_month_tx(&conn, "space", &legacy).unwrap());
+    }
+    let merged = build_local_daily_month_shard_in(&conn, "win-dev", "2026-12", 2)
+        .unwrap()
+        .model_rows;
+    assert_eq!(merged.len(), 3);
+    assert!(
+        merged
+            .iter()
+            .any(|r| r.asr_model_name == "Local / transcribe.cpp / local-id")
+    );
+    assert!(merged.iter().any(|r| r.asr_model_name == "custom"));
+    let row = merged
+        .iter()
+        .find(|r| r.asr_model_name == canonical)
+        .unwrap();
+    assert_eq!(
+        (
+            row.usage_count,
+            row.total_characters,
+            row.total_duration_ms,
+            row.ai_correction_count
+        ),
+        (3, 15, 300, 3)
+    );
+}

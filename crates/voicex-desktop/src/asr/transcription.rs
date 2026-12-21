@@ -151,12 +151,15 @@ async fn run_coli_asr(
         config.coli_final_refinement_mode = ColiRefinementMode::SenseVoice;
     }
 
-    let client = ColiAsrClient::new(config.clone());
+    let mut file_config = config.clone();
+    file_config.coli_realtime = false;
+    let model_name = ModelName::asr_model_from_config(&file_config);
+    let client = ColiAsrClient::new(file_config);
     match client.refine_file(path).await {
-        Ok(Some((text, model_name))) => Ok(AsrTranscriptionOutcome {
+        Ok(Some(text)) => Ok(AsrTranscriptionOutcome {
             refinement_failed: false,
             text,
-            model_name: Some(format!("Local / coli / {}", model_name)),
+            model_name,
         }),
         Ok(None) => Err("Coli ASR 返回空结果".into()),
         Err(e) => Err(format!("Coli ASR 失败: {}", e)),
@@ -297,17 +300,17 @@ fn file_stream_outcome(
 fn finish_file_refinement(
     config: &AsrConfig,
     streaming: AsrTranscriptionOutcome,
-    result: Result<(String, Option<String>), String>,
+    result: Result<String, String>,
     cancel: &CancellationToken,
 ) -> Result<AsrTranscriptionOutcome, String> {
     if cancel.is_cancelled() {
         return Err("转录已取消".into());
     }
     match result {
-        Ok((text, model)) => Ok(AsrTranscriptionOutcome {
+        Ok(text) => Ok(AsrTranscriptionOutcome {
             refinement_failed: false,
             text,
-            model_name: model.or_else(|| ModelName::asr_model_from_config(config)),
+            model_name: ModelName::asr_model_from_config(config),
         }),
         Err(err) => {
             log::warn!(
@@ -358,12 +361,12 @@ mod tests {
                 assert_eq!(kept.text, if gemini { " 实时 " } else { "实时" });
                 assert!(!kept.model_name.unwrap().contains("batch refine"));
             }
-            let refined = finish(Ok(("精修".into(), None))).unwrap();
+            let refined = finish(Ok("精修".into())).unwrap();
             assert!(!refined.refinement_failed);
             assert_eq!(refined.text, "精修");
             assert!(refined.model_name.unwrap().contains("batch refine"));
             cancel.cancel();
-            assert_eq!(finish(Ok(("迟到".into(), None))).unwrap_err(), "转录已取消");
+            assert_eq!(finish(Ok("迟到".into())).unwrap_err(), "转录已取消");
             assert_eq!(finish(Err("offline".into())).unwrap_err(), "转录已取消");
         }
     }

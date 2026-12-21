@@ -232,9 +232,9 @@ impl Request {
             };
             let _guard = token.clone().drop_guard();
             if let Some(provider) = PostRecordingRefineProvider::from_config(&config) {
-                let model = provider.target_model_name(&config);
-                let (text, resolved) = provider.refine_file(config, &path).await?;
-                return Ok((text, resolved.or(model)));
+                let model = ModelName::asr_model_from_config(&config);
+                let text = provider.refine_file(config, &path).await?;
+                return Ok((text, model));
             }
             let result = super::transcribe_audio_path_detailed(&path, &mut config, token).await?;
             Ok::<_, String>((result.text, result.model_name))
@@ -275,7 +275,7 @@ impl Request {
         let id = self.id;
         let duration_ms = self.audio.duration_ms();
         let limit = file_request::file_asr_timeout(config.provider(), Some(duration_ms as u64));
-        let model = config.model().to_owned();
+        let model = config.history_model();
         let task = async {
             let pcm = runtime::blocking(move || {
                 let (rate, samples) = self.audio.pcm16();
@@ -376,7 +376,11 @@ impl Request {
                     tr("Qwen 精修失败，已保留实时结果")
                 };
                 trace::mark(id, "refine_kept_realtime");
-                (text, realtime_model, Some(notice))
+                (
+                    text,
+                    super::models::qwen_history_model(&realtime_model),
+                    Some(notice),
+                )
             }
         };
         Some(Event::BatchDone(

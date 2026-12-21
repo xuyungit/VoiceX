@@ -90,6 +90,10 @@ pub fn model_label() -> &'static str {
     &MODEL.label
 }
 
+pub(crate) fn default_history_model() -> String {
+    crate::settings::asr::transcribe_history_model(&MODEL.id)
+}
+
 const MAX_IMPORT_SECONDS: usize = 300;
 pub struct Audio {
     rate: u32,
@@ -203,7 +207,7 @@ impl Recognizer {
         }
         let text = self.0.transcribe(&MODEL, &pcm, cancel)?;
         cancel.check()?;
-        Ok(dictation_record(text, duration_ms, MODEL.label.clone()))
+        Ok(dictation_record(text, duration_ms, default_history_model()))
     }
 }
 

@@ -121,7 +121,7 @@ async fn message_uses_inference_frames_and_commits_only_confirmed_speech() {
         display(&events,&mut hud,"已确认",3).await;
         display(&events,&mut hud,"已确认预览",3).await;
         display(&events,&mut hud,"已确认",3).await;
-        assert!(matches!(events.recv().await,Ok(Event::StreamDone(1,s,m))if s=="已确认"&&m==model));
+        assert!(matches!(events.recv().await,Ok(Event::StreamDone(1,s,m))if s=="已确认"&&m==format!("Qwen / {model}")));
     }).await.unwrap();
 }
 
@@ -492,7 +492,7 @@ async fn batch_and_refine_distinguish_empty_results_and_service_failures() {
             let (event,_)=batch_request(audio(),Some("实时稿"),code,body).await;
             let Event::BatchDone(7,result)=event else {panic!()};
             assert_eq!(result.text,"实时稿");
-            assert_eq!(result.model,MODEL);
+            assert_eq!(result.model,format!("Qwen / {MODEL}"));
             assert!(result.notice.unwrap().contains("保留实时结果"));
             for previous in [None,Some("")] {
                 let (event,_)=batch_request(audio(),previous,code,body).await;
