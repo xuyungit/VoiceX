@@ -1059,19 +1059,8 @@ impl TextInjector {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Err(InjectorError::ClipboardSnapshotRefused(reason)) = &result {
             self.guard.check_cancelled()?;
-            #[cfg(target_os = "windows")]
-            {
-                // The foreground app may be local to a redirected desktop.
-                // Only a confirmed console session permits switching methods.
-                let protocol = crate::audio::windows_input::windows_session_protocol();
-                log::info!(
-                    "Clipboard backup refused, session_protocol={protocol:?} target={:?}",
-                    self.guard.paste_target
-                );
-                if protocol != Some(0) {
-                    return result;
-                }
-            }
+            // An app in VoiceX's own session is local even when the user
+            // connected via RDP. Only the destination can bridge input onward.
             if let Some(pid) = self.typing_target_after_refusal(text) {
                 log::info!("Clipboard left intact ({reason}), switching to Unicode typing");
                 self.stage("backup_refused_typing");
