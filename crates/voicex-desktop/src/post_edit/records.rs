@@ -6,8 +6,6 @@
 //! cannot disagree and an entry lives exactly as long as its dictation.
 use crate::storage::{self, StorageError};
 pub use edits::{FinalText, ListedRecord, Mode, Record, Settings, Source, cleanup};
-#[cfg(all(test, target_os = "macos"))]
-pub use edits::{create_schema, insert};
 use serde::Serialize;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -200,6 +198,24 @@ pub fn delete_record(id: &str, source: Option<&str>) -> Result<(), StorageError>
         history_changed(&source);
     }
     Ok(())
+}
+
+/// Native fixtures store metadata separately from both versions of the
+/// synthetic dictation, just like the history view. Never open the user DB.
+#[cfg(test)]
+pub(super) fn store_fixture_edit(record: &Record, original: &str) -> Record {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    voicex_core::storage::migrate_schema_with(&db, |_| Ok(())).unwrap();
+    db.execute(
+        "INSERT INTO history_record(id, timestamp, text, mode, duration_ms)
+         VALUES (?1, ?2, ?3, 'assistant', 0)",
+        rusqlite::params![record.record_id, record.timestamp, original],
+    )
+    .unwrap();
+    assert!(edits::insert(&db, record).unwrap());
+    let stored = edits::list_in(&db, 1, 0).unwrap().pop().unwrap().record;
+    assert_eq!(stored.id, record.id);
+    stored
 }
 
 #[cfg(test)]

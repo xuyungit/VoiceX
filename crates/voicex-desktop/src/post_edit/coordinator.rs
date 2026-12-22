@@ -4,12 +4,13 @@ use super::observation::{
     EndReason, Observation, ObservationResult, ObservationStatus, SampleError,
 };
 use super::platform::{
-    CONTROL, DESTROYED, FOCUS_CHANGED, ObserverWorker, OwnedSnapshot, ReadError, TEXT_CHANGED,
+    COMPOSITION_FINALIZED, CONTROL, DESTROYED, FOCUS_CHANGED, ObserverWorker, OwnedSnapshot,
+    ReadError, TEXT_CHANGED,
 };
 use super::range::{RangeTracker, Snapshot};
 use crate::injector::{DispatchOutcome, InjectionReceipt};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 const READ_TIMEOUT: Duration = Duration::from_millis(300);
 const DEBOUNCE_FOR: Duration = Duration::from_millis(150);
@@ -20,13 +21,14 @@ struct Coordinator {
     worker: Arc<ObserverWorker>,
     active: Mutex<Option<(u64, Stop)>>,
 }
-static COORDINATOR: OnceLock<Arc<Coordinator>> = OnceLock::new();
+static COORDINATOR: Mutex<Option<Arc<Coordinator>>> = Mutex::new(None);
 static ATTEMPT: AtomicU64 = AtomicU64::new(0);
 fn coordinator() -> Option<Arc<Coordinator>> {
+    let mut slot = COORDINATOR.lock().unwrap();
     if !diagnostics::enabled() {
         return None;
     }
-    if let Some(c) = existing() {
+    if let Some(c) = slot.as_ref() {
         return Some(c.clone());
     }
     // Permission may be granted while the application is running. Cache
@@ -36,23 +38,29 @@ fn coordinator() -> Option<Arc<Coordinator>> {
             log::warn!("Post-edit worker could not start: {error}");
         })
         .ok()?;
-    Some(
-        COORDINATOR
-            .get_or_init(|| {
-                Arc::new(Coordinator {
-                    worker: Arc::new(worker),
-                    active: Mutex::new(None),
-                })
-            })
-            .clone(),
-    )
+    let coordinator = Arc::new(Coordinator {
+        worker: Arc::new(worker),
+        active: Mutex::new(None),
+    });
+    *slot = Some(coordinator.clone());
+    Some(coordinator)
 }
-fn existing() -> Option<&'static Arc<Coordinator>> {
-    COORDINATOR.get()
+fn existing() -> Option<Arc<Coordinator>> {
+    if !diagnostics::enabled() {
+        return None;
+    }
+    COORDINATOR.lock().unwrap().clone()
 }
 /// Explicit session cancellation discards in-flight results and text pairs.
 pub fn cancel() {
-    if let Some(c) = existing() {
+    // Drop the worker's last sender on opt-out. An in-flight native call
+    // finishes on its own thread, without blocking the settings UI.
+    let coordinator = if diagnostics::enabled() {
+        existing()
+    } else {
+        COORDINATOR.lock().unwrap().take()
+    };
+    if let Some(c) = coordinator {
         c.invalidate(EndReason::SessionCancelled);
     }
     ATTEMPT.fetch_add(1, Ordering::SeqCst);
@@ -92,6 +100,9 @@ pub fn dispatch_boundary() {
     }
 }
 pub fn begin_attempt() -> u64 {
+    if !diagnostics::enabled() {
+        return 0;
+    }
     if let Some(c) = existing() {
         c.invalidate(EndReason::NextInjection);
     }
@@ -103,7 +114,9 @@ pub(super) fn attempt_is_current(attempt: u64) -> bool {
     ATTEMPT.load(Ordering::SeqCst) == attempt
 }
 pub fn skipped(attempt: u64, reason: Reason) {
-    diagnostics::publish(attempt, Status::Skipped, reason, None, None);
+    if diagnostics::enabled() {
+        diagnostics::publish(attempt, Status::Skipped, reason, None, None);
+    }
 }
 
 pub fn finish_dispatch(
@@ -169,7 +182,7 @@ pub fn prepare(attempt: u64, expected_pid: u32) -> Option<Pending> {
     let stop = Arc::new(Mutex::new(None));
     let generation = {
         let mut active = c.active.lock().unwrap();
-        if !attempt_is_current(attempt) {
+        if !diagnostics::enabled() || !attempt_is_current(attempt) {
             return None;
         }
         let generation = c.worker.invalidate();
@@ -217,6 +230,9 @@ impl Pending {
         injected: String,
         schedule: [Duration; 3],
     ) -> Option<std::thread::JoinHandle<Option<super::records::Record>>> {
+        if !diagnostics::enabled() || !attempt_is_current(self.attempt) {
+            return None;
+        }
         let before = self.before.take()?;
         let c = Arc::clone(&self.coordinator);
         let (generation, attempt, stop) = (self.generation, self.attempt, Arc::clone(&self.stop));
@@ -302,6 +318,7 @@ struct Baseline {
     strategy: &'static str,
     evidence: &'static str,
     native_reads: usize,
+    text_event_seen: bool,
 }
 struct BaselineFailure {
     status: Status,
@@ -334,23 +351,27 @@ fn wait_until(
     generation: u64,
     stop: &Stop,
     deadline: Instant,
+    wake_on_commit: bool,
     clock: &impl SessionClock,
-) -> bool {
+) -> Option<u8> {
+    let mut events = 0;
     while clock.now() < deadline && worker.is_current(generation) {
         if stop.lock().unwrap().is_some() {
-            return false;
+            return None;
         }
-        if clock.wait(
+        events |= clock.wait(
             &worker.events,
             generation,
             deadline.saturating_duration_since(clock.now()),
-        ) & DESTROYED
-            != 0
-        {
-            return false;
+        );
+        if events & DESTROYED != 0 {
+            return None;
+        }
+        if wake_on_commit && events & COMPOSITION_FINALIZED != 0 {
+            break;
         }
     }
-    worker.is_current(generation) && stop.lock().unwrap().is_none()
+    (worker.is_current(generation) && stop.lock().unwrap().is_none()).then_some(events)
 }
 
 fn establish_baseline(
@@ -397,16 +418,22 @@ fn establish_baseline(
     }
     let verified_pre = pre.as_ref().is_some_and(|pre| pre.read_at <= started);
     let mut native_reads = 1;
-    for delay in [120, 300, 700] {
-        if !wait_until(
+    let mut text_event_seen = false;
+    // Only an explicit ongoing composition on a retained target can
+    // extend the initial window. Never recapture by PID during the extension.
+    const NORMAL_END: u64 = 700;
+    const IME_END: u64 = 3000;
+    for delay in [120, 300, NORMAL_END, 1200, 2000, IME_END] {
+        let events = wait_until(
             worker,
             generation,
             stop,
             finished + Duration::from_millis(delay),
+            delay > NORMAL_END,
             clock,
-        ) {
-            return Err(BaselineFailure::new(generation, Reason::Interrupted));
-        }
+        )
+        .ok_or_else(|| BaselineFailure::new(generation, Reason::Interrupted))?;
+        text_event_seen |= events & TEXT_CHANGED != 0;
         native_reads += 1;
         let read = if verified_pre {
             worker.read(generation, READ_TIMEOUT)
@@ -425,21 +452,25 @@ fn establish_baseline(
                 READ_TIMEOUT,
             )
         };
-        let after = match read {
+        let after = match read.and_then(|s| {
+            if s.composition == super::platform::CompositionState::Active {
+                Err(ReadError::CompositionActive)
+            } else {
+                Ok(s)
+            }
+        }) {
             Ok(snapshot) => snapshot,
+            Err(ReadError::CompositionActive) if pre.is_some() && delay < IME_END => continue,
             Err(
                 ReadError::NoValue
                 | ReadError::FieldCleared
                 | ReadError::CompositionActive
                 | ReadError::WindowChanged,
-            ) if delay < 700 => continue,
+            ) if delay < NORMAL_END => continue,
             Err(error) => return Err(BaselineFailure::read(worker, generation, error)),
         };
         if !current(worker, generation, attempt) {
             return Err(BaselineFailure::new(generation, Reason::Interrupted));
-        }
-        if after.composition == super::platform::CompositionState::Active {
-            continue;
         }
         let tracker = if verified_pre {
             RangeTracker::from_before_after(
@@ -465,7 +496,11 @@ fn establish_baseline(
                 },
                 evidence,
                 native_reads,
+                text_event_seen,
             });
+        }
+        if delay >= NORMAL_END {
+            break;
         }
     }
     Err(BaselineFailure::new(
@@ -483,11 +518,18 @@ struct Completion {
 
 /// Successful subscriptions do not prove that a provider delivers events.
 /// Every control receives independent rereads, with a faster initial window.
-fn poll_interval(elapsed: Duration) -> Duration {
-    if elapsed < Duration::from_secs(10) {
-        Duration::from_secs(1)
+fn poll_interval(elapsed: Duration, text_event_seen: bool) -> Duration {
+    let seconds = if elapsed < Duration::from_secs(10) {
+        1
     } else {
-        Duration::from_secs(2)
+        2
+    };
+    // UIA rereads involve multiple cross-process calls. Only slow down
+    // after delivery, never on the strength of registration alone.
+    if cfg!(target_os = "windows") && text_event_seen {
+        Duration::from_secs(seconds * 2)
+    } else {
+        Duration::from_secs(seconds)
     }
 }
 impl Completion {
@@ -525,7 +567,7 @@ fn observe(
     deadlines.dedup();
     let mut checkpoint = 0;
     let mut last_read = baseline.at;
-    let mut poll_due = last_read + poll_interval(Duration::ZERO);
+    let mut poll_due = last_read + poll_interval(Duration::ZERO, baseline.text_event_seen);
     let mut dirty_due: Option<Instant> = None;
     let mut settle_due: Option<Instant> = None;
     let mut unresolved_reads = 0;
@@ -576,6 +618,7 @@ fn observe(
                 deadline.saturating_duration_since(now),
             );
             if events & TEXT_CHANGED != 0 {
+                baseline.text_event_seen = true;
                 observation.text_changed();
                 dirty_due.get_or_insert(clock.now().max(last_read + DEBOUNCE_FOR));
             }
@@ -613,8 +656,11 @@ fn observe(
         // against that call, and share one retry budget across transient errors.
         let now = clock.now();
         last_read = read.as_ref().map_or(now, |s| s.read_at);
-        poll_due =
-            now.max(last_read) + poll_interval(last_read.saturating_duration_since(baseline.at));
+        poll_due = now.max(last_read)
+            + poll_interval(
+                last_read.saturating_duration_since(baseline.at),
+                baseline.text_event_seen,
+            );
         while checkpoint + 1 < deadlines.len() && deadlines[checkpoint] <= now {
             checkpoint += 1;
         }
@@ -1030,6 +1076,9 @@ pub(super) fn report_read_error(attempt: u64, error: ReadError, has_baseline: bo
     diagnostics::publish(attempt, status, reason, code, None);
 }
 
+#[cfg(all(test, target_os = "windows"))]
+mod windows_browser;
+
 #[cfg(test)]
 mod tests {
     use super::super::platform::{CompositionState, EventSignal, Reader};
@@ -1060,6 +1109,7 @@ mod tests {
         Reset,
         NoValue,
         Composing,
+        ComposingThenCommit,
         WindowChanged,
         Cancel,
         Reinject,
@@ -1124,6 +1174,13 @@ mod tests {
                 Step::Reset => Err(ReadError::FieldCleared),
                 Step::NoValue => Err(ReadError::NoValue),
                 Step::Composing => Err(ReadError::CompositionActive),
+                Step::ComposingThenCommit => {
+                    self.events
+                        .as_ref()
+                        .unwrap()
+                        .notify(generation, COMPOSITION_FINALIZED | TEXT_CHANGED);
+                    Err(ReadError::CompositionActive)
+                }
                 Step::WindowChanged => Err(ReadError::WindowChanged),
                 Step::Cancel => {
                     *self.stop.lock().unwrap() = Some(EndReason::SessionCancelled);
@@ -1159,7 +1216,7 @@ mod tests {
             self.events = Some(events);
         }
     }
-    fn receipt(at: Instant) -> InjectionReceipt {
+    pub(super) fn receipt(at: Instant) -> InjectionReceipt {
         InjectionReceipt {
             session_id: uuid::Uuid::new_v4(),
             record_id: uuid::Uuid::new_v4(),
@@ -1176,6 +1233,116 @@ mod tests {
             }),
         }
     }
+    #[test]
+    fn opt_out_releases_the_worker_and_disabled_dispatch_does_not_restart_it() {
+        let _guard = diagnostics::TEST_LOCK.lock().unwrap();
+        diagnostics::set_enabled(true);
+        let worker = Arc::downgrade(&coordinator().unwrap().worker);
+        assert!(worker.upgrade().is_some());
+        diagnostics::set_enabled(false);
+        assert!(worker.upgrade().is_none());
+        assert!(prepare(begin_attempt(), 1).is_none());
+        assert!(COORDINATOR.lock().unwrap().is_none());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "activates isolated Windows Forms editors"]
+    fn windows_quick_edit() {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+        use std::{fs, thread};
+        let _guard = diagnostics::TEST_LOCK.lock().unwrap();
+        let _ = env_logger::try_init();
+        for kind in ["edit", "rich"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut fixture = Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-STA",
+                    "-Command",
+                    include_str!("../../../../scripts/post-edit/windows-fixture.ps1"),
+                ])
+                .env("VOICEX_FIXTURE_KIND", kind)
+                .current_dir(dir.path())
+                .creation_flags(0x08000000)
+                .spawn()
+                .unwrap();
+            let pid = fixture.id();
+            let mut wait_for = |name: &str| {
+                let started = Instant::now();
+                while !dir.path().join(name).exists() {
+                    assert!(
+                        started.elapsed() < Duration::from_secs(8)
+                            && fixture.try_wait().unwrap().is_none(),
+                        "waiting for {name}"
+                    );
+                    thread::sleep(Duration::from_millis(20));
+                }
+            };
+            wait_for("ready");
+            diagnostics::set_enabled(true);
+            let c = coordinator().unwrap();
+            let worker = &c.worker;
+            let start = Instant::now();
+            let pre = worker.capture(0, pid, READ_TIMEOUT).unwrap();
+            assert_eq!(pre.selection_utf16, Some(5..5));
+            println!("{kind} cold={:?}", start.elapsed());
+            let mut times = Vec::new();
+            for _ in 0..20 {
+                let start = Instant::now();
+                worker.read(0, READ_TIMEOUT).unwrap();
+                times.push(start.elapsed());
+            }
+            times.sort();
+            println!("{kind} reuse median={:?} p95={:?}", times[10], times[18]);
+
+            // No keystrokes or clipboard access. Only the fixture can insert
+            // its synthetic text. Exercise the real asynchronous handoff.
+            let attempt = begin_attempt();
+            let pending = prepare(attempt, pid).unwrap();
+            let mut receipt = receipt(Instant::now());
+            receipt.resolved_app.as_mut().unwrap().process_id = pid;
+            fs::write(dir.path().join("start"), "").unwrap();
+            let record = pending
+                .dispatched_with_schedule(
+                    receipt,
+                    "VoiceX A".into(),
+                    [
+                        Duration::from_secs(2),
+                        Duration::from_secs(3),
+                        Duration::from_secs(4),
+                    ],
+                )
+                .unwrap()
+                .join()
+                .unwrap()
+                .expect("missing stable correction before clear");
+            println!(
+                "{kind} evidence={} end={}",
+                record.range_evidence, record.end_reason
+            );
+            assert_eq!(record.strategy, "event_with_polling");
+            assert_eq!(record.original_text, "VoiceX A");
+            assert_eq!(record.edited_text, "VoiceX B");
+            assert_eq!(record.end_reason, "field_cleared");
+            assert!(record.stable);
+
+            let generation = worker.invalidate();
+            worker.capture(generation, pid, READ_TIMEOUT).unwrap();
+            fs::write(dir.path().join("switch"), "").unwrap();
+            wait_for("switched");
+            assert!(worker.read(generation, READ_TIMEOUT).is_err());
+            assert!(matches!(
+                worker.capture(generation, pid, READ_TIMEOUT),
+                Err(ReadError::SecureInput)
+            ));
+            diagnostics::set_enabled(false);
+            fs::write(dir.path().join("stop"), "").unwrap();
+            assert!(fixture.wait().unwrap().success());
+        }
+    }
+
     fn scripted_run(steps: Vec<Step>) -> Option<super::super::records::Record> {
         scripted_run_for("支座返力", steps)
     }
@@ -1209,6 +1376,68 @@ mod tests {
             ],
             &clock,
         )
+    }
+
+    #[test]
+    fn only_active_composition_extends_the_same_controls_baseline() {
+        let _guard = diagnostics::TEST_LOCK.lock().unwrap();
+        diagnostics::set_enabled(true);
+        use Step::*;
+        for (steps, retained, elapsed, error) in [
+            (
+                vec![Composing, Composing, Composing, Text("反力")],
+                true,
+                1200,
+                None,
+            ),
+            (
+                vec![Composing, Composing, ComposingThenCommit, Text("反力")],
+                true,
+                700,
+                None,
+            ),
+            (vec![Composing], true, 3000, Some(Reason::CompositionActive)),
+            (vec![Composing], false, 700, Some(Reason::CompositionActive)),
+            (vec![NoValue], true, 700, Some(Reason::NoValue)),
+            (
+                vec![Composing, Composing, Composing, Text("改写"), Text("反力")],
+                true,
+                1200,
+                Some(Reason::BaselineTransformed),
+            ),
+        ] {
+            let start = Instant::now();
+            let clock = VirtualClock(Arc::new(Mutex::new(start)));
+            let stop = Arc::new(Mutex::new(None));
+            let reader = ScriptedReader {
+                clock: clock.clone(),
+                steps: steps.into(),
+                stop: stop.clone(),
+                events: None,
+                last: None,
+            };
+            let worker = ObserverWorker::start_with(move || reader).unwrap();
+            let (tx, rx) = mpsc::channel();
+            tx.send(if retained {
+                Ok(snapshot("", start))
+            } else {
+                Err(ReadError::CompositionActive)
+            })
+            .unwrap();
+            let result = establish_baseline(
+                &worker,
+                0,
+                begin_attempt(),
+                rx,
+                &stop,
+                &receipt(start),
+                "反力",
+                &clock,
+            );
+            assert_eq!(result.err().map(|failure| failure.reason), error);
+            assert_eq!(clock.now() - start, Duration::from_millis(elapsed));
+        }
+        diagnostics::set_enabled(false);
     }
 
     struct LatePreReader {
@@ -1345,7 +1574,10 @@ mod tests {
     fn independent_polling_catches_silent_edits_and_send_with_a_bounded_read_count() {
         let _guard = diagnostics::TEST_LOCK.lock().unwrap();
         diagnostics::set_enabled(true);
-        for advertises_events in [false, true] {
+        // Some providers report the insertion, then silently miss edits.
+        for (advertises_events, initial_notification) in
+            [(false, false), (true, false), (true, true)]
+        {
             for (clear_at, unresolved_until) in [
                 (None, None),
                 (Some(Duration::from_secs(5)), None),
@@ -1364,6 +1596,9 @@ mod tests {
                     reads: Arc::clone(&reads),
                 };
                 let worker = ObserverWorker::start_with(move || reader).unwrap();
+                if initial_notification {
+                    worker.events.notify(0, TEXT_CHANGED);
+                }
                 let (tx, rx) = mpsc::channel();
                 tx.send(Ok(snapshot("", start))).unwrap();
                 let attempt = begin_attempt();
@@ -1394,7 +1629,12 @@ mod tests {
                     }
                 );
                 assert!(record.stable);
-                assert!(reads.load(Ordering::SeqCst) <= 45);
+                let limit = if cfg!(target_os = "windows") && initial_notification {
+                    26
+                } else {
+                    45
+                };
+                assert!(reads.load(Ordering::SeqCst) <= limit);
                 if clear_at.is_some() {
                     assert!(clock.now().duration_since(start) < Duration::from_secs(7));
                 }

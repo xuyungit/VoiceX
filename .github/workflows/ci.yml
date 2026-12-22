@@ -68,3 +68,13 @@ jobs:
       - name: Run tests including desktop integrations and isolated two-device sync
         if: inputs.integration
         run: cargo xtask integration
+      - name: Verify post-edit tracking in an isolated Edge window
+        if: inputs.integration && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $test = 'post_edit::coordinator::windows_browser::windows_chromium'
+          cargo test --locked -p voicex-desktop --lib $test -- --exact --ignored --nocapture |
+            Tee-Object -Variable output
+          if ($LASTEXITCODE -ne 0 -or !($output -match 'test result: ok\. 1 passed')) {
+            throw 'The Chromium UIA regression failed or did not run.'
+          }

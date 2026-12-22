@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>VoiceX UIA regression</title>
+<style>input,textarea,div {display:block; border:1px solid; min-height:48px; width:400px}</style>
+<input id="input">
+<textarea id="textarea"></textarea>
+<div id="rich" role="textbox" aria-multiline="true" contenteditable="true"></div>
+<input id="password" type="password">
+<input id="readonly" readonly>
+<script>
+// The test driver changes only these synthetic fields. Replace the rich
+// editor's children on every change to invalidate retained DOM text nodes.
+const socket = new WebSocket('ws://127.0.0.1:' + location.hash.slice(1));
+socket.onmessage = ({data}) => {
+  const [id, text] = JSON.parse(data);
+  const field = document.getElementById(id);
+  field.focus();
+  if (field.isContentEditable) {
+    const node = document.createElement(text ? 'span' : 'br');
+    if (text) node.textContent = text;
+    field.replaceChildren(node);
+    getSelection().selectAllChildren(field);
+    getSelection().collapseToEnd();
+  } else {
+    field.value = text;
+    field.setSelectionRange(text.length, text.length);
+  }
+  requestAnimationFrame(() => requestAnimationFrame(() => socket.send(document.activeElement.id)));
+};
+socket.onclose = () => window.close();
+</script>

@@ -105,15 +105,26 @@ impl RangeTracker {
         check_size(before.text)?;
         check_size(after.text)?;
         check_size(injected)?;
-        let selection = before
-            .selection_utf16
-            .as_ref()
-            .ok_or(RangeError::InvalidSelection)?;
-        if injected.is_empty() || selection.start > selection.end {
+        if injected.is_empty() {
             return Err(RangeError::InvalidSelection);
         }
-        let start = byte_offset(before.text, selection.start)?;
-        let end = byte_offset(before.text, selection.end)?;
+        let (start, end) = if let Some(selection) = &before.selection_utf16 {
+            if selection.start > selection.end {
+                return Err(RangeError::InvalidSelection);
+            }
+            (
+                byte_offset(before.text, selection.start)?,
+                byte_offset(before.text, selection.end)?,
+            )
+        } else {
+            // A value-only field supplies no caret. Prove a pure insertion by
+            // removing its unique occurrence and checking both unchanged sides.
+            let at = unique_match(after.text, injected).ok_or(RangeError::Ambiguous)?;
+            if !grapheme_boundary(before.text, at) {
+                return Err(RangeError::InvalidSelection);
+            }
+            (at, at)
+        };
         let expected = format!(
             "{}{}{}",
             &before.text[..start],
@@ -121,6 +132,16 @@ impl RangeTracker {
             &before.text[end..]
         );
         if expected != after.text {
+            // A lone layout break in an empty rich editor may disappear on
+            // insertion. This proves only a post-anchored match, never a
+            // verified replacement. Do not trim either snapshot.
+            if matches!(before.text, "\n" | "\r\n")
+                && before.selection_utf16.is_some()
+                && start == end
+                && after.text == injected
+            {
+                return Self::from_post_anchored(after, injected);
+            }
             return Err(RangeError::BaselineTransformed);
         }
         if !grapheme_boundary(after.text, start)
@@ -321,17 +342,41 @@ mod tests {
     }
 
     #[test]
-    fn missing_selection_cannot_anchor_but_preserves_verified_text_tracking() {
+    fn disappearing_layout_break_requires_an_exact_post_anchor() {
+        let after = snap("反力", 2..2);
+        for before in [snap("\n", 1..1), snap("\r\n", 0..0)] {
+            let tracker = RangeTracker::from_before_after(&before, &after, "反力").unwrap();
+            assert_eq!(tracker.evidence, RangeEvidence::PostAnchored);
+            for bad in [snap("反力", 1..1), snap("反力", 0..2), snap("另反力", 3..3)] {
+                assert!(RangeTracker::from_before_after(&before, &bad, "反力").is_err());
+            }
+        }
+        for text in ["\n\n", " ", "原文", "\u{200B}", "\u{FFFC}"] {
+            assert!(RangeTracker::from_before_after(&snap(text, 0..0), &after, "反力").is_err());
+        }
+    }
+
+    #[test]
+    fn value_only_fields_require_a_unique_proven_insertion() {
         let text_only = |text| Snapshot {
             target: 1,
             text,
             selection_utf16: None,
         };
         let after = text_only("返力");
-        assert!(matches!(
-            RangeTracker::from_before_after(&text_only("力"), &after, "返"),
-            Err(RangeError::InvalidSelection)
-        ));
+        let before = text_only("前🙂后");
+        let inserted = text_only("前🙂返力后");
+        let tracker = RangeTracker::from_before_after(&before, &inserted, "返力").unwrap();
+        assert_eq!(tracker.slice(&text_only("前🙂反力后")), Ok("反力"));
+        for (old, new) in [
+            ("前返力后", "前返力返力后"),
+            ("前旧后", "前返力后"),
+            ("前后", "前返力另"),
+        ] {
+            assert!(
+                RangeTracker::from_before_after(&text_only(old), &text_only(new), "返力").is_err()
+            );
+        }
         assert!(matches!(
             RangeTracker::from_post_anchored(&after, "返力"),
             Err(RangeError::Ambiguous)

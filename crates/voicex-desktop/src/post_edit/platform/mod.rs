@@ -70,6 +70,7 @@ pub const TEXT_CHANGED: u8 = 1;
 pub const FOCUS_CHANGED: u8 = 2;
 pub const DESTROYED: u8 = 4;
 pub const CONTROL: u8 = 8;
+pub const COMPOSITION_FINALIZED: u8 = 16;
 
 /// Native callbacks only coalesce flags. No text or native handles cross here.
 #[derive(Default)]
@@ -83,8 +84,9 @@ impl EventSignal {
         self.wake.notify_all();
     }
     pub fn notify(&self, generation: u64, flags: u8) {
-        let mut state = self.state.lock().unwrap();
-        if state.0 == generation {
+        // No unwinding into a native callback, even if a waiter panicked.
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.0 == generation && state.1 & flags != flags {
             state.1 |= flags;
             self.wake.notify_all();
         }
@@ -181,9 +183,8 @@ impl Reader for NativeReader {
     fn clear(&mut self) {
         NativeReader::clear(self);
     }
-    #[cfg(target_os = "macos")]
     fn set_events(&mut self, events: Arc<EventSignal>) {
-        self.set_events(events);
+        NativeReader::set_events(self, events);
     }
     #[cfg(target_os = "macos")]
     fn watching(&self) -> bool {

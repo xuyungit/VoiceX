@@ -14,8 +14,7 @@ struct Fixture {
     child: Child,
     input: ChildStdin,
     output: mpsc::Receiver<String>,
-    pending: Option<(String, std::thread::JoinHandle<Option<Record>>)>,
-    db: rusqlite::Connection,
+    pending: Option<(String, String, std::thread::JoinHandle<Option<Record>>)>,
 }
 impl Fixture {
     fn start() -> Self {
@@ -42,14 +41,11 @@ impl Fixture {
             }
         });
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), "ready");
-        let db = rusqlite::Connection::open_in_memory().unwrap();
-        records::create_schema(&db).unwrap();
         Self {
             child,
             input,
             output: rx,
             pending: None,
-            db,
         }
     }
     fn send(&mut self, command: &str) {
@@ -134,7 +130,7 @@ impl Fixture {
                 ],
             )
             .unwrap();
-        self.pending = Some((id, handle));
+        self.pending = Some((id, text.to_owned(), handle));
         let deadline = Instant::now() + Duration::from_secs(4);
         loop {
             let status = diagnostics::snapshot();
@@ -151,28 +147,15 @@ impl Fixture {
         }
     }
     fn saved(&mut self) -> Option<Record> {
-        use rusqlite::OptionalExtension;
-        let (id, handle) = self.pending.take().unwrap();
+        let (id, original, handle) = self.pending.take().unwrap();
         let deadline = Instant::now() + Duration::from_secs(4);
         while !handle.is_finished() {
             assert!(Instant::now() < deadline, "observation did not finish");
             std::thread::sleep(Duration::from_millis(20));
         }
-        if let Some(record) = handle.join().unwrap() {
-            // Exercise production insertion and deserialize the actual row,
-            // without opening or modifying the user's history database.
-            assert!(records::insert(&self.db, &record).unwrap());
-        }
-        let payload: Option<String> = self
-            .db
-            .query_row(
-                "SELECT payload FROM post_edit_record WHERE id=?1",
-                [&id],
-                |r| r.get(0),
-            )
-            .optional()
-            .unwrap();
-        payload.map(|p| serde_json::from_str(&p).unwrap())
+        let record = handle.join().unwrap()?;
+        assert_eq!(record.id, id);
+        Some(records::store_fixture_edit(&record, &original))
     }
 }
 impl Drop for Fixture {
@@ -702,8 +685,6 @@ fn live_macos_editors() {
     const EDITED: &str = "VoiceX test B";
     let raw = std::env::var("VOICEX_POST_EDIT_EDITOR_PID")
         .expect("editor PID from the foreground launcher");
-    let db = rusqlite::Connection::open_in_memory().unwrap();
-    records::create_schema(&db).unwrap();
     let pid: u32 = raw.parse().unwrap();
     let target =
         objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid as i32)
@@ -841,15 +822,7 @@ fn live_macos_editors() {
                 "post_anchored",
             )
             .unwrap();
-            assert!(records::insert(&db, &record).unwrap());
-            let payload: String = db
-                .query_row(
-                    "SELECT payload FROM post_edit_record WHERE id=?1",
-                    [&record.id],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            let stored: Record = serde_json::from_str(&payload).unwrap();
+            let stored = records::store_fixture_edit(&record, ORIGINAL);
             assert_eq!(stored.original_text, ORIGINAL);
             assert_eq!(stored.edited_text, EDITED);
             assert_eq!(stored.substitutions, Some(1));
