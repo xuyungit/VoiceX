@@ -371,7 +371,6 @@ impl Form {
         }
     }
     pub(super) fn cancel_forget(&mut self) {
-        self.switch_after_save = None;
         self.fields.endpoint.forget_key = false;
     }
     pub(super) fn hide_keys(&self, w: &mut Window, cx: &mut App) {
@@ -390,6 +389,17 @@ impl Form {
         self.fields.endpoint = profile.endpoint.clone();
         self.fields.key.reset(profile.has_key, w, cx);
     }
+    pub(super) fn incomplete(&self, p: &Preferences, cx: &App) -> bool {
+        let f = &self.fields;
+        (self.selected != p.selected || !p.profiles[p.selected].configured())
+            && !f.endpoint.forget_key
+            && (!f.key.filled(cx)
+                || f.model.read(cx).value().trim().is_empty()
+                || f.url
+                    .as_ref()
+                    .is_some_and(|url| url.read(cx).value().trim().is_empty())
+                || (f.endpoint.provider == "custom" && f.name.read(cx).value().trim().is_empty()))
+    }
     pub(super) fn change(&self, cx: &App) -> Change {
         Change {
             endpoint: self.fields.draft(cx),
@@ -406,31 +416,40 @@ impl Shell {
         let Some(form) = &mut self.polish_form else {
             return;
         };
-        if !form.save.clean() {
+        if form.save.saving() {
             return;
         }
         let Some((provider, id)) = form.switch_after_save.take() else {
             return;
         };
-        let Some((index, profile)) = self.inputs.settings.as_ref().and_then(|prefs| {
-            prefs
-                .polish
+        self.switch_or_confirm(Page::Polish, w, cx, move |s, w, cx| {
+            let prefs = &s.inputs.settings.as_ref().unwrap().polish;
+            let Some((index, profile)) = prefs
                 .profiles
                 .iter()
                 .enumerate()
                 .find(|(_, p)| p.endpoint.provider == provider && p.endpoint.id == id)
-        }) else {
-            return;
-        };
-        form.hide_keys(w, cx);
-        form.fields = Fields::new(profile, w, cx);
-        form.save = Default::default();
-        form.selected = index;
-        form.confirm_forget = false;
-        if form.fields.endpoint.creation_id.is_none() {
-            self.commit_choice(cx);
-        }
-        cx.notify();
+            else {
+                return;
+            };
+            let form = s.polish_form.as_mut().unwrap();
+            form.hide_keys(w, cx);
+            if !form.save.clean() {
+                *form = Form::new(prefs, w, cx);
+            }
+            form.fields = Fields::new(profile, w, cx);
+            form.save = Default::default();
+            form.selected = index;
+            form.confirm_forget = false;
+            // Browsing an incomplete profile must not displace the working service.
+            if index != prefs.selected
+                && form.fields.endpoint.creation_id.is_none()
+                && profile.configured()
+            {
+                s.commit_choice(cx);
+            }
+            cx.notify();
+        });
     }
 
     fn choose_model(&mut self, id: String, w: &mut Window, cx: &mut Context<Self>) {
@@ -719,6 +738,11 @@ impl Shell {
                         }),
                 ),
             )
+            .when(!selected.configured() && !form.save.saving(), |d| {
+                let active = (form.selected != p.selected && p.configured())
+                    .then(|| p.profiles[p.selected].endpoint.label());
+                d.child(autosave::setup_hint(active, cx))
+            })
             .when_some(f.report.as_ref().and_then(|r| r.as_ref().err()), |d, e| {
                 d.child(probe::error(e, cx))
             });

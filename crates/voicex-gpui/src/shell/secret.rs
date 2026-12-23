@@ -82,6 +82,9 @@ impl Secret {
         .detach();
         Self { field, state }
     }
+    pub fn filled(&self, cx: &App) -> bool {
+        self.state.read(cx).saved || !self.field.read(cx).value().trim().is_empty()
+    }
     pub fn draft(&self, cx: &App) -> String {
         if self.state.read(cx).viewing {
             String::new()

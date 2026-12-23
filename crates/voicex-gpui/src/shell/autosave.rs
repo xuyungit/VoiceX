@@ -2,7 +2,7 @@
 //! to the same FIFO worker. A reply never replaces an editor being typed in.
 use super::*;
 use crate::inputs::{Action, Edit, FormBase, FormWrites, Settings};
-use gpui_kit::component::input::InputEvent;
+use gpui_kit::component::{WindowExt, button::ButtonVariant, input::InputEvent};
 
 #[derive(Default)]
 pub(super) struct Draft {
@@ -58,6 +58,17 @@ impl Draft {
     pub(super) fn clean(&self) -> bool {
         !self.dirty && self.pending == 0 && self.error.is_none()
     }
+}
+
+pub(super) fn setup_hint(active: Option<&str>, cx: &App) -> Div {
+    let text = match active {
+        Some(name) => tr_format!(
+            "配置完成后自动生效，当前仍使用「{name}」。",
+            "Changes apply when setup is complete. Still using “{name}”."
+        ),
+        None => tr("请完成以下配置后使用。").to_owned(),
+    };
+    inputs::hint(cx, text).pb_2()
 }
 
 impl Shell {
@@ -182,6 +193,26 @@ impl Shell {
     }
     pub(crate) fn take_form_edit(&mut self, cx: &App) -> Option<Action> {
         let page = self.inputs.page;
+        if !self.draft_mut(page)?.dirty {
+            return None;
+        }
+        // Keep partial input in the page's editor. Navigation must not submit
+        // an incomplete destination or discard the editor on a tab change.
+        let incomplete = match page {
+            Page::Recognition => self
+                .asr_form
+                .as_ref()?
+                .incomplete(&self.inputs.settings.as_ref()?.asr, cx),
+            Page::Polish => self
+                .polish_form
+                .as_ref()?
+                .incomplete(&self.inputs.settings.as_ref()?.polish, cx),
+            Page::Reading => self.speech_form.as_ref()?.incomplete(cx),
+            _ => false,
+        };
+        if incomplete {
+            return None;
+        }
         let state = self.draft_mut(page)?;
         if !state.submit() {
             return None;
@@ -270,6 +301,47 @@ impl Shell {
             _ => {}
         }
     }
+    // Browsing is free. Never silently discard failed edits to keys or prompts.
+    pub(super) fn switch_or_confirm(
+        &mut self,
+        page: Page,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        switch: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Clone + 'static,
+    ) {
+        if self.draft_mut(page).is_some_and(|d| d.clean()) {
+            switch(self, w, cx);
+            return;
+        }
+        let message = match self.save_error(page) {
+            Some(error) => tr_format!("设置未生效 · {error}", "Settings not applied · {error}"),
+            None => tr("配置尚未完成，修改未保存。").to_owned(),
+        };
+        let shell = cx.entity().downgrade();
+        w.open_alert_dialog(cx, move |dialog, _, _| {
+            let shell = shell.clone();
+            let switch = switch.clone();
+            dialog
+                .entrance(gpui_kit::component::dialog::DialogEntrance::None)
+                .confirm()
+                .title(tr("放弃未保存的修改并切换？"))
+                .description(message.clone())
+                .ok_variant(ButtonVariant::Danger)
+                .ok_text(tr("放弃并切换"))
+                .cancel_text(tr("取消"))
+                .on_ok(move |_, w, cx| {
+                    let _ = shell.update(cx, |s, cx| {
+                        if s.inputs.page == page
+                            && s.draft_mut(page).is_some_and(|d| !d.clean() && !d.saving())
+                        {
+                            switch(s, w, cx);
+                            cx.notify();
+                        }
+                    });
+                    true
+                })
+        });
+    }
     pub(crate) fn form_saved(
         &mut self,
         page: Page,
@@ -301,61 +373,44 @@ impl Shell {
         let settled = self
             .draft_mut(page)
             .is_some_and(|state| state.finish(error));
-        // Only the final reply can reject the draft and its queued switch.
-        if self.save_error(page).is_some() {
-            match page {
-                Page::Recognition => {
-                    if let Some(f) = &mut self.asr_form {
-                        f.switch_after_save = None;
-                    }
-                }
-                Page::Reading => {
-                    if let Some(f) = &mut self.speech_form {
-                        f.switch_after_save = None;
-                    }
-                }
-                Page::Polish => {
-                    if let Some(form) = &mut self.polish_form {
-                        form.cancel_forget();
-                    }
-                }
-                _ => {}
-            }
+        let failed = self.save_error(page).is_some();
+        if failed
+            && page == Page::Polish
+            && let Some(form) = &mut self.polish_form
+        {
+            form.cancel_forget();
         }
         if self.inputs.page != page
             || (settled && self.draft_mut(page).is_some_and(|d| d.refresh_after_save))
         {
             self.leave_form(page);
-        } else if settled {
-            let settings = self.inputs.settings.as_ref().unwrap();
+        } else if settled || failed {
+            if settled {
+                let settings = self.inputs.settings.as_ref().unwrap();
+                match page {
+                    Page::Recognition => {
+                        self.asr_form.as_mut().unwrap().saved(&settings.asr, w, cx)
+                    }
+                    Page::Reading => {
+                        self.speech_form
+                            .as_mut()
+                            .unwrap()
+                            .saved(&settings.read, w, cx);
+                        self.voice_pickers = None;
+                    }
+                    Page::Polish => {
+                        self.polish_form
+                            .as_mut()
+                            .unwrap()
+                            .saved(&settings.polish, w, cx)
+                    }
+                    _ => {}
+                }
+            }
             match page {
-                Page::Recognition => {
-                    if let Some(f) = &mut self.asr_form {
-                        f.saved(&settings.asr, w, cx);
-                    }
-                    self.resume_asr_switch(w, cx);
-                }
-                Page::Reading => {
-                    if let Some(f) = &self.speech_form
-                        && let Some(saved) = settings.read.has_key
-                    {
-                        f.key.reset(saved, w, cx);
-                    }
-                    self.voice_pickers = None;
-                    if let Some(edit) = self
-                        .speech_form
-                        .as_mut()
-                        .and_then(|f| f.switch_after_save.take())
-                    {
-                        let _ = self.bus.try_send(Event::Inputs(Action::Save(edit)));
-                    }
-                }
-                Page::Polish => {
-                    if let Some(f) = &mut self.polish_form {
-                        f.saved(&settings.polish, w, cx);
-                    }
-                    self.resume_polish_switch(w, cx);
-                }
+                Page::Recognition => self.resume_asr_switch(w, cx),
+                Page::Reading => self.resume_speech_switch(w, cx),
+                Page::Polish => self.resume_polish_switch(w, cx),
                 _ => {}
             }
         }

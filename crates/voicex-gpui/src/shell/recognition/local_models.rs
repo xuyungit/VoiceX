@@ -1,5 +1,5 @@
-//! The inspected model and download source are transient. Only tr("使用此模型")
-//! changes the recognizer and goes through settings autosave.
+//! Inspecting models never changes the saved model ID. Switching to a local
+//! engine awaits confirmation that its previously selected model is installed.
 use super::*;
 use crate::asr::{
     local::{self, Action, Catalog, DownloadSource, ModelStatus, Phase},
@@ -16,26 +16,70 @@ pub(super) struct Session {
     error: Option<String>,
 }
 
-impl Form {
-    pub(crate) fn models_updated(&mut self, update: local::Update, cx: &mut Context<Shell>) {
-        if let Some(session) = self
+impl Shell {
+    pub(crate) fn models_updated(&mut self, update: local::Update, cx: &mut Context<Self>) {
+        let Some(form) = self.asr_form.as_mut() else {
+            return;
+        };
+        let Some(session) = form
             .other
             .as_mut()
             .filter(|fields| fields.profile.engine == update.engine)
             .and_then(|fields| fields.managed.as_mut())
-        {
-            match update.result {
-                Ok(catalog) => {
-                    if session.catalog.is_none() {
-                        session.source = catalog.source;
-                    }
-                    session.catalog = Some(catalog);
-                    session.error = None;
+        else {
+            return;
+        };
+        match update.result {
+            Ok(catalog) => {
+                if session.catalog.is_none() {
+                    session.source = catalog.source;
                 }
-                Err(e) => session.error = Some(message(&e).to_owned()),
+                session.catalog = Some(catalog);
+                session.error = None;
             }
-            cx.notify();
+            Err(e) => {
+                session.error = Some(message(&e).to_owned());
+                cx.notify();
+                return;
+            }
         }
+        let active = self
+            .inputs
+            .settings
+            .as_ref()
+            .unwrap()
+            .asr
+            .selected_service();
+        if self.inputs.page == Page::Recognition
+            && !form.save.saving()
+            && form.service != active
+            && form.model_ready()
+            && self.save_error(Page::Recognition).is_none()
+        {
+            self.commit_choice(cx);
+        }
+        cx.notify();
+    }
+}
+
+impl Form {
+    pub(super) fn model_ready(&self) -> bool {
+        let Some(fields) = &self.other else {
+            return false;
+        };
+        let id = match fields.profile.engine {
+            Engine::Transcribe => fields.profile.values["transcribe_local_model"].as_str(),
+            Engine::QwenLocal => fields.profile.values["qwen_local_model"].as_str(),
+            Engine::XAsr => asr::x_asr::ID,
+            _ => return false,
+        };
+        fields
+            .managed
+            .as_ref()
+            .and_then(|session| session.catalog.as_ref())
+            .is_some_and(|catalog| {
+                catalog.engine_available && catalog.models.iter().any(|m| m.id == id && m.installed)
+            })
     }
 }
 

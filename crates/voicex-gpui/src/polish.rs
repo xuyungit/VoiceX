@@ -337,7 +337,11 @@ impl Change {
         if self.translation && self.translation_prompt.trim().is_empty() {
             return Err(tr("请填写翻译提示词，或恢复默认提示词。").into());
         }
-        self.endpoint.apply(s, self.enabled || self.translation)?;
+        let switching = self.endpoint.provider != s.llm_provider_type
+            || (self.endpoint.provider == "custom"
+                && self.endpoint.id.as_deref() != Some(&s.llm_active_custom_endpoint_id));
+        self.endpoint
+            .apply(s, self.enabled || self.translation || switching)?;
         s.translation_enabled = self.translation;
         s.translation_prompt_template = self.translation_prompt;
         s.enable_llm_correction = self.enabled;

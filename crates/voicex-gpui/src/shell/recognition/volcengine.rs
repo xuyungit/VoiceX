@@ -81,6 +81,11 @@ impl Fields {
     fn mode(&self) -> Mode {
         Mode::volcengine(self.url.trim(), self.two_pass)
     }
+    pub(super) fn incomplete(&self, cx: &App) -> bool {
+        !self.app.filled(cx)
+            || !self.access.filled(cx)
+            || self.resource.read(cx).value().trim().is_empty()
+    }
     pub(super) fn draft(&self, cx: &App) -> Draft {
         let text = |state: &Entity<InputState>| state.read(cx).value().to_string();
         Draft {

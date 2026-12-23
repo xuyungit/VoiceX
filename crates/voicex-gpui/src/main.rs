@@ -1083,9 +1083,7 @@ impl Lab {
             }
             Event::Models(update) => self.main.update(cx, |_, w, cx| {
                 self.shell.update(cx, |s, cx| {
-                    if let Some(f) = &mut s.asr_form {
-                        f.models_updated(update, cx);
-                    }
+                    s.models_updated(update, cx);
                 });
                 w.refresh();
             })?,

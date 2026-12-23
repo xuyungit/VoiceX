@@ -167,6 +167,9 @@ impl Fields {
             key.hide(w, cx);
         }
     }
+    pub(super) fn missing_key(&self, cx: &App) -> bool {
+        self.secrets.values().any(|key| !key.filled(cx))
+    }
     pub fn draft(&self, cx: &App) -> Profile {
         let mut p = self.profile.clone();
         if let Some(text) = &self.prompt {

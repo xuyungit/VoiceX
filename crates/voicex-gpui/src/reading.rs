@@ -139,6 +139,7 @@ impl Prompts<String> {
 
 #[derive(Clone)]
 pub struct SpeechFields {
+    pub setup: Option<Engine>,
     pub prompts: Prompts<String>,
     pub voice_key: String,
     pub key: String,
@@ -163,6 +164,23 @@ impl SpeechFields {
         if tts::voice::translate_voice_key(s) != self.voice_key {
             return Err(tr("朗读模型已切换，请重新编辑").into());
         }
+        if let Some(engine) = self.setup {
+            // A first credential and its destination must land in the same write.
+            let mut next = s.clone();
+            next.tts_provider_type = engine.id().into();
+            self.apply_fields(&mut next)?;
+            if engine
+                .credential(&next)
+                .is_none_or(|key| key.trim().is_empty())
+            {
+                return Err(tr("请填写当前服务的 API Key").into());
+            }
+            *s = next;
+            return Ok(());
+        }
+        self.apply_fields(s)
+    }
+    fn apply_fields(self, s: &mut AppSettings) -> Result<(), String> {
         for (text, summary) in [
             (&self.prompts.summary, true),
             (&self.prompts.translate, false),
@@ -258,7 +276,7 @@ pub struct Preferences {
     pub aliyun: String,
     pub pitch: i32,
     pub instruction: Option<String>,
-    pub has_key: Option<bool>,
+    credentials: Vec<(Engine, bool)>,
     pub region: String,
     pub plan: ReadPlan,
     pub preprocess: bool,
@@ -275,6 +293,26 @@ pub struct Preferences {
     pub llm_resolved: bool,
 }
 impl Preferences {
+    pub fn key_saved(&self, engine: Engine) -> Option<bool> {
+        self.credentials
+            .iter()
+            .find(|(e, _)| *e == engine)
+            .map(|(_, saved)| *saved)
+    }
+    pub fn configured(&self, engine: Engine) -> bool {
+        match engine {
+            Engine::Edge => true,
+            #[cfg(target_os = "macos")]
+            Engine::System => true,
+            Engine::Azure
+                if self.region.trim().is_empty()
+                    || tts::azure::checked_region(&self.region).is_err() =>
+            {
+                false
+            }
+            _ => self.key_saved(engine) == Some(true),
+        }
+    }
     // Presets never need credentials. System voice enumeration must use
     // AVSpeech even when the default voice will speak via say.
     pub fn catalog(&self, engine: Engine) -> Arc<dyn TtsBackend> {
@@ -326,9 +364,10 @@ impl Preferences {
                 }
                 _ => None,
             },
-            has_key: engine
-                .and_then(|e| e.credential(s))
-                .map(|key| !key.trim().is_empty()),
+            credentials: Engine::ALL
+                .iter()
+                .filter_map(|&e| e.credential(s).map(|key| (e, !key.trim().is_empty())))
+                .collect(),
             plan: ReadPlan::new(
                 ReadKind::Read,
                 Some(s),
@@ -1015,7 +1054,7 @@ mod tests {
             }
             let read = Preferences::from_settings(&settings).unwrap();
             assert_eq!(read.engine, Some(engine));
-            assert_eq!(read.has_key, Some(false));
+            assert_eq!(read.key_saved(engine), Some(false));
             let backend = read.catalog(engine);
             let voices = backend.list_voices().unwrap();
             if backend.custom_voice_only() {
@@ -1048,6 +1087,7 @@ mod tests {
             ..Default::default()
         };
         let edit = SpeechFields {
+            setup: None,
             prompts: Prompts::from_settings(&s),
             voice_key: tts::voice::translate_voice_key(&s),
             key: "speech-fixture".into(),
@@ -1085,6 +1125,7 @@ mod tests {
             ..Default::default()
         };
         let draft = SpeechFields {
+            setup: None,
             prompts: Prompts::from_settings(&s),
             voice_key: tts::voice::translate_voice_key(&s),
             key: String::new(),

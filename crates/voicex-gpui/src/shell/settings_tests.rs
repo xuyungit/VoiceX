@@ -85,6 +85,278 @@ fn restore_models(
 }
 
 #[gpui_kit::test]
+async fn browse_incomplete_models_and_return_to_qwen(cx: &mut TestAppContext) {
+    let settings = AppSettings {
+        enable_llm_correction: true,
+        llm_provider_type: "qwen".into(),
+        llm_qwen_api_key: "saved".into(),
+        ..Default::default()
+    };
+    let (handle, shell, rx) = mount(cx, Page::Polish, &settings);
+    restore_models(cx, handle, &rx, false);
+    cx.update_window(handle.into(), |_, w, cx| {
+        for (keys, expected) in [
+            (&["up"][..], "openai"),
+            (&["down", "down"][..], "deepseek"),
+            (&["up"][..], "qwen"),
+        ] {
+            w.render_frame(cx);
+            w.click("llm-provider", cx);
+            for key in keys {
+                w.press(key, cx);
+            }
+            w.press("enter", cx);
+            let s = shell.read(cx);
+            let form = s.polish_form.as_ref().unwrap();
+            assert_eq!(form.change(cx).endpoint.provider, expected);
+            assert!(form.save.clean());
+            let p = &s.inputs.settings.as_ref().unwrap().polish;
+            assert_eq!(p.profiles[p.selected].endpoint.provider, "qwen");
+        }
+    })
+    .unwrap();
+    assert!(
+        !std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|e| matches!(e, Event::Inputs(Action::SaveForm(..))))
+    );
+}
+
+// Follow navigation's flush, mask and leave sequence without opening a production window.
+fn change_tab(shell: &gpui::Entity<Shell>, page: Page, w: &mut gpui::Window, cx: &mut gpui::App) {
+    shell.update(cx, |s, cx| {
+        s.flush_form(cx);
+        s.hide_keys(w, cx);
+        s.leave_form(s.inputs.page);
+        s.inputs.page = page;
+        cx.notify();
+    });
+    w.render_frame(cx);
+}
+
+#[gpui_kit::test]
+async fn partial_asr_credentials_survive_navigation_and_activate_together(cx: &mut TestAppContext) {
+    let mut settings = AppSettings {
+        asr_provider_type: "qwen".into(),
+        qwen_asr_api_key: "saved".into(),
+        ..Default::default()
+    };
+    let (handle, shell, rx) = mount(cx, Page::Recognition, &settings);
+    cx.simulate_window_resize(handle.into(), size(px(940.), px(1600.)));
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("asr-provider", cx);
+        w.within("popup-menu").click(0usize, cx);
+        w.render_frame(cx);
+        w.click("volc-app", cx);
+        w.input("new-app", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, w, cx| {
+        change_tab(&shell, Page::Reading, w, cx);
+        change_tab(&shell, Page::Recognition, w, cx);
+        assert!(rx.is_empty());
+        assert!(shell.read(cx).save_error(Page::Recognition).is_none());
+        w.click("volc-access", cx);
+        w.input("new-access", cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let Event::Inputs(Action::SaveForm(edit, _, _)) = rx.try_recv().unwrap() else {
+        panic!("expected ASR save")
+    };
+    edit.apply(&mut settings).unwrap();
+    assert_eq!(settings.asr_provider_type, "volcengine");
+    assert_eq!(settings.asr_app_key, "new-app");
+    assert_eq!(settings.asr_access_key, "new-access");
+    assert_eq!(settings.qwen_asr_api_key, "saved");
+    assert!(rx.is_empty());
+}
+
+#[gpui_kit::test]
+async fn disabled_llm_browsing_is_transient_and_completing_setup_activates_it(
+    cx: &mut TestAppContext,
+) {
+    let mut settings = AppSettings {
+        translation_enabled: false,
+        enable_llm_correction: false,
+        llm_provider_type: "qwen".into(),
+        llm_qwen_api_key: "saved".into(),
+        ..Default::default()
+    };
+    let (handle, shell, rx) = mount(cx, Page::Polish, &settings);
+    restore_models(cx, handle, &rx, false);
+    cx.update_window(handle.into(), |_, w, cx| {
+        for browse_only in [true, false] {
+            w.render_frame(cx);
+            assert_eq!(
+                shell
+                    .read(cx)
+                    .polish_form
+                    .as_ref()
+                    .unwrap()
+                    .change(cx)
+                    .endpoint
+                    .provider,
+                "qwen"
+            );
+            w.click("llm-provider", cx);
+            w.press("down", cx);
+            w.press("enter", cx);
+            w.render_frame(cx);
+            if browse_only {
+                change_tab(&shell, Page::Reading, w, cx);
+                change_tab(&shell, Page::Polish, w, cx);
+            } else {
+                w.click("llm-key", cx);
+                w.input("test-deepseek", cx);
+                w.press("enter", cx);
+            }
+        }
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let mut saves = std::iter::from_fn(|| rx.try_recv().ok()).filter_map(|e| match e {
+        Event::Inputs(Action::SaveForm(edit, _, _)) => Some(edit),
+        _ => None,
+    });
+    saves.next().unwrap().apply(&mut settings).unwrap();
+    assert!(saves.next().is_none());
+    assert_eq!(settings.llm_provider_type, "deepseek");
+    assert_eq!(settings.llm_deepseek_api_key, "test-deepseek");
+    assert!(!settings.translation_enabled && !settings.enable_llm_correction);
+}
+
+#[gpui_kit::test]
+async fn reading_setup_keeps_edge_until_azure_credentials_are_saved(cx: &mut TestAppContext) {
+    use crate::reading::Engine;
+    let mut settings = AppSettings {
+        tts_provider_type: Engine::Edge.id().into(),
+        ..Default::default()
+    };
+    let (handle, shell, rx) = mount(cx, Page::Reading, &settings);
+    cx.simulate_window_resize(handle.into(), size(px(940.), px(1800.)));
+    cx.update_window(handle.into(), |_, w, cx| {
+        for key in ["up", "up", "down", "down", "up"] {
+            w.render_frame(cx);
+            w.click("read-engine", cx);
+            w.press(key, cx);
+            w.press("enter", cx);
+            assert!(rx.is_empty());
+        }
+        w.render_frame(cx);
+        assert!(w.try_find("read-preview").is_none());
+        w.click("read-region", cx);
+        w.press("secondary-a", cx);
+        w.input("westus", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, w, cx| {
+        change_tab(&shell, Page::Polish, w, cx);
+        change_tab(&shell, Page::Reading, w, cx);
+        assert!(rx.is_empty());
+        assert_eq!(
+            shell.read(cx).inputs.settings.as_ref().unwrap().read.engine,
+            Some(Engine::Edge)
+        );
+        w.click("read-key", cx);
+        w.input("azure-key", cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let Event::Inputs(Action::SaveForm(Edit::Speech(edit), generation, _)) = rx.try_recv().unwrap()
+    else {
+        panic!("expected Azure setup")
+    };
+    let mut invalid = edit.clone();
+    invalid.region = Some("invalid region".into());
+    assert!(invalid.apply(&mut settings).is_err());
+    assert_eq!(settings.tts_provider_type, Engine::Edge.id());
+    assert!(settings.azure_tts_api_key.is_empty());
+    edit.apply(&mut settings).unwrap();
+    assert_eq!(settings.tts_provider_type, Engine::Azure.id());
+    assert_eq!(settings.azure_tts_api_key, "azure-key");
+    assert_eq!(settings.azure_tts_region, "westus");
+    cx.update_window(handle.into(), |_, w, cx| {
+        shell.update(cx, |s, cx| {
+            s.form_saved(
+                Page::Reading,
+                generation,
+                Settings::try_from(&settings),
+                w,
+                cx,
+            )
+        });
+        w.render_frame(cx);
+        assert!(w.find("read-preview").visible());
+        assert_eq!(w.find("read-engine").label(), Some(Engine::Azure.label()));
+        assert!(
+            shell
+                .read(cx)
+                .speech_form
+                .as_ref()
+                .unwrap()
+                .key
+                .draft(cx)
+                .is_empty()
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn rejected_speech_edit_can_be_kept_or_discarded_on_switch(cx: &mut TestAppContext) {
+    use crate::reading::Engine;
+    let mut settings = fixture();
+    settings.tts_provider_type = Engine::Azure.id().into();
+    let (handle, shell, rx) = mount(cx, Page::Reading, &settings);
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        shell.update(cx, |s, cx| s.commit_choice(cx));
+        let Event::Inputs(Action::SaveForm(Edit::Speech(_), generation, _)) =
+            rx.try_recv().unwrap()
+        else {
+            panic!("expected speech edit")
+        };
+        w.click("read-engine", cx);
+        w.press("down", cx);
+        w.press("enter", cx);
+        assert!(rx.is_empty());
+        shell.update(cx, |s, cx| {
+            s.form_saved(
+                Page::Reading,
+                generation,
+                Err("invalid region".into()),
+                w,
+                cx,
+            )
+        });
+    })
+    .unwrap();
+    click(cx, handle, "cancel");
+    assert!(rx.is_empty());
+    cx.update_window(handle.into(), |_, w, cx| {
+        assert_eq!(
+            shell.read(cx).save_error(Page::Reading),
+            Some("invalid region")
+        );
+        w.render_frame(cx);
+        w.click("read-engine", cx);
+        w.press("down", cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    click(cx, handle, "ok");
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Event::Inputs(Action::Save(Edit::Provider(Engine::Edge))))
+    ));
+}
+
+#[gpui_kit::test]
 async fn model_popup_filters_without_editing_or_reflowing_the_form(cx: &mut TestAppContext) {
     let (handle, shell, rx) = mount(cx, Page::Polish, &fixture());
     restore_models(cx, handle, &rx, false);
@@ -825,13 +1097,49 @@ async fn transcribe_idle_picker_preserves_x_asr_retention(cx: &mut TestAppContex
     assert_eq!(settings.x_asr_idle_minutes, 15);
 }
 
-#[gpui_kit::test]
-async fn inspecting_a_model_only_commits_when_activated(cx: &mut TestAppContext) {
+pub(super) fn transcribe_snapshot(
+    first: crate::asr::local::Phase,
+    others: crate::asr::local::Phase,
+) -> crate::asr::local::Update {
     use crate::asr::{
         self,
         local::{Catalog, DownloadSource, ModelStatus, Phase, Update},
         providers::Engine,
     };
+    let specs = &asr::transcribe_models::catalog().models;
+    let models = specs
+        .iter()
+        .enumerate()
+        .map(|(i, spec)| {
+            let phase = if i == 0 { first } else { others };
+            ModelStatus {
+                id: spec.id.clone(),
+                label: spec.label.clone(),
+                phase,
+                installed: phase == Phase::Ready,
+                download_bytes: spec.files[0].bytes,
+                downloaded_bytes: 0,
+                disk_bytes: spec.files[0].bytes,
+                speed_bytes_per_second: 0,
+                in_use: false,
+                error: None,
+            }
+        })
+        .collect();
+    Update {
+        engine: Engine::Transcribe,
+        result: Ok(Catalog {
+            models,
+            engine_available: true,
+            engine_version: asr::transcribe_models::catalog().engine.version.clone(),
+            source: DownloadSource::Mirror,
+        }),
+    }
+}
+
+#[gpui_kit::test]
+async fn inspecting_a_model_only_commits_when_activated(cx: &mut TestAppContext) {
+    use crate::asr::{self, local::Phase};
     let specs = &asr::transcribe_models::catalog().models;
     let settings = AppSettings {
         asr_provider_type: "transcribe-local".into(),
@@ -841,38 +1149,8 @@ async fn inspecting_a_model_only_commits_when_activated(cx: &mut TestAppContext)
     let (handle, shell, rx) = mount(cx, Page::Recognition, &settings);
     cx.run_until_parked();
     let snapshot = |cx: &mut TestAppContext, phase| {
-        let models = specs
-            .iter()
-            .enumerate()
-            .map(|(i, spec)| {
-                let phase = if i == 0 { Phase::Ready } else { phase };
-                ModelStatus {
-                    id: spec.id.clone(),
-                    label: spec.label.clone(),
-                    phase,
-                    installed: phase == Phase::Ready,
-                    download_bytes: spec.files[0].bytes,
-                    downloaded_bytes: 0,
-                    disk_bytes: spec.files[0].bytes,
-                    speed_bytes_per_second: 0,
-                    in_use: false,
-                    error: None,
-                }
-            })
-            .collect();
         shell.update(cx, |s, cx| {
-            s.asr_form.as_mut().unwrap().models_updated(
-                Update {
-                    engine: Engine::Transcribe,
-                    result: Ok(Catalog {
-                        models,
-                        engine_available: true,
-                        engine_version: asr::transcribe_models::catalog().engine.version.clone(),
-                        source: DownloadSource::Mirror,
-                    }),
-                },
-                cx,
-            )
+            s.models_updated(transcribe_snapshot(Phase::Ready, phase), cx)
         });
         cx.run_until_parked();
     };

@@ -436,10 +436,9 @@ impl From<AsrConfig> for super::qwen_client::QwenRealtimeConfig {
     }
 }
 
-impl From<&crate::asr::AppSettings> for AsrConfig {
-    fn from(settings: &crate::asr::AppSettings) -> Self {
-        let use_dictionary = dictionary_enabled(settings);
-        let provider_type = match settings.asr_provider_type.as_str() {
+impl AsrProviderType {
+    pub fn for_service(id: &str, settings: &crate::asr::AppSettings) -> Self {
+        match id {
             "google" => AsrProviderType::Google,
             "funasr" => AsrProviderType::FunAsr,
             "qwen" => AsrProviderType::Qwen,
@@ -461,7 +460,14 @@ impl From<&crate::asr::AppSettings> for AsrConfig {
             "qwen-local" => AsrProviderType::QwenLocal,
             "transcribe-local" => AsrProviderType::TranscribeLocal,
             _ => AsrProviderType::Volcengine,
-        };
+        }
+    }
+}
+
+impl From<&crate::asr::AppSettings> for AsrConfig {
+    fn from(settings: &crate::asr::AppSettings) -> Self {
+        let use_dictionary = dictionary_enabled(settings);
+        let provider_type = AsrProviderType::for_service(&settings.asr_provider_type, settings);
         let volc = super::volcengine_stream::VolcengineConfig::from_settings(
             settings,
             dictionary_words(&settings.dictionary_text, use_dictionary),

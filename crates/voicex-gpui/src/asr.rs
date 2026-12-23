@@ -231,6 +231,9 @@ impl Service {
                 }),
         )
     }
+    pub fn managed(self) -> bool {
+        matches!(self, Self::Provider(engine) if engine.managed())
+    }
     pub fn local(self) -> bool {
         matches!(self, Self::Local) || matches!(self,Self::Provider(e) if e.local())
     }
@@ -400,6 +403,7 @@ impl Route {
     }
 }
 pub struct Preferences {
+    pub configured: Vec<Service>,
     pub profiles: Vec<Profile>,
     pub active_model: String,
     pub config_error: Option<String>,
@@ -416,6 +420,12 @@ pub struct Preferences {
     pub language: String,
 }
 impl Preferences {
+    pub fn selected_service(&self) -> Service {
+        match self.route.service() {
+            Service::Local => Service::Provider(Engine::Transcribe),
+            service => service,
+        }
+    }
     pub fn preflight_error(&self) -> Option<String> {
         if self.config_error.is_some() {
             return self.config_error.clone();
@@ -452,7 +462,34 @@ impl Preferences {
 impl From<&AppSettings> for Preferences {
     fn from(s: &AppSettings) -> Self {
         let (route, mode, region, volc, has_key) = Route::resolve(s);
+        // Check alternate routes against the same required fields as recognition.
+        // Keep credentials out of the settings snapshot and filesystem checks out of render.
+        let mut config = AsrConfig::from(s);
+        let active_model = if route == Route::Local {
+            voicex_core::local_asr::model_label().to_owned()
+        } else {
+            model_name::ModelName::asr_model_from_config(&config).unwrap_or_default()
+        };
+        let configured = Service::all()
+            .filter(|service| {
+                let id = match service {
+                    Service::Volcengine => "volcengine",
+                    Service::Qwen if has_key => "qwen",
+                    Service::Provider(Engine::Coli) => return true, // picker runs its own detection
+                    Service::Provider(Engine::DeepSeek)
+                        if crate::polish::validate_deepseek_speech(s).is_err() =>
+                    {
+                        return false;
+                    }
+                    Service::Provider(engine) => engine.id(),
+                    _ => return false,
+                };
+                config.provider_type = AsrProviderType::for_service(id, s);
+                config.is_valid()
+            })
+            .collect();
         Self {
+            configured,
             profiles: Engine::ALL.iter().map(|e| Profile::read(*e, s)).collect(),
             config_error: route.validate(s).err(),
             local_model: match route {
@@ -462,12 +499,7 @@ impl From<&AppSettings> for Preferences {
                 Route::Provider(Engine::QwenLocal, _) => Some(s.qwen_local_model.clone()),
                 _ => None,
             },
-            active_model: if route == Route::Local {
-                voicex_core::local_asr::model_label().to_owned()
-            } else {
-                model_name::ModelName::asr_model_from_config(&AsrConfig::from(s))
-                    .unwrap_or_default()
-            },
+            active_model,
             options: s.into(),
             has_words: !s.dictionary_text.trim().is_empty(),
             mode,

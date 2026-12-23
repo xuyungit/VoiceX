@@ -55,6 +55,7 @@ pub(crate) struct Form {
     pub(super) key: super::secret::Secret,
     prompts: Prompts<Entity<TextareaState>>,
     voice_key: String,
+    setup: Option<Engine>,
     pub(super) switch_after_save: Option<Edit>,
     instruction: Option<Entity<InputState>>,
     region: Option<Entity<InputState>>,
@@ -65,7 +66,20 @@ pub(crate) struct Form {
 }
 impl Form {
     pub(super) fn new(read: &Preferences, w: &mut Window, cx: &mut Context<Shell>) -> Self {
-        let key = super::secret::Secret::new(read.has_key.unwrap_or(false), w, cx);
+        Self::for_engine(read, None, w, cx)
+    }
+    fn for_engine(
+        read: &Preferences,
+        setup: Option<Engine>,
+        w: &mut Window,
+        cx: &mut Context<Shell>,
+    ) -> Self {
+        let engine = setup.or(read.engine);
+        let key = super::secret::Secret::new(
+            engine.and_then(|e| read.key_saved(e)).unwrap_or(false),
+            w,
+            cx,
+        );
         let mut input = |value: &str, placeholder: &'static str| {
             cx.new(|cx| {
                 InputState::new(w, cx)
@@ -76,15 +90,18 @@ impl Form {
         let instruction = read
             .instruction
             .as_deref()
+            .filter(|_| setup.is_none())
             .map(|v| input(v, tr("留空使用默认风格")));
-        let region = (read.engine == Some(Engine::Azure)).then(|| input(&read.region, "eastus"));
+        let region = (engine == Some(Engine::Azure)).then(|| input(&read.region, "eastus"));
         let seed_resource = read
             .seed_resource
             .as_deref()
+            .filter(|_| setup.is_none())
             .map(|id| input(id, voicex_core::settings::DEFAULT_RESOURCE_ID));
-        let custom = (read.engine == Some(Engine::Azure)
-            || (read.engine == Some(Engine::Aliyun)
-                && aliyun::supports_custom_voices(&read.aliyun)))
+        let custom = (setup.is_none()
+            && (read.engine == Some(Engine::Azure)
+                || (read.engine == Some(Engine::Aliyun)
+                    && aliyun::supports_custom_voices(&read.aliyun))))
         .then(|| {
             [
                 input(
@@ -137,6 +154,7 @@ impl Form {
             seed_resource,
             advanced: false,
             voice_key: read.voice_key.clone(),
+            setup,
             switch_after_save: None,
             instruction,
             custom,
@@ -159,6 +177,15 @@ impl Form {
         }
         form
     }
+    pub(super) fn saved(&mut self, read: &Preferences, w: &mut Window, cx: &mut Context<Shell>) {
+        if self.setup.is_some() {
+            let switch = self.switch_after_save.take();
+            *self = Self::new(read, w, cx);
+            self.switch_after_save = switch;
+        } else if let Some(saved) = read.engine.and_then(|e| read.key_saved(e)) {
+            self.key.reset(saved, w, cx);
+        }
+    }
     fn fields(&self) -> impl Iterator<Item = &Entity<InputState>> {
         std::iter::once(&self.key.field)
             .chain(self.region.iter())
@@ -166,9 +193,18 @@ impl Form {
             .chain(self.instruction.iter())
             .chain(self.custom.iter().flatten())
     }
+    pub(super) fn incomplete(&self, cx: &App) -> bool {
+        self.setup.is_some()
+            && (!self.key.filled(cx)
+                || self
+                    .region
+                    .as_ref()
+                    .is_some_and(|r| r.read(cx).value().trim().is_empty()))
+    }
     pub(super) fn change(&self, cx: &App) -> crate::reading::SpeechFields {
         let value = |i: &Entity<InputState>| i.read(cx).value().trim().to_owned();
         crate::reading::SpeechFields {
+            setup: self.setup,
             prompts: Prompts {
                 summary: self.prompts.summary.read(cx).value().to_string(),
                 translate: self.prompts.translate.read(cx).value().to_string(),
@@ -195,7 +231,7 @@ impl Form {
         locked: bool,
         cx: &Context<Shell>,
     ) -> Div {
-        if engine == Engine::Volcengine {
+        if self.setup.is_none() && engine == Engine::Volcengine {
             body = body.child(
                 setting(cx, tr("朗读模型"), tr("不同版本的音色单独保存。"), true).child(selection(
                     "seed-model",
@@ -205,7 +241,7 @@ impl Form {
                         ("Seed-TTS 2.0".into(), SeedTtsModel::V2),
                     ],
                     read.seed,
-                    |s, v, _, cx| s.speech_change(Edit::Seed(v), cx),
+                    |s, v, w, cx| s.switch_speech(Edit::Seed(v), w, cx),
                     cx,
                 )),
             );
@@ -228,14 +264,14 @@ impl Form {
                 cx,
             ))),
         );
-        if engine == Engine::Aliyun {
+        if self.setup.is_none() && engine == Engine::Aliyun {
             body = body.child(
                 setting(cx, tr("朗读模型"), tr("不同版本的音色单独保存。"), true).child(selection(
                     "ali-tts-model",
                     locked,
                     aliyun::models().map(|id| (aliyun_model_label(id), id.to_owned())),
                     read.aliyun.clone(),
-                    |s, v, _, cx| s.speech_change(Edit::AliyunModel(v), cx),
+                    |s, v, w, cx| s.switch_speech(Edit::AliyunModel(v), w, cx),
                     cx,
                 )),
             );
@@ -251,7 +287,7 @@ impl Form {
                 .child(
                     div()
                         .w(px(inputs::FIELD_WIDTH))
-                        .child(inputs::input(region).disabled(locked)),
+                        .child(inputs::input(region).id("read-region").disabled(locked)),
                 ),
             );
         }
@@ -297,18 +333,43 @@ impl Shell {
 
     fn speech_change(&mut self, edit: Edit, cx: &App) {
         self.flush_form(cx);
-        if matches!(
-            edit,
-            Edit::Provider(_) | Edit::Seed(_) | Edit::AliyunModel(_)
-        ) && let Some(f) = &mut self.speech_form
-            && !f.save.clean()
-        {
-            if f.save.saving() {
-                f.switch_after_save = Some(edit);
-            }
+        let _ = self.bus.try_send(Event::Inputs(Action::Save(edit)));
+    }
+    fn switch_speech(&mut self, edit: Edit, w: &mut Window, cx: &mut Context<Self>) {
+        self.flush_form(cx);
+        if let Some(form) = &mut self.speech_form {
+            form.switch_after_save = Some(edit);
+            self.resume_speech_switch(w, cx);
+        }
+    }
+    pub(super) fn resume_speech_switch(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.speech_form else {
+            return;
+        };
+        if form.save.saving() {
             return;
         }
-        let _ = self.bus.try_send(Event::Inputs(Action::Save(edit)));
+        let Some(edit) = form.switch_after_save.take() else {
+            return;
+        };
+        self.switch_or_confirm(Page::Reading, w, cx, move |s, w, cx| {
+            let read = &s.inputs.settings.as_ref().unwrap().read;
+            let form = s.speech_form.as_mut().unwrap();
+            if let Edit::Provider(engine) = edit {
+                if Some(engine) == read.engine {
+                    *form = Form::new(read, w, cx);
+                    return;
+                }
+                if !read.configured(engine) {
+                    *form = Form::for_engine(read, Some(engine), w, cx);
+                    return;
+                }
+            }
+            if !form.save.clean() || form.setup.is_some() {
+                *form = Form::new(read, w, cx);
+            }
+            let _ = s.bus.try_send(Event::Inputs(Action::Save(edit.clone())));
+        });
     }
     fn speech_value(
         &self,
@@ -631,15 +692,17 @@ impl Shell {
         let choices = Engine::ALL
             .iter()
             .map(|&engine| (engine.label().to_owned(), Some(engine)));
+        let form = self.speech_form.as_ref().unwrap();
+        let selected = form.setup.or(read.engine);
         let engines = selection(
             "read-engine",
             locked,
             choices,
-            read.engine,
+            selected,
             |s, engine, w, cx| {
                 if let Some(engine) = engine {
                     s.hide_keys(w, cx);
-                    s.speech_change(Edit::Provider(engine), cx);
+                    s.switch_speech(Edit::Provider(engine), w, cx);
                 }
             },
             cx,
@@ -653,15 +716,24 @@ impl Shell {
             )
             .child(engines),
         );
-        let form = self.speech_form.as_ref();
+        if let Some(engine) = selected
+            && !read.configured(engine)
+            && !form.save.saving()
+        {
+            let active = read
+                .engine
+                .filter(|&e| read.configured(e))
+                .map(Engine::label);
+            body = body.child(autosave::setup_hint(active, cx));
+        }
         let plan = &read.plan;
         let say = read.engine.is_some_and(|e| e.id() == "system") && plan.request.voice.is_none();
         let waiting = pane.loading.is_some() && pane.voices.is_none();
         let pickers = self.voice_pickers.as_ref();
         let voice = |translation: bool| {
             let index = translation as usize;
-            let manual = form.is_some_and(|f| f.manual[index]);
-            let custom = form.and_then(|f| f.custom.as_ref());
+            let manual = form.manual[index];
+            let custom = form.custom.as_ref();
             let row = div()
                 .flex()
                 .w(px(inputs::FIELD_WIDTH))
@@ -706,12 +778,17 @@ impl Shell {
                 })
             })
         };
-        if let Some(engine) = read.engine {
-            if let Some(form) = self.speech_form.as_ref().filter(|_| read.has_key.is_some()) {
+        if let Some(engine) = selected {
+            if read.key_saved(engine).is_some() {
                 body = form.controls(body, engine, read, locked, cx);
             } else if engine == Engine::DeepSeek {
                 body = body.child(hint(cx, crate::polish::deepseek_speech_hint()));
             }
+        } else {
+            body = body.child(hint(cx, tr("请选择朗读引擎")));
+        }
+        // Pickers and preview operate on the persisted voice catalogue only.
+        if let Some(engine) = read.engine.filter(|_| form.setup.is_none()) {
             let edge = engine == Engine::Edge;
             let account_voices =
                 engine == Engine::Aliyun && aliyun::supports_custom_voices(&read.aliyun);
@@ -875,8 +952,6 @@ impl Shell {
                     tr("系统默认声音只显示朗读图标。选定具体音色后可显示逐句字幕。"),
                 ))
             });
-        } else {
-            body = body.child(hint(cx, tr("请选择朗读引擎")));
         }
         let option = |id: &'static str,
                       text: &'static str,
@@ -914,7 +989,6 @@ impl Shell {
                 plan.clipboard,
                 Edit::ReadClipboard(!plan.clipboard),
             ));
-        let form = self.speech_form.as_ref().unwrap();
         let mut advanced = panel(cx).child(
             Button::new("read-advanced")
                 .w_full()
@@ -1064,17 +1138,19 @@ impl Shell {
                     cx,
                 )),
             )
-            .child(
-                setting(
-                    cx,
-                    tr("翻译朗读音色"),
-                    tr("可为目标语言单独选音色，留空沿用普通朗读音色。"),
-                    true,
+            .when(form.setup.is_none(), |d| {
+                d.child(
+                    setting(
+                        cx,
+                        tr("翻译朗读音色"),
+                        tr("可为目标语言单独选音色，留空沿用普通朗读音色。"),
+                        true,
+                    )
+                    .child(voice(true)),
                 )
-                .child(voice(true)),
-            )
-            .when_some(pickers.and_then(|p| p.warning.as_ref()), |d, msg| {
-                d.child(hint(cx, msg.clone()))
+                .when_some(pickers.and_then(|p| p.warning.as_ref()), |d, msg| {
+                    d.child(hint(cx, msg.clone()))
+                })
             })
             .child(option(
                 "translate-history",

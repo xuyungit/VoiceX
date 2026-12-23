@@ -15,6 +15,7 @@ use gpui_kit::{
     component::input::{InputEvent, InputState},
 };
 
+#[derive(Clone, Copy)]
 pub(super) enum AsrSwitch {
     Service(Service),
     Region(Region),
@@ -24,7 +25,6 @@ pub(crate) struct Form {
     pub(super) save: super::autosave::Draft,
     service: Service,
     pub(super) switch_after_save: Option<AsrSwitch>,
-    selection_only: bool,
     volc: volcengine::Fields,
     other: Option<providers::Fields>,
     coli: coli::Detection,
@@ -121,10 +121,6 @@ impl Form {
         cx.notify();
     }
     fn new(p: &Preferences, service: Service, w: &mut Window, cx: &mut Context<Shell>) -> Self {
-        let service = match service {
-            Service::Local => Service::Provider(Engine::Transcribe),
-            v => v,
-        };
         let form = Self {
             coli: coli::Detection::new(p, cx),
             save: Default::default(),
@@ -143,7 +139,6 @@ impl Form {
             result: None,
             service,
             switch_after_save: None,
-            selection_only: false,
             other: providers::Fields::new(service, p, w, cx),
             volc: volcengine::Fields::new(&p.volc, w, cx),
             region: p.region,
@@ -186,7 +181,6 @@ impl Form {
         self.stop_preview();
     }
     pub(super) fn saved(&mut self, p: &Preferences, w: &mut Window, cx: &mut Context<Shell>) {
-        self.selection_only = false;
         match self.service {
             Service::Qwen => {
                 self.options.silence = p.options.silence;
@@ -195,6 +189,21 @@ impl Form {
             Service::Volcengine => self.volc.clear_keys(&p.volc, w, cx),
             Service::Provider(_) => self.other.as_mut().unwrap().saved(p, w, cx),
             Service::Local => {}
+        }
+    }
+    pub(super) fn incomplete(&self, p: &Preferences, cx: &App) -> bool {
+        if self.service == p.selected_service()
+            && self.region == p.region
+            && p.config_error.is_none()
+        {
+            return false;
+        }
+        match self.service {
+            Service::Volcengine => self.volc.incomplete(cx),
+            Service::Qwen => !self.key.filled(cx),
+            Service::Provider(engine) if engine.managed() => !self.model_ready(),
+            Service::Provider(_) => self.other.as_ref().unwrap().missing_key(cx),
+            Service::Local => false,
         }
     }
     pub(super) fn change(&self, cx: &App) -> asr::Change {
@@ -228,7 +237,6 @@ impl Form {
         }
     }
     fn invalidate(&mut self) {
-        self.selection_only = false;
         self.pending = None;
         self.result = None;
     }
@@ -622,36 +630,37 @@ impl Shell {
     }
     pub(super) fn resume_asr_switch(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = &mut self.asr_form else { return };
-        // Wait for edits, but a provider selection alone can be superseded.
-        // A rejected selection must never require a valid key just to leave.
-        if f.save.saving() && !f.selection_only {
+        if f.save.saving() {
             return;
         }
-        let p = &self.inputs.settings.as_ref().unwrap().asr;
-        match f.switch_after_save.take() {
-            Some(AsrSwitch::Service(service)) if service != f.service => {
-                f.hide_keys(w, cx);
-                *f = Form::new(p, service, w, cx);
-            }
-            Some(AsrSwitch::Region(region))
-                if f.service == Service::Qwen
-                    && f.region != region
-                    && (f.save.clean() || f.selection_only) =>
-            {
-                f.key.reset(
-                    p.has_key
-                        && region == p.region
-                        && (region != Region::Custom || p.options.endpoint == f.options.endpoint),
-                    w,
-                    cx,
-                );
-                f.invalidate();
+        let Some(target) = f.switch_after_save.take() else {
+            return;
+        };
+        self.switch_or_confirm(Page::Recognition, w, cx, move |s, w, cx| {
+            let p = &s.inputs.settings.as_ref().unwrap().asr;
+            let f = s.asr_form.as_mut().unwrap();
+            let service = match target {
+                AsrSwitch::Service(service) if service != f.service => service,
+                AsrSwitch::Region(region) if f.service == Service::Qwen && f.region != region => {
+                    Service::Qwen
+                }
+                _ => return,
+            };
+            f.hide_keys(w, cx);
+            *f = Form::new(p, service, w, cx);
+            if let AsrSwitch::Region(region) = target {
                 f.region = region;
+                f.key.reset(p.has_key && region == p.region, w, cx);
             }
-            _ => return,
-        }
-        f.selection_only = true;
-        self.commit_choice(cx);
+            if f.service != p.selected_service()
+                && f.region == p.region
+                && p.configured.contains(&service)
+                && !service.managed()
+            {
+                s.commit_choice(cx);
+            }
+            cx.notify();
+        });
     }
     pub(super) fn recognition_section(
         &mut self,
@@ -662,7 +671,7 @@ impl Shell {
         let prefs = &self.inputs.settings.as_ref().unwrap().asr;
         let form = self
             .asr_form
-            .get_or_insert_with(|| Form::new(prefs, prefs.route.service(), w, cx));
+            .get_or_insert_with(|| Form::new(prefs, prefs.selected_service(), w, cx));
         let provider = inputs::picker_with_availability(
             "asr-provider".into(),
             FIELD_WIDTH,
@@ -681,6 +690,19 @@ impl Shell {
                     false,
                 )
                 .child(provider),
+            )
+            .when(
+                !form.save.saving()
+                    && (form.service != prefs.selected_service()
+                        || form.region != prefs.region
+                        || prefs.config_error.is_some()),
+                |d| {
+                    let active = prefs
+                        .config_error
+                        .is_none()
+                        .then(|| prefs.selected_service().label());
+                    d.child(autosave::setup_hint(active, cx))
+                },
             )
             .when_some(form.other.as_ref(), |d, other| {
                 let enabled = other.profile.dictionary;
@@ -949,9 +971,44 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn service_switch_waits_for_the_draft_and_cancels_on_error(cx: &mut TestAppContext) {
+    async fn local_selection_waits_for_install_and_ignores_late_status(cx: &mut TestAppContext) {
+        use super::super::settings_tests::{mount, transcribe_snapshot};
+        use crate::asr::local::Phase;
         let settings = AppSettings {
             asr_provider_type: "qwen".into(),
+            qwen_asr_api_key: "saved-key".into(),
+            transcribe_local_model: asr::transcribe_models::catalog().models[0].id.clone(),
+            ..Default::default()
+        };
+        let (handle, shell, rx) = mount(cx, Page::Recognition, &settings);
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            shell.update(cx, |s, cx| {
+                let local = AsrSwitch::Service(Service::Provider(Engine::Transcribe));
+                s.switch_asr(local, w, cx);
+                s.models_updated(transcribe_snapshot(Phase::Missing, Phase::Ready), cx);
+                s.switch_asr(AsrSwitch::Service(Service::Qwen), w, cx);
+                s.models_updated(transcribe_snapshot(Phase::Ready, Phase::Ready), cx);
+                assert!(rx.is_empty());
+                s.switch_asr(local, w, cx);
+                s.models_updated(transcribe_snapshot(Phase::Ready, Phase::Missing), cx);
+                assert!(matches!(rx.try_recv(), Ok(Event::Inputs(Action::SaveForm(
+                    Edit::Asr(asr::Change::Provider(p)), ..
+                ))) if p.engine == Engine::Transcribe));
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    async fn service_switch_waits_for_the_draft_and_preserves_failed_edits(
+        cx: &mut TestAppContext,
+    ) {
+        let settings = AppSettings {
+            asr_provider_type: "qwen".into(),
+            asr_app_key: "saved-app".into(),
+            asr_access_key: "saved-access".into(),
+            qwen_asr_api_key: "saved-key".into(),
             ..Default::default()
         };
         let (handle, shell, rx) =
@@ -963,6 +1020,7 @@ mod tests {
                     s.commit_choice(cx);
                     if !fail {
                         s.commit_choice(cx);
+                        s.switch_asr(AsrSwitch::Service(Service::Provider(Engine::Google)), w, cx);
                     }
                     s.switch_asr(AsrSwitch::Service(Service::Volcengine), w, cx);
                     let Event::Inputs(Action::SaveForm(
