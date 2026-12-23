@@ -166,6 +166,13 @@ impl HotkeySnapshot {
             uses_fn: mods.fn_key || key == Key::Function,
         };
 
+        // Fn selects the standard F-key layer. Use the final main key here
+        // because capture can see Fn before or after that key.
+        #[cfg(target_os = "macos")]
+        if snapshot.uses_fn && is_top_row_function_key(key) {
+            snapshot.uses_fn = false;
+        }
+
         // If the key itself is a modifier, drop the matching modifier flag to avoid duplicate labels.
         if is_modifier && !mods.opposite_side_held {
             snapshot.modifiers &= !own_modifier_bit(key_code_from_key(key));
@@ -183,6 +190,35 @@ impl HotkeySnapshot {
             && self.modifiers == modifiers
             && self.uses_fn == uses_fn
     }
+}
+
+pub(super) fn is_top_row_function_key(key: Key) -> bool {
+    use Key::*;
+    matches!(
+        key,
+        F1 | F2 | F3 | F4 | F5 | F6 | F7 | F8 | F9 | F10 | F11 | F12
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn is_mac_top_row_code(code: u32) -> bool {
+    code.checked_sub(super::config::MAC_KEY_TAG)
+        .and_then(|native| u16::try_from(native).ok())
+        .is_some_and(|native| is_top_row_function_key(rdev::macos_key_from_code(native)))
+}
+
+/// Interpret old Fn + F1–F12 recordings like a new capture without rewriting
+/// settings. All actions use this identity for display and conflict checks.
+pub fn binding_from_storage(value: &str) -> Option<HotkeyConfiguration> {
+    let binding = HotkeyConfiguration::from_storage(value)?;
+    #[cfg(target_os = "macos")]
+    if binding.uses_fn && is_mac_top_row_code(binding.key_code) {
+        return Some(HotkeyConfiguration {
+            uses_fn: false,
+            ..binding
+        });
+    }
+    Some(binding)
 }
 
 pub fn key_code_from_key(key: Key) -> u32 {
@@ -219,6 +255,9 @@ pub fn modifier_prefix(first: &HotkeyConfiguration, chord: &HotkeyConfiguration)
     }
     let fn_code = key_code_from_key(Key::Function);
     let fn_held = chord.uses_fn && chord.key_code != fn_code;
+    // A keyboard may still require a physical Fn press to produce F1–F12.
+    #[cfg(target_os = "macos")]
+    let fn_held = fn_held || is_mac_top_row_code(chord.key_code);
     if first.uses_fn && !fn_held {
         return false;
     }
@@ -251,6 +290,8 @@ fn prefix_requires_the_modifiers_before_the_main_press() {
     let globe = bind(Key::Function, 0, true);
     assert!(modifier_prefix(&globe, &bind(Key::KeyR, 0, true)));
     assert!(!modifier_prefix(&globe, &bind(Key::KeyR, 0, false)));
+    #[cfg(target_os = "macos")]
+    assert!(modifier_prefix(&globe, &bind(Key::F8, 0, false)));
     assert!(!modifier_prefix(
         &bind(Key::KeyR, 0, false),
         &bind(Key::KeyR, CTRL, false)

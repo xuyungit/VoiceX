@@ -248,7 +248,7 @@ impl TryFrom<&AppSettings> for Settings {
 // or silently replace them with a default.
 pub(crate) fn stored_binding(raw: &Option<String>, default: Option<Binding>) -> Option<Binding> {
     match raw {
-        Some(value) => Binding::from_storage(value),
+        Some(value) => voicex_desktop::hotkey::keys::binding_from_storage(value),
         None => default,
     }
     .filter(|k| unsupported_reason(k).is_none() && conflict::reserved(k).is_none())
@@ -1604,6 +1604,43 @@ mod tests {
                 .prefix_warning(Shortcut::Dictation, binding)
                 .is_none()
         );
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn legacy_fn_f8_is_the_same_shortcut_for_every_action() {
+        let old = Some("65636|0|1".to_owned());
+        let saved = AppSettings {
+            hotkey_config: old.clone(),
+            tts_hotkey_config: old.clone(),
+            tts_translate_hotkey_config: old.clone(),
+            tts_summary_hotkey_config: old.clone(),
+            tts_enabled: true,
+            ..Default::default()
+        };
+        let settings = Settings::try_from(&saved).unwrap();
+        let f8 = hotkey::default_binding();
+        assert_eq!(settings.binding.as_ref(), Some(&f8));
+        for kind in ReadKind::ALL {
+            assert_eq!(settings.read.key(kind), Some(&f8));
+            assert!(
+                settings
+                    .check_shortcut(Shortcut::Reading(kind), &f8)
+                    .is_err()
+            );
+        }
+        assert!(settings.read.conflicts(ReadKind::Read, Some(&f8)));
+        assert_eq!(saved.hotkey_config, old);
+        let ctrl = stored_binding(&Some("65636|4096|1".into()), None).unwrap();
+        assert_eq!(ctrl.to_storage(), "65636|4096|0");
+        for raw in ["63|0|1", "82|0|1", "65641|0|1"] {
+            assert_eq!(
+                stored_binding(&Some(raw.into()), None)
+                    .unwrap()
+                    .to_storage(),
+                raw
+            );
+        }
     }
 
     #[test]

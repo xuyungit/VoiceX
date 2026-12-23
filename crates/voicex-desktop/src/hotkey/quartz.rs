@@ -1,4 +1,4 @@
-use super::keys::ModifierState;
+use super::keys::{ModifierState, is_top_row_function_key};
 use core_graphics::event::{CGEventFlags, KeyCode};
 use rdev::Key;
 
@@ -31,11 +31,10 @@ pub fn event_modifiers(key: Key, flags: u64, fn_down: impl FnOnce() -> bool) -> 
     };
     mods.opposite_side_held = flags & opposite != 0;
 
-    // Quartz also sets SecondaryFn on F-keys, keypad Clear and navigation
-    // events themselves. Only for these ambiguous events consult the actual
-    // Fn keycode, never the session's aggregate SecondaryFn flag.
+    // F1–F12 don't need a physical Fn query. For the remaining ambiguous
+    // keys, distinguish a real Fn press from the key's own SecondaryFn flag.
     if mods.fn_key && has_intrinsic_fn_flag(key) {
-        mods.fn_key = fn_down();
+        mods.fn_key = !is_top_row_function_key(key) && fn_down();
     }
     mods
 }

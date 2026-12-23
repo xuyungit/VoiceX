@@ -107,6 +107,8 @@ On the **ASR** page, pick an engine and enter the credentials it asks for. See [
 
 Check or change the recording hotkey under **Input → Hotkeys**. The example uses **F8**. Place the cursor in a text field, tap the hotkey to start speaking and tap it again to finish.
 
+If your Mac’s top row controls brightness or media by default, press **Fn + F8**. If it sends standard function keys by default, press **F8** directly. VoiceX recognizes both as **F8**. This applies to F1–F12, including previously recorded shortcuts, and preserves other modifiers.
+
 ## Interaction modes
 
 One hotkey, three gestures:

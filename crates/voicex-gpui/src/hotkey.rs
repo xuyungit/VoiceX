@@ -153,7 +153,7 @@ impl Keys {
     fn mac_modifiers(&self, key: Key, flags: u64, fn_down: impl FnOnce() -> bool) -> ModifierState {
         let mut mods = quartz::event_modifiers(key, flags, fn_down);
         // The capture owns Fn's press even when the HID tap consumed it and
-        // Quartz cannot report its physical state on the following F-key.
+        // Quartz cannot report its physical state on the following key.
         if let Some(id) = self.capture
             && self.held.get(&Key::Function) == Some(&Owner::Capture(id))
         {
@@ -806,7 +806,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn quartz_capture_preserves_f8_with_control_or_fn_in_either_order() {
+    fn quartz_capture_keeps_control_but_omits_fn_for_f8_in_either_order() {
         use core_graphics::event::CGEventFlags as Flags;
         let fn_flag = Flags::CGEventFlagSecondaryFn.bits();
         let ctrl_flag = Flags::CGEventFlagControl.bits();
@@ -837,7 +837,7 @@ mod tests {
                     };
                     assert_eq!(sample.key, F8);
                     assert_eq!(sample.modifiers, if fn_held { 0 } else { 0x1000 });
-                    assert_eq!(sample.uses_fn, fn_held);
+                    assert!(!sample.uses_fn);
                     keys.apply(Control::Bind(Some(sample.to_config()), vec![]));
                     assert_eq!(
                         keys.route(KeyRelease(release[1]), &up, true, false),
@@ -848,6 +848,75 @@ mod tests {
                     assert_eq!(keys.route(KeyRelease(F8), &up, true, false), Finish);
                 }
             }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_top_row_triggers_the_same_actions_on_both_keyboards() {
+        use core_graphics::event::CGEventFlags as Flags;
+        let mut keys = Keys::default();
+        let reading = [
+            (F5, ReadKind::Read),
+            (F6, ReadKind::Translate),
+            (F7, ReadKind::Summary),
+        ];
+        keys.apply(Control::Bind(
+            Some(default_binding()),
+            reading
+                .map(|(key, kind)| (kind, Binding::new(keys::key_code_from_key(key), 0, false)))
+                .into(),
+        ));
+        let flags = Flags::CGEventFlagSecondaryFn.bits();
+        let up = ModifierState::default();
+        for physical_fn in [true, false] {
+            let mods = keys.mac_modifiers(F8, flags, || physical_fn);
+            assert_eq!(keys.route(KeyPress(F8), &mods, true, false), Start);
+            assert_eq!(keys.route(KeyPress(F8), &mods, true, true), Swallow);
+            assert_eq!(keys.route(KeyRelease(F8), &up, true, true), Finish);
+            for (key, kind) in reading {
+                let mods = keys.mac_modifiers(key, flags, || physical_fn);
+                assert_eq!(keys.route(KeyPress(key), &mods, true, false), Read(kind));
+                assert_eq!(keys.route(KeyRelease(key), &up, true, false), Swallow);
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_fn_f_keys_keep_other_modifiers() {
+        let mut keys = Keys::default();
+        let ctrl_fn = ModifierState {
+            fn_key: true,
+            ctrl: true,
+            ..Default::default()
+        };
+        assert_eq!(keys.route(KeyPress(F8), &ctrl_fn, true, false), Pass);
+        assert_eq!(
+            keys.route(KeyRelease(F8), &ModifierState::default(), true, false),
+            Pass
+        );
+        let ctrl_f8 = HotkeySnapshot::from_event(F8, &ctrl_fn)
+            .unwrap()
+            .to_config();
+        assert_eq!(ctrl_f8.to_storage(), "65636|4096|0");
+        keys.apply(Control::Bind(Some(ctrl_f8), vec![]));
+        assert_eq!(keys.route(KeyPress(F8), &ctrl_fn, true, false), Start);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn captured_fn_still_modifies_letters_and_navigation() {
+        use core_graphics::event::CGEventFlags as Flags;
+        let mut keys = Keys::default();
+        let flags = Flags::CGEventFlagSecondaryFn.bits();
+        keys.apply(Control::Capture(Some(1)));
+        let held = keys.mac_modifiers(Function, flags, || true);
+        assert_eq!(keys.route(KeyPress(Function), &held, true, false), Swallow);
+        for key in [KeyR, LeftArrow, Home] {
+            // The hook swallowed Fn, so the next event may lack its state.
+            let mods = keys.mac_modifiers(key, 0, || false);
+            assert!(HotkeySnapshot::from_event(key, &mods).unwrap().uses_fn);
         }
     }
 

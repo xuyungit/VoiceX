@@ -180,7 +180,7 @@ pub(super) fn usage(sample: &HotkeySnapshot, windows: bool) -> Option<Usage> {
     } else {
         Some(match (modifiers, key) {
             (0, CapsLock) => CapsLockKey,
-            (0, F1 | F2 | F3 | F4 | F5 | F6 | F7 | F8 | F9 | F10 | F11 | F12) => FunctionKey,
+            (0, key) if keys::is_top_row_function_key(key) => FunctionKey,
             (CTRL_META, KeyQ) => Lock,
             (CTRL_META, KeyF) => FullScreen,
             (CTRL_META, Space) => Emoji,
