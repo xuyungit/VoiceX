@@ -139,15 +139,9 @@ impl HudView {
     }
 
     fn hud_font(weight: FontWeight) -> Font {
-        #[cfg(target_os = "macos")]
-        let family = ".SystemUIFont";
-        #[cfg(target_os = "windows")]
-        let family = "Microsoft YaHei UI";
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let family = "sans-serif";
-
         Font {
-            family: family.into(),
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            family: "sans-serif".into(),
             weight,
             ..Default::default()
         }
