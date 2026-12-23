@@ -20,7 +20,7 @@ cargo xtask verify target/package/test
 
 1. 确定版本时更新 `crates/voicex-gpui/Cargo.toml` 的版本及根目录的 `Cargo.lock`、CHANGELOG 和需要调整的用户文档。日常开发沿用版本号，以提交号区分构建。完成检查与两端测试，确认旧版升级兼容性。
 2. 保留原 Mac 的 `VoiceX Local Code Signing` 证书和更新密钥。更新私钥与密码来自 `~/.tauri/voicex-updater.key`、`~/.tauri/voicex-updater.password` 或环境变量 `TAURI_SIGNING_PRIVATE_KEY`、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。GitHub 使用同名 secrets。只提交公钥 `assets/updater.pub`。本地签名不包含 Apple 公证，Windows 的更新签名也不等同于 Authenticode。
-3. 在准备好的 `main` 提交上创建并推送 `vX.Y.Z` 标签。保持已跟踪文件干净，确认 GitHub CLI 已登录。在该提交上运行以下命令创建草稿。
+3. 在准备好的 `main` 提交上创建并推送 `vX.Y.Z` 标签。保持已跟踪文件干净，确认 GitHub CLI 已登录。更新说明使用 `## 中文` 和 `## English` 两个二级标题，分别写完整的用户可见变化。发布工具在打包前用「关于」页的解析器检查两段内容。GitHub Release 正文和 `latest.json` 的 `notes` 使用同一份文件。在该提交上运行以下命令创建草稿。
 
    ```sh
    cargo xtask publish vX.Y.Z --notes-file /path/to/notes.md
@@ -28,4 +28,4 @@ cargo xtask verify target/package/test
 
 4. 复核草稿内的 DMG、更新包、签名和 `latest.json`。确认发布后运行 `gh release edit vX.Y.Z --draft=false --latest`。也可在创建时显式传入 `--publish` 直接发布。
 5. 发布事件触发 Windows CI。它验证标签属于主分支，再执行 `cargo xtask upload-windows vX.Y.Z`，把安装包、签名和 Windows 清单项加入同一 Release。需要重试时选正式标签并显式启用 `upload_to_release`。
-6. 核对 GitHub 和 [更新镜像](https://dl.wddgxs.com/latest.json) 的版本、下载地址和签名。Windows 工作流完成前，清单暂时只有 Mac 条目。镜像按原有定时任务同步。最后从上一正式版本验证真实升级。
+6. 核对 GitHub 和 [更新镜像](https://dl.wddgxs.com/latest.json) 的版本、下载地址和签名。Windows 工作流完成前，清单暂时只有 Mac 条目。镜像按原有定时任务同步。检查镜像的 `latest.json` 和 `releases.json` 都包含两种语言，在上一正式版的「关于」页分别核对中英文更新说明并验证升级。

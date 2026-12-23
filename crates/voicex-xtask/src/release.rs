@@ -2,6 +2,34 @@ use super::*;
 use serde_json::Value;
 use tempfile::tempdir_in;
 
+#[path = "../../voicex-gpui/src/updates/notes/sections.rs"]
+mod sections;
+
+fn check_release_notes(notes: &str) -> Result<()> {
+    let source = notes.trim().replace("\r\n", "\n");
+    let (zh, en) = sections::bilingual(&source)
+        .context("release notes need nonempty ## 中文 and ## English sections")?;
+    ensure!(
+        sections::has_chinese(&zh)
+            && !sections::has_chinese(&en)
+            && en.bytes().any(|b| b.is_ascii_alphabetic()),
+        "check the Chinese and English release notes for About"
+    );
+    Ok(())
+}
+
+#[test]
+fn release_notes_require_both_about_languages() {
+    assert!(check_release_notes("## 中文\n- 更新\n## English\n- Updated").is_ok());
+    for bad in [
+        "只有中文",
+        "## 中文\n更新\n## English\n",
+        "## 中文\n更新\n## English\n更新",
+    ] {
+        assert!(check_release_notes(bad).is_err());
+    }
+}
+
 fn check_payload(bin: &Path) -> Result<()> {
     run(Command::new(bin).arg("--check-package"))
 }
@@ -169,10 +197,9 @@ impl Project {
             .map(fs::read_to_string)
             .transpose()?
             .unwrap_or_default();
-        ensure!(
-            notes_file.is_none() || !notes.trim().is_empty(),
-            "empty release notes"
-        );
+        if notes_file.is_some() {
+            check_release_notes(&notes)?;
+        }
         let dir = self.package(Some(tag), &notes)?;
         let manifest = dir.join("latest.json");
         let filename = signing::filename(&self.version);
