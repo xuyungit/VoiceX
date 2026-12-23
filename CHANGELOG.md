@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.25.2] - 2026-12-23
+
+### Changed
+
+- Settings highlight the active speech recognition, language model, or text-to-speech service and keep it active while you configure another one.
+- Windows dictation and reading overlays use the system UI font.
+
+### Fixed
+
+- On macOS, F1–F12 shortcuts work across built-in and external keyboards, including shortcuts previously recorded with Fn.
+- Windows tracks corrections to dictated text more reliably in native and Chromium-based editors, including quick edits before the field is cleared.
+- In Windows Remote Desktop sessions, VoiceX can type short, single-line text into local apps when it cannot safely back up the clipboard.
+
 ## [0.25.1] - 2026-12-22
 
 ### Changed
