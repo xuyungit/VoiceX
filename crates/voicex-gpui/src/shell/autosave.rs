@@ -61,14 +61,29 @@ impl Draft {
 }
 
 pub(super) fn setup_hint(active: Option<&str>, cx: &App) -> Div {
-    let text = match active {
-        Some(name) => tr_format!(
-            "配置完成后自动生效，当前仍使用「{name}」。",
-            "Changes apply when setup is complete. Still using “{name}”."
-        ),
-        None => tr("请完成以下配置后使用。").to_owned(),
+    let Some(name) = active else {
+        return inputs::hint(cx, tr("请完成以下配置后使用。")).pb_2();
     };
-    inputs::hint(cx, text).pb_2()
+    let (prefix, current) = if crate::i18n::english() {
+        (
+            "Changes apply when setup is complete. ",
+            format!("Still using “{name}”."),
+        )
+    } else {
+        ("配置完成后自动生效，", format!("当前仍使用「{name}」。"))
+    };
+    let theme = cx.theme();
+    let text = format!("{prefix}{current}");
+    let range = prefix.len()..text.len();
+    let emphasis = gpui_kit::HighlightStyle {
+        color: Some(theme.primary.blend(theme.foreground.opacity(0.22))),
+        ..Default::default()
+    };
+    div()
+        .text_size(px(12.))
+        .text_color(theme.muted_foreground)
+        .child(gpui_kit::StyledText::new(text).with_highlights([(range, emphasis)]))
+        .pb_2()
 }
 
 impl Shell {
