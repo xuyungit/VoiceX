@@ -71,14 +71,22 @@ fn open(
     bus: Bus,
     device_name: &std::sync::OnceLock<String>,
 ) -> anyhow::Result<(Stream, u32)> {
+    #[cfg(windows)]
+    let opening = Instant::now();
     let dev = device::AudioInputDeviceManager::resolve_device(uid).map_err(|err| match err {
         device::AudioCaptureError::NoDevice => anyhow::anyhow!("{}", tr("未检测到输入设备")),
         _ => anyhow::anyhow!("{err}"),
     })?;
+    #[cfg(windows)]
+    let resolved = Instant::now();
     if let Some(name) = device::device_name(&dev) {
         let _ = device_name.set(name);
     }
+    #[cfg(windows)]
+    let named = Instant::now();
     let (config, format) = input::select_config(&dev, 1)?;
+    #[cfg(windows)]
+    let configured = Instant::now();
     let rate = config.sample_rate;
     let channels = config.channels;
     trace::mark(
@@ -118,8 +126,25 @@ fn open(
         tx,
         overflow: false,
     };
+    #[cfg(windows)]
+    let building = Instant::now();
     let stream = input::build_stream(dev, config, format, sink, err)?;
+    #[cfg(windows)]
+    let built = Instant::now();
     stream.play()?;
+    // CPAL queues the WASAPI start command. first_pcm measures actual delivery.
+    #[cfg(windows)]
+    trace::mark(
+        id,
+        format_args!(
+            "wasapi_open config=default resolve_us={} name_us={} config_us={} build_us={} play_queue_us={}",
+            (resolved - opening).as_micros(),
+            (named - resolved).as_micros(),
+            (configured - named).as_micros(),
+            (built - building).as_micros(),
+            built.elapsed().as_micros(),
+        ),
+    );
     Ok((stream, rate))
 }
 

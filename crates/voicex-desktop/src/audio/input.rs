@@ -10,14 +10,19 @@ pub fn select_config(
     device: &cpal::Device,
     channels: u16,
 ) -> Result<(StreamConfig, SampleFormat), AudioCaptureError> {
+    let default = device
+        .default_input_config()
+        .map_err(|_| AudioCaptureError::NoDevice)?;
+    // WASAPI shared capture uses the endpoint mix format. Enumerating other
+    // formats probes hundreds of combinations on every recording start.
+    if cfg!(windows) {
+        return Ok((default.config(), default.sample_format()));
+    }
     let configs: Vec<_> = device
         .supported_input_configs()
         .map_err(|e| AudioCaptureError::StartFailed(format!("Failed to query configs: {e}")))?
         .collect();
-    let default = device
-        .default_input_config()
-        .map_err(|_| AudioCaptureError::NoDevice)?;
-    let selected = choose(&configs, default, channels, cfg!(windows));
+    let selected = choose(&configs, default, channels);
     Ok((selected.config(), selected.sample_format()))
 }
 
@@ -25,24 +30,8 @@ fn choose(
     configs: &[SupportedStreamConfigRange],
     default: SupportedStreamConfig,
     channels: u16,
-    prefer_default_rate: bool,
 ) -> SupportedStreamConfig {
-    // Stable ties keep the driver's order. Windows prefers the native sample
-    // rate first, then format, then channels. Elsewhere keep Opus priorities.
-    if prefer_default_rate {
-        let native = configs
-            .iter()
-            .filter_map(|range| range.try_with_sample_rate(default.sample_rate()))
-            .min_by_key(|c| {
-                (
-                    c.sample_format() != default.sample_format(),
-                    c.channels() != channels,
-                )
-            });
-        if let Some(range) = native {
-            return range;
-        }
-    }
+    // Prefer Opus rates and keep the driver's order for ties.
     for rate in [16_000, 48_000, 24_000] {
         if let Some(config) = configs
             .iter()
@@ -203,32 +192,19 @@ mod tests {
     };
 
     #[test]
-    fn windows_keeps_native_format_before_mono_and_opus_prefers_16k_mono() {
+    fn opus_prefers_16k_mono_then_48k_then_the_device_default() {
         let range =
             |n, rate, format| SupportedStreamConfigRange::new(n, rate, rate, Unknown, format);
         let configs = [
             range(2, 16_000, F32),
             range(1, 16_000, I16),
             range(1, 48_000, F32),
-            range(1, 44_100, I16),
-            range(2, 44_100, F32),
         ];
         let default = SupportedStreamConfig::new(2, 44_100, Unknown, F32);
-        let selected = choose(&configs, default, 1, true);
-        assert_eq!(
-            (
-                selected.sample_rate(),
-                selected.channels(),
-                selected.sample_format()
-            ),
-            (44_100, 2, F32)
-        );
-        for windows in [true, false] {
-            let selected = choose(&configs[..3], default, 1, windows);
-            assert_eq!((selected.sample_rate(), selected.channels()), (16_000, 1));
-        }
-        assert_eq!(choose(&configs, default, 1, false).sample_rate(), 16_000);
-        assert_eq!(choose(&[], default, 1, false).sample_rate(), 44_100);
+        let selected = choose(&configs, default, 1);
+        assert_eq!((selected.sample_rate(), selected.channels()), (16_000, 1));
+        assert_eq!(choose(&configs[2..], default, 1).sample_rate(), 48_000);
+        assert_eq!(choose(&[], default, 1).sample_rate(), 44_100);
     }
 
     #[test]
@@ -247,6 +223,11 @@ mod tests {
             selected.channels,
             format
         );
+        if cfg!(windows) {
+            assert_eq!(selected, native.config());
+            assert_eq!(format, native.sample_format());
+            return;
+        }
         assert!(
             mic.supported_input_configs()
                 .unwrap()
