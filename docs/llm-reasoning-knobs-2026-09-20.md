@@ -99,16 +99,15 @@ Adding `low` to `disabled` changed nothing measurable. Per Anthropic's docs,
 
 ## Where the rules live
 
-- App: `crates/voicex-core/src/llm/reasoning.rs`. "Lowest" is the default choice for
-  every provider. A blank reasoning setting means Lowest; `server_default`
-  sends no reasoning field; any other value is sent as `reasoning_effort`
-  (`reasoning.effort` on the Responses API, `output_config.effort` on
-  Anthropic). Qwen, Gemini and Anthropic always ask for Lowest; Anthropic's
-  is resolved from the model ID, a trailing date snapshot ignored. Custom
-  endpoints are recognized by API host and model. An unrecognized host (or
-  Gemini/Anthropic model) gets no reasoning field and the LLM page says so,
-  instead of guessing a value that might be a 400 or be silently ignored. The page shows the exact fields that will be sent
-  (`preview_llm_reasoning`).
+- The [shared reasoning policy](../crates/voicex-core/src/llm/reasoning.rs)
+  treats a blank setting as “Auto lowest”. If the model or endpoint has no
+  known rule, it omits reasoning fields. “Server default” also omits them.
+  Explicit choices depend on the provider, protocol and model. See
+  `supported_efforts` and `explicit_effort_plan` for the mapping.
+- The [GPUI settings page](../crates/voicex-gpui/src/shell/polish.rs) previews
+  the fields from `reasoning_plan`. For custom endpoints, the
+  [request builder](../crates/voicex-core/src/llm/client.rs) merges extra JSON
+  fields afterward, so a user override can change the request.
 - Settings migration: Volcengine's old stored default `minimal` becomes blank
   (Lowest). Efforts a user chose (`low`, `medium`, `high`, or anything on an
   OpenAI or custom endpoint) are kept.

@@ -177,6 +177,18 @@ requires Python 3.12+, Git history, tar and cached dependencies for both version
 Run `uv run python scripts/rehearse-profile.py --help` for the backup and check
 commands. Keep backups private. The rehearsal writes only to restored copies.
 
+### Technical references
+
+Use the linked measurements to understand implementation choices. Model
+availability, limits and prices reflect the dates of the experiments.
+
+| Topic | Reference |
+|---|---|
+| Keyboard and text input | [Hotkey conflict audit and retests](hotkey-conflict-audit-2026-12-17.md) · [macOS text injection](macos-text-injection-notes.md) |
+| Speech recognition and synthesis | [Qwen-Audio 3.1 protocol and token measurements](qwen-audio-3.1-research-2026-09-23.md) |
+| Reading providers | [Alibaba Cloud synthesis](aliyun-tts-provider-research-2026-08-13.md) · [MiMo streaming and truncation](mimo-tts-provider-research-2026-08-14.md) |
+| Dictation cleanup and translation | [Reasoning settings and endpoint measurements](llm-reasoning-knobs-2026-09-20.md) |
+
 ## Project structure
 
 | Location | Responsibility |
