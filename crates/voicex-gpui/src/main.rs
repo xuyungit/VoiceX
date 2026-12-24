@@ -296,7 +296,7 @@ impl Lab {
             .map(|p| audio::Recording {
                 archive: None,
                 seconds: p.timing.seconds,
-                ready_sound: p.ready_sound.then(audio::ReadySound::default),
+                ready_sound: p.should_play_ready_sound().then(audio::ReadySound::default),
                 mute: audio::output_mute::RecordingMute::new(p.mute_output),
             });
         let hold = prefs.filter(|_| source == Source::Hold).map(|p| p.timing);

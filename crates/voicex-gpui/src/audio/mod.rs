@@ -70,7 +70,7 @@ pub enum Command {
     Quit,
 }
 enum Input {
-    Pcm(Instant, Vec<i16>, bool),
+    Pcm(Instant, Vec<i16>, bool, Option<input::StereoReport>),
     Xrun,
     Fault(String),
 }
@@ -234,6 +234,7 @@ fn record<S>(
     let mut fft = spectrum::RecordingSpectrum::new(rate);
     let mut meter = RecordingLevelMeter::new();
     let mut opening = Opening::default();
+    let mut stereo = None;
     let mut notices = 0u64;
     let mut strongest = 0f32;
     let mut last = Instant::now();
@@ -281,7 +282,8 @@ fn record<S>(
                 notices += 1;
                 trace::mark(id, format!("xrun {notices} at_frame={}", opening.frames));
             }
-            Input::Pcm(at, pcm, nonzero) => {
+            Input::Pcm(at, pcm, nonzero, report) => {
+                stereo = report;
                 last = at;
                 if let Some(audio) = audio.as_mut() {
                     append_capture(audio, &mut frames_left, &pcm, &mut archive)?;
@@ -314,7 +316,8 @@ fn record<S>(
         let mut fault = None;
         for pending in rx.try_iter() {
             match pending {
-                Input::Pcm(_, pcm, nonzero) => {
+                Input::Pcm(_, pcm, nonzero, report) => {
+                    stereo = report;
                     opening.observe(pcm.len(), nonzero, rate);
                     append_capture(&mut audio, &mut frames_left, &pcm, &mut archive)?;
                 }
@@ -335,6 +338,20 @@ fn record<S>(
                 .map_err(|_| anyhow::anyhow!("{}", tr("会话已退出")))?,
             Capture::Online(feed) => feed.finish(id, bus, opus)?,
         }
+    }
+    if let Some(report) = stereo {
+        // Device labels can include personal names. Group matching labels
+        // without writing them to the log or querying the device again.
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mic = levels.1.get().map_or_else(
+            || "unknown".to_owned(),
+            |name| {
+                let mut hash = DefaultHasher::new();
+                name.hash(&mut hash);
+                format!("{:08x}", hash.finish() as u32)
+            },
+        );
+        trace::mark(id, format_args!("stereo_input mic={mic} {report}"));
     }
     trace::mark(
         id,
@@ -363,10 +380,10 @@ impl input::InputSink for MicSink {
         false
     }
 
-    fn submit(&mut self, mono: Vec<i16>, nonzero: bool) {
+    fn submit(&mut self, mono: Vec<i16>, nonzero: bool, stereo: Option<input::StereoReport>) {
         self.overflow = self
             .tx
-            .try_send(Input::Pcm(Instant::now(), mono, nonzero))
+            .try_send(Input::Pcm(Instant::now(), mono, nonzero, stereo))
             .is_err();
     }
 }
@@ -458,12 +475,12 @@ mod tests {
     impl Drop for LastPacket {
         fn drop(&mut self) {
             self.0
-                .send(Input::Pcm(Instant::now(), vec![1; 160], true))
+                .send(Input::Pcm(Instant::now(), vec![1; 160], true, None))
                 .unwrap();
         }
     }
     fn queued_input(tx: Sender<Input>, _: u64) -> anyhow::Result<(LastPacket, u32)> {
-        tx.send(Input::Pcm(Instant::now(), vec![2; 320], true))
+        tx.send(Input::Pcm(Instant::now(), vec![2; 320], true, None))
             .unwrap();
         Ok((LastPacket(tx), 16000))
     }
@@ -525,7 +542,7 @@ mod tests {
                         } else {
                             Instant::now()
                         };
-                        tx.send(Input::Pcm(at, vec![10; frames], true))?;
+                        tx.send(Input::Pcm(at, vec![10; frames], true, None))?;
                     }
                     Ok((stalled.then_some(tx), 16000))
                 },
@@ -815,7 +832,7 @@ mod tests {
         record(
             |tx, _| {
                 for _ in 0..2 {
-                    tx.send(Input::Pcm(Instant::now(), vec![0; 8000], false))?;
+                    tx.send(Input::Pcm(Instant::now(), vec![0; 8000], false, None))?;
                 }
                 Ok((tx, 16000))
             },
@@ -847,7 +864,7 @@ mod tests {
         let (bus, events) = async_channel::unbounded();
         let command = record(
             |tx, _| {
-                tx.send(Input::Pcm(Instant::now(), vec![1; 16_080], true))?;
+                tx.send(Input::Pcm(Instant::now(), vec![1; 16_080], true, None))?;
                 Ok((LastPacket(tx), 16000))
             },
             3,

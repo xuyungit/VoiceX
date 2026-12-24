@@ -19,9 +19,10 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 const CUE_PEAK_GAIN: f32 = 0.13;
 /// Total cue length in milliseconds (two soft overlapping warm tones: C5 -> E5).
 const CUE_DURATION_MS: u32 = 106;
-// Tested on Bluetooth and built-in speakers. Count the initial silence
-// during mic startup, and keep the original 24 ms tail plus 250 ms.
+// Bluetooth output clipped the onset even with 500 ms of extra trailing
+// silence. Keep the full 80 ms output warm-up even if the mic is ready.
 const LEADING_SILENCE_MS: u32 = 80;
+// Keep the original 24 ms tail plus 250 ms for devices that cut off early.
 const TRAILING_SILENCE_MS: u32 = 24 + 250;
 /// Minimum drain time when the output reports little or no latency.
 const HARDWARE_DRAIN_MS: u64 = 35;

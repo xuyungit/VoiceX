@@ -607,7 +607,7 @@ fn english_text(text: &str) -> &str {
         "模拟键入遇到长文本、换行或制表符时，会自动改用剪贴板粘贴。" => "Simulated typing switches to clipboard paste for long text, line breaks or tabs.",
         "跟随系统" => "Match system",
         "（默认）" => " (default)",
-        "已开启“录音时静音”，暂不播放提示音。" => "The ready sound is off while “Mute while recording” is on.",
+        "录音时静音，暂不播放提示音。关闭静音后恢复原设置。" => "Turn off “Mute while recording” to restore your ready sound preference.",
         "开始录音提示音" => "Ready sound when recording starts",
         "停止测试" => "Stop test",
         "测试电平" => "Test level",

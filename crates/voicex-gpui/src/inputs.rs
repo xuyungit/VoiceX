@@ -194,6 +194,10 @@ pub struct Settings {
     pub device: Option<String>,
 }
 impl Settings {
+    pub fn should_play_ready_sound(&self) -> bool {
+        self.ready_sound && !self.mute_output
+    }
+
     pub fn load(value: &AppSettings, db: &voicex_core::storage::Database) -> Result<Self, String> {
         let mut settings = Self::try_from(value)?;
         settings.recordings = crate::audio::archive::selected(db).map_err(|e| e.to_string())?;
@@ -234,8 +238,7 @@ impl TryFrom<&AppSettings> for Settings {
             read: Preferences::from_settings(value)?,
             asr: value.into(),
             timing: value.into(),
-            // Keep the stored sound preference intact while recording is muted.
-            ready_sound: value.play_recording_ready_sound && !value.mute_output_while_recording,
+            ready_sound: value.play_recording_ready_sound,
             mute_output: value.mute_output_while_recording,
             hud_transparent: value.hud_transparent,
             injection: TextInjectionMode::from_str(&value.text_injection_mode),
@@ -1978,9 +1981,13 @@ mod tests {
             let mut settings = AppSettings::default();
             Edit::ReadySound(enabled).apply(&mut settings).unwrap();
             Edit::MuteOutput(true).apply(&mut settings).unwrap();
-            assert!(!Settings::try_from(&settings).unwrap().ready_sound);
+            let muted = Settings::try_from(&settings).unwrap();
+            assert_eq!(muted.ready_sound, enabled);
+            assert!(!muted.should_play_ready_sound());
             Edit::MuteOutput(false).apply(&mut settings).unwrap();
-            assert_eq!(Settings::try_from(&settings).unwrap().ready_sound, enabled);
+            let restored = Settings::try_from(&settings).unwrap();
+            assert_eq!(restored.ready_sound, enabled);
+            assert_eq!(restored.should_play_ready_sound(), enabled);
         }
     }
 
