@@ -786,10 +786,9 @@ mod tests {
     #[test]
     fn dedicated_setup_and_failures_are_explicit() {
         let mut config = AsrConfig::default();
-        assert_eq!(config.gemini_live_model, "gemini-3.5-transcribe-live");
-        config.gemini_live_model = "gemini-transcribe-live-1".into();
         config.hotwords = (0..1001).map(|i| format!("word{i}")).collect();
         let setup = build_setup_message(&config);
+        assert_eq!(setup["setup"]["model"], "models/gemini-transcribe-live-1");
         let vocabulary = setup["setup"]["inputAudioTranscription"]["customVocabulary"]
             .as_array()
             .unwrap();

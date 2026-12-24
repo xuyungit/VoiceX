@@ -1308,7 +1308,6 @@ mod tests {
         settings.asr_provider_type = "gemini".into();
         settings.gemini_api_key = "test-key".into();
         settings.gemini_model = "gemini-transcribe-1".into();
-        settings.gemini_live_model = "gemini-transcribe-live-1".into();
         let batch = AsrConfig::from(&settings);
         assert_eq!(batch.provider_type, AsrProviderType::Gemini);
         assert_eq!(batch.pipeline_mode(), AsrPipelineMode::Batch);
@@ -1343,7 +1342,7 @@ mod tests {
         let mut config = AsrConfig::default();
         config.provider_type = AsrProviderType::GeminiLive;
         assert_eq!(config.max_recording_minutes_limit(), Some(10));
-        config.gemini_live_model = "gemini-transcribe-live-1".into();
+        config.gemini_live_model = "gemini-3.5-transcribe-live".into();
         assert_eq!(config.max_recording_minutes_limit(), Some(10));
         config.gemini_live_model = "gemini-3.1-flash-live-preview".into();
         assert_eq!(config.max_recording_minutes_limit(), None);

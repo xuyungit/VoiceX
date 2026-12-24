@@ -378,6 +378,7 @@ mod tests {
         assert!(!migrate_default_model_settings(&mut raw));
         for id in [
             "my-deployment",
+            "gemini-3.5-transcribe-live",
             "gemini-3.1-flash-live-preview-custom",
             "",
             "  ",
