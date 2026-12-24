@@ -24,8 +24,8 @@ use tower_http::trace::TraceLayer;
 use tracing::warn;
 use voicex_sync_protocol::{
     ApiErrorBody, CreatePairingCodeRequest, CreatePairingCodeResponse, DeviceUpdateRequest,
-    MAX_PUSH_BODY_BYTES, NotifyEvent, PairRedeemRequest, PushEnvelopesRequest, SyncDomain,
-    error_codes,
+    MAX_PUSH_BODY_BYTES, NotifyEvent, PairRedeemRequest, PushEnvelopesRequest, SSE_KEEPALIVE,
+    SyncDomain, error_codes,
 };
 
 #[derive(Clone)]
@@ -471,11 +471,7 @@ async fn subscribe(
     };
 
     let mut resp = Sse::new(event_stream)
-        .keep_alive(
-            KeepAlive::new()
-                .interval(Duration::from_secs(20))
-                .text("keepalive"),
-        )
+        .keep_alive(KeepAlive::new().interval(SSE_KEEPALIVE).text("keepalive"))
         .into_response();
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));

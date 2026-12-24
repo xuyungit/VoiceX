@@ -81,6 +81,7 @@ struct MockServerState {
     account_id: String,
     key_check_tag: Option<String>,
     next_seq: i64,
+    pulls: Vec<SyncDomain>,
     limit_next_history_continuation: bool,
     outbox_replies: VecDeque<Result<PushEnvelopesResponse, TransportError>>,
     pairing_codes: HashSet<String>,
@@ -368,6 +369,7 @@ impl SyncTransport for MockV2Server {
         Box::pin(async move {
             let _ = self.auth_device(device_token)?;
             let mut g = self.state.lock().unwrap();
+            g.pulls.push(domain);
             if domain == SyncDomain::History && since > 0 && g.limit_next_history_continuation {
                 g.limit_next_history_continuation = false;
                 return Err(TransportError::RateLimited {
@@ -773,6 +775,35 @@ fn own_totals_with_an_existing_revision_keep_both_baselines_and_publish_once() {
     )
     .unwrap();
     assert_eq!(revisions(), (2, 2));
+}
+
+#[tokio::test]
+async fn caught_up_domains_skip_pulls_but_uploads_and_lagging_cursors_still_sync() {
+    let server = MockV2Server::new();
+    let client = TestClient::paired_history(&server, &[]).await;
+    // The first cycle uploads only statistics, before any history exists.
+    assert!(client.sync(&server).await.unwrap().stats_pulled > 0);
+    client.dictate("record", "test", "2026-12-12T01:00:00Z", "2026-12-12");
+    assert_eq!(client.sync(&server).await.unwrap().history_pulled, 1);
+    let pulls = || std::mem::take(&mut server.state.lock().unwrap().pulls);
+    pulls();
+    client.sync(&server).await.unwrap();
+    assert!(pulls().is_empty());
+
+    // A partially committed cycle can leave just one cursor behind.
+    client
+        .conn
+        .lock()
+        .unwrap()
+        .execute("UPDATE sync_spaces SET history_cursor=0", [])
+        .unwrap();
+    assert_eq!(client.sync(&server).await.unwrap().history_pulled, 1);
+    assert_eq!(pulls(), [SyncDomain::History]);
+
+    // With no new stats, only the outbox response can reveal the new sequence.
+    on_local_history_deleted_tx(&client.conn.lock().unwrap(), "record", true).unwrap();
+    let deletion = client.sync(&server).await.unwrap();
+    assert_eq!((deletion.ops_pushed, deletion.history_pulled), (1, 1));
 }
 
 #[tokio::test]

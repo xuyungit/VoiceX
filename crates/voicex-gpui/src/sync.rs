@@ -247,7 +247,7 @@ impl<D: std::borrow::Borrow<Database>> Client<D> {
                     continue;
                 },
                 space=async{
-                    let Some(link)=&self.link else {return std::future::pending().await};
+                    let Some(link)=&mut self.link else {return std::future::pending().await};
                     link.schedule.wait().await;
                     link.space.clone()
                 }=>(true,Request{space:Some(space),action:Action::Sync}),

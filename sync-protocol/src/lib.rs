@@ -8,6 +8,9 @@ use std::str::FromStr;
 /// Protocol version tag bound into every AEAD Associated Data (AAD).
 pub const PROTOCOL_VERSION: &str = "vx2";
 
+/// Maximum interval between idle SSE keepalive comments.
+pub const SSE_KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// Maximum envelopes accepted in a single `POST /v2/envelopes` batch.
 pub const MAX_PUSH_BATCH_LEN: usize = 100;
 

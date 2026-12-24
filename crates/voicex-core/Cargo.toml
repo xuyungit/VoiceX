@@ -42,3 +42,4 @@ voicex-sync-protocol = { path = "../../sync-protocol" }
 
 [dev-dependencies]
 rusqlite = { version = "0.43", features = ["backup", "hooks"] }
+tokio = { version = "1", features = ["test-util"] }

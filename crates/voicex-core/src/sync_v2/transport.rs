@@ -123,6 +123,9 @@ impl SelfHostTransport {
             .map_err(|e| TransportError::Network(e.to_string()))?;
         let sse_client = build_client()
             .connect_timeout(Duration::from_secs(10))
+            // Reset on every read, including keepalives. A silent stream must
+            // reconnect even when TCP never reports a disconnect.
+            .read_timeout(voicex_sync_protocol::SSE_KEEPALIVE * 3)
             .build()
             .map_err(|e| TransportError::Network(e.to_string()))?;
         Ok(Self {

@@ -564,6 +564,9 @@ where
 
     // 1. Refresh account & devices metadata + verify key_check_tag
     let account = transport.get_account(device_token).await?;
+    // Push replies include concurrent writes as well as our own. Never use the
+    // pre-upload account snapshot alone to decide which domains are caught up.
+    let mut latest_seq = account.latest_seq;
     if let Some(remote_tag) = account.key_check_tag.as_deref() {
         if remote_tag != expected_tag {
             return Err(SyncEngineError::InvalidState(
@@ -823,6 +826,7 @@ where
                 )
                 .await?;
 
+            latest_seq = latest_seq.max(resp.latest_seq);
             with_conn(&|conn| {
                 let tx = conn.unchecked_transaction()?;
                 let now = Utc::now().to_rfc3339();
@@ -1003,6 +1007,7 @@ where
                 };
                 match transport.push_envelopes(device_token, &request).await {
                     Ok(response) => {
+                        latest_seq = latest_seq.max(response.latest_seq);
                         let confirmed = with_db_value(with_conn, |conn| {
                             apply_outbox_reply(conn, &space.space_id, sent, &response)
                         })?;
@@ -1046,7 +1051,8 @@ where
         }
     }
 
-    // 4. Pull every authorized domain page-by-page, committing each page + cursor atomically
+    // 4. A completed page series advances this domain to the account sequence,
+    // even for an empty result. Never advance a cursor without applying its pages.
     let mut domains = scope.pull_domains();
     domains.extend(
         SyncDomain::KNOWLEDGE
@@ -1067,6 +1073,9 @@ where
                 .map_err(StorageError::from)
             })?,
         };
+        if cursor == latest_seq {
+            continue;
+        }
         let cursor_col = match domain {
             SyncDomain::Stats => "stats_cursor",
             SyncDomain::History => "history_cursor",
