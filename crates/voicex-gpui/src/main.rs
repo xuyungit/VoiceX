@@ -159,7 +159,7 @@ enum Event {
     Up(Instant),
     HoldThreshold(u64),
     Countdown(u64, u32),
-    Ready(u64, Option<tokio_util::sync::CancellationToken>),
+    Ready(u64, Option<Arc<cue::ReadyChime>>),
     Failed(u64, String),
     HookReady,
     HookError(String),
@@ -296,7 +296,7 @@ impl Lab {
             .map(|p| audio::Recording {
                 archive: None,
                 seconds: p.timing.seconds,
-                ready_sound: p.ready_sound,
+                ready_sound: p.ready_sound.then(audio::ReadySound::default),
                 mute: audio::output_mute::RecordingMute::new(p.mute_output),
             });
         let hold = prefs.filter(|_| source == Source::Hold).map(|p| p.timing);
@@ -1202,8 +1202,12 @@ impl Lab {
                     && matches!(self.session.stage(), Stage::Active(_)) =>
             {
                 trace::mark(seq, "ready");
-                if let Some(token) = cue {
-                    audio::play_ready_sound(seq, token, self.worker.clone());
+                if let Some(chime) = cue {
+                    chime.allow_playback();
+                    // WASAPI play() only queues a command. Wait for the first
+                    // input packet before querying a headset's output format.
+                    #[cfg(windows)]
+                    audio::prepare_ready_sound(seq, chime);
                 }
                 let status = match (&self.dictation_key, self.session.stage()) {
                     (Some(key), _) => key.status(self.shell.read(cx).inputs.model_configured()),

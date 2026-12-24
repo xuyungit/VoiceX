@@ -107,6 +107,11 @@ pub const DEFAULT_X_ASR_PATHS: u8 = 4;
 pub const DEFAULT_X_ASR_HOTWORD_SCORE: f32 = 2.5;
 pub const DEFAULT_TRANSCRIBE_LOCAL_IDLE_MINUTES: u16 = 5;
 
+// Saved profiles predating this field used the original enabled default.
+fn legacy_recording_ready_sound() -> bool {
+    true
+}
+
 /// Application settings
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -464,6 +469,7 @@ pub struct AppSettings {
     // Input
     pub input_device_uid: Option<String>,
     /// Play a gentle audio cue once the microphone is open and ready for speech.
+    #[serde(default = "legacy_recording_ready_sound")]
     pub play_recording_ready_sound: bool,
     /// Mute the default system output while the microphone records, and
     /// restore it afterwards (see `audio::output_mute`).
@@ -756,7 +762,7 @@ impl Default for AppSettings {
             edge_tts_volume: 1.0,
 
             input_device_uid: None,
-            play_recording_ready_sound: true,
+            play_recording_ready_sound: false,
             mute_output_while_recording: false,
             text_injection_mode: "pasteboard".to_string(),
             text_injection_overrides: Vec::new(),

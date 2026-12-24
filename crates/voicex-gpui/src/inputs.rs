@@ -234,7 +234,8 @@ impl TryFrom<&AppSettings> for Settings {
             read: Preferences::from_settings(value)?,
             asr: value.into(),
             timing: value.into(),
-            ready_sound: value.play_recording_ready_sound,
+            // Keep the stored sound preference intact while recording is muted.
+            ready_sound: value.play_recording_ready_sound && !value.mute_output_while_recording,
             mute_output: value.mute_output_while_recording,
             hud_transparent: value.hud_transparent,
             injection: TextInjectionMode::from_str(&value.text_injection_mode),
@@ -1969,6 +1970,18 @@ mod tests {
         change(&settings);
         settings.aliyun_tts_voice_cosy_voice_v35 = "manual".into();
         assert!(!panel.replace_settings(Settings::try_from(&settings).unwrap()));
+    }
+
+    #[test]
+    fn recording_mute_suppresses_but_preserves_the_ready_sound_preference() {
+        for enabled in [true, false] {
+            let mut settings = AppSettings::default();
+            Edit::ReadySound(enabled).apply(&mut settings).unwrap();
+            Edit::MuteOutput(true).apply(&mut settings).unwrap();
+            assert!(!Settings::try_from(&settings).unwrap().ready_sound);
+            Edit::MuteOutput(false).apply(&mut settings).unwrap();
+            assert_eq!(Settings::try_from(&settings).unwrap().ready_sound, enabled);
+        }
     }
 
     #[test]

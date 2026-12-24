@@ -684,7 +684,7 @@ impl Shell {
         let sound = Switch::new("ready-sound")
             .checked(prefs.ready_sound)
             .accessibility_label(tr("开始录音提示音"))
-            .disabled(locked)
+            .disabled(locked || prefs.mute_output)
             .on_change(move |on, _, _| {
                 let _ = bus.try_send(Event::Inputs(Action::Save(Edit::ReadySound(*on))));
             });
@@ -759,7 +759,11 @@ impl Shell {
                     .child(label(
                         cx,
                         tr("开始录音提示音"),
-                        tr("麦克风就绪可开始说话时播放一声柔和提示音。"),
+                        if prefs.mute_output {
+                            tr("已开启“录音时静音”，暂不播放提示音。")
+                        } else {
+                            tr("麦克风就绪可开始说话时播放一声柔和提示音。")
+                        },
                     ))
                     .child(sound),
             )

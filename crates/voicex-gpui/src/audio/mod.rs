@@ -1,7 +1,7 @@
 use crate::i18n::tr;
 pub mod archive;
 pub mod meter;
-use crate::{Bus, Event, asr, gesture::COUNTDOWN_THRESHOLD_SECS, trace};
+use crate::{Bus, Event, asr, cue::ReadyChime, gesture::COUNTDOWN_THRESHOLD_SECS, trace};
 use cpal::{Stream, traits::StreamTrait};
 use crossbeam_channel::{Receiver, Sender, select_biased};
 use input::Opening;
@@ -37,10 +37,22 @@ impl Levels {
         *self.0.lock().unwrap() = Some((start, signal, silent))
     }
 }
+
+/// Only the capture worker owns this guard. Every exit, including a failed
+/// microphone open, silences the output even if Ready is still queued.
+#[derive(Default)]
+pub struct ReadySound(Arc<ReadyChime>);
+
+impl Drop for ReadySound {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 pub struct Recording {
     pub archive: Option<archive::Request>,
     pub seconds: u32,
-    pub ready_sound: bool,
+    pub ready_sound: Option<ReadySound>,
     pub mute: RecordingMute,
 }
 
@@ -55,7 +67,6 @@ pub enum Command {
     Finish(u64),
     Stop(u64),
     SaveFailed(u64),
-    CueFinished(u64),
     Quit,
 }
 enum Input {
@@ -126,12 +137,21 @@ fn open(
         tx,
         overflow: false,
     };
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let building = Instant::now();
     let stream = input::build_stream(dev, config, format, sink, err)?;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let built = Instant::now();
     stream.play()?;
+    #[cfg(target_os = "macos")]
+    trace::mark(
+        id,
+        format_args!(
+            "coreaudio_open build_us={} play_us={}",
+            (built - building).as_micros(),
+            built.elapsed().as_micros(),
+        ),
+    );
     // CPAL queues the WASAPI start command. first_pcm measures actual delivery.
     #[cfg(windows)]
     trace::mark(
@@ -197,21 +217,14 @@ fn record<S>(
         .as_ref()
         .map(|r| r.seconds)
         .filter(|&seconds| seconds > 0);
-    // The capture worker owns cancellation. A queued Ready must not play
-    // after stop, device failure, or a newer stream taking over.
-    let mut ready_sound = recording
-        .as_ref()
-        .filter(|r| r.ready_sound)
-        .map(|_| tokio_util::sync::CancellationToken::new());
-    let chime = ready_sound.clone().map(|token| token.drop_guard());
     let mut audio = match (recording.as_ref(), online) {
         (None, _) => None,
         (Some(_), Some(request)) => Some(Capture::Online(request.open(id, rate)?)),
         (Some(_), None) => Some(Capture::Local(Audio::new(rate)?)),
     };
-    let (mut mute, archive) = match recording {
-        Some(r) => (r.mute, r.archive),
-        None => (RecordingMute::new(false), None),
+    let (mut mute, archive, chime) = match recording {
+        Some(r) => (r.mute, r.archive, r.ready_sound),
+        None => (RecordingMute::new(false), None, None),
     };
     let mut archive = archive.map(|request| request.start(rate));
     let mut frames_left =
@@ -243,12 +256,6 @@ fn record<S>(
         let input = select_biased! {
             recv(commands) -> msg => match msg? {
                 Command::Stop(session) | Command::Finish(session) | Command::SaveFailed(session) if session != id => continue,
-                Command::CueFinished(session) => {
-                    if session == id && opening.frames > 0 {
-                        mute.engage();
-                    }
-                    continue;
-                }
                 cmd => break cmd,
             },
             recv(rx) -> sample => match sample {
@@ -284,10 +291,8 @@ fn record<S>(
                 }
                 if opening.frames == 0 {
                     trace::at(at, id, "first_pcm");
-                    if ready_sound.is_none() {
-                        mute.engage();
-                    }
-                    bus.try_send(Event::Ready(id, ready_sound.take()))
+                    mute.engage();
+                    bus.try_send(Event::Ready(id, chime.as_ref().map(|c| c.0.clone())))
                         .map_err(|_| anyhow::anyhow!("{}", tr("会话已退出")))?;
                 }
                 let silent = opening.observe(pcm.len(), nonzero, rate);
@@ -366,23 +371,25 @@ impl input::InputSink for MicSink {
     }
 }
 
-/// Dispatched by the session owner after accepting the first PCM event.
-/// Opening an output device may block, especially with Bluetooth microphones.
-pub fn play_ready_sound(
-    id: u64,
-    token: tokio_util::sync::CancellationToken,
-    worker: Sender<Command>,
-) {
+/// Resolve the current output and its format only after starting capture.
+/// A headset can change its output configuration when its mic is activated.
+pub(super) fn prepare_ready_sound(id: u64, chime: Arc<ReadyChime>) {
     crate::runtime::spawn_blocking(move || {
         let started = Instant::now();
-        let status = match crate::cue::play_ready_chime(&token) {
-            Ok(Some(wait)) => format!("drained wait_ms={}", wait.as_millis()),
+        trace::at(started, id, "cue_open");
+        let status = match crate::cue::play_ready_chime(&chime) {
+            Ok(Some(timing)) => {
+                trace::at(started + timing.submitted, id, "cue_submitted");
+                format!(
+                    "drained wait_ms={} first_callback_ms={} submit_ms={}",
+                    timing.drain.as_millis(),
+                    timing.first_callback.as_millis(),
+                    timing.submitted.as_millis()
+                )
+            }
             Ok(None) => "cancelled".into(),
             Err(reason) => format!("failed {reason}"),
         };
-        if !token.is_cancelled() {
-            let _ = worker.send(Command::CueFinished(id));
-        }
         trace::mark(
             id,
             format!(
@@ -400,9 +407,23 @@ pub fn worker(bus: Bus) -> (Sender<Command>, std::thread::JoinHandle<()>) {
         while let Some(cmd) = next.take().or_else(|| rx.recv().ok()) {
             match cmd {
                 Command::Start(id, levels, recording, uid, online) => {
+                    // Core Audio initially selects the default output even for an
+                    // input AUHAL. Waking it first can stall binding a separate mic.
+                    #[cfg(not(windows))]
+                    let cue = recording
+                        .as_ref()
+                        .and_then(|r| r.ready_sound.as_ref())
+                        .map(|s| s.0.clone());
                     let device_name = levels.1.clone();
                     let result = record(
-                        |tx, id| open(tx, id, uid.as_deref(), bus.clone(), &device_name),
+                        |tx, id| {
+                            let input = open(tx, id, uid.as_deref(), bus.clone(), &device_name)?;
+                            #[cfg(not(windows))]
+                            if let Some(cue) = cue {
+                                prepare_ready_sound(id, cue);
+                            }
+                            Ok(input)
+                        },
                         id,
                         levels,
                         recording,
@@ -419,10 +440,7 @@ pub fn worker(bus: Bus) -> (Sender<Command>, std::thread::JoinHandle<()>) {
                         }
                     }
                 }
-                Command::Stop(_)
-                | Command::Finish(_)
-                | Command::SaveFailed(_)
-                | Command::CueFinished(_) => (),
+                Command::Stop(_) | Command::Finish(_) | Command::SaveFailed(_) => (),
                 Command::Quit => break,
             }
         }
@@ -464,7 +482,7 @@ mod tests {
                 Levels::default(),
                 Some(Recording {
                     seconds: 60,
-                    ready_sound: false,
+                    ready_sound: None,
                     mute: RecordingMute::new(false),
                     archive: None,
                 }),
@@ -516,7 +534,7 @@ mod tests {
                 Some(Recording {
                     archive: Some(request),
                     seconds: 60,
-                    ready_sound: false,
+                    ready_sound: None,
                     mute: RecordingMute::new(false),
                 }),
                 None,
@@ -572,7 +590,7 @@ mod tests {
                 Some(Recording {
                     archive: Some(request),
                     seconds: 60,
-                    ready_sound: false,
+                    ready_sound: None,
                     mute: RecordingMute::new(false),
                 }),
                 None,
@@ -631,7 +649,7 @@ mod tests {
             Levels::default(),
             Some(Recording {
                 seconds: 0,
-                ready_sound: false,
+                ready_sound: None,
                 mute: RecordingMute::new(false),
                 archive: None,
             }),
@@ -659,7 +677,7 @@ mod tests {
                 Levels::default(),
                 Some(Recording {
                     seconds: 300,
-                    ready_sound: false,
+                    ready_sound: None,
                     mute: RecordingMute::new(false),
                     archive: None,
                 }),
@@ -672,47 +690,56 @@ mod tests {
         }
     }
     #[test]
-    fn a_late_cue_cannot_mute_a_new_capture_and_cancel_releases_once() {
+    fn mute_engages_at_first_pcm_and_releases_on_cancel() {
         thread_local! { static SWITCH: std::cell::RefCell<Vec<bool>> = const {std::cell::RefCell::new(Vec::new())}; }
-        for cue in [None, Some(1), Some(2)] {
-            let (tx, rx) = crossbeam_channel::unbounded();
-            let (bus, events) = async_channel::unbounded();
-            let commands = std::thread::spawn(move || {
-                let Event::Ready(2, token) = events.recv_blocking().unwrap() else {
-                    panic!()
-                };
-                assert_eq!(token.is_some(), cue.is_some());
-                if let Some(id) = cue {
-                    tx.send(Command::CueFinished(id)).unwrap();
-                    tx.send(Command::CueFinished(id)).unwrap();
-                }
-                tx.send(Command::Stop(2)).unwrap();
-            });
-            record(
-                queued_input,
-                2,
-                Levels::default(),
-                Some(Recording {
-                    seconds: 0,
-                    ready_sound: cue.is_some(),
-                    mute: RecordingMute::with_switch(true, |on| {
-                        SWITCH.with(|s| s.borrow_mut().push(on))
-                    }),
-                    archive: None,
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let (bus, events) = async_channel::unbounded();
+        let commands = std::thread::spawn(move || {
+            assert!(matches!(events.recv_blocking(), Ok(Event::Ready(2, None))));
+            tx.send(Command::Stop(2)).unwrap();
+        });
+        record(
+            queued_input,
+            2,
+            Levels::default(),
+            Some(Recording {
+                seconds: 0,
+                ready_sound: None,
+                mute: RecordingMute::with_switch(true, |on| {
+                    SWITCH.with(|s| s.borrow_mut().push(on))
                 }),
-                None,
-                &rx,
-                &bus,
-            )
-            .unwrap();
-            commands.join().unwrap();
-            let changes = SWITCH.with(|s| s.take());
-            if cue == Some(1) {
-                assert!(changes.is_empty())
-            } else {
-                assert_eq!(changes, [true, false])
-            }
-        }
+                archive: None,
+            }),
+            None,
+            &rx,
+            &bus,
+        )
+        .unwrap();
+        commands.join().unwrap();
+        assert_eq!(SWITCH.with(|s| s.take()), [true, false]);
+    }
+
+    #[test]
+    fn mic_open_failure_cancels_prepared_sound() {
+        let (_tx, rx) = crossbeam_channel::unbounded();
+        let (bus, events) = async_channel::unbounded();
+        let sound = ReadySound::default();
+        let chime = sound.0.clone();
+        let result = record::<()>(
+            |_, _| anyhow::bail!("mic unavailable"),
+            1,
+            Levels::default(),
+            Some(Recording {
+                seconds: 0,
+                ready_sound: Some(sound),
+                mute: RecordingMute::new(false),
+                archive: None,
+            }),
+            None,
+            &rx,
+            &bus,
+        );
+        assert!(result.is_err() && events.is_empty() && chime.is_cancelled());
     }
 
     #[cfg(target_os = "macos")]
@@ -759,7 +786,7 @@ mod tests {
             Levels::default(),
             Some(Recording {
                 seconds: 0,
-                ready_sound: false,
+                ready_sound: None,
                 mute: RecordingMute::new(true),
                 archive: None,
             }),
@@ -796,7 +823,7 @@ mod tests {
             Levels::default(),
             Some(Recording {
                 seconds: 1,
-                ready_sound: true,
+                ready_sound: Some(ReadySound::default()),
                 mute: RecordingMute::new(false),
                 archive: None,
             }),
@@ -827,7 +854,7 @@ mod tests {
             Levels::default(),
             Some(Recording {
                 seconds: 1,
-                ready_sound: false,
+                ready_sound: None,
                 mute: RecordingMute::new(false),
                 archive: None,
             }),
@@ -858,7 +885,7 @@ mod tests {
             Levels::default(),
             Some(Recording {
                 seconds: 1,
-                ready_sound: false,
+                ready_sound: None,
                 mute: RecordingMute::new(false),
                 archive: None,
             }),

@@ -6,6 +6,28 @@ use crate::sync_v2::store::{
 use chrono::NaiveDate;
 
 #[test]
+fn recording_ready_sound_defaults_off_only_for_new_profiles() {
+    let conn = setup_conn();
+    let enabled = || {
+        read_settings_for_update(&conn)
+            .unwrap()
+            .play_recording_ready_sound
+    };
+    assert!(!enabled());
+
+    set_user_config_value_in(&conn, "app_settings", "{}").unwrap();
+    assert!(enabled());
+    for saved in [false, true] {
+        let settings = AppSettings {
+            play_recording_ready_sound: saved,
+            ..AppSettings::default()
+        };
+        write_settings_in(&conn, &settings).unwrap();
+        assert_eq!(enabled(), saved);
+    }
+}
+
+#[test]
 fn x_asr_defaults_only_fill_missing_preferences() {
     let defaults = AppSettings::default();
     let old = decode_settings(serde_json::json!({"xAsrHotwordScore": 1.5})).unwrap();
