@@ -663,6 +663,38 @@ mod tests {
     }
 
     #[test]
+    fn clearing_only_the_injected_range_keeps_the_last_confirmation_and_allows_refill() {
+        let now = Instant::now();
+        for reset_detection in [true, false] {
+            for (before_clear, expected) in [("前返利后", "返利"), ("前反力后", "反力")]
+            {
+                let mut o = observation(now);
+                let sample =
+                    |seconds, text| read(text, now + Duration::from_secs(seconds), reset_detection);
+                for seconds in [1, 2] {
+                    o.sample_read(5, &sample(seconds, before_clear)).unwrap();
+                }
+                for (i, blank) in ["前后", "前后", "前 \n后", "前\u{200B}后"]
+                    .iter()
+                    .enumerate()
+                {
+                    assert_eq!(
+                        o.sample_read(5, &sample(3 + i as u64, blank)),
+                        Err(SampleError::Range(RangeError::Ambiguous))
+                    );
+                }
+                let sent = o.progress(EndReason::TargetChanged);
+                assert_eq!(sent.confirmed.unwrap().text, expected);
+                assert_eq!(sent.edits.unwrap().deletions, 0);
+                for seconds in [7, 8] {
+                    o.sample_read(5, &sample(seconds, "前回复后")).unwrap();
+                }
+                assert_eq!(o.finish(EndReason::Timeout).confirmed.unwrap().text, "回复");
+            }
+        }
+    }
+
+    #[test]
     fn clearing_and_new_injection_never_become_final_deletions() {
         let now = Instant::now();
         let result = observation(now).close(

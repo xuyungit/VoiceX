@@ -208,7 +208,7 @@ impl RangeTracker {
         // Rich-text and web inputs report an emptied field as a line break
         // (e.g. "\n" after a chat app sends and clears its composer), or as
         // a zero-width caret anchor.
-        if snapshot.text.chars().all(is_blank) {
+        if is_blank_text(snapshot.text) {
             return Err(RangeError::FieldCleared);
         }
         // The verified reference is already bounded and grapheme-aligned.
@@ -272,6 +272,12 @@ impl RangeTracker {
         }
         let (start, end) = (mapped.start, mapped.end);
         let slice = &snapshot.text[offsets[start]..offsets[end]];
+        // Sending can leave surrounding content behind. An empty injection
+        // may also be a temporary deletion before retyping. Keep observing
+        // without replacing the last confirmed text in either case.
+        if is_blank_text(slice) {
+            return Err(RangeError::Ambiguous);
+        }
         Ok(slice)
     }
 }
@@ -327,6 +333,10 @@ pub fn is_blank(c: char) -> bool {
             c,
             '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}'
         )
+}
+
+pub(crate) fn is_blank_text(text: &str) -> bool {
+    text.chars().all(is_blank)
 }
 
 #[cfg(test)]

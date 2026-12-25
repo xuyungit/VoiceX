@@ -4,6 +4,7 @@
 //! dictation's own: `history_record.text` (VoiceX output) and
 //! `history_record.edited_text` (final version), so the two history views
 //! cannot disagree and an entry lives exactly as long as its dictation.
+use crate::post_edit::range::is_blank_text;
 use crate::storage::{self, StorageError};
 use chrono::{Duration, SecondsFormat, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -411,6 +412,7 @@ pub fn insert(conn: &Connection, record: &Record) -> Result<bool, StorageError> 
         || (record.complete && record.has_newer_unconfirmed_input)
         || record.composition == CompositionState::Active
         || record.original_text == record.edited_text
+        || is_blank_text(&record.edited_text)
         || record.timestamp < timestamp(Utc::now() - Duration::days(TOMBSTONE_DAYS))
     {
         return Ok(false);
@@ -478,7 +480,7 @@ pub fn list_in(
         let text = |i: usize| -> rusqlite::Result<&str> { Ok(row.get_ref(i)?.as_str()?) };
         let (original, edited) = (text(1)?, text(2)?);
         let manual: bool = row.get(6)?;
-        if !manual && only_spacing_or_final_period(original, edited) {
+        if !manual && (is_blank_text(edited) || only_spacing_or_final_period(original, edited)) {
             continue;
         }
         if skip > 0 {

@@ -244,7 +244,7 @@ fn recording_conn() -> Connection {
              asr_model_name TEXT, llm_model_name TEXT,
              target_app_platform TEXT, target_app_key TEXT, target_app_name TEXT,
              has_edit_conflict INTEGER NOT NULL DEFAULT 0,
-             active_edit_id TEXT
+             active_edit_id TEXT, edit_source TEXT
          );
          CREATE TABLE usage_stats (
              id INTEGER PRIMARY KEY, total_recording_count INTEGER DEFAULT 0,

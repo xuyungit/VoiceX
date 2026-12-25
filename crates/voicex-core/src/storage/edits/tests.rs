@@ -124,6 +124,60 @@ fn observed_formatting_keeps_final_text_without_taking_a_page_slot() {
     assert_eq!(manual.edited_text, "返利.");
 }
 
+fn history_db() -> storage::Database {
+    let conn = Connection::open_in_memory().unwrap();
+    storage::migrate_schema_with(&conn, |_| Ok(())).unwrap();
+    conn.execute(
+        "INSERT INTO history_record(id, timestamp, text, mode, duration_ms)
+         VALUES ('source', ?1, '返利', 'assistant_raw', 0)",
+        [timestamp(Utc::now())],
+    )
+    .unwrap();
+    storage::Database {
+        conn,
+        recordings: Default::default(),
+    }
+}
+
+#[test]
+fn blank_observations_never_create_an_edit_version() {
+    let db = history_db();
+    let conn = db.connection();
+    for blank in ["", " \n", "\u{FEFF}\u{200B}"] {
+        let mut edit = record();
+        edit.edited_text = blank.into();
+        assert!(!save_observation(conn, &edit, ObservedEditScope::FollowSyncSettings).unwrap());
+    }
+    assert_eq!(final_text(conn, "source"), (None, None));
+    assert_eq!(db.history_record("source").unwrap().active_edit_id, None);
+    assert!(listed(conn).is_empty());
+}
+
+#[test]
+fn legacy_blank_observations_show_the_output_without_changing_the_sync_parent() {
+    let db = history_db();
+    let conn = db.connection();
+    assert!(insert(conn, &record()).unwrap());
+    for blank in ["", " \u{200B}\n"] {
+        conn.execute(
+            "UPDATE history_record SET edited_text=?1, active_edit_id='legacy' WHERE id='source'",
+            [blank],
+        )
+        .unwrap();
+        assert!(listed(conn).is_empty());
+        let row = db.history_record("source").unwrap();
+        assert_eq!(row.edited_text, None);
+        assert_eq!(row.active_edit_id.as_deref(), Some("legacy"));
+        assert_eq!(
+            storage::latest_dictation_text_in(conn, "local")
+                .unwrap()
+                .as_deref(),
+            Some("返利")
+        );
+        assert_eq!(final_text(conn, "source").0.as_deref(), Some(blank));
+    }
+}
+
 #[test]
 fn observed_edit_is_stored_once_as_the_dictations_final_text() {
     let conn = db();

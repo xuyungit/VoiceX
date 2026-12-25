@@ -485,14 +485,17 @@ pub fn latest_dictation_text_in(
     device_id: &str,
 ) -> Result<Option<String>, StorageError> {
     conn.query_row(
-        "SELECT COALESCE(NULLIF(edited_text, ''), text)
+        "SELECT edited_text, edit_source IS 'manual', text
              FROM history_record
              WHERE error_code = ?1 AND mode != ?2 AND TRIM(text) != ''
                AND (source_device_id = ?3 OR source_device_id IS NULL OR source_device_id = '')
              ORDER BY timestamp DESC
              LIMIT 1",
         params![HISTORY_ERROR_NONE, HISTORY_MODE_TRANSLATE_READ, device_id],
-        |row| row.get::<_, String>(0),
+        |row| match visible_history_edit(row.get(0)?, row.get(1)?) {
+            Some(edited) => Ok(edited),
+            None => row.get(2),
+        },
     )
     .optional()
     .map_err(StorageError::from)
@@ -701,7 +704,13 @@ impl HistoryRecord {
     }
 }
 
-const HISTORY_RECORD_SELECT_COLUMNS: &str = "h.id, h.timestamp, h.text, h.original_text, h.ai_correction_applied, h.llm_invoked, h.mode, h.duration_ms, h.audio_path, h.is_final, h.error_code, h.error_message, h.source_device_id, d.device_name, h.asr_model_name, h.llm_model_name, h.edited_text, h.target_app_platform, h.target_app_key, h.target_app_name, COALESCE(h.has_edit_conflict, 0), h.active_edit_id";
+const HISTORY_RECORD_SELECT_COLUMNS: &str = "h.id, h.timestamp, h.text, h.original_text, h.ai_correction_applied, h.llm_invoked, h.mode, h.duration_ms, h.audio_path, h.is_final, h.error_code, h.error_message, h.source_device_id, d.device_name, h.asr_model_name, h.llm_model_name, h.edited_text, h.target_app_platform, h.target_app_key, h.target_app_name, COALESCE(h.has_edit_conflict, 0), h.active_edit_id, h.edit_source IS 'manual'";
+
+// Old clients may have synced an empty observation. Hide it without
+// modifying the version graph or the parent for the next manual edit.
+fn visible_history_edit(edited: Option<String>, manual: bool) -> Option<String> {
+    edited.filter(|text| manual || !crate::post_edit::range::is_blank_text(text))
+}
 
 fn map_history_record_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryRecord> {
     Ok(HistoryRecord {
@@ -721,7 +730,7 @@ fn map_history_record_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryRe
         source_device_name: row.get(13)?,
         asr_model_name: row.get(14)?,
         llm_model_name: row.get(15)?,
-        edited_text: row.get(16)?,
+        edited_text: visible_history_edit(row.get(16)?, row.get(22)?),
         target_app_platform: row.get(17)?,
         target_app_key: row.get(18)?,
         target_app_name: row.get(19)?,
