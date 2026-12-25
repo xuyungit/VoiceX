@@ -668,7 +668,8 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let prefs = &self.inputs.settings.as_ref().unwrap().asr;
+        let settings = self.inputs.settings.as_ref().unwrap();
+        let prefs = &settings.asr;
         let form = self
             .asr_form
             .get_or_insert_with(|| Form::new(prefs, prefs.selected_service(), w, cx));
@@ -716,7 +717,7 @@ impl Shell {
                 ))
             })
             .when(form.service == Service::Volcengine, |d| {
-                d.child(form.volc.words(locked, cx))
+                d.child(form.volc.words(settings.words.len(), locked, cx))
             })
             .when(form.service == Service::Qwen, |d| {
                 d.child(dictionary(
@@ -821,6 +822,44 @@ mod tests {
     use crate::inputs::{Action, Edit, Settings};
     use gpui_kit::{AppContext, TestAppContext, size, test::TestWindowExt};
     use voicex_core::settings::AppSettings;
+
+    #[gpui_kit::test]
+    async fn volcengine_only_offers_larger_uploads_when_they_apply(cx: &mut TestAppContext) {
+        use super::super::settings_tests::mount;
+
+        for (count, two_pass, available) in
+            [(100, true, false), (101, false, false), (101, true, true)]
+        {
+            let mut settings = AppSettings {
+                asr_provider_type: "volcengine".into(),
+                asr_app_key: "app".into(),
+                asr_access_key: "access".into(),
+                enable_nonstream: two_pass,
+                volcengine_extended_hotwords: false,
+                dictionary_text: (0..count).map(|n| format!("术语{n}\n")).collect(),
+                ..Default::default()
+            };
+            let (handle, _shell, rx) = mount(cx, Page::Recognition, &settings);
+            cx.update_window(handle.into(), |_, w, cx| {
+                w.render_frame(cx);
+                let id = "toggle-发送更多热词";
+                assert_eq!(w.try_find(id).is_some(), available);
+                if available {
+                    w.click(id, cx);
+                }
+            })
+            .unwrap();
+            cx.run_until_parked();
+            if available {
+                let Event::Inputs(Action::SaveForm(edit, _, _)) = rx.try_recv().unwrap() else {
+                    panic!()
+                };
+                edit.apply(&mut settings).unwrap();
+                assert!(settings.volcengine_extended_hotwords && settings.enable_nonstream);
+            }
+            assert!(rx.is_empty());
+        }
+    }
 
     #[gpui_kit::test]
     async fn qwen_mode_switches_preserve_models_and_advanced_settings(cx: &mut TestAppContext) {

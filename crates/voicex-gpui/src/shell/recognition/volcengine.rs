@@ -15,6 +15,7 @@ pub(super) struct Fields {
     two_pass: bool,
     ddc: bool,
     dictionary: bool,
+    extended_hotwords: bool,
 }
 impl Fields {
     pub(super) fn new(p: &Options, w: &mut Window, cx: &mut Context<Shell>) -> Self {
@@ -36,6 +37,7 @@ impl Fields {
             two_pass: p.mode == Mode::RealtimeWithFinalPass,
             ddc: p.ddc,
             dictionary: p.dictionary,
+            extended_hotwords: p.extended_hotwords,
         };
         for field in fields.inputs() {
             cx.subscribe_in(field, w, |s, i, event: &InputEvent, _, cx| {
@@ -98,17 +100,54 @@ impl Fields {
             end: text(&self.end),
             force: text(&self.force),
             dictionary: self.dictionary,
+            extended_hotwords: self.extended_hotwords,
         }
     }
-    pub(super) fn words(&self, locked: bool, cx: &Context<Shell>) -> Div {
-        toggle(
+    pub(super) fn words(&self, count: usize, locked: bool, cx: &Context<Shell>) -> Div {
+        use asr::volcengine_stream::{STANDARD_HOTWORDS, hotword_limit};
+        let mode = self.mode();
+        let help = tr("识别时将用户词典作为即时热词发送给火山引擎。测试识别不发送用户词典。");
+        let set = |f: &mut Form, v| f.volc.dictionary = v;
+        if mode == Mode::Realtime && self.url == ASYNC {
+            return dictionary(
+                cx,
+                help,
+                tr("实时单遍按前 100 个 token 使用热词，建议将重要词放在前面。"),
+                self.dictionary,
+                locked,
+                set,
+            );
+        }
+        let words = toggle(
             cx,
             tr("此服务使用热词 / 词典"),
-            tr("识别时将用户词典作为即时热词发送给火山引擎。测试识别不发送用户词典。"),
+            help,
             self.dictionary,
             locked,
-            |f, v| f.volc.dictionary = v,
+            set,
+        );
+        if !self.dictionary || count <= STANDARD_HOTWORDS {
+            return words;
+        }
+        let limit = hotword_limit(&self.url, mode, true);
+        if limit == STANDARD_HOTWORDS {
+            return words;
+        }
+        let name = tr("发送更多热词");
+        let detail = tr_format!(
+            "开启后最多发送 {limit} 条，关闭时只发前 {STANDARD_HOTWORDS} 条。",
+            "Send up to {limit} entries when on, or the first {STANDARD_HOTWORDS} when off."
+        );
+        let extra = inputs::setting_status(
+            cx,
+            name,
+            tr("词典较大时可能增加识别等待时间。"),
+            inputs::status(cx).child(detail),
         )
+        .child(switch(cx, name, self.extended_hotwords, locked, |f, v| {
+            f.volc.extended_hotwords = v
+        }));
+        div().flex().flex_col().child(words).child(extra)
     }
     pub(super) fn configuration(&self, locked: bool, cx: &Context<Shell>) -> Div {
         let mode = selection(

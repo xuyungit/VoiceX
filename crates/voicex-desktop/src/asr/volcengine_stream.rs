@@ -13,6 +13,7 @@ use serde_json::json;
 use tokio::sync::mpsc::Receiver;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::HeaderValue};
 
+use super::AsrPipelineMode;
 use super::pcm::resample_to_16k;
 
 use super::protocol::{
@@ -27,6 +28,7 @@ pub struct VolcengineConfig {
     pub access_key: String,
     pub resource_id: String,
     pub enable_nonstream: bool,
+    pub extended_hotwords: bool,
     pub show_utterances: bool,
     pub enable_accelerate_text: bool,
     pub accelerate_score: Option<u8>,
@@ -56,6 +58,7 @@ impl VolcengineConfig {
             access_key: settings.asr_access_key.clone(),
             resource_id: settings.asr_resource_id.clone(),
             enable_nonstream: settings.enable_nonstream,
+            extended_hotwords: settings.volcengine_extended_hotwords,
             show_utterances: true,
             enable_accelerate_text: true,
             accelerate_score: Some(3),
@@ -443,7 +446,7 @@ pub(super) fn build_full_request_payload(
         "force_to_speech_time": config.force_to_speech_time,
     });
 
-    let context = build_corpus_context(&config.hotwords, history);
+    let context = build_corpus_context(config, &history);
     if !context.is_empty() {
         request_obj["corpus"] = json!({ "context": context });
     }
@@ -470,39 +473,61 @@ pub(super) fn build_full_request_payload(
     serde_json::to_vec(&req).unwrap_or_default()
 }
 
-pub(super) fn build_corpus_context(hotwords: &[String], history: Vec<String>) -> String {
-    if hotwords.is_empty() && history.is_empty() {
-        return "".to_string();
+// Single-pass SAUC applies a separate 100-token budget server-side. Keep our
+// upload cap in entries, without guessing how the model tokenizes each word.
+pub const STANDARD_HOTWORDS: usize = 100;
+
+pub fn hotword_limit(url: &str, mode: AsrPipelineMode, extended: bool) -> usize {
+    if extended
+        && mode != AsrPipelineMode::Realtime
+        && matches!(url, VOLCENGINE_ASYNC | VOLCENGINE_NOSTREAM)
+    {
+        5000
+    } else {
+        STANDARD_HOTWORDS
+    }
+}
+
+fn build_corpus_context(config: &VolcengineConfig, history: &[String]) -> String {
+    if config.hotwords.is_empty() && history.is_empty() {
+        return String::new();
     }
 
-    let mut context_obj = json!({});
+    // Serialize borrowed words directly into the nested JSON string. Building
+    // and cloning a JSON object per word is expensive for large dictionaries.
+    #[derive(serde::Serialize)]
+    struct Hotword<'a> {
+        word: &'a str,
+    }
+    #[derive(serde::Serialize)]
+    struct Context<'a> {
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        hotwords: Vec<Hotword<'a>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        context_type: Option<&'static str>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        context_data: Vec<serde_json::Value>,
+    }
 
-    // 1. Hotwords (Limit to 100 words to stay within 100 token limit for bigmodel_async)
-    if !hotwords.is_empty() {
-        let limit = 100;
-        if hotwords.len() > limit {
-            log::warn!(
-                "Hotwords truncated: {} -> {} (bigmodel_async 100-token limit)",
-                hotwords.len(),
-                limit
-            );
-        }
-        let words: Vec<_> = hotwords
+    let mode = AsrPipelineMode::volcengine(&config.ws_url, config.enable_nonstream);
+    let limit = hotword_limit(&config.ws_url, mode, config.extended_hotwords);
+    if config.hotwords.len() > limit {
+        log::debug!(
+            "Volcengine {mode:?}: sending {limit} hotwords, skipping {}",
+            config.hotwords.len() - limit
+        );
+    }
+    let context = Context {
+        hotwords: config
+            .hotwords
             .iter()
             .take(limit)
-            .map(|w| json!({"word": w}))
-            .collect();
-        context_obj["hotwords"] = json!(words);
-    }
-
-    // 2. Dialog Context (Recent 3 rounds, max 800 tokens by API)
-    if !history.is_empty() {
-        let context_data: Vec<_> = history.iter().map(|text| json!({ "text": text })).collect();
-        context_obj["context_type"] = json!("dialog_ctx");
-        context_obj["context_data"] = json!(context_data);
-    }
-
-    serde_json::to_string(&context_obj).unwrap_or_default()
+            .map(|word| Hotword { word })
+            .collect(),
+        context_type: (!history.is_empty()).then_some("dialog_ctx"),
+        context_data: history.iter().map(|text| json!({ "text": text })).collect(),
+    };
+    serde_json::to_string(&context).expect("serializing Volcengine context strings")
 }
 
 fn compression_error(e: crate::audio::device::AudioCaptureError) -> AsrError {

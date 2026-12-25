@@ -130,6 +130,9 @@ pub struct AppSettings {
     pub asr_resource_id: String,
     pub asr_ws_url: String,
     pub enable_nonstream: bool,
+    // Existing profiles keep the previous upload limit until explicitly expanded.
+    #[serde(default)]
+    pub volcengine_extended_hotwords: bool,
     pub end_window_size: Option<u32>,
     pub force_to_speech_time: Option<u32>,
     pub enable_ddc: bool,
@@ -553,6 +556,7 @@ impl Default for AppSettings {
             asr_resource_id: "volc.seedasr.sauc.duration".to_string(),
             asr_ws_url: asr::VOLCENGINE_ASYNC.to_string(),
             enable_nonstream: false,
+            volcengine_extended_hotwords: true,
             end_window_size: Some(1400),
             force_to_speech_time: Some(3500),
             enable_ddc: true,

@@ -1254,6 +1254,7 @@ mod tests {
             Edit::Asr(crate::asr::Change::Volcengine(
                 crate::asr::volcengine::Draft {
                     app: "volc-app".into(),
+                    extended_hotwords: false,
                     access: "volc-access".into(),
                     resource: "resource".into(),
                     url: crate::asr::volcengine::ASYNC.into(),

@@ -10,6 +10,7 @@ impl From<AsrConfig> for VolcengineConfig {
             access_key: config.access_key,
             resource_id: config.resource_id,
             enable_nonstream: config.enable_nonstream,
+            extended_hotwords: config.volcengine_extended_hotwords,
             show_utterances: config.show_utterances,
             enable_accelerate_text: config.enable_accelerate_text,
             accelerate_score: config.accelerate_score,
@@ -122,7 +123,7 @@ mod loopback {
 
 #[cfg(test)]
 mod tests {
-    use super::super::volcengine_stream::{build_corpus_context, build_full_request_payload};
+    use super::super::volcengine_stream::build_full_request_payload;
     use super::*;
 
     #[test]
@@ -151,17 +152,48 @@ mod tests {
     }
 
     #[test]
-    fn test_build_corpus_context_merged() {
-        let hotwords = vec!["VoiceX".to_string(), "Antigravity".to_string()];
-        let history = vec!["Hello world".to_string()];
+    fn hotwords_follow_the_endpoint_and_native_pass_without_reordering() {
+        use crate::asr::models::{VOLCENGINE_ASYNC, VOLCENGINE_NOSTREAM};
+        let mut words: Vec<_> = (1..=5001).map(|i| format!("构件{i}")).collect();
+        words[100] = "支座反力".into();
+        words[4999] = "预应力混凝土连续刚构桥".into();
+        for (url, two_pass, extended, count) in [
+            (VOLCENGINE_ASYNC, false, true, 100),
+            (VOLCENGINE_ASYNC, true, true, 5000),
+            (VOLCENGINE_NOSTREAM, false, true, 5000),
+            (VOLCENGINE_ASYNC, true, false, 100),
+            ("wss://custom.example/bigmodel_nostream", false, true, 100),
+        ] {
+            let config = AsrConfig {
+                ws_url: url.into(),
+                enable_nonstream: two_pass,
+                volcengine_extended_hotwords: extended,
+                hotwords: words.clone(),
+                ..Default::default()
+            };
+            let packet = build_full_request_payload(&config.into(), 16000, 1, vec![]);
+            let payload: serde_json::Value = serde_json::from_slice(&packet).unwrap();
+            let context: serde_json::Value =
+                serde_json::from_str(payload["request"]["corpus"]["context"].as_str().unwrap())
+                    .unwrap();
+            let sent = context["hotwords"].as_array().unwrap();
+            assert_eq!(sent.len(), count);
+            assert!(
+                sent.iter()
+                    .map(|w| w["word"].as_str().unwrap())
+                    .eq(&words[..count])
+            );
+            assert!(context.get("context_data").is_none());
+        }
+    }
 
-        let context_str = build_corpus_context(&hotwords, history);
-        let context: serde_json::Value = serde_json::from_str(&context_str).unwrap();
-
-        assert_eq!(context["hotwords"][0]["word"], "VoiceX");
-        assert_eq!(context["hotwords"][1]["word"], "Antigravity");
-        assert_eq!(context["context_type"], "dialog_ctx");
-        assert_eq!(context["context_data"][0]["text"], "Hello world");
+    #[test]
+    fn legacy_profiles_only_expand_hotword_uploads_after_opt_in() {
+        let mut settings: crate::asr::AppSettings =
+            serde_json::from_str(r#"{"enableNonstream":true}"#).unwrap();
+        assert!(!VolcengineConfig::from(AsrConfig::from(&settings)).extended_hotwords);
+        settings.volcengine_extended_hotwords = true;
+        assert!(VolcengineConfig::from(AsrConfig::from(&settings)).extended_hotwords);
     }
 
     #[test]
@@ -177,6 +209,7 @@ mod tests {
         let context: serde_json::Value = serde_json::from_str(context_str).unwrap();
 
         assert_eq!(context["hotwords"][0]["word"], "VoiceX");
+        assert_eq!(context["context_type"], "dialog_ctx");
         assert_eq!(context["context_data"][0]["text"], "Previous text");
     }
 

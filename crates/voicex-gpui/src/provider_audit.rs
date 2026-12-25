@@ -72,6 +72,7 @@ fn cases(s: &AppSettings, all: bool) -> Vec<(String, Change)> {
                 access: String::new(),
                 two_pass,
                 ddc: v.ddc,
+                extended_hotwords: v.extended_hotwords,
                 dictionary: false,
                 end: v.end.map(|x| x.to_string()).unwrap_or_default(),
                 force: v.force.map(|x| x.to_string()).unwrap_or_default(),

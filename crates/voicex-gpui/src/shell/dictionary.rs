@@ -70,6 +70,23 @@ impl Shell {
         let form = self.dictionary.get_or_insert_with(|| {
             Form::new(self.inputs.settings.as_ref().unwrap().words.clone(), w, cx)
         });
+        let asr = &self.inputs.settings.as_ref().unwrap().asr;
+        let skipped = if let crate::asr::Route::Volcengine(mode) = asr.route
+            && asr.volc.dictionary
+        {
+            let limit = crate::asr::volcengine_stream::hotword_limit(
+                &asr.volc.url,
+                mode,
+                asr.volc.extended_hotwords,
+            );
+            let omitted = form.words.len().saturating_sub(limit);
+            (omitted > 0).then(|| tr_format!(
+                "火山引擎将发送前 {limit} 条热词，末尾 {omitted} 条不会发送。",
+                "VoiceX will send the first {limit} entries to Volcengine and skip the last {omitted}."
+            ))
+        } else {
+            None
+        };
         let editor = form.editor.clone();
         let mut tags = div()
             .id("dictionary-entries")
@@ -144,6 +161,7 @@ impl Shell {
                 )
                 .mb_3(),
             )
+            .when_some(skipped, |d, text| d.child(hint(cx, text)))
             .child(tags)
             .child(hint(cx, tr("回车添加，点 × 移除")))
     }

@@ -254,6 +254,8 @@ pub struct AsrConfig {
 
     // Recognition config (Volcengine-specific)
     pub enable_nonstream: bool,
+    #[serde(default)]
+    pub volcengine_extended_hotwords: bool,
     pub show_utterances: bool,
     pub enable_accelerate_text: bool,
     pub accelerate_score: Option<u8>,
@@ -366,6 +368,7 @@ impl Default for AsrConfig {
             coli_realtime: true,
             chunk_ms: 100,
             enable_nonstream: false,
+            volcengine_extended_hotwords: true,
             show_utterances: false,
             enable_accelerate_text: true,
             accelerate_score: Some(3),
@@ -578,6 +581,7 @@ impl From<&crate::asr::AppSettings> for AsrConfig {
             coli_realtime: settings.coli_realtime,
             chunk_ms: 100,
             enable_nonstream: volc.enable_nonstream,
+            volcengine_extended_hotwords: volc.extended_hotwords,
             // Utterances say which sentences are definite, which the HUD shows
             // as confirmed while the rest may still change.
             show_utterances: volc.show_utterances,

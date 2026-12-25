@@ -15,6 +15,7 @@ pub struct Options {
     pub mode: AsrPipelineMode,
     pub ddc: bool,
     pub dictionary: bool,
+    pub extended_hotwords: bool,
     pub end: Option<u32>,
     pub force: Option<u32>,
     pub has_app: bool,
@@ -29,6 +30,7 @@ impl From<&AppSettings> for Options {
             mode: AsrPipelineMode::volcengine(&s.asr_ws_url, s.enable_nonstream),
             ddc: s.enable_ddc,
             dictionary: super::dictionary_enabled(s, "volcengine"),
+            extended_hotwords: s.volcengine_extended_hotwords,
             end: s.end_window_size,
             force: s.force_to_speech_time,
             has_app: !s.asr_app_key.trim().is_empty(),
@@ -46,6 +48,7 @@ pub struct Draft {
     pub two_pass: bool,
     pub ddc: bool,
     pub dictionary: bool,
+    pub extended_hotwords: bool,
     pub end: String,
     pub force: String,
 }
@@ -100,6 +103,7 @@ impl Draft {
         s.asr_resource_id = resource;
         s.enable_nonstream = AsrPipelineMode::volcengine(url, self.two_pass)
             == AsrPipelineMode::RealtimeWithFinalPass;
+        s.volcengine_extended_hotwords = self.extended_hotwords;
         s.enable_ddc = self.ddc;
         s.end_window_size = end;
         s.force_to_speech_time = force;
@@ -123,6 +127,7 @@ mod tests {
             two_pass: false,
             ddc: false,
             dictionary: true,
+            extended_hotwords: false,
             end: "0".into(),
             force: "".into(),
         }
