@@ -53,6 +53,10 @@ pub(crate) fn mount(
         shell = Some(view.clone());
         Root::new(view, w, cx)
     });
+    // An inactive window won't deliver focus changes between press and release.
+    cx.update_window(handle.into(), |_, w, _| w.activate_window())
+        .unwrap();
+    cx.run_until_parked();
     (handle, shell.unwrap(), rx)
 }
 
@@ -157,7 +161,11 @@ async fn partial_asr_credentials_survive_navigation_and_activate_together(cx: &m
         change_tab(&shell, Page::Recognition, w, cx);
         assert!(rx.is_empty());
         assert!(shell.read(cx).save_error(Page::Recognition).is_none());
-        w.click("volc-access", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    click(cx, handle, "volc-access");
+    cx.update_window(handle.into(), |_, w, cx| {
         w.input("new-access", cx);
         w.press("enter", cx);
     })
@@ -261,7 +269,11 @@ async fn reading_setup_keeps_edge_until_azure_credentials_are_saved(cx: &mut Tes
             shell.read(cx).inputs.settings.as_ref().unwrap().read.engine,
             Some(Engine::Edge)
         );
-        w.click("read-key", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    click(cx, handle, "read-key");
+    cx.update_window(handle.into(), |_, w, cx| {
         w.input("azure-key", cx);
         w.press("enter", cx);
     })
@@ -483,14 +495,15 @@ async fn model_popup_commits_only_the_chosen_match(cx: &mut TestAppContext) {
             if keyboard {
                 w.press("down", cx);
                 w.press("enter", cx);
-            } else {
-                w.click(("model-id", 1usize), cx);
+                w.render_frame(cx);
+                assert!(w.try_find("model-options").is_none());
             }
-            w.render_frame(cx);
-            assert!(w.try_find("model-options").is_none());
         })
         .unwrap();
         cx.run_until_parked();
+        if !keyboard {
+            click_menu_row(cx, handle, "model-options", ("model-id", 1usize));
+        }
         let Event::Inputs(Action::SaveForm(Edit::Polish(edit), ..)) = rx.try_recv().unwrap() else {
             panic!()
         };
@@ -540,6 +553,38 @@ async fn a_failed_background_refresh_keeps_the_last_list_and_manual_model(cx: &m
     assert!(
         matches!(rx.try_recv(),Ok(Event::Provider(r)) if r.operation==crate::polish::Operation::Models)
     );
+}
+
+// Let a blur close the menu before mouse-up, just as it can in a native window.
+fn click_menu_row(
+    cx: &mut TestAppContext,
+    handle: gpui::WindowHandle<Root>,
+    menu: &'static str,
+    row: impl Into<gpui::ElementId>,
+) {
+    use gpui::{MouseButton, test::TestEventExt};
+    let position = cx
+        .update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            let position = w.within(menu).find(row).bounds().center();
+            w.pointer_move(position, None, cx);
+            w.pointer_down(position, MouseButton::Left, cx);
+            position
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find(menu).is_some(), "{menu} closed before mouse-up");
+        w.pointer_up(position, MouseButton::Left, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find(menu).is_none(), "{menu} still open after click");
+    })
+    .unwrap();
 }
 
 pub(crate) fn click(cx: &mut TestAppContext, handle: gpui::WindowHandle<Root>, id: &'static str) {
@@ -1385,6 +1430,64 @@ async fn edit_tracking_and_restore_original(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn voice_language_filters_then_commits_a_different_voice(cx: &mut TestAppContext) {
+    use crate::{reading::Engine, tts::TtsVoice};
+    let settings = AppSettings {
+        tts_provider_type: Engine::Edge.id().into(),
+        edge_tts_voice: "zh-CN-XiaoxiaoNeural".into(),
+        tts_translate_target_language: "ja".into(),
+        ..Default::default()
+    };
+    let (handle, shell, rx) = mount(cx, Page::Reading, &settings);
+    cx.simulate_window_resize(handle.into(), size(px(940.), px(2700.)));
+    shell.update(cx, |s, cx| {
+        s.inputs.voices = Some(
+            [("zh-CN", "Xiaoxiao"), ("ja-JP", "Nanami")]
+                .into_iter()
+                .map(|(tag, name)| TtsVoice {
+                    id: format!("{tag}-{name}Neural"),
+                    name: name.into(),
+                    language: tag.into(),
+                })
+                .collect(),
+        );
+        s.voice_pickers = None;
+        cx.notify();
+    });
+    click(cx, handle, "voice-language");
+    click_menu_row(cx, handle, "voice-menu", ("voice-option", 2usize));
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.inputs.voice_language.clone()),
+        "zh"
+    );
+    click(cx, handle, "voice-language");
+    cx.update_window(handle.into(), |_, w, cx| w.input("Japanese", cx))
+        .unwrap();
+    cx.run_until_parked();
+    click_menu_row(cx, handle, "voice-menu", ("voice-option", 0usize));
+    assert_eq!(
+        shell.read_with(cx, |s, _| s.inputs.voice_language.clone()),
+        "ja"
+    );
+    assert!(rx.is_empty());
+    click(cx, handle, "reading-voice");
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find(("voice-option", 1usize)).is_none());
+    })
+    .unwrap();
+    click_menu_row(cx, handle, "voice-menu", ("voice-option", 0usize));
+    assert!(
+        matches!(rx.try_recv(), Ok(Event::Inputs(Action::Save(Edit::Voice(Engine::Edge, id)))) if id == "ja-JP-NanamiNeural")
+    );
+    click(cx, handle, "translated-voice");
+    click_menu_row(cx, handle, "voice-menu", ("voice-option", 1usize));
+    assert!(
+        matches!(rx.try_recv(), Ok(Event::Inputs(Action::Save(Edit::TranslateVoice(id)))) if id == "ja-JP-NanamiNeural")
+    );
+}
+
+#[gpui_kit::test]
 async fn voice_search_reopens_on_the_saved_voice_and_commits_the_filtered_id(
     cx: &mut TestAppContext,
 ) {
@@ -1453,12 +1556,13 @@ async fn voice_search_reopens_on_the_saved_voice_and_commits_the_filtered_id(
             );
             if cancel {
                 w.press("escape", cx);
-            } else {
-                w.click(("voice-option", 0usize), cx);
             }
         })
         .unwrap();
         cx.run_until_parked();
+        if !cancel {
+            click_menu_row(cx, handle, "voice-menu", ("voice-option", 0usize));
+        }
         cx.update_window(handle.into(), |_, w, cx| {
             w.render_frame(cx);
             assert!(w.try_find("voice-menu").is_none());

@@ -256,6 +256,9 @@ impl gpui::RenderOnce for VoiceRow {
             .aria_selected(self.checked)
             .when(self.active, |d| d.aria_active_descendant())
             .cursor_pointer()
+            // List takes focus on mouse-down. Keep the search field focused
+            // until the row's mouse-up confirms the choice.
+            .on_mouse_down(gpui::MouseButton::Left, |_, w, _| w.prevent_default())
             .on_hover(w.listener_for(&self.list, move |list, over: &bool, w, cx| {
                 if *over && list.selected_index() != Some(ix) {
                     list.set_selected_index(Some(ix), w, cx);
