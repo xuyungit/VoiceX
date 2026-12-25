@@ -5,6 +5,7 @@ use crate::inputs::Edit;
 use crate::tts::read_session::test_support::Speech;
 use serde_json::json;
 use std::{net::TcpListener, thread};
+use voicex_core::settings::SummaryLanguage;
 #[path = "../../tests/support/llm.rs"]
 mod server;
 
@@ -248,6 +249,7 @@ fn summary_uses_the_clipboard_once_after_an_eligible_selection_miss() {
         &settings.ui_language,
         settings.tts_summary_prompt_template.as_deref().unwrap(),
         settings.tts_summary_detail,
+        &settings.tts_summary_language,
     )
     .unwrap();
     let worker = thread::spawn(move || {
@@ -320,9 +322,54 @@ fn terminal_summary_distinguishes_empty_reply_from_no_facts_and_speaks_only_a_sc
 }
 
 #[test]
+fn short_summaries_use_one_request_for_ui_and_fixed_languages() {
+    let (server, mut s) = server::setup();
+    s.ui_language = "zh-CN".into();
+    let (jobs, rx) = crossbeam_channel::unbounded();
+    let backend = Arc::new(Speech::default());
+    let worker = thread::spawn(move || {
+        let (system, input) = respond(&server, 200, "会议取消了。");
+        assert!(system.contains("Simplified Chinese (简体中文)"));
+        assert_eq!(input, "Meeting cancelled.");
+        let (system, input) = respond(&server, 200, "会議は中止です。");
+        assert!(system.contains("Japanese (日本語)"));
+        assert_eq!(input, "会議は中止です。");
+    });
+    for text in ["Meeting cancelled.", "会議は中止です。"] {
+        let counters = speak(
+            ReadKind::Summary,
+            s.clone(),
+            text,
+            Progress::new(ReadKind::Summary),
+            &SessionSlot::default(),
+            &backend,
+            jobs.clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                counters.summary_count,
+                counters.translate_count,
+                counters.llm_count
+            ),
+            (1, 0, 1)
+        );
+        Edit::SummaryLanguage(SummaryLanguage::Fixed("ja".into()))
+            .apply(&mut s)
+            .unwrap();
+    }
+    worker.join().unwrap();
+    let requests = backend.requests.lock().unwrap();
+    assert_eq!(requests[0].text, "会议取消了。");
+    assert_eq!(requests[1].text, "会議は中止です。");
+    assert!(rx.is_empty());
+}
+
+#[test]
 fn summary_bypasses_prose_and_merges_all_parts_after_a_context_rejection() {
     let (server, mut s) = server::setup();
     s.tts_summary_max_chars = 0;
+    s.tts_summary_language = SummaryLanguage::Source;
     let worker = thread::spawn(move || {
         let (_, raw) = respond(&server, 413, "too long");
         assert!(raw.chars().count() >= 2000);

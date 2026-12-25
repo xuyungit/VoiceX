@@ -283,6 +283,7 @@ pub struct Preferences {
     pub source: String,
     pub target: String,
     pub seed_resource: Option<String>,
+    pub summary_language: voicex_core::settings::SummaryLanguage,
     pub detail: tts::Detail,
     pub limits: [usize; 3],
     pub prompts: Prompts<String>,
@@ -379,6 +380,7 @@ impl Preferences {
             seed_resource: (engine == Some(Engine::Volcengine)
                 && s.volc_tts_model == voicex_core::settings::SeedTtsModel::V2)
                 .then(|| s.volc_tts_resource_id.clone()),
+            summary_language: s.tts_summary_language.clone(),
             detail: s.tts_summary_detail,
             limits: ReadKind::ALL.map(|kind| kind.limit(s)),
             prompts: Prompts::from_settings(s),

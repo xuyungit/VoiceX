@@ -144,13 +144,15 @@ Select text in **any application** and press a hotkey to hear it:
 |---|---|
 | **⌥⌘R** Read (Windows: Ctrl + Alt + Win + R) | Reads the selection aloud |
 | **⌥⌘T** Translate and read (Windows: Ctrl + Alt + Win + T) | An LLM translates the selection into the target language (English by default), then it is read aloud. Text already in the target language is tidied, not translated |
-| **Read summary** (off by default, no shortcut assigned) | Enable in Reading settings, then choose **Read Summary** in the tray or assign a shortcut. Short, plain messages are read directly. Articles, tables and technical reports are summarized first |
+| **Read summary** (off by default, no shortcut assigned) | Enable in Reading settings, then choose **Read Summary** in the tray or assign a shortcut. VoiceX generates and reads a script in your chosen language and level of detail |
 
 All three modes prefer the selection. If there is no selection or the app cannot provide it, VoiceX can use the current clipboard text when enabled. The HUD indicates the source before playback. Press any reading shortcut, **Escape**, or **Stop Reading** in the tray to stop generation or playback.
 
+**Summary language** matches the app language by default and is independent of translation reading. You can also select **Match source language** or choose a specific language. Only **Match source language** reads short, plain messages directly. Otherwise the model writes the script in the target language, preserving the details of short messages.
+
 **Read summary** defaults to Standard, retaining main points, evidence and important qualifications. Choose Brief or Detailed to change the depth. If a model rejects a long input for exceeding its context limit, VoiceX may extract facts in parts before preparing one script. A failed summary stops playback. Check important figures against the original as models can miss details.
 
-All three prompt editors start collapsed. Expand **Summary prompt** to edit the full template, preview it or restore the default. Keep `{{DETAIL}}` to include the selected level or remove it to control length yourself. For documents split into parts the template governs the final script. Summary templates stay on this device.
+All three prompt editors start collapsed. Expand **Summary prompt** to edit the template, preview the complete prompt including the language instruction, or restore the default. Keep `{{DETAIL}}` to include the selected level or remove it to control length yourself. For documents split into parts the template governs the final script. Summary templates stay on this device.
 
 Engines that report progress can show a large caption for each sentence. When captions are off or you use the system voice, a compact indicator shows playback.
 

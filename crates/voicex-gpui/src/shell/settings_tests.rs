@@ -1865,6 +1865,32 @@ async fn reading_llm_selects_a_saved_node_without_changing_dictation(cx: &mut Te
 }
 
 #[gpui_kit::test]
+async fn summary_language_picker_is_independent_of_translation(cx: &mut TestAppContext) {
+    let mut settings = fixture();
+    settings.tts_provider_type = crate::reading::Engine::Edge.id().into();
+    settings.tts_translate_target_language = "fr".into();
+    let (handle, _, rx) = mount(cx, Page::Reading, &settings);
+    cx.simulate_window_resize(handle.into(), size(px(940.), px(2700.)));
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("summary-language").label(), Some("跟随界面语言"));
+        w.click("summary-language", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    click_menu_row(cx, handle, "popup-menu", 1usize);
+    let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
+        panic!("expected a summary language change");
+    };
+    edit.apply(&mut settings).unwrap();
+    assert_eq!(
+        settings.tts_summary_language,
+        voicex_core::settings::SummaryLanguage::Source
+    );
+    assert_eq!(settings.tts_translate_target_language, "fr");
+}
+
+#[gpui_kit::test]
 async fn summary_editor_previews_without_rewriting_the_template(cx: &mut TestAppContext) {
     let mut settings = fixture();
     settings.ui_language = "zh-CN".into();

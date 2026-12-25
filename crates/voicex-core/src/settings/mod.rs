@@ -77,6 +77,17 @@ pub enum Detail {
     Standard,
     Detailed,
 }
+
+/// Store the preference, so changing the UI language also changes future summaries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SummaryLanguage {
+    Ui,
+    Source,
+    #[serde(untagged)]
+    Fixed(String),
+}
+
 pub mod seed_model;
 pub use seed_model::{DEFAULT_RESOURCE_ID, SeedTtsModel};
 
@@ -344,6 +355,7 @@ pub struct AppSettings {
     pub tts_summary_enabled: bool,
     pub tts_summary_hotkey_config: Option<String>,
     pub tts_summary_max_chars: usize,
+    pub tts_summary_language: SummaryLanguage,
     pub tts_summary_detail: Detail,
     /// None follows the built-in template for the current UI language.
     pub tts_summary_prompt_template: Option<String>,
@@ -705,6 +717,7 @@ impl Default for AppSettings {
             tts_summary_enabled: false,
             tts_summary_hotkey_config: None,
             tts_summary_max_chars: LIMITS.default_summary_max_chars,
+            tts_summary_language: SummaryLanguage::Ui,
             tts_summary_detail: Detail::Standard,
             tts_summary_prompt_template: None,
 

@@ -178,6 +178,28 @@ fn the_old_system_default_becomes_edge_where_there_is_no_system_voice() {
 }
 
 #[test]
+fn summary_language_defaults_to_ui_even_for_existing_profiles() {
+    let mut settings: AppSettings =
+        serde_json::from_str(r#"{"ttsTranslateTargetLanguage":"fr"}"#).unwrap();
+    assert_eq!(settings.tts_summary_language, SummaryLanguage::Ui);
+    for (code, choice) in [
+        ("ui", SummaryLanguage::Ui),
+        ("source", SummaryLanguage::Source),
+        ("ja", SummaryLanguage::Fixed("ja".into())),
+    ] {
+        settings.tts_summary_language = choice.clone();
+        let value = serde_json::to_value(&settings).unwrap();
+        assert_eq!(value["ttsSummaryLanguage"], code);
+        assert_eq!(
+            serde_json::from_value::<AppSettings>(value)
+                .unwrap()
+                .tts_summary_language,
+            choice
+        );
+    }
+}
+
+#[test]
 fn translate_read_settings_survive_the_persistence_round_trip() {
     // Persist every setting under its existing camelCase key.
     let mut settings = AppSettings::default();

@@ -45,7 +45,7 @@ impl Prompt {
                 "summary",
                 tr("概要提示词"),
                 tr(
-                    "保留 {{DETAIL}} 可按详略程度调整篇幅。删除后将完全使用自定义提示词。直接朗读短文时不使用此提示词。",
+                    "保留 {{DETAIL}} 可按详略程度调整篇幅。概要语言会自动加入提示词，可在预览中查看。",
                 ),
             ),
             Self::Translate => (
@@ -157,8 +157,10 @@ impl Shell {
             }),
         );
         if summary && preview {
-            let detail = self.inputs.settings.as_ref().unwrap().read.detail;
-            if let Ok(text) = summary::render_template(locale(), &value, detail) {
+            let read = &self.inputs.settings.as_ref().unwrap().read;
+            if let Ok(text) =
+                summary::render_template(locale(), &value, read.detail, &read.summary_language)
+            {
                 content = content.child(
                     div()
                         .id("summary-preview-text")

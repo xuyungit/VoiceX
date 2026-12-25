@@ -15,7 +15,7 @@ use gpui_kit::{
     component::IconName,
     component::input::{InputEvent, InputState, TextareaState},
 };
-use voicex_core::settings::SeedTtsModel;
+use voicex_core::settings::{SeedTtsModel, SummaryLanguage};
 
 // Reading choices dispatch a distinct settings edit. They must not also
 // submit the previous engine's editor fields when the provider changes.
@@ -466,7 +466,7 @@ impl Shell {
             match kind {
                 ReadKind::Read => tr("按热键朗读选中的文字，再按一次或 Esc 停止。"),
                 ReadKind::Translate => tr("翻译选中文字后，用目标语言的音色朗读。"),
-                ReadKind::Summary => tr("为较长的选中文字生成概要并朗读。"),
+                ReadKind::Summary => tr("按所选语言生成概要并朗读。"),
             },
             kind != ReadKind::Read,
         )
@@ -1077,20 +1077,6 @@ impl Shell {
                 tr("控制概要朗读时保留的信息量。"),
             ))
             .child(hint(cx, detail_hint));
-        let processing = panel(cx)
-            .child(
-                inputs::row_base(cx, false)
-                    .child(detail_label)
-                    .child(div().flex().gap_2().children(levels)),
-            )
-            .child(
-                hint(
-                    cx,
-                    tr("普通短文直接朗读。长文、表格等先生成概要，生成失败时停止朗读。"),
-                )
-                .pb(px(8.)),
-            )
-            .child(self.prompt_row(Prompt::Summary, &prompts.summary, true, locked, cx));
         let languages = || {
             LANGUAGES.iter().map(|&(code, _)| {
                 let name = match code {
@@ -1104,6 +1090,42 @@ impl Shell {
                 (name.to_owned(), code.to_owned())
             })
         };
+        let summary_languages = [
+            (tr("跟随界面语言").to_owned(), SummaryLanguage::Ui),
+            (tr("跟随原文").to_owned(), SummaryLanguage::Source),
+        ]
+        .into_iter()
+        .chain(languages().map(|(name, code)| (name, SummaryLanguage::Fixed(code))));
+        let processing = panel(cx)
+            .child(
+                setting(
+                    cx,
+                    tr("概要语言"),
+                    tr("使用所选语言生成概要，独立于翻译朗读。"),
+                    true,
+                )
+                .child(selection(
+                    "summary-language",
+                    locked,
+                    summary_languages,
+                    read.summary_language.clone(),
+                    |s, language, _, cx| s.speech_change(Edit::SummaryLanguage(language), cx),
+                    cx,
+                )),
+            )
+            .child(
+                inputs::row_base(cx, false)
+                    .child(detail_label)
+                    .child(div().flex().gap_2().children(levels)),
+            )
+            .child(
+                hint(
+                    cx,
+                    tr("仅在跟随原文时直接朗读普通短文。概要生成失败时停止朗读。"),
+                )
+                .pb(px(8.)),
+            )
+            .child(self.prompt_row(Prompt::Summary, &prompts.summary, true, locked, cx));
         let translate = panel(cx)
             .child(
                 setting(

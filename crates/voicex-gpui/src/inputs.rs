@@ -21,7 +21,7 @@ use gpui_kit::App;
 use std::time::Instant;
 use voicex_core::{
     dictation::{Source, Stage},
-    settings::{AppSettings, ReplacementRule},
+    settings::{AppSettings, ReplacementRule, SummaryLanguage},
 };
 use voicex_desktop::hotkey::conflict::{self, Assessment, Conflict, Reserved, Usage};
 
@@ -573,6 +573,7 @@ pub enum Edit {
     Preprocess(bool),
     SourceLanguage(String),
     Target(String),
+    SummaryLanguage(SummaryLanguage),
     Detail(Detail),
     ReadingLlm(String),
     ReadLimit(ReadKind, usize),
@@ -689,6 +690,7 @@ impl Edit {
             Self::Preprocess(on) => settings.tts_preprocess_enabled = on,
             Self::SourceLanguage(code) => settings.tts_translate_source_language = code,
             Self::Target(code) => settings.tts_translate_target_language = code,
+            Self::SummaryLanguage(language) => settings.tts_summary_language = language,
             Self::Detail(level) => settings.tts_summary_detail = level,
             Self::ReadingLlm(key) => {
                 use voicex_core::llm::{LLM_PROVIDER_FOLLOW, validate_llm_provider_key};

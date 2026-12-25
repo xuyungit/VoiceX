@@ -8,6 +8,7 @@ use super::{
     reading::{ReadKind, ReadingPhase},
 };
 use std::sync::Mutex;
+use voicex_core::settings::SummaryLanguage;
 
 pub(super) fn reading_llm_config(settings: &AppSettings) -> Result<LLMConfig, LlmStageError> {
     let key = &settings.tts_llm_provider_key;
@@ -84,7 +85,9 @@ pub fn stage_text(
                 return Err(LlmStageError::Cancelled);
             }
             let settings = settings.ok_or(LlmStageError::Summary("summary_not_configured"))?;
-            if super::summary::direct(&text) {
+            if settings.tts_summary_language == SummaryLanguage::Source
+                && super::summary::direct(&text)
+            {
                 *stage_phase.lock().unwrap() = ReadingPhase::Short;
                 return Ok(StagedText::plain(text));
             }
