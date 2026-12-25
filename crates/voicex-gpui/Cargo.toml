@@ -1,7 +1,7 @@
 [package]
 name = "voicex-gpui"
 # Only change this for a VoiceX release. Development builds use the Git commit.
-version = "0.25.2"
+version = "0.25.3"
 edition.workspace = true
 default-run = "voicex-gpui"
 

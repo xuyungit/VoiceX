@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.25.3] - 2026-12-25
+
+### Fixed
+
+- Clicking a voice language, voice, or translation voice now applies the selection, including after a search.
+- Windows starts recording faster on devices that are slow to enumerate audio formats. VoiceX also compensates for a silent channel on stereo microphones.
+- The recording cue is less likely to be cut off. Muting output during recording suppresses the cue without changing the saved preference.
+- ElevenLabs realtime recognition reports an interrupted connection when it closes before the final transcript arrives.
+
+### Changed
+
+- Spoken summaries default to the app language, independently of translation reading. Choose the source language to keep reading short, plain passages directly, or select a fixed language.
+- The recording cue defaults to off for new users. Existing preferences are preserved.
+- Volcengine two-pass and batch recognition can send up to 5,000 hotwords. Existing profiles keep the 100-entry limit until enabled. The dictionary shows how many entries will be skipped.
+- Gemini realtime recognition defaults to Transcribe Live 1 and preserves existing model selections.
+- Sync skips redundant downloads and checks less often while idle with a live connection. Changes and reconnects still trigger sync.
+
 ## [0.25.2] - 2026-12-23
 
 ### Changed
