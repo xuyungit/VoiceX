@@ -2,7 +2,10 @@ use std::time::{Duration, Instant};
 
 use super::CompositionState;
 use super::diff::{self, NetEdits};
-use super::range::{RangeError, RangeTracker, Snapshot};
+use super::range::{Projection, RangeError, RangeTracker, Snapshot};
+
+mod policy;
+pub use policy::Decision;
 
 pub const STABLE_FOR: Duration = Duration::from_millis(400);
 const REFILL_STABLE_FOR: Duration = Duration::from_millis(200);
@@ -20,6 +23,7 @@ pub enum EndReason {
     SettingsDisabled,
     DataCleared,
     ReadFailed,
+    RangeAmbiguous,
     BudgetExceeded,
     SessionCancelled,
     Interrupted,
@@ -82,6 +86,7 @@ pub struct Observation {
     confirmed: Option<ConfirmedSnapshot>,
     /// Whether the latest read came from a reader that reports composer resets.
     reset_detection: bool,
+    evidence: policy::Evidence,
 }
 
 impl Observation {
@@ -103,6 +108,7 @@ impl Observation {
             notified: false,
             confirmed: None,
             reset_detection: false,
+            evidence: policy::Evidence::default(),
         }
     }
 
@@ -132,8 +138,18 @@ impl Observation {
             return Err(SampleError::ReadBudgetExceeded);
         }
         self.reads += 1;
-        let slice = match self.tracker.slice(snapshot) {
-            Ok(slice) => slice,
+        let slice = match self.tracker.project(snapshot) {
+            Ok(Projection::Text(slice)) => slice,
+            Ok(Projection::Empty) => {
+                self.evidence.empty_span(self.unresolved);
+                self.unresolved = true;
+                return Err(SampleError::Range(RangeError::Ambiguous));
+            }
+            Ok(Projection::EndGrowth) => {
+                self.note_end_growth(snapshot);
+                self.unresolved = true;
+                return Err(SampleError::Range(RangeError::Ambiguous));
+            }
             Err(error) => {
                 if !matches!(error, RangeError::FieldCleared | RangeError::TargetChanged) {
                     self.unresolved_input();
@@ -141,6 +157,7 @@ impl Observation {
                 return Err(SampleError::Range(error));
             }
         };
+        self.evidence.nonempty_or_unknown();
         if self.last != slice {
             self.changed_slice(slice, read_at)?;
         } else if self.unresolved {
@@ -166,7 +183,16 @@ impl Observation {
     }
 
     fn changed_slice(&mut self, slice: &str, read_at: Instant) -> Result<(), SampleError> {
-        let (edits, changes) = diff::compute(&self.tracker.baseline, slice).map_err(|_| {
+        let diff = diff::compute_with(&self.tracker.baseline, slice, |a, b, edits, changes| {
+            self.evidence.changed(
+                a,
+                b,
+                edits,
+                changes,
+                (!self.unresolved).then_some((&self.last, self.last_edits)),
+            );
+        });
+        let (edits, changes) = diff.map_err(|_| {
             self.unresolved_input();
             SampleError::Range(RangeError::BudgetExceeded)
         })?;
@@ -240,6 +266,7 @@ impl Observation {
 
     /// A newer sample may be unusable without invalidating earlier evidence.
     pub fn unresolved_input(&mut self) {
+        self.evidence.nonempty_or_unknown();
         self.unresolved = true;
     }
 
@@ -432,7 +459,123 @@ mod tests {
     }
 
     #[test]
-    fn whole_rewrites_are_valid_edits_when_the_reader_reports_resets() {
+    fn policy_requires_current_confirmation_without_discarding_cached_evidence() {
+        let now = Instant::now();
+        let mut obs = whole_field(now, "复核支座返力数据");
+        let edit = "复核支座反力数据";
+        for i in 1..=2 {
+            obs.sample(5, &snapshot(edit), now + Duration::from_secs(i))
+                .unwrap();
+        }
+        let decision = |obs: &Observation, end| {
+            let result = obs.progress(end);
+            assert_eq!(result.confirmed.as_ref().unwrap().text, edit);
+            obs.decision(&result)
+        };
+        obs.text_changed();
+        assert_eq!(
+            decision(&obs, EndReason::FieldCleared),
+            Decision::LocalReplacement
+        );
+        assert_eq!(decision(&obs, EndReason::FocusLeft), Decision::Unresolved);
+        obs.unresolved_input();
+        assert_eq!(
+            decision(&obs, EndReason::FieldCleared),
+            Decision::Unresolved
+        );
+        for i in 3..=4 {
+            obs.sample(5, &snapshot(edit), now + Duration::from_secs(i))
+                .unwrap();
+        }
+        assert_eq!(
+            decision(&obs, EndReason::Timeout),
+            Decision::LocalReplacement
+        );
+        obs.sample(5, &snapshot("复核支座反力"), now + Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(
+            decision(&obs, EndReason::FieldCleared),
+            Decision::Unresolved
+        );
+    }
+
+    #[test]
+    fn policy_does_not_rebind_after_empty_span_even_for_a_similar_draft() {
+        let now = Instant::now();
+        let text = "前请明天到场";
+        let target = Snapshot {
+            selection_utf16: Some(6..6),
+            ..snapshot(text)
+        };
+        let tracker = RangeTracker::from_post_anchored(&target, "请明天到场").unwrap();
+        let mut obs = Observation::new(5, tracker, now);
+        assert_eq!(
+            obs.sample(5, &snapshot("前"), now),
+            Err(SampleError::Range(RangeError::Ambiguous))
+        );
+        for i in 1..=2 {
+            obs.sample(5, &snapshot("前请后天到场"), now + Duration::from_secs(i))
+                .unwrap();
+        }
+        let result = obs.finish(EndReason::Timeout);
+        assert_eq!(result.confirmed.as_ref().unwrap().text, "请后天到场");
+        assert_eq!(obs.decision(&result), Decision::Discontinuous);
+    }
+
+    #[test]
+    fn policy_preserves_only_the_confirmed_prefix_through_append_and_clear() {
+        let now = Instant::now();
+        let mut obs = whole_field(now, "复核支座返力值");
+        let edit = "复核支座反力值";
+        for i in 1..=2 {
+            obs.sample(5, &snapshot(edit), now + Duration::from_secs(i))
+                .unwrap();
+        }
+        let tail = Snapshot {
+            selection_utf16: Some(10..10),
+            ..snapshot("复核支座反力值并签字")
+        };
+        assert_eq!(
+            obs.sample(5, &tail, now + Duration::from_secs(3)),
+            Err(SampleError::Range(RangeError::Ambiguous))
+        );
+        let result = obs.progress(EndReason::FieldCleared);
+        assert_eq!(result.confirmed.as_ref().unwrap().text, edit);
+        assert!(result.has_newer_unconfirmed_input);
+        assert!(obs.decision(&result).accepts());
+        obs.unresolved_input();
+        let result = obs.progress(EndReason::FieldCleared);
+        assert!(!obs.decision(&result).accepts());
+    }
+
+    #[test]
+    fn policy_requires_each_step_of_a_large_rewrite_to_retain_the_previous_edits() {
+        let now = Instant::now();
+        let final_text = "请检查轴承受压数据";
+        for (middle, accept) in [
+            ("请检查轴承返力数据", true),
+            ("请检查支座返力数据", false),
+            ("请测量轴承返力数据", false),
+        ] {
+            let mut obs = whole_field(now, "请复核支座返力数据");
+            for (i, text) in ["请检查支座返力数据", middle, final_text, final_text]
+                .iter()
+                .enumerate()
+            {
+                obs.sample_read(
+                    5,
+                    &read(text, now + Duration::from_secs(i as u64 + 1), true),
+                )
+                .unwrap();
+            }
+            let result = obs.finish(EndReason::Timeout);
+            assert_eq!(result.confirmed.as_ref().unwrap().text, final_text);
+            assert_eq!(obs.decision(&result).accepts(), accept);
+        }
+    }
+
+    #[test]
+    fn a_stable_whole_rewrite_is_observable_but_not_attributable() {
         let now = Instant::now();
         for (original, edited) in [
             ("abcdefgh", "ABCDEFGH"),
@@ -448,6 +591,7 @@ mod tests {
             }
             let result = o.finish(EndReason::Timeout);
             assert_eq!(result.status, ObservationStatus::ObservedEdited);
+            assert_eq!(o.decision(&result), Decision::Discontinuous);
             assert_eq!(result.confirmed.unwrap().text, edited);
             assert!(!result.has_newer_unconfirmed_input);
         }

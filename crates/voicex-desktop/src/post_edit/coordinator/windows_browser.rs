@@ -1,5 +1,6 @@
-//! Opt-in native UIA test. The loopback socket drives only a disposable page.
+//! Native browser fixtures. The loopback socket drives only a disposable page.
 use super::*;
+#[cfg(target_os = "windows")]
 use crate::post_edit::range::RangeError;
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
@@ -47,9 +48,7 @@ fn sample(reader: &ObserverWorker, pid: u32, capture: bool, expected: &str) -> O
     }
 }
 
-#[test]
-#[ignore = "opens an isolated Chromium window on the Windows desktop"]
-fn windows_chromium() {
+fn open_browser() -> (tempfile::TempDir, Browser, WebSocket<TcpStream>) {
     let _ = env_logger::try_init();
     let dir = tempfile::tempdir().unwrap();
     let page = dir.path().join("fixture.html");
@@ -63,6 +62,9 @@ fn windows_chromium() {
     let mut url = reqwest::Url::from_file_path(&page).unwrap();
     url.set_fragment(Some(&listener.local_addr().unwrap().port().to_string()));
     let executable = std::env::var_os("VOICEX_CHROMIUM").unwrap_or_else(|| {
+        #[cfg(target_os = "macos")]
+        return "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".into();
+        #[cfg(target_os = "windows")]
         std::path::PathBuf::from(std::env::var_os("ProgramFiles(x86)").unwrap())
             .join(r"Microsoft\Edge\Application\msedge.exe")
             .into_os_string()
@@ -86,7 +88,6 @@ fn windows_chromium() {
             .spawn()
             .unwrap(),
     );
-    let pid = browser.0.id();
     let started = Instant::now();
     let stream = loop {
         match listener.accept() {
@@ -106,7 +107,15 @@ fn windows_chromium() {
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
-    let mut socket = accept(stream).unwrap();
+    (dir, browser, accept(stream).unwrap())
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+#[ignore = "opens an isolated Chromium window on the Windows desktop"]
+fn windows_chromium() {
+    let (_dir, browser, mut socket) = open_browser();
+    let pid = browser.0.id();
     let _guard = diagnostics::TEST_LOCK.lock().unwrap();
     diagnostics::set_enabled(true);
     let c = coordinator().unwrap();
@@ -201,5 +210,132 @@ fn windows_chromium() {
     assert_eq!(record.end_reason, "field_cleared");
     assert_eq!(record.strategy, "event_with_polling");
     assert!(diagnostics::snapshot().last_observed_ms.unwrap() < 1000);
+    diagnostics::set_enabled(false);
+}
+
+#[test]
+#[ignore = "opens disposable Chrome/Edge on an interactive desktop"]
+fn native_history() {
+    let _guard = diagnostics::TEST_LOCK.lock().unwrap();
+    let (_dir, browser, mut socket) = open_browser();
+    let pid = browser.0.id();
+    diagnostics::set_enabled(true);
+    let a = "请复核支座返力数据";
+    let b = "请复核支座反力数据";
+    let next = "明天几点准备出发呢";
+    let first = "请检查支座返力数据";
+    let second = "请检查轴承返力数据";
+    let third = "请检查轴承受压数据";
+    // Use the actual event loop. The driver owns the expected answer and
+    // never types a key, touches the clipboard or sends a real message.
+    for (name, prefix, steps, answer) in [
+        ("send", "", vec![(600, "")], None),
+        ("word", "", vec![(300, b), (1100, "")], Some(b)),
+        (
+            "stale",
+            "",
+            vec![(300, b), (1100, "请复核支座反力"), (210, "")],
+            Some("请复核支座反力"),
+        ),
+        ("undo", "", vec![(300, b), (1100, a), (600, "")], None),
+        (
+            "refill",
+            "",
+            vec![(300, "请复核支座数据"), (300, b), (1100, "")],
+            Some(b),
+        ),
+        ("empty_span", "前文", vec![(300, "")], None),
+        ("next_draft", "前文", vec![(300, ""), (500, next)], None),
+        ("missed_clear", "", vec![(300, next)], None),
+        (
+            "rewrite",
+            "",
+            vec![(300, "请核对支座反力数据"), (1100, "")],
+            Some("请核对支座反力数据"),
+        ),
+        ("fast", "", vec![(300, b), (230, "")], Some(b)),
+        (
+            "append",
+            "前文",
+            vec![(300, b), (1100, "请复核支座反力数据并签字"), (650, "")],
+            Some(b),
+        ),
+        (
+            "append_undo",
+            "",
+            vec![(300, b), (1100, "请复核支座返力数据并签字"), (650, "")],
+            None,
+        ),
+        (
+            "progressive",
+            "",
+            vec![(300, first), (480, second), (480, third), (1100, "")],
+            Some(third),
+        ),
+        (
+            "jump",
+            "",
+            vec![(300, first), (480, third), (1100, "")],
+            None,
+        ),
+    ] {
+        let worker = ObserverWorker::start().unwrap();
+        show(&mut socket, "rich", prefix);
+        let before = sample(&worker, pid, true, prefix);
+        let mut receipt = tests::receipt(Instant::now());
+        receipt.resolved_app.as_mut().unwrap().process_id = pid;
+        show(&mut socket, "rich", &format!("{prefix}{a}"));
+        receipt.dispatch_finished_at = Some(Instant::now());
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok(before)).unwrap();
+        let stop = Arc::new(Mutex::new(None));
+        let attempt = begin_attempt();
+        let mut base =
+            establish_baseline(&worker, 0, attempt, rx, &stop, &receipt, a, &SystemClock)
+                .unwrap_or_else(|err| panic!("{name}: {:?}", err.reason));
+        let done = thread::scope(|scope| {
+            scope.spawn(|| {
+                for (ms, text) in steps {
+                    thread::sleep(Duration::from_millis(ms));
+                    show(&mut socket, "rich", &format!("{prefix}{text}"));
+                }
+            });
+            observe(
+                &worker,
+                0,
+                attempt,
+                &stop,
+                &mut base,
+                [1, 2, 3].map(Duration::from_secs),
+                &SystemClock,
+            )
+        });
+        let record = record_for(
+            &receipt,
+            receipt.resolved_app.as_ref().unwrap(),
+            receipt.dispatch_finished_at.unwrap(),
+            &base.observation,
+            &done.result,
+            done.reason,
+            base.strategy,
+            base.evidence,
+        );
+        let stored = record
+            .as_ref()
+            .map(|r| super::super::records::store_fixture_edit(r, a));
+        let actual = stored.as_ref().map(|r| r.edited_text.as_str());
+        println!(
+            "native {name} saved={} end={:?} reads={}",
+            actual.is_some(),
+            done.reason,
+            base.native_reads
+        );
+        if matches!(name, "stale" | "fast") {
+            // The last edit may not have survived long enough to confirm.
+            assert!(actual.is_none() || actual == answer, "{name}");
+        } else {
+            assert_eq!(actual, answer, "{name}");
+        }
+    }
     diagnostics::set_enabled(false);
 }

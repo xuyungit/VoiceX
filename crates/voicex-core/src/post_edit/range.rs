@@ -31,6 +31,14 @@ pub struct Snapshot<'a> {
     pub selection_utf16: Option<Range<usize>>,
 }
 
+// Preserve why a mapped span was rejected. An ambiguous alignment never
+// reaches any of these cases.
+pub(super) enum Projection<'a> {
+    Text(&'a str),
+    Empty,
+    EndGrowth,
+}
+
 pub struct RangeTracker {
     target: u64,
     pub baseline: String,
@@ -194,6 +202,30 @@ impl RangeTracker {
         }
     }
 
+    /// A rejected boundary insertion can still leave a previously confirmed
+    /// correction intact. Never project this longer text into the original range.
+    pub(super) fn appended_after(&self, snapshot: &Snapshot<'_>, confirmed: &str) -> bool {
+        if self.original_bytes.end != self.reference.len() {
+            return false;
+        }
+        let Some(tail) = snapshot
+            .text
+            .strip_prefix(&self.reference[..self.original_bytes.start])
+            .and_then(|s| s.strip_prefix(confirmed))
+        else {
+            return false;
+        };
+        !tail.is_empty()
+            && tail.len() <= confirmed.len()
+            && !tail.contains(['\r', '\n'])
+            && tail.chars().any(char::is_alphanumeric)
+            && snapshot
+                .selection_utf16
+                .as_ref()
+                .is_some_and(|s| s.start == s.end && s.end == snapshot.text.encode_utf16().count())
+            && grapheme_boundary(snapshot.text, snapshot.text.len() - tail.len())
+    }
+
     /// Project the original injection range onto the current field. A sampled
     /// backspace must not shrink the coordinate frame used for the next sample.
     /// At `range.start`, non-punctuation word replacements may grow by up to
@@ -201,10 +233,25 @@ impl RangeTracker {
     /// is only accepted when it consists purely of trailing punctuation, so
     /// sentence continuation after editing the tail remains rejected.
     pub fn slice<'a>(&self, snapshot: &'a Snapshot<'_>) -> Result<&'a str, RangeError> {
+        match self.project(snapshot)? {
+            Projection::Text(text) => Ok(text),
+            Projection::Empty | Projection::EndGrowth => Err(RangeError::Ambiguous),
+        }
+    }
+
+    pub(super) fn project<'a>(
+        &self,
+        snapshot: &'a Snapshot<'_>,
+    ) -> Result<Projection<'a>, RangeError> {
         if snapshot.target != self.target {
             return Err(RangeError::TargetChanged);
         }
-        check_size(snapshot.text)?;
+        // The reference already passed the UTF-16 budget at construction.
+        // Identical idle reads need no second pass over the whole field.
+        let unchanged = snapshot.text == self.reference;
+        if !unchanged {
+            check_size(snapshot.text)?;
+        }
         // Rich-text and web inputs report an emptied field as a line break
         // (e.g. "\n" after a chat app sends and clears its composer), or as
         // a zero-width caret anchor.
@@ -212,8 +259,10 @@ impl RangeTracker {
             return Err(RangeError::FieldCleared);
         }
         // The verified reference is already bounded and grapheme-aligned.
-        if snapshot.text == self.reference {
-            return Ok(&snapshot.text[self.original_bytes.clone()]);
+        if unchanged {
+            return Ok(Projection::Text(
+                &snapshot.text[self.original_bytes.clone()],
+            ));
         }
         let (changes, mapped) =
             diff::track_changes(&self.reference, snapshot.text, self.range.clone()).map_err(
@@ -240,8 +289,11 @@ impl RangeTracker {
             if old.is_empty() && (old.start == self.range.start || old.start == self.range.end) {
                 let inserted =
                     &snapshot.text[offsets[change.after.start]..offsets[change.after.end]];
-                if !(old.start == self.range.end && is_trailing_punctuation(inserted)) {
+                if old.start != self.range.end {
                     return Err(RangeError::Ambiguous);
+                }
+                if !is_trailing_punctuation(inserted) {
+                    return Ok(Projection::EndGrowth);
                 }
             } else if old.end <= self.range.start || old.start >= self.range.end {
                 // Outside the injection; it does not contribute to its edits.
@@ -252,7 +304,7 @@ impl RangeTracker {
                         &snapshot.text[offsets[change.after.start]..offsets[change.after.end]];
                     if old.end == self.range.end {
                         if !allows_end_boundary_growth(old_text, old.len(), new_text) {
-                            return Err(RangeError::Ambiguous);
+                            return Ok(Projection::EndGrowth);
                         }
                     } else if old.start == self.range.start
                         && (delta > MAX_START_BOUNDARY_GROWTH
@@ -275,10 +327,11 @@ impl RangeTracker {
         // Sending can leave surrounding content behind. An empty injection
         // may also be a temporary deletion before retyping. Keep observing
         // without replacing the last confirmed text in either case.
-        if is_blank_text(slice) {
-            return Err(RangeError::Ambiguous);
-        }
-        Ok(slice)
+        Ok(if is_blank_text(slice) {
+            Projection::Empty
+        } else {
+            Projection::Text(slice)
+        })
     }
 }
 

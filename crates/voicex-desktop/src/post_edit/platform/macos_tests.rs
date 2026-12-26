@@ -275,18 +275,21 @@ fn live_macos_session_scenarios() {
     });
     assert_eq!(s.status, Status::Partial);
     assert_eq!(s.substitutions, Some(1));
-    let record = f.saved().unwrap();
-    assert_correction(
-        record,
-        serde_json::to_value(s.reason).unwrap().as_str().unwrap(),
-        false,
-    );
+    if s.reason == Reason::SecureInput {
+        assert!(f.saved().is_none());
+    } else {
+        assert_correction(
+            f.saved().unwrap(),
+            serde_json::to_value(s.reason).unwrap().as_str().unwrap(),
+            false,
+        );
+    }
     let worker = ObserverWorker::start().unwrap();
     assert!(matches!(
         worker.capture(0, f.child.id(), Duration::from_millis(300)),
         Err(ReadError::SecureInput)
     ));
-    println!("tail clipboard insertion: correction preserved on focus loss; password rejected");
+    println!("tail clipboard insertion: checked focus boundary and rejected password access");
 
     f.set("search", "前后", 1);
     f.inject("支座返力", TextInjectionMode::Typing);
@@ -642,7 +645,17 @@ fn live_chromium_composer() {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
-    let record = handle.join().unwrap().unwrap_or_else(|| {
+    let record = handle.join().unwrap();
+    if scenario == "rewrite" {
+        assert!(
+            record.is_none(),
+            "an abrupt new draft must not overwrite history"
+        );
+        assert_eq!(diagnostics::snapshot().reason, Reason::Timeout);
+        diagnostics::set_enabled(false);
+        return;
+    }
+    let record = record.unwrap_or_else(|| {
         panic!(
             "retain the confirmed correction: {:?}",
             diagnostics::snapshot()
@@ -657,11 +670,6 @@ fn live_chromium_composer() {
             );
             assert_eq!(record.end_reason, "field_cleared");
             assert!(!record.complete);
-        }
-        "rewrite" => {
-            assert_eq!(record.edited_text, "和 Codex 一起工作");
-            assert_eq!(record.end_reason, "timeout");
-            assert!(record.complete);
         }
         "shift-enter" => {
             assert_eq!(record.edited_text, original.replace('，', "，\n"));

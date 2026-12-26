@@ -717,7 +717,11 @@ fn observe(
                 continue;
             }
             Err(error) => {
-                let mut done = Completion::cached(observation, generation, EndReason::ReadFailed);
+                let end = match error {
+                    ReadError::TargetChanged => EndReason::TargetChanged,
+                    _ => EndReason::ReadFailed,
+                };
+                let mut done = Completion::cached(observation, generation, end);
                 let (_, reason, code) = error_details(error, true);
                 done.reason = reason;
                 done.code = code;
@@ -767,6 +771,7 @@ fn observe(
                 Reason::FieldCleared => EndReason::FieldCleared,
                 Reason::TargetChanged => EndReason::TargetChanged,
                 Reason::BudgetExceeded => EndReason::BudgetExceeded,
+                Reason::RangeAmbiguous => EndReason::RangeAmbiguous,
                 _ => EndReason::ReadFailed,
             };
             let mut done = Completion::cached(observation, generation, end_reason);
@@ -916,20 +921,14 @@ pub(super) fn record_for(
     evidence: &str,
 ) -> Option<super::records::Record> {
     use chrono::{Duration as WallDuration, SecondsFormat, Utc};
+    // A cached snapshot is useful for diagnostics even if later input or a
+    // draft boundary has revoked its eligibility for history and sync.
+    if !observation.decision(result).accepts() {
+        return None;
+    }
     let original = observation.original_text();
     let confirmed = result.confirmed.as_ref()?;
     let edited = confirmed.text.as_str();
-    if original == edited
-        || matches!(
-            result.reason,
-            EndReason::SessionCancelled
-                | EndReason::Interrupted
-                | EndReason::SettingsDisabled
-                | EndReason::DataCleared
-        )
-    {
-        return None;
-    }
     let at = Utc::now() - WallDuration::from_std(finished.elapsed()).unwrap();
     let last =
         at + WallDuration::from_std(confirmed.read_at.saturating_duration_since(finished)).unwrap();
@@ -1008,6 +1007,7 @@ fn result_reason(result: &ObservationResult) -> Reason {
         EndReason::FieldCleared => Reason::FieldCleared,
         EndReason::TargetChanged => Reason::TargetChanged,
         EndReason::BudgetExceeded => Reason::BudgetExceeded,
+        EndReason::RangeAmbiguous => Reason::RangeAmbiguous,
         EndReason::SessionCancelled => Reason::SessionCancelled,
         _ => Reason::Interrupted,
     }
@@ -1076,7 +1076,7 @@ pub(super) fn report_read_error(attempt: u64, error: ReadError, has_baseline: bo
     diagnostics::publish(attempt, status, reason, code, None);
 }
 
-#[cfg(all(test, target_os = "windows"))]
+#[cfg(test)]
 mod windows_browser;
 
 #[cfg(test)]
@@ -1738,7 +1738,7 @@ mod tests {
     }
 
     #[test]
-    fn undetected_hints_after_sending_do_not_replace_the_confirmed_edit() {
+    fn undetected_hints_make_the_earlier_correction_unsafe_to_save() {
         let _guard = diagnostics::TEST_LOCK.lock().unwrap();
         diagnostics::set_enabled(true);
         let original = "按照你的审核意见，我们又更新了一版补丁，你再来 review 一下。";
@@ -1751,22 +1751,20 @@ mod tests {
                 Step::Undetected(corrected),
                 Step::Undetected("\n今天帮你做些什么？@ 添加上下文，/调用技能与指令"),
             ],
-        )
-        .expect("retain the correction made before sending");
-        assert_eq!(record.edited_text, corrected);
-        assert!(record.stable && !record.complete && record.has_newer_unconfirmed_input);
-        assert_eq!(record.end_reason, "range_ambiguous");
+        );
+        assert!(record.is_none());
+        assert_eq!(diagnostics::snapshot().reason, Reason::RangeAmbiguous);
         diagnostics::set_enabled(false);
     }
 
     #[test]
-    fn whole_rewrites_and_newlines_are_retained_before_the_editor_resets() {
+    fn a_reset_capable_editor_can_confirm_a_newline_but_not_identify_a_whole_rewrite() {
         let _guard = diagnostics::TEST_LOCK.lock().unwrap();
         diagnostics::set_enabled(true);
         let original = "有些 release 版本和 Debug 版本，好像差异挺大的。";
-        for edited in [
-            "和 Codex 一起工作\n",
-            "有些 release 版本和 Debug 版本，\n好像差异挺大的。",
+        for (edited, keep) in [
+            ("和 Codex 一起工作\n", false),
+            ("有些 release 版本和 Debug 版本，\n好像差异挺大的。", true),
         ] {
             let record = scripted_run_for(
                 original,
@@ -1777,8 +1775,12 @@ mod tests {
                     Step::Reset,
                     Step::Text("下一条输入"),
                 ],
-            )
-            .unwrap();
+            );
+            if !keep {
+                assert!(record.is_none());
+                continue;
+            }
+            let record = record.unwrap();
             assert_eq!(record.edited_text, edited);
             assert_eq!(record.end_reason, "field_cleared");
             assert!(record.stable && !record.complete);
@@ -1786,12 +1788,13 @@ mod tests {
         diagnostics::set_enabled(false);
     }
     #[test]
-    fn newer_input_and_clear_retain_only_the_earlier_stable_evidence_as_partial() {
+    fn newer_unconfirmed_input_before_clear_blocks_the_cached_correction() {
         let _guard = diagnostics::TEST_LOCK.lock().unwrap();
         diagnostics::set_enabled(true);
         for newer in [
             Step::Text("支座反"),
             Step::Text("支座返fan"),
+            Step::NoValue,
             Step::Composing,
             Step::WindowChanged,
         ] {
@@ -1802,17 +1805,15 @@ mod tests {
                     Step::TextThenNotify("支座反力"),
                     newer,
                     cleared,
-                ])
-                .unwrap();
-                assert_eq!(record.edited_text, "支座反力");
-                assert!(record.stable && !record.complete && record.has_newer_unconfirmed_input);
-                assert_eq!(record.end_reason, "field_cleared");
+                ]);
+                assert!(record.is_none());
+                assert_eq!(diagnostics::snapshot().reason, Reason::FieldCleared);
             }
         }
         diagnostics::set_enabled(false);
     }
     #[test]
-    fn persistent_ambiguity_preserves_a_stable_correction_as_partial() {
+    fn persistent_ambiguity_is_reported_without_saving_a_stale_version() {
         let _guard = diagnostics::TEST_LOCK.lock().unwrap();
         diagnostics::set_enabled(true);
         for unresolved in [Step::Text("支座反力继续写"), Step::WindowChanged] {
@@ -1822,9 +1823,7 @@ mod tests {
                 Step::TextThenNotify("支座反力"),
             ];
             steps.extend((0..8).map(|_| unresolved));
-            let record = scripted_run(steps).unwrap();
-            assert_eq!(record.edited_text, "支座反力");
-            assert!(record.stable && !record.complete && record.has_newer_unconfirmed_input);
+            assert!(scripted_run(steps).is_none());
             let status = diagnostics::snapshot();
             assert_eq!(status.status, Status::Partial);
             assert_eq!(status.reason, Reason::RangeAmbiguous);
@@ -1861,7 +1860,7 @@ mod tests {
         diagnostics::set_enabled(false);
     }
     #[test]
-    fn unconfirmed_backspace_is_not_saved_and_stable_deletion_stays_partial_during_ime() {
+    fn neither_unconfirmed_backspace_nor_deletion_before_unresolved_ime_is_saved() {
         let _guard = diagnostics::TEST_LOCK.lock().unwrap();
         diagnostics::set_enabled(true);
         assert!(
@@ -1884,10 +1883,8 @@ mod tests {
             Step::Composing,
             Step::Composing,
             Step::Composing,
-        ])
-        .unwrap();
-        assert_eq!(record.edited_text, "支座返");
-        assert!(record.stable && !record.complete && record.has_newer_unconfirmed_input);
+        ]);
+        assert!(record.is_none());
         diagnostics::set_enabled(false);
     }
     #[test]
@@ -1991,6 +1988,30 @@ mod tests {
         diagnostics::set_enabled(false);
     }
     #[test]
+    fn short_whole_replacements_and_sentence_deletions_do_not_create_history_records() {
+        let _guard = diagnostics::TEST_LOCK.lock().unwrap();
+        diagnostics::set_enabled(true);
+        for (original, next) in [
+            ("返利", "反力"),
+            ("要复核。请把报告发给我。", "请把报告发给我。"),
+        ] {
+            assert!(
+                scripted_run_for(
+                    original,
+                    vec![
+                        Step::Text(original),
+                        Step::Text(next),
+                        Step::Text(next),
+                        Step::Reset,
+                    ]
+                )
+                .is_none()
+            );
+        }
+        diagnostics::set_enabled(false);
+    }
+
+    #[test]
     fn record_contains_only_latest_injected_slice_and_keeps_partial_evidence() {
         let at = Instant::now();
         let before = Snapshot {
@@ -2000,15 +2021,15 @@ mod tests {
         };
         let after = Snapshot {
             target: 1,
-            text: "前返利后",
-            selection_utf16: Some(3..3),
+            text: "前支座返力后",
+            selection_utf16: Some(5..5),
         };
-        let tracker = RangeTracker::from_before_after(&before, &after, "返利").unwrap();
+        let tracker = RangeTracker::from_before_after(&before, &after, "支座返力").unwrap();
         let mut observation = Observation::new(1, tracker, at);
         let edited = Snapshot {
             target: 1,
-            text: "前反力后",
-            selection_utf16: Some(3..3),
+            text: "前支座反力后",
+            selection_utf16: Some(5..5),
         };
         observation
             .sample(1, &edited, at + Duration::from_secs(1))
@@ -2046,7 +2067,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             (record.original_text.as_str(), record.edited_text.as_str()),
-            ("返利", "反力")
+            ("支座返力", "支座反力")
         );
         assert_eq!(record.record_id, receipt.record_id.to_string());
         assert_eq!(record.end_reason, "next_injection");

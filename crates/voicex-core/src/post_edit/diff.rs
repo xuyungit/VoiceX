@@ -50,12 +50,16 @@ pub fn track_changes(
     if range.is_empty() || range.end > a.len() {
         return Err(TrackingError::Ambiguous);
     }
-    let (edits, changes) = compute(before, after).map_err(|_| TrackingError::BudgetExceeded)?;
+    // The alignment and the boundary walk use the very same graphemes.
+    if !within_text_budget(before) || !within_text_budget(after) {
+        return Err(TrackingError::BudgetExceeded);
+    }
+    let b: Vec<_> = after.graphemes(true).collect();
+    let (edits, changes) = align(&a, &b).map_err(|_| TrackingError::BudgetExceeded)?;
     let d = edits.insertions + edits.deletions + edits.substitutions;
     if d == 0 {
         return Ok((changes, range));
     }
-    let b: Vec<_> = after.graphemes(true).collect();
     let width = 2 * d + 1;
     let cells = (a.len() + 1)
         .checked_mul(width)
@@ -146,12 +150,23 @@ pub fn within_text_budget(text: &str) -> bool {
 }
 
 pub(super) fn compute(before: &str, after: &str) -> Result<(NetEdits, Vec<Change>), DiffError> {
+    compute_with(before, after, |_, _, _, _| {})
+}
+
+/// Inspect an alignment while the two grapheme buffers are still available.
+pub(super) fn compute_with(
+    before: &str,
+    after: &str,
+    inspect: impl FnOnce(&[&str], &[&str], NetEdits, &[Change]),
+) -> Result<(NetEdits, Vec<Change>), DiffError> {
     if !within_text_budget(before) || !within_text_budget(after) {
         return Err(DiffError::BudgetExceeded);
     }
     let a: Vec<_> = before.graphemes(true).collect();
     let b: Vec<_> = after.graphemes(true).collect();
-    align(&a, &b)
+    let (edits, changes) = align(&a, &b)?;
+    inspect(&a, &b, edits, &changes);
+    Ok((edits, changes))
 }
 
 /// The observer aligns graphemes. The history view uses the same bounded
