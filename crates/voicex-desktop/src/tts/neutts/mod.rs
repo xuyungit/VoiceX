@@ -189,9 +189,15 @@ fn render(
 ) -> Result<(), String> {
     let mut any = false;
     let dual = engine.selection.dual_active();
+    let chinese = dual && engine.selection.language()? == "zh";
     for line in lines(text) {
         let mut caption = Some(line.trim());
-        for part in segments::parts(&line, dual) {
+        let spoken = if chinese {
+            segments::chinese_labels(&line)
+        } else {
+            std::borrow::Cow::Borrowed(line.as_str())
+        };
+        for part in segments::parts(&spoken, dual) {
             if cancel() {
                 return Ok(());
             }
@@ -342,7 +348,7 @@ mod tests {
             let backend = Backend::new(Selection::from_settings(&Default::default()));
             let slot = SessionSlot::default();
             for stop in [false, true] {
-                let mut request = TtsRequest::plain("打开 Settings。\n按 Esc 停止。".into());
+                let mut request = TtsRequest::plain("情况A，打开 Settings。\n按 Esc 停止。".into());
                 request.volume = Some(0.);
                 backend.start(request, slot.claim()).unwrap();
                 let deadline = std::time::Instant::now() + Duration::from_secs(15);
@@ -364,9 +370,9 @@ mod tests {
                 assert_eq!(
                     captions,
                     if stop {
-                        vec!["打开 Settings。"]
+                        vec!["情况A，打开 Settings。"]
                     } else {
-                        vec!["打开 Settings。", "按 Esc 停止。"]
+                        vec!["情况A，打开 Settings。", "按 Esc 停止。"]
                     }
                 );
             }

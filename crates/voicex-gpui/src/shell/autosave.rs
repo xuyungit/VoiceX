@@ -64,14 +64,16 @@ pub(super) fn setup_hint(active: Option<&str>, cx: &App) -> Div {
     let Some(name) = active else {
         return inputs::hint(cx, tr("请完成以下配置后使用。")).pb_2();
     };
-    let (prefix, current) = if crate::i18n::english() {
-        (
-            "Changes apply when setup is complete. ",
-            format!("Still using “{name}”."),
-        )
+    let prefix = if crate::i18n::english() {
+        "Changes apply when setup is complete. "
     } else {
-        ("配置完成后自动生效，", format!("当前仍使用「{name}」。"))
+        "配置完成后自动生效，"
     };
+    active_hint(prefix, name, cx)
+}
+
+pub(super) fn active_hint(prefix: &str, name: &str, cx: &App) -> Div {
+    let current = tr_format!("当前仍使用「{name}」。", "Still using “{name}”.");
     let theme = cx.theme();
     let text = format!("{prefix}{current}");
     let range = prefix.len()..text.len();
@@ -300,7 +302,7 @@ impl Shell {
             Page::Reading => {
                 if let Some(f) = &mut self.speech_form {
                     f.switch_after_save = None;
-                    if f.save.clean() {
+                    if f.save.clean() && f.neu_install.is_none() {
                         self.speech_form = None;
                     }
                 }

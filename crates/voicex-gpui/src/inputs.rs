@@ -816,6 +816,7 @@ impl Edit {
             Self::Asr(_) | Self::ForgetSpeechKey(_) => Write::Form(Page::Recognition, generation),
             Self::Polish(_) => Write::Form(Page::Polish, generation),
             Self::Speech(_) => Write::Form(Page::Reading, generation),
+            Self::NeuTts(_) => Write::Control(Page::Reading),
             Self::Window(ms) => Write::Interval(*ms),
             Self::DeleteCustom(_) => Write::DeleteCustom,
             Self::Theme(_) | Self::Language(_) => Write::Control(Page::General),
@@ -963,6 +964,7 @@ pub enum Action {
     Voices(u64, Engine, Result<Vec<TtsVoice>, String>),
     Timeout(u64),
     Save(Edit),
+    NeuInstallFinished(std::sync::Arc<crate::tts::neutts::Selection>, bool),
     SaveForm(Edit, u64, Option<FormWrites>),
     SaveAudio(bool),
     Reveal(SecretKey, tokio::sync::oneshot::Sender<Option<String>>),
@@ -1307,7 +1309,10 @@ impl Lab {
                 s.inputs.writes.push_back(write);
                 cx.notify();
             });
-            if matches!(write, Write::Control(Page::Reading)) {
+            if matches!(write, Write::Control(Page::Reading))
+                && self.session.stage() == Stage::Idle
+                && self.shell.read(cx).inputs.page == Page::Reading
+            {
                 self.status(tr("正在保存设置"), cx);
             }
         }
@@ -1455,6 +1460,16 @@ impl Lab {
             }
             SaveForm(edit, generation, base) if pane.settings.is_some() => {
                 self.save_input(edit, generation, base, cx)?;
+            }
+            NeuInstallFinished(choice, installed) => {
+                let edit = self
+                    .shell
+                    .update(cx, |s, cx| s.finish_neu_install(choice, installed, cx));
+                if let Some(edit) = edit {
+                    // Downloads can finish during another read. That read owns its
+                    // settings snapshot. Queue the choice for the next request.
+                    self.save_input(edit, 0, None, cx)?;
+                }
             }
             Save(edit)
                 if pane.settings.is_some()

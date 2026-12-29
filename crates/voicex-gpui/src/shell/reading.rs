@@ -58,6 +58,7 @@ pub(crate) struct Form {
     voice_key: String,
     setup: Option<Engine>,
     neu: Option<crate::tts::neutts::Selection>,
+    pub(super) neu_install: Option<std::sync::Arc<crate::tts::neutts::Selection>>,
     neu_manage: bool,
     neu_source: Option<crate::tts::neutts::Source>,
     pub(super) switch_after_save: Option<Edit>,
@@ -160,6 +161,7 @@ impl Form {
             voice_key: read.voice_key.clone(),
             setup,
             neu: None,
+            neu_install: None,
             neu_manage: false,
             neu_source: None,
             switch_after_save: None,
@@ -185,7 +187,8 @@ impl Form {
         form
     }
     pub(super) fn saved(&mut self, read: &Preferences, w: &mut Window, cx: &mut Context<Shell>) {
-        if self.setup.is_some() {
+        // Saving shared prompts does not activate an unfinished local install.
+        if self.setup.is_some_and(|engine| engine != Engine::NeuTts) {
             let switch = self.switch_after_save.take();
             *self = Self::new(read, w, cx);
             self.switch_after_save = switch;
@@ -362,6 +365,8 @@ impl Shell {
         self.switch_or_confirm(Page::Reading, w, cx, move |s, w, cx| {
             let read = &s.inputs.settings.as_ref().unwrap().read;
             let form = s.speech_form.as_mut().unwrap();
+            // A newer choice supersedes a still-running download.
+            form.neu_install = None;
             if let Edit::Provider(engine) = edit {
                 if Some(engine) == read.engine {
                     *form = Form::new(read, w, cx);

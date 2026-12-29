@@ -4,6 +4,7 @@ use crate::asr::model_manager::{ModelStatus, Phase};
 use crate::shell::model_status::{active, bytes, message, model_details, progress};
 use crate::tts::neutts as local;
 use gpui_kit::component::{WindowExt, button::ButtonVariant};
+use std::sync::Arc;
 
 fn language(code: &str) -> &str {
     let (zh, en, _) = crate::shell::voices::language(code);
@@ -60,14 +61,51 @@ fn task(bus: crate::Bus, job: impl Future<Output = Result<(), String>> + Send + 
 }
 
 impl Shell {
-    fn choose_neu(&mut self, cx: &mut Context<Self>, update: impl FnOnce(&mut local::Selection)) {
+    pub(crate) fn finish_neu_install(
+        &mut self,
+        choice: Arc<local::Selection>,
+        installed: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Edit> {
+        let form = self.speech_form.as_mut()?;
+        // Ignore completions from a previous editor, even for identical voices.
+        if !form
+            .neu_install
+            .as_ref()
+            .is_some_and(|pending| Arc::ptr_eq(pending, &choice))
+        {
+            return None;
+        }
+        form.neu_install = None;
+        cx.notify();
+        if !installed || form.switch_after_save.is_some() {
+            return None;
+        }
+        let edit = Edit::NeuTts(Arc::unwrap_or_clone(choice));
+        if form.save.saving() {
+            form.switch_after_save = Some(edit);
+            return None;
+        }
+        if !form.save.clean() {
+            return None;
+        }
+        form.neu = None;
+        Some(edit)
+    }
+
+    fn choose_neu(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        update: impl FnOnce(&mut local::Selection),
+    ) {
         let f = self.speech_form.as_mut().unwrap();
         let saved = &self.inputs.settings.as_ref().unwrap().read.neutts;
         let mut next = f.neu.clone().unwrap_or_else(|| saved.clone());
         update(&mut next);
-        if f.setup.is_none() && local::models().is_ok_and(|m| next.check(m).is_ok()) {
-            f.neu = None;
-            self.speech_change(Edit::NeuTts(next), cx);
+        f.neu_install = None;
+        if local::models().is_ok_and(|m| next.check(m).is_ok()) {
+            self.switch_speech(Edit::NeuTts(next), w, cx);
         } else {
             f.neu = Some(next)
         }
@@ -82,6 +120,11 @@ impl Shell {
     ) -> Div {
         let form = self.speech_form.as_ref().unwrap();
         let chosen = form.neu.as_ref().unwrap_or(&read.neutts);
+        if form.setup.is_some()
+            && let Some(engine) = read.engine
+        {
+            body = body.child(autosave::active_hint("", engine.label(), cx));
+        }
         let inventory = match local::models().and_then(|m| m.cached_status()) {
             Ok(i) => i,
             Err(e) => {
@@ -106,7 +149,7 @@ impl Shell {
                 locked,
                 local::voices().map(preset),
                 chosen.main.clone(),
-                |s, id, _, cx| s.choose_neu(cx, |v| v.main = id),
+                |s, id, w, cx| s.choose_neu(w, cx, |v| v.main = id),
                 cx,
             )),
         );
@@ -126,7 +169,7 @@ impl Shell {
                         .accessibility_label(label)
                         .disabled(locked)
                         .on_change(
-                            cx.listener(|s, _, _, cx| s.choose_neu(cx, |v| v.dual = !v.dual)),
+                            cx.listener(|s, _, w, cx| s.choose_neu(w, cx, |v| v.dual = !v.dual)),
                         ),
                 ),
             );
@@ -136,7 +179,7 @@ impl Shell {
                     locked,
                     local::voices().filter(|(l, _)| *l == "en").map(preset),
                     chosen.english.clone(),
-                    |s, id, _, cx| s.choose_neu(cx, |v| v.english = id),
+                    |s, id, w, cx| s.choose_neu(w, cx, |v| v.english = id),
                     cx,
                 )));
             }
@@ -150,7 +193,7 @@ impl Shell {
             .iter()
             .filter(|m| required.contains(&m.id.as_str()) && !m.installed)
             .collect::<Vec<_>>();
-        let busy = inventory.models.iter().any(active);
+        let busy = form.neu_install.is_some() || inventory.models.iter().any(active);
         let ready = missing.is_empty();
         let plugin_missing = missing.iter().any(|m| m.id == local::RUNTIME);
         let pending = form.setup.is_some() || form.neu.is_some();
@@ -185,6 +228,7 @@ impl Shell {
                 .map(|m| m.download_bytes.saturating_sub(m.downloaded_bytes))
                 .sum::<u64>();
             let ids = required.clone();
+            let choice = chosen.clone();
             let restart = missing
                 .iter()
                 .any(|m| m.error.as_deref() == Some("staged_model_corrupt"));
@@ -196,17 +240,29 @@ impl Shell {
                     .label(format!(
                         "{} · {}",
                         if plugin_missing {
-                            tr("安装插件")
+                            tr("安装并使用")
                         } else {
-                            tr("下载所需文件")
+                            tr("下载并使用")
                         },
                         bytes(size)
                     ))
-                    .on_click(cx.listener(move |s, _, _, _| {
-                        task(s.bus.clone(), local::install(ids.clone(), source, restart))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        let choice = Arc::new(choice.clone());
+                        s.speech_form.as_mut().unwrap().neu_install = Some(choice.clone());
+                        let ids = ids.clone();
+                        let bus = s.bus.clone();
+                        task(bus.clone(), async move {
+                            let result = local::install(ids, source, restart).await;
+                            let _ = bus.try_send(Event::Inputs(Action::NeuInstallFinished(
+                                choice,
+                                result.is_ok(),
+                            )));
+                            result
+                        });
+                        cx.notify();
                     })),
             );
-        } else if ready && pending {
+        } else if ready && pending && !busy {
             let chosen = chosen.clone();
             controls = controls.child(
                 Button::new("neu-use")
@@ -232,8 +288,8 @@ impl Shell {
             )
             .child(controls),
         );
-        if pending {
-            body = body.child(hint(cx, tr("应用前仍沿用当前朗读设置。")));
+        if form.neu_install.is_some() {
+            body = body.child(hint(cx, tr("下载完成后自动切换到所选声线。")));
         }
         if !ready || form.neu_manage {
             body = body.child(hint(cx,tr("引擎来自 PyPI，模型和日语词典来自 Hugging Face 社区副本，声线来自官方 GitHub。文件下载后校验。")));
@@ -454,7 +510,7 @@ mod tests {
             w.click("neu-dual", cx);
             w.render_frame(cx);
             assert!(w.try_find("neu-english").is_none());
-            shell.update(cx, |s, cx| s.choose_neu(cx, |v| v.main = "lena".into()));
+            shell.update(cx, |s, cx| s.choose_neu(w, cx, |v| v.main = "lena".into()));
             w.render_frame(cx);
             assert!(w.try_find("neu-dual").is_none());
             assert!(rx.is_empty());
@@ -462,6 +518,21 @@ mod tests {
                 shell.read(cx).inputs.settings.as_ref().unwrap().read.engine,
                 Some(Engine::Edge)
             );
+            shell.update(cx, |s, cx| {
+                let selection = s.speech_form.as_ref().unwrap().neu.clone().unwrap();
+                let download = Arc::new(selection.clone());
+                // Preloading a language or finishing an interrupted install cannot switch.
+                assert!(s.finish_neu_install(download.clone(), true, cx).is_none());
+                s.speech_form.as_mut().unwrap().neu_install = Some(download.clone());
+                assert!(s.finish_neu_install(download.clone(), false, cx).is_none());
+                // Only the current download may apply, even after leaving the page.
+                let current = Arc::new(selection.clone());
+                s.speech_form.as_mut().unwrap().neu_install = Some(current.clone());
+                s.leave_form(Page::Reading);
+                assert!(s.finish_neu_install(download, true, cx).is_none());
+                assert!(matches!(s.finish_neu_install(current, true, cx),
+                    Some(Edit::NeuTts(saved)) if saved == selection));
+            });
         })
         .unwrap();
     }
