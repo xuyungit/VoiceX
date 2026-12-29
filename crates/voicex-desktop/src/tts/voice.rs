@@ -72,6 +72,7 @@ macro_rules! selected_voice {
             PROVIDER_DEEPSEEK => $($borrow)+ $s.deepseek_tts_voice,
             PROVIDER_AZURE => $($borrow)+ $s.azure_tts_voice,
             PROVIDER_EDGE => $($borrow)+ $s.edge_tts_voice,
+            super::neutts::PROVIDER => $($borrow)+ $s.neutts_voice,
             _ => $($borrow)+ $s.system_tts_voice_id,
         }
     };
@@ -125,6 +126,7 @@ pub fn voice_request(settings: &AppSettings, text: String) -> TtsRequest {
             Some(settings.azure_tts_volume),
             None,
         ),
+        super::neutts::PROVIDER => (None, Some(settings.neutts_volume), None),
         // MiMo and DeepSeek support local playback gain only.
         PROVIDER_DEEPSEEK => (None, Some(settings.deepseek_tts_volume), None),
         PROVIDER_MIMO => (None, Some(settings.mimo_tts_volume), None),

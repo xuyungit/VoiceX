@@ -1,0 +1,211 @@
+{
+  "version": "2.0.1",
+  "url": "https://files.pythonhosted.org/packages/a0/8b/190ba35689ca06a38648db4191c75497f50a3190ad6f1d6e7e1b7c8e40f0/neutts-2.0.1-py3-none-macosx_11_0_arm64.whl",
+  "bytes": 9989854,
+  "runtime": [
+    {
+      "name": "libneutts.dylib.deflate",
+      "bytes": 3120599,
+      "sha256": "9cf04815b542eb1099594206fc88be77174f27bbd49c8c610067a187b211b4a6",
+      "start": 69218,
+      "members": [
+        {
+          "offset": 0,
+          "name": "libneutts.dylib",
+          "bytes": 7761216,
+          "sha256": "fd627b9e128b83179b46cfc10f7a8034b6cce1f478c421cbd4494f4e867286a7"
+        }
+      ]
+    },
+    {
+      "name": "licenses.pack",
+      "bytes": 29981,
+      "sha256": "b6930601b68c03e03f417141b51feb2644129130569efeb526c06f82b8f5e9f1",
+      "start": 15018,
+      "members": [
+        {
+          "offset": 0,
+          "name": "licenses/LICENSE",
+          "bytes": 11078,
+          "sha256": "bd94b97b12bd2f5f70a2d54b51e74a4a9cc057f18684f51492b51f2a8fef2fe9"
+        },
+        {
+          "offset": 4084,
+          "name": "licenses/THIRD_PARTY_NOTICES.md",
+          "bytes": 3296,
+          "sha256": "36d8367e995bb6765c82a1b25e2416bc0fb4e01844de28bcd16c05872dd1a201"
+        },
+        {
+          "offset": 5703,
+          "name": "licenses/runtime/LICENSE",
+          "bytes": 11078,
+          "sha256": "bd94b97b12bd2f5f70a2d54b51e74a4a9cc057f18684f51492b51f2a8fef2fe9"
+        },
+        {
+          "offset": 9795,
+          "name": "licenses/runtime/THIRD_PARTY_NOTICES.md",
+          "bytes": 3034,
+          "sha256": "54e5b23fef77de62f7cf849859b9022f6b21dfce19c6737278ff2c3603150bfb"
+        },
+        {
+          "offset": 10950,
+          "name": "licenses/runtime/licenses/llama.cpp.txt",
+          "bytes": 1078,
+          "sha256": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
+        },
+        {
+          "offset": 11675,
+          "name": "licenses/runtime/licenses/jieba.txt",
+          "bytes": 1075,
+          "sha256": "18ba0984839f85853b29fadaf992f7dba8fd0ca0fbeae34de2b8735222dc7a37"
+        },
+        {
+          "offset": 12406,
+          "name": "licenses/runtime/licenses/sentencepiece.txt",
+          "bytes": 11358,
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "offset": 16451,
+          "name": "licenses/runtime/licenses/pypinyin_dict.txt",
+          "bytes": 1076,
+          "sha256": "239199faa0e3098c6b7fc7c5d4c50d623c44b7c4c0d8990c1a030266aa558f2c"
+        },
+        {
+          "offset": 17190,
+          "name": "licenses/runtime/licenses/arm-optimized-routines.txt",
+          "bytes": 1087,
+          "sha256": "9ad434ffc33ed8457afb93dd7bfe4ef7caeb3d0170c4f405156cde521b07109f"
+        },
+        {
+          "offset": 17922,
+          "name": "licenses/runtime/licenses/openjtalk.txt",
+          "bytes": 2808,
+          "sha256": "14f380a0db8dce139fdcfb731d21e993a31a00b68907515d1c54a5f356241343"
+        },
+        {
+          "offset": 19005,
+          "name": "licenses/runtime/licenses/mecab.txt",
+          "bytes": 4411,
+          "sha256": "05e94c185a3e31f0c658f7011132be952b6d1a4d588b682f92da380e0a290650"
+        },
+        {
+          "offset": 20286,
+          "name": "licenses/runtime/licenses/ggml.txt",
+          "bytes": 1078,
+          "sha256": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
+        },
+        {
+          "offset": 21009,
+          "name": "licenses/runtime/licenses/ICU.txt",
+          "bytes": 27718,
+          "sha256": "e55522d81edc687a341a4411e0776e54ca654e90147f354a90458aaced4116af"
+        },
+        {
+          "offset": 27920,
+          "name": "licenses/runtime/licenses/openjtalk_dic.txt",
+          "bytes": 5865,
+          "sha256": "f4eca42ebd930e2c6e57fca58319d989bebcd1510cb7714b149c50f5425135ea"
+        },
+        {
+          "offset": 29307,
+          "name": "licenses/runtime/licenses/pypinyin.txt",
+          "bytes": 1105,
+          "sha256": "1e6c90014b4912815c296ee64bb6f6280af47e6d4c5d80e86232dfc5defe764c"
+        }
+      ]
+    },
+    {
+      "name": "VOICES.md.deflate",
+      "bytes": 1332,
+      "sha256": "3456846b958faadec4971b3f6d52883e73567ac8395d6d4ad32d1178284931f1",
+      "start": 3554416,
+      "members": [
+        {
+          "offset": 0,
+          "name": "VOICES.md",
+          "bytes": 3309,
+          "sha256": "e3989f74b9292b5dd276514a8e112852c8521d52eb65b6563a4869c01f463c23"
+        }
+      ]
+    },
+    {
+      "name": "voices.json.deflate",
+      "bytes": 1163,
+      "sha256": "57cf49ca8aa8b77d6940902540725e966a256a8e39e17e2bb170378268af4fd6",
+      "start": 4804293,
+      "members": [
+        {
+          "offset": 0,
+          "name": "voices.json",
+          "bytes": 2351,
+          "sha256": "62eedd50ddaa7075f2bdf1476fadd4124ff7d23119b6d6bbfff3d0da442cd448"
+        }
+      ]
+    }
+  ],
+  "words": {
+    "name": "words.pack",
+    "bytes": 1051,
+    "sha256": "33df893c1147d5e3047ad2768b414b1de6c862efe9a48de7c137c6cbdee67e91",
+    "start": 9982245,
+    "members": [
+      {
+        "offset": 0,
+        "name": "korean/acronyms.txt",
+        "bytes": 40,
+        "sha256": "6b31155fc7cf4154190f8391f64dd917f2729164979dfb228982a09b4203ec71"
+      },
+      {
+        "offset": 108,
+        "name": "german/acronyms.txt",
+        "bytes": 208,
+        "sha256": "9d1e2f5bc7c544f5348f96241828e64300cd8ca53f122023d736a7879e025678"
+      },
+      {
+        "offset": 302,
+        "name": "english/acronyms.txt",
+        "bytes": 447,
+        "sha256": "8e4a9a8337bda4ae2a708e32fba44eb5ac858e1200830604634dedad0e613251"
+      },
+      {
+        "offset": 606,
+        "name": "portuguese/acronyms.txt",
+        "bytes": 32,
+        "sha256": "e3c7292c00a8ddc6f11789fceac7a6383c5810e729da96206b1cd1db9a47ba1a"
+      },
+      {
+        "offset": 706,
+        "name": "french/acronyms.txt",
+        "bytes": 26,
+        "sha256": "2da5437f5870ee8d32b98f4af14c9a76a5f4decee87497c16611d4a43a7ba33c"
+      },
+      {
+        "offset": 801,
+        "name": "spanish/acronyms.txt",
+        "bytes": 48,
+        "sha256": "794cea3e618ce1e161112667bd16ba4a1deffaff3eb6f555b2bb46139caf45bc"
+      },
+      {
+        "offset": 914,
+        "name": "base/acronyms.txt",
+        "bytes": 249,
+        "sha256": "9e653d0477290c36e0570901d3f6dbf35f369e06aa551dc23770bb700e154555"
+      }
+    ]
+  },
+  "chinese": {
+    "name": "zh_g2p.bin.deflate",
+    "bytes": 4927812,
+    "sha256": "d4b39172a3f295096eebb54145be08c7cbd10d174a41a07e1844821e6b4a134b",
+    "start": 5054365,
+    "members": [
+      {
+        "offset": 0,
+        "name": "zh_g2p.bin",
+        "bytes": 14364384,
+        "sha256": "07db49a42334a808513a469bdc49d0b710fbabf855e69af0b8482a3f8c2aee30"
+      }
+    ]
+  }
+}

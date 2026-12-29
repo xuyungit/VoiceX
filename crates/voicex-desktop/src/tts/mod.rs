@@ -25,6 +25,7 @@ pub mod mac_say;
 #[cfg(target_os = "macos")]
 pub mod mac_system;
 pub mod mimo;
+pub mod neutts;
 pub mod playback;
 pub mod summary;
 pub mod voice;

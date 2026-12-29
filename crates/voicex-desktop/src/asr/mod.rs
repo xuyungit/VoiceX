@@ -66,7 +66,7 @@ pub mod gemini_live_client;
 pub mod google_client;
 pub mod managed_models;
 pub mod mimo_client;
-mod model_download;
+pub(crate) mod model_download;
 mod model_install;
 pub mod model_manager;
 pub mod model_name;

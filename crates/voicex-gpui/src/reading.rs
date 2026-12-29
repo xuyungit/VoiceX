@@ -46,6 +46,7 @@ impl Started {
 pub enum Engine {
     #[cfg(target_os = "macos")]
     System,
+    NeuTts,
     Edge,
     Volcengine,
     Aliyun,
@@ -63,6 +64,7 @@ impl Engine {
     pub const ALL: &[Self] = &[
         #[cfg(target_os = "macos")]
         Self::System,
+        Self::NeuTts,
         Self::Volcengine,
         Self::Aliyun,
         Self::Mimo,
@@ -74,6 +76,7 @@ impl Engine {
         match self {
             #[cfg(target_os = "macos")]
             Self::System => tr("系统语音"),
+            Self::NeuTts => tr("NeuTTS Mini 1（本地）"),
             Self::Edge => tr("Edge 在线"),
             Self::Volcengine => tr("火山引擎"),
             Self::Aliyun => tr("阿里云百炼（通义千问 TTS）"),
@@ -98,6 +101,7 @@ impl Engine {
         match self {
             #[cfg(target_os = "macos")]
             Self::System => "system",
+            Self::NeuTts => tts::neutts::PROVIDER,
             Self::Edge => PROVIDER_EDGE,
             Self::Volcengine => tts::voice::PROVIDER_VOLCENGINE,
             Self::Aliyun => tts::voice::PROVIDER_ALIYUN,
@@ -112,6 +116,9 @@ impl Engine {
             Self::System if _default_voice => Arc::new(tts::mac_say::MacSayBackend::new()),
             #[cfg(target_os = "macos")]
             Self::System => Arc::new(tts::mac_system::MacSystemBackend::new(MainThread)),
+            Self::NeuTts => Arc::new(tts::neutts::Backend::new(
+                tts::neutts::Selection::from_settings(s),
+            )),
             _ => tts::voice::cloud_backend(self.id(), Some(s)).expect("registered cloud backend"),
         }
     }
@@ -200,7 +207,7 @@ impl SpeechFields {
         s.tts_translate_prompt_template = self.prompts.translate;
         s.tts_preprocess_prompt_template = self.prompts.preprocess;
         let key = match Engine::from_settings(s) {
-            Some(Engine::Edge) => return Ok(()),
+            Some(Engine::Edge | Engine::NeuTts) => return Ok(()),
             #[cfg(target_os = "macos")]
             Some(Engine::System) => return Ok(()),
             Some(Engine::Volcengine) => {
@@ -270,6 +277,7 @@ pub struct Preferences {
     pub summary_unassigned: bool,
     summary: Option<Binding>,
     pub engine: Option<Engine>,
+    pub neutts: tts::neutts::Selection,
     pub catalog_scope: Option<tts::catalog::Scope>,
     pub voice_key: String,
     pub seed: voicex_core::settings::SeedTtsModel,
@@ -303,6 +311,7 @@ impl Preferences {
     pub fn configured(&self, engine: Engine) -> bool {
         match engine {
             Engine::Edge => true,
+            Engine::NeuTts => tts::neutts::models().is_ok_and(|m| self.neutts.check(m).is_ok()),
             #[cfg(target_os = "macos")]
             Engine::System => true,
             Engine::Azure
@@ -348,6 +357,7 @@ impl Preferences {
             summary_unassigned: s.tts_summary_hotkey_config.is_none(),
             summary,
             engine,
+            neutts: tts::neutts::Selection::from_settings(s),
             catalog_scope: tts::catalog::Query::from_settings(s).map(|q| q.scope()),
             region: s.azure_tts_region.clone(),
             seed: s.volc_tts_model,
@@ -509,8 +519,31 @@ pub struct Request {
     jobs: crossbeam_channel::Sender<Job>,
 }
 
+fn select_local_voice(
+    kind: ReadKind,
+    s: &AppSettings,
+    choice: &mut tts::neutts::Selection,
+) -> Result<(), String> {
+    use voicex_core::settings::SummaryLanguage;
+    match kind {
+        ReadKind::Read => Ok(()),
+        ReadKind::Translate => choice.for_target(
+            &s.tts_translate_target_language,
+            translation_voice(s, tts::neutts::PROVIDER),
+        ),
+        ReadKind::Summary => match &s.tts_summary_language {
+            SummaryLanguage::Source => Ok(()),
+            SummaryLanguage::Ui => choice.for_target(
+                &voicex_core::ui_locale::resolve_ui_locale(&s.ui_language),
+                None,
+            ),
+            SummaryLanguage::Fixed(lang) => choice.for_target(lang, None),
+        },
+    }
+}
+
 fn plan_for(kind: ReadKind, settings: &mut AppSettings) -> ReadPlan {
-    if kind == ReadKind::Translate {
+    if kind == ReadKind::Translate && Engine::from_settings(settings) != Some(Engine::NeuTts) {
         tts::voice::apply_translate_voice_override(settings);
     }
     ReadPlan::new(
@@ -575,6 +608,25 @@ impl Request {
         std::thread::spawn(move || {
             let kind = self.progress.kind;
             let result = (|| {
+                if Engine::from_settings(&settings) == Some(Engine::NeuTts) {
+                    let mut choice = tts::neutts::Selection::from_settings(&settings);
+                    let result = select_local_voice(kind, &settings, &mut choice)
+                        .and_then(|_| choice.check(tts::neutts::models()?));
+                    if let Err(e) = result {
+                        let message = match e.as_str() {
+                            "Unsupported NeuTTS target language" => {
+                                tr("NeuTTS 不支持所选目标语言。")
+                            }
+                            "unsupported_platform" | "bundled_engine_missing" => {
+                                tr("当前设备无法加载 NeuTTS 推理库。")
+                            }
+                            _ => tr("请先在朗读设置中下载所需的 NeuTTS 模型和语言包。"),
+                        };
+                        let _ = bus.try_send(Event::Failed(id, message.into()));
+                        return Ok(None);
+                    }
+                    settings.neutts_voice = choice.main;
+                }
                 let plan = plan_for(kind, &mut settings);
                 let engine = Engine::from_settings(&settings).ok_or_else(|| {
                     ReadError::Engine(tts::TtsError::Backend("unsupported provider".into()))
@@ -585,7 +637,13 @@ impl Request {
                 let Some(target) = self.target else {
                     let request = tts::voice::voice_request(
                         &settings,
-                        tr("你好，这是一段语音合成测试。").into(),
+                        if engine == Engine::NeuTts {
+                            tts::neutts::Selection::from_settings(&settings)
+                                .preview()
+                                .into()
+                        } else {
+                            tr("你好，这是一段语音合成测试。").into()
+                        },
                     );
                     if self.token.is_cancelled() {
                         return Err(ReadError::Cancelled);
@@ -593,7 +651,7 @@ impl Request {
                     backend
                         .start(request, self.token.clone())
                         .map_err(ReadError::Engine)?;
-                    return Ok(Started::Preview);
+                    return Ok(Some(Started::Preview));
                 };
                 validate_read_settings(kind, Some(&settings)).map_err(ReadError::Stage)?;
                 plan.run(
@@ -616,9 +674,11 @@ impl Request {
                     |source, text| self.stage(&settings, source, text),
                 )
                 .map(Started::Read)
+                .map(Some)
             })();
             let event = match result {
-                Ok(started) => Event::ReadStarted(id, started),
+                Ok(None) => return,
+                Ok(Some(started)) => Event::ReadStarted(id, started),
                 Err(err) => {
                     let code = err.code();
                     if code == "cancelled" {

@@ -158,6 +158,7 @@ pub fn resolve_tts_provider(
     if let Some(raw) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
         let provider = raw.to_ascii_lowercase();
         return match provider.as_str() {
+            super::neutts::PROVIDER => Err("NeuTTS does not support MP3 export".into()),
             PROVIDER_EDGE | PROVIDER_VOLCENGINE | PROVIDER_ALIYUN | PROVIDER_MIMO
             | PROVIDER_AZURE => Ok(provider),
             PROVIDER_DEEPSEEK => Err(
@@ -177,6 +178,7 @@ pub fn resolve_tts_provider(
 
     let configured = settings.tts_provider_type.trim();
     match configured {
+        super::neutts::PROVIDER => Err("NeuTTS does not support MP3 export".into()),
         PROVIDER_EDGE | PROVIDER_VOLCENGINE | PROVIDER_ALIYUN | PROVIDER_MIMO | PROVIDER_AZURE => {
             Ok(configured.to_string())
         }
@@ -785,15 +787,19 @@ mod tests {
     }
 
     #[test]
-    fn deepseek_mp3_export_reports_unsupported_instead_of_using_edge() {
-        let mut settings = AppSettings::default();
-        settings.tts_provider_type = "deepseek".into();
-        assert!(resolve_tts_provider(&settings, None).is_err());
-        assert!(resolve_tts_provider(&settings, Some("deepseek")).is_err());
-        assert_eq!(
-            resolve_tts_provider(&settings, Some("edge")).unwrap(),
-            "edge"
-        );
+    fn unsupported_mp3_exports_require_explicit_provider_selection() {
+        for provider in ["deepseek", "neutts"] {
+            let settings = AppSettings {
+                tts_provider_type: provider.into(),
+                ..Default::default()
+            };
+            assert!(resolve_tts_provider(&settings, None).is_err());
+            assert!(resolve_tts_provider(&settings, Some(provider)).is_err());
+            assert_eq!(
+                resolve_tts_provider(&settings, Some("edge")).unwrap(),
+                "edge"
+            );
+        }
     }
 
     #[test]

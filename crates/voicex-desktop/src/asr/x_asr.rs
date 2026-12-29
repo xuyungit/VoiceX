@@ -2,15 +2,17 @@
 //! Neither library is linked at build time or loaded on the settings path.
 mod hotwords;
 mod native;
+use super::model_download::{archive_error, copy_verified};
 use super::{
     AsrError, AsrEvent,
     model_manager::{Catalog, Engine, LocalModel, ModelFile, ModelInfo, ModelManager},
 };
+#[cfg(test)]
 use ring::digest;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
-    io::{self, Read, Write},
+    io,
     path::Path,
     sync::{Mutex, OnceLock},
     time::Instant,
@@ -172,53 +174,6 @@ impl LocalModel for Spec {
         let _unload = UNLOAD.lock().unwrap();
         let idle = CACHE.lock().unwrap().take();
         drop(idle);
-    }
-}
-
-// Use the same accelerated SHA-256 during extraction and each cold start.
-// The caller only publishes the temporary file after verification succeeds.
-fn copy_verified(
-    spec: &ModelFile,
-    mut input: impl Read,
-    mut output: impl Write,
-    cancel: &CancellationToken,
-) -> io::Result<()> {
-    let mut hash = digest::Context::new(&digest::SHA256);
-    let mut buffer = vec![0; 256 * 1024];
-    let mut bytes = 0;
-    loop {
-        if cancel.is_cancelled() {
-            return Err(io::Error::other("cancelled"));
-        }
-        let n = input.read(&mut buffer).map_err(archive_error)?;
-        if n == 0 {
-            break;
-        }
-        bytes += n as u64;
-        hash.update(&buffer[..n]);
-        output.write_all(&buffer[..n])?;
-    }
-    if bytes != spec.bytes || hex::encode(hash.finish()) != spec.sha256 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{}: SHA-256 mismatch", spec.name),
-        ));
-    }
-    Ok(())
-}
-
-// tar reports malformed headers as Other, bzip2 reports invalid streams as
-// InvalidInput or UnexpectedEof. Preserve actual filesystem errors.
-fn archive_error(error: io::Error) -> io::Error {
-    if error.raw_os_error().is_none()
-        && matches!(
-            error.kind(),
-            io::ErrorKind::Other | io::ErrorKind::InvalidInput | io::ErrorKind::UnexpectedEof
-        )
-    {
-        io::Error::new(io::ErrorKind::InvalidData, error)
-    } else {
-        error
     }
 }
 
@@ -484,6 +439,7 @@ mod tests {
         let path = dir.path().join("tokens.txt");
         let mut spec = Spec::catalog().models[0].clone();
         spec.files = vec![ModelFile {
+            range: None,
             name: "tokens.txt".into(),
             bytes: 3,
             sha256: hex::encode(digest::digest(&digest::SHA256, b"abc")),
@@ -559,6 +515,7 @@ mod tests {
     #[test]
     fn package_verification_rejects_same_size_changes_and_interrupted_reads() {
         let spec = ModelFile {
+            range: None,
             name: "tokens.txt".into(),
             bytes: 3,
             sha256: hex::encode(digest::digest(&digest::SHA256, b"abc")),

@@ -1,6 +1,6 @@
 use std::future::Future;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// Log target for the subsystem's structured events.
@@ -260,12 +260,7 @@ impl std::fmt::Display for CloudStreamError {
 }
 
 impl CloudStreamError {
-    fn new(
-        detail: String,
-        retryable: bool,
-        audio_emitted: bool,
-        reason: &'static str,
-    ) -> Self {
+    fn new(detail: String, retryable: bool, audio_emitted: bool, reason: &'static str) -> Self {
         Self {
             detail,
             retryable,
@@ -298,12 +293,7 @@ impl CloudStreamError {
 
     pub(crate) fn http(status: reqwest::StatusCode, detail: String) -> Self {
         let retryable = matches!(status.as_u16(), 408 | 425 | 429) || status.is_server_error();
-        Self::new(
-            format!("HTTP {status}: {detail}"),
-            retryable,
-            false,
-            "http",
-        )
+        Self::new(format!("HTTP {status}: {detail}"), retryable, false, "http")
     }
 
     pub(crate) fn response(detail: String, audio_emitted: bool) -> Self {
@@ -397,12 +387,7 @@ where
     Ok(None)
 }
 
-pub(crate) fn log_cloud_retry(
-    backend: &str,
-    retries_done: usize,
-    delay_ms: u64,
-    reason: &str,
-) {
+pub(crate) fn log_cloud_retry(backend: &str, retries_done: usize, delay_ms: u64, reason: &str) {
     log_event(
         "speak_retry",
         &[
@@ -410,7 +395,10 @@ pub(crate) fn log_cloud_retry(
             // `retries_done == 0` follows failed attempt 1, so the request
             // about to be sent is attempt 2 of 3.
             ("attempt", (retries_done + 2).to_string()),
-            ("max_attempts", (CLOUD_RETRY_DELAYS_MS.len() + 1).to_string()),
+            (
+                "max_attempts",
+                (CLOUD_RETRY_DELAYS_MS.len() + 1).to_string(),
+            ),
             ("delay_ms", delay_ms.to_string()),
             ("reason", reason.to_string()),
         ],
@@ -515,6 +503,26 @@ pub trait TtsBackend: Send + Sync {
 /// hard cut remains only for text with no punctuation at all. Nothing is
 /// dropped: the pieces concatenate back to the input.
 pub fn split_for_backend(text: &str, limit: usize) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    if limit == 0 || chars.len() <= limit {
+        return vec![text.to_string()];
+    }
+
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    while chars.len() - start > limit {
+        let window = &chars[start..start + limit];
+        let cut = speech_boundary(&chars, start, limit, false);
+        pieces.push(window[..cut].iter().collect());
+        start += cut;
+    }
+    pieces.push(chars[start..].iter().collect());
+    pieces
+}
+
+/// Both fixed-size requests and NeuTTS's duration budget use the same
+/// sentence and clause boundaries, including the rules for inline numbers.
+fn speech_boundary(chars: &[char], start: usize, limit: usize, prefer_word: bool) -> usize {
     /// How far back to look for a boundary. Everything here counts
     /// characters, never bytes — a byte-based window silently shrinks to a
     /// third of its intended size on Chinese text.
@@ -538,33 +546,24 @@ pub fn split_for_backend(text: &str, limit: usize) -> Vec<String> {
                 .is_some_and(|next| next.is_ascii_alphanumeric())
     }
 
-    let chars: Vec<char> = text.chars().collect();
-    if limit == 0 || chars.len() <= limit {
-        return vec![text.to_string()];
-    }
-
-    let mut pieces = Vec::new();
-    let mut start = 0;
-    while chars.len() - start > limit {
-        let window = &chars[start..start + limit];
-        // A fixed window, not a proportion of the limit: at 5000 characters a
-        // proportional one would happily push hundreds into the next piece
-        // just to land on a full stop.
-        let lookback = limit.saturating_sub(SENTENCE_LOOKBACK);
-        // Indexed through `chars`, not `window`: whether a character ends a
-        // token can depend on the one just past the window's edge.
-        let last_boundary = |is_boundary: fn(char) -> bool| {
-            (start + lookback..start + limit)
-                .rev()
-                .find(|&index| is_boundary(chars[index]) && !inside_token(&chars, index))
-        };
-        let cut = last_boundary(is_sentence_end)
-            .or_else(|| last_boundary(is_clause_end))
-            .map(|index| index - start + 1)
-            .unwrap_or(limit);
-        pieces.push(window[..cut].iter().collect());
-        start += cut;
-    }
-    pieces.push(chars[start..].iter().collect());
-    pieces
+    // A fixed window, not a proportion of the limit: at 5000 characters a
+    // proportional one would happily push hundreds into the next piece
+    // just to land on a full stop.
+    let lookback = limit.saturating_sub(SENTENCE_LOOKBACK);
+    // Indexed through `chars`, not `window`: whether a character ends a
+    // token can depend on the one just past the window's edge.
+    let last_boundary = |is_boundary: fn(char) -> bool| {
+        (start + lookback..start + limit)
+            .rev()
+            .find(|&index| is_boundary(chars[index]) && !inside_token(&chars, index))
+    };
+    last_boundary(is_sentence_end)
+        .or_else(|| last_boundary(is_clause_end))
+        .or_else(|| {
+            prefer_word
+                .then(|| last_boundary(char::is_whitespace))
+                .flatten()
+        })
+        .map(|index| index - start + 1)
+        .unwrap_or(limit)
 }

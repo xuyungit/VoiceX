@@ -133,6 +133,7 @@ enum Event {
     Provider(Box<polish::Request>),
     AsrSample(asr::Sample),
     Models(asr::local::Update),
+    NeuTtsChanged(Option<String>),
     View(shell::View),
     Delete(String),
     Copy(String),
@@ -1081,6 +1082,13 @@ impl Lab {
             {
                 self.publish(seq, row, result, cx)?;
             }
+            Event::NeuTtsChanged(error) => {
+                if let Some(error) = error {
+                    self.status(error, cx);
+                }
+                self.shell.update(cx, |_, cx| cx.notify());
+                self.main.update(cx, |_, w, _| w.refresh())?;
+            }
             Event::Models(update) => self.main.update(cx, |_, w, cx| {
                 self.shell.update(cx, |s, cx| {
                     s.models_updated(update, cx);
@@ -1872,6 +1880,17 @@ fn main() -> anyhow::Result<()> {
                     })
                 });
                 if interactive {
+                    let events = bus.clone();
+                    let models = storage::private_dir(&root, "models")?.join("neutts");
+                    tts::neutts::register(tts::neutts::Models::with_events(
+                        models.clone(),
+                        models,
+                        updates::GATE.clone(),
+                        None,
+                        move |_| {
+                            let _ = events.try_send(Event::NeuTtsChanged(None));
+                        },
+                    )).map_err(anyhow::Error::msg)?;
                     asr::local::init(&root, resources.clone(), bus.clone())
                         .map_err(anyhow::Error::msg)?;
                 }

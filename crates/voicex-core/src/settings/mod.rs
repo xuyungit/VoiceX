@@ -337,7 +337,7 @@ pub struct AppSettings {
     // between them, and the split removes the "is this shared or specific?"
     // question entirely for every provider added later.
     pub tts_enabled: bool,
-    pub tts_provider_type: String, // "system" | "volcengine" | "aliyun" | "mimo" | "azure" | "edge"
+    pub tts_provider_type: String, // "system" | "volcengine" | "aliyun" | "mimo" | "azure" | "edge" | "neutts"
     /// `None` means the built-in default binding (Option+Command+R on macOS,
     /// Ctrl+Alt+Win+R on Windows).
     pub tts_hotkey_config: Option<String>,
@@ -386,6 +386,12 @@ pub struct AppSettings {
     pub tts_preprocess_prompt_template: String,
     /// Show captions during reading.
     pub tts_captions_enabled: bool,
+
+    // TTS Provider: local NeuTTS
+    pub neutts_voice: String,
+    pub neutts_english_voice: String,
+    pub neutts_dual: bool,
+    pub neutts_volume: f32,
 
     // TTS Provider: macOS system voice
     /// Voice identifier; empty means "whatever the engine picks".
@@ -735,6 +741,10 @@ impl Default for AppSettings {
             tts_preprocess_prompt_template: DEFAULT_PROMPTS["ttsPreprocess"]["zh"].to_string(),
             tts_captions_enabled: true,
 
+            neutts_voice: "mei".into(),
+            neutts_english_voice: "amelia".into(),
+            neutts_dual: true,
+            neutts_volume: 1.0,
             system_tts_voice_id: String::new(),
             // 0.5 is AVSpeechUtteranceDefaultSpeechRate, i.e. the 1x mark.
             system_tts_rate: 0.5,

@@ -1,0 +1,401 @@
+{
+  "engine": {
+    "version": "2.0.1"
+  },
+  "models": [
+    {
+      "id": "runtime",
+      "label": "NeuTTS",
+      "url": "https://huggingface.co/JRufer/neutts-mini-1/resolve/1d5e0b2f0a472761d0b1b4727b63cde357b13bd0/",
+      "files": [
+        {
+          "name": "THIRD_PARTY_NOTICES.md",
+          "bytes": 2407,
+          "sha256": "2de9fcd01bab616fcd49dd545659d0e69a95f0823d5e7b6d6376a074983fc32c"
+        }
+      ],
+      "revision": "2.0.1"
+    },
+    {
+      "id": "mini-1",
+      "label": "NeuTTS Mini 1",
+      "url": "https://huggingface.co/JRufer/neutts-mini-1/resolve/1d5e0b2f0a472761d0b1b4727b63cde357b13bd0/",
+      "files": [
+        {
+          "name": "neutts-backbone-q8_0.gguf",
+          "bytes": 54083840,
+          "sha256": "03385d49ed39ff33cb560cb996b4d687c2bd504d9f9cc4bc1e829ee6deb7c119"
+        },
+        {
+          "name": "neutts-decoder-q8_0.gguf",
+          "bytes": 24452704,
+          "sha256": "3d08dd4dc9ba827b15aa14dc6e3f84bf5fee78d72f4e70ceb204090025bdc72d"
+        }
+      ],
+      "revision": "7793cc6e7684a922"
+    },
+    {
+      "id": "ja-dict",
+      "label": "Open JTalk",
+      "url": "https://huggingface.co/lunahr/neutts-mini-1-ungated/resolve/43e256bfa43f1f6d8e00427f716670acbc729819/",
+      "files": [
+        {
+          "name": "japanese/COPYING",
+          "bytes": 5865,
+          "sha256": "f4eca42ebd930e2c6e57fca58319d989bebcd1510cb7714b149c50f5425135ea"
+        },
+        {
+          "name": "japanese/char.bin",
+          "bytes": 262496,
+          "sha256": "888ee94c5a8a7a26d24ab3f1b7155441351954fd51ea06b4a2f78bd742492b2f"
+        },
+        {
+          "name": "japanese/left-id.def",
+          "bytes": 77672,
+          "sha256": "db1adac8a7f9e5854cd82ea044c85115249206c8181b9d88cf92ae2ee5e87b84"
+        },
+        {
+          "name": "japanese/matrix.bin",
+          "bytes": 3792262,
+          "sha256": "62fd16b4f64c851d5dc352ef0d5740c5fc83ddc7c203b2b0b1fc5271969a14ce"
+        },
+        {
+          "name": "japanese/pos-id.def",
+          "bytes": 1923,
+          "sha256": "3460aa742053085af47cdfc889a1e0e6f557e89b406e501ba81c9ccc286de0c7"
+        },
+        {
+          "name": "japanese/rewrite.def",
+          "bytes": 7457,
+          "sha256": "7f7c8dfbfe24092e8a149a9b6e0a3a7f1c2cf37d6c3dc29d1cccc6c004da9c1c"
+        },
+        {
+          "name": "japanese/right-id.def",
+          "bytes": 77672,
+          "sha256": "db1adac8a7f9e5854cd82ea044c85115249206c8181b9d88cf92ae2ee5e87b84"
+        },
+        {
+          "name": "japanese/sys.dic",
+          "bytes": 103073776,
+          "sha256": "ca57d9029691a70a5dfb99afc2844180256161d7130da65b1a867510e129b9a6"
+        },
+        {
+          "name": "japanese/unk.dic",
+          "bytes": 5690,
+          "sha256": "ce97851ecda075914fa3ffe7294a1ab34ee4f6d56ba6bf9197d74143b5dffbfe"
+        }
+      ],
+      "revision": "9d39af251ab8df2f"
+    },
+    {
+      "id": "zh",
+      "label": "Mei / Wei / Hao",
+      "url": "https://raw.githubusercontent.com/neuphonic/neutts/508ae30ef672c0c523365d1671fbbd29851ada4d/neutts/voices/",
+      "voices": [
+        {
+          "id": "mei",
+          "name": "Mei",
+          "female": true
+        },
+        {
+          "id": "wei",
+          "name": "Wei",
+          "female": false
+        },
+        {
+          "id": "hao",
+          "name": "Hao",
+          "female": false
+        }
+      ],
+      "files": [
+        {
+          "name": "mei.mtv",
+          "bytes": 92596,
+          "sha256": "e590e90b3300548838bf66dbe6608e39f7bdaa089818bafce715e20631640819"
+        },
+        {
+          "name": "wei.mtv",
+          "bytes": 88508,
+          "sha256": "cc5b07399c4ed3b24f3c9be91e3d8d4f5c045bae2b9ea690cff7417f5181c1f8"
+        },
+        {
+          "name": "hao.mtv",
+          "bytes": 98748,
+          "sha256": "e1fb0ef28716c666ef4045e305dd881201281306b2199ef347f812a3a5d45b00"
+        }
+      ],
+      "revision": "9f2abd16c24ade53"
+    },
+    {
+      "id": "en",
+      "label": "Amelia / Oscar",
+      "url": "https://raw.githubusercontent.com/neuphonic/neutts/508ae30ef672c0c523365d1671fbbd29851ada4d/neutts/voices/",
+      "voices": [
+        {
+          "id": "amelia",
+          "name": "Amelia",
+          "female": true
+        },
+        {
+          "id": "oscar",
+          "name": "Oscar",
+          "female": false
+        }
+      ],
+      "files": [
+        {
+          "name": "amelia.mtv",
+          "bytes": 88376,
+          "sha256": "70269ae8443989c559e65ff56c9d2e30bc9dd5f64bd411f4cc375f782011a48e"
+        },
+        {
+          "name": "oscar.mtv",
+          "bytes": 92468,
+          "sha256": "f6f6fb0b23b112ea6f15754173840f7dfae21c7cbd416ca0c99349084175caf8"
+        }
+      ],
+      "revision": "c3e9e76914cde853"
+    },
+    {
+      "id": "ja",
+      "label": "Haruka / Kenji",
+      "url": "https://raw.githubusercontent.com/neuphonic/neutts/508ae30ef672c0c523365d1671fbbd29851ada4d/neutts/voices/",
+      "voices": [
+        {
+          "id": "haruka",
+          "name": "Haruka",
+          "female": true
+        },
+        {
+          "id": "kenji",
+          "name": "Kenji",
+          "female": false
+        }
+      ],
+      "files": [
+        {
+          "name": "haruka.mtv",
+          "bytes": 96592,
+          "sha256": "a36b4389780693d10860b75aa97248b5e6412c4f551c194b96542c496ab1165d"
+        },
+        {
+          "name": "kenji.mtv",
+          "bytes": 86376,
+          "sha256": "214093dcd5fb4c2ad5f5c0b0806410ca0fcfb7247b399f872486d63f77ef66da"
+        }
+      ],
+      "revision": "7ac44a2f6faf2261"
+    },
+    {
+      "id": "ko",
+      "label": "Minji / Junho",
+      "url": "https://raw.githubusercontent.com/neuphonic/neutts/508ae30ef672c0c523365d1671fbbd29851ada4d/neutts/voices/",
+      "voices": [
+        {
+          "id": "minji",
+          "name": "Minji",
+          "female": true
+        },
+        {
+          "id": "junho",
+          "name": "Junho",
+          "female": false
+        }
+      ],
+      "files": [
+        {
+          "name": "minji.mtv",
+          "bytes": 90376,
+          "sha256": "1a80ca5b32a7c29dd18b892be07ab21c6abacbcdab50291b67402de67fdfa1b7"
+        },
+        {
+          "name": "junho.mtv",
+          "bytes": 92480,
+          "sha256": "23be50ea64bec5ad09e2f0cd9858e066af330e5c39a239657ec90d8d927cbcdf"
+        }
+      ],
+      "revision": "a8f7cd58d4aab0eb"
+    },
+    {
+      "id": "de",
+      "label": "Lena / Jonas / Felix",
+      "url": "https://raw.githubusercontent.com/neuphonic/neutts/508ae30ef672c0c523365d1671fbbd29851ada4d/neutts/voices/",
+      "voices": [
+        {
+          "id": "lena",
+          "name": "Lena",
+          "female": true
+        },
+        {
+          "id": "jonas",
+          "name": "Jonas",
+          "female": false
+        },
+        {
+          "id": "felix",
+          "name": "Felix",
+          "female": false
+        }
+      ],
+      "files": [
+        {
+          "name": "lena.mtv",
+          "bytes": 90368,
+          "sha256": "c87c646086f377028a60ca9fac779ec1f45180f9f8c6570dd107aa53677efb63"
+        },
+        {
+          "name": "jonas.mtv",
+          "bytes": 82200,
+          "sha256": "d786538fcb55b40fbfd677c56332b15f49d9d0dd5dc8e7e1f081404aa1c9d0c2"
+        },
+        {
+          "name": "felix.mtv",
+          "bytes": 98676,
+          "sha256": "64078d0931cd094d8229a648c4ccd99ea7583be0896b3f19262d1d02951a7774"
+        }
+      ],
+      "revision": "d050aff657c14fe9"
+    },
+    {
+      "id": "fr",
+      "label": "Camille / Chloe / Louis",
+      "url": "https://raw.githubusercontent.com/neuphonic/neutts/508ae30ef672c0c523365d1671fbbd29851ada4d/neutts/voices/",
+      "voices": [
+        {
+          "id": "camille",
+          "name": "Camille",
+          "female": true
+        },
+        {
+          "id": "chloe",
+          "name": "Chloe",
+          "female": true
+        },
+        {
+          "id": "louis",
+          "name": "Louis",
+          "female": false
+        }
+      ],
+      "files": [
+        {
+          "name": "camille.mtv",
+          "bytes": 80180,
+          "sha256": "40803ece455a4b124c60212cee381cecb121b52a790bd5ebd4b898ee49b962a0"
+        },
+        {
+          "name": "chloe.mtv",
+          "bytes": 100728,
+          "sha256": "773a9f8a53bd5b15f05b5cf8a9174680fad15da412e91d966407170d2c64e81e"
+        },
+        {
+          "name": "louis.mtv",
+          "bytes": 80144,
+          "sha256": "695f293111e0cb258c0b1f9384f84c8825c9d9c255ea140c8da04462710a25bf"
+        }
+      ],
+      "revision": "942e3c0a76bfeebc"
+    },
+    {
+      "id": "es",
+      "label": "Lucia / Carmen / Diego",
+      "url": "https://raw.githubusercontent.com/neuphonic/neutts/508ae30ef672c0c523365d1671fbbd29851ada4d/neutts/voices/",
+      "voices": [
+        {
+          "id": "lucia",
+          "name": "Lucia",
+          "female": true
+        },
+        {
+          "id": "carmen",
+          "name": "Carmen",
+          "female": true
+        },
+        {
+          "id": "diego",
+          "name": "Diego",
+          "female": false
+        }
+      ],
+      "files": [
+        {
+          "name": "lucia.mtv",
+          "bytes": 86332,
+          "sha256": "c759faa7ace5abb98a3515ae18ddc2c0e1ef577b64693d82bb0ececfc2e3e129"
+        },
+        {
+          "name": "carmen.mtv",
+          "bytes": 88340,
+          "sha256": "33d1f50b282d02a32c75ed0f269df4ffae19fae495d5062405f107a1d9d77d9b"
+        },
+        {
+          "name": "diego.mtv",
+          "bytes": 98628,
+          "sha256": "a7a21f1b701bf58f64be5e255e4989492dc5a565354b8f2852b33f18c24ef494"
+        }
+      ],
+      "revision": "763b473ce512384a"
+    },
+    {
+      "id": "pt",
+      "label": "Beatriz / Rafael",
+      "url": "https://raw.githubusercontent.com/neuphonic/neutts/508ae30ef672c0c523365d1671fbbd29851ada4d/neutts/voices/",
+      "voices": [
+        {
+          "id": "beatriz",
+          "name": "Beatriz",
+          "female": true
+        },
+        {
+          "id": "rafael",
+          "name": "Rafael",
+          "female": false
+        }
+      ],
+      "files": [
+        {
+          "name": "beatriz.mtv",
+          "bytes": 96608,
+          "sha256": "560daf483fb51deecb26e532e0962a18ab7cab00e803fc7bd4bc0d24bd4a307a"
+        },
+        {
+          "name": "rafael.mtv",
+          "bytes": 80120,
+          "sha256": "03527b14499caf0c7a2a5f3860605670b00c55a6ffc57b33d8220534bb60ee31"
+        }
+      ],
+      "revision": "43680da7a97bb9d9"
+    },
+    {
+      "id": "it",
+      "label": "Giulia / Marco",
+      "url": "https://raw.githubusercontent.com/neuphonic/neutts/508ae30ef672c0c523365d1671fbbd29851ada4d/neutts/voices/",
+      "voices": [
+        {
+          "id": "giulia",
+          "name": "Giulia",
+          "female": true
+        },
+        {
+          "id": "marco",
+          "name": "Marco",
+          "female": false
+        }
+      ],
+      "files": [
+        {
+          "name": "giulia.mtv",
+          "bytes": 94520,
+          "sha256": "997a2f16a32c73a2d1cc2d9454d27bf46f06d3ffbbf8bd81b003fe9660e5e3c8"
+        },
+        {
+          "name": "marco.mtv",
+          "bytes": 80156,
+          "sha256": "927665239022a9b0ddbbdee350cc7f8c8bb981d4d1bad88ccf487658cfb69254"
+        }
+      ],
+      "revision": "165407e1cb96ea42"
+    }
+  ]
+}

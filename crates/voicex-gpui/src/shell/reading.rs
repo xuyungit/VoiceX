@@ -1,3 +1,4 @@
+mod neutts;
 use super::inputs::{group, hint, line, panel, section, setting};
 use super::*;
 use crate::i18n::tr;
@@ -56,6 +57,9 @@ pub(crate) struct Form {
     prompts: Prompts<Entity<TextareaState>>,
     voice_key: String,
     setup: Option<Engine>,
+    neu: Option<crate::tts::neutts::Selection>,
+    neu_manage: bool,
+    neu_source: Option<crate::tts::neutts::Source>,
     pub(super) switch_after_save: Option<Edit>,
     instruction: Option<Entity<InputState>>,
     region: Option<Entity<InputState>>,
@@ -155,6 +159,9 @@ impl Form {
             advanced: false,
             voice_key: read.voice_key.clone(),
             setup,
+            neu: None,
+            neu_manage: false,
+            neu_source: None,
             switch_after_save: None,
             instruction,
             custom,
@@ -194,7 +201,7 @@ impl Form {
             .chain(self.custom.iter().flatten())
     }
     pub(super) fn incomplete(&self, cx: &App) -> bool {
-        self.setup.is_some()
+        self.setup.is_some_and(|e| e != Engine::NeuTts)
             && (!self.key.filled(cx)
                 || self
                     .region
@@ -204,7 +211,7 @@ impl Form {
     pub(super) fn change(&self, cx: &App) -> crate::reading::SpeechFields {
         let value = |i: &Entity<InputState>| i.read(cx).value().trim().to_owned();
         crate::reading::SpeechFields {
-            setup: self.setup,
+            setup: self.setup.filter(|e| *e != Engine::NeuTts),
             prompts: Prompts {
                 summary: self.prompts.summary.read(cx).value().to_string(),
                 translate: self.prompts.translate.read(cx).value().to_string(),
@@ -365,7 +372,7 @@ impl Shell {
                     return;
                 }
             }
-            if !form.save.clean() || form.setup.is_some() {
+            if !form.save.clean() || form.setup.is_some() || form.neu.is_some() {
                 *form = Form::new(read, w, cx);
             }
             let _ = s.bus.try_send(Event::Inputs(Action::Save(edit.clone())));
@@ -717,6 +724,7 @@ impl Shell {
             .child(engines),
         );
         if let Some(engine) = selected
+            && engine != Engine::NeuTts
             && !read.configured(engine)
             && !form.save.saving()
         {
@@ -787,83 +795,88 @@ impl Shell {
         } else {
             body = body.child(hint(cx, tr("请选择朗读引擎")));
         }
+        if selected == Some(Engine::NeuTts) {
+            body = self.neutts_controls(body, read, locked, cx);
+        }
         // Pickers and preview operate on the persisted voice catalogue only.
         if let Some(engine) = read.engine.filter(|_| form.setup.is_none()) {
-            let edge = engine == Engine::Edge;
-            let account_voices =
-                engine == Engine::Aliyun && aliyun::supports_custom_voices(&read.aliyun);
-            let missing_key =
-                (account_voices || engine == Engine::Azure) && read.catalog_scope.is_none();
-            if matches!(engine, Engine::Edge | Engine::Azure)
-                && let Some(pickers) = pickers
-            {
-                body = body.child(
-                    setting(
-                        cx,
-                        tr("音色语言"),
-                        tr("只筛选普通朗读可选的音色，不会改变当前音色或翻译目标。"),
-                        true,
-                    )
-                    .child(pickers.language(locked || waiting, cx)),
-                );
-            }
-            let refresh = Button::new("refresh-voices")
-                .icon(gpui_kit::component::IconName::RefreshCw)
-                .small()
-                .ghost()
-                .disabled(locked || pane.loading.is_some())
-                .tooltip(if missing_key {
-                    tr("保存密钥后可查询在线音色。")
-                } else {
-                    tr("刷新音色列表")
-                })
-                .on_click(cx.listener(|s, _, _, _| {
-                    let _ = s.bus.try_send(Event::Inputs(Action::RefreshVoices));
-                }));
-            body = body
-                .child(
-                    setting(
-                        cx,
-                        tr("音色"),
-                        if account_voices {
-                            tr("保存密钥后可选择当前模型的专属音色，也可以手填 ID。")
-                        } else {
-                            tr("可以按语言、名称或 ID 搜索。更换音色后在下一次朗读时生效。")
-                        },
-                        true,
-                    )
-                    .child(voice(false).child(refresh)),
-                )
-                .when(waiting, |d| d.child(hint(cx, tr("正在加载音色列表…"))))
-                .when(
-                    account_voices
-                        && read.aliyun == aliyun::MODEL_COSYVOICE_V35
-                        && pane.loading.is_none()
-                        && pane.voice_error.is_none()
-                        && pane.voices.as_ref().is_some_and(Vec::is_empty),
-                    |d| {
-                        d.child(hint(
+            if engine != Engine::NeuTts {
+                let edge = engine == Engine::Edge;
+                let account_voices =
+                    engine == Engine::Aliyun && aliyun::supports_custom_voices(&read.aliyun);
+                let missing_key =
+                    (account_voices || engine == Engine::Azure) && read.catalog_scope.is_none();
+                if matches!(engine, Engine::Edge | Engine::Azure)
+                    && let Some(pickers) = pickers
+                {
+                    body = body.child(
+                        setting(
                             cx,
-                            if missing_key {
-                                tr("保存密钥后可查询在线音色。")
+                            tr("音色语言"),
+                            tr("只筛选普通朗读可选的音色，不会改变当前音色或翻译目标。"),
+                            true,
+                        )
+                        .child(pickers.language(locked || waiting, cx)),
+                    );
+                }
+                let refresh = Button::new("refresh-voices")
+                    .icon(gpui_kit::component::IconName::RefreshCw)
+                    .small()
+                    .ghost()
+                    .disabled(locked || pane.loading.is_some())
+                    .tooltip(if missing_key {
+                        tr("保存密钥后可查询在线音色。")
+                    } else {
+                        tr("刷新音色列表")
+                    })
+                    .on_click(cx.listener(|s, _, _, _| {
+                        let _ = s.bus.try_send(Event::Inputs(Action::RefreshVoices));
+                    }));
+                body = body
+                    .child(
+                        setting(
+                            cx,
+                            tr("音色"),
+                            if account_voices {
+                                tr("保存密钥后可选择当前模型的专属音色，也可以手填 ID。")
                             } else {
-                                tr("当前模型没有可用的专属音色，可点 ID 手动填写。")
+                                tr("可以按语言、名称或 ID 搜索。更换音色后在下一次朗读时生效。")
                             },
-                        ))
-                    },
-                )
-                .when_some(pane.voice_error.as_ref(), |d, msg| {
-                    d.child(hint(cx, msg.clone()).text_color(cx.theme().danger))
-                })
-                .when(edge, |d| {
-                    d.child(
+                            true,
+                        )
+                        .child(voice(false).child(refresh)),
+                    )
+                    .when(waiting, |d| d.child(hint(cx, tr("正在加载音色列表…"))))
+                    .when(
+                        account_voices
+                            && read.aliyun == aliyun::MODEL_COSYVOICE_V35
+                            && pane.loading.is_none()
+                            && pane.voice_error.is_none()
+                            && pane.voices.as_ref().is_some_and(Vec::is_empty),
+                        |d| {
+                            d.child(hint(
+                                cx,
+                                if missing_key {
+                                    tr("保存密钥后可查询在线音色。")
+                                } else {
+                                    tr("当前模型没有可用的专属音色，可点 ID 手动填写。")
+                                },
+                            ))
+                        },
+                    )
+                    .when_some(pane.voice_error.as_ref(), |d, msg| {
+                        d.child(hint(cx, msg.clone()).text_color(cx.theme().danger))
+                    })
+                    .when(edge, |d| {
+                        d.child(
                     hint(
                         cx,
                         tr("Edge 会将朗读文本发送给微软。开启无选区朗读时，文本也可能来自剪贴板。"),
                     )
                     .pb_2(),
                 )
-                });
+                    });
+            }
             if let Some(rate) = plan.request.rate {
                 body = body.child(self.speech_value(
                     "rate",
@@ -943,7 +956,11 @@ impl Shell {
                     self.button("read-preview", tr("试听"), || {
                         Event::Inputs(Action::PreviewVoice)
                     })
-                    .disabled(locked)
+                    .disabled(
+                        locked
+                            || (engine == Engine::NeuTts
+                                && (form.neu.is_some() || !read.configured(engine))),
+                    )
                 }),
             );
             body = body.when(say, |d| {
@@ -1161,6 +1178,9 @@ impl Shell {
                 )),
             )
             .when(form.setup.is_none(), |d| {
+                if read.engine == Some(Engine::NeuTts) {
+                    return neutts::translation(d, read, locked, cx);
+                }
                 d.child(
                     setting(
                         cx,

@@ -30,6 +30,16 @@ pub struct ModelFile {
     pub name: String,
     pub bytes: u64,
     pub sha256: String,
+    /// Optional location of these bytes within an immutable remote archive.
+    #[serde(skip)]
+    pub range: Option<FileRange>,
+}
+
+#[derive(Clone)]
+pub struct FileRange {
+    pub url: String,
+    pub start: u64,
+    pub total: u64,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -118,7 +128,7 @@ pub(super) struct Service<M: LocalModel> {
     pub inner: Mutex<ModelState<M::Source>>,
 }
 
-pub(super) struct LeaseGuard<M: LocalModel> {
+pub(crate) struct LeaseGuard<M: LocalModel> {
     manager: ModelManager<M>,
     id: &'static str,
 }
@@ -138,7 +148,7 @@ impl<M: LocalModel> Drop for LeaseGuard<M> {
 }
 
 impl<M: LocalModel> LeaseGuard<M> {
-    pub(super) fn mark_corrupt(&self) -> Result<(), String> {
+    pub(crate) fn mark_corrupt(&self) -> Result<(), String> {
         // The lease prevents replacement/removal until Drop refreshes status.
         self.manager
             .installation(ModelManager::<M>::model(self.id)?)
@@ -157,7 +167,7 @@ impl<M: LocalModel> ModelManager<M> {
             .to_owned()
     }
 
-    pub(super) fn model(id: &str) -> Result<&'static M, String> {
+    pub(crate) fn model(id: &str) -> Result<&'static M, String> {
         M::catalog()
             .models
             .iter()
@@ -258,7 +268,7 @@ impl<M: LocalModel> ModelManager<M> {
         Ok(())
     }
 
-    pub(super) fn checked_engine(&self) -> Result<&Path, String> {
+    pub(crate) fn checked_engine(&self) -> Result<&Path, String> {
         if !M::supported() {
             return Err("unsupported_platform".into());
         }
@@ -325,6 +335,14 @@ impl<M: LocalModel> ModelManager<M> {
         Ok(self.snapshot())
     }
 
+    /// Reuse the downloaded file inventory until the next installation or removal.
+    pub fn cached_status(&self) -> Result<Status<M::Source>, String> {
+        if M::supported() {
+            drop(self.initialized()?);
+        }
+        Ok(self.snapshot())
+    }
+
     pub(super) fn snapshot(&self) -> Status<M::Source> {
         let state = self.0.inner.lock().unwrap();
         let models = M::catalog()
@@ -360,6 +378,31 @@ impl<M: LocalModel> ModelManager<M> {
     }
 
     pub async fn start(&self, id: &str, source: M::Source, restart: bool) -> Result<(), String> {
+        let (spec, cancel) = self.begin(id, source, restart)?;
+        let manager = self.clone();
+        super::spawn(async move {
+            let _ = manager.run_download(spec, source, cancel).await;
+        });
+        Ok(())
+    }
+
+    /// Sequential package installs must stop on a pause or verification error.
+    pub(crate) async fn install(
+        &self,
+        id: &str,
+        source: M::Source,
+        restart: bool,
+    ) -> Result<(), String> {
+        let (spec, cancel) = self.begin(id, source, restart)?;
+        self.run_download(spec, source, cancel).await
+    }
+
+    fn begin(
+        &self,
+        id: &str,
+        source: M::Source,
+        restart: bool,
+    ) -> Result<(&'static M, CancellationToken), String> {
         if self.bundled(id) {
             return Err("bundled_model".into());
         }
@@ -394,18 +437,24 @@ impl<M: LocalModel> ModelManager<M> {
         if started.is_ok() || restart {
             self.emit();
         }
-        let cancel = started?;
-        let manager = self.clone();
-        super::spawn(async move {
-            let result = manager.download(spec, source, &cancel).await;
-            {
-                let mut state = manager.0.inner.lock().unwrap();
-                let result = manager.refresh_locked(&mut state).and(result);
-                state.finish_download(result);
-            }
-            manager.emit();
-        });
-        Ok(())
+        Ok((spec, started?))
+    }
+
+    async fn run_download(
+        &self,
+        spec: &'static M,
+        source: M::Source,
+        cancel: CancellationToken,
+    ) -> Result<(), String> {
+        let result = self.download(spec, source, &cancel).await;
+        let result = {
+            let mut state = self.0.inner.lock().unwrap();
+            let result = self.refresh_locked(&mut state).and(result);
+            state.finish_download(result.clone());
+            result
+        };
+        self.emit();
+        result
     }
 
     pub async fn pause(&self, id: &str) -> Result<(), String> {
@@ -447,7 +496,7 @@ impl<M: LocalModel> ModelManager<M> {
         Ok(())
     }
 
-    pub(super) fn acquire(&self, spec: &'static M) -> Result<LeaseGuard<M>, String> {
+    pub(crate) fn acquire(&self, spec: &'static M) -> Result<LeaseGuard<M>, String> {
         let id = spec.info().id;
         let mut state = self.initialized()?;
         if state.waiting_for_idle(id) {

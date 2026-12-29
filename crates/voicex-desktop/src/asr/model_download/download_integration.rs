@@ -21,6 +21,7 @@ async fn server(response: &'static str) -> (String, tokio::task::JoinHandle<Stri
 
 fn spec() -> ModelFile {
     ModelFile {
+        range: None,
         name: "weights".into(),
         bytes: 6,
         sha256: hex::encode(Sha256::digest(b"abcdef")),
@@ -53,6 +54,58 @@ async fn resumes_from_the_existing_length_and_verifies_the_whole_file() {
             .unwrap()
             .to_lowercase()
             .contains("range: bytes=3-")
+    );
+    assert_eq!(tokio::fs::read(path).await.unwrap(), b"abcdef");
+}
+
+#[tokio::test]
+async fn resumed_archive_member_keeps_absolute_end_and_rejects_the_wrong_range() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("member");
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mut member = spec();
+    member.range = Some(crate::asr::model_manager::FileRange {
+        url: String::new(),
+        start: 20,
+        total: 100,
+    });
+    let (url,task)=server("HTTP/1.1 206 Partial Content\r\nContent-Length: 6\r\nContent-Range: bytes 0-5/100\r\nConnection: close\r\n\r\nabcdef").await;
+    assert!(
+        download_file(
+            &client,
+            &url,
+            &path,
+            &member,
+            &CancellationToken::new(),
+            |_, _, _| {}
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        task.await
+            .unwrap()
+            .to_lowercase()
+            .contains("range: bytes=20-25")
+    );
+    assert!(!path.exists());
+    tokio::fs::write(&path, b"abc").await.unwrap();
+    let (url,task)=server("HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\nContent-Range: bytes 23-25/100\r\nConnection: close\r\n\r\ndef").await;
+    download_file(
+        &client,
+        &url,
+        &path,
+        &member,
+        &CancellationToken::new(),
+        |_, _, _| {},
+    )
+    .await
+    .unwrap();
+    assert!(
+        task.await
+            .unwrap()
+            .to_lowercase()
+            .contains("range: bytes=23-25")
     );
     assert_eq!(tokio::fs::read(path).await.unwrap(), b"abcdef");
 }

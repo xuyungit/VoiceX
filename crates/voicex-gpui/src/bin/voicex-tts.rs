@@ -270,6 +270,8 @@ fn run() -> Result<(), String> {
     }
 
     let settings = load_app_settings(db_path, quiet)?;
+    // Do not send a local-only request to a cleanup service before detecting unsupported export.
+    voicex_desktop::tts::render::resolve_tts_provider(&settings, options.tts_provider.as_deref())?;
 
     let prepared_text = match resolve_llm_stage(&settings, &options.llm)? {
         Some((llm_config, prompt)) => {

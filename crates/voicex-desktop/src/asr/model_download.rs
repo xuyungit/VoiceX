@@ -2,7 +2,9 @@
 //! the bundled file size and SHA-256 are authoritative across both mirrors.
 
 use futures_util::StreamExt;
+use ring::digest;
 use sha2::{Digest, Sha256};
+use std::io::{self, Read, Write};
 use std::{
     path::Path,
     time::{Duration, Instant},
@@ -12,7 +14,60 @@ use tokio_util::sync::CancellationToken;
 
 use super::model_manager::{ModelFile, Phase};
 
-pub(super) fn corrupt(reason: impl std::fmt::Display) -> String {
+// Use the same accelerated SHA-256 during extraction and each cold start.
+// The caller only publishes the temporary file after verification succeeds.
+pub(crate) fn copy_verified(
+    spec: &ModelFile,
+    mut input: impl Read,
+    mut output: impl Write,
+    cancel: &CancellationToken,
+) -> io::Result<()> {
+    let mut hash = digest::Context::new(&digest::SHA256);
+    let mut buffer = vec![0; 256 * 1024];
+    let mut bytes = 0;
+    loop {
+        if cancel.is_cancelled() {
+            return Err(io::Error::other("cancelled"));
+        }
+        let n = input.read(&mut buffer).map_err(archive_error)?;
+        if n == 0 {
+            break;
+        }
+        bytes += n as u64;
+        if bytes > spec.bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unexpected extracted file size",
+            ));
+        }
+        hash.update(&buffer[..n]);
+        output.write_all(&buffer[..n])?;
+    }
+    if bytes != spec.bytes || hex::encode(hash.finish()) != spec.sha256 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: SHA-256 mismatch", spec.name),
+        ));
+    }
+    Ok(())
+}
+
+// tar reports malformed headers as Other, bzip2 reports invalid streams as
+// InvalidInput or UnexpectedEof. Preserve actual filesystem errors.
+pub(crate) fn archive_error(error: io::Error) -> io::Error {
+    if error.raw_os_error().is_none()
+        && matches!(
+            error.kind(),
+            io::ErrorKind::Other | io::ErrorKind::InvalidInput | io::ErrorKind::UnexpectedEof
+        )
+    {
+        io::Error::new(io::ErrorKind::InvalidData, error)
+    } else {
+        error
+    }
+}
+
+pub(crate) fn corrupt(reason: impl std::fmt::Display) -> String {
     log::warn!("Local model verification failed: {reason}");
     "staged_model_corrupt".into()
 }
@@ -38,6 +93,23 @@ pub(super) async fn download_files(
     for file in files {
         if cancel.is_cancelled() {
             return Err("cancelled".into());
+        }
+        // Only the embedded catalogue supplies paths. The Japanese dictionary
+        // must retain its subdirectory relative to the text frontend.
+        if let Some((folder, _)) = file.name.rsplit_once('/') {
+            let dir = staging.join(folder);
+            match tokio::fs::create_dir(&dir).await {
+                Ok(()) => (),
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::AlreadyExists
+                        && tokio::fs::symlink_metadata(&dir)
+                            .await
+                            .is_ok_and(|m| m.is_dir()) =>
+                {
+                    ()
+                }
+                Err(e) => return Err(e.to_string()),
+            }
         }
         let mut last = Instant::now();
         let mut last_received = 0;
@@ -104,22 +176,37 @@ async fn download_file(
         }
     }
     if offset < spec.bytes {
+        // A resumed archive member starts at the member's offset plus
+        // the verified prefix, and must stop at that member's last byte.
         let mut request = client.get(url);
-        if offset > 0 {
-            request = request.header("Range", format!("bytes={offset}-"));
-        }
+        let (start, end, total) = if let Some(range) = &spec.range {
+            let start = range.start + offset;
+            let end = range.start + spec.bytes - 1;
+            request = request
+                .header("Range", format!("bytes={start}-{end}"))
+                .header("Accept-Encoding", "identity");
+            (start, end, range.total)
+        } else {
+            if offset > 0 {
+                request = request.header("Range", format!("bytes={offset}-"));
+            }
+            (offset, spec.bytes - 1, spec.bytes)
+        };
         let response = tokio::select! {
             _ = cancel.cancelled() => return Err("cancelled".into()),
             result = request.send() => result.map_err(|e| e.without_url().to_string())?,
         };
         let status = response.status();
-        if offset > 0 {
-            let expected = format!("bytes {offset}-{}", spec.bytes - 1);
+        if offset > 0 || spec.range.is_some() {
+            let expected = format!("bytes {start}-{end}/{total}");
             let range = response
                 .headers()
                 .get("content-range")
                 .and_then(|h| h.to_str().ok());
-            if status != 206 || range != Some(format!("{expected}/{}", spec.bytes).as_str()) {
+            if status != 206 || range != Some(expected.as_str()) {
+                if spec.range.is_some() {
+                    return Err(format!("Archive range rejected (HTTP {status})"));
+                }
                 return Err(format!(
                     "Resume rejected (HTTP {status}); choose another source or download again"
                 ));

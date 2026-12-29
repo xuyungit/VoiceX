@@ -197,6 +197,17 @@ Apache License 2.0: https://huggingface.co/Qwen/Qwen3-ASR-0.6B/blob/main/LICENSE
 
 ## Bundled Local ASR Engine (Cross-Platform: Windows & macOS)
 
+### NeuTTS 2.0.1 and optional NeuTTS Mini 1 resources
+
+Source: https://github.com/neuphonic/neutts
+Model: https://huggingface.co/neuphonic/neutts-mini-1
+
+The optional plugin downloads the native runtime, text resources, weights
+and stock voices. Its models/neutts/runtime directory contains the NeuTTS
+Open License 1.1 and third-party notices under licenses/, model notices in
+THIRD_PARTY_NOTICES.md and voice credits in VOICES.md. The optional Open
+JTalk dictionary includes its own COPYING file.
+
 ### transcribe.cpp 0.6.0
 
 Source: https://github.com/handy-computer/transcribe.cpp

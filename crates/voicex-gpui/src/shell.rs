@@ -41,6 +41,7 @@ mod overview;
 mod polish;
 mod prompts;
 use prompts::Prompt;
+mod model_status;
 mod probe;
 mod reading;
 mod recognition;

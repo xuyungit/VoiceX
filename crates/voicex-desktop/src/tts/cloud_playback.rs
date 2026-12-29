@@ -35,7 +35,7 @@ pub(super) fn receive<T>(rx: &Receiver<T>, token: &CancelToken, playback: &Playb
 
 /// Both formats publish the stop handle before consuming the first piece.
 /// A device failure must reach the HUD before the session goes idle.
-fn open_output(
+pub(super) fn open_output(
     sample_rate: u32,
     gain: f32,
     prebuffer: u64,

@@ -190,6 +190,7 @@ mod tests {
     fn incomplete_copies_survive_recovery_until_explicit_removal_or_replacement() {
         let root = tempfile::tempdir().unwrap();
         let files = [ModelFile {
+            range: None,
             name: "weights".into(),
             bytes: 3,
             sha256: String::new(),

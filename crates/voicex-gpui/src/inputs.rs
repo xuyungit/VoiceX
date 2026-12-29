@@ -560,6 +560,7 @@ pub enum Edit {
     Hotkey(ShortcutRequest, Option<Binding>),
     ReadingEnabled(ReadKind, bool),
     Provider(Engine),
+    NeuTts(crate::tts::neutts::Selection),
     Voice(Engine, String),
     Rate(Engine, f32),
     Volume(Engine, f32),
@@ -687,6 +688,13 @@ impl Edit {
             Self::Theme(theme) => settings.ui_theme = theme.key().into(),
             Self::Asr(change) => change.apply(settings)?,
             Self::Provider(engine) => settings.tts_provider_type = engine.id().into(),
+            Self::NeuTts(choice) => {
+                choice.check(crate::tts::neutts::models()?)?;
+                settings.tts_provider_type = Engine::NeuTts.id().into();
+                settings.neutts_voice = choice.main;
+                settings.neutts_dual = choice.dual;
+                settings.neutts_english_voice = choice.english;
+            }
             Self::Preprocess(on) => settings.tts_preprocess_enabled = on,
             Self::SourceLanguage(code) => settings.tts_translate_source_language = code,
             Self::Target(code) => settings.tts_translate_target_language = code,
@@ -742,6 +750,7 @@ impl Edit {
             Self::Volume(engine, volume) => match engine {
                 #[cfg(target_os = "macos")]
                 Engine::System => settings.system_tts_volume = volume,
+                Engine::NeuTts => settings.neutts_volume = volume,
                 Engine::Edge => settings.edge_tts_volume = volume,
                 Engine::Volcengine => settings.volc_tts_volume = volume,
                 Engine::Aliyun => settings.aliyun_tts_volume = volume,
@@ -756,7 +765,9 @@ impl Edit {
                 Engine::Volcengine => settings.volc_tts_rate = rate,
                 Engine::Aliyun => settings.aliyun_tts_rate = rate,
                 Engine::Azure => settings.azure_tts_rate = rate,
-                Engine::Mimo | Engine::DeepSeek => return Err(tr("该引擎不支持设置语速").into()),
+                Engine::NeuTts | Engine::Mimo | Engine::DeepSeek => {
+                    return Err(tr("该引擎不支持设置语速").into());
+                }
             },
             Self::ReadySound(on) => settings.play_recording_ready_sound = on,
             Self::HudTransparent(on) => settings.hud_transparent = on,
