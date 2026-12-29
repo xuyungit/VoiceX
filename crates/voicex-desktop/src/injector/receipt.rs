@@ -82,10 +82,9 @@ impl DispatchTracker {
             .resolved_app = app;
     }
 
-    // A terminal can interpret an embedded LF as a command terminator.
-    // Keep the existing paste policy there and on remote/unknown desktops.
+    // Terminals and remote or unidentified destinations keep the typing length limit.
     #[cfg(target_os = "macos")]
-    pub(super) fn allows_local_typing(&self) -> bool {
+    pub(super) fn allows_long_typing(&self) -> bool {
         let progress = self.progress.lock().unwrap_or_else(|e| e.into_inner());
         progress
             .resolved_app

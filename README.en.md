@@ -396,6 +396,7 @@ On the **Hotwords** page, type a term and press Enter to add it. Click × next t
 ## Text input
 
 - Paste through the clipboard (your clipboard is restored afterwards) or simulate typing.
+- In typing mode, VoiceX pastes the entire result if it contains line breaks or tabs, with or without AI polishing.
 - Configure per app: keep pasting in ordinary text fields and switch to typing in editors that handle paste differently.
 - Text goes to the app in front when typing starts, so you can switch apps while recognition runs.
 

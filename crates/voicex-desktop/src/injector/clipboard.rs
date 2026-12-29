@@ -621,69 +621,40 @@ fn restore_accessory_policy_best_effort() {
     );
 }
 
-/// A macOS Unicode event starting with LF can lose its remaining text.
-/// Pack a scalar and all immediately following LFs as one indivisible group.
-/// Plan the whole string before dispatch so an impossible group still permits
-/// a single paste, without duplicating an already-typed prefix.
-#[cfg(any(target_os = "macos", test))]
-fn utf16_chunks(text: &str, max_units: usize) -> Option<Vec<&str>> {
-    let mut chunks = Vec::new();
-    let mut start = 0;
-    let mut units = 0;
-    let mut chars = text.char_indices().peekable();
-    while let Some((index, ch)) = chars.next() {
-        if ch == '\n' {
-            return None;
-        }
-        let mut group = ch.len_utf16();
-        while chars.next_if(|&(_, next)| next == '\n').is_some() {
-            group += 1;
-        }
-        if group > max_units {
-            return None;
-        }
-        if units + group > max_units {
-            chunks.push(&text[start..index]);
-            start = index;
-            units = 0;
-        }
-        units += group;
-    }
-    if start < text.len() {
-        chunks.push(&text[start..]);
-    }
-    Some(chunks)
-}
-
-/// enigo on Windows would press Return or Tab. A clipboard refusal must
-/// never turn a paste into a submit, focus change or long typing sequence.
-fn typing_paste_reason(text: &str) -> Option<&'static str> {
+/// Check the final text before posting any keys. A Unicode newline can leave
+/// the caret behind in macOS rich editors. Windows enigo can press Return or Tab.
+fn typing_paste_reason(text: &str, allow_long_text: bool) -> Option<&'static str> {
     if text.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
         Some("paste_multiline")
     } else if text.chars().any(char::is_control) {
         Some("paste_control")
-    } else if text.chars().count() > TYPING_MODE_MAX_CHARS {
+    } else if !allow_long_text && text.chars().count() > TYPING_MODE_MAX_CHARS {
         Some("paste_long_text")
     } else {
         None
     }
 }
 
-/// Only explicit local typing can use multiline events. Validate the entire
-/// payload before dispatch. CR, tabs and other controls still require paste.
 #[cfg(any(target_os = "macos", test))]
-fn mac_typing_chunks(text: &str, local: bool) -> Result<Vec<&str>, &'static str> {
-    if !local {
-        if let Some(reason) = typing_paste_reason(text) {
-            return Err(reason);
-        }
-    } else if text
-        .chars()
-        .any(|ch| (ch != '\n' && ch.is_control()) || matches!(ch, '\u{2028}' | '\u{2029}'))
-    {
-        return Err("paste_control");
+fn mac_typing_chunks(text: &str, allow_long_text: bool) -> Result<Vec<&str>, &'static str> {
+    if let Some(reason) = typing_paste_reason(text, allow_long_text) {
+        return Err(reason);
     }
-    utf16_chunks(text, UNICODE_EVENT_MAX_UTF16_UNITS).ok_or("paste_multiline")
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    let mut units = 0;
+    for (index, ch) in text.char_indices() {
+        if units + ch.len_utf16() > UNICODE_EVENT_MAX_UTF16_UNITS {
+            chunks.push(&text[start..index]);
+            start = index;
+            units = 0;
+        }
+        units += ch.len_utf16();
+    }
+    if start < text.len() {
+        chunks.push(&text[start..]);
+    }
+    Ok(chunks)
 }
 
 /// Type `text` as keyboard events that carry it as a Unicode string, one Space
@@ -691,8 +662,7 @@ fn mac_typing_chunks(text: &str, local: bool) -> Result<Vec<&str>, &'static str>
 ///
 /// The key-up matters: a key-down with no key-up leaves the key held in the
 /// session's key state, and some applications only finish handling a key on
-/// its release (espanso issue #159). Embedded LF stays in the Unicode
-/// payload. We never post a Return key for a paragraph break.
+/// its release (espanso issue #159).
 #[cfg(target_os = "macos")]
 fn type_unicode_text_macos(
     chunks: &[&str],
@@ -1093,7 +1063,7 @@ impl TextInjector {
     fn typing_target_after_refusal(&self, text: &str) -> Option<u32> {
         if self.skip_clipboard_restore
             || self.focus_roundtrip_pid.is_some()
-            || typing_paste_reason(text).is_some()
+            || typing_paste_reason(text, false).is_some()
         {
             return None;
         }
@@ -1574,25 +1544,21 @@ impl TextInjector {
     fn inject_via_typing(&self, text: &str) -> Result<(), InjectorError> {
         #[cfg(target_os = "macos")]
         {
-            let local = self.mode == TextInjectionMode::Typing
+            let allow_long_text = self.mode == TextInjectionMode::Typing
                 && !self.skip_clipboard_restore
                 && self.focus_roundtrip_pid.is_none()
                 && self
                     .dispatch_tracker
                     .as_ref()
-                    .is_some_and(DispatchTracker::allows_local_typing);
-            let chunks = match mac_typing_chunks(text, local) {
+                    .is_some_and(DispatchTracker::allows_long_typing);
+            let chunks = match mac_typing_chunks(text, allow_long_text) {
                 Ok(chunks) => chunks,
                 Err(reason) => {
                     self.stage(reason);
                     return self.inject_via_pasteboard(text);
                 }
             };
-            self.stage(if text.contains('\n') {
-                "typing_multiline"
-            } else {
-                "typing"
-            });
+            self.stage("typing");
             let chunks =
                 type_unicode_text_macos(&chunks, &self.guard, self.dispatch_tracker.as_ref())?;
             log::debug!(
@@ -1606,7 +1572,7 @@ impl TextInjector {
 
         #[cfg(target_os = "windows")]
         {
-            if let Some(reason) = typing_paste_reason(text) {
+            if let Some(reason) = typing_paste_reason(text, false) {
                 self.stage(reason);
                 return self.inject_via_pasteboard(text);
             }
@@ -1788,7 +1754,7 @@ mod tests {
     #[test]
     fn utf16_chunks_respect_the_unit_limit_and_keep_characters_whole() {
         let ascii = "a".repeat(45);
-        let lens: Vec<usize> = utf16_chunks(&ascii, 20)
+        let lens: Vec<usize> = mac_typing_chunks(&ascii, true)
             .unwrap()
             .iter()
             .map(|c| c.len())
@@ -1797,56 +1763,37 @@ mod tests {
 
         // 19 units of CJK, then an emoji (a surrogate pair) that would make 21.
         let text = format!("{}😀尾", "字".repeat(19));
-        let chunks = utf16_chunks(&text, 20).unwrap();
+        let chunks = mac_typing_chunks(&text, true).unwrap();
         assert_eq!(chunks, [&"字".repeat(19), "😀尾"]);
         assert!(chunks.iter().all(|c| c.encode_utf16().count() <= 20));
         assert_eq!(chunks.concat(), text);
 
-        assert!(utf16_chunks("", 20).unwrap().is_empty());
+        assert!(mac_typing_chunks("", true).unwrap().is_empty());
     }
 
     #[test]
-    fn local_mac_typing_keeps_paragraphs_intact_at_every_event_boundary() {
-        for offset in 0..20 {
-            let text = format!(
-                "{}甲\n乙😀\n\n丙{}丁",
-                "文".repeat(offset),
-                "字".repeat(501)
-            );
-            let chunks = mac_typing_chunks(&text, true).unwrap();
-            assert_eq!(chunks.concat(), text);
-            assert!(chunks.iter().all(|part| !part.starts_with('\n')
-                && !part.is_empty()
-                && part.encode_utf16().count() <= 20));
+    fn typing_routes_the_entire_text_to_paste_even_after_a_long_prefix() {
+        for separator in ["\n", "\r", "\r\n", "\n\n", "\u{2028}", "\u{2029}"] {
+            let text = format!("{}{separator}第二段😀", "文".repeat(517));
+            for allow_long in [true, false] {
+                assert_eq!(mac_typing_chunks(&text, allow_long), Err("paste_multiline"));
+            }
         }
-        let edge = format!("{}😀\n\n乙", "文".repeat(18));
-        assert_eq!(mac_typing_chunks(&edge, true).unwrap()[1], "😀\n\n乙");
+        for text in ["\n首段", "甲\n乙", "末段\n"] {
+            assert_eq!(mac_typing_chunks(text, true), Err("paste_multiline"));
+        }
+        for text in ["标题\t内容", "a\0b"] {
+            assert_eq!(mac_typing_chunks(text, true), Err("paste_control"));
+        }
     }
 
     #[test]
-    fn mac_typing_requires_a_complete_plan_before_posting_any_keys() {
-        for text in ["\n首段", "首段\r\n次段", "标题\t内容", "a\u{2029}b", "a\0b"] {
-            assert!(mac_typing_chunks(text, true).is_err());
-        }
-        let impossible = format!("{}😀{}尾", "字".repeat(50), "\n".repeat(19));
-        assert!(mac_typing_chunks(&impossible, true).is_err());
-        assert!(mac_typing_chunks("甲\n乙", false).is_err());
-        assert!(mac_typing_chunks(&"字".repeat(501), false).is_err());
-    }
-
-    #[test]
-    fn conservative_typing_keeps_paragraphs_and_long_text_on_the_paste_path() {
-        for separator in ["\n", "\r\n", "\n\n", "\u{2028}", "\u{2029}"] {
-            let text = format!("{}{separator}第二段😀", "文".repeat(20));
-            assert_eq!(typing_paste_reason(&text), Some("paste_multiline"));
-        }
-        assert_eq!(typing_paste_reason("名称\t值"), Some("paste_control"));
+    fn local_mac_typing_still_supports_long_single_lines() {
         let limit = "字".repeat(TYPING_MODE_MAX_CHARS - 1) + "😀";
-        assert_eq!(typing_paste_reason(&limit), None);
-        assert_eq!(
-            typing_paste_reason(&(limit + "😀")),
-            Some("paste_long_text")
-        );
+        assert_eq!(typing_paste_reason(&limit, false), None);
+        let long = limit + "😀";
+        assert_eq!(mac_typing_chunks(&long, false), Err("paste_long_text"));
+        assert_eq!(mac_typing_chunks(&long, true).unwrap().concat(), long);
     }
 
     #[cfg(any(target_os = "windows", target_os = "macos"))]

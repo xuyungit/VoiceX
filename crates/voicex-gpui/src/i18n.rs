@@ -603,7 +603,7 @@ fn english_text(text: &str) -> &str {
         "模拟键入" => "Simulated typing",
         "文字注入" => "Text insertion",
         "注入方式" => "Injection mode",
-        "本机模拟键入支持长文本和多段文字。开头换行、制表符等情况会改用粘贴。" => "Local typing supports long text and multiple paragraphs. Leading line breaks, tabs and some other cases use paste.",
+        "本机模拟键入支持单行长文本。文字含换行或制表符时，会自动改用剪贴板粘贴。" => "Local typing supports long single lines. Text with line breaks or tabs is pasted through the clipboard.",
         "模拟键入遇到长文本、换行或制表符时，会自动改用剪贴板粘贴。" => "Simulated typing switches to clipboard paste for long text, line breaks or tabs.",
         "跟随系统" => "Match system",
         "（默认）" => " (default)",

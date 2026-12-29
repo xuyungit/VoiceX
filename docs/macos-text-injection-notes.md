@@ -1,20 +1,36 @@
 # macOS Text Injection Notes
 
-## 2026-12-16 · GPUI and the shared desktop injector
+## 2026-12-29 · Paste multiline results in one operation
 
-The current [injector](../crates/voicex-desktop/src/injector/clipboard.rs) uses paired
-Core Graphics events with the Space key code. Each event carries up to 20 UTF-16
-units. In this branch, choosing simulated typing for an identified local
-Mac app also enables long text and ordinary LF-separated paragraphs. Each
-scalar and its trailing LFs stay together. Plan the entire input before
-posting. A leading LF, an oversized group, CR, tabs and other unsupported
-controls route the whole input to paste. Never post Return or replay a prefix.
+In simulated typing mode the [injector](../crates/voicex-desktop/src/injector/clipboard.rs)
+checks the entire final string before posting a key. LF, CR, U+2028 or U+2029
+routes the whole string through the existing clipboard paste path, whether
+the text came directly from recognition or was polished. Tabs and other
+control characters also require paste. Visual word wrapping has no effect.
+The decision requires no editor detection. Never post Return or replay a prefix.
+
+Ordinary local Mac apps still support long single lines. Each simulated Space
+key press carries up to 20 UTF-16 units, with a matching key release.
 
 Known terminals, remote bridges and unidentified destinations keep the
 single-line, 500-character limit for typing. A failed clipboard snapshot
 can switch to typing only before dispatch, for a verified local destination
 and within the same limit. Partial snapshots are refused. An explicit
 keep-clipboard override still skips backup and restore.
+
+In an isolated Chromium editor with `<p>` paragraphs, typing a chunk containing
+a newline left the caret before the chunk's final character. Later chunks
+were inserted before it. Two such chunks left two displaced characters in
+reverse order at the end. Moving LF to the chunk end displaced the newline
+itself. Adding 25 ms between chunks did not fix the error. With `<div>` blocks
+the same input arrived intact. A single plain-text paste event preserved all
+20 tested newline positions in a ProseMirror editor with `<p>` paragraphs.
+These were isolated editor tests with synthetic text.
+
+Check for `input_stage paste_multiline` followed by `input_stage paste` when
+typing switches to paste. A `posted` result only confirms dispatch.
+
+## 2026-12-16 · Earlier multiline typing experiment
 
 An isolated Mac experiment forced the keyboard path for multiline samples.
 The receivers were an AppKit text view, a WebKit textarea and a WebKit
@@ -41,10 +57,6 @@ with emoji per control). All matched exactly, undid in one step and left the
 isolated clipboard untouched. Three explicit paste checks and three paste
 decisions using simulated terminal or remote identities also passed.
 
-These PID-targeted tests do not establish behavior in ChatGPT, other input
-methods, the global HID path or remote desktops. The earlier branch already
-routed multiline input to paste. The forced failures therefore do not identify
-the cause of an incident on that path. Check `input_stage typing_multiline`,
-`typing` or `paste` after policy resolution. A `posted` result only confirms
-dispatch. With 4,000 characters the controls could take hundreds of milliseconds
-longer to finish editing.
+These PID-targeted tests did not cover Chromium, ChatGPT, other input
+methods, the global HID path or remote desktops. With 4,000 characters
+the controls could take hundreds of milliseconds longer to finish editing.
