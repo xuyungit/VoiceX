@@ -264,6 +264,7 @@ Choose an engine and model and adjust its parameters on the **ASR** page; each p
 | OpenAI | Cloud realtime / after recording (default) | `gpt-live-transcribe` shows text while you record. `gpt-transcribe` returns text after the audio is submitted. Both accept keywords and multiple language hints. Legacy models receive dictionary terms in the prompt |
 | ElevenLabs | Cloud realtime (default) / after recording | Optional full-recording refinement after realtime. Sends the dictionary only after recording |
 | [Coli](https://www.npmjs.com/package/@marswave/coli) | Local, offline, realtime (default) / after recording | SenseVoice / Whisper based. Install separately |
+| Qwen3-ASR (local MLX streaming) | Local, offline, streaming | 0.6B 4-bit on Apple silicon with macOS 15 or later. Model and runtime downloaded on demand. |
 | [X-ASR (local streaming)](https://k2-fsa.github.io/sherpa/onnx/x-asr/index.html) | Local, offline, streaming | Chinese and English with punctuation on Windows x64 and Apple Silicon Macs. Model and runtime download on demand. |
 | Local ASR (transcribe.cpp) | Local, offline, after recording | Cross-platform for Windows (CPU) and Apple Silicon Macs (Metal), with bundled Silero VAD; see below |
 | Qwen3-ASR (Local) | Local, offline, after recording | Apple Silicon Macs only; Alibaba's open-weight model, fully offline; see below |
@@ -298,7 +299,7 @@ Doubao, Qwen, ElevenLabs, Soniox, and Coli are currently recommended, but result
 
 ### Local offline recognition (Windows & macOS)
 
-X-ASR streams text as you speak. The transcribe.cpp and Qwen3-ASR options transcribe the recording after you release the hotkey. All three process audio on your device.
+X-ASR and Qwen3-ASR (MLX) stream text as you speak. The transcribe.cpp and qwen-asr CLI options transcribe the recording after you release the hotkey. All four process audio on your device.
 
 #### 1. Local ASR (transcribe.cpp — Windows & Apple Silicon Macs)
 
@@ -340,6 +341,14 @@ X-ASR uses your existing dictionary by default and boosts matching terms locally
 **Advanced settings** include dictionary boost (default 2.5), CPU threads (1) and decoding paths (4). Reduce the boost if similar-sounding words get confused. Dictionary changes apply to the next session. Changing threads or paths reloads the model on next use.
 
 **Unload when idle** defaults to 30 minutes. Choose 1 minute, 5 minutes, 15 minutes, 1 hour or **Keep loaded** to change it. The model loads on first use. The timer restarts after each session. Switching providers releases the model from memory. **More → Delete model** also removes the runtime. If you enable cloud correction or translation, the selected service still receives the transcript.
+
+#### 4. Qwen3-ASR (local MLX streaming)
+
+On Apple silicon with macOS 15 or later, select **ASR → Qwen3-ASR (local MLX streaming) → Download model and runtime**. VoiceX downloads the [runtime](https://github.com/xuyungit/VoiceX/releases/tag/mlx-asr-runtime-0.1.0) from GitHub and the [0.6B 4-bit model](https://huggingface.co/mlx-community/Qwen3-ASR-0.6B-4bit) and [DFlash weights](https://huggingface.co/wilsonzheng0327/Qwen3-ASR-0.6B-dflash) from Hugging Face. Allow about 1.02 GB for the download and 1.16 GB on disk. Installation is independent of the other engines. You can pause, resume or remove the entire installation.
+
+This option targets Chinese speech with some English. Gray text can change. The preview interval defaults to 500 ms. Choose 200 ms for quicker updates or 1000 ms to reduce processing. Long dictations confirm text near pauses about once a minute. Stopping confirms the remaining text. These boundaries do not insert paragraph breaks.
+
+Dictionary hints are off by default. When enabled, previews match the first 30 terms by pronunciation or spelling. **Advanced settings** controls how many preview tokens can be revised and whether to use only matched terms at confirmation. Recognition runs offline. Optional cloud correction and translation still receive the transcript.
 
 ## LLM
 

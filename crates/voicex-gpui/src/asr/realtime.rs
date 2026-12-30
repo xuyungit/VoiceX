@@ -17,12 +17,16 @@ pub(super) enum Realtime {
 }
 impl Realtime {
     pub fn new(s: &AppSettings, db: Option<&Database>) -> Self {
+        let config = super::AsrConfig::from(s);
+        let local = matches!(
+            config.provider_type,
+            AsrProviderType::XAsr | AsrProviderType::QwenMlx
+        );
         let recent = || {
-            db.filter(|_| s.enable_asr_context && s.asr_provider_type != super::Engine::XAsr.id())
+            db.filter(|_| s.enable_asr_context && !local)
                 .map(|db| voicex_core::llm::recent(db, 3))
                 .unwrap_or_default()
         };
-        let config = super::AsrConfig::from(s);
         match config.provider_type {
             AsrProviderType::Volcengine => Self::Volcengine(config.into(), recent()),
             AsrProviderType::Qwen if super::inference(&config.qwen_model) => {

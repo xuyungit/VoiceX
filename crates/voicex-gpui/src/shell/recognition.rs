@@ -1010,6 +1010,78 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn mlx_picker_only_activates_an_installed_local_engine(cx: &mut TestAppContext) {
+        use super::super::settings_tests::mount;
+        let choice = Service::Provider(Engine::QwenMlx);
+        let pos = Service::all().position(|item| item == choice);
+        assert_eq!(pos.is_some(), asr::qwen_mlx::supported());
+        let Some(pos) = pos else { return };
+        let mut settings = AppSettings {
+            asr_provider_type: "qwen".into(),
+            qwen_asr_api_key: "saved-key".into(),
+            ..Default::default()
+        };
+        let (handle, shell, rx) = mount(cx, Page::Recognition, &settings);
+        cx.simulate_window_resize(handle.into(), size(px(940.), px(1600.)));
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            w.click("asr-provider", cx);
+            let from = Service::all()
+                .position(|item| item == Service::Qwen)
+                .unwrap();
+            for _ in from..pos {
+                w.press("down", cx);
+                w.render_frame(cx);
+            }
+            w.press("enter", cx);
+            w.render_frame(cx);
+            assert_eq!(w.find("asr-provider").label(), Some(choice.label()));
+            use asr::local::{Catalog, DownloadSource, ModelStatus, Phase, Update};
+            let snapshot = |phase| Update {
+                engine: Engine::QwenMlx,
+                result: Ok(Catalog {
+                    engine_version: "test".into(),
+                    engine_available: true,
+                    source: DownloadSource::default(),
+                    models: vec![ModelStatus {
+                        id: asr::qwen_mlx::ID.into(),
+                        label: asr::qwen_mlx::MODEL.into(),
+                        installed: phase == Phase::Ready,
+                        phase,
+                        download_bytes: 100,
+                        downloaded_bytes: 0,
+                        disk_bytes: 0,
+                        speed_bytes_per_second: 0,
+                        in_use: false,
+                        error: None,
+                    }],
+                }),
+            };
+            shell.update(cx, |s, cx| s.models_updated(snapshot(Phase::Missing), cx));
+            w.render_frame(cx);
+            assert!(w.try_find("model-download").is_some());
+            assert!(w.try_find("qwen_mlx_refresh_ms").is_some());
+            assert!(w.try_find("qwen_mlx_rollback_tokens").is_none());
+            w.click("asr-advanced", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("qwen_mlx_rollback_tokens").is_some());
+            assert!(rx.is_empty());
+            shell.update(cx, |s, cx| s.models_updated(snapshot(Phase::Ready), cx));
+            w.render_frame(cx);
+            assert!(w.try_find("qwen_mlx_matched_only").is_some());
+            assert!(w.try_find("test-asr").is_some());
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let Event::Inputs(Action::SaveForm(edit, ..)) = rx.try_recv().unwrap() else {
+            panic!("expected selection to save without a key");
+        };
+        edit.apply(&mut settings).unwrap();
+        assert_eq!(settings.asr_provider_type, Engine::QwenMlx.id());
+        assert_eq!(settings.qwen_asr_api_key, "saved-key");
+    }
+
+    #[gpui_kit::test]
     async fn local_selection_waits_for_install_and_ignores_late_status(cx: &mut TestAppContext) {
         use super::super::settings_tests::{mount, transcribe_snapshot};
         use crate::asr::local::Phase;

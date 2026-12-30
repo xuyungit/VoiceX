@@ -4,6 +4,7 @@
 use futures_util::StreamExt;
 use ring::digest;
 use sha2::{Digest, Sha256};
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::{
     path::Path,
@@ -48,6 +49,62 @@ pub(crate) fn copy_verified(
             io::ErrorKind::InvalidData,
             format!("{}: SHA-256 mismatch", spec.name),
         ));
+    }
+    Ok(())
+}
+
+pub(super) fn verify_files(
+    files: &[ModelFile],
+    dir: &Path,
+    cancel: &CancellationToken,
+) -> io::Result<()> {
+    for file in files {
+        let path = dir.join(&file.name);
+        if !path.symlink_metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{}: expected a regular file", file.name),
+            ));
+        }
+        copy_verified(file, File::open(path)?, io::sink(), cancel)?;
+    }
+    Ok(())
+}
+
+// Only publish verified regular files under catalogue names. Ignore archive
+// paths, permissions, links and ancillary samples.
+pub(super) fn extract_files(
+    reader: impl Read,
+    stage: &Path,
+    pending: &mut Vec<&ModelFile>,
+    cancel: &CancellationToken,
+) -> io::Result<()> {
+    let mut tar = tar::Archive::new(reader);
+    for entry in tar.entries()? {
+        if cancel.is_cancelled() {
+            return Err(io::Error::other("cancelled"));
+        }
+        let entry = entry.map_err(archive_error)?;
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        let path = entry.path().map_err(archive_error)?;
+        let Some(index) = pending
+            .iter()
+            .position(|spec| path.file_name() == Some(spec.name.as_ref()))
+        else {
+            continue;
+        };
+        let spec = pending.swap_remove(index);
+        if entry.size() != spec.bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{}: unexpected size", spec.name),
+            ));
+        }
+        let mut output = tempfile::NamedTempFile::new_in(stage)?;
+        copy_verified(spec, entry, &mut output, cancel)?;
+        output.persist(stage.join(&spec.name))?;
     }
     Ok(())
 }

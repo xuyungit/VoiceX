@@ -71,6 +71,7 @@ impl Form {
         let id = match fields.profile.engine {
             Engine::Transcribe => fields.profile.values["transcribe_local_model"].as_str(),
             Engine::QwenLocal => fields.profile.values["qwen_local_model"].as_str(),
+            Engine::QwenMlx => asr::qwen_mlx::ID,
             Engine::XAsr => asr::x_asr::ID,
             _ => return false,
         };
@@ -230,33 +231,48 @@ impl Session {
         )
     }
 
-    pub(super) fn x_asr_rows(&self, mut body: Div, locked: bool, cx: &Context<Shell>) -> Div {
-        body = body.child(
-            setting(
-                cx,
-                tr("本地模型"),
+    pub(super) fn streaming_rows(
+        &self,
+        mut body: Div,
+        engine: Engine,
+        locked: bool,
+        cx: &Context<Shell>,
+    ) -> Div {
+        let (id, label, description, runtime) = match engine {
+            Engine::QwenMlx => (
+                asr::qwen_mlx::ID,
+                asr::qwen_mlx::MODEL,
+                tr(
+                    "以中文为主，支持中英混说。长录音约每分钟优先在停顿处确认，停录时确认其余文字。",
+                ),
+                "SGLang-Omni · VoiceX",
+            ),
+            Engine::XAsr => (
+                asr::x_asr::ID,
+                asr::x_asr::LABEL,
                 tr("自动识别中文和英文，支持混说和标点。分块长度由模型固定。"),
-                false,
-            )
-            .child(hint(cx, asr::x_asr::LABEL)),
-        );
-        body = self.status_row(body, Engine::XAsr, None, asr::x_asr::ID, locked, cx);
+                "sherpa-onnx",
+            ),
+            _ => return body,
+        };
+        body = body.child(setting(cx, tr("本地模型"), description, false).child(hint(cx, label)));
+        body = self.status_row(body, engine, None, id, locked, cx);
         if let Some(catalog) = &self.catalog {
+            let help = if engine == Engine::QwenMlx {
+                tr("引擎从 GitHub 下载，主模型和 DFlash 从 Hugging Face 下载。删除时一并移除。")
+            } else {
+                tr("从 GitHub 随模型一起下载，删除模型时一并移除。")
+            };
             body = body.child(
-                setting(
-                    cx,
-                    tr("推理引擎"),
-                    tr("从 GitHub 随模型一起下载，删除模型时一并移除。"),
-                    true,
-                )
-                .child(hint(cx, format!("sherpa-onnx {}", catalog.engine_version))),
+                setting(cx, tr("推理引擎"), help, true)
+                    .child(hint(cx, format!("{runtime} {}", catalog.engine_version))),
             );
         }
         body
     }
 
     pub(super) fn section(&self, mut body: Div, engine: Engine, cx: &Context<Shell>) -> Div {
-        if engine != Engine::XAsr
+        if !engine.managed_streaming()
             && let Some(catalog) = &self.catalog
         {
             let prefix = if engine == Engine::Transcribe {
@@ -296,7 +312,7 @@ impl Session {
         let title = div().gap(px(6.)).child(engine.title()).child(inputs::help(
             cx,
             "local-configuration",
-            if engine == Engine::XAsr {
+            if engine.managed_streaming() {
                 tr("在本机实时识别。首次使用需下载模型和引擎，之后可离线识别。")
             } else {
                 tr("录音结束后在本机识别，音频不会发送到云端。首次使用时请选择并下载模型。")
@@ -340,6 +356,8 @@ impl ModelActions<'_> {
                 tr("重新下载")
             } else if m.downloaded_bytes > 0 || m.phase == Phase::Paused {
                 tr("继续下载")
+            } else if engine == Engine::QwenMlx {
+                tr("下载模型和引擎")
             } else {
                 tr("下载模型")
             };

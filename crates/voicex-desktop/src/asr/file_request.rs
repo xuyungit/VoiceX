@@ -7,6 +7,7 @@ pub fn file_asr_timeout(provider: AsrProviderType, duration_ms: Option<u64>) -> 
     let base_secs = match provider {
         AsrProviderType::XAsr
         | AsrProviderType::Coli
+        | AsrProviderType::QwenMlx
         | AsrProviderType::QwenLocal
         | AsrProviderType::TranscribeLocal => {
             return None;

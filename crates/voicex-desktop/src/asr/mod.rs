@@ -85,6 +85,7 @@ mod provider;
 pub mod qwen_batch;
 pub mod qwen_client;
 pub mod qwen_local_client;
+pub mod qwen_mlx;
 mod qwen_options;
 pub mod qwen_transcription_client;
 pub mod refinement;

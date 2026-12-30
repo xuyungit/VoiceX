@@ -116,6 +116,8 @@ pub const DEFAULT_X_ASR_IDLE_MINUTES: u16 = 30;
 pub const DEFAULT_X_ASR_THREADS: u8 = 1;
 pub const DEFAULT_X_ASR_PATHS: u8 = 4;
 pub const DEFAULT_X_ASR_HOTWORD_SCORE: f32 = 2.5;
+pub const DEFAULT_QWEN_MLX_REFRESH_MS: u16 = 500;
+pub const DEFAULT_QWEN_MLX_ROLLBACK_TOKENS: u8 = 6;
 pub const DEFAULT_TRANSCRIBE_LOCAL_IDLE_MINUTES: u16 = 5;
 
 // Saved profiles predating this field used the original enabled default.
@@ -245,6 +247,9 @@ pub struct AppSettings {
     pub x_asr_threads: u8,
     pub x_asr_paths: u8,
     pub x_asr_hotword_score: f32,
+    pub qwen_mlx_refresh_ms: u16,
+    pub qwen_mlx_rollback_tokens: u8,
+    pub qwen_mlx_matched_only: bool,
 
     // Local ASR Provider: bundled Qwen3-ASR
     pub qwen_local_model: String,
@@ -652,6 +657,9 @@ impl Default for AppSettings {
             x_asr_threads: DEFAULT_X_ASR_THREADS,
             x_asr_paths: DEFAULT_X_ASR_PATHS,
             x_asr_hotword_score: DEFAULT_X_ASR_HOTWORD_SCORE,
+            qwen_mlx_refresh_ms: DEFAULT_QWEN_MLX_REFRESH_MS,
+            qwen_mlx_rollback_tokens: DEFAULT_QWEN_MLX_ROLLBACK_TOKENS,
+            qwen_mlx_matched_only: false,
             qwen_local_model: QWEN.clone(),
             qwen_local_language: "Chinese".to_string(),
             qwen_local_use_dictionary: true,

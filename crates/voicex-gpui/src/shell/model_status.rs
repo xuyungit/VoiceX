@@ -20,8 +20,7 @@ pub(super) fn message(reason: &str) -> &str {
     match reason {
         "insufficient_space" => tr("磁盘空间不足，请清理空间后重试。"),
         "model_in_use" => tr("模型正在使用，请稍后重试。"),
-        "model_corrupt" => tr(crate::asr::x_asr::CORRUPT_MESSAGE),
-        "staged_model_corrupt" => tr("下载的模型文件校验失败，请重新下载。"),
+        "model_corrupt" | "staged_model_corrupt" => tr("下载的模型文件校验失败，请重新下载。"),
         "download_in_progress" => tr("已有模型正在下载，请先暂停或等待下载完成。"),
         "bundled_engine_missing" => tr("未找到内置引擎，请检查应用是否完整。"),
         "model_not_installed" => tr("模型尚未安装，请先下载。"),
@@ -53,13 +52,11 @@ pub(super) fn model_details(m: &ModelStatus, bundled: bool, cx: &App) -> Div {
     }
     details = details.child(phase).child(size);
     if let Some(error) = &m.error {
-        details = details.child(div().text_color(cx.theme().danger).child(
-            if m.id == crate::tts::neutts::RUNTIME && error == "model_corrupt" {
-                tr("下载的模型文件校验失败，请重新下载。").to_owned()
-            } else {
-                message(error).to_owned()
-            },
-        ));
+        details = details.child(
+            div()
+                .text_color(cx.theme().danger)
+                .child(message(error).to_owned()),
+        );
     }
 
     details

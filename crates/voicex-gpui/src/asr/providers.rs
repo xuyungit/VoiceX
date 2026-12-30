@@ -4,7 +4,8 @@ use super::{AppSettings, AsrConfig, AsrPhase, managed_models, models, transcribe
 use crate::i18n::tr;
 use std::collections::BTreeMap;
 use voicex_core::settings::{
-    DEFAULT_X_ASR_HOTWORD_SCORE, DEFAULT_X_ASR_PATHS, DEFAULT_X_ASR_THREADS,
+    DEFAULT_QWEN_MLX_REFRESH_MS, DEFAULT_QWEN_MLX_ROLLBACK_TOKENS, DEFAULT_X_ASR_HOTWORD_SCORE,
+    DEFAULT_X_ASR_PATHS, DEFAULT_X_ASR_THREADS,
 };
 
 macro_rules! engines {
@@ -34,6 +35,7 @@ engines! {
     Baidu => ("baidu", "百度语音识别", "百度语音识别配置"),
     Tencent => ("tencent", "腾讯云语音识别", "腾讯云实时语音识别设置"),
     XAsr => ("x-asr", "X-ASR（本地流式）", "X-ASR 本地流式识别"),
+    QwenMlx => ("qwen-mlx", "Qwen3-ASR（MLX 本地流式）", "Qwen3-ASR · MLX"),
     QwenLocal => ("qwen-local", "Qwen3-ASR（本地）", "Qwen3-ASR 本地配置"),
     Transcribe => ("transcribe-local", "本地模型（transcribe.cpp）", "本地模型（transcribe.cpp）配置"),
     Coli => ("coli", "本地离线 ASR (coli)", "本地 coli 配置"),
@@ -94,6 +96,7 @@ pub enum Kind {
     Model(&'static str, &'static str),
     List(&'static [(&'static str, &'static str)]),
     XAsrBoost,
+    MlxRefresh,
     Number(&'static [u8], u8),
     CohereLanguage,
 }
@@ -225,7 +228,10 @@ impl Engine {
         self.managed() || self == Self::Coli
     }
     pub fn managed(self) -> bool {
-        matches!(self, Self::QwenLocal | Self::Transcribe | Self::XAsr)
+        matches!(self, Self::QwenLocal | Self::Transcribe) || self.managed_streaming()
+    }
+    pub fn managed_streaming(self) -> bool {
+        matches!(self, Self::XAsr | Self::QwenMlx)
     }
     pub fn clear_key(self, s: &mut AppSettings, id: &str) -> Result<(), String> {
         let field = self
@@ -247,6 +253,11 @@ impl Engine {
     }
 
     pub fn dictionary_hint(self) -> &'static str {
+        if self == Self::QwenMlx {
+            return tr(
+                "取前 30 个词条，预览时按读音或拼写提示。定稿命中词条时在本机复核，减少误抄。",
+            );
+        }
         if self == Self::XAsr {
             return tr("在本机增强中英文词条。含词表外字符、数字或特殊符号的词条会整条跳过。");
         }
@@ -498,6 +509,29 @@ impl Engine {
                     "同时保留的识别候选越多，计算量越大。更改后下次识别会重新加载模型。"
                 ),
             ],
+            Self::QwenMlx => &[
+                field!(
+                    qwen_mlx_refresh_ms,
+                    "预览刷新间隔（毫秒）",
+                    MlxRefresh,
+                    "间隔越短，灰字更新越快，耗电越多。停录时会核对尚未确认的文字。"
+                ),
+                field!(
+                    qwen_mlx_matched_only,
+                    "定稿仅用本块匹配词",
+                    Toggle,
+                    "开启后保留本块预览中匹配过的词，确认后清空。关闭时定稿使用前 30 个词条。"
+                ),
+                field!(
+                    qwen_mlx_rollback_tokens,
+                    "预览回退 token 数",
+                    Number(
+                        super::qwen_mlx::ROLLBACK_TOKENS,
+                        DEFAULT_QWEN_MLX_ROLLBACK_TOKENS
+                    ),
+                    "仅调整每次预览时重新识别的末尾长度。定稿时会核对整个音频块。"
+                ),
+            ],
             Self::QwenLocal => &[
                 model!(qwen_local_model, "本地模型", "qwen-local", "batch"),
                 field!(
@@ -600,6 +634,21 @@ fn numeric_choices<T: std::fmt::Display + PartialEq>(
         .collect()
 }
 
+pub(super) fn validate_mlx(s: &AppSettings) -> Result<(), String> {
+    if !super::qwen_mlx::supported() {
+        return Err(tr(super::qwen_mlx::UNSUPPORTED).into());
+    }
+    super::qwen_mlx::validate_options(s.qwen_mlx_refresh_ms, s.qwen_mlx_rollback_tokens).map_err(
+        |field| {
+            tr_format!(
+                "请检查 MLX 的{}设置。",
+                "Check the MLX setting for {}.",
+                tr(field)
+            )
+        },
+    )
+}
+
 pub(super) fn validate_x_asr(s: &AppSettings) -> Result<(), String> {
     x_asr::validate_options(s.x_asr_threads, s.x_asr_paths, s.x_asr_hotword_score).map_err(
         |field| {
@@ -644,7 +693,7 @@ impl Profile {
     }
     pub fn disabled(&self, field: &Field) -> bool {
         match field.id {
-            "x_asr_hotword_score" => self.dictionary != Some(true),
+            "x_asr_hotword_score" | "qwen_mlx_matched_only" => self.dictionary != Some(true),
             "elevenlabs_post_recording_refine" => !self.realtime(),
             "coli_final_refinement_mode" => self.values["coli_realtime"] == "false",
             _ => false,
@@ -681,6 +730,13 @@ impl Profile {
             Kind::Refine => &[("off", "关闭"), ("batch_refine", "录后再做 Batch 精修")],
             Kind::List(items) => items,
             Kind::Number(values, default) => return numeric_choices(values, default, 0),
+            Kind::MlxRefresh => {
+                return numeric_choices(
+                    super::qwen_mlx::REFRESH_MS,
+                    DEFAULT_QWEN_MLX_REFRESH_MS,
+                    0,
+                );
+            }
             Kind::XAsrBoost => {
                 return numeric_choices(x_asr::HOTWORD_SCORES, DEFAULT_X_ASR_HOTWORD_SCORE, 1);
             }
@@ -780,6 +836,7 @@ impl Profile {
             return Err(tr("服务地址已更改，请重新输入对应的密钥。").into());
         }
         match self.engine {
+            Engine::QwenMlx => validate_mlx(&next)?,
             Engine::XAsr => validate_x_asr(&next)?,
             Engine::Cohere
                 if cohere_languages(&next.cohere_model).is_some_and(|languages| {

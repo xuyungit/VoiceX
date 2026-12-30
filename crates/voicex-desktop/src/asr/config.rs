@@ -229,6 +229,9 @@ pub struct AsrConfig {
     pub x_asr_threads: u8,
     pub x_asr_paths: u8,
     pub x_asr_hotword_score: f32,
+    pub qwen_mlx_refresh_ms: u16,
+    pub qwen_mlx_rollback_tokens: u8,
+    pub qwen_mlx_matched_only: bool,
 
     // Local ASR via the `qwen-asr` CLI (Qwen3-ASR)
     pub qwen_local_model: String,
@@ -353,6 +356,9 @@ impl Default for AsrConfig {
             x_asr_threads: voicex_core::settings::DEFAULT_X_ASR_THREADS,
             x_asr_paths: voicex_core::settings::DEFAULT_X_ASR_PATHS,
             x_asr_hotword_score: voicex_core::settings::DEFAULT_X_ASR_HOTWORD_SCORE,
+            qwen_mlx_refresh_ms: voicex_core::settings::DEFAULT_QWEN_MLX_REFRESH_MS,
+            qwen_mlx_rollback_tokens: voicex_core::settings::DEFAULT_QWEN_MLX_ROLLBACK_TOKENS,
+            qwen_mlx_matched_only: false,
             qwen_local_model: super::managed_models::default_model(),
             qwen_local_language: "Chinese".to_string(),
             qwen_local_use_dictionary: true,
@@ -460,6 +466,7 @@ impl AsrProviderType {
             "tencent" => AsrProviderType::Tencent,
             "coli" => AsrProviderType::Coli,
             "x-asr" => AsrProviderType::XAsr,
+            "qwen-mlx" => AsrProviderType::QwenMlx,
             "qwen-local" => AsrProviderType::QwenLocal,
             "transcribe-local" => AsrProviderType::TranscribeLocal,
             _ => AsrProviderType::Volcengine,
@@ -564,6 +571,9 @@ impl From<&crate::asr::AppSettings> for AsrConfig {
             x_asr_threads: settings.x_asr_threads,
             x_asr_paths: settings.x_asr_paths,
             x_asr_hotword_score: settings.x_asr_hotword_score,
+            qwen_mlx_refresh_ms: settings.qwen_mlx_refresh_ms,
+            qwen_mlx_rollback_tokens: settings.qwen_mlx_rollback_tokens,
+            qwen_mlx_matched_only: settings.qwen_mlx_matched_only,
             qwen_local_model: settings.qwen_local_model.clone(),
             qwen_local_language: settings.qwen_local_language.clone(),
             qwen_local_use_dictionary: use_dictionary,
@@ -699,6 +709,7 @@ impl AsrConfig {
                 supports_post_recording_batch_refine: true,
             },
             AsrProviderType::XAsr
+            | AsrProviderType::QwenMlx
             | AsrProviderType::Soniox
             | AsrProviderType::Baidu
             | AsrProviderType::Tencent => AsrProviderCapabilities {
@@ -790,6 +801,7 @@ impl AsrConfig {
             }
             AsrProviderType::ElevenLabs => AsrPipelineMode::Realtime,
             AsrProviderType::XAsr
+            | AsrProviderType::QwenMlx
             | AsrProviderType::Soniox
             | AsrProviderType::Baidu
             | AsrProviderType::Tencent => AsrPipelineMode::Realtime,
@@ -872,6 +884,13 @@ impl AsrConfig {
                 super::AsrFailure::configuration(self.provider_type, phase, error.clone());
             failure.display_message = super::x_asr::message(&error);
             return Err(failure);
+        }
+        if self.provider_type == AsrProviderType::QwenMlx && !super::qwen_mlx::ready() {
+            return Err(super::AsrFailure::configuration(
+                self.provider_type,
+                phase,
+                super::qwen_mlx::UNAVAILABLE,
+            ));
         }
         if self.provider_type == AsrProviderType::QwenLocal {
             let ready = super::managed_models::ManagedModels::global()
@@ -1061,7 +1080,7 @@ impl AsrConfig {
                 require("mimo_model", "识别模型", &self.mimo_model);
                 require("mimo_base_url", "服务地址", &self.mimo_base_url);
             }
-            XAsr => {}
+            XAsr | QwenMlx => {}
             QwenLocal => {
                 require("qwen_local_model", "本地模型", &self.qwen_local_model);
             }
@@ -1109,7 +1128,7 @@ mod tests {
                 assert_eq!(enabled.qwen_vocabulary_id, "qwen-vocabulary");
             }
         }
-        // Only Gemini changes its default. Its two modes share one preference.
+        // Gemini's two modes share one preference.
         settings.asr_dictionary_enabled.clear();
         settings.asr_provider_type = "gemini".into();
         for mode in ["batch", "realtime"] {

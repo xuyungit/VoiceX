@@ -1,0 +1,114 @@
+{
+  "runtime": {
+    "version": "0.1.0",
+    "archive": {
+      "name": "voicex-mlx-asr-0.1.0-macos-arm64.tar.gz",
+      "bytes": 49160908,
+      "sha256": "ea36707ec27eed663dd42a42e34076a54f33d5672e5da7a62bfca59554a4b4ec"
+    },
+    "files": [
+      {
+        "name": "voicex-mlx-asr",
+        "bytes": 1157616,
+        "sha256": "3ae4af952716754db6f8398a17a29e394d180159c5a23530933cb66068b26569"
+      },
+      {
+        "name": "libmlx.dylib",
+        "bytes": 21983344,
+        "sha256": "8c79aab1aa0e279e10714d317944cefc2af7749e86fa9fa050d45faf75ca11d6"
+      },
+      {
+        "name": "libggml-base.dylib",
+        "bytes": 687632,
+        "sha256": "2ad570d19c566a410bccc1ac8565413b43fa6c8e8752849405bc22068b1f2d87"
+      },
+      {
+        "name": "libggml-cpu.dylib",
+        "bytes": 934816,
+        "sha256": "de4e9eeb20f2fba16342332fd962edab619e2569e08ab242a194f133f3ef4ddd"
+      },
+      {
+        "name": "libggml-metal.dylib",
+        "bytes": 6040848,
+        "sha256": "cd8fb672ad573d4f51e7cf026c6ec6529ae08a22e6c4393fbcd7c74b26f8445e"
+      },
+      {
+        "name": "libggml.dylib",
+        "bytes": 72976,
+        "sha256": "9c8788ee3bf70bce6fcdaac3f7857a21ceb51a75cf7f96bef005d9efc31327e2"
+      },
+      {
+        "name": "libtranscribe.dylib",
+        "bytes": 2131104,
+        "sha256": "210a84a56b5541a6c7180cd644c97ff0366ed563ec0b1f6f47fe1287e497bea3"
+      },
+      {
+        "name": "mlx.metallib",
+        "bytes": 153200256,
+        "sha256": "831f038f0f03a88d335f4e590c786462c123cee2c63eb8d8e2b21707a5f43d44"
+      },
+      {
+        "name": "silero-vad-v6.2-F32.gguf",
+        "bytes": 1241056,
+        "sha256": "0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6"
+      },
+      {
+        "name": "NOTICES.txt",
+        "bytes": 49632,
+        "sha256": "7ce0ac662999ea699231dfab2f27af26825d25c9d2e820f403cd4cf7d5233490"
+      }
+    ]
+  },
+  "asr06": {
+    "repository": "mlx-community/Qwen3-ASR-0.6B-4bit",
+    "revision": "313d850181767edf09f00a9c289becca70e58cd0",
+    "files": [
+      {
+        "name": "asr06/config.json",
+        "bytes": 7187,
+        "sha256": "923618cf5ca452fda0253a6be5c1a17f94a2e4851d3b98beb45848565587bd72"
+      },
+      {
+        "name": "asr06/merges.txt",
+        "bytes": 1671853,
+        "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"
+      },
+      {
+        "name": "asr06/model.safetensors",
+        "bytes": 708236945,
+        "sha256": "70c7e67e588062adce4f10796e47ad42ead51c6671eda61a0987eae38ca95ddf"
+      },
+      {
+        "name": "asr06/model.safetensors.index.json",
+        "bytes": 71814,
+        "sha256": "e3bb80ef0fd42a5be07b04e90c97d60460bbde8af3531e0bfe9100a61404d81a"
+      },
+      {
+        "name": "asr06/tokenizer_config.json",
+        "bytes": 12487,
+        "sha256": "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c"
+      },
+      {
+        "name": "asr06/vocab.json",
+        "bytes": 2776833,
+        "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+      }
+    ]
+  },
+  "draft06": {
+    "repository": "wilsonzheng0327/Qwen3-ASR-0.6B-dflash",
+    "revision": "fbf0ce97e3b76d8cd9f3da1791a8872c3d4c3a45",
+    "files": [
+      {
+        "name": "draft06/config.json",
+        "bytes": 1858,
+        "sha256": "de349d2f8494363a3a3641ca6554a3841e001f769de089974a5349c9580931da"
+      },
+      {
+        "name": "draft06/model.safetensors",
+        "bytes": 262451248,
+        "sha256": "bbfc427b9e57cb3663d23ab796d05ca82070bbdfe4c42dc9a5813430a0ace219"
+      }
+    ]
+  }
+}

@@ -21,6 +21,7 @@ pub enum AsrProviderType {
     Tencent,
     Coli,
     XAsr,
+    QwenMlx,
     QwenLocal,
     TranscribeLocal,
 }
@@ -45,6 +46,7 @@ impl AsrProviderType {
             Self::Tencent => "腾讯云语音识别",
             Self::Coli => "coli",
             Self::XAsr => "X-ASR (local)",
+            Self::QwenMlx => "Qwen3-ASR (MLX)",
             Self::QwenLocal => "Qwen3-ASR (local)",
             Self::TranscribeLocal => "Local ASR (transcribe.cpp)",
         }

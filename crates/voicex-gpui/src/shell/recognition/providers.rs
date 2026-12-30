@@ -266,10 +266,8 @@ impl Fields {
     pub fn configuration(&self, advanced: bool, locked: bool, cx: &Context<Shell>) -> Div {
         let p = &self.profile;
         let mut body = panel(cx);
-        if p.engine == Engine::XAsr
-            && let Some(session) = &self.managed
-        {
-            body = session.x_asr_rows(body, locked, cx);
+        if let Some(session) = &self.managed {
+            body = session.streaming_rows(body, p.engine, locked, cx);
         }
         for (index, f) in p
             .engine
@@ -278,7 +276,7 @@ impl Fields {
             .filter(|f| p.visible(f))
             .enumerate()
         {
-            if p.engine == Engine::XAsr && f.id == "x_asr_hotword_score" {
+            if matches!(f.id, "x_asr_hotword_score" | "qwen_mlx_matched_only") {
                 body = body.child(advanced_toggle(advanced, locked, cx));
                 if !advanced {
                     break;
@@ -305,7 +303,7 @@ impl Fields {
             } else {
                 tr(f.help)
             };
-            let row = setting(cx, title, help, index > 0 || p.engine == Engine::XAsr);
+            let row = setting(cx, title, help, index > 0 || p.engine.managed_streaming());
             let row =
                 match f.kind {
                     Kind::Prompt => row.flex_col().items_start().gap_2().child(

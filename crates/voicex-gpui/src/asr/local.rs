@@ -5,6 +5,7 @@ pub use super::model_manager::{ModelStatus, Phase};
 use super::{
     managed_models::{ManagedModels, Source},
     providers::Engine,
+    qwen_mlx,
     transcribe_models::{TranscribeModels, TranscribeSource},
     x_asr,
 };
@@ -19,7 +20,7 @@ pub enum DownloadSource {
     HuggingFace,
 }
 
-// Both managers default to their own regional mirror.
+// Engines with fixed upstream URLs do not expose a mirror picker.
 trait Sources: Copy + Default + PartialEq {
     const HUGGING_FACE: Option<Self>;
 }
@@ -30,6 +31,9 @@ impl Sources for Source {
     const HUGGING_FACE: Option<Self> = Some(Self::Huggingface);
 }
 
+impl Sources for () {
+    const HUGGING_FACE: Option<Self> = None;
+}
 impl Sources for x_asr::Github {
     const HUGGING_FACE: Option<Self> = None;
 }
@@ -75,6 +79,14 @@ pub fn init(root: &Path, resources: PathBuf, bus: Bus) -> Result<(), String> {
         move |status| report(&tx, Engine::Transcribe, status),
     )
     .install_global()?;
+    if qwen_mlx::supported() {
+        let tx = bus.clone();
+        let root = models.join("qwen-mlx");
+        qwen_mlx::Models::with_events(root.clone(), root, gate.clone(), None, move |status| {
+            report(&tx, Engine::QwenMlx, status)
+        })
+        .install_global()?;
+    }
     if x_asr::supported() {
         let tx = bus.clone();
         let root = models.join("x-asr");
@@ -146,6 +158,9 @@ pub fn request(bus: Bus, engine: Engine, id: String, action: Action) {
                 Engine::Transcribe => {
                     apply(&bus, engine, TranscribeModels::global()?, &id, action).await
                 }
+                Engine::QwenMlx => {
+                    apply(&bus, engine, qwen_mlx::Models::global()?, &id, action).await
+                }
                 Engine::XAsr => apply(&bus, engine, x_asr::Models::global()?, &id, action).await,
                 Engine::QwenLocal => {
                     apply(&bus, engine, ManagedModels::global()?, &id, action).await
@@ -170,6 +185,102 @@ pub fn bundled(id: &str) -> bool {
 mod tests {
     use super::*;
     use crate::asr::{self, batch, providers::Profile};
+    #[tokio::test]
+    #[ignore = "requires VOICEX_MLX_TEST_ROOT with a managed MLX installation"]
+    async fn mlx_sample_cancel_and_retry() {
+        use asr::{Realtime, file_stream};
+        use tokio_util::sync::CancellationToken;
+        let root = PathBuf::from(std::env::var_os("VOICEX_MLX_TEST_ROOT").unwrap());
+        qwen_mlx::Models::open(root.clone(), root)
+            .unwrap()
+            .install_global()
+            .unwrap();
+        let mut settings = asr::AppSettings::default();
+        let mut profile = Profile::read(Engine::QwenMlx, &settings);
+        assert_eq!(profile.dictionary, Some(false));
+        let matched = Engine::QwenMlx
+            .fields()
+            .iter()
+            .find(|f| f.id == "qwen_mlx_matched_only")
+            .unwrap();
+        assert!(profile.disabled(matched));
+        profile.dictionary = Some(true);
+        assert!(!profile.disabled(matched));
+        settings.dictionary_text = "引擎\n热词\n流式识别".into();
+        profile
+            .values
+            .insert("qwen_mlx_refresh_ms".into(), "200".into());
+        profile
+            .values
+            .insert("qwen_mlx_rollback_tokens".into(), "8".into());
+        profile.clone().apply(&mut settings).unwrap();
+        assert_eq!(settings.qwen_mlx_rollback_tokens, 8);
+        assert_eq!(settings.qwen_mlx_refresh_ms, 200);
+        let prefs = asr::Preferences::from(&settings);
+        assert!(prefs.streaming() && prefs.preflight_error().is_none());
+        assert!(prefs.active_model.contains("MLX"));
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        asr::Sample {
+            change: asr::Change::Provider(profile),
+            reply,
+        }
+        .start(Some(&settings));
+        let probe = rx.await.unwrap().unwrap();
+        assert!(!probe.trim().is_empty());
+        let pcm = crate::ogg_decoder::decode_ogg_opus(
+            std::io::Cursor::new(file_stream::PROBE_AUDIO),
+            opusic_c::SampleRate::Hz16000,
+            || false,
+        )
+        .unwrap();
+        let cancel = CancellationToken::new();
+        let stop = cancel.clone();
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        tx.send(pcm.clone()).await.unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            Realtime::new(&settings, None).stream(16000, rx, cancel.clone(), move |event| {
+                assert!(!event.is_final);
+                stop.cancel();
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(cancel.is_cancelled() && tx.is_closed());
+
+        settings.qwen_mlx_matched_only = true;
+        let cancel = CancellationToken::new();
+        let (out, mut events) = tokio::sync::mpsc::unbounded_channel();
+        Realtime::new(&settings, None)
+            .stream(
+                16000,
+                file_stream::feed(pcm, 65, cancel.clone()),
+                cancel,
+                move |event| out.send(event).unwrap(),
+            )
+            .await
+            .unwrap();
+        let mut pending = false;
+        let mut confirmed = None;
+        while let Some(event) = events.recv().await {
+            if event.is_final {
+                assert!(pending && !event.text.is_empty() && events.is_empty());
+                assert_eq!(confirmed.as_deref(), Some(event.text.as_str()));
+                return;
+            }
+            // The built-in probe is shorter than one audio block.
+            if event.committed_len > 0 {
+                assert_eq!(event.committed_len, event.text.len());
+                assert!(confirmed.replace(event.text).is_none());
+            } else {
+                assert!(confirmed.is_none());
+                pending |= !event.text.is_empty();
+            }
+        }
+        panic!("expected one final transcript after retry");
+    }
+
     #[tokio::test]
     #[ignore = "downloads X-ASR and its native runtime in a temporary profile"]
     async fn x_asr_install_probe_stream_and_remove() {

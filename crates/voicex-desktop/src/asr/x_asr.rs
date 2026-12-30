@@ -2,7 +2,9 @@
 //! Neither library is linked at build time or loaded on the settings path.
 mod hotwords;
 mod native;
-use super::model_download::{archive_error, copy_verified};
+#[cfg(test)]
+use super::model_download::copy_verified;
+use super::model_download::{extract_files, verify_files};
 use super::{
     AsrError, AsrEvent,
     model_manager::{Catalog, Engine, LocalModel, ModelFile, ModelInfo, ModelManager},
@@ -148,7 +150,7 @@ impl LocalModel for Spec {
     }
     fn prepare_install(&self, stage: &Path, cancel: &CancellationToken) -> Result<(), String> {
         if self.staged_package(stage) {
-            self.verify_files(stage, cancel)
+            verify_files(&self.files, stage, cancel)
         } else {
             self.unpack(stage, cancel)
         }
@@ -178,52 +180,13 @@ impl LocalModel for Spec {
 }
 
 impl Spec {
-    fn verify_files(&self, dir: &Path, cancel: &CancellationToken) -> io::Result<()> {
-        for file in &self.files {
-            let path = dir.join(&file.name);
-            if !path.symlink_metadata()?.is_file() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("{}: expected a regular file", file.name),
-                ));
-            }
-            copy_verified(file, File::open(path)?, io::sink(), cancel)?;
-        }
-        Ok(())
-    }
-
     // Never unpack archive paths, links, executables or ancillary samples.
     fn unpack(&self, stage: &Path, cancel: &CancellationToken) -> io::Result<()> {
         let mut pending: Vec<_> = self.files.iter().collect();
         for archive in &self.archives {
             let file = File::open(stage.join(&archive.name))?;
-            let mut tar = tar::Archive::new(bzip2::read::BzDecoder::new(io::BufReader::new(file)));
-            for entry in tar.entries()? {
-                if cancel.is_cancelled() {
-                    return Err(io::Error::other("cancelled"));
-                }
-                let entry = entry.map_err(archive_error)?;
-                if !entry.header().entry_type().is_file() {
-                    continue;
-                }
-                let path = entry.path().map_err(archive_error)?;
-                let Some(index) = pending
-                    .iter()
-                    .position(|spec| path.file_name() == Some(spec.name.as_ref()))
-                else {
-                    continue;
-                };
-                let spec = pending.swap_remove(index);
-                if entry.size() != spec.bytes {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("{}: unexpected size", spec.name),
-                    ));
-                }
-                let mut output = tempfile::NamedTempFile::new_in(stage)?;
-                copy_verified(spec, entry, &mut output, cancel)?;
-                output.persist(stage.join(&spec.name))?;
-            }
+            let reader = bzip2::read::BzDecoder::new(io::BufReader::new(file));
+            extract_files(reader, stage, &mut pending, cancel)?;
         }
         if !pending.is_empty() {
             return Err(io::Error::new(
@@ -368,7 +331,7 @@ pub(super) async fn stream(
             Some(recognizer) => recognizer,
             None => {
                 let dir = manager.directory(ID);
-                let verification = spec.verify_files(&dir, &token);
+                let verification = verify_files(&spec.files, &dir, &token);
                 if token.is_cancelled() {
                     return Ok(());
                 }

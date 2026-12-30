@@ -264,6 +264,7 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save
 | OpenAI | 云端实时 / 录完识别（默认） | `gpt-live-transcribe` 边录音边出字；`gpt-transcribe` 在音频提交后出字。两者支持关键词和多语种提示，旧模型通过提示词接收词典 |
 | ElevenLabs | 云端实时（默认） / 录完识别 | 可在录音结束后整段精修；词典只在录完识别时传入 |
 | [Coli](https://www.npmjs.com/package/@marswave/coli) | 本地离线，实时（默认） / 录完识别 | 基于 SenseVoice / Whisper，需单独安装 |
+| Qwen3-ASR（MLX 本地流式） | 本地离线，实时出字 | 仅 Apple Silicon Mac，macOS 15 及以上。0.6B 4-bit，模型和引擎按需下载。 |
 | [X-ASR（本地流式）](https://k2-fsa.github.io/sherpa/onnx/x-asr/index.html) | 本地离线，实时识别 | Windows x64 和 Apple Silicon Mac，支持中英双语和标点，模型和引擎按需下载 |
 | 本地模型（transcribe.cpp） | 本地离线，录完识别 | 跨平台支持 Windows（CPU）与 Apple Silicon Mac（Metal），内置 Silero VAD，完全离线；见下文 |
 | Qwen3-ASR（本地） | 本地离线，录完识别 | 仅 Apple Silicon Mac，阿里开源模型，完全离线；见下文 |
@@ -298,7 +299,7 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save
 
 ### 本地离线识别（Windows 与 macOS）
 
-X-ASR 边说边识别。transcribe.cpp 和 Qwen3-ASR 在松开热键后整段识别。三者都在本机处理音频。
+X-ASR 和 Qwen3-ASR（MLX）边说边出字。transcribe.cpp 和原有的 Qwen3-ASR（本地）在松开热键后整段识别。四种方式都在本机处理音频。
 
 #### 1. 本地模型（transcribe.cpp，支持 Windows 与 Apple Silicon Mac）
 
@@ -340,6 +341,14 @@ X-ASR 默认使用现有用户词典，在本机给热词加权。词条可以�
 「高级设置」中可调整词典增强强度（默认 2.5）、CPU 线程数（默认 1）和解码候选数（默认 4）。同音词误识别时可降低增强强度。修改词典或强度后，下次听写直接生效。修改线程数或候选数后，下次识别会重新加载模型。
 
 「空闲后释放模型」默认 30 分钟，可改为 1 分钟、5 分钟、15 分钟、1 小时或常驻内存。首次识别时才加载模型，每次识别结束后重新计时。切换识别服务会释放模型内存。「更多 → 删除模型」会同时删除引擎。若启用了云端 AI 纠错或翻译，识别文本仍会进入相应的处理流程。
+
+#### 4. Qwen3-ASR（MLX 本地流式）
+
+仅支持 macOS 15 及以上的 Apple Silicon Mac。在 **ASR → 识别服务 → Qwen3-ASR（MLX 本地流式）** 点击「下载模型和引擎」。VoiceX 从 GitHub 下载[运行包](https://github.com/xuyungit/VoiceX/releases/tag/mlx-asr-runtime-0.1.0)，从 Hugging Face 下载 [0.6B 4-bit 主模型](https://huggingface.co/mlx-community/Qwen3-ASR-0.6B-4bit)和 [DFlash 辅助模型](https://huggingface.co/wilsonzheng0327/Qwen3-ASR-0.6B-dflash)。共下载约 1.02 GB，安装后占约 1.16 GB。可暂停和继续下载。「更多 → 删除模型」会一并移除这套引擎和模型，其他本地模型不受影响。
+
+适合以中文为主、夹杂英文的听写。灰字仍可修订，默认每 500 毫秒刷新。希望更快看到变化可选 200 毫秒，希望减少计算可选 1000 毫秒。长录音约每分钟优先在停顿处确认并转为黑字，停录时确认剩余文字。这些确认位置不会自动插入换行。
+
+词典默认关闭。开启后，预览时会从前 30 个词条中按读音或拼写匹配。「高级设置」可调预览回退的 token 数，也可让定稿只使用本段预览匹配过的词。识别在本机完成。若启用了云端纠错或翻译，识别文本仍会进入相应的处理流程。
 
 ## 大模型（LLM）
 

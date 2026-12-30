@@ -19,6 +19,13 @@ pub(crate) fn display_error(provider: AsrProviderType, reason: &str) -> String {
 }
 // Keep the shared classifier and expose only the safe failure category.
 pub(crate) fn failure_text(failure: AsrFailure) -> String {
+    if failure.provider == AsrProviderType::QwenMlx {
+        return if !qwen_mlx::ready() {
+            tr(qwen_mlx::UNAVAILABLE).into()
+        } else {
+            tr("MLX 本地识别失败，请重试或切换识别服务。").into()
+        };
+    }
     if failure.provider == AsrProviderType::XAsr
         && failure.technical_message.contains("model_corrupt")
     {
@@ -223,6 +230,7 @@ impl Service {
             Engine::ALL
                 .iter()
                 .copied()
+                .filter(|e| *e != Engine::QwenMlx || qwen_mlx::supported())
                 .filter(|e| *e != Engine::QwenLocal || managed_models::supported())
                 .filter(|e| *e != Engine::XAsr || x_asr::supported())
                 .flat_map(|e| {
@@ -350,6 +358,7 @@ impl Route {
                 }
                 .validate_endpoints()
             }
+            Route::Provider(Engine::QwenMlx, _) => providers::validate_mlx(s),
             Route::Provider(Engine::XAsr, _) => providers::validate_x_asr(s),
             Route::Provider(engine, _) if !engine.managed() => {
                 providers::validate_shared_key(s)?;
@@ -429,6 +438,9 @@ impl Preferences {
     pub fn preflight_error(&self) -> Option<String> {
         if self.config_error.is_some() {
             return self.config_error.clone();
+        }
+        if matches!(self.route, Route::Provider(Engine::QwenMlx, _)) {
+            return (!qwen_mlx::ready()).then(|| tr(qwen_mlx::UNAVAILABLE).into());
         }
         if matches!(self.route, Route::Provider(Engine::XAsr, _)) {
             return x_asr::check_ready().err().map(|error| {
@@ -693,7 +705,7 @@ pub fn begin(jobs: Sender<Job>, route: Route) -> (Live, Start) {
 }
 
 const CHUNK_MS: usize = 100;
-const X_ASR_BUFFER_SECONDS: usize = 30;
+const LOCAL_BUFFER_SECONDS: usize = 30;
 
 pub struct Feed {
     recording: Option<Audio>,
@@ -706,12 +718,16 @@ pub struct Feed {
 
 impl Start {
     pub fn open(self, id: u64, rate: u32) -> anyhow::Result<Feed> {
-        // A cold X-ASR stream verifies and loads the model before reading PCM.
+        // A cold local stream loads the model before reading PCM.
         // Bound unconsumed audio only, independent of total recording length.
         let (seconds, overflow) = match self.route {
             Route::Provider(Engine::XAsr, _) => (
-                X_ASR_BUFFER_SECONDS,
+                LOCAL_BUFFER_SECONDS,
                 "X-ASR 本地识别积压过多，已停止录音，请重试",
+            ),
+            Route::Provider(Engine::QwenMlx, _) => (
+                LOCAL_BUFFER_SECONDS,
+                "MLX 本地识别积压过多，已停止录音，请重试",
             ),
             _ => (5, "识别服务连接过慢，已停止录音，请重试"),
         };
@@ -782,13 +798,13 @@ impl Feed {
 
 impl Route {
     pub fn final_wait_ms(self, pending_ms: usize, recorded_ms: i64) -> u64 {
-        if !matches!(self, Route::Provider(Engine::XAsr, _)) || pending_ms == 0 {
+        if !matches!(self, Route::Provider(Engine::XAsr | Engine::QwenMlx, _)) || pending_ms == 0 {
             return 15_000;
         }
         // A full recording still queued at key-up may be waiting for cold
         // start. Allow one additional real-time pass over the remaining PCM.
         let base = if pending_ms >= recorded_ms as usize {
-            X_ASR_BUFFER_SECONDS * 1000
+            LOCAL_BUFFER_SECONDS * 1000
         } else {
             15_000
         };
@@ -902,9 +918,13 @@ mod tests {
     }
 
     #[test]
-    fn cold_x_asr_buffers_more_than_cloud_and_reports_a_full_queue_on_key_up() {
+    fn cold_local_asr_buffers_more_than_cloud_and_reports_a_full_queue_on_key_up() {
         for (route, seconds) in [
             (Route::Provider(Engine::XAsr, AsrPipelineMode::Realtime), 30),
+            (
+                Route::Provider(Engine::QwenMlx, AsrPipelineMode::Realtime),
+                30,
+            ),
             (Route::Qwen(Mode::Realtime), 5),
         ] {
             let (jobs, pending) = crossbeam_channel::unbounded();
@@ -919,7 +939,10 @@ mod tests {
             feed.append(&[1; 1601]).unwrap();
             let (bus, _events) = async_channel::unbounded();
             let error = feed.finish(1, &bus, None).unwrap_err().to_string();
-            assert_eq!(error.contains("X-ASR"), seconds == 30);
+            assert_eq!(
+                error.contains("X-ASR") || error.contains("MLX"),
+                seconds == 30
+            );
         }
     }
 
