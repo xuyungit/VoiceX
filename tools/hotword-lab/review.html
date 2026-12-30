@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>VoiceX · 热词复核</title>
+<style>
+:root{font:15px/1.6 system-ui,sans-serif;color:#1c302e;background:#f5f7f5;--accent:#106b58;--muted:#5b706d;--border:#dbe4df}
+*{box-sizing:border-box}
+body{max-width:1180px;margin:auto;padding:36px 28px 60px}
+header,nav,section{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+small{font-size:13px;color:var(--muted)}
+header small{color:var(--accent);font-weight:650;letter-spacing:1px}
+h1{line-height:1.25;font-size:30px;margin:7px 0}
+p{margin:6px 0;color:var(--muted)}
+button,input,select{font:inherit;border:1px solid var(--border);color:inherit;background:white;border-radius:8px;padding:7px 12px}
+button,select,summary,input[type=checkbox]{cursor:pointer}
+input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent);vertical-align:middle}
+button:hover,select:hover{border-color:var(--accent)}
+button[aria-pressed=true],#save{background:var(--accent);color:white;border-color:transparent}
+#save:disabled{background:#d9e3de;color:#566963;cursor:default}
+aside{margin-top:14px;background:#e8f2ee;padding:12px 16px;border-radius:8px}
+aside:empty{display:none}
+section{margin:28px 0 12px}
+nav{gap:5px;justify-content:start}
+#find{max-width:200px}
+#hint{font-size:14px;margin:0 0 16px}
+main{border:1px solid var(--border);border-radius:12px;background:white;overflow:hidden}
+article,.labels{display:grid;grid-template-columns:30px minmax(130px,1.3fr) repeat(3,65px) minmax(230px,3.6fr) minmax(105px,1fr);gap:12px;align-items:baseline;padding:14px 18px}
+article+article{border-top:1px solid var(--border)}
+article:hover{background:#f6faf8}
+article:has(:checked){background:#eaf6f1}
+.labels{background:#e8eeeb;font-size:13px;color:var(--muted);padding-block:10px}
+b{font-weight:650;font-size:17px;overflow-wrap:anywhere}
+.num{font-variant-numeric:tabular-nums;text-align:right}
+.examples{padding-left:12px;font-size:14px;overflow-wrap:anywhere}
+summary{color:var(--accent)}
+details p{font-size:13px;margin:6px 0}
+em{font:13px/1.6 system-ui;font-style:normal;display:inline-block;padding:1px 7px;margin:1px 2px;background:#fff0db;color:#875008;border-radius:5px}
+footer{margin-top:16px;font-size:13px;color:var(--muted)}
+#more{display:block;margin:15px auto}
+#more[hidden]{display:none}
+@media(max-width:850px){
+body{padding:20px 14px}
+article,.labels{padding:12px;grid-template-columns:20px 1fr repeat(3,52px);gap:7px}
+.examples,article>div:last-child{grid-column:2/-1;padding:0}
+.labels>span:nth-last-child(-n+2){display:none}
+nav button{padding:6px 8px;font-size:14px}
+}
+</style>
+<header>
+  <div><small>VoiceX  /  本机历史</small><h1>热词复核</h1><p id="summary"></p></div>
+  <button id="save" disabled>导出已选词 · 0</button>
+</header>
+<aside id="test"></aside>
+<section>
+  <nav id="tabs" aria-label="候选分组"></nav>
+  <div>
+    <input type="search" id="find" placeholder="搜索标准词或原写法" aria-label="搜索标准词或原写法">
+    <select id="sort" aria-label="排序">
+      <option value="score">综合排序</option>
+      <option value="recent">近 30 天</option>
+      <option value="changed">变化条数</option>
+      <option value="final">最终条数</option>
+    </select>
+  </div>
+</section>
+<p id="hint"></p>
+<main>
+  <div class="labels"><span></span><span>标准写法</span><span class="num">原始</span><span class="num">最终</span><span class="num">近 30 天</span><span class="examples">原写法与线索 · 点开查看</span><span>留意</span></div>
+  <div id="list"></div>
+</main>
+<button id="more" hidden>再显示 60 条</button>
+<footer>
+  每条听写对同一个词只计一次。最终文本优先采用有效后改，其余使用整理后的输出。近 30 天按最后一天倒推。
+  整理含模型和本地后处理。观察到的后改可能有误，写法变化不等于识别错误。同音共现只说明话题相似。<br>
+  勾选只在当前页面有效。导出仅包含标准写法，每行一词。不会修改 VoiceX，也不会把原写法变成替换规则。
+</footer>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+const $ = id => document.getElementById(id)
+const {terms,train,test,comparison,model} = JSON.parse($('data').textContent)
+const selected = new Set()
+const labels = model
+  ? {新增:'新增写法',独立:'独立排名',优先:'原优先组',核对:'原待确认',初筛:'高频复筛',全部:'全部',已选:'已选'}
+  : {优先:'优先复核',核对:'待确认',词频:'高频备选',已有:'已有词表',已选:'已选'}
+const hints = {
+  优先:'原始识别中至少出现过两条，另有跨日变化、后续修改或同音语境支持。请先核实标准写法和原意。',
+  核对:'证据较少、有歧义、可能受现有规则影响或含数字。先核实原意和拼写。',
+  词频:'这些词在多天出现，但没有足够的识别混淆线索。它们可能已经识别得很好。',
+  已有:'当前词表中的词。历史数据无法还原每次听写实际使用的词表。这里的变化无法说明加词前后的效果。',
+  已选:'检查后再导出。取消勾选即可移除。',
+  新增:'完整写法未进入传统候选池。至少出现在 3 条最终文本中，横跨 2 天。注意空格变体和已收录的组成词。',
+  独立:'只用片段独立发现，再由模型根据本机核实的词频与写法变化排序。数字为全量独立排名。',
+  初筛:'模型仅根据词形和使用频次选出的核听线索。缺少已确认的识别错误。',
+  全部:'包含通过频次筛选的独立提名、逐项复核和高频复筛结果。各页部分重叠，此页已去重。'
+}
+let group = model?'新增':'优先', limit = 60
+if(model){
+  document.title='VoiceX · 热词对照'
+  document.querySelector('h1').textContent='热词对照'
+  hints.优先='原优先候选的逐项复核。模型建议试用、待确认和暂缓的词均保留在此。'
+  hints.核对='原待确认候选的逐项复核。遇到现有替换规则、数字或反向变化，先单独核实。'
+  $('test').textContent=model+'　模型意见仅供核听。独立线索统计同一条中旧写法消失、目标写法出现的次数，无法证明直接替换。'
+}
+function matchesGroup(t,key){
+  if(key==='已选') return selected.has(t.word)
+  if(key==='独立') return Boolean(t.rank)
+  if(key==='初筛') return t.screened
+  return key==='全部'||t.group===key
+}
+$('summary').textContent = train.start+' 至 '+train.end+'　'+train.rows.toLocaleString()+' 条听写 · 手动 '+train.manual+' 条 · 观察到后改 '+train.observed+' 条'
+if(test){
+  const a = comparison.priority, b = comparison.frequency
+  $('test').textContent = '时间回测　'+test.start+' 至 '+test.end+'，共 '+test.rows+' 条。各取 '+a.words.length+' 词，优先组与纯词频组分别覆盖 '+a.present+'、'+b.present+' 个听写与词的组合，其中原始未出现 '+a.missing+'、'+b.missing+' 个。逐条比较重复次数，原始比最终少写 '+a.shortfall+'、'+b.shortfall+' 次。仅反映历史差异。'
+}
+function el(tag,text,cls){
+  const node=document.createElement(tag)
+  if(text!==undefined) node.textContent=text
+  if(cls) node.className=cls
+  return node
+}
+function buttons(){
+  $('tabs').replaceChildren()
+  for(const [key,title] of Object.entries(labels)){
+    const n=terms.filter(t=>matchesGroup(t,key)).length
+    const button=el('button',title+' '+n)
+    button.setAttribute('aria-pressed',key===group)
+    button.onclick=()=>{ group=key; $('find').value=''; reset() }
+    $('tabs').append(button)
+  }
+  $('save').disabled=!selected.size
+  $('save').textContent='导出已选词 · '+selected.size
+}
+function clues(t){
+  const box=el('div',undefined,'examples')
+  if(t.grade!==undefined){
+    box.append(el('div',['暂缓','待确认','建议试用'][t.grade]+' · '+t.reason))
+  }
+  if(t.votes){
+    const info=Object.entries(t.aliases).map(([w,n])=>w+' × '+n)
+    box.append(el('div','独立提名 '+t.votes+' 批 · '+(info.join('、')||'未验证到对应误写')))
+  }
+  if(!t.evidence.length && !t.context.length){
+    if(!t.votes) box.append(el('small','没有检测到局部变化'))
+    return box
+  }
+  const details=el('details')
+  const top=t.evidence.slice(0,3).map(e=>e.alias+' × '+e.count)
+  if(t.context.length) top.push('同音共现 '+t.context[0].alias)
+  details.append(el('summary',top.join('　')))
+  for(const e of t.evidence){
+    const parts=[e.alias+' → '+t.word,e.kind,e.days+' 天']
+    if(e.processed) parts.push('整理 '+e.processed)
+    if(e.observed) parts.push('观察 '+e.observed)
+    if(e.manual) parts.push('手动 '+e.manual)
+    if(e.retained) parts.push('另有 '+e.retained+' 条保留原写法')
+    if(e.reverse) parts.push('反向 '+e.reverse)
+    if(e.rule) parts.push('可能受替换规则影响，未参与变化评分')
+    details.append(el('p',parts.join(' · ')))
+  }
+  for(const c of t.context){
+    details.append(el('p','有 '+c.contexts+' 条保留“'+c.alias+'”，与目标词共享话题词，如 '+c.examples.join('、')+'。'))
+  }
+  box.append(details)
+  return box
+}
+function row(t){
+  const item=el('article'), check=el('input')
+  check.type='checkbox'
+  check.checked=selected.has(t.word)
+  check.disabled=t.group==='已有'
+  check.setAttribute('aria-label','选择 '+t.word)
+  check.onchange=()=>{
+    if(check.checked) selected.add(t.word)
+    else selected.delete(t.word)
+    if(group==='已选') draw()
+    else buttons()
+  }
+  const title=el('div')
+  title.append(el('b',(t.rank?'#'+t.rank+'　':'')+t.word),el('br'),el('small',t.days+' 天 · '+(model?t.group:t.origin)))
+  const flags=el('div')
+  for(const f of t.flags) flags.append(el('em',f))
+  const counts=t.flags.includes('未覆盖此写法')?['—','—','—']:[t.raw,t.final,t.recent]
+  item.append(check,title,...counts.map(n=>el('span',n,'num')),clues(t),flags)
+  return item
+}
+function draw(){
+  buttons()
+  const q=$('find').value.trim().toLowerCase(), key=$('sort').value
+  const matches=terms.filter(t=>matchesGroup(t,group) &&
+    [t.word,...Object.keys(t.aliases||{}),...t.evidence.map(e=>e.alias),...t.context.map(c=>c.alias)].some(w=>w.toLowerCase().includes(q)))
+  matches.sort((a,b)=>{
+    if(key!=='score'||!model) return b[key]-a[key]
+    if(group==='优先'||group==='核对') return b.grade-a.grade || b.score-a.score
+    return (a.rank||Infinity)-(b.rank||Infinity) || b.final-a.final
+  })
+  $('hint').textContent=hints[group]+(q?'　匹配 '+matches.length+' 个词。':'')
+  $('list').replaceChildren(...matches.slice(0,limit).map(row))
+  if(!matches.length) $('list').append(el('aside',group==='已选'?'尚未选择匹配的词。':'本组没有匹配的词。'))
+  $('more').hidden=matches.length<=limit
+}
+function reset(){ limit=60; draw() }
+$('more').onclick=()=>{limit+=60;draw()}
+$('sort').onchange=reset
+$('find').oninput=reset
+$('save').onclick=()=>{
+  const a=el('a')
+  const text=[...selected].join('\n')+'\n'
+  a.href=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'}))
+  a.download='voicex-hotwords.txt'
+  a.click()
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+}
+draw()
+</script>
+</html>
