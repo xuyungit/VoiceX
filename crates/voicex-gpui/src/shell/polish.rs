@@ -22,6 +22,13 @@ struct ModelMenu {
     items_height: gpui_kit::Pixels,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoadSource {
+    Background,
+    ActionButton,
+    ModelArrow,
+}
+
 struct Fields {
     endpoint: Endpoint,
     model: Entity<InputState>,
@@ -232,7 +239,7 @@ impl Fields {
     fn load(
         &mut self,
         operation: Operation,
-        automatic: bool,
+        source: LoadSource,
         bus: &Bus,
         w: &mut Window,
         cx: &mut Context<Shell>,
@@ -262,13 +269,15 @@ impl Fields {
                         Ok(Answer::Cached(saved)) => {
                             f.models = saved.models;
                             if saved.refresh {
-                                f.load(Operation::Models, true, &s.bus, w, cx);
+                                f.load(Operation::Models, LoadSource::Background, &s.bus, w, cx);
                             } else if saved.failed {
                                 f.feedback =
                                     Some(Err(tr("上次刷新失败，请手动刷新或填写模型 ID。").into()));
                             }
                         }
-                        Ok(Answer::Models(models)) if automatic => f.models = models,
+                        Ok(Answer::Models(models)) if source == LoadSource::Background => {
+                            f.models = models;
+                        }
                         Ok(Answer::Models(models)) => {
                             f.feedback = Some(Ok(if !models.is_empty() {
                                 tr_format!(
@@ -280,7 +289,7 @@ impl Fields {
                                 tr("没有可选模型，请手动填写模型 ID").into()
                             }));
                             f.models = models;
-                            if !f.models.is_empty() {
+                            if source == LoadSource::ModelArrow && !f.models.is_empty() {
                                 f.open_models(w, cx);
                             }
                         }
@@ -366,7 +375,7 @@ impl Form {
                 && !profile.endpoint.config.base_url.trim().is_empty()
                 && (profile.has_key || profile.endpoint.id.is_some())
             {
-                f.load(Operation::Restore, true, bus, w, cx);
+                f.load(Operation::Restore, LoadSource::Background, bus, w, cx);
             }
         }
     }
@@ -631,7 +640,8 @@ impl Shell {
                         if active {
                             form.fields.invalidate(false)
                         } else {
-                            form.fields.load(op, false, &s.bus, w, cx);
+                            form.fields
+                                .load(op, LoadSource::ActionButton, &s.bus, w, cx);
                         }
                         cx.notify();
                     }
@@ -881,7 +891,7 @@ impl Shell {
                 if let Some(form) = &mut s.polish_form {
                     let fields = &mut form.fields;
                     if fields.models.is_empty() {
-                        fields.load(Operation::Models, false, &s.bus, w, cx);
+                        fields.load(Operation::Models, LoadSource::ModelArrow, &s.bus, w, cx);
                     } else if fields.menu.is_some() {
                         fields.menu = None;
                     } else {

@@ -428,6 +428,45 @@ async fn model_popup_filters_without_editing_or_reflowing_the_form(cx: &mut Test
 }
 
 #[gpui_kit::test]
+async fn only_the_model_arrow_opens_the_list_after_fetching(cx: &mut TestAppContext) {
+    use crate::polish::{Answer, Operation};
+
+    for trigger in ["refresh-models", "show-models"] {
+        let refresh = trigger == "refresh-models";
+        let settings = if refresh {
+            fixture()
+        } else {
+            AppSettings::default()
+        };
+        let (handle, _, rx) = mount(cx, Page::Polish, &settings);
+        if refresh {
+            restore_models(cx, handle, &rx, false);
+        }
+        click(cx, handle, trigger);
+        let Event::Provider(req) = rx.try_recv().unwrap() else {
+            panic!("expected a model request")
+        };
+        assert!(req.operation == Operation::Models);
+        assert!(
+            req.reply
+                .send(Ok(Answer::Models(vec!["new-model".into()])))
+                .is_ok()
+        );
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            if refresh {
+                assert!(w.try_find("model-options").is_none());
+                w.click("show-models", cx);
+            }
+            assert_eq!(w.find(("model-id", 0usize)).label(), Some("new-model"));
+        })
+        .unwrap();
+        assert!(rx.is_empty());
+    }
+}
+
+#[gpui_kit::test]
 async fn long_model_list_reveals_the_saved_model_on_every_open(cx: &mut TestAppContext) {
     let (handle, _, rx) = mount(cx, Page::Polish, &fixture());
     restore_models(cx, handle, &rx, true);
