@@ -1,9 +1,11 @@
 use crate::i18n::tr;
 pub mod archive;
 pub mod meter;
+mod startup;
 use crate::{Bus, Event, asr, cue::ReadyChime, gesture::COUNTDOWN_THRESHOLD_SECS, trace};
 use cpal::{Stream, traits::StreamTrait};
 use crossbeam_channel::{Receiver, Sender, select_biased};
+use device::AudioCaptureError;
 use input::Opening;
 use meter::{MeterSnapshot, RecordingLevelMeter, Signal};
 use output_mute::RecordingMute;
@@ -69,6 +71,13 @@ pub enum Command {
     SaveFailed(u64),
     Quit,
 }
+
+impl Command {
+    fn stale(&self, id: u64) -> bool {
+        matches!(self, Self::Stop(s) | Self::Finish(s) | Self::SaveFailed(s) if *s != id)
+    }
+}
+
 enum Input {
     Pcm(Instant, Vec<i16>, bool, Option<input::StereoReport>),
     Xrun,
@@ -81,18 +90,20 @@ fn open(
     uid: Option<&str>,
     bus: Bus,
     device_name: &std::sync::OnceLock<String>,
-) -> anyhow::Result<(Stream, u32)> {
+) -> Result<(Stream, u32), AudioCaptureError> {
     #[cfg(windows)]
     let opening = Instant::now();
-    let dev = device::AudioInputDeviceManager::resolve_device(uid).map_err(|err| match err {
-        device::AudioCaptureError::NoDevice => anyhow::anyhow!("{}", tr("未检测到输入设备")),
-        _ => anyhow::anyhow!("{err}"),
-    })?;
+    let resolved_input = device::AudioInputDeviceManager::resolve_device(uid)?;
     #[cfg(windows)]
     let resolved = Instant::now();
-    if let Some(name) = device::device_name(&dev) {
-        let _ = device_name.set(name);
+    if resolved_input.fallback_to_default {
+        trace::mark(
+            id,
+            "audio_input_fallback reason=selected_missing target=system_default",
+        );
     }
+    let dev = resolved_input.device;
+    let name = device::device_name(&dev);
     #[cfg(windows)]
     let named = Instant::now();
     let (config, format) = input::select_config(&dev, 1)?;
@@ -110,7 +121,10 @@ fn open(
         let buffer_size = windows_input::windows_input_buffer_size(rate, protocol);
         trace::mark(
             id,
-            format!("wasapi protocol={protocol:?} buffer={buffer_size:?}"),
+            format_args!(
+                "wasapi protocol={protocol:?} buffer={buffer_size:?} follow_default={}",
+                device::selected_uid(uid).is_none()
+            ),
         );
         cpal::StreamConfig {
             buffer_size,
@@ -142,7 +156,9 @@ fn open(
     let stream = input::build_stream(dev, config, format, sink, err)?;
     #[cfg(any(windows, target_os = "macos"))]
     let built = Instant::now();
-    stream.play()?;
+    stream
+        .play()
+        .map_err(|e| AudioCaptureError::Input("play", e))?;
     #[cfg(target_os = "macos")]
     trace::mark(
         id,
@@ -165,6 +181,11 @@ fn open(
             built.elapsed().as_micros(),
         ),
     );
+    // A reconnect can change the default between attempts. Publish only
+    // the successful device, outside the play() timing measurement.
+    if let Some(name) = name {
+        let _ = device_name.set(name);
+    }
     Ok((stream, rate))
 }
 
@@ -202,7 +223,7 @@ fn append_capture(
 // A single owner serializes stream destruction and re-open. Each stream has
 // its own input queue and display slot, even across an immediate stop/restart.
 fn record<S>(
-    open_input: impl FnOnce(Sender<Input>, u64) -> anyhow::Result<(S, u32)>,
+    open_input: impl FnMut(Sender<Input>, u64) -> Result<(S, u32), AudioCaptureError>,
     id: u64,
     levels: Levels,
     recording: Option<Recording>,
@@ -210,9 +231,13 @@ fn record<S>(
     commands: &Receiver<Command>,
     bus: &Bus,
 ) -> anyhow::Result<Command> {
-    let (tx, rx) = crossbeam_channel::bounded(32);
     let start = Instant::now();
-    let (stream, rate) = open_input(tx, id)?;
+    let (stream, rate, rx) = match startup::acquire(id, open_input, startup::DELAYS, |delay| {
+        startup::wait(commands, id, delay)
+    })? {
+        startup::Outcome::Ready(stream, rate, rx) => (stream, rate, rx),
+        startup::Outcome::Interrupted(command) => return Ok(command),
+    };
     let limit_seconds = recording
         .as_ref()
         .map(|r| r.seconds)
@@ -256,7 +281,7 @@ fn record<S>(
         }
         let input = select_biased! {
             recv(commands) -> msg => match msg? {
-                Command::Stop(session) | Command::Finish(session) | Command::SaveFailed(session) if session != id => continue,
+                cmd if cmd.stale(id) => continue,
                 cmd => break cmd,
             },
             recv(rx) -> sample => match sample {
@@ -427,7 +452,7 @@ pub fn worker(bus: Bus) -> (Sender<Command>, std::thread::JoinHandle<()>) {
                     // Core Audio initially selects the default output even for an
                     // input AUHAL. Waking it first can stall binding a separate mic.
                     #[cfg(not(windows))]
-                    let cue = recording
+                    let mut cue = recording
                         .as_ref()
                         .and_then(|r| r.ready_sound.as_ref())
                         .map(|s| s.0.clone());
@@ -436,7 +461,7 @@ pub fn worker(bus: Bus) -> (Sender<Command>, std::thread::JoinHandle<()>) {
                         |tx, id| {
                             let input = open(tx, id, uid.as_deref(), bus.clone(), &device_name)?;
                             #[cfg(not(windows))]
-                            if let Some(cue) = cue {
+                            if let Some(cue) = cue.take() {
                                 prepare_ready_sound(id, cue);
                             }
                             Ok(input)
@@ -452,7 +477,13 @@ pub fn worker(bus: Bus) -> (Sender<Command>, std::thread::JoinHandle<()>) {
                     match result {
                         Ok(cmd) => next = Some(cmd),
                         Err(e) => {
-                            trace::mark(id, format!("audio_error {e}"));
+                            trace::mark(
+                                id,
+                                format_args!(
+                                    "audio_error follow_default={} {e}",
+                                    device::selected_uid(uid.as_deref()).is_none()
+                                ),
+                            );
                             let _ = bus.try_send(Event::Failed(id, e.to_string()));
                         }
                     }
@@ -479,7 +510,7 @@ mod tests {
                 .unwrap();
         }
     }
-    fn queued_input(tx: Sender<Input>, _: u64) -> anyhow::Result<(LastPacket, u32)> {
+    fn queued_input(tx: Sender<Input>, _: u64) -> Result<(LastPacket, u32), AudioCaptureError> {
         tx.send(Input::Pcm(Instant::now(), vec![2; 320], true, None))
             .unwrap();
         Ok((LastPacket(tx), 16000))
@@ -542,7 +573,8 @@ mod tests {
                         } else {
                             Instant::now()
                         };
-                        tx.send(Input::Pcm(at, vec![10; frames], true, None))?;
+                        tx.send(Input::Pcm(at, vec![10; frames], true, None))
+                            .unwrap();
                     }
                     Ok((stalled.then_some(tx), 16000))
                 },
@@ -743,7 +775,7 @@ mod tests {
         let sound = ReadySound::default();
         let chime = sound.0.clone();
         let result = record::<()>(
-            |_, _| anyhow::bail!("mic unavailable"),
+            |_, _| Err(AudioCaptureError::StartFailed("mic unavailable".into())),
             1,
             Levels::default(),
             Some(Recording {
@@ -832,7 +864,8 @@ mod tests {
         record(
             |tx, _| {
                 for _ in 0..2 {
-                    tx.send(Input::Pcm(Instant::now(), vec![0; 8000], false, None))?;
+                    tx.send(Input::Pcm(Instant::now(), vec![0; 8000], false, None))
+                        .unwrap();
                 }
                 Ok((tx, 16000))
             },
@@ -864,7 +897,8 @@ mod tests {
         let (bus, events) = async_channel::unbounded();
         let command = record(
             |tx, _| {
-                tx.send(Input::Pcm(Instant::now(), vec![1; 16_080], true, None))?;
+                tx.send(Input::Pcm(Instant::now(), vec![1; 16_080], true, None))
+                    .unwrap();
                 Ok((LastPacket(tx), 16000))
             },
             3,

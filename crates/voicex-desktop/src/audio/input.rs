@@ -14,7 +14,7 @@ pub fn select_config(
 ) -> Result<(StreamConfig, SampleFormat), AudioCaptureError> {
     let default = device
         .default_input_config()
-        .map_err(|_| AudioCaptureError::NoDevice)?;
+        .map_err(|e| AudioCaptureError::Input("default_input_config", e))?;
     // WASAPI shared capture uses the endpoint mix format. Enumerating other
     // formats probes hundreds of combinations on every recording start.
     if cfg!(windows) {
@@ -22,7 +22,7 @@ pub fn select_config(
     }
     let configs: Vec<_> = device
         .supported_input_configs()
-        .map_err(|e| AudioCaptureError::StartFailed(format!("Failed to query configs: {e}")))?
+        .map_err(|e| AudioCaptureError::Input("supported_input_configs", e))?
         .collect();
     let selected = choose(&configs, default, channels);
     Ok((selected.config(), selected.sample_format()))
@@ -145,7 +145,7 @@ where
             on_error,
             None,
         )
-        .map_err(|e| AudioCaptureError::StartFailed(format!("Failed to build stream: {}", e)))?;
+        .map_err(|e| AudioCaptureError::Input("build_input_stream", e))?;
 
     Ok(stream)
 }

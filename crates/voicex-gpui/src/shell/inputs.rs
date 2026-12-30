@@ -656,8 +656,9 @@ impl Shell {
         let meter = p.meter.as_ref().map(|level| level.read().0.activity);
         let testing = meter.is_some();
         let devices = p.devices.as_deref().unwrap_or_default();
-        let missing = selected != SYSTEM_DEFAULT_UID && !devices.iter().any(|d| d.uid == selected);
-        let options = devices
+        let mut selected_index = devices.iter().position(|d| d.uid == selected);
+        let missing = selected != SYSTEM_DEFAULT_UID && selected_index.is_none();
+        let mut options = devices
             .iter()
             .map(|device| {
                 let name = if device.is_default {
@@ -665,18 +666,24 @@ impl Shell {
                 } else {
                     device.name.replace(" (Current Default)", tr("（默认）"))
                 };
-                (
-                    name,
-                    device.uid == selected,
-                    Edit::Device(device.uid.clone()),
-                )
+                (name, device.uid.clone(), true)
             })
             .collect::<Vec<_>>();
-        let picker = self.picker(
-            "device-picker",
+        if missing {
+            // Keep the saved choice visible without allowing an offline device to be picked.
+            selected_index = Some(options.len());
+            options.push((selected.to_owned(), selected.to_owned(), false));
+        }
+        let bus = self.bus.clone();
+        let picker = dropdown::fixed(
+            "device-picker".into(),
             264.,
-            locked || devices.len() <= 1,
+            locked || devices.is_empty() || (devices.len() == 1 && !missing),
             options,
+            selected_index,
+            move |uid, _, _| {
+                let _ = bus.try_send(Event::Inputs(Action::Save(Edit::Device(uid))));
+            },
             cx,
         );
         let prefs = p.settings.as_ref().unwrap();
@@ -723,7 +730,7 @@ impl Shell {
                 setting(
                     cx,
                     tr("输入设备"),
-                    tr("选择听写使用的麦克风，系统默认会跟随系统输入。"),
+                    tr("所选麦克风断开时，临时使用系统默认输入设备。"),
                     false,
                 )
                 .child(
@@ -742,7 +749,7 @@ impl Shell {
                 d.child(hint(cx, tr("未检测到麦克风，请连接设备后刷新。")))
             })
             .when(devices.len() > 1 && missing, |d| {
-                d.child(hint(cx, tr("指定设备当前不可用，将使用系统默认设备。")))
+                d.child(hint(cx, tr("所选麦克风已断开，将临时使用系统默认麦克风。重新连接后，下次录音自动切回。")))
             })
             .child(
                 setting(
@@ -927,4 +934,43 @@ where
         },
         cx,
     )
+}
+
+#[cfg(all(test, feature = "settings-ui-tests"))]
+mod tests {
+    use super::*;
+    use crate::audio::device::AudioDevice;
+    use gpui_kit::{AppContext, TestAppContext, test::TestWindowExt};
+    use voicex_core::settings::AppSettings;
+
+    #[gpui_kit::test]
+    async fn offline_microphone_keeps_its_label_until_an_explicit_edit(cx: &mut TestAppContext) {
+        let prefs = AppSettings {
+            input_device_uid: Some("Wireless".into()),
+            ..Default::default()
+        };
+        let (handle, shell, rx) = settings_tests::mount(cx, Page::Input, &prefs);
+        cx.update_window(handle.into(), |_, w, cx| {
+            shell.update(cx, |s, cx| {
+                s.inputs.devices = Some(vec![AudioDevice {
+                    uid: SYSTEM_DEFAULT_UID.into(),
+                    name: "System Default".into(),
+                    is_default: true,
+                }]);
+                cx.notify();
+            });
+            w.render_frame(cx);
+            assert_eq!(w.find("device-picker").label(), Some("Wireless"));
+            assert!(rx.is_empty());
+            w.click("device-picker", cx);
+            w.render_frame(cx);
+            w.within("popup-menu").click(0usize, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Event::Inputs(Action::Save(Edit::Device(uid)))) if uid == SYSTEM_DEFAULT_UID
+        ));
+    }
 }

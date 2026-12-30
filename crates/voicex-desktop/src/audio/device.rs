@@ -17,6 +17,12 @@ pub enum AudioCaptureError {
     #[error("No input device available")]
     NoDevice,
 
+    #[error("Selected microphone unavailable and no system default input")]
+    NoDefaultInput,
+
+    #[error("{0} ({:?}): {1}", .1.kind())]
+    Input(&'static str, #[source] cpal::Error),
+
     #[error("Audio capture cancelled before start completed")]
     Cancelled,
 
@@ -38,11 +44,51 @@ pub struct AudioDevice {
 /// Special UID representing "follow system default"
 pub const SYSTEM_DEFAULT_UID: &str = "__system_default__";
 
+pub fn selected_uid(uid: Option<&str>) -> Option<&str> {
+    uid.filter(|uid| *uid != SYSTEM_DEFAULT_UID)
+}
+
 pub fn device_name(device: &Device) -> Option<String> {
     device
         .description()
         .ok()
         .map(|description| description.name().to_owned())
+}
+
+pub struct ResolvedInput<T = Device> {
+    pub device: T,
+    pub fallback_to_default: bool,
+}
+
+// Only a missing selection can redirect capture. Once we find the device,
+// errors opening it belong to that device and must reach the caller.
+fn resolve_named<T>(
+    devices: impl Iterator<Item = T>,
+    mut matches: impl FnMut(&T) -> Result<bool, cpal::Error>,
+    default: impl FnOnce() -> Option<T>,
+) -> Result<ResolvedInput<T>, AudioCaptureError> {
+    let mut unreadable = None;
+    for device in devices {
+        match matches(&device) {
+            Ok(true) => {
+                return Ok(ResolvedInput {
+                    device,
+                    fallback_to_default: false,
+                });
+            }
+            Ok(false) => (),
+            Err(error) => unreadable = Some(error),
+        }
+    }
+    // A failed lookup isn't evidence of disconnection. A later positive
+    // match above still wins if an unrelated endpoint was unreadable.
+    if let Some(error) = unreadable {
+        return Err(AudioCaptureError::Input("description", error));
+    }
+    Ok(ResolvedInput {
+        device: default().ok_or(AudioCaptureError::NoDefaultInput)?,
+        fallback_to_default: true,
+    })
 }
 
 /// Manages audio input devices
@@ -100,47 +146,85 @@ impl AudioInputDeviceManager {
         }
     }
 
-    /// Resolve an input device by UID (or default if missing/system default selected)
-    pub fn resolve_device(preferred_uid: Option<&str>) -> Result<Device, AudioCaptureError> {
+    /// Resolve on each open so reconnecting restores the saved preference.
+    pub fn resolve_device(preferred_uid: Option<&str>) -> Result<ResolvedInput, AudioCaptureError> {
         let host = cpal::default_host();
+        let devices = || {
+            host.input_devices()
+                .map_err(|e| AudioCaptureError::Input("enumerate", e))
+        };
+        if let Some(uid) = selected_uid(preferred_uid) {
+            return resolve_named(
+                devices()?,
+                |device| {
+                    device
+                        .description()
+                        .map(|description| description.name() == uid)
+                },
+                || host.default_input_device(),
+            );
+        }
 
-        // If no preference or explicitly "System Default", use the system default device
-        if preferred_uid.is_none() || preferred_uid == Some(SYSTEM_DEFAULT_UID) {
-            if let Some(default) = host.default_input_device() {
-                return Ok(default);
+        // Keep the existing follow-system policy for hosts without a default.
+        let device = match host.default_input_device() {
+            Some(device) => device,
+            None => {
+                let last = devices()?.last();
+                host.default_input_device()
+                    .or(last)
+                    .ok_or(AudioCaptureError::NoDevice)?
             }
-            // Fall through to try any available device
-        }
+        };
+        Ok(ResolvedInput {
+            device,
+            fallback_to_default: false,
+        })
+    }
+}
 
-        let mut devices = host
-            .input_devices()
-            .map_err(|e| AudioCaptureError::StartFailed(format!("Failed to list devices: {}", e)))?
-            .collect::<Vec<_>>();
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-        if let Some(uid) = preferred_uid {
-            if uid != SYSTEM_DEFAULT_UID {
-                if let Some(device) = devices.iter().find_map(|device| {
-                    let name = device_name(device)?;
-                    if name == uid {
-                        Some(device.clone())
-                    } else {
-                        None
-                    }
-                }) {
-                    return Ok(device);
-                }
-                log::warn!(
-                    "Preferred device UID {} not found, falling back to default",
-                    uid
-                );
-            }
-        }
+    #[test]
+    fn unplug_uses_only_the_system_default_and_reconnect_restores_the_preference() {
+        let saved = "wireless";
+        let selected = |name: &&str| Ok(*name == saved);
+        let missing = ["webcam", "internal"];
+        let input = resolve_named(missing.into_iter(), selected, || Some("internal")).unwrap();
+        assert!(input.fallback_to_default);
+        assert_eq!(input.device, "internal");
+        assert!(matches!(
+            resolve_named(missing.into_iter(), selected, || None),
+            Err(AudioCaptureError::NoDefaultInput)
+        ));
+        let input = resolve_named(["internal", saved].into_iter(), selected, || {
+            panic!("a connected microphone must not query the default")
+        })
+        .unwrap();
+        assert!(!input.fallback_to_default);
+        assert_eq!(input.device, saved);
+    }
 
-        // Final fallback: system default or any available device
-        if let Some(default) = host.default_input_device() {
-            return Ok(default);
-        }
-
-        devices.pop().ok_or(AudioCaptureError::NoDevice)
+    #[test]
+    fn unreadable_device_is_not_evidence_of_disconnection() {
+        let matching = |id: &u8| match id {
+            1 => Err(cpal::Error::with_message(
+                cpal::ErrorKind::PermissionDenied,
+                "denied",
+            )),
+            _ => Ok(*id == 2),
+        };
+        let default = || panic!("unexpected fallback");
+        assert!(matches!(
+            resolve_named([1].into_iter(), matching, default),
+            Err(AudioCaptureError::Input("description", _))
+        ));
+        assert_eq!(
+            resolve_named([1, 2].into_iter(), matching, default)
+                .unwrap()
+                .device,
+            2
+        );
     }
 }
