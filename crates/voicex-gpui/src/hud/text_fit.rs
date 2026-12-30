@@ -60,6 +60,25 @@ fn measure_wrapped(
     (total_lines, widest)
 }
 
+/// Fold paragraph breaks for display, keeping the pending color on the same graphemes.
+fn reflow_stream(text: &str, pending: usize) -> (String, usize) {
+    let committed = text.graphemes(true).count().saturating_sub(pending);
+    let mut display = String::with_capacity(text.len());
+    let mut visible_pending = 0;
+    for (i, grapheme) in text.graphemes(true).enumerate() {
+        if grapheme.trim().is_empty() {
+            if display.ends_with(' ') {
+                continue;
+            }
+            display.push(' ');
+        } else {
+            display.push_str(grapheme);
+        }
+        visible_pending += usize::from(i >= committed);
+    }
+    (display, visible_pending)
+}
+
 /// Fit transcript and pending text within the HUD.
 pub fn fit_hud_text(
     raw_text: &str,
@@ -83,29 +102,33 @@ pub fn fit_hud_text(
     }
 
     let max_width = max_width.max(40.0);
-    let max_w_px = px(max_width);
+    let measure = |text: &str| measure_wrapped(text, font, font_size, px(max_width), window);
     let is_batch = presentation == HudPresentation::Batch && mode != HudMode::Error;
-    let normalized: String = if is_batch {
+    let is_stream = presentation == HudPresentation::Stream && mode != HudMode::Error;
+    let mut pending = if is_stream && mode != HudMode::Refining {
+        pending_chars_in
+    } else {
+        0
+    };
+    let mut normalized = if is_batch {
         raw_text.split_whitespace().collect::<Vec<_>>().join(" ")
     } else {
         raw_text.to_string()
     };
 
-    let (lines, widest) = measure_wrapped(&normalized, font, font_size, max_w_px, window);
+    let (mut lines, mut widest) = measure(&normalized);
+    // A suffix starting with a hard break would put the ellipsis on its own line.
+    // Reflow before truncating: the complete transcript may now fit.
+    if is_stream && lines > max_lines && raw_text.contains(['\r', '\n']) {
+        (normalized, pending) = reflow_stream(raw_text, pending);
+        (lines, widest) = measure(&normalized);
+    }
     if lines <= max_lines {
-        let pending = if presentation == HudPresentation::Stream
-            && mode != HudMode::Error
-            && mode != HudMode::Refining
-        {
-            pending_chars_in.min(normalized.graphemes(true).count())
-        } else {
-            0
-        };
         return FittedText {
+            pending_chars: normalized.graphemes(true).take(pending).count(),
             display: normalized,
             width: widest.ceil(),
             height: (lines.max(1) as f32) * line_height,
-            pending_chars: pending,
         };
     }
 
@@ -126,7 +149,7 @@ pub fn fit_hud_text(
         while lo < hi {
             let mid = (lo + hi).div_ceil(2);
             let candidate = build(mid);
-            let (cnt, _) = measure_wrapped(&candidate, font, font_size, max_w_px, window);
+            let (cnt, _) = measure(&candidate);
             if cnt <= target_lines {
                 lo = mid;
             } else {
@@ -142,22 +165,14 @@ pub fn fit_hud_text(
         fit_edge(mode == HudMode::Error || max_lines == 1, max_lines)
     };
 
-    let (final_lines, final_w) = measure_wrapped(&display, font, font_size, max_w_px, window);
+    let (final_lines, final_w) = measure(&display);
     let shown_chars = display.graphemes(true).count().saturating_sub(1); // exclude leading ellipsis
-    let pending = if presentation == HudPresentation::Stream
-        && mode != HudMode::Error
-        && mode != HudMode::Refining
-    {
-        pending_chars_in.min(shown_chars)
-    } else {
-        0
-    };
 
     FittedText {
         display,
         width: final_w.ceil().min(max_width),
         height: (final_lines.clamp(1, 2) as f32) * line_height,
-        pending_chars: pending,
+        pending_chars: pending.min(shown_chars),
     }
 }
 
@@ -297,5 +312,44 @@ pub fn lerp_hsla(a: Hsla, b: Hsla, t: f32) -> Hsla {
         s: a.s + (b.s - a.s) * t,
         l: a.l + (b.l - a.l) * t,
         a: a.a + (b.a - a.a) * t,
+    }
+}
+
+#[cfg(all(test, feature = "settings-ui-tests"))]
+mod tests {
+    use super::*;
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    async fn stream_reflows_paragraphs_only_when_they_overflow(cx: &mut TestAppContext) {
+        cx.add_empty_window().update(|window, _| {
+            let fit = |text: &str, pending| {
+                fit_hud_text(
+                    text,
+                    HudPresentation::Stream,
+                    HudMode::PushToTalk,
+                    pending,
+                    &Font::default(),
+                    px(15.),
+                    22.,
+                    120.,
+                    2,
+                    window,
+                )
+            };
+            assert_eq!(fit("第一行\n第二行", 0).display, "第一行\n第二行");
+
+            let short = fit("甲\r\n \r\n👩‍🔬", 4);
+            assert_eq!(short.display, "甲 👩‍🔬");
+            assert_eq!(short.pending_chars, 2);
+
+            let prefix = "文".repeat(40);
+            let long = fit(&format!("{prefix}\n\n最新一句"), 4);
+            assert_eq!(long.display, fit(&format!("{prefix} 最新一句"), 4).display);
+            assert!(long.display.starts_with("…文"));
+            assert!(long.display.ends_with("文 最新一句"));
+            assert_eq!(long.height, 44.);
+            assert_eq!(long.pending_chars, 4);
+        });
     }
 }
