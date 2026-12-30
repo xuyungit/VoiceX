@@ -128,6 +128,36 @@ async fn live_and_native_final_pass_only_deliver_the_terminal_revision() {
 }
 
 #[tokio::test]
+async fn fixed_prefix_changes_hud_style_without_editing_provider_spacing() {
+    timeout(Duration::from_secs(5), async {
+        let mode = AsrPipelineMode::RealtimeWithFinalPass;
+        let (bus, events) = async_channel::unbounded();
+        let (_live, feed, mut ws) = open_live(&bus, mode).await;
+        let mut hud = HudSharedState::new();
+        for text in ["这个模型的 API key", "这个 模型的 API key"] {
+            reply(
+                &mut ws,
+                0x90,
+                json!({"text": text, "utterances": [
+                    {"text": text, "additions": {"fixed_prefix_result":"这个"}}
+                ]}),
+            )
+            .await;
+            display(&events, &mut hud, text, 2).await;
+        }
+        feed.finish(1, &bus, None).unwrap();
+        assert!(matches!(events.recv().await, Ok(Event::StreamClosed(..))));
+        assert_eq!(frame(&mut ws).await, (0x22, vec![]));
+        let final_text = "这个 模型的 API key";
+        reply(&mut ws, 0x92, json!({"text": final_text})).await;
+        display(&events, &mut hud, final_text, final_text.chars().count()).await;
+        assert!(matches!(events.recv().await, Ok(Event::StreamDone(_, s, _)) if s == final_text));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn nostream_uses_the_closed_recording_and_a_single_batch_result() {
     timeout(Duration::from_secs(5), async {
         let mode = AsrPipelineMode::Batch;

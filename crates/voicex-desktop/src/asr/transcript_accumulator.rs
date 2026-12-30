@@ -27,7 +27,19 @@ impl TranscriptAccumulator {
             return None;
         }
         self.replace_pending(incoming);
-        Some([self.committed.as_str(), &self.pending].concat())
+        Some(self.preview())
+    }
+
+    /// A numbered item is always a new segment, even if it repeats the
+    /// previous sentence verbatim. Preserve spaces across the item boundary.
+    pub(super) fn set_item(&mut self, text: &str, stash: &str) {
+        self.pending.clear();
+        self.pending.push_str(text);
+        self.pending.push_str(stash);
+    }
+
+    pub(super) fn preview(&self) -> String {
+        [&self.committed[..], &self.pending[..]].concat()
     }
 
     /// Both segment finals and Qwen's session.finished can supply the final text.

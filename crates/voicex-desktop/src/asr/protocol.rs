@@ -706,6 +706,7 @@ pub fn decode_server_response(payload: &[u8]) -> Option<AsrEvent> {
         text: Option<String>,
         #[serde(default)]
         definite: Option<bool>,
+        additions: Option<serde_json::Value>,
     }
 
     #[derive(Deserialize)]
@@ -756,7 +757,7 @@ pub fn decode_server_response(payload: &[u8]) -> Option<AsrEvent> {
         } else {
             item.utterances
                 .as_deref()
-                .map(|utterances| definite_prefix_len(&text, utterances))
+                .map(|utterances| committed_prefix_len(&text, utterances))
                 .unwrap_or(0)
         };
 
@@ -770,25 +771,33 @@ pub fn decode_server_response(payload: &[u8]) -> Option<AsrEvent> {
         })
     }
 
-    /// How much of `text` the leading definite utterances account for. The
-    /// full text is the utterances in order; the first one still in flux ends
-    /// the committed part, and so does any utterance the text does not begin
-    /// with where expected.
-    fn definite_prefix_len(text: &str, utterances: &[Utterance]) -> usize {
+    /// The first unfinished utterance can contribute a fixed prefix, but
+    /// only when it agrees with both the utterance and the displayed text.
+    fn committed_prefix_len(text: &str, utterances: &[Utterance]) -> usize {
         let mut end = 0;
         for utterance in utterances {
-            let (true, Some(piece)) = (
-                utterance.definite.unwrap_or(false),
-                utterance.text.as_deref(),
-            ) else {
+            let Some(piece) = utterance.text.as_deref() else {
                 break;
             };
             let rest = &text[end..];
-            let skipped = rest.len() - rest.trim_start().len();
-            if !rest[skipped..].starts_with(piece) {
+            let piece = piece.trim_start();
+            let Some(tail) = rest.trim_start().strip_prefix(piece) else {
+                break;
+            };
+            if utterance.definite != Some(true) {
+                if let Some(prefix) = utterance
+                    .additions
+                    .as_ref()
+                    .and_then(|a| a.get("fixed_prefix_result"))
+                    .and_then(|p| p.as_str())
+                    .map(str::trim_start)
+                    .filter(|p| !p.is_empty() && piece.starts_with(p))
+                {
+                    end = text.len() - rest.trim_start().len() + prefix.len();
+                }
                 break;
             }
-            end += skipped + piece.len();
+            end = text.len() - tail.len();
         }
         end
     }
@@ -916,6 +925,25 @@ mod tests {
         let event = decode_server_response(payload).unwrap();
         assert_eq!(event.committed_len, event.text.len());
         assert!(!event.is_final, "only the last packet is final");
+    }
+
+    #[test]
+    fn volcengine_uses_only_an_aligned_fixed_prefix_of_the_first_open_utterance() {
+        for (fixed, expected) in [
+            ("支座", "好。 支座"),
+            ("", "好。"),
+            ("反力", "好。"),
+            ("支座反例", "好。"),
+        ] {
+            let response = serde_json::json!({"result":{"text":"好。 支座反力增加","utterances":[
+                {"text":"好。","definite":true},
+                {"text":"支座反力","definite":false,"additions":{"fixed_prefix_result":fixed}},
+                {"text":"增加","definite":true}
+            ]}});
+            let event = decode_server_response(response.to_string().as_bytes()).unwrap();
+            assert_eq!(&event.text[..event.committed_len], expected);
+            assert!(!event.is_final && !event.definite);
+        }
     }
 
     #[test]

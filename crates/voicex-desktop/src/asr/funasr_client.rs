@@ -164,7 +164,7 @@ impl FunAsrRealtimeClient {
         wait_for_task_started(&mut ws_read, &task_id).await?;
 
         let writer = write_audio_and_finish(&model, audio, cancel.clone(), &mut ws_write, &task_id);
-        let reader = read_events(ws_read, cancel, qwen_is_message_model(&model), on_event);
+        let reader = read_events(ws_read, cancel, qwen_audio_protocol(&model), on_event);
         tokio::try_join!(writer, reader)?;
         Ok(())
     }
@@ -249,12 +249,12 @@ async fn wait_for_task_started(
 async fn read_events(
     mut ws_read: impl Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
     cancel: tokio_util::sync::CancellationToken,
-    is_message: bool,
+    protocol: Option<QwenAudioProtocol>,
     mut on_event: impl FnMut(AsrEvent) + Send,
 ) -> Result<(), AsrError> {
     let mut committed_text = String::new();
     let mut pending_partial = String::new();
-    let mut message_transcript = is_message.then(MessageTranscript::default);
+    let mut qwen = protocol.map(|_| QwenTranscript::default());
     let mut result_events = 0u64;
 
     while let Some(message) = tokio::select! {
@@ -304,7 +304,7 @@ async fn read_events(
                                 .and_then(Value::as_bool)
                                 .unwrap_or(false);
 
-                            if let Some(transcript) = &mut message_transcript {
+                            if let Some(transcript) = &mut qwen {
                                 if text.is_empty() && !sentence_end {
                                     continue;
                                 }
@@ -313,11 +313,20 @@ async fn read_events(
                                     .and_then(Value::as_u64)
                                     .ok_or_else(|| {
                                         AsrError::ProtocolError(
-                                            "Qwen-Audio Message result missing sentence_id".into(),
+                                            "Qwen-Audio result missing sentence_id".into(),
                                         )
                                         .in_phase(AsrPhase::Streaming)
                                     })?;
-                                if let Some(event) = transcript.update(id, text, sentence_end) {
+                                let fixed = if !sentence_end
+                                    && protocol == Some(QwenAudioProtocol::Streaming)
+                                {
+                                    fixed_word_prefix(text, sentence.get("words"))
+                                } else {
+                                    0
+                                };
+                                if let Some(event) =
+                                    transcript.update(id, text, sentence_end, fixed)
+                                {
                                     on_event(event);
                                 }
                                 continue;
@@ -340,7 +349,7 @@ async fn read_events(
                         }
                     }
                     "task-finished" => {
-                        if let Some(transcript) = &message_transcript {
+                        if let Some(transcript) = &qwen {
                             committed_text = transcript.committed_text();
                             on_event(AsrEvent::committed(committed_text.clone()));
                         } else if !pending_partial.is_empty() {
@@ -399,12 +408,43 @@ async fn read_events(
     )
 }
 
+/// Streaming marks stable words, but sentence.text can differ from the
+/// word list (e.g. number formatting). Advance only across exact matches.
+fn fixed_word_prefix(text: &str, words: Option<&Value>) -> usize {
+    let Some(words) = words.and_then(Value::as_array) else {
+        return 0;
+    };
+    let mut rest = text;
+    for word in words {
+        if word["fixed"] != true {
+            break;
+        }
+        let Some(piece) = word["text"].as_str().filter(|s| !s.is_empty()) else {
+            break;
+        };
+        let Some(tail) = rest
+            .strip_prefix(piece)
+            .or_else(|| rest.trim_start().strip_prefix(piece))
+        else {
+            break;
+        };
+        rest = tail;
+        if let Some(punct) = word["punctuation"].as_str() {
+            let Some(tail) = rest.strip_prefix(punct) else {
+                break;
+            };
+            rest = tail;
+        }
+    }
+    text.len() - rest.len()
+}
+
 #[derive(Default)]
-struct MessageTranscript {
+struct QwenTranscript {
     confirmed_sentences: BTreeMap<u64, String>,
 }
 
-impl MessageTranscript {
+impl QwenTranscript {
     fn committed_text(&self) -> String {
         self.confirmed_sentences
             .values()
@@ -412,7 +452,13 @@ impl MessageTranscript {
             .collect()
     }
 
-    fn update(&mut self, id: u64, text: &str, sentence_end: bool) -> Option<AsrEvent> {
+    fn update(
+        &mut self,
+        id: u64,
+        text: &str,
+        sentence_end: bool,
+        fixed: usize,
+    ) -> Option<AsrEvent> {
         if sentence_end {
             self.confirmed_sentences.insert(id, text.to_string());
         } else if self.confirmed_sentences.contains_key(&id) {
@@ -421,12 +467,14 @@ impl MessageTranscript {
 
         // A confirmed sentence colors the HUD immediately. Deliver the final
         // dictation to the session only when task-finished has arrived.
-        let confirmed = self.committed_text();
+        let mut confirmed = self.committed_text();
         if sentence_end {
             let len = confirmed.len();
             Some(AsrEvent::interim(confirmed, len))
         } else {
-            Some(AsrEvent::interim_from_parts(&confirmed, text))
+            let (prefix, pending) = text.split_at(fixed);
+            confirmed.push_str(prefix);
+            Some(AsrEvent::interim_from_parts(&confirmed, pending))
         }
     }
 }
@@ -925,7 +973,7 @@ mod tests {
         read_events(
             stream::iter(frames),
             tokio_util::sync::CancellationToken::new(),
-            true,
+            Some(super::QwenAudioProtocol::Message),
             move |event| received.lock().unwrap().push(event),
         )
         .await
@@ -943,6 +991,43 @@ mod tests {
         let final_event = events.last().unwrap();
         assert!(final_event.is_final);
         assert_eq!(final_event.text, "第一句。第二句。");
+    }
+
+    #[tokio::test]
+    async fn streaming_revises_the_tail_and_only_delivers_finished_sentences() {
+        use serde_json::json;
+        let sentences = [
+            json!({"sentence_id":1,"sentence_end":true,"text":"请用"}),
+            json!({"sentence_id":2,"text":"API Key，三","words":[
+                {"fixed":true,"text":"API"},{"fixed":true,"text":"Key","punctuation":"，"},
+                {"fixed":false,"text":"三"}]}),
+            json!({"sentence_id":2,"text":"API Key，3次","words":[
+                {"fixed":true,"text":"API Key","punctuation":"，"},{"fixed":true,"text":"三"},{"fixed":true,"text":"次"}]}),
+            json!({"sentence_id":2,"sentence_end":true,"text":"API Key，3次。"}),
+            json!({"sentence_id":2,"sentence_end":true,"text":"API Key，3次。"}),
+            json!({"sentence_id":3,"text":"未定稿"}),
+        ];
+        let frames = sentences.into_iter()
+            .map(|sentence| json!({"header":{"event":"result-generated"},"payload":{"output":{"sentence":sentence}}}))
+            .chain([json!({"header":{"event":"task-finished"}})])
+            .map(|v| Ok(super::Message::Text(v.to_string().into())));
+        let mut events = Vec::new();
+        read_events(
+            futures_util::stream::iter(frames),
+            Default::default(),
+            Some(super::QwenAudioProtocol::Streaming),
+            |e| events.push(e),
+        )
+        .await
+        .unwrap();
+        for e in &events[1..3] {
+            assert_eq!(&e.text[..e.committed_len], "请用API Key，");
+            assert!(!e.is_final);
+        }
+        assert_eq!(events[2].text, "请用API Key，3次");
+        let result = events.last().unwrap();
+        assert!(result.is_final);
+        assert_eq!(result.text, "请用API Key，3次。");
     }
 
     #[test]

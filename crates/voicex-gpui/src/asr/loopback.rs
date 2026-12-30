@@ -135,7 +135,7 @@ async fn interim_revisions_continue_after_one_sentence_and_release_flushes_the_t
         let partial = "conversation.item.input_audio_transcription.text";
         let done = "conversation.item.input_audio_transcription.completed";
         send(&mut ws, json!({"type":partial,"text":"今","stash":"甜"})).await;
-        display(&events, &mut state, "今甜", 0).await;
+        display(&events, &mut state, "今甜", 1).await;
         assert!(state.shows_stream_horizon());
         send(&mut ws, json!({"type":done,"transcript":"今天。"})).await;
         display(&events, &mut state, "今天。", 3).await;
@@ -169,6 +169,84 @@ async fn interim_revisions_continue_after_one_sentence_and_release_flushes_the_t
         assert!(
             matches!(events.recv().await, Ok(Event::StreamDone(1, s,_)) if s == "今天。晴天！")
         );
+        assert!(events.is_empty());
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn realtime_marks_item_prefixes_and_keeps_repeated_sentences() {
+    timeout(Duration::from_secs(5), async {
+        let (bus, events) = async_channel::unbounded();
+        let (_live, audio, mut ws) = open(&bus, 1, false).await;
+        let mut hud = HudSharedState::new();
+        let partial = "conversation.item.input_audio_transcription.text";
+        let done = "conversation.item.input_audio_transcription.completed";
+        let first = json!({"type":done,"item_id":"a","transcript":"好。"});
+        send(&mut ws, first.clone()).await;
+        display(&events, &mut hud, "好。", 2).await;
+        send(&mut ws, first).await;
+        send(
+            &mut ws,
+            json!({"type":partial,"item_id":"a","stash":"迟到"}),
+        )
+        .await;
+        send(
+            &mut ws,
+            json!({"type":done,"item_id":"b","transcript":"好。"}),
+        )
+        .await;
+        display(&events, &mut hud, "好。好。", 4).await;
+        for (text, stash, count) in [("API ", "Key", 8), ("API Key", "", 11)] {
+            send(
+                &mut ws,
+                json!({"type":partial,"item_id":"c","text":text,"stash":stash}),
+            )
+            .await;
+            display(&events, &mut hud, "好。好。API Key", count).await;
+        }
+        audio.finish(1, &bus, None).unwrap();
+        assert!(matches!(
+            events.recv().await,
+            Ok(Event::StreamClosed(1, _, None, _))
+        ));
+        assert_eq!(read(&mut ws).await["type"], "session.finish");
+        send(
+            &mut ws,
+            json!({"type":done,"item_id":"c","transcript":"API Key。"}),
+        )
+        .await;
+        send(&mut ws, json!({"type":"session.finished"})).await;
+        display(&events, &mut hud, "好。好。API Key。", 12).await;
+        assert!(
+            matches!(events.recv().await, Ok(Event::StreamDone(1, t,_)) if t == "好。好。API Key。")
+        );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn releasing_before_a_disconnect_never_promotes_a_draft() {
+    timeout(Duration::from_secs(5), async {
+        let (bus, events) = async_channel::unbounded();
+        let (_live, audio, mut ws) = open(&bus, 1, false).await;
+        send(
+            &mut ws,
+            json!({"type":"conversation.item.input_audio_transcription.text",
+            "item_id":"a","text":"开头","stash":"草稿"}),
+        )
+        .await;
+        display(&events, &mut HudSharedState::new(), "开头草稿", 2).await;
+        audio.finish(1, &bus, None).unwrap();
+        assert!(matches!(
+            events.recv().await,
+            Ok(Event::StreamClosed(1, _, None, _))
+        ));
+        assert_eq!(read(&mut ws).await["type"], "session.finish");
+        ws.close(None).await.unwrap();
+        assert!(matches!(events.recv().await, Ok(Event::Failed(1, _))));
         assert!(events.is_empty());
     })
     .await

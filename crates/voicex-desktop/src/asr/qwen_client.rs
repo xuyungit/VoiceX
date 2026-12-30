@@ -2,6 +2,7 @@
 
 use crate::logging::preview;
 use crate::network::connect_async;
+use std::collections::HashSet;
 use std::time::Duration;
 
 use base64::Engine;
@@ -104,7 +105,7 @@ impl QwenRealtimeClient {
         let diagnostics_reader = diagnostics_enabled;
         let reader = async move {
             let mut transcript = TranscriptAccumulator::default();
-            let mut saw_session_finished = false;
+            let mut completed_items = HashSet::new();
             // Qwen echoes corpus.text as a phantom first transcription item
             // (duration=0, generated from initial silence). Track whether we
             // have already stripped it so we only filter once.
@@ -141,25 +142,31 @@ impl QwenRealtimeClient {
                                 }
                             }
                             "conversation.item.input_audio_transcription.text" => {
-                                if let Some(text) = extract_partial_text(&payload) {
-                                    if let Some(combined) = transcript.push_partial(&text) {
-                                        // Suppress partials that are still building up
-                                        // the corpus echo (prefix of corpus text).
-                                        if !corpus_echo_stripped
-                                            && is_corpus_echo_partial(&combined, &corpus_for_filter)
-                                        {
-                                            continue;
-                                        }
-                                        on_event(AsrEvent::interim(
-                                            combined,
-                                            transcript.committed_len(),
-                                        ));
+                                let item = item_key(&payload);
+                                if item
+                                    .as_ref()
+                                    .is_some_and(|key| completed_items.contains(key))
+                                {
+                                    continue;
+                                }
+                                if let Some(event) =
+                                    partial_event(&mut transcript, &payload, item.is_some())
+                                {
+                                    if !corpus_echo_stripped
+                                        && is_corpus_echo_partial(&event.text, &corpus_for_filter)
+                                    {
+                                        continue;
                                     }
+                                    on_event(event);
                                 }
                             }
                             "conversation.item.input_audio_transcription.completed" => {
-                                let completed_text =
-                                    extract_text(&payload, &["transcript", "text", "stash"]);
+                                let item = item_key(&payload);
+                                let identified = item.is_some();
+                                if item.is_some_and(|key| !completed_items.insert(key)) {
+                                    continue;
+                                }
+                                let completed_text = final_text(&payload);
                                 // Detect phantom corpus echo: duration=0 means no real
                                 // audio was transcribed — the server hallucinated the
                                 // corpus.text content from initial silence.
@@ -170,7 +177,6 @@ impl QwenRealtimeClient {
                                         .and_then(Value::as_u64)
                                         .unwrap_or(1);
                                     let is_echo = completed_text
-                                        .as_deref()
                                         .map(|text| {
                                             should_filter_corpus_echo(text, &corpus_for_filter)
                                         })
@@ -187,10 +193,16 @@ impl QwenRealtimeClient {
                                     }
                                 }
 
-                                if let Some(text) = completed_text {
-                                    if let Some(combined) = transcript.finish_with_text(&text) {
-                                        on_event(AsrEvent::committed(combined));
-                                    }
+                                let combined = if identified {
+                                    // An empty completed item supersedes its draft too.
+                                    transcript.set_item(completed_text.unwrap_or_default(), "");
+                                    transcript.flush_pending()
+                                } else {
+                                    completed_text
+                                        .and_then(|text| transcript.finish_with_text(text))
+                                };
+                                if let Some(text) = combined {
+                                    on_event(AsrEvent::committed(text));
                                 }
                             }
                             "input_audio_buffer.speech_started" => {
@@ -200,21 +212,18 @@ impl QwenRealtimeClient {
                                 log::debug!("Qwen ASR VAD speech stopped");
                             }
                             "session.finished" => {
-                                saw_session_finished = true;
-                                if let Some(text) =
-                                    extract_text(&payload, &["transcript", "text", "stash"])
-                                {
-                                    if should_filter_corpus_echo(&text, &corpus_for_filter) {
+                                // Only completed items or an explicit session transcript
+                                // are authoritative. A stash is never a final result.
+                                if let Some(text) = final_text(&payload) {
+                                    if should_filter_corpus_echo(text, &corpus_for_filter) {
                                         log::info!("Qwen ASR: filtered session.finish corpus echo");
-                                        break;
+                                        return Ok(());
                                     }
-                                    if let Some(combined) = transcript.finish_with_text(&text) {
+                                    if let Some(combined) = transcript.finish_with_text(text) {
                                         on_event(AsrEvent::committed(combined));
                                     }
-                                } else if let Some(combined) = transcript.flush_pending() {
-                                    on_event(AsrEvent::committed(combined));
                                 }
-                                break;
+                                return Ok(());
                             }
                             "error" => {
                                 return Err(AsrError::ServerError(extract_error_message(&payload)));
@@ -250,13 +259,9 @@ impl QwenRealtimeClient {
                 }
             }
 
-            if !saw_session_finished {
-                if let Some(combined) = transcript.flush_pending() {
-                    on_event(AsrEvent::committed(combined));
-                }
-            }
-
-            Ok::<(), AsrError>(())
+            Err(AsrError::ConnectionFailed(
+                "Qwen ASR stream ended before session.finished".into(),
+            ))
         };
 
         let writer = async {
@@ -456,35 +461,50 @@ fn is_corpus_echo(text: &str, corpus: &str) -> bool {
     strip_punct(text) == strip_punct(corpus)
 }
 
-fn extract_text(payload: &Value, keys: &[&str]) -> Option<String> {
-    keys.iter().find_map(|key| {
+fn final_text(payload: &Value) -> Option<&str> {
+    ["transcript", "text"].into_iter().find_map(|key| {
         payload
-            .get(*key)
+            .get(key)
             .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(ToOwned::to_owned)
+            .filter(|v| !v.trim().is_empty())
     })
 }
 
-fn extract_partial_text(payload: &Value) -> Option<String> {
-    let text = payload
-        .get("text")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or_default();
-    let stash = payload
-        .get("stash")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or_default();
+fn item_key(payload: &Value) -> Option<(String, u64)> {
+    let id = payload.get("item_id")?.as_str()?.trim();
+    (!id.is_empty()).then(|| {
+        (
+            id.to_owned(),
+            payload["content_index"].as_u64().unwrap_or(0),
+        )
+    })
+}
 
-    match (text.is_empty(), stash.is_empty()) {
-        (true, true) => None,
-        (false, true) => Some(text.to_string()),
-        (true, false) => Some(stash.to_string()),
-        (false, false) => Some(format!("{}{}", text, stash)),
+fn partial_event(
+    transcript: &mut TranscriptAccumulator,
+    payload: &Value,
+    identified: bool,
+) -> Option<AsrEvent> {
+    let text = payload["text"].as_str().unwrap_or_default();
+    let stash = payload["stash"].as_str();
+    if identified {
+        transcript.set_item(text, stash.unwrap_or_default());
+        return Some(AsrEvent::interim(
+            transcript.preview(),
+            transcript.committed_len() + text.len(),
+        ));
     }
+
+    // Older endpoints can return a cumulative text-only hypothesis. Only
+    // the split text/stash form explicitly identifies a stable prefix.
+    let combined = transcript.push_partial(&format!("{text}{}", stash.unwrap_or_default()))?;
+    let mut boundary = transcript.committed_len();
+    if let Some(stash) = stash
+        && let Some(prefix) = combined.strip_suffix(stash.trim_end())
+    {
+        boundary = boundary.max(prefix.len());
+    }
+    Some(AsrEvent::interim(combined, boundary))
 }
 
 fn extract_error_message(payload: &Value) -> String {
@@ -503,8 +523,8 @@ fn extract_error_message(payload: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_corpus_text, build_session_update, build_ws_url, extract_partial_text,
-        is_corpus_echo, is_corpus_echo_partial, should_filter_corpus_echo,
+        build_corpus_text, build_session_update, build_ws_url, is_corpus_echo,
+        is_corpus_echo_partial, partial_event, should_filter_corpus_echo,
     };
     use serde_json::json;
 
@@ -613,15 +633,14 @@ mod tests {
     }
 
     #[test]
-    fn test_extract_partial_text_combines_text_and_stash() {
-        let payload = json!({
-            "text": "好的，我现在开始测试。嗯，",
-            "stash": "我发现这个模型的速度非常",
-        });
-
-        assert_eq!(
-            extract_partial_text(&payload).as_deref(),
-            Some("好的，我现在开始测试。嗯，我发现这个模型的速度非常")
-        );
+    fn realtime_snapshots_preserve_spaces_and_advance_without_changing_text() {
+        let mut t = super::TranscriptAccumulator::default();
+        t.finish_with_text("输入");
+        for (text, stash) in [("API", " Key"), ("API ", "Key"), ("API Key", "")] {
+            let event = partial_event(&mut t, &json!({"text":text, "stash":stash}), true).unwrap();
+            assert_eq!(event.text, "输入API Key");
+            assert_eq!(event.committed_len, "输入".len() + text.len());
+            assert!(!event.is_final);
+        }
     }
 }
