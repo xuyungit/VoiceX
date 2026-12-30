@@ -37,6 +37,12 @@ Use `admin list-devices --account <account-id>` to inspect devices and `admin re
 
 Disconnecting in Settings stops sync on that device. Its membership stays visible on other paired devices. To retire an offline device, use **Settings → Sync → Paired devices → Remove device** on another paired device after upgrading the relay and client. Removal invalidates the old token and preserves historical records and usage totals. The removed device needs a new pairing code to rejoin.
 
+### Idle traffic and delayed updates
+
+Configure reverse proxies to stream `GET /v2/subscribe` without buffering. The relay sends a keepalive every 20 seconds during idle periods. After 60 seconds of silence the desktop client reconnects. Local writes, remote notifications and successful reconnections trigger sync immediately, subject to retry limits.
+
+An idle desktop client checks `GET /v2/account` every five minutes while the stream is healthy and every minute without a working stream. This check catches missed notifications. A category whose cursor matches the latest account sequence needs no `GET /v2/envelopes` request. Frequent subscriptions during idle periods can indicate a proxy timeout or buffering.
+
 ## Offline device repair
 
 Use a consistent Sync v2 server snapshot, a copy of the paired device database and that space's recovery key. Keep the originals and choose a new output path. From the repository root, run
