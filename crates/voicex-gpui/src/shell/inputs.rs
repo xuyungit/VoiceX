@@ -455,8 +455,8 @@ impl Shell {
             cx,
         );
         let note = if !timing.translation {
-            Some(tr("请先在 LLM 设置中开启翻译模式"))
-        } else if active && !prefs.polish.configured() {
+            Some(tr("请先在「润色与翻译」中开启翻译模式"))
+        } else if active && !prefs.polish.translation_ready {
             Some(tr("请先配置模型和密钥"))
         } else {
             None

@@ -54,6 +54,15 @@ async fn fetch_model_list<T: serde::de::DeserializeOwned>(
         .map_err(|e| e.without_url().to_string())?;
     let status = response.status();
     if !status.is_success() {
+        if provider == "Gemini"
+            && status == reqwest::StatusCode::BAD_REQUEST
+            && let Ok(error) = response.json::<serde_json::Value>().await
+            && error["error"]["details"]
+                .as_array()
+                .is_some_and(|details| details.iter().any(|d| d["reason"] == "API_KEY_INVALID"))
+        {
+            return Err("Gemini models API_KEY_INVALID".into());
+        }
         return Err(format!("{provider} models HTTP {}", status.as_u16()));
     }
     response
@@ -89,53 +98,10 @@ pub async fn list_qwen_models(
     endpoint: reqwest::Url,
     api_key: &str,
 ) -> Result<Vec<String>, String> {
-    #[derive(Deserialize)]
-    struct Catalog {
-        success: bool,
-        output: Option<Page>,
-    }
-    #[derive(Deserialize)]
-    struct Page {
-        total: usize,
-        page_no: usize,
-        page_size: usize,
-        models: Vec<Model>,
-    }
-    #[derive(Deserialize)]
-    struct Model {
-        model: String,
-    }
-
-    let mut ids = Vec::new();
-    for page_no in 1..=MAX_MODEL_LIST_PAGES {
-        let page_number = page_no.to_string();
-        let request = client.get(endpoint.clone()).bearer_auth(api_key).query(&[
-            ("page_no", page_number.as_str()),
-            ("page_size", "100"),
-            ("capabilities", "TG"),
-            ("capabilities", "Reasoning"),
-        ]);
-        let catalog: Catalog = fetch_model_list(request, "Qwen").await?;
-        if !catalog.success {
-            return Err("Qwen models request rejected by provider".into());
-        }
-        let page = catalog
-            .output
-            .ok_or("Qwen models response missing `output` field")?;
-        let last_page = page_no.saturating_mul(page.page_size) >= page.total;
-        if page.page_no != page_no || page.page_size == 0 || (!last_page && page.models.is_empty())
-        {
-            return Err("Invalid Qwen models pagination".into());
-        }
-        ids.extend(page.models.into_iter().map(|model| model.model));
-        if last_page {
-            ids.sort_unstable();
-            ids.dedup();
-            return Ok(ids);
-        }
-    }
-    Err("Qwen models exceeded the page limit".into())
+    bailian::query(client, &endpoint, api_key, Purpose::Selection).await
 }
+
+pub mod bailian;
 
 pub async fn list_llm_models(
     provider: LLMProviderType,
@@ -143,11 +109,49 @@ pub async fn list_llm_models(
     base_url: String,
     api_key: String,
 ) -> Result<Vec<String>, String> {
+    provider_models(provider, api_mode, base_url, api_key, Purpose::Selection).await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Check,
+    Selection,
+}
+
+impl Purpose {
+    fn page_size(self) -> usize {
+        match self {
+            Self::Check => 1,
+            Self::Selection => 100,
+        }
+    }
+}
+
+/// Only validate the first directory response. A listing can be valid even
+/// when none of its models match the text picker or it contains no entries.
+pub async fn check_connection(
+    provider: LLMProviderType,
+    api_mode: LLMApiMode,
+    base_url: String,
+    api_key: String,
+) -> Result<(), String> {
+    provider_models(provider, api_mode, base_url, api_key, Purpose::Check)
+        .await
+        .map(drop)
+}
+
+async fn provider_models(
+    provider: LLMProviderType,
+    api_mode: LLMApiMode,
+    base_url: String,
+    api_key: String,
+    purpose: Purpose,
+) -> Result<Vec<String>, String> {
     if provider == LLMProviderType::Gemini
         || (provider == LLMProviderType::Custom && api_mode == LLMApiMode::Gemini)
     {
         let base_url = (provider == LLMProviderType::Custom).then_some(base_url);
-        return list_gemini_models(base_url, api_key).await;
+        return gemini_catalog(base_url, api_key, purpose).await;
     }
 
     let base_url = base_url.trim();
@@ -156,7 +160,7 @@ pub async fn list_llm_models(
     let client = catalog_client()?;
     if provider == LLMProviderType::Qwen {
         if let Some(catalog) = qwen_catalog_url(&endpoint) {
-            return list_qwen_models(&client, catalog, api_key).await;
+            return bailian::query(&client, &catalog, api_key, purpose).await;
         }
     }
     let anthropic = provider == LLMProviderType::Anthropic;
@@ -197,7 +201,7 @@ pub async fn list_llm_models(
             request = request
                 .header("x-api-key", api_key)
                 .header("anthropic-version", super::ANTHROPIC_VERSION)
-                .query(&[("limit", "100")]);
+                .query(&[("limit", purpose.page_size())]);
             if let Some(cursor) = after_id.as_deref() {
                 request = request.query(&[("after_id", cursor)]);
             }
@@ -211,6 +215,9 @@ pub async fn list_llm_models(
         let data = page
             .data
             .ok_or_else(|| format!("{name} models response missing `data` field"))?;
+        if purpose == Purpose::Check {
+            return Ok(ids);
+        }
         ids.extend(data.into_iter().filter_map(|model| {
             if official_openai
                 && (!is_openai_text_model_alias(&model.id)
@@ -256,6 +263,14 @@ pub async fn list_gemini_models(
     base_url: Option<String>,
     api_key: String,
 ) -> Result<Vec<String>, String> {
+    gemini_catalog(base_url, api_key, Purpose::Selection).await
+}
+
+async fn gemini_catalog(
+    base_url: Option<String>,
+    api_key: String,
+    purpose: Purpose,
+) -> Result<Vec<String>, String> {
     let resolved_base = base_url
         .as_deref()
         .map(str::trim)
@@ -284,7 +299,9 @@ pub async fn list_gemini_models(
     let mut page_token: Option<String> = None;
 
     for _ in 0..MAX_MODEL_LIST_PAGES {
-        let mut req = client.get(&endpoint).query(&[("pageSize", "100")]);
+        let mut req = client
+            .get(&endpoint)
+            .query(&[("pageSize", purpose.page_size())]);
         if !api_key.trim().is_empty() {
             req = req.header("x-goog-api-key", api_key.trim());
         }
@@ -298,6 +315,9 @@ pub async fn list_gemini_models(
         let entries = parsed
             .models
             .ok_or_else(|| "Gemini models response missing `models` field".to_string())?;
+        if purpose == Purpose::Check {
+            return Ok(ids);
+        }
         for entry in entries {
             let short_id = entry
                 .name

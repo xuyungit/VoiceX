@@ -72,6 +72,9 @@ pub fn model_label(settings: &AppSettings, config: &LLMConfig) -> String {
     let provider = match config.provider_type {
         LLMProviderType::Volcengine => "Volcengine",
         LLMProviderType::Gemini => "Gemini",
+        // A local connection label can be a person's name or a private URL.
+        // Never copy it to history or usage statistics.
+        LLMProviderType::Custom if settings.services.revision > 0 => "Custom",
         LLMProviderType::Custom => active_custom_endpoint(settings)
             .map(|e| e.name.trim())
             .filter(|s| !s.is_empty())
@@ -81,6 +84,14 @@ pub fn model_label(settings: &AppSettings, config: &LLMConfig) -> String {
     format!("{} / {}", provider, config.model_name.trim())
 }
 
+use crate::settings::services::Task as ModelTask;
+pub fn model_task(intent: ProcessingIntent) -> ModelTask {
+    if intent == ProcessingIntent::TranslateEn {
+        ModelTask::Translate
+    } else {
+        ModelTask::Polish
+    }
+}
 /// Explicit history actions bypass hotkey switches and minimum length.
 pub async fn history_request(
     settings: &AppSettings,
@@ -88,6 +99,11 @@ pub async fn history_request(
     intent: ProcessingIntent,
     context: Vec<String>,
 ) -> Result<(String, String), Failure> {
+    let selected = settings
+        .task_settings(model_task(intent))
+        .map_err(|_| Failure::Configuration)?;
+    let settings = &*selected;
+    validate_llm_provider_key(settings, LLM_PROVIDER_FOLLOW).map_err(|_| Failure::Configuration)?;
     let config = build_llm_config_from_settings(settings);
     if !config.missing_request_fields().is_empty()
         || (intent == ProcessingIntent::TranslateEn
@@ -221,7 +237,26 @@ impl Polisher {
         if !settings.enable_llm_correction && !settings.translation_enabled {
             return;
         }
-        let config = build_llm_config_from_settings(settings);
+        if !settings.services.tasks.is_empty()
+            && settings.enable_llm_correction
+            && settings.translation_enabled
+            && settings.services.tasks.get(&ModelTask::Polish)
+                != settings.services.tasks.get(&ModelTask::Translate)
+        {
+            return;
+        }
+        let task = if settings.enable_llm_correction {
+            ModelTask::Polish
+        } else {
+            ModelTask::Translate
+        };
+        let Ok(selected) = settings.task_settings(task) else {
+            return;
+        };
+        if validate_llm_provider_key(&selected, LLM_PROVIDER_FOLLOW).is_err() {
+            return;
+        }
+        let config = build_llm_config_from_settings(&selected);
         if let Ok((runtime, http)) = self.connection(id, &config) {
             runtime.spawn(async move {
                 probe::warm(http, &config, reason).await;
@@ -260,7 +295,17 @@ impl Polisher {
         let mut reply = None;
         let mut failure = None;
         if eligible(settings, &row.text, turn.intent) {
-            let config = build_llm_config_from_settings(settings);
+            let selected = settings.task_settings(model_task(turn.intent));
+            let Ok(settings) = selected.as_deref() else {
+                // A missing pin cannot be attributed to the default account.
+                self.pool = None;
+                finish(row, settings, &self.rules, None, turn.intent);
+                return Ok(Some(Failure::Configuration));
+            };
+            let mut config = build_llm_config_from_settings(settings);
+            if validate_llm_provider_key(settings, LLM_PROVIDER_FOLLOW).is_err() {
+                config.api_key.clear();
+            }
             row.llm_model_name = Some(model_label(settings, &config));
             row.llm_invoked = true;
             started(&row.text);

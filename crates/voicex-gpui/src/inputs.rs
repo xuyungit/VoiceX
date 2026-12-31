@@ -173,6 +173,9 @@ impl FormWrites {
 }
 
 pub struct Settings {
+    pub initial_checks: Option<crate::connection_check::Snapshot>,
+    pub services: voicex_core::settings::services::Services,
+    pub default_model: voicex_core::settings::services::Model,
     pub auto_check_updates: bool,
     pub recordings: Option<std::path::PathBuf>,
     pub text_days: u32,
@@ -226,6 +229,9 @@ impl TryFrom<&AppSettings> for Settings {
     fn try_from(value: &AppSettings) -> Result<Self, String> {
         let binding = stored_binding(&value.hotkey_config, Shortcut::Dictation.default_binding());
         Ok(Self {
+            initial_checks: None,
+            services: value.services.public(),
+            default_model: value.default_model(),
             auto_check_updates: value.auto_check_updates,
             recordings: None,
             text_days: value.text_retention_days,
@@ -485,56 +491,14 @@ impl Settings {
 
 #[derive(Clone)]
 pub enum SecretKey {
-    Llm(&'static str, Option<String>),
-    Asr(crate::asr::providers::Engine, &'static str),
-    Qwen,
-    VolcApp,
-    VolcAccess,
-    Tts(Engine),
+    Connection(String, bool),
 }
-
 impl SecretKey {
-    pub fn shared_deepseek(&self) -> bool {
-        matches!(
-            self,
-            Self::Asr(crate::asr::providers::Engine::DeepSeek, _) | Self::Tts(Engine::DeepSeek)
-        )
-    }
-
-    fn clear(&self, settings: &mut AppSettings) -> Result<(), String> {
-        if self.shared_deepseek() {
-            crate::polish::validate_deepseek_speech(settings)?;
-            if settings.llm_provider_type == "deepseek" {
-                settings.enable_llm_correction = false;
-                settings.translation_enabled = false;
-            }
-        }
-        match self {
-            Self::Asr(engine, id) => return engine.clear_key(settings, id),
-            Self::Qwen => &mut settings.qwen_asr_api_key,
-            Self::VolcApp => &mut settings.asr_app_key,
-            Self::VolcAccess => &mut settings.asr_access_key,
-            Self::Tts(Engine::Volcengine) => &mut settings.volc_tts_api_key,
-            Self::Tts(Engine::Aliyun) => &mut settings.aliyun_tts_api_key,
-            Self::Tts(Engine::Mimo) => &mut settings.mimo_tts_api_key,
-            Self::Tts(Engine::Azure) => &mut settings.azure_tts_api_key,
-            Self::Tts(Engine::DeepSeek) => &mut settings.llm_deepseek_api_key,
-            _ => return Err(tr("请先选择朗读引擎").into()),
-        }
-        .clear();
-        Ok(())
-    }
-
     pub fn read(&self, settings: &AppSettings) -> Option<String> {
-        match self {
-            Self::Llm(provider, id) => crate::polish::saved_key(settings, provider, id.as_deref()),
-            Self::Asr(engine, id) => engine.saved_key(settings, id),
-            Self::Qwen => Some(settings.qwen_asr_api_key.clone()),
-            Self::Tts(engine) => engine.credential(settings).map(str::to_owned),
-            Self::VolcApp => Some(settings.asr_app_key.clone()),
-            Self::VolcAccess => Some(settings.asr_access_key.clone()),
-        }
-        .filter(|v| !v.trim().is_empty())
+        let Self::Connection(id, secondary) = self;
+        let a = &settings.services.get(id)?.access;
+        let value = if *secondary { &a.secondary } else { &a.key };
+        (!value.is_empty()).then(|| value.clone())
     }
 }
 
@@ -549,8 +513,16 @@ pub fn same_target(
 
 #[derive(Clone)]
 pub enum Edit {
+    ColiPaths(String, String),
+    Account(Box<voicex_core::settings::services::Account>),
+    RemoveAccount(String, bool),
+    Bind(String, String),
+    BailianAsr(String, crate::asr::BailianChoice),
+    TaskModel(
+        voicex_core::settings::services::Task,
+        Option<Box<crate::polish::Endpoint>>,
+    ),
     AutoCheckUpdates(bool),
-    ForgetSpeechKey(SecretKey),
     TextDays(u32),
     AudioDays(u32),
     Dictionary(Vec<String>),
@@ -577,7 +549,6 @@ pub enum Edit {
     Target(String),
     SummaryLanguage(SummaryLanguage),
     Detail(Detail),
-    ReadingLlm(String),
     ReadLimit(ReadKind, usize),
     TranslateHistory(bool),
     TranslateCopy(bool),
@@ -596,8 +567,8 @@ pub enum Edit {
     Window(u32),
     Device(String),
     Asr(crate::asr::Change),
+    DefaultModel(Box<crate::polish::Endpoint>),
     Polish(Box<crate::polish::Change>),
-    DeleteCustom(String),
 }
 
 fn set_reading_enabled(settings: &mut AppSettings, kind: ReadKind, on: bool) {
@@ -656,7 +627,102 @@ impl Edit {
             }
         }
         match self {
-            Self::ForgetSpeechKey(key) => key.clear(settings)?,
+            Self::ColiPaths(command, model) => {
+                settings.coli_command_path = command;
+                settings.coli_sensevoice_model_path = model;
+            }
+            Self::Account(a) => {
+                let slot = a.slot.as_str();
+                let target = a.access.target.as_str();
+                if slot == voicex_core::settings::services::BAILIAN
+                    && !a.access.project.is_empty()
+                    && !voicex_core::settings::services::valid_workspace(&a.access.project)
+                {
+                    return Err(tr("请填写百炼业务空间 ID，只能包含英文、数字和连字符。").into());
+                }
+                let old = settings.services.get(&a.id);
+                if old.is_none_or(|old| a.destination_changed(old)) {
+                    if old.is_some() && a.access.key.is_empty() {
+                        return Err(tr("服务地址已更改，请重新输入对应的密钥。").into());
+                    }
+                    if !a.complete() {
+                        return Err(tr("连接信息不完整").into());
+                    }
+                    if slot.starts_with("llm:") || slot.starts_with("custom") {
+                        voicex_core::llm::validate_endpoint(target).map_err(tr)?;
+                    } else if slot == "tts:azure" {
+                        crate::tts::azure::checked_region(&a.access.resource)
+                            .map_err(|_| tr("请输入有效的 Azure 区域，例如 eastus"))?;
+                    } else if let Some(id) = slot.strip_prefix("asr:")
+                        && !target.is_empty()
+                    {
+                        let valid = match id {
+                            "qwen" | "volcengine" => crate::asr::custom_endpoint(target),
+                            _ => crate::asr::providers::Engine::from_id(id)
+                                .is_some_and(|e| crate::asr::providers::valid_address(e, target)),
+                        };
+                        if !valid {
+                            return Err(tr("请检查实时识别配置和凭证").into());
+                        }
+                    }
+                }
+                if slot == "asr:google" && !a.access.key.is_empty() {
+                    let json: serde_json::Value = serde_json::from_str(&a.access.key)
+                        .map_err(|_| tr("请粘贴完整的 Google 服务账号 JSON"))?;
+                    if !["private_key", "client_email"]
+                        .iter()
+                        .all(|k| json[k].as_str().is_some_and(|s| !s.is_empty()))
+                    {
+                        return Err(tr("Google 服务账号缺少私钥或邮箱").into());
+                    }
+                }
+                settings.save_account(*a).map_err(|e| match e.as_str() {
+                    "Incomplete credentials" => tr("连接信息不完整").into(),
+                    "Incompatible connection destination" => {
+                        tr("新地址不兼容已绑定的服务。请添加另一条连接。").into()
+                    }
+                    "Connection changed" => tr("连接已更改，请重新打开设置。").into(),
+                    _ => e,
+                })?
+            }
+            Self::RemoveAccount(id, delete) => settings.remove_account(&id, delete)?,
+            Self::BailianAsr(id, choice) => {
+                crate::asr::select_bailian(settings, &id, Some(&choice))?
+            }
+            Self::Bind(slot, id) => {
+                if slot == "asr:qwen"
+                    && settings
+                        .services
+                        .get(&id)
+                        .is_some_and(|a| a.slot == voicex_core::settings::services::BAILIAN)
+                {
+                    return crate::asr::select_bailian(settings, &id, None);
+                }
+                settings.bind(&slot, &id)?;
+                if !id.is_empty() {
+                    if let Some(provider) = slot.strip_prefix("asr:") {
+                        settings.asr_provider_type = provider.into();
+                        if let Some(error) = crate::asr::Preferences::from(&*settings).config_error
+                        {
+                            return Err(error.to_string());
+                        }
+                    }
+                    if let Some(provider) = slot.strip_prefix("tts:") {
+                        settings.tts_provider_type = provider.into();
+                    }
+                }
+            }
+            Self::TaskModel(task, endpoint) => {
+                let model = if let Some(endpoint) = endpoint {
+                    let mut projected = settings.clone();
+                    endpoint.apply(&mut projected, true)?;
+                    Some(projected.default_model())
+                } else {
+                    None
+                };
+                settings.services.pin(task, model);
+                settings.services.revision += 1;
+            }
             Self::TextDays(n) => settings.text_retention_days = n,
             Self::AutoCheckUpdates(on) => settings.auto_check_updates = on,
             Self::AudioDays(n) => settings.audio_retention_days = n,
@@ -708,17 +774,6 @@ impl Edit {
             Self::Target(code) => settings.tts_translate_target_language = code,
             Self::SummaryLanguage(language) => settings.tts_summary_language = language,
             Self::Detail(level) => settings.tts_summary_detail = level,
-            Self::ReadingLlm(key) => {
-                use voicex_core::llm::{LLM_PROVIDER_FOLLOW, validate_llm_provider_key};
-                if key != LLM_PROVIDER_FOLLOW
-                    && (key.is_empty()
-                        || key == "custom"
-                        || validate_llm_provider_key(settings, &key).is_err())
-                {
-                    return Err(tr("所选大模型已不可用，请重新选择。").into());
-                }
-                settings.tts_llm_provider_key = key;
-            }
             Self::ReadLimit(kind, limit) => {
                 if !crate::tts::llm_stage::reading_limits().accepts(limit) {
                     return Err(tr("请选择列表中的朗读上限").into());
@@ -749,7 +804,14 @@ impl Edit {
                 *crate::tts::voice::provider_voice_slot(settings) = id;
             }
             Self::Speech(change) => change.apply(settings)?,
-            Self::Seed(model) => settings.volc_tts_model = model,
+            Self::Seed(model) => {
+                if model == voicex_core::settings::SeedTtsModel::V3
+                    && settings.services.volc_tts_legacy().is_some()
+                {
+                    return Err(tr("Seed-TTS 3.0 需要豆包语音 API Key").into());
+                }
+                settings.volc_tts_model = model;
+            }
             Self::SeedPitch(pitch) => settings.volc_tts_pitch_v3 = pitch,
             Self::EdgePitch(pitch) => settings.edge_tts_pitch_hz = pitch,
             #[cfg(target_os = "macos")]
@@ -803,8 +865,8 @@ impl Edit {
             }
             Self::Window(ms) => settings.double_tap_window_ms = bound_window(ms),
             Self::Device(uid) => settings.input_device_uid = Some(uid),
+            Self::DefaultModel(endpoint) => endpoint.apply_default(settings)?,
             Self::Polish(change) => change.apply(settings)?,
-            Self::DeleteCustom(id) => crate::polish::delete_custom(settings, &id)?,
         }
         Ok(())
     }
@@ -812,8 +874,9 @@ impl Edit {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Write {
+    Services,
+    TaskModel,
     Control(Page),
-    DeleteCustom,
     Form(Page, u64),
     Interval(u32),
 }
@@ -822,13 +885,18 @@ impl Edit {
         match self {
             Self::Dictionary(_) => Write::Form(Page::Dictionary, generation),
             Self::Rules(_) => Write::Form(Page::Rules, generation),
-            Self::ForgetSpeechKey(SecretKey::Tts(_)) => Write::Form(Page::Reading, generation),
-            Self::Asr(_) | Self::ForgetSpeechKey(_) => Write::Form(Page::Recognition, generation),
+            Self::Asr(_) => Write::Form(Page::Recognition, generation),
+            Self::DefaultModel(_) => Write::Form(Page::Services, generation),
             Self::Polish(_) => Write::Form(Page::Polish, generation),
             Self::Speech(_) => Write::Form(Page::Reading, generation),
             Self::QwenTts(_) | Self::NeuTts(_) => Write::Control(Page::Reading),
             Self::Window(ms) => Write::Interval(*ms),
-            Self::DeleteCustom(_) => Write::DeleteCustom,
+            Self::ColiPaths(..)
+            | Self::Account(..)
+            | Self::RemoveAccount(..)
+            | Self::BailianAsr(..)
+            | Self::Bind(..) => Write::Services,
+            Self::TaskModel(..) => Write::TaskModel,
             Self::Theme(_) | Self::Language(_) => Write::Control(Page::General),
             _ => Write::Control(page),
         }
@@ -977,6 +1045,7 @@ pub enum Action {
     LocalInstallFinished(std::sync::Arc<Edit>, bool),
     SaveForm(Edit, u64, Option<FormWrites>),
     SaveAudio(bool),
+    CheckConnection(crate::connection_check::Request),
     Reveal(SecretKey, tokio::sync::oneshot::Sender<Option<String>>),
     Test,
     Tick(u64),
@@ -1012,10 +1081,13 @@ impl Lab {
             }
             return;
         }
-        let settings = match result {
+        let mut settings = match result {
             Ok(settings) => settings,
             Err(error) => {
                 self.shell.update(cx, |s, _| {
+                    if saving == Some(Write::Services) {
+                        s.service_save_failed();
+                    }
                     s.voice_pickers = None;
                     s.double_tap = None;
                 });
@@ -1026,11 +1098,19 @@ impl Lab {
                 return;
             }
         };
-        if saving == Some(Write::DeleteCustom) {
+        if saving == Some(Write::TaskModel) {
             self.shell.update(cx, |s, cx| {
-                // Rebuild from the committed selection, never from a shifted row index.
-                s.polish_form = None;
+                s.models.task = None;
                 s.install_settings(settings);
+                cx.notify();
+            });
+            return;
+        }
+        if saving == Some(Write::Services) {
+            self.shell.update(cx, |s, cx| {
+                s.services_saved();
+                s.install_settings(settings);
+                s.refresh_saved_connection(cx);
                 cx.notify();
             });
             return;
@@ -1096,6 +1176,9 @@ impl Lab {
                 s.leave_form(Page::Reading);
             }
             s.voice_pickers = None;
+            if let Some(snapshot) = settings.initial_checks.take() {
+                s.restore_checks(snapshot, self.jobs.clone());
+            }
             s.install_settings(settings);
             cx.notify();
         });
@@ -1205,7 +1288,7 @@ impl Lab {
         self.flush_settings(cx)?;
         if matches!(
             self.shell.read(cx).inputs.page,
-            Page::Polish | Page::Recognition | Page::Reading | Page::Sync
+            Page::Services | Page::Polish | Page::Recognition | Page::Reading | Page::Sync
         ) {
             self.main.update(cx, |_, w, cx| {
                 self.shell.update(cx, |s, cx| s.hide_keys(w, cx));
@@ -1343,6 +1426,7 @@ impl Lab {
                     if s.inputs.page == Page::About {
                         s.updates.leave_about();
                     }
+                    s.models.task = None;
                     s.leave_form(s.inputs.page);
                     crate::shell::AppImages::invalidate(cx);
                     s.inputs.navigate(page);
@@ -1453,6 +1537,11 @@ impl Lab {
             }
             Timeout(request) if pane.recording_for(request).is_some() => {
                 self.end_capture(tr("热键录制超时，保留原设置"), cx);
+            }
+            CheckConnection(request) => {
+                if let Some(jobs) = &self.jobs {
+                    jobs.send(Job::CheckConnection(request))?;
+                }
             }
             Reveal(key, reply) => {
                 if let Some(jobs) = &self.jobs {
@@ -1857,8 +1946,7 @@ mod tests {
 
     #[test]
     fn reveal_is_scoped_to_the_requested_service_and_field() {
-        use crate::asr::providers::Engine::{DeepSeek, OpenAI, Tencent};
-        let s = AppSettings {
+        let mut s = AppSettings {
             asr_app_key: "app".into(),
             asr_access_key: "access".into(),
             qwen_asr_api_key: "qwen".into(),
@@ -1869,29 +1957,25 @@ mod tests {
             tencent_asr_secret_key: "key".into(),
             ..Default::default()
         };
-        for (field, value) in [
-            (SecretKey::VolcApp, "app"),
-            (SecretKey::VolcAccess, "access"),
-            (SecretKey::Qwen, "qwen"),
-            (SecretKey::Asr(OpenAI, "openai_asr_api_key"), "audio"),
-            (SecretKey::Llm("openai", None), "model"),
-            (SecretKey::Asr(DeepSeek, "llm_deepseek_api_key"), "shared"),
-            (SecretKey::Asr(Tencent, "tencent_asr_secret_id"), "id"),
-            (SecretKey::Asr(Tencent, "tencent_asr_secret_key"), "key"),
+        s.import_services();
+        for (slot, secondary, expected) in [
+            ("asr:volcengine", true, "app"),
+            ("asr:volcengine", false, "access"),
+            ("asr:qwen", false, "qwen"),
+            ("asr:openai", false, "audio"),
+            ("llm:openai", false, "model"),
+            ("tts:deepseek", false, "shared"),
+            ("asr:tencent", true, "id"),
+            ("asr:tencent", false, "key"),
         ] {
-            assert_eq!(field.read(&s).as_deref(), Some(value));
+            let key = SecretKey::Connection(s.services.bindings[slot].clone(), secondary);
+            assert_eq!(key.read(&s).as_deref(), Some(expected));
         }
         assert!(
-            SecretKey::Asr(Tencent, "openai_asr_api_key")
+            SecretKey::Connection("unknown".into(), false)
                 .read(&s)
                 .is_none()
         );
-        assert!(
-            SecretKey::Asr(OpenAI, "openai_asr_model")
-                .read(&s)
-                .is_none()
-        );
-        assert!(SecretKey::Llm("unknown", None).read(&s).is_none());
     }
     #[test]
     fn empty_new_patterns_never_match_or_erase_saved_rules() {

@@ -245,6 +245,19 @@ pub fn resolve_llm_stage(
     settings: &AppSettings,
     mode: &LlmMode,
 ) -> Result<Option<(LLMConfig, String)>, String> {
+    use voicex_core::settings::services::Task;
+    let task = match mode {
+        LlmMode::Translate {
+            provider_key: None, ..
+        } => Some(Task::ReadTranslate),
+        LlmMode::FromSettings if settings.tts_preprocess_enabled => Some(Task::Preprocess),
+        LlmMode::Preprocess {
+            provider_key: None, ..
+        } => Some(Task::Preprocess),
+        _ => None,
+    };
+    let selected = task.map(|t| settings.task_settings(t)).transpose()?;
+    let settings = selected.as_deref().unwrap_or(settings);
     match mode {
         LlmMode::Off => Ok(None),
         LlmMode::FromSettings => {

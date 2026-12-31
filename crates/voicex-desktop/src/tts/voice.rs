@@ -19,7 +19,9 @@ pub fn cloud_backend(
             settings?,
         ))),
         PROVIDER_ALIYUN => Arc::new(AliyunBackend::new(AliyunConfig::from_settings(settings?))),
-        PROVIDER_DEEPSEEK => Arc::new(DeepSeekBackend::new(settings?.llm_deepseek_api_key.clone())),
+        PROVIDER_DEEPSEEK => Arc::new(DeepSeekBackend::new(
+            settings?.speech_key("tts:deepseek").into(),
+        )),
         PROVIDER_MIMO => Arc::new(MimoBackend::new(MimoConfig::from_settings(settings?))),
         PROVIDER_AZURE => Arc::new(AzureBackend::new(AzureConfig::from_settings(settings?))),
         _ => return None,

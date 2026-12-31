@@ -15,6 +15,7 @@ pub enum Page {
     Rules,
     History,
     General,
+    Services,
     Recognition,
     Polish,
     Input,
@@ -35,8 +36,9 @@ impl Page {
             Self::Rules => tr("文本规则"),
             Self::History => tr("历史"),
             Self::General => tr("通用"),
-            Self::Recognition => "ASR",
-            Self::Polish => "LLM",
+            Self::Services => tr("模型与服务"),
+            Self::Recognition => tr("语音识别"),
+            Self::Polish => tr("润色与翻译"),
             Self::Input => tr("输入"),
             Self::Reading => tr("朗读"),
             Self::Sync => tr("同步"),
@@ -327,6 +329,13 @@ impl Shell {
             self.nav_item(Page::General.title(), Some(Page::General), icons::TUNE, cx)
                 .into_any_element(),
             self.nav_item(
+                Page::Services.title(),
+                Some(Page::Services),
+                icons::SERVICES,
+                cx,
+            )
+            .into_any_element(),
+            self.nav_item(
                 Page::Recognition.title(),
                 Some(Page::Recognition),
                 icons::MIC,
@@ -455,6 +464,10 @@ impl Shell {
         let locked = self.stage != Stage::Idle || self.inputs.blocked();
         let page = self.inputs.page;
         let column = div().flex().flex_col().gap(px(24.));
+        if let (Some(form), Some(settings)) = (&mut self.models.task, &self.inputs.settings) {
+            form.access_scope(settings, &self.services);
+            form.restore(&settings.polish, &self.bus, w, cx);
+        }
         match page {
             Page::Overview => self.overview(cx),
             Page::History => self.history_panel(w, cx),
@@ -464,6 +477,7 @@ impl Shell {
             _ if self.inputs.settings.is_none() => hint(cx, tr("正在读取设置…")),
             Page::Dictionary => self.dictionary_section(locked, w, cx),
             Page::Rules => self.rules_section(locked, w, cx),
+            Page::Services => self.service_page(locked, w, cx),
             Page::Recognition => self.recognition_section(locked, w, cx),
             Page::Input => column
                 .child(self.hotkey_section(locked, w, cx))
@@ -471,8 +485,9 @@ impl Shell {
                 .child(self.injection_section(locked, cx)),
             Page::Reading => {
                 let read = &self.inputs.settings.as_ref().unwrap().read;
+                let resume = self.services.resume_voice.take();
                 self.speech_form
-                    .get_or_insert_with(|| super::reading::Form::new(read, w, cx));
+                    .get_or_insert_with(|| super::reading::Form::for_engine(read, resume, w, cx));
                 if let Some(engine) = read.engine {
                     self.voice_pickers.get_or_insert_with(|| {
                         super::voices::Pickers::new(
@@ -489,8 +504,7 @@ impl Shell {
             Page::Polish => {
                 let prefs = &self.inputs.settings.as_ref().unwrap().polish;
                 self.polish_form
-                    .get_or_insert_with(|| polish::Form::new(prefs, w, cx))
-                    .restore(prefs, &self.bus, w, cx);
+                    .get_or_insert_with(|| polish::Controls::new(prefs, w, cx));
                 column.child(self.polish_settings(self.polish_form.as_ref().unwrap(), cx))
             }
         }

@@ -29,6 +29,15 @@ use voicex_core::{
     storage::{HistoryRecord, TtsCounters},
 };
 
+pub(crate) fn seed_models(
+    legacy: bool,
+) -> impl Iterator<Item = (String, voicex_core::settings::SeedTtsModel)> {
+    use voicex_core::settings::SeedTtsModel::*;
+    [("Seed-TTS 3.0".into(), V3), ("Seed-TTS 2.0".into(), V2)]
+        .into_iter()
+        .filter(move |(_, model)| !legacy || *model == V2)
+}
+
 pub(crate) enum Started {
     Read(crate::tts::read_session::Started),
     Preview,
@@ -101,7 +110,7 @@ impl Engine {
             Self::Mimo => Some(&s.mimo_tts_api_key),
             Self::DeepSeek => crate::polish::validate_deepseek_speech(s)
                 .ok()
-                .map(|_| s.llm_deepseek_api_key.as_str()),
+                .map(|_| s.speech_key("tts:deepseek")),
             Self::Azure => Some(&s.azure_tts_api_key),
             _ => None,
         }
@@ -163,7 +172,6 @@ pub struct SpeechFields {
     pub key: String,
     pub instruction: Option<String>,
     pub region: Option<String>,
-    pub seed_resource: Option<String>,
     pub custom: [Option<String>; 2],
 }
 
@@ -233,13 +241,6 @@ impl SpeechFields {
                 if let Some(text) = self.instruction {
                     s.volc_tts_instruction_v3 = text;
                 }
-                if let Some(resource) = self.seed_resource {
-                    s.volc_tts_resource_id = if resource.is_empty() {
-                        voicex_core::settings::DEFAULT_RESOURCE_ID.into()
-                    } else {
-                        resource
-                    };
-                }
                 &mut s.volc_tts_api_key
             }
             Some(Engine::Aliyun) => {
@@ -301,6 +302,7 @@ pub struct Preferences {
     pub catalog_scope: Option<tts::catalog::Scope>,
     pub voice_key: String,
     pub seed: voicex_core::settings::SeedTtsModel,
+    pub seed_legacy: bool,
     pub aliyun: String,
     pub pitch: i32,
     pub instruction: Option<String>,
@@ -310,7 +312,7 @@ pub struct Preferences {
     pub preprocess: bool,
     pub source: String,
     pub target: String,
-    pub seed_resource: Option<String>,
+
     pub summary_language: voicex_core::settings::SummaryLanguage,
     pub detail: tts::Detail,
     pub limits: [usize; 3],
@@ -318,8 +320,6 @@ pub struct Preferences {
     pub save_translation: bool,
     pub copy_translation: bool,
     pub voice_override: Option<String>,
-    pub llm_key: String,
-    pub llm_resolved: bool,
 }
 impl Preferences {
     pub fn key_saved(&self, engine: Engine) -> Option<bool> {
@@ -359,10 +359,6 @@ impl Preferences {
     pub fn from_settings(s: &AppSettings) -> Result<Self, String> {
         use crate::inputs::stored_binding;
         let summary = stored_binding(&s.tts_summary_hotkey_config, None);
-        let llm_key = match s.tts_llm_provider_key.trim() {
-            "" => llm::LLM_PROVIDER_FOLLOW,
-            key => key,
-        };
         let engine = Engine::from_settings(s);
         let voice_key = tts::voice::translate_voice_key(s);
         Ok(Self {
@@ -383,6 +379,7 @@ impl Preferences {
             catalog_scope: tts::catalog::Query::from_settings(s).map(|q| q.scope()),
             region: s.azure_tts_region.clone(),
             seed: s.volc_tts_model,
+            seed_legacy: s.services.volc_tts_legacy().is_some(),
             aliyun: s.aliyun_tts_model.clone(),
             pitch: s.volc_tts_pitch_v3,
             instruction: match engine {
@@ -411,9 +408,6 @@ impl Preferences {
             preprocess: s.tts_preprocess_enabled,
             source: s.tts_translate_source_language.clone(),
             target: s.tts_translate_target_language.clone(),
-            seed_resource: (engine == Some(Engine::Volcengine)
-                && s.volc_tts_model == voicex_core::settings::SeedTtsModel::V2)
-                .then(|| s.volc_tts_resource_id.clone()),
             summary_language: s.tts_summary_language.clone(),
             detail: s.tts_summary_detail,
             limits: ReadKind::ALL.map(|kind| kind.limit(s)),
@@ -422,8 +416,6 @@ impl Preferences {
             copy_translation: s.tts_translate_copy_to_clipboard,
             voice_override: translation_voice(s, &voice_key).map(str::to_owned),
             voice_key,
-            llm_key: llm_key.into(),
-            llm_resolved: llm::validate_llm_provider_key(s, llm_key).is_ok(),
         })
     }
 
@@ -468,6 +460,17 @@ impl Preferences {
                 .filter(|k| self.modes.enabled(*k))
                 .filter_map(|k| self.key(k))
                 .any(|prior| bindings_overlap(key, prior))
+    }
+}
+
+fn report_speech(bus: &crate::Bus, scope: Option<crate::connection_check::Scope>, reason: &str) {
+    if let Some(scope) = scope
+        && let Some(issue) = crate::connection_check::Issue::provider(
+            reason,
+            voicex_core::settings::services::Capability::Tts,
+        )
+    {
+        issue.send(bus, scope);
     }
 }
 
@@ -583,6 +586,10 @@ fn save_translation(
     text: &str,
     jobs: &crossbeam_channel::Sender<Job>,
 ) {
+    let task_settings = s
+        .task_settings(voicex_core::settings::services::Task::ReadTranslate)
+        .ok();
+    let s = task_settings.as_deref().unwrap_or(s);
     let selected = llm::settings_for_llm_key(s, &s.tts_llm_provider_key);
     let name = llm::model_label(&selected, &llm::build_llm_config_from_settings(&selected));
     let row = HistoryRecord::translated_reading(original, text.into(), name);
@@ -593,6 +600,7 @@ impl Request {
     fn stage(
         &self,
         settings: &AppSettings,
+        bus: &crate::Bus,
         source: ReadingSource,
         text: String,
     ) -> Result<tts::read_session::StagedText, LlmStageError> {
@@ -613,6 +621,9 @@ impl Request {
             &self.token,
             &self.progress.phase,
             |s, source, translated| save_translation(s, source, translated, &self.jobs),
+            |task, status| {
+                crate::connection_check::llm_error(bus, settings, task, llm::Failure::Http(status))
+            },
         )
     }
 
@@ -706,7 +717,7 @@ impl Request {
                         );
                         result
                     },
-                    |source, text| self.stage(&settings, source, text),
+                    |source, text| self.stage(&settings, &bus, source, text),
                 )
                 .map(Started::Read)
                 .map(Some)
@@ -719,6 +730,18 @@ impl Request {
                     if code == "cancelled" {
                         return;
                     }
+                    if let ReadError::Engine(tts::TtsError::Backend(reason)) = &err
+                        && let Some(engine) = Engine::from_settings(&settings)
+                    {
+                        report_speech(
+                            &bus,
+                            crate::connection_check::bound(
+                                &settings,
+                                &format!("tts:{}", engine.id()),
+                            ),
+                            reason,
+                        );
+                    }
                     crate::trace::mark(id, format_args!("reading_error code={code}"));
                     Event::Failed(id, error_message(kind, &err))
                 }
@@ -729,6 +752,7 @@ impl Request {
 }
 
 pub struct Reader {
+    voice_scope: Option<crate::connection_check::Scope>,
     progress: Progress,
     backend: Arc<OnceLock<Arc<dyn TtsBackend>>>,
     slot: SessionSlot,
@@ -837,7 +861,12 @@ impl Lab {
         let progress = Progress::new(kind);
         let slot = SessionSlot::default();
         let token = slot.claim();
+        let voice_scope = settings
+            .services
+            .bound(&format!("tts:{}", engine.id()))
+            .map(|a| (a.id.clone(), a.revision));
         self.reader = Some(Reader {
+            voice_scope,
             progress: progress.clone(),
             captions: prefs.plan.captions && !(engine.id() == "system" && default_voice),
             slot,
@@ -927,11 +956,17 @@ impl Lab {
             })?;
             self.later(HUD_POLL.as_millis() as u64, Event::ReadTick(id), cx);
         } else if let Some(reason) = reader.backend.get().and_then(|b| b.failure()) {
+            report_speech(&self.bus, reader.voice_scope.take(), &reason);
             let err = ReadError::Engine(tts::TtsError::Backend(reason));
             self.bus
                 .try_send(Event::Failed(id, error_message(reader.progress.kind, &err)))
                 .ok();
         } else {
+            if matches!(reader.started, Some(Started::Preview))
+                && let Some(scope) = reader.voice_scope.take()
+            {
+                self.shell.update(cx, |s, _| s.verified_voice(scope));
+            }
             let linger = lingers_after_read(reader.captions, reader.caption.as_ref());
             self.finish_reading()?;
             self.session.end(id);
@@ -1096,6 +1131,7 @@ mod tests {
             (Some(0.75), Some(15), Some(CAPTION_PIECE_LIMIT))
         );
         let mut reader = Reader {
+            voice_scope: None,
             progress: Progress::new(ReadKind::Read),
             backend: Arc::new(OnceLock::from(backend.clone() as Arc<dyn TtsBackend>)),
             started: Some(Started::Read(started)),
@@ -1190,7 +1226,6 @@ mod tests {
             key: "speech-fixture".into(),
             instruction: None,
             region: None,
-            seed_resource: None,
             custom: [None, None],
         };
         edit.clone().apply(&mut s).unwrap();
@@ -1228,7 +1263,6 @@ mod tests {
             key: String::new(),
             instruction: Some("style".into()),
             region: None,
-            seed_resource: None,
             custom: [Some("ordinary".into()), Some("translated".into())],
         };
         draft.clone().apply(&mut s).unwrap();

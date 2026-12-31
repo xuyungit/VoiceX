@@ -183,6 +183,11 @@ impl Shell {
             || self.rules.as_ref().is_some_and(|f| !f.save.clean())
             || self.asr_form.as_ref().is_some_and(|f| !f.save.clean())
             || self.speech_form.as_ref().is_some_and(|f| !f.save.clean())
+            || self
+                .models
+                .default
+                .as_ref()
+                .is_some_and(|f| !f.save.clean())
             || self.polish_form.as_ref().is_some_and(|f| !f.save.clean())
     }
 

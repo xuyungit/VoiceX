@@ -70,6 +70,8 @@ use google::cloud::speech::v2::{
     StreamingRecognizeRequest, StreamingRecognizeResponse, recognition_config::DecodingConfig,
 };
 
+pub const MODEL: &str = "chirp_3";
+
 /// Get a cached gRPC channel or create a new one (eagerly connecting).
 async fn get_or_create_channel(endpoint_url: &str) -> Result<Channel, AsrError> {
     // Check cache
@@ -157,11 +159,54 @@ async fn get_service_account_token(sa_json: &str) -> Result<String, AsrError> {
     Ok(token)
 }
 
+/// Check a newly saved credential against Google itself. Never follow a token
+/// destination from an imported file during an automatic check.
+pub async fn check_service_account(sa_json: &str) -> Result<bool, AsrError> {
+    let Ok(creds) = serde_json::from_str::<serde_json::Value>(sa_json) else {
+        return Ok(false);
+    };
+    if creds["token_uri"]
+        .as_str()
+        .is_some_and(|url| url != "https://oauth2.googleapis.com/token")
+    {
+        return Err(AsrError::ConnectionFailed(
+            "Unsupported token endpoint".into(),
+        ));
+    }
+    let body = request_token(&creds).await?;
+    if body["access_token"].as_str().is_some_and(|v| !v.is_empty()) {
+        return Ok(true);
+    }
+    if matches!(
+        body["error"].as_str(),
+        Some("invalid_grant" | "invalid_client")
+    ) {
+        return Ok(false);
+    }
+    Err(AsrError::ConnectionFailed("Token exchange failed".into()))
+}
+
 /// Sign a JWT with the SA private key and exchange it for an access token.
 async fn exchange_sa_jwt(sa_json: &str) -> Result<String, AsrError> {
     let creds: serde_json::Value = serde_json::from_str(sa_json)
         .map_err(|e| AsrError::ConnectionFailed(format!("Invalid Service Account JSON: {e}")))?;
 
+    let body = request_token(&creds).await?;
+    if let Some(token) = body["access_token"].as_str() {
+        log::info!("Google STT: fresh access token obtained");
+        Ok(token.to_string())
+    } else {
+        let err_msg = body["error_description"]
+            .as_str()
+            .or(body["error"].as_str())
+            .unwrap_or("unknown error");
+        Err(AsrError::ConnectionFailed(format!(
+            "Token exchange failed: {err_msg}"
+        )))
+    }
+}
+
+async fn request_token(creds: &serde_json::Value) -> Result<serde_json::Value, AsrError> {
     let client_email = creds["client_email"].as_str().ok_or_else(|| {
         AsrError::ConnectionFailed("Missing 'client_email' in Service Account JSON".to_string())
     })?;
@@ -239,18 +284,7 @@ async fn exchange_sa_jwt(sa_json: &str) -> Result<String, AsrError> {
         AsrError::ConnectionFailed(format!("Token exchange response parse failed: {e}"))
     })?;
 
-    if let Some(token) = body["access_token"].as_str() {
-        log::info!("Google STT: fresh access token obtained");
-        Ok(token.to_string())
-    } else {
-        let err_msg = body["error_description"]
-            .as_str()
-            .or(body["error"].as_str())
-            .unwrap_or("unknown error");
-        Err(AsrError::ConnectionFailed(format!(
-            "Token exchange failed: {err_msg}"
-        )))
-    }
+    Ok(body)
 }
 
 /// Google Cloud Speech-to-Text V2 streaming client.
@@ -321,7 +355,7 @@ impl GoogleSttClient {
         decoding: DecodingConfig,
     ) -> RecognitionConfig {
         RecognitionConfig {
-            model: "chirp_3".into(),
+            model: MODEL.into(),
             language_codes,
             adaptation: self.adaptation(),
             decoding_config: Some(decoding),

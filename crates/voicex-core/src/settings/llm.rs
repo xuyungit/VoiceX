@@ -48,13 +48,18 @@ pub fn default_qwen_model() -> &'static str {
     &model_defaults().qwen_default_model
 }
 
-pub fn is_official_openai_base_url(base_url: &str) -> bool {
-    let base_url = base_url.trim().trim_end_matches('/');
-    base_url == default_openai_base_url()
-        || model_defaults()
+pub fn openai_base_urls() -> impl Iterator<Item = &'static str> {
+    std::iter::once(default_openai_base_url()).chain(
+        model_defaults()
             .openai_regional_base_urls
             .iter()
-            .any(|url| url == base_url)
+            .map(String::as_str),
+    )
+}
+
+pub fn is_official_openai_base_url(base_url: &str) -> bool {
+    let base_url = base_url.trim().trim_end_matches('/');
+    openai_base_urls().any(|url| url == base_url)
 }
 
 pub fn default_deepseek_base_url() -> &'static str {

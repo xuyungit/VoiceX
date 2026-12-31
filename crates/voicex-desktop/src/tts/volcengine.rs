@@ -19,6 +19,10 @@ use base64::Engine;
 use futures_util::StreamExt;
 use serde::Serialize;
 
+#[path = "volcengine/connection.rs"]
+mod connection;
+pub use connection::check_connection;
+
 #[path = "volcengine/seed3.rs"]
 mod seed3;
 
@@ -52,9 +56,10 @@ pub fn list_voices(model: SeedTtsModel) -> Vec<TtsVoice> {
         .collect()
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct VolcengineConfig {
     pub api_key: String,
+    legacy_app_id: Option<String>,
     pub resource_id: String,
     pub model: SeedTtsModel,
     pub pitch: i32,
@@ -62,9 +67,35 @@ pub struct VolcengineConfig {
 }
 
 impl VolcengineConfig {
+    fn check_auth(&self) -> Result<(), String> {
+        require_api_key(&self.api_key)?;
+        if let Some(id) = &self.legacy_app_id {
+            if self.model != SeedTtsModel::V2 {
+                return Err("Seed-TTS 3.0 requires a Doubao speech API key".into());
+            }
+            if id.trim().is_empty() {
+                return Err("Missing Doubao speech App ID".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn authorize(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.legacy_app_id {
+            Some(id) => request
+                .header("X-Api-App-Id", id)
+                .header("X-Api-Access-Key", &self.api_key),
+            None => request.header("X-Api-Key", &self.api_key),
+        }
+    }
+
     pub fn from_settings(settings: &crate::tts::AppSettings) -> Self {
         Self {
             api_key: settings.volc_tts_api_key.clone(),
+            legacy_app_id: settings
+                .services
+                .volc_tts_legacy()
+                .map(|a| a.access.secondary.clone()),
             resource_id: settings.volc_tts_resource_id.clone(),
             model: settings.volc_tts_model,
             pitch: settings.volc_tts_pitch_v3,
@@ -135,9 +166,7 @@ impl VolcengineBackend {
 
     fn config(&self) -> Result<VolcengineConfig, TtsError> {
         let config = self.config.clone();
-        if config.api_key.trim().is_empty() {
-            return Err(TtsError::Backend("no API key configured".to_string()));
-        }
+        config.check_auth().map_err(TtsError::Backend)?;
         Ok(config)
     }
 }
@@ -217,7 +246,7 @@ pub async fn render(
     token: &CancelToken,
     sink: &mut PieceSink<'_>,
 ) -> Result<(), String> {
-    require_api_key(&config.api_key)?;
+    config.check_auth()?;
     let speaker = speaker_for(request, config.model);
     let speech_rate = speech_rate_from_normalized(request.rate);
     let pieces = split_for_backend(
@@ -285,9 +314,8 @@ async fn stream_audio(
                 seed3::request(client, config, text, speaker, sample_rate, speech_rate)
                     .header("X-Request-Id", &request_id)
             }
-        }
-        .header("X-Api-Key", &config.api_key);
-        stream_response(request, config.model, tx, token)
+        };
+        stream_response(config.authorize(request), config.model, tx, token)
     })
     .await
 }
@@ -429,6 +457,44 @@ fn first_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seed2_accepts_both_auth_methods_but_seed3_requires_speech_key() {
+        use voicex_core::settings::{
+            AppSettings,
+            services::{VOLC_ASR, VOLC_TTS},
+        };
+        let mut s = AppSettings {
+            asr_app_key: "app".into(),
+            asr_access_key: "token".into(),
+            volc_tts_api_key: "key".into(),
+            ..Default::default()
+        };
+        s.import_services();
+        let client = reqwest::Client::new();
+        let headers = |s: &AppSettings| {
+            let config = VolcengineConfig::from_settings(s);
+            config.check_auth().unwrap();
+            config
+                .authorize(client.post("https://example.invalid"))
+                .build()
+                .unwrap()
+                .headers()
+                .clone()
+        };
+        s.volc_tts_model = SeedTtsModel::V2;
+        let h = headers(&s);
+        assert_eq!(h["X-Api-Key"], "key");
+        assert!(!h.contains_key("X-Api-App-Id"));
+        let id = s.services.bindings[VOLC_ASR].clone();
+        s.bind(VOLC_TTS, &id).unwrap();
+        let h = headers(&s);
+        assert_eq!(h["X-Api-App-Id"], "app");
+        assert_eq!(h["X-Api-Access-Key"], "token");
+        assert!(!h.contains_key("X-Api-Key"));
+        s.volc_tts_model = SeedTtsModel::V3;
+        assert!(VolcengineConfig::from_settings(&s).check_auth().is_err());
+    }
 
     #[test]
     fn seed3_request_encodes_custom_voice_and_reading_controls() {

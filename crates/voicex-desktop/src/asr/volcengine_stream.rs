@@ -24,6 +24,7 @@ use super::protocol::{
 /// Only the values sent to Volcengine. Neither shell passes other providers' credentials.
 pub struct VolcengineConfig {
     pub ws_url: String,
+    pub api_key_auth: bool,
     pub app_key: String,
     pub access_key: String,
     pub resource_id: String,
@@ -46,6 +47,35 @@ pub struct VolcengineConfig {
 }
 
 impl VolcengineConfig {
+    fn authorize(
+        &self,
+        headers: &mut tokio_tungstenite::tungstenite::http::HeaderMap,
+    ) -> Result<(), AsrError> {
+        let header = |value: &str| {
+            HeaderValue::from_str(value)
+                .ok()
+                .filter(|_| !value.trim().is_empty())
+                .ok_or_else(|| AsrError::ConnectionFailed("Invalid ASR configuration".into()))
+        };
+        if self.api_key_auth {
+            if !voicex_core::settings::services::volc_official(&self.ws_url) {
+                return Err(AsrError::ConnectionFailed(
+                    "Invalid Doubao speech endpoint".into(),
+                ));
+            }
+            headers.insert("X-Api-Key", header(&self.access_key)?);
+        } else {
+            headers.insert("X-Api-App-Key", header(&self.app_key)?);
+            headers.insert("X-Api-Access-Key", header(&self.access_key)?);
+        }
+        headers.insert("X-Api-Resource-Id", header(&self.resource_id)?);
+        headers.insert(
+            "X-Api-Connect-Id",
+            header(&uuid::Uuid::new_v4().to_string())?,
+        );
+        Ok(())
+    }
+
     fn uses_opus(&self, channels: u16) -> bool {
         // Custom servers may implement only the original gzip/PCM transport.
         channels == 1 && matches!(self.ws_url.as_str(), VOLCENGINE_ASYNC | VOLCENGINE_NOSTREAM)
@@ -54,6 +84,7 @@ impl VolcengineConfig {
     pub(super) fn from_settings(settings: &super::AppSettings, hotwords: Vec<String>) -> Self {
         Self {
             ws_url: settings.asr_ws_url.clone(),
+            api_key_auth: settings.services.volc_asr_uses_api_key(),
             app_key: settings.asr_app_key.clone(),
             access_key: settings.asr_access_key.clone(),
             resource_id: settings.asr_resource_id.clone(),
@@ -98,18 +129,13 @@ impl AsrClient {
     where
         F: FnMut(AsrEvent) + Send,
     {
-        if [
-            &self.config.app_key,
-            &self.config.access_key,
-            &self.config.resource_id,
-        ]
-        .iter()
-        .any(|s| s.trim().is_empty())
-        {
-            return Err(AsrError::ConnectionFailed(
-                "Invalid ASR configuration".to_string(),
-            ));
-        }
+        let mut req = self
+            .config
+            .ws_url
+            .clone()
+            .into_client_request()
+            .map_err(|e| AsrError::ConnectionFailed(e.to_string()))?;
+        self.config.authorize(req.headers_mut())?;
 
         let stream_rate = 16_000;
         let uses_opus = self.config.uses_opus(channels);
@@ -125,28 +151,6 @@ impl AsrClient {
             stream_rate,
             channels
         );
-
-        let mut req = self
-            .config
-            .ws_url
-            .clone()
-            .into_client_request()
-            .map_err(|e| AsrError::ConnectionFailed(e.to_string()))?;
-        {
-            let headers = req.headers_mut();
-            if let Ok(v) = HeaderValue::from_str(&self.config.app_key) {
-                headers.insert("X-Api-App-Key", v);
-            }
-            if let Ok(v) = HeaderValue::from_str(&self.config.access_key) {
-                headers.insert("X-Api-Access-Key", v);
-            }
-            if let Ok(v) = HeaderValue::from_str(&self.config.resource_id) {
-                headers.insert("X-Api-Resource-Id", v);
-            }
-            if let Ok(v) = HeaderValue::from_str(&uuid::Uuid::new_v4().to_string()) {
-                headers.insert("X-Api-Connect-Id", v);
-            }
-        }
 
         let (ws_stream, resp) = tokio::select! {
             _ = cancel.cancelled() => return Ok(()),
@@ -542,4 +546,46 @@ pub(super) fn gzip_compress(data: &[u8]) -> Result<Vec<u8>, AsrError> {
     encoder
         .finish()
         .map_err(|e| AsrError::CompressionFailed(e.to_string()))
+}
+
+#[cfg(test)]
+mod auth_tests {
+    use super::*;
+    use voicex_core::settings::{
+        AppSettings,
+        services::{VOLC_ASR, VOLC_TTS},
+    };
+
+    #[test]
+    fn speech_headers_are_exclusive_and_key_is_scoped_to_official_endpoints() {
+        let mut s = AppSettings {
+            asr_provider_type: "volcengine".into(),
+            asr_app_key: "app".into(),
+            asr_access_key: "token".into(),
+            volc_tts_api_key: "key".into(),
+            ..Default::default()
+        };
+        s.import_services();
+        let mut h = tokio_tungstenite::tungstenite::http::HeaderMap::new();
+        VolcengineConfig::from_settings(&s, vec![])
+            .authorize(&mut h)
+            .unwrap();
+        assert_eq!(h["X-Api-App-Key"], "app");
+        assert_eq!(h["X-Api-Access-Key"], "token");
+        assert!(!h.contains_key("X-Api-Key"));
+        let id = s.services.bindings[VOLC_TTS].clone();
+        s.bind(VOLC_ASR, &id).unwrap();
+        let cfg = crate::asr::AsrConfig::from(&s);
+        assert!(cfg.is_valid());
+        let mut cfg = VolcengineConfig::from(cfg);
+        for url in [VOLCENGINE_ASYNC, VOLCENGINE_NOSTREAM] {
+            h.clear();
+            cfg.ws_url = url.into();
+            cfg.authorize(&mut h).unwrap();
+            assert_eq!(h["X-Api-Key"], "key");
+            assert!(!h.contains_key("X-Api-App-Key") && !h.contains_key("X-Api-Access-Key"));
+        }
+        cfg.ws_url = "wss://gateway.invalid".into();
+        assert!(cfg.authorize(&mut Default::default()).is_err());
+    }
 }

@@ -618,7 +618,7 @@ fn is_audio_decode_error(lower: &str) -> bool {
     )
 }
 
-fn http_status(message: &str) -> Option<u16> {
+pub fn http_status(message: &str) -> Option<u16> {
     static STATUS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     STATUS
         .get_or_init(|| {

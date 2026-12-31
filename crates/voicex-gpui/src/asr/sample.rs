@@ -21,7 +21,7 @@ fn pcm() -> Result<Vec<u8>, String> {
 }
 
 impl Sample {
-    pub fn start(self, settings: Option<&AppSettings>) {
+    pub fn start(self, settings: Option<&AppSettings>, bus: Option<&crate::Bus>) {
         let Self { change, mut reply } = self;
         if reply.is_closed() {
             return;
@@ -36,6 +36,7 @@ impl Sample {
         }
         let route = Route::resolve(&draft).0;
         strip_context(&mut draft);
+        let call = crate::connection_check::AsrCall::new(&draft, bus);
         let probe = async move {
             if matches!(route, Route::Provider(..)) {
                 let mut config = super::AsrConfig::from(&draft);
@@ -77,6 +78,7 @@ impl Sample {
                 Ok(text)
             }
         };
+        let probe = call.run(probe);
         crate::runtime::spawn(async move {
             let limit = Duration::from_secs(file_stream::PROBE_TIMEOUT_SECS);
             tokio::select! {

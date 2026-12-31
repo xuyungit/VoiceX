@@ -8,7 +8,7 @@ use gpui_kit::{
     Entity,
     component::{
         IconName,
-        input::{Textarea, TextareaState},
+        input::{InputEvent, Textarea, TextareaState},
     },
 };
 use voicex_core::settings::{default_prompt, is_builtin_prompt};
@@ -24,6 +24,7 @@ pub(super) enum Prompt {
 
 pub(super) struct Expanded {
     kind: Prompt,
+    draft: Entity<TextareaState>,
     preview: bool,
     undo: Option<String>,
 }
@@ -73,6 +74,8 @@ impl Shell {
     ) -> Div {
         let (key, label, help) = kind.labels();
         let expanded = self.expanded_prompt.as_ref().filter(|p| p.kind == kind);
+        let source = field.clone();
+        let field = expanded.map(|p| &p.draft).unwrap_or(field);
         let value = field.read(cx).value();
         let summary = kind == Prompt::Summary;
         let problem = crate::reading::prompt_error(&value, summary);
@@ -88,17 +91,29 @@ impl Shell {
         } else {
             tr("已自定义")
         };
+        let initial = source.clone();
         let heading = row_base(cx, divider).child(
             Button::new(key)
                 .ghost()
                 .w_full()
                 .accessibility_label(label)
-                .on_click(cx.listener(move |s, _, _, cx| {
+                .on_click(cx.listener(move |s, _, w, cx| {
                     s.flush_form(cx);
                     s.expanded_prompt = match &s.expanded_prompt {
                         Some(p) if p.kind == kind => None,
                         _ => Some(Expanded {
                             kind,
+                            draft: {
+                                let value = initial.read(cx).value().to_string();
+                                let draft = cx.new(|cx| {
+                                    TextareaState::new(w, cx).rows(9).default_value(value)
+                                });
+                                cx.subscribe_in(&draft, w, |_, _, _: &InputEvent, _, cx| {
+                                    cx.notify()
+                                })
+                                .detach();
+                                draft
+                            },
                             preview: false,
                             undo: None,
                         }),
@@ -147,7 +162,6 @@ impl Shell {
                         })
                         .disabled(problem.is_some())
                         .on_click(cx.listener(|s, _, _, cx| {
-                            s.flush_form(cx);
                             if let Some(p) = &mut s.expanded_prompt {
                                 p.preview = !p.preview;
                             }
@@ -164,7 +178,7 @@ impl Shell {
                 content = content.child(
                     div()
                         .id("summary-preview-text")
-                        .h(px(180.))
+                        .h(px(250.))
                         .p_2()
                         .bg(cx.theme().background)
                         .rounded_md()
@@ -175,10 +189,13 @@ impl Shell {
         } else {
             content = content.child(
                 Textarea::new(field)
-                    .h(px(180.))
+                    .h(px(250.))
                     .text_size(px(inputs::FONT))
                     .disabled(locked),
             );
+        }
+        if summary && !value.contains(summary::DETAIL) && problem.is_none() {
+            content = content.child(hint(cx, tr("由自定义提示词决定")));
         }
         let marker_field = field.clone();
         let reset_field = field.clone();
@@ -196,7 +213,6 @@ impl Shell {
                                     .label(tr("插入详略设置"))
                                     .disabled(locked)
                                     .on_click(move |_, w, cx| {
-                                        // replace emits Change. Like typing, save on blur.
                                         marker_field.update(cx, |f, cx| {
                                             f.replace(summary::DETAIL, w, cx);
                                             f.focus(w, cx);
@@ -235,7 +251,34 @@ impl Shell {
                                     .to_owned()
                                 };
                                 reset_field.update(cx, |f, cx| f.set_value(text, w, cx));
-                                s.commit_choice(cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("prompt-cancel")
+                            .small()
+                            .ghost()
+                            .label(tr("取消"))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.expanded_prompt = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("prompt-save")
+                            .small()
+                            .label(tr("保存"))
+                            .disabled(locked || problem.is_some())
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                let Some(editor) = s.expanded_prompt.take() else {
+                                    return;
+                                };
+                                let value = editor.draft.read(cx).value().to_string();
+                                if source.read(cx).value().as_ref() != value {
+                                    source.update(cx, |f, cx| f.set_value(value, w, cx));
+                                    s.commit_choice(cx);
+                                }
+                                cx.notify();
                             })),
                     ),
             ),

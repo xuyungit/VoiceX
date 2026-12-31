@@ -1,4 +1,35 @@
-//! Embedded sidebar glyphs.
+//! Icons used by the desktop shell.
+use gpui_kit::{AssetSource, SharedString, assets::Assets};
+use std::borrow::Cow;
+
+// Include just the non-default Lucide glyphs used by the connection list.
+gpui_kit::assets::icon_assets!(
+    ServiceIcons,
+    [
+        Cloud,
+        CornerDownRight,
+        MapPin,
+        SlidersHorizontal,
+        Sparkles,
+        Volume2
+    ]
+);
+
+pub(crate) struct ShellAssets;
+impl AssetSource for ShellAssets {
+    fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        match ServiceIcons.load(path)? {
+            Some(icon) => Ok(Some(icon)),
+            None => Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
+        let mut paths = Assets.list(path)?;
+        paths.extend(ServiceIcons.list(path)?);
+        Ok(paths)
+    }
+}
 
 pub const LOGO: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" width="18" height="18"><circle cx="12" cy="12" r="10.2" stroke="currentColor" stroke-width="1.65" /><rect x="9.6" y="5.3" width="4.8" height="7.7" rx="2.4" fill="currentColor" /><path d="M 7.3 11.2 A 4.7 4.7 0 0 0 16.7 11.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /><rect x="11.15" y="15.7" width="1.7" height="2.9" rx="0.85" fill="currentColor" /><rect x="9.2" y="17.7" width="5.6" height="1.65" rx="0.82" fill="currentColor" /></svg>"#;
 pub const CHART: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M3 13h2v8H3v-8zm4-6h2v14H7V7zm4 3h2v11h-2V10zm4-6h2v17h-2V4z"/></svg>"#;
@@ -32,3 +63,5 @@ pub const STOP: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
 pub const APP_WINDOW: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm0 4v10h14V8H5z"/></svg>"#;
 pub const FOLDER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z"/></svg>"#;
 pub const ARROW_UP: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>"#;
+
+pub const SERVICES:&[u8]=br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>"#;

@@ -56,6 +56,8 @@ pub enum Job {
         inputs::SecretKey,
         tokio::sync::oneshot::Sender<Option<String>>,
     ),
+    CheckConnection(crate::connection_check::Request),
+    SaveChecks(crate::connection_check::Snapshot),
     Provider(Box<crate::polish::Request>, Sender<Job>),
     CacheModels(crate::polish::catalog::Update),
     AsrSample(crate::asr::Sample),
@@ -312,6 +314,14 @@ fn process(
                         if let Ok(failure) = result
                             && !cancel.is_cancelled()
                         {
+                            if let Some(reason) = failure {
+                                crate::connection_check::llm_error(
+                                    &bus,
+                                    &settings,
+                                    voicex_core::llm::model_task(turn.intent),
+                                    reason,
+                                );
+                            }
                             trace::mark(id, "text_ready");
                             send(Event::Recognized(id, Box::new(row), failure));
                         }
@@ -351,10 +361,16 @@ pub fn worker(
             })
             .inspect(|settings| {
                 send(Event::InputSaved(
-                    db.as_ref()
-                        .map_err(|e| e.to_string())
-                        .and_then(|db| inputs::Settings::load(settings, db))
-                        .map(Box::new),
+                    db.as_ref().map_err(|e| e.to_string()).and_then(|db| {
+                        let mut view = inputs::Settings::load(settings, db)?;
+                        view.initial_checks = Some(
+                            crate::connection_check::Snapshot::load(db).unwrap_or_else(|e| {
+                                log::warn!("Unable to load connection checks: {e}");
+                                Default::default()
+                            }),
+                        );
+                        Ok(Box::new(view))
+                    }),
                 ))
             });
         let (pipeline, tasks) = crossbeam_channel::unbounded();
@@ -541,10 +557,24 @@ pub fn worker(
                         }
                     }
                 }
-                Job::AsrSample(request) => request.start(prefs.as_ref().ok()),
-                Job::Provider(request, jobs) => {
-                    request.start(prefs.as_ref().ok(), db.as_ref().ok().map(|db| (db, jobs)))
+                Job::AsrSample(request) => request.start(prefs.as_ref().ok(), Some(&bus)),
+                Job::SaveChecks(snapshot) => {
+                    if let Ok(db) = &db
+                        && let Err(e) = snapshot.store(db)
+                    {
+                        log::warn!("Unable to save connection checks: {e}");
+                    }
                 }
+                Job::CheckConnection(request) => {
+                    if let Ok(s) = &prefs {
+                        request.start(s)
+                    }
+                }
+                Job::Provider(request, jobs) => request.start(
+                    prefs.as_ref().ok(),
+                    db.as_ref().ok().map(|db| (db, jobs)),
+                    Some(bus.clone()),
+                ),
                 Job::CacheModels(update) => {
                     if let Ok(db) = &db
                         && let Err(e) = update.store(db)
@@ -701,7 +731,7 @@ pub fn worker(
                         }
                     }
                 }
-                Job::HistoryTask(task) => task.start(db.as_ref().ok()),
+                Job::HistoryTask(task) => task.start(db.as_ref().ok(), bus.clone()),
                 Job::Library(request) => {
                     let resolving =
                         matches!(request, crate::library::Request::Detail(_, _, Some(_)));
@@ -1152,15 +1182,18 @@ mod tests {
         let reveal = || {
             let (reply, rx) = tokio::sync::oneshot::channel();
             jobs.send(Job::Reveal(
-                SecretKey::Llm("custom", Some("fixture".into())),
+                SecretKey::Connection("fixture".into(), false),
                 reply,
             ))
             .unwrap();
             rx.blocking_recv().unwrap()
         };
         assert_eq!(reveal().as_deref(), Some("test-only"));
-        jobs.send(Job::SetInput(Edit::DeleteCustom("fixture".into()), None))
-            .unwrap();
+        jobs.send(Job::SetInput(
+            Edit::RemoveAccount("fixture".into(), true),
+            None,
+        ))
+        .unwrap();
         assert!(matches!(next(), Event::InputSaved(Ok(_))));
         assert!(reveal().is_none());
         jobs.send(Job::Quit).unwrap();
@@ -1168,9 +1201,10 @@ mod tests {
         let db = open_profile(root.path()).unwrap();
         let saved = db.get_settings().unwrap();
         assert!(
-            saved.llm_custom_endpoints.is_empty() && saved.llm_active_custom_endpoint_id.is_empty()
+            saved.llm_custom_endpoints.is_empty()
+                && saved.llm_active_custom_endpoint_id == "fixture"
         );
-        assert_eq!(saved.llm_provider_type, "volcengine");
+        assert!(voicex_core::llm::validate_llm_provider_key(&saved, "follow").is_err());
         db.close().unwrap();
     }
 
@@ -1212,15 +1246,8 @@ mod tests {
         endpoint.config.model_name = "manual-long-model-name".repeat(6);
         endpoint.config.api_mode = voicex_core::llm::LLMApiMode::Responses;
         for edit in [
-            Edit::Polish(Box::new(crate::polish::Change {
-                endpoint,
-                enabled: initial.enable_llm_correction,
-                translation: initial.translation_enabled,
-                context: initial.enable_llm_history_context,
-                prompt: initial.llm_prompt_template.clone(),
-                translation_prompt: initial.translation_prompt_template.clone(),
-            })),
-            Edit::ReadingLlm("openai".into()),
+            Edit::DefaultModel(Box::new(endpoint)),
+            Edit::TaskModel(voicex_core::settings::services::Task::ReadTranslate, None),
             Edit::ReadingEnabled(ReadKind::Summary, true),
             Edit::Hotkey(
                 Shortcut::Reading(ReadKind::Summary).assign(),
@@ -1346,8 +1373,7 @@ mod tests {
         assert_eq!(input.read.binding, Some(read));
         assert_eq!(input.read.key(ReadKind::Summary), Some(&summary));
         assert_eq!(input.read.keys(input.binding.as_ref()).len(), 3);
-        assert_eq!(input.read.llm_key, "openai");
-        assert!(input.read.llm_resolved);
+        assert!(input.services.tasks.is_empty());
         assert_eq!(input.read.detail, Detail::Detailed);
         assert_eq!(input.read.source, "zh-TW");
         assert_eq!(input.read.target, "ja");

@@ -6,9 +6,7 @@ use crate::asr::{
 use crate::i18n::tr;
 
 pub(super) struct Fields {
-    app: Secret,
-    access: Secret,
-    resource: Entity<InputState>,
+    pub(super) resource: String,
     url: String,
     end: Entity<InputState>,
     force: Entity<InputState>,
@@ -28,12 +26,11 @@ impl Fields {
         };
         let ms = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
         let fields = Self {
-            resource: text(p.resource.clone(), tr("输入资源 ID")),
+            resource: p.resource.clone(),
             url: p.url.clone(),
             end: text(ms(p.end), tr("服务默认值")),
             force: text(ms(p.force), tr("服务默认值")),
-            app: Secret::new(p.has_app, w, cx),
-            access: Secret::new(p.has_access, w, cx),
+
             two_pass: p.mode == Mode::RealtimeWithFinalPass,
             ddc: p.ddc,
             dictionary: p.dictionary,
@@ -62,38 +59,18 @@ impl Fields {
         }
         fields
     }
-    fn inputs(&self) -> [&Entity<InputState>; 5] {
-        [
-            &self.app.field,
-            &self.access.field,
-            &self.resource,
-            &self.end,
-            &self.force,
-        ]
-    }
-    pub(super) fn hide_keys(&self, w: &mut Window, cx: &mut App) {
-        self.app.hide(w, cx);
-        self.access.hide(w, cx);
-    }
-    pub(super) fn clear_keys(&self, p: &Options, w: &mut Window, cx: &mut Context<Shell>) {
-        let same = same_destination(self.url.trim(), &p.url);
-        self.app.reset(same && p.has_app, w, cx);
-        self.access.reset(same && p.has_access, w, cx);
+    fn inputs(&self) -> [&Entity<InputState>; 2] {
+        [&self.end, &self.force]
     }
     fn mode(&self) -> Mode {
         Mode::volcengine(self.url.trim(), self.two_pass)
     }
-    pub(super) fn incomplete(&self, cx: &App) -> bool {
-        !self.app.filled(cx)
-            || !self.access.filled(cx)
-            || self.resource.read(cx).value().trim().is_empty()
-    }
     pub(super) fn draft(&self, cx: &App) -> Draft {
         let text = |state: &Entity<InputState>| state.read(cx).value().to_string();
         Draft {
-            app: self.app.draft(cx),
-            access: self.access.draft(cx),
-            resource: text(&self.resource),
+            app: String::new(),
+            access: String::new(),
+            resource: self.resource.clone(),
             url: self.url.clone(),
             ddc: self.ddc,
             two_pass: self.two_pass,
@@ -159,17 +136,16 @@ impl Fields {
                 (tr("离线整段模式 (bigmodel_nostream)").into(), Mode::Batch),
             ],
             self.mode(),
-            |s, m, w, cx| {
+            |s, m, _, _| {
                 if let Some(f) = &mut s.asr_form {
                     f.invalidate();
                     let v = &mut f.volc;
                     let url = if m.is_batch() { NOSTREAM } else { ASYNC };
-                    let same = same_destination(v.url.trim(), url);
+                    if !same_destination(v.url.trim(), url) {
+                        return;
+                    }
                     v.two_pass = m == Mode::RealtimeWithFinalPass;
                     v.url = url.to_owned();
-                    if !same {
-                        v.clear_keys(&s.inputs.settings.as_ref().unwrap().asr.volc, w, cx);
-                    }
                 }
             },
             cx,
@@ -179,45 +155,18 @@ impl Fields {
                 .w(px(FIELD_WIDTH))
                 .child(input(state).disabled(locked))
         };
-        let credentials = panel(cx)
-            .child(
-                setting(
-                    cx,
-                    "App key",
-                    tr("火山引擎语音应用的 App key。已保存的凭证留空不更改。"),
-                    false,
-                )
-                .child(div().w(px(FIELD_WIDTH)).child(self.app.input(
-                    "volc-app",
-                    SecretKey::VolcApp,
-                    locked,
-                    cx,
-                ))),
-            )
-            .child(
-                setting(
-                    cx,
-                    "Access key",
-                    tr("对应应用的 Access key。仅保存在本机库中。"),
-                    true,
-                )
-                .child(div().w(px(FIELD_WIDTH)).child(self.access.input(
-                    "volc-access",
-                    SecretKey::VolcAccess,
-                    locked,
-                    cx,
-                ))),
-            )
-            .child(
-                setting(
-                    cx,
-                    "Resource ID",
-                    tr("所开通的语音识别服务对应的资源 ID。"),
-                    true,
-                )
-                .child(field(&self.resource)),
-            );
         let recognition = panel(cx)
+            .when(voicex_core::settings::services::volc_official(&self.url), |d| {
+                d.child(setting(cx,tr("识别模型"),"",false).child(selection(
+                    "volc-model", locked, crate::asr::volcengine::models(&self.resource), self.resource.clone(),
+                    |s,resource,_,_| {
+                        if let Some(f) = &mut s.asr_form {
+                            f.invalidate();
+                            f.volc.resource = resource;
+                        }
+                    }, cx,
+                )))
+            })
             .child(setting(cx, tr("识别模式"),
                 tr("实时模式边说边出字。原生双阶段在同一连接修订最终稿。整段模式在录音结束后将音频发往火山引擎。"),
                 false).child(mode))
@@ -250,7 +199,6 @@ impl Fields {
             .flex_col()
             .gap(px(24.))
             .flex_shrink_0()
-            .child(group(tr("API 凭证"), credentials))
             .child(group(tr("语音识别"), recognition))
             .child(group(tr("端点设置"), vad))
     }

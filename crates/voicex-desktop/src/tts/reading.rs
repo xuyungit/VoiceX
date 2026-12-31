@@ -69,6 +69,10 @@ pub enum LlmStageError {
     },
     Timeout(Duration),
     Failed(String),
+    Http {
+        status: u16,
+        code: &'static str,
+    },
     /// Document rendering failed without publishing a partial prepared text.
     ChunkFailed {
         index: usize,
@@ -84,7 +88,7 @@ pub enum LlmStageError {
 impl LlmStageError {
     pub fn code(&self) -> &'static str {
         match self {
-            LlmStageError::Summary(code) => code,
+            LlmStageError::Summary(code) | LlmStageError::Http { code, .. } => code,
             LlmStageError::NotConfigured => "llm_not_configured",
             LlmStageError::TooLong { .. } => "text_too_long",
             LlmStageError::Timeout(_) => "llm_timeout",
@@ -98,7 +102,7 @@ impl LlmStageError {
 impl std::fmt::Display for LlmStageError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            LlmStageError::Summary(code) => f.write_str(code),
+            LlmStageError::Summary(code) | LlmStageError::Http { code, .. } => f.write_str(code),
             LlmStageError::NotConfigured => write!(f, "the selected LLM provider has no API key"),
             LlmStageError::TooLong { chars, limit } => {
                 write!(f, "selection is {chars} characters, over the {limit} limit")

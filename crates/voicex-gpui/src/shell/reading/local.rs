@@ -125,13 +125,25 @@ pub(super) fn remove_button(
 pub(super) fn package_row(
     m: &ModelStatus,
     id: &'static str,
-    name: &str,
     source: Source,
     locked: bool,
     protect: bool,
     manage: bool,
     cx: &Context<Shell>,
 ) -> Div {
+    let name = match source {
+        Source::Neu(_) => match id {
+            neutts::RUNTIME => tr("推理引擎"),
+            neutts::BASE => tr("基础模型"),
+            neutts::DICTIONARY => tr("日语词典"),
+            _ => super::neutts::language(id),
+        },
+        Source::Qwen => match id {
+            qwen_mlx::RUNTIME => tr("推理引擎"),
+            qwen_mlx::DECODER => tr("语音解码器"),
+            _ => tr("模型"),
+        },
+    };
     let row = inputs::row_base(cx, true).child(
         div()
             .flex()
@@ -201,4 +213,119 @@ pub(super) fn package_row(
         }
     }
     row.child(actions)
+}
+
+impl Shell {
+    pub(super) fn voice_files(
+        &self,
+        id: &'static str,
+        engine: Engine,
+        cx: &Context<Self>,
+    ) -> Button {
+        let index = crate::asr::Service::all().filter(|v| v.local()).count()
+            + usize::from(engine == Engine::QwenMlx);
+        Button::new(id)
+            .small()
+            .label(tr("管理文件"))
+            .on_click(cx.listener(move |s, _, _, cx| {
+                if engine == Engine::NeuTts {
+                    // Include cache files created since the last synthesis.
+                    let bus = s.bus.clone();
+                    task(bus.clone(), async move {
+                        crate::runtime::blocking(|| neutts::models()?.status().map(|_| ())).await?;
+                        let _ = bus.try_send(Event::LocalTtsChanged(None));
+                        Ok(())
+                    });
+                }
+                s.open_local_files(index, cx);
+            }))
+    }
+    pub(in crate::shell) fn voice_library(
+        &self,
+        engine: Engine,
+        locked: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let mut body = panel(cx);
+        let row = |body: Div, m: &ModelStatus, id: &'static str, source: Source, busy: bool| {
+            let protect = m.in_use
+                || self.inputs.settings.as_ref().unwrap().read.engine == Some(engine)
+                    && self.stage == Stage::Active(super::super::Source::Reading);
+            body.child(package_row(
+                m,
+                id,
+                source,
+                locked || busy,
+                protect,
+                true,
+                cx,
+            ))
+            .when(active(m), |d| {
+                d.child(super::super::model_status::progress(m, cx))
+            })
+        };
+        if engine == Engine::NeuTts {
+            let inventory = match neutts::models().and_then(|m| m.cached_status()) {
+                Ok(v) => v,
+                Err(e) => return hint(cx, message(&e).to_owned()),
+            };
+            let source = self.services.neu_source.unwrap_or(inventory.source);
+            let busy = inventory.models.iter().any(active);
+            body = body.child(
+                setting(cx, tr("下载源"), tr("仅用于基础模型和日语词典。"), false).child(
+                    selection(
+                        "library-source",
+                        locked || busy,
+                        [
+                            ("Hugging Face".into(), neutts::Source::Direct),
+                            ("HF Mirror".into(), neutts::Source::Mirror),
+                        ],
+                        source,
+                        |s, v, _, cx| {
+                            s.services.neu_source = Some(v);
+                            cx.notify()
+                        },
+                        cx,
+                    ),
+                ),
+            );
+            for (package, m) in neutts::packages().iter().zip(&inventory.models) {
+                body = row(body, m, &package.id, Source::Neu(source), busy);
+            }
+            let reading = self.inputs.settings.as_ref().unwrap().read.engine == Some(engine)
+                && self.stage == Stage::Active(super::super::Source::Reading);
+            let total = inventory.models.iter().map(|m| m.disk_bytes).sum::<u64>();
+            if total > 0 {
+                let prompt = tr_format!(
+                    "将删除 NeuTTS 引擎、全部模型、语言包和缓存，释放约 {}。保留声线偏好，不会自动切换到在线服务。",
+                    "Remove the NeuTTS runtime, all models, language packs and caches to free about {}? Voice preferences are preserved. Reading will not switch to an online service.",
+                    bytes(total)
+                );
+                body = body.child(
+                    inputs::row_base(cx, true)
+                        .child(hint(cx, format!("NeuTTS · {}", bytes(total))))
+                        .child(remove_button(
+                            Source::Neu(source),
+                            Button::new("neu-uninstall").small(),
+                            None,
+                            prompt,
+                            locked || busy || reading,
+                            cx,
+                        )),
+                );
+            }
+        } else {
+            let inventory = match qwen_mlx::models().and_then(|m| m.cached_status()) {
+                Ok(v) => v,
+                Err(e) => return hint(cx, message(&e).to_owned()),
+            };
+            let busy = inventory.models.iter().any(active);
+            for m in &inventory.models {
+                if let Some(id) = qwen_mlx::PACKAGES.into_iter().find(|&id| id == m.id) {
+                    body = row(body, m, id, Source::Qwen, busy)
+                }
+            }
+        }
+        body
+    }
 }

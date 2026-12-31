@@ -94,8 +94,17 @@ impl Catalog {
         else {
             return;
         };
+        let scope = settings.and_then(|s| {
+            crate::connection_check::bound(s, &format!("tts:{}", request.engine.id()))
+        });
+        let bus = bus.clone();
         crate::runtime::spawn(async move {
             let result = query.load(request.presets).await;
+            if matches!(result, Err(catalog::Error::Http(401)))
+                && let Some(scope) = scope
+            {
+                crate::connection_check::Issue::InvalidCredentials.send(&bus, scope);
+            }
             let _ = jobs.send(Job::VoiceResult(ResultMessage {
                 scope: request.scope,
                 result,

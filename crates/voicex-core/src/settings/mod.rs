@@ -3,6 +3,7 @@
 pub mod asr;
 pub mod hotkey;
 pub mod llm;
+pub mod services;
 
 use llm::LLMApiMode;
 pub use llm::OpenAiServiceTier;
@@ -129,6 +130,7 @@ fn legacy_recording_ready_sound() -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppSettings {
+    pub services: services::Services,
     pub ui_language: String, // "system" | "zh-CN" | "en-US"
     pub ui_theme: String,    // "system" | "light" | "dark"
     pub model_defaults_version: u32,
@@ -575,6 +577,7 @@ impl Default for AppSettings {
             ))
         });
         Self {
+            services: Default::default(),
             ui_language: crate::ui_locale::UI_LANGUAGE_SYSTEM.to_string(),
             ui_theme: "system".to_string(),
             model_defaults_version: 1,

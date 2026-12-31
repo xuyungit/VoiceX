@@ -18,6 +18,19 @@ pub(in crate::shell) fn fixed<T: Clone + 'static>(
     change: impl Fn(T, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> Div {
+    grouped(id, width, disabled, options, selected, None, change, cx)
+}
+
+pub(in crate::shell) fn grouped<T: Clone + 'static>(
+    id: ElementId,
+    width: f32,
+    disabled: bool,
+    options: impl IntoIterator<Item = (String, T, bool)>,
+    selected: Option<usize>,
+    divider: Option<usize>,
+    change: impl Fn(T, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
     let (rows, values): (Vec<_>, Vec<_>) = options
         .into_iter()
         .map(|(title, value, enabled)| {
@@ -37,6 +50,7 @@ pub(in crate::shell) fn fixed<T: Clone + 'static>(
         width,
         disabled,
         rows,
+        divider,
         selected,
         choose: Box::new(move |ix, w, cx| change(values[ix].clone(), w, cx)),
         button: None,
@@ -66,6 +80,7 @@ pub(in crate::shell) fn button_picker(
         width,
         disabled: disabled || rows.is_empty(),
         rows,
+        divider: None,
         selected,
         choose: Box::new(choose),
         button: Some(button),
@@ -87,6 +102,7 @@ struct Fixed {
     width: f32,
     disabled: bool,
     rows: Vec<Row>,
+    divider: Option<usize>,
     selected: Option<usize>,
     choose: Box<Choose>,
     button: Option<Button>,
@@ -260,6 +276,9 @@ impl Fixed {
                     .aria_selected(checked)
                     .flex_shrink_0()
                     .h(px(ROW_HEIGHT))
+                    .when(self.divider == Some(ix), |d| {
+                        d.border_t_1().border_color(cx.theme().sidebar_border)
+                    })
                     .when(active, |d| d.aria_active_descendant())
                     .when(!row.enabled, |d| d.text_color(cx.theme().muted_foreground))
                     .child(option(

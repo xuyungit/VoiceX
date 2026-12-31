@@ -10,7 +10,8 @@ use crate::shell::model_status::{active, bytes, message, model_details, progress
 use gpui_kit::component::{WindowExt, button::ButtonVariant};
 
 #[derive(Default)]
-pub(super) struct Session {
+pub(in crate::shell) struct Session {
+    library: bool,
     inspected: Option<String>,
     source: DownloadSource,
     catalog: Option<Catalog>,
@@ -19,6 +20,27 @@ pub(super) struct Session {
 
 impl Shell {
     pub(crate) fn models_updated(&mut self, update: local::Update, cx: &mut Context<Self>) {
+        if self.inputs.page == Page::Services {
+            if let Some((_, session)) = self
+                .services
+                .library
+                .as_mut()
+                .filter(|(e, _)| *e == update.engine)
+            {
+                match update.result {
+                    Ok(c) => {
+                        if session.catalog.is_none() {
+                            session.source = c.source;
+                        }
+                        session.catalog = Some(c);
+                        session.error = None;
+                    }
+                    Err(e) => session.error = Some(message(&e).to_owned()),
+                }
+                cx.notify();
+            }
+            return;
+        }
         let Some(form) = self.asr_form.as_mut() else {
             return;
         };
@@ -86,6 +108,14 @@ impl Form {
 }
 
 fn session(shell: &mut Shell, engine: Engine) -> Option<&mut Session> {
+    if shell.inputs.page == Page::Services {
+        return shell
+            .services
+            .library
+            .as_mut()
+            .filter(|(e, _)| *e == engine)
+            .map(|(_, s)| s);
+    }
     shell
         .asr_form
         .as_mut()?
@@ -173,7 +203,7 @@ impl Session {
         self.status_row(
             body,
             engine,
-            Some((key, p.values[key].as_str())),
+            (!self.library).then_some((key, p.values[key].as_str())),
             selected,
             locked,
             cx,
@@ -498,4 +528,129 @@ fn more(
                     .disabled(model.in_use || model.disk_bytes == 0),
             )
         })
+}
+
+impl Shell {
+    pub(in crate::shell) fn local_library(
+        &mut self,
+        locked: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        use crate::reading::Engine as Voice;
+        let engines = Service::all()
+            .filter_map(|s| match s {
+                Service::Provider(e) if e.local() => Some(e),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let voices = [Voice::NeuTts, Voice::QwenMlx]
+            .into_iter()
+            .filter(|e| e.available())
+            .collect::<Vec<_>>();
+        let choices = engines
+            .iter()
+            .map(|e| format!("ASR · {}", e.label()))
+            .chain(voices.iter().map(|e| format!("TTS · {}", e.label())))
+            .enumerate()
+            .map(|(i, n)| (n, i))
+            .collect::<Vec<_>>();
+        let i = self.services.local_index;
+        let page = div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                line()
+                    .flex_wrap()
+                    .child(tr("本地模型"))
+                    .child(inputs::picker(
+                        "library-engine".into(),
+                        FIELD_WIDTH,
+                        false,
+                        choices,
+                        i,
+                        |s, i, _, cx| {
+                            s.services.local_index = i;
+                            s.services.library = None;
+                            cx.notify();
+                        },
+                        cx,
+                    )),
+            )
+            .child(hint(
+                cx,
+                tr("下载不会切换当前服务。请在「语音识别」或「朗读」中选择已安装的模型。"),
+            ));
+        if let Some(&engine) = engines.get(i) {
+            if engine == Engine::Coli {
+                let profile =
+                    providers::profile(&self.inputs.settings.as_ref().unwrap().asr, engine);
+                let fields = self.services.coli.get_or_insert_with(|| {
+                    ["coli_command_path", "coli_sensevoice_model_path"].map(|id| {
+                        cx.new(|cx| {
+                            InputState::new(w, cx).default_value(profile.values[id].clone())
+                        })
+                    })
+                });
+                let mut body =
+                    inputs::section(cx).child(hint(cx, tr("Coli 使用外部命令与模型目录。")));
+                for (field, state) in engine.fields().iter().take(2).zip(fields.iter()) {
+                    body = body.child(
+                        setting(cx, tr(field.title), tr(field.help), false).child(
+                            div()
+                                .w(px(FIELD_WIDTH))
+                                .child(input(state).disabled(locked)),
+                        ),
+                    );
+                }
+                return page.child(
+                    body.child(
+                        Button::new("save-coli-paths")
+                            .small()
+                            .label(tr("保存"))
+                            .disabled(locked)
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                let [command, model] = s
+                                    .services
+                                    .coli
+                                    .as_ref()
+                                    .unwrap()
+                                    .each_ref()
+                                    .map(|i| i.read(cx).value().trim().to_owned());
+                                let _ = s.bus.try_send(Event::Inputs(crate::inputs::Action::Save(
+                                    crate::inputs::Edit::ColiPaths(command, model),
+                                )));
+                            })),
+                    ),
+                );
+            }
+            let (_, session) = self.services.library.get_or_insert_with(|| {
+                local::request(self.bus.clone(), engine, String::new(), Action::Refresh);
+                (
+                    engine,
+                    Session {
+                        library: true,
+                        ..Default::default()
+                    },
+                )
+            });
+            let p = providers::profile(&self.inputs.settings.as_ref().unwrap().asr, engine);
+            let mut body = panel(cx);
+            if engine.managed_streaming() {
+                body = session.streaming_rows(body, engine, locked, cx);
+            } else if let Some(f) = engine
+                .fields()
+                .iter()
+                .find(|f| matches!(f.kind, asr::providers::Kind::Model(..)))
+            {
+                body = session.model_rows(body, p, f, locked, cx);
+            }
+            page.child(session.section(body, engine, cx))
+        } else if let Some(&voice) = voices.get(i - engines.len()) {
+            page.child(self.voice_library(voice, locked, cx))
+        } else {
+            page
+        }
+    }
 }

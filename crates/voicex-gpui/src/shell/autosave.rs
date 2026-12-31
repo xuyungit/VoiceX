@@ -90,6 +90,7 @@ pub(super) fn active_hint(prefix: &str, name: &str, cx: &App) -> Div {
 
 impl Shell {
     pub(crate) fn install_settings(&mut self, settings: Settings) {
+        self.services.checks.retain_current(&settings.services);
         if self.inputs.replace_settings(settings) {
             self.voice_pickers = None;
             if self.inputs.page == Page::Reading {
@@ -104,6 +105,7 @@ impl Shell {
             Page::Dictionary,
             Page::Rules,
             Page::Recognition,
+            Page::Services,
             Page::Polish,
             Page::Reading,
         ] {
@@ -173,6 +175,7 @@ impl Shell {
             Page::Rules => self.rules.as_mut().map(|f| &mut f.save),
             Page::Recognition => self.asr_form.as_mut().map(|f| &mut f.save),
             Page::Reading => self.speech_form.as_mut().map(|f| &mut f.save),
+            Page::Services => self.models.default.as_mut().map(|f| &mut f.save),
             Page::Polish => self.polish_form.as_mut().map(|f| &mut f.save),
             _ => None,
         }
@@ -183,6 +186,7 @@ impl Shell {
             Page::Rules => self.rules.as_ref()?.save.error.as_deref(),
             Page::Recognition => self.asr_form.as_ref()?.save.error.as_deref(),
             Page::Reading => self.speech_form.as_ref()?.save.error.as_deref(),
+            Page::Services => self.models.default.as_ref()?.save.error.as_deref(),
             Page::Polish => self.polish_form.as_ref()?.save.error.as_deref(),
             _ => None,
         }
@@ -220,11 +224,12 @@ impl Shell {
                 .asr_form
                 .as_ref()?
                 .incomplete(&self.inputs.settings.as_ref()?.asr, cx),
-            Page::Polish => self
-                .polish_form
+            Page::Services => self
+                .models
+                .default
                 .as_ref()?
                 .incomplete(&self.inputs.settings.as_ref()?.polish, cx),
-            Page::Reading => self.speech_form.as_ref()?.incomplete(cx),
+
             _ => false,
         };
         if incomplete {
@@ -242,38 +247,15 @@ impl Shell {
             Page::Reading => Some(Edit::Speech(Box::new(
                 self.speech_form.as_ref()?.change(cx),
             ))),
+            Page::Services => Some(Edit::DefaultModel(Box::new(
+                self.models.default.as_ref()?.change(cx),
+            ))),
             Page::Polish => Some(Edit::Polish(Box::new(
                 self.polish_form.as_ref()?.change(cx),
             ))),
             _ => unreachable!(),
         }?;
         Some(Action::SaveForm(edit, generation, self.form_writes(page)))
-    }
-    pub(super) fn allow_key_clear(&self) -> bool {
-        match self.inputs.page {
-            Page::Reading => self.speech_form.as_ref().is_some_and(|f| f.save.clean()),
-            Page::Recognition => self.asr_form.as_ref().is_some_and(|f| f.save.clean()),
-            _ => false,
-        }
-    }
-    pub(super) fn clear_speech_key(
-        &mut self,
-        key: crate::inputs::SecretKey,
-        cx: &mut Context<Self>,
-    ) {
-        let page = self.inputs.page;
-        let Some(draft) = self.draft_mut(page).filter(|d| d.clean()) else {
-            return;
-        };
-        draft.changed();
-        draft.submit();
-        let generation = draft.generation;
-        let _ = self.bus.try_send(Event::Inputs(Action::SaveForm(
-            Edit::ForgetSpeechKey(key),
-            generation,
-            None,
-        )));
-        cx.notify();
     }
     pub(super) fn flush_form(&mut self, cx: &App) {
         if let Some(edit) = self.take_form_edit(cx) {
@@ -307,11 +289,14 @@ impl Shell {
                     }
                 }
             }
-            Page::Polish => {
-                if let Some(f) = &mut self.polish_form {
+            Page::Polish if self.polish_form.as_ref().is_some_and(|f| f.save.clean()) => {
+                self.polish_form = None
+            }
+            Page::Services => {
+                if let Some(f) = &mut self.models.default {
                     f.leave();
                     if f.save.clean() {
-                        self.polish_form = None;
+                        self.models.default = None;
                     }
                 }
             }
@@ -334,6 +319,20 @@ impl Shell {
             Some(error) => tr_format!("设置未生效 · {error}", "Settings not applied · {error}"),
             None => tr("配置尚未完成，修改未保存。").to_owned(),
         };
+        self.confirm_discard(message, w, cx, move |s, w, cx| {
+            if s.inputs.page == page && s.draft_mut(page).is_some_and(|d| !d.clean() && !d.saving())
+            {
+                switch(s, w, cx);
+            }
+        });
+    }
+    pub(super) fn confirm_discard(
+        &self,
+        message: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        switch: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Clone + 'static,
+    ) {
         let shell = cx.entity().downgrade();
         w.open_alert_dialog(cx, move |dialog, _, _| {
             let shell = shell.clone();
@@ -348,12 +347,8 @@ impl Shell {
                 .cancel_text(tr("取消"))
                 .on_ok(move |_, w, cx| {
                     let _ = shell.update(cx, |s, cx| {
-                        if s.inputs.page == page
-                            && s.draft_mut(page).is_some_and(|d| !d.clean() && !d.saving())
-                        {
-                            switch(s, w, cx);
-                            cx.notify();
-                        }
+                        switch(s, w, cx);
+                        cx.notify();
                     });
                     true
                 })
@@ -392,8 +387,8 @@ impl Shell {
             .is_some_and(|state| state.finish(error));
         let failed = self.save_error(page).is_some();
         if failed
-            && page == Page::Polish
-            && let Some(form) = &mut self.polish_form
+            && page == Page::Services
+            && let Some(form) = &mut self.models.default
         {
             form.cancel_forget();
         }
@@ -415,8 +410,9 @@ impl Shell {
                             .saved(&settings.read, w, cx);
                         self.voice_pickers = None;
                     }
-                    Page::Polish => {
-                        self.polish_form
+                    Page::Services => {
+                        self.models
+                            .default
                             .as_mut()
                             .unwrap()
                             .saved(&settings.polish, w, cx)
@@ -427,7 +423,7 @@ impl Shell {
             match page {
                 Page::Recognition => self.resume_asr_switch(w, cx),
                 Page::Reading => self.resume_speech_switch(w, cx),
-                Page::Polish => self.resume_polish_switch(w, cx),
+                Page::Services => self.resume_polish_switch(w, cx),
                 _ => {}
             }
         }

@@ -1,12 +1,12 @@
 //! Keep incomplete local selections separate from the active reader.
-use super::local::{Source as Files, package_row, remove_button, task};
+use super::local::{Source as Files, package_row, task};
 use super::*;
 use crate::asr::model_manager::Phase;
 use crate::shell::model_status::{active, bytes, message, progress};
 use crate::tts::neutts as local;
 use std::sync::Arc;
 
-fn language(code: &str) -> &str {
+pub(super) fn language(code: &str) -> &str {
     let (zh, en, _) = crate::shell::voices::language(code);
     if crate::i18n::english() { en } else { zh }
 }
@@ -155,31 +155,8 @@ impl Shell {
         let ready = missing.is_empty();
         let plugin_missing = missing.iter().any(|m| m.id == local::RUNTIME);
         let pending = form.setup.is_some() || form.neu.is_some();
-        let mut controls = line().child(
-            Button::new("neu-manage")
-                .small()
-                .label(if form.neu_manage {
-                    tr("收起语言包")
-                } else {
-                    tr("管理语言包")
-                })
-                .on_click(cx.listener(|s, _, _, cx| {
-                    let form = s.speech_form.as_mut().unwrap();
-                    form.neu_manage = !form.neu_manage;
-                    if form.neu_manage {
-                        // Include cache files created since the last synthesis.
-                        let bus = s.bus.clone();
-                        task(bus.clone(), async move {
-                            crate::runtime::blocking(|| local::models()?.status().map(|_| ()))
-                                .await?;
-                            let _ = bus.try_send(Event::LocalTtsChanged(None));
-                            Ok(())
-                        });
-                    }
-                    cx.notify();
-                })),
-        );
-        let source = form.neu_source.unwrap_or(inventory.source);
+        let mut controls = line().child(self.voice_files("neu-manage", Engine::NeuTts, cx));
+        let source = self.services.neu_source.unwrap_or(inventory.source);
         if !ready && !busy {
             let size = missing
                 .iter()
@@ -249,57 +226,27 @@ impl Shell {
         if form.local_install.is_some() {
             body = body.child(hint(cx, tr("下载完成后自动切换到所选声线。")));
         }
-        if !ready || form.neu_manage {
+        if !ready {
             body = body.child(hint(cx,tr("引擎来自 PyPI，模型和日语词典来自 Hugging Face 社区副本，声线来自官方 GitHub。文件下载后校验。")));
-            if required.contains(&local::DICTIONARY) || form.neu_manage {
+            if required.contains(&local::DICTIONARY) {
                 body = body.child(hint(
                     cx,
                     tr("日语需额外下载 Open JTalk 词典，两条日语声线共用。"),
                 ));
             }
         }
-        if form.neu_manage {
-            body = body.child(
-                setting(cx, tr("下载源"), tr("仅用于基础模型和日语词典。"), true).child(selection(
-                    "neu-source",
-                    locked || busy,
-                    [
-                        ("Hugging Face".into(), local::Source::Direct),
-                        ("HF Mirror".into(), local::Source::Mirror),
-                    ],
-                    source,
-                    |s, value, _, cx| {
-                        s.speech_form.as_mut().unwrap().neu_source = Some(value);
-                        cx.notify()
-                    },
-                    cx,
-                )),
-            );
-        }
         let reading =
             read.engine == Some(Engine::NeuTts) && self.stage == Stage::Active(Source::Reading);
-        let total = inventory.models.iter().map(|m| m.disk_bytes).sum::<u64>();
         for (package, m) in local::packages().iter().zip(&inventory.models) {
             let id = package.id.as_str();
-            if form.neu_manage
-                || active(m)
-                || (!ready && required.contains(&id))
-                || m.phase == Phase::Error
-            {
-                let name = match id {
-                    local::RUNTIME => tr("推理引擎"),
-                    local::BASE => tr("基础模型"),
-                    local::DICTIONARY => tr("日语词典"),
-                    _ => language(id),
-                };
+            if active(m) || (!ready && required.contains(&id)) || m.phase == Phase::Error {
                 let row = package_row(
                     m,
                     id,
-                    name,
                     Files::Neu(source),
                     locked || busy,
                     reading,
-                    form.neu_manage,
+                    false,
                     cx,
                 );
                 body = body.child(row);
@@ -307,25 +254,6 @@ impl Shell {
                     body = body.child(progress(m, cx))
                 }
             }
-        }
-        if form.neu_manage && total > 0 {
-            let prompt = tr_format!(
-                "将删除 NeuTTS 引擎、全部模型、语言包和缓存，释放约 {}。保留声线偏好，不会自动切换到在线服务。",
-                "Remove the NeuTTS runtime, all models, language packs and caches to free about {}? Voice preferences are preserved. Reading will not switch to an online service.",
-                bytes(total)
-            );
-            body = body.child(
-                inputs::row_base(cx, true)
-                    .child(hint(cx, format!("NeuTTS · {}", bytes(total))))
-                    .child(remove_button(
-                        Files::Neu(source),
-                        Button::new("neu-uninstall").small(),
-                        None,
-                        prompt,
-                        locked || busy || reading,
-                        cx,
-                    )),
-            );
         }
         body
     }

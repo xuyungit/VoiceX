@@ -30,7 +30,7 @@ pub struct Request {
     pub reply: oneshot::Sender<Result<Output, String>>,
 }
 impl Request {
-    pub fn start(self, db: Option<&Database>) {
+    pub fn start(self, db: Option<&Database>, bus: crate::Bus) {
         let Self { action, mut reply } = self;
         if reply.is_closed() {
             return;
@@ -51,7 +51,7 @@ impl Request {
             tokio::select! {
                 biased;
                 _=reply.closed()=>(),
-                result=task.run(cancel)=>{ let _=reply.send(result); }
+                result=crate::connection_check::AsrCall::new(&task.settings, Some(&bus)).run(task.run(cancel, &bus))=>{ let _=reply.send(result); }
             }
         });
     }
@@ -72,7 +72,10 @@ fn prepare(db: &Database, action: Action) -> Result<Task, String> {
             if text.trim().is_empty() {
                 return Err(tr("没有可翻译的文字").into());
             }
-            llm::validate_llm_provider_key(&settings, llm::LLM_PROVIDER_FOLLOW)?;
+            llm::validate_llm_provider_key(
+                &*settings.task_settings(voicex_core::settings::services::Task::Translate)?,
+                llm::LLM_PROVIDER_FOLLOW,
+            )?;
             Ok(Task {
                 settings,
                 text,
@@ -104,9 +107,19 @@ fn prepare(db: &Database, action: Action) -> Result<Task, String> {
             } else {
                 ProcessingIntent::Assistant
             };
-            if let Some(key) = llm_key.as_deref() {
-                llm::validate_llm_provider_key(&settings, key)?;
-                settings = llm::settings_for_llm_key(&settings, key).into_owned();
+            if let Some(key) = llm_key.as_deref().filter(|key| *key != "task") {
+                let provider = if let Some((id, provider)) = key
+                    .strip_prefix("connection:")
+                    .and_then(|key| key.split_once('/'))
+                {
+                    settings.bind(&voicex_core::settings::services::llm_slot(provider), id)?;
+                    provider
+                } else {
+                    key
+                };
+                llm::validate_llm_provider_key(&settings, provider)?;
+                settings = llm::settings_for_llm_key(&settings, provider).into_owned();
+                settings.services.tasks.clear();
             }
             let recent = if llm_key.is_some()
                 && intent == ProcessingIntent::Assistant
@@ -128,7 +141,7 @@ fn prepare(db: &Database, action: Action) -> Result<Task, String> {
     }
 }
 impl Task {
-    async fn run(mut self, cancel: CancellationToken) -> Result<Output, String> {
+    async fn run(mut self, cancel: CancellationToken, bus: &crate::Bus) -> Result<Output, String> {
         let s = &self.settings;
         let transcript = if let Some((path, duration_ms)) = self.recording {
             let mut cfg = asr::AsrConfig::from(s).into_history_retry();
@@ -161,7 +174,16 @@ impl Task {
         };
         let mut warning = None;
         let correction = if self.correct {
-            match llm::history_request(s, &self.text, self.intent, self.recent).await {
+            match llm::history_request(s, &self.text, self.intent, self.recent)
+                .await
+                .inspect_err(|reason| {
+                    crate::connection_check::llm_error(
+                        bus,
+                        s,
+                        llm::model_task(self.intent),
+                        *reason,
+                    )
+                }) {
                 Ok(out) => Some(out),
                 Err(reason) if transcript.is_some() => {
                     warning = Some(polish::notice(reason, self.intent));
@@ -208,7 +230,10 @@ mod tests {
         );
         let task = prepare(&db, Action::Translate("支座反力".into())).unwrap();
         assert!(task.recent.is_empty() && task.recording.is_none());
-        assert!(runtime::block_on(task.run(CancellationToken::new())).is_err());
+        assert!(
+            runtime::block_on(task.run(CancellationToken::new(), &async_channel::unbounded().0))
+                .is_err()
+        );
         assert!(db.get_history(10, 0).unwrap().is_empty());
     }
 

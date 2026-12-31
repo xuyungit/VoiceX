@@ -129,6 +129,8 @@ pub struct AsrConfig {
 
     // Volcengine settings
     pub ws_url: String,
+    #[serde(default)]
+    pub volc_api_key_auth: bool,
     pub app_key: String,
     pub access_key: String,
     pub resource_id: String,
@@ -284,6 +286,7 @@ impl Default for AsrConfig {
         Self {
             provider_type: AsrProviderType::default(),
             ws_url: super::models::VOLCENGINE_ASYNC.to_string(),
+            volc_api_key_auth: false,
             app_key: String::new(),
             access_key: String::new(),
             resource_id: "volc.seedasr.sauc.duration".to_string(),
@@ -485,6 +488,7 @@ impl From<&crate::asr::AppSettings> for AsrConfig {
         let mut config = Self {
             provider_type,
             ws_url: volc.ws_url,
+            volc_api_key_auth: volc.api_key_auth,
             app_key: volc.app_key,
             access_key: volc.access_key,
             resource_id: volc.resource_id,
@@ -558,7 +562,7 @@ impl From<&crate::asr::AppSettings> for AsrConfig {
             stepaudio_model: settings.stepaudio_model.clone(),
             stepaudio_base_url: settings.stepaudio_base_url.clone(),
             stepaudio_language: settings.stepaudio_language.clone(),
-            deepseek_api_key: settings.llm_deepseek_api_key.clone(),
+            deepseek_api_key: settings.speech_key("asr:deepseek").into(),
             baidu_api_key: settings.baidu_api_key.trim().to_owned(),
             tencent_asr_app_id: settings.tencent_asr_app_id.trim().to_owned(),
             tencent_asr_secret_id: settings.tencent_asr_secret_id.trim().to_owned(),
@@ -984,8 +988,12 @@ impl AsrConfig {
         };
         match self.provider_type {
             Volcengine => {
-                require("app_key", "App Key", &self.app_key);
-                require("access_key", "Access Key", &self.access_key);
+                if self.volc_api_key_auth {
+                    require("api_key", "API Key", &self.access_key);
+                } else {
+                    require("app_key", "App ID", &self.app_key);
+                    require("access_key", "Access Token", &self.access_key);
+                }
                 require("resource_id", "资源 ID", &self.resource_id);
             }
             Google => {

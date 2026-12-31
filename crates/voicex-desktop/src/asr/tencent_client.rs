@@ -24,6 +24,42 @@ use super::{
     models,
 };
 
+/// STS GetCallerIdentity checks the secret pair without opening a recognition session.
+pub fn identity_request(secret_id: &str, secret_key: &str) -> reqwest::RequestBuilder {
+    use sha2::{Digest, Sha256};
+    fn sign(key: &[u8], message: &str) -> Vec<u8> {
+        let mut mac = Hmac::<Sha256>::new_from_slice(key).unwrap();
+        mac.update(message.as_bytes());
+        mac.finalize().into_bytes().to_vec()
+    }
+    let now = chrono::Utc::now();
+    let date = now.format("%Y-%m-%d").to_string();
+    let timestamp = now.timestamp();
+    let scope = format!("{date}/sts/tc3_request");
+    let body = "{}";
+    let headers = "content-type;host;x-tc-action";
+    let canonical = format!(
+        "POST\n/\n\ncontent-type:application/json\nhost:sts.tencentcloudapi.com\nx-tc-action:getcalleridentity\n\n{headers}\n{:x}",
+        Sha256::digest(body)
+    );
+    let to_sign = format!(
+        "TC3-HMAC-SHA256\n{timestamp}\n{scope}\n{:x}",
+        Sha256::digest(canonical)
+    );
+    let day = sign(format!("TC3{secret_key}").as_bytes(), &date);
+    let signing_key = sign(&sign(&day, "sts"), "tc3_request");
+    let signature = hex::encode(sign(&signing_key, &to_sign));
+    // GetCallerIdentity requires a region even for a global account identity.
+    super::upload_client().post("https://sts.tencentcloudapi.com/")
+        .header("Content-Type","application/json")
+        .header("X-TC-Action","GetCallerIdentity")
+        .header("X-TC-Version","2018-08-13")
+        .header("X-TC-Region","ap-guangzhou")
+        .header("X-TC-Timestamp",timestamp.to_string())
+        .header("Authorization",format!("TC3-HMAC-SHA256 Credential={secret_id}/{scope}, SignedHeaders={headers}, Signature={signature}"))
+        .body(body)
+}
+
 const ENDPOINT: &str = "asr.cloud.tencent.com/asr/v2";
 const SAMPLE_RATE: u32 = 16_000;
 pub(crate) const PCM_BYTES_PER_SECOND: usize = SAMPLE_RATE as usize * 2;
@@ -422,6 +458,13 @@ mod tests {
     use tokio_tungstenite::tungstenite::protocol::Role;
 
     use super::*;
+
+    #[test]
+    fn identity_check_supplies_the_required_sts_region() {
+        let request = identity_request("test-id", "test-key").build().unwrap();
+        assert_eq!(request.headers()["X-TC-Action"], "GetCallerIdentity");
+        assert!(!request.headers()["X-TC-Region"].is_empty());
+    }
 
     #[test]
     fn signs_the_selected_engine_and_encodes_the_signature() {

@@ -6,6 +6,7 @@ impl From<AsrConfig> for VolcengineConfig {
     fn from(config: AsrConfig) -> Self {
         Self {
             ws_url: config.ws_url,
+            api_key_auth: config.volc_api_key_auth,
             app_key: config.app_key,
             access_key: config.access_key,
             resource_id: config.resource_id,

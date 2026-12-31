@@ -1412,7 +1412,7 @@ fn summary_preserves_overview_on_an_unpaired_database() {
     );
     assert_eq!(local.tts.summary_count, 2);
     assert_eq!(overview(OverviewScope::Local).tts.summary_count, 2);
-    assert_eq!(read_user_version(&conn).unwrap(), 1);
+    assert_eq!(read_user_version(&conn).unwrap(), CURRENT_SCHEMA_VERSION);
 }
 
 #[test]
@@ -1525,4 +1525,194 @@ fn schema_migration_upgrades_legacy_db_and_respects_user_version() {
     let err = migrate_schema(&conn).unwrap_err();
     assert!(matches!(err, StorageError::ConnectionFailed(_)));
     assert_eq!(read_user_version(&conn).unwrap(), future_version);
+}
+
+#[test]
+fn ambiguous_custom_credentials_are_never_merged() {
+    use serde_json::json;
+    let endpoint = |id: &str, key: &str| {
+        json!({
+            "id":id, "name":"Team", "apiKey":key, "baseUrl":"https://example.test", "model":"model", "apiMode":"responses"
+        })
+    };
+    let data =
+        |id: &str| json!({"llmCustomEndpoints":[endpoint("first","one"), endpoint(id,"two")]});
+    assert!(decode_settings(data("first")).is_err());
+    assert!(decode_settings(data("")).is_err());
+    let settings = decode_settings(data("second")).unwrap();
+    let restored =
+        decode_settings(serde_json::to_value(settings.packed_settings()).unwrap()).unwrap();
+    assert_eq!(restored.services.get("first").unwrap().access.key, "one");
+    assert_eq!(restored.services.get("second").unwrap().access.key, "two");
+    let config = crate::llm::build_llm_config_for_key(&restored, "custom:second");
+    assert_eq!(
+        crate::llm::model_label(&restored, &config),
+        "Custom / model"
+    );
+}
+
+#[test]
+fn service_upgrade_preserves_old_routes_and_creates_a_standalone_snapshot() {
+    use crate::settings::services::Task;
+    for version in [0, 1] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("legacy.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
+        migrate_to_v1(&conn).unwrap();
+        write_user_version(&conn, version).unwrap();
+        let old = AppSettings {
+            gemini_api_key: "speech-only-fixture".into(),
+            llm_gemini_api_key: "gemini-model-fixture".into(),
+            llm_provider_type: "gemini".into(),
+            llm_openai_api_key: "shared-openai-fixture".into(),
+            openai_asr_api_key: "shared-openai-fixture".into(),
+            tts_llm_provider_key: "openai".into(),
+            llm_openai_model: "archived-model".into(),
+            llm_openai_reasoning_effort: Some("server_default".into()),
+            tencent_asr_secret_id: "partial-id".into(),
+            tts_summary_prompt_template: Some("custom {{DETAIL}}".into()),
+            ..Default::default()
+        };
+        let original = serde_json::to_string(&old).unwrap();
+        set_user_config_value_in(&conn, "app_settings", &original).unwrap();
+        migrate_schema(&conn).unwrap();
+        let snapshot = Connection::open(upgrade_snapshot(&path)).unwrap();
+        assert_eq!(read_user_version(&snapshot).unwrap(), version);
+        assert_eq!(
+            get_user_config_value_in(&snapshot, "app_settings")
+                .unwrap()
+                .unwrap(),
+            original
+        );
+        let blob = get_user_config_value_in(&conn, "app_settings")
+            .unwrap()
+            .unwrap();
+        assert_eq!(blob.matches("shared-openai-fixture").count(), 1);
+        let s = read_settings_for_update(&conn).unwrap();
+        assert_eq!(s.services.accounts.len(), 4);
+        assert_eq!(s.gemini_api_key, old.gemini_api_key);
+        assert_eq!(s.tencent_asr_secret_id, old.tencent_asr_secret_id);
+        assert_eq!(
+            s.tts_summary_prompt_template,
+            old.tts_summary_prompt_template
+        );
+        assert_eq!(s.services.tasks.len(), 3);
+        for task in Task::READING {
+            let v = s.task_settings(task).unwrap();
+            assert_eq!(v.llm_openai_api_key, old.llm_openai_api_key);
+            assert_eq!(v.llm_openai_model, old.llm_openai_model);
+            assert_eq!(
+                v.llm_openai_reasoning_effort,
+                old.llm_openai_reasoning_effort
+            );
+        }
+        let writes = conn.total_changes();
+        migrate_schema(&conn).unwrap();
+        assert_eq!(conn.total_changes(), writes);
+        assert_eq!(load_settings_from_path(&path).unwrap().services, s.services);
+    }
+}
+
+#[test]
+fn malformed_or_interrupted_upgrade_does_not_commit_a_version_or_empty_registry() {
+    let conn = setup_conn();
+    write_user_version(&conn, 1).unwrap();
+    for blob in ["invalid", "{\"llmOpenaiApiKey\":\"fixture\"}"] {
+        set_user_config_value_in(&conn, "app_settings", blob).unwrap();
+        conn.execute_batch("CREATE TRIGGER fail_registry BEFORE UPDATE ON user_config BEGIN SELECT RAISE(ABORT,'interrupted'); END;").unwrap();
+        assert!(migrate_schema(&conn).is_err());
+        assert_eq!(read_user_version(&conn).unwrap(), 1);
+        assert_eq!(
+            get_user_config_value_in(&conn, "app_settings")
+                .unwrap()
+                .unwrap(),
+            blob
+        );
+        conn.execute_batch("DROP TRIGGER fail_registry;").unwrap();
+    }
+    migrate_schema(&conn).unwrap();
+    assert_eq!(
+        read_settings_for_update(&conn).unwrap().llm_openai_api_key,
+        "fixture"
+    );
+}
+
+#[test]
+fn v2_split_bailian_preserves_active_adapter_pins_and_preferences() {
+    use crate::settings::services::{Account, BAILIAN, Task};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("voicex.db");
+    let conn = Connection::open(&path).unwrap();
+    migrate_to_v1(&conn).unwrap();
+    write_user_version(&conn, 2).unwrap();
+    let mut s = AppSettings {
+        asr_provider_type: "qwen".into(),
+        llm_provider_type: "qwen".into(),
+        tts_provider_type: "aliyun".into(),
+        qwen_asr_vocabulary_id: "vocabulary".into(),
+        ..Default::default()
+    };
+    let mut a = Account::new("asr:funasr");
+    let mut b = Account::new("asr:qwen");
+    a.access.key = "test-only-legacy-bailian".into();
+    b.access.key = a.access.key.clone();
+    b.access.target = a.access.target.clone();
+    b.access.project = "workspace".into();
+    let first = a.id.clone();
+    let second = b.id.clone();
+    s.services.accounts = vec![a, b];
+    s.services.revision = 2;
+    for route in ["asr:funasr", "llm:qwen", "tts:aliyun"] {
+        s.services.bindings.insert(route.into(), first.clone());
+    }
+    s.services
+        .bindings
+        .insert("asr:qwen".into(), second.clone());
+    s.hydrate_services().unwrap();
+    let m = s.default_model();
+    s.services.pin(Task::Translate, Some(m.clone()));
+    s.services.remember(None, m);
+    s.services
+        .preferences
+        .insert(format!("tts:aliyun/{first}"), Default::default());
+    let old = serde_json::to_string(&s.packed_settings()).unwrap();
+    set_user_config_value_in(&conn, "app_settings", &old).unwrap();
+    migrate_schema(&conn).unwrap();
+    let after = read_settings_for_update(&conn).unwrap();
+    assert_eq!(after.services.accounts.len(), 1);
+    assert_eq!(after.services.accounts[0].slot, BAILIAN);
+    assert_eq!(after.services.tasks[&Task::Translate].account, second);
+    assert_eq!(after.services.memory[0].1.account, second);
+    assert!(
+        after
+            .services
+            .preferences
+            .contains_key(&format!("tts:aliyun/{second}"))
+    );
+    for route in ["asr:qwen", "asr:funasr", "llm:qwen", "tts:aliyun"] {
+        assert_eq!(after.services.bindings[route], second);
+        assert_eq!(after.access(route), s.access(route));
+    }
+    assert_eq!(after.qwen_asr_vocabulary_id, s.qwen_asr_vocabulary_id);
+    assert_eq!(after.qwen_asr_model, s.qwen_asr_model);
+    assert_eq!(after.aliyun_tts_model, s.aliyun_tts_model);
+    assert_eq!(
+        get_user_config_value_in(&conn, "app_settings")
+            .unwrap()
+            .unwrap()
+            .matches("test-only-legacy-bailian")
+            .count(),
+        1
+    );
+    assert_eq!(
+        read_user_version(&Connection::open(path.with_extension("pre-bailian.sqlite3")).unwrap())
+            .unwrap(),
+        2
+    );
+    migrate_schema(&conn).unwrap();
+    assert_eq!(
+        read_settings_for_update(&conn).unwrap().services,
+        after.services
+    );
 }

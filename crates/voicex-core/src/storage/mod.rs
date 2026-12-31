@@ -41,10 +41,79 @@ pub const UNTRACKED_APP_KEY: &str = "__untracked__";
 ///
 /// - Version `0`: Fresh databases and any pre-versioned legacy databases (<= v0.22.1).
 /// - Version `1`: Baseline schema + all legacy idempotent migrations/backfills.
+/// - Version `2`: Local connection registry and per-task models.
 ///
 /// Whenever a new table, column, index, or one-time data/settings migration is added,
 /// bump `CURRENT_SCHEMA_VERSION` and append an `if version < N` step in `migrate_schema`.
-const CURRENT_SCHEMA_VERSION: i32 = 1;
+pub const CURRENT_SCHEMA_VERSION: i32 = 3;
+
+// This is a complete, standalone SQLite snapshot (including committed WAL pages).
+// It contains private data. Never include it in diagnostics or sync.
+pub fn upgrade_snapshot(path: &Path) -> PathBuf {
+    path.with_extension("pre-services.sqlite3")
+}
+fn prepare_upgrade(conn: &Connection, version: i32) -> Result<(), StorageError> {
+    let Some(path) = conn.path().filter(|p| !p.is_empty()) else {
+        return Ok(());
+    };
+    let original = upgrade_snapshot(Path::new(path));
+    let previous = Path::new(path).with_extension("pre-bailian.sqlite3");
+    if version > CURRENT_SCHEMA_VERSION {
+        return Ok(());
+    }
+    if version == CURRENT_SCHEMA_VERSION {
+        for backup in [original, previous] {
+            if backup
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age.as_secs() >= 7 * 86400)
+            {
+                if let Err(e) = std::fs::remove_file(backup) {
+                    log::warn!("Cannot expire upgrade snapshot: {e}");
+                }
+            }
+        }
+        return Ok(());
+    }
+    let backup = if version == 2 { previous } else { original };
+    if !conn.table_exists(None, "user_config")? {
+        return Ok(());
+    }
+    // Refuse corrupt legacy JSON before even the baseline migration can write.
+    if let Some(json) = get_user_config_value_in(conn, "app_settings")? {
+        serde_json::from_str(&json)
+            .and_then(decode_settings)
+            .map_err(|e| StorageError::SerializeFailed(e.to_string()))?;
+    }
+    let io = |e: std::io::Error| StorageError::ConnectionFailed(e.to_string());
+    let tmp = backup.with_extension(format!("{}.tmp", Uuid::new_v4()));
+    let mut file = std::fs::OpenOptions::new();
+    file.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        file.mode(0o600);
+    }
+    file.open(&tmp).map_err(io)?;
+    let result = (|| {
+        conn.execute("VACUUM INTO ?1", [tmp.to_string_lossy().as_ref()])?;
+        let check = Connection::open_with_flags(&tmp, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let status: String = check.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+        if status != "ok" {
+            return Err(StorageError::ConnectionFailed(
+                "Invalid upgrade snapshot".into(),
+            ));
+        }
+        drop(check);
+        std::fs::rename(&tmp, backup).map_err(io)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result
+}
 
 fn read_user_version(conn: &Connection) -> Result<i32, StorageError> {
     conn.query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -69,6 +138,7 @@ pub fn migrate_schema_with(
     seed_icons: impl FnOnce(&Connection) -> Result<(), StorageError>,
 ) -> Result<(), StorageError> {
     let version = read_user_version(conn)?;
+    prepare_upgrade(conn, version)?;
     if version == CURRENT_SCHEMA_VERSION {
         return Ok(());
     }
@@ -84,6 +154,41 @@ pub fn migrate_schema_with(
         write_user_version(conn, 1)?;
     }
 
+    // V3 folds the legacy-to-registry import and the V2 Bailian repair into
+    // the same transaction so no intermediate, split version is exposed.
+    if version < 3 {
+        let tx = conn.unchecked_transaction()?;
+        if get_user_config_value_in(&tx, "app_settings")?.is_some() {
+            let mut settings = read_settings_for_update(&tx)?;
+            settings.services.upgrade_bailian();
+            // The hydrated flat fields still represent the pre-merge routes.
+            // Refuse to persist if any proposed binding would send a different
+            // credential or address to an adapter.
+            for slot in crate::settings::services::BAILIAN_ROUTES {
+                if let Some(account) = settings.services.bound(slot)
+                    && account.for_slot(slot).as_ref() != Some(&settings.access(slot))
+                {
+                    return Err(StorageError::SerializeFailed(
+                        "Bailian adapter migration mismatch".into(),
+                    ));
+                }
+            }
+            write_settings_in(&tx, &settings)?;
+            let restored = read_settings_for_update(&tx)?;
+            // Compare the full hydrated adapters too. Checking only connection
+            // IDs would miss a dropped mode, address, or non-default parameter.
+            let snapshot = |s: &AppSettings| {
+                serde_json::to_value(s).map_err(|e| StorageError::SerializeFailed(e.to_string()))
+            };
+            if snapshot(&restored)? != snapshot(&settings)? {
+                return Err(StorageError::SerializeFailed(
+                    "Connection migration mismatch".into(),
+                ));
+            }
+        }
+        write_user_version(&tx, CURRENT_SCHEMA_VERSION)?;
+        tx.commit()?;
+    }
     log::info!(
         "Database schema migrated from v{} to v{}",
         version,
@@ -604,14 +709,19 @@ pub fn migrate_settings_blob(conn: &Connection) {
     if changed.is_empty() {
         return;
     }
-    let settings = match serde_json::from_value(value) {
+    let settings: AppSettings = match serde_json::from_value(value) {
         Ok(settings) => settings,
         Err(e) => {
             log::warn!("Settings migration skipped (deserialize failed): {}", e);
             return;
         }
     };
-    match write_settings_in(conn, &settings) {
+    // This step still runs on schema 0. Keep the v1 representation until
+    // the v2 transaction can commit credentials and version together.
+    match serde_json::to_string(&settings)
+        .map_err(|e| StorageError::SerializeFailed(e.to_string()))
+        .and_then(|json| set_user_config_value_in(conn, "app_settings", &json))
+    {
         Ok(()) => log::info!("Migrated persisted settings: {}", changed.join(", ")),
         Err(e) => log::warn!("Settings migration write-back failed: {}", e),
     }
@@ -1556,6 +1666,11 @@ pub fn save_settings_from_base_in(
         .map_err(|e| StorageError::SerializeFailed(e.to_string()))?;
     let tx = conn.unchecked_transaction()?;
     let latest = read_settings_for_update(&tx)?;
+    if settings.services.revision < latest.services.revision {
+        return Err(StorageError::SerializeFailed(
+            "Connections changed. Reopen settings.".into(),
+        ));
+    }
     let mut before = base.unwrap_or_else(|| KnowledgeFields::from(&latest));
     // A queued full UI snapshot must not overwrite a newer synced dictionary.
     if settings.dictionary_text == before.dictionary_text {
@@ -1572,6 +1687,35 @@ pub fn save_settings_from_base_in(
 pub fn decode_settings(mut raw: serde_json::Value) -> serde_json::Result<AppSettings> {
     migrate_settings(&mut raw);
     let mut settings = serde_json::from_value::<AppSettings>(raw)?;
+    // Ambiguous IDs must not merge two different credentials on import.
+    for group in [
+        settings
+            .llm_custom_endpoints
+            .iter()
+            .map(|e| &e.id)
+            .collect::<Vec<_>>(),
+        settings
+            .services
+            .accounts
+            .iter()
+            .map(|a| &a.id)
+            .collect::<Vec<_>>(),
+    ] {
+        let mut ids = std::collections::HashSet::new();
+        if group
+            .into_iter()
+            .any(|id| id.trim().is_empty() || !ids.insert(id))
+        {
+            return Err(serde::de::Error::custom("Missing or duplicate service ID"));
+        }
+    }
+    if settings.services.packed {
+        settings
+            .hydrate_services()
+            .map_err(serde::de::Error::custom)?;
+    } else {
+        settings.import_services();
+    }
     crate::settings::normalize_text_injection_overrides(&mut settings);
     Ok(settings)
 }
@@ -1583,7 +1727,13 @@ pub fn load_settings_from_path(path: &Path) -> Result<AppSettings, StorageError>
     let conn =
         rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|e| StorageError::ConnectionFailed(e.to_string()))?;
-    read_settings_from_connection(&conn)
+    let version = read_user_version(&conn)?;
+    if version > CURRENT_SCHEMA_VERSION {
+        return Err(StorageError::ConnectionFailed(
+            "Unsupported settings version".into(),
+        ));
+    }
+    read_settings_for_update(&conn)
 }
 
 pub fn read_settings_from_connection(conn: &Connection) -> Result<AppSettings, StorageError> {
@@ -1599,7 +1749,9 @@ pub fn read_settings_from_connection(conn: &Connection) -> Result<AppSettings, S
 /// A sync write must never replace unreadable settings (including local credentials) with defaults.
 pub fn read_settings_for_update(conn: &Connection) -> Result<AppSettings, StorageError> {
     let Some(json) = get_user_config_value_in(conn, "app_settings")? else {
-        return Ok(AppSettings::default());
+        let mut s = AppSettings::default();
+        s.import_services();
+        return Ok(s);
     };
     serde_json::from_str(&json)
         .and_then(decode_settings)
@@ -1607,7 +1759,7 @@ pub fn read_settings_for_update(conn: &Connection) -> Result<AppSettings, Storag
 }
 
 pub fn write_settings_in(conn: &Connection, settings: &AppSettings) -> Result<(), StorageError> {
-    let payload = serde_json::to_string(settings)
+    let payload = serde_json::to_string(&settings.packed_settings())
         .map_err(|e| StorageError::SerializeFailed(e.to_string()))?;
     set_user_config_value_in(conn, "app_settings", &payload)
 }

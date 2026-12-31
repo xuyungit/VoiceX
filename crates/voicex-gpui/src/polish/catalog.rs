@@ -35,18 +35,27 @@ pub struct Snapshot {
 }
 
 // Match JavaScript charCodeAt and Math.imul, including non-BMP credentials.
-pub(super) fn key(provider: &str, c: &LLMConfig) -> String {
+#[cfg(all(test, feature = "polish-integration"))]
+fn key(provider: &str, c: &LLMConfig) -> String {
+    scoped_key(provider, c, None)
+}
+
+pub(crate) fn scoped_key(provider: &str, c: &LLMConfig, account: Option<&(String, u64)>) -> String {
     let scope = match provider {
         "custom" if c.is_gemini_protocol() => "custom-gemini",
         "custom" => "custom-openai",
         named => named,
     };
+    let revision = account
+        .map(|(id, rev)| format!("\0{id}\0{rev}"))
+        .unwrap_or_default();
     let mut fnv = 0x811c9dc5u32;
     let mut djb = 5381u32;
     for unit in address(&c.base_url)
         .encode_utf16()
         .chain([0])
         .chain(c.api_key.trim().encode_utf16())
+        .chain(revision.encode_utf16())
     {
         fnv = (fnv ^ u32::from(unit)).wrapping_mul(0x01000193);
         djb = djb.wrapping_mul(33) ^ u32::from(unit);
@@ -62,7 +71,7 @@ fn valid(key: &str) -> bool {
     })
 }
 
-fn official(provider: &str, base: &str) -> bool {
+pub(crate) fn official(provider: &str, base: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(base) else {
         return false;
     };
@@ -77,6 +86,9 @@ fn official(provider: &str, base: &str) -> bool {
         "qwen" => llm::catalog::qwen_catalog_url(&url).is_some(),
         "volcengine" => {
             path == "/api/v3"
+                && url.port().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
                 && host
                     .strip_prefix("ark.")
                     .and_then(|h| h.strip_suffix(".volces.com"))
@@ -131,12 +143,19 @@ fn read(db: &Database) -> anyhow::Result<Entries> {
     Ok(entries)
 }
 
-pub(super) fn restore(
+#[cfg(all(test, feature = "polish-integration"))]
+fn restore(db: &Database, provider: &str, config: &LLMConfig) -> anyhow::Result<Snapshot> {
+    restore_for(db, provider, config, None)
+}
+pub(super) fn restore_for(
     db: &Database,
     provider: &str,
     config: &LLMConfig,
+    account: Option<&(String, u64)>,
 ) -> anyhow::Result<Snapshot> {
-    let entry = read(db)?.remove(&key(provider, config)).unwrap_or_default();
+    let entry = read(db)?
+        .remove(&scoped_key(provider, config, account))
+        .unwrap_or_default();
     Ok(Snapshot {
         refresh: config.is_valid()
             && official(provider, &config.base_url)
@@ -147,11 +166,21 @@ pub(super) fn restore(
 }
 
 pub struct Update {
+    pub account: Option<(String, u64)>,
     pub key: String,
     pub models: Option<Vec<String>>,
 }
 impl Update {
     pub fn store(self, db: &Database) -> anyhow::Result<()> {
+        if let Some((id, revision)) = self.account
+            && db
+                .get_settings()?
+                .services
+                .get(&id)
+                .is_none_or(|a| a.revision != revision)
+        {
+            return Ok(());
+        }
         let mut all = read(db)?;
         let entry = all.entry(self.key).or_default();
         let now = chrono::Utc::now().timestamp_millis();
@@ -224,6 +253,7 @@ mod tests {
         assert_eq!(prev.models, ["manual"]);
         assert!(!prev.refresh);
         Update {
+            account: None,
             key: id.into(),
             models: None,
         }
@@ -235,6 +265,7 @@ mod tests {
         assert!(failed.failed && !failed.refresh);
         assert_eq!(failed.models, ["manual"]);
         Update {
+            account: None,
             key: id.into(),
             models: Some(vec!["updated".into()]),
         }

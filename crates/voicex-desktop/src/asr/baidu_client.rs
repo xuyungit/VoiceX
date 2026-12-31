@@ -14,7 +14,7 @@ use tokio_tungstenite::tungstenite::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::network::{WsStream, connect_async};
+use crate::network::{ConnectionError, WsStream, connect_async};
 
 use super::{
     AsrError, AsrEvent, AsrPhase,
@@ -54,6 +54,69 @@ impl ServerStatus {
     }
 }
 
+fn endpoint() -> String {
+    format!("{WS_ENDPOINT}?sn={}", uuid::Uuid::new_v4())
+}
+
+fn request(
+    endpoint: &str,
+    key: &str,
+) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request, AsrError> {
+    let mut request = endpoint.into_client_request().map_err(|e| {
+        AsrError::ConnectionFailed(format!("Invalid Baidu WebSocket address: {e}"))
+            .in_phase(AsrPhase::Connect)
+    })?;
+    request
+        .headers_mut()
+        .insert(AUTHORIZATION, authorization_header(key)?);
+    Ok(request)
+}
+
+fn start_frame() -> Message {
+    Message::Text(
+        json!({
+            "type": "START",
+            "data": { "model": model(), "format": "pcm", "sample": SAMPLE_RATE },
+        })
+        .to_string()
+        .into(),
+    )
+}
+
+/// The gateway upgrades even invalid keys. Wait for the ASR server to
+/// acknowledge cancellation or reject START. No audio frames are sent.
+pub async fn check_connection(key: &str) -> Result<(), ConnectionError> {
+    check_at(&endpoint(), key).await
+}
+
+async fn check_at(endpoint: &str, key: &str) -> Result<(), ConnectionError> {
+    use ConnectionError::*;
+    let request = request(endpoint, key).map_err(|_| Authentication)?;
+    let (mut socket, _) = connect_async(request).await?;
+    socket.send(start_frame()).await?;
+    socket.send(control("CANCEL")).await?;
+    while let Some(frame) = socket.next().await {
+        match frame? {
+            Message::Ping(_) | Message::Pong(_) => continue,
+            Message::Text(text) => {
+                let status: ServerStatus = serde_json::from_str(&text).map_err(|_| Unconfirmed)?;
+                match status.code {
+                    -3004 => return Err(Permission),
+                    -3014 => return Ok(()),
+                    0 => continue,
+                    _ => return Err(Unconfirmed),
+                }
+            }
+            Message::Close(Some(frame)) if frame.code == CloseCode::Normal => {
+                let _ = socket.flush().await;
+                return Ok(());
+            }
+            _ => return Err(Unconfirmed),
+        }
+    }
+    Err(Unconfirmed)
+}
+
 pub(crate) async fn stream_session(
     key: &str,
     sample_rate: u32,
@@ -62,9 +125,8 @@ pub(crate) async fn stream_session(
     cancel: CancellationToken,
     on_event: impl Fn(AsrEvent),
 ) -> Result<(), AsrError> {
-    let endpoint = format!("{WS_ENDPOINT}?sn={}", uuid::Uuid::new_v4());
     stream_at(
-        &endpoint,
+        &endpoint(),
         key,
         sample_rate,
         channels,
@@ -84,13 +146,7 @@ async fn stream_at(
     cancel: CancellationToken,
     on_event: impl Fn(AsrEvent),
 ) -> Result<(), AsrError> {
-    let mut request = endpoint.into_client_request().map_err(|e| {
-        AsrError::ConnectionFailed(format!("Invalid Baidu WebSocket address: {e}"))
-            .in_phase(AsrPhase::Connect)
-    })?;
-    request
-        .headers_mut()
-        .insert(AUTHORIZATION, authorization_header(key)?);
+    let request = request(endpoint, key)?;
     let (mut socket, _) = tokio::select! {
         _ = cancel.cancelled() => return Ok(()),
         result = connect_async(request) => result,
@@ -119,19 +175,7 @@ async fn exchange(
     mut audio_rx: Receiver<Vec<u8>>,
     on_event: impl Fn(AsrEvent),
 ) -> Result<(), AsrError> {
-    send(
-        socket,
-        Message::Text(
-            json!({
-                "type": "START",
-                "data": { "model": model(), "format": "pcm", "sample": SAMPLE_RATE },
-            })
-            .to_string()
-            .into(),
-        ),
-        AsrPhase::Handshake,
-    )
-    .await?;
+    send(socket, start_frame(), AsrPhase::Handshake).await?;
     let mut phase = AsrPhase::Streaming;
     let deadline = tokio::time::sleep(FINALIZE_TIMEOUT);
     tokio::pin!(deadline);
@@ -311,6 +355,48 @@ mod tests {
     };
 
     const KEY: &str = "example-baidu-key";
+
+    #[tokio::test]
+    async fn connection_check_sends_no_audio_and_waits_past_the_http_upgrade() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/asr", listener.local_addr().unwrap());
+        for (code, close, expected) in [
+            (None, CloseCode::Normal, Ok(())),
+            (
+                Some(-3004),
+                CloseCode::Normal,
+                Err(ConnectionError::Permission),
+            ),
+            (None, CloseCode::Error, Err(ConnectionError::Unconfirmed)),
+        ] {
+            let server = async {
+                let mut ws = accept_async(listener.accept().await.unwrap().0)
+                    .await
+                    .unwrap();
+                assert_eq!(ws.next().await.unwrap().unwrap(), start_frame());
+                assert_eq!(ws.next().await.unwrap().unwrap(), control("CANCEL"));
+                if let Some(code) = code {
+                    ws.send(Message::Text(
+                        json!({"err_no":code,"type":"FIN_TEXT"}).to_string().into(),
+                    ))
+                    .await
+                    .unwrap();
+                }
+                let _ = ws
+                    .close(Some(CloseFrame {
+                        code: close,
+                        reason: "".into(),
+                    }))
+                    .await;
+            };
+            let ((), outcome) = tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::join!(server, check_at(&url, KEY))
+            })
+            .await
+            .unwrap();
+            assert_eq!(outcome, expected);
+        }
+    }
 
     #[tokio::test]
     async fn baidu_sends_pcm_and_commits_only_after_a_normal_close() {

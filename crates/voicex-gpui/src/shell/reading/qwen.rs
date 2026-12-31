@@ -163,20 +163,7 @@ impl Shell {
             .iter()
             .filter(|m| required.contains(&m.id.as_str()) && !m.installed)
             .collect::<Vec<_>>();
-        let mut actions = line().child(
-            Button::new("qwen-manage")
-                .small()
-                .label(if form.qwen_manage {
-                    tr("收起文件")
-                } else {
-                    tr("管理文件")
-                })
-                .on_click(cx.listener(|s, _, _, cx| {
-                    let f = s.speech_form.as_mut().unwrap();
-                    f.qwen_manage = !f.qwen_manage;
-                    cx.notify();
-                })),
-        );
+        let mut actions = line().child(self.voice_files("qwen-manage", Engine::QwenMlx, cx));
         if !busy && !missing.is_empty() {
             let size = missing
                 .iter()
@@ -229,7 +216,7 @@ impl Shell {
             )
             .child(actions),
         );
-        if form.qwen_manage || !missing.is_empty() {
+        if !missing.is_empty() {
             body = body.child(hint(
                 cx,
                 tr("引擎和内置音色来自 VoiceX GitHub，模型来自 Hugging Face，下载后自动校验。"),
@@ -239,24 +226,14 @@ impl Shell {
             let Some(id) = qwen::PACKAGES.into_iter().find(|&id| id == m.id) else {
                 continue;
             };
-            if form.qwen_manage
-                || active(m)
-                || (!missing.is_empty() && required.contains(&id))
-                || m.error.is_some()
-            {
-                let name = match id {
-                    qwen::RUNTIME => tr("推理引擎"),
-                    qwen::DECODER => tr("语音解码器"),
-                    _ => tr("模型"),
-                };
+            if active(m) || (!missing.is_empty() && required.contains(&id)) || m.error.is_some() {
                 body = body.child(package_row(
                     m,
                     id,
-                    name,
                     Files::Qwen,
                     locked || busy,
                     m.in_use,
-                    form.qwen_manage,
+                    false,
                     cx,
                 ));
                 if active(m) {
@@ -300,6 +277,14 @@ mod tests {
                 s.choose_qwen(w, cx, |v| v.select_model(qwen::LARGE))
             });
             w.click("qwen-manage", cx);
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(Event::Inputs(Action::Navigate(Page::Services)))
+            ));
+            shell.update(cx, |s, cx| {
+                s.inputs.page = Page::Services;
+                cx.notify();
+            });
             w.render_frame(cx);
             assert!(w.find("qwen-get-0.6b").visible() && w.find("qwen-get-1.7b").visible());
             assert!(rx.is_empty());

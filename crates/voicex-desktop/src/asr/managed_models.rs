@@ -51,7 +51,7 @@ pub fn recognition_error_message(error: &str) -> String {
         "bundled_engine_missing" if cfg!(debug_assertions) => "开发引擎缺失，请用 cargo xtask dev 重新启动。 / The development engine is missing; restart with cargo xtask dev.".into(),
         "bundled_engine_missing" => "内置识别引擎缺失，请重新安装完整的 VoiceX。 / The bundled engine is missing; reinstall the complete VoiceX app.".into(),
         "model_in_use" => "本地模型正在切换，请稍后重试。 / The local model is being replaced; try again shortly.".into(),
-        "model_not_installed" => "本地模型尚未安装，请在 ASR 设置中下载模型。 / Download the local model in ASR settings.".into(),
+        "model_not_installed" => "本地模型尚未安装，请在「模型与服务」中下载本地模型。 / Download the local model in Models & Services.".into(),
         "unknown_model" => "请选择有效的本地模型。 / Select an available local model.".into(),
         _ => format!("本地模型检查失败 / Local model check failed: {error}"),
     }

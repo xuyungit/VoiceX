@@ -177,8 +177,10 @@ impl Request {
                 } else {
                     super::AsrConfig::from(s)
                 };
+                let task = crate::connection_check::AsrCall::new(s, Some(&bus))
+                    .run(self.run_shared(config));
                 runtime::spawn(async move {
-                    if let Some(event) = self.run_shared(config).await {
+                    if let Some(event) = task.await {
                         let _ = bus.try_send(event);
                     }
                 });
@@ -186,8 +188,10 @@ impl Request {
             }
             Route::Volcengine(super::AsrPipelineMode::Batch) => {
                 let config = super::Realtime::new(s, db);
+                let task = crate::connection_check::AsrCall::new(s, Some(&bus))
+                    .run(self.run_volcengine(config));
                 runtime::spawn(async move {
-                    if let Some(event) = self.run_volcengine(config).await {
+                    if let Some(event) = task.await {
                         let _ = bus.try_send(event);
                     }
                 });
@@ -201,8 +205,10 @@ impl Request {
         }
         let config = config(s);
         let model = s.qwen_asr_model.clone();
+        let task =
+            crate::connection_check::AsrCall::new(s, Some(&bus)).run(self.run(config, model));
         runtime::spawn(async move {
-            if let Some(event) = self.run(config, model).await {
+            if let Some(event) = task.await {
                 let _ = bus.try_send(event);
             }
         });
@@ -247,6 +253,13 @@ impl Request {
             }
             failure => {
                 if let Some(text) = self.realtime.filter(|t| !t.trim().is_empty()) {
+                    if let Err(reason) = failure {
+                        crate::connection_check::asr_failure(&AsrFailure::from_raw_reason(
+                            provider,
+                            super::AsrPhase::Finalizing,
+                            &reason,
+                        ));
+                    }
                     trace::mark(id, "refine_failed");
                     (text, first, Some(tr("精修失败，已使用实时识别结果")))
                 } else {

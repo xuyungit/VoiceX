@@ -128,7 +128,7 @@ impl DictationKey {
                 if configured {
                     tr("英文翻译录音中 · 再按一次热键结束 · Esc 取消")
                 } else {
-                    tr("翻译未配置，将输入原文 · 请在「LLM」中填写模型和密钥 · Esc 取消")
+                    tr("翻译未配置，将输入原文 · 请在「模型与服务」中配置语言模型 · Esc 取消")
                 }
             }
             Phase::HandsFree => tr("免按录音中 · 再按一次热键 结束 · Esc 取消"),

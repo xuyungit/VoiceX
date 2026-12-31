@@ -89,7 +89,13 @@ pub fn active_custom_endpoint(settings: &AppSettings) -> Option<&CustomLlmEndpoi
         .llm_custom_endpoints
         .iter()
         .find(|endpoint| endpoint.id == settings.llm_active_custom_endpoint_id)
-        .or_else(|| settings.llm_custom_endpoints.first())
+        .or_else(|| {
+            if settings.services.revision == 0 {
+                settings.llm_custom_endpoints.first()
+            } else {
+                None
+            }
+        })
 }
 
 pub fn build_llm_config_from_settings(settings: &AppSettings) -> LLMConfig {

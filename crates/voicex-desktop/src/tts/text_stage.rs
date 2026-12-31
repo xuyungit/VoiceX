@@ -10,7 +10,15 @@ use super::{
 use std::sync::Mutex;
 use voicex_core::settings::SummaryLanguage;
 
-pub(super) fn reading_llm_config(settings: &AppSettings) -> Result<LLMConfig, LlmStageError> {
+use voicex_core::settings::services::Task;
+pub(super) fn reading_llm_config(
+    settings: &AppSettings,
+    task: Task,
+) -> Result<LLMConfig, LlmStageError> {
+    let selected = settings
+        .task_settings(task)
+        .map_err(|_| LlmStageError::NotConfigured)?;
+    let settings = &*selected;
     let key = &settings.tts_llm_provider_key;
     validate_llm_provider_key(settings, key).map_err(|_| LlmStageError::NotConfigured)?;
     Ok(build_llm_config_for_key(settings, key))
@@ -24,7 +32,7 @@ pub fn validate_read_settings(
 ) -> Result<(), LlmStageError> {
     if kind == ReadKind::Translate {
         let settings = settings.ok_or(LlmStageError::NotConfigured)?;
-        if !reading_llm_config(settings)?.is_valid() {
+        if !reading_llm_config(settings, Task::ReadTranslate)?.is_valid() {
             return Err(LlmStageError::NotConfigured);
         }
     }
@@ -40,9 +48,10 @@ pub fn prepare_text(
     token: &super::CancelToken,
     phase: &Mutex<ReadingPhase>,
     save: impl FnOnce(&AppSettings, String, &str),
+    report: impl Fn(Task, u16),
 ) -> Result<StagedText, LlmStageError> {
     let original = (kind == ReadKind::Translate).then(|| text.clone());
-    let staged = stage_text(kind, settings, text, token, phase)?;
+    let staged = stage_text(kind, settings, text, token, phase, report)?;
     if token.is_cancelled() {
         return Err(LlmStageError::Cancelled);
     }
@@ -78,7 +87,16 @@ pub fn stage_text(
     text: String,
     token: &super::CancelToken,
     stage_phase: &Mutex<ReadingPhase>,
+    report: impl Fn(Task, u16),
 ) -> Result<StagedText, LlmStageError> {
+    let report = &report;
+    let observe = |task| {
+        move |err: &LlmStageError| {
+            if let LlmStageError::Http { status, .. } = err {
+                report(task, *status);
+            }
+        }
+    };
     match kind {
         ReadKind::Summary => {
             if token.is_cancelled() {
@@ -91,7 +109,8 @@ pub fn stage_text(
                 *stage_phase.lock().unwrap() = ReadingPhase::Short;
                 return Ok(StagedText::plain(text));
             }
-            let (text, llm_calls) = super::summary::generate(settings, &text, token, stage_phase)?;
+            let (text, llm_calls) = super::summary::generate(settings, &text, token, stage_phase)
+                .inspect_err(observe(Task::Summary))?;
             Ok(StagedText { text, llm_calls })
         }
         ReadKind::Translate => {
@@ -107,19 +126,19 @@ pub fn stage_text(
                 &settings.tts_translate_source_language,
                 &settings.tts_translate_target_language,
             );
-            let config = reading_llm_config(settings)?;
-            run_stage("translate", config, &prompt, &text, token, stage_phase).map(|translated| {
-                StagedText {
+            let config = reading_llm_config(settings, Task::ReadTranslate)?;
+            run_stage("translate", config, &prompt, &text, token, stage_phase)
+                .inspect_err(observe(Task::ReadTranslate))
+                .map(|translated| StagedText {
                     text: translated,
                     llm_calls: 1,
-                }
-            })
+                })
         }
         ReadKind::Read => {
             let Some(settings) = settings.filter(|s| s.tts_preprocess_enabled) else {
                 return Ok(StagedText::plain(text));
             };
-            let Ok(config) = reading_llm_config(settings) else {
+            let Ok(config) = reading_llm_config(settings, Task::Preprocess) else {
                 log_event(
                     "preprocess_err",
                     &[("error", "provider_unavailable".into())],
@@ -133,7 +152,9 @@ pub fn stage_text(
                 &text,
                 token,
                 stage_phase,
-            ) {
+            )
+            .inspect_err(observe(Task::Preprocess))
+            {
                 Ok(cleaned) => Ok(StagedText {
                     text: cleaned,
                     llm_calls: 1,

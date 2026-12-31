@@ -176,6 +176,15 @@ fn classify(error: LlmAttemptError) -> LlmStageError {
         Request(LLMError::HttpError(ref e)) if e.is_timeout() => "summary_timeout",
         Request(LLMError::EmptyResponse) => "summary_empty",
         Request(LLMError::Truncated) => "summary_truncated",
+        Request(LLMError::HttpStatus {
+            status: status @ (401 | 403),
+            ..
+        }) => {
+            return LlmStageError::Http {
+                status,
+                code: "summary_failed",
+            };
+        }
         Request(LLMError::HttpStatus { status: 413, .. }) => "summary_context",
         Request(LLMError::HttpStatus {
             status: 400 | 422,
@@ -362,8 +371,11 @@ pub(super) fn generate(
     progress: &Mutex<ReadingPhase>,
 ) -> Result<(String, i64), LlmStageError> {
     let template = prompt(settings)?;
-    let config = super::text_stage::reading_llm_config(settings)
-        .map_err(|_| LlmStageError::Summary("summary_not_configured"))?;
+    let config = super::text_stage::reading_llm_config(
+        settings,
+        voicex_core::settings::services::Task::Summary,
+    )
+    .map_err(|_| LlmStageError::Summary("summary_not_configured"))?;
     if !config.missing_request_fields().is_empty() {
         return Err(LlmStageError::Summary("summary_not_configured"));
     }
@@ -493,8 +505,8 @@ mod tests {
         }
         for status in [401, 403, 429, 500] {
             assert_eq!(
-                http(status, "context_length_exceeded"),
-                Summary("summary_failed")
+                http(status, "context_length_exceeded").code(),
+                "summary_failed"
             );
         }
         assert_eq!(http(400, "invalid model"), Summary("summary_failed"));

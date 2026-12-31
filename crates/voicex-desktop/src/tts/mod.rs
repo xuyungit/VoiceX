@@ -239,7 +239,14 @@ pub async fn probe_pcm(
     let (tx, rx) = std::sync::mpsc::channel();
     let voice = request.voice.as_deref().ok_or("missing voice")?;
     if s.tts_provider_type == voice::PROVIDER_DEEPSEEK {
-        deepseek::stream_piece(&s.llm_deepseek_api_key, voice, &request.text, &tx, token).await?;
+        deepseek::stream_piece(
+            s.speech_key("tts:deepseek"),
+            voice,
+            &request.text,
+            &tx,
+            token,
+        )
+        .await?;
     } else {
         let body = mimo::build_body(&request.text, voice, "");
         mimo::stream_audio(

@@ -119,7 +119,7 @@ async fn history_retry_posts_archived_opus_directly_to_the_refinement_model() {
             },
             reply: reply_tx,
         }
-        .start(Some(&db));
+        .start(Some(&db), async_channel::unbounded().0);
         let (peer, headers, body) = request(&listener).await;
         assert!(headers.starts_with("post /v1/audio/transcriptions "));
         assert!(String::from_utf8_lossy(&body).contains("gpt-4o-transcribe"));
@@ -148,13 +148,15 @@ async fn sample_uses_ogg_without_private_context_and_rejected_capture_can_retry(
             change: Change::Provider(Profile::read(Engine::OpenAI, &s)),
             reply: tx,
         }
-        .start(Some(&s));
+        .start(Some(&s), None);
         let (peer, _, body) = request(&listener).await;
         assert!(body.windows(4).any(|w| w == b"OggS"));
         assert!(!String::from_utf8_lossy(&body).contains("fixture-private"));
         reply(peer, 200, json!({"text":"示例"})).await;
         assert_eq!(rx.await.unwrap().unwrap(), "示例");
         let (bus, rx) = async_channel::unbounded();
+        s.import_services();
+        let account = s.services.bound("asr:openai").unwrap();
         let route = Preferences::from(&s).route;
         for (id, code) in [(1, 403), (2, 200)] {
             let mut audio = Audio::new(16000).unwrap();
@@ -177,6 +179,12 @@ async fn sample_uses_ogg_without_private_context_and_rejected_capture_can_retry(
                 assert!(body.windows(4).any(|w| w == b"RIFF"));
             }
             reply(peer, code, json!({"text":"听写"})).await;
+            if code == 403 {
+                assert!(matches!(rx.recv().await.unwrap(),
+                    Event::ConnectionIssue((key,rev), crate::connection_check::Issue::Denied(
+                        voicex_core::settings::services::Capability::Asr))
+                    if key == account.id && rev == account.revision));
+            }
             match rx.recv().await.unwrap() {
                 Event::Failed(1, _) if id == 1 => {
                     let mut row = voicex_core::storage::HistoryRecord::failed_asr(
@@ -232,7 +240,7 @@ async fn model_picker_keeps_manual_ids_and_uses_native_catalogue_auth() {
                 endpoint: endpoint.clone(),
                 reply: tx,
             }
-            .start(Some(&settings),Some((&db,jobs.clone())));
+            .start(Some(&settings),Some((&db,jobs.clone())),None);
             let (peer, h, _) = request(&listener).await;
             assert!(h.starts_with("get /v1/models"), "{id}");
             assert!(h.contains(if id == "anthropic" {
@@ -251,7 +259,7 @@ async fn model_picker_keeps_manual_ids_and_uses_native_catalogue_auth() {
             update.store(&db).unwrap();
             let (reply,rx)=tokio::sync::oneshot::channel();
             polish::Request { operation:Operation::Restore,endpoint:endpoint.clone(),reply }
-                .start(Some(&settings),Some((&db,jobs.clone())));
+                .start(Some(&settings),Some((&db,jobs.clone())),None);
             assert!(matches!(rx.await.unwrap(),Ok(Answer::Cached(saved)) if !saved.refresh && !saved.failed && saved.models==["a","b"]));
             assert_eq!(endpoint.config.model_name, "manual-id");
         }
@@ -270,7 +278,7 @@ async fn custom_gemini_catalog_paginates_and_excludes_embedding_models() {
         endpoint.config.base_url=format!("http://{}/v1beta",listener.local_addr().unwrap());
         endpoint.config.api_mode=voicex_core::llm::LLMApiMode::Gemini;
         let (tx,rx)=tokio::sync::oneshot::channel();
-        polish::Request{operation:Operation::Models,endpoint,reply:tx}.start(Some(&settings),None);
+        polish::Request{operation:Operation::Models,endpoint,reply:tx}.start(Some(&settings),None,None);
         let (peer,h,_)=request(&listener).await;
         assert!(h.starts_with("get /v1beta/models?pagesize=100 "));
         assert!(h.contains("x-goog-api-key: mock-only"));

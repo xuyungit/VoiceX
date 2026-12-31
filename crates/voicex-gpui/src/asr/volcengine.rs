@@ -1,12 +1,33 @@
-//! Map Lab edits into the legacy settings fields. Saved keys never enter the UI.
+//! Map recognition edits onto the selected Doubao speech connection.
 use super::{AsrPipelineMode, custom_endpoint};
 use crate::i18n::tr;
 use voicex_core::settings::AppSettings;
 
 pub use voicex_core::settings::asr::{VOLCENGINE_ASYNC as ASYNC, VOLCENGINE_NOSTREAM as NOSTREAM};
 
+pub fn models(resource: &str) -> Vec<(String, String)> {
+    let mut choices = [
+        ("2.0", tr("按时长"), "volc.seedasr.sauc.duration"),
+        ("2.0", tr("按并发"), "volc.seedasr.sauc.concurrent"),
+        ("1.0", tr("按时长"), "volc.bigasr.sauc.duration"),
+        ("1.0", tr("按并发"), "volc.bigasr.sauc.concurrent"),
+    ]
+    .map(|(version, plan, id)| {
+        (
+            format!("{} {version} · {plan}", tr("豆包语音")),
+            id.to_string(),
+        )
+    })
+    .to_vec();
+    if !choices.iter().any(|(_, id)| id == resource) {
+        choices.push((resource.to_owned(), resource.to_owned()));
+    }
+    choices
+}
+
 pub fn same_destination(a: &str, b: &str) -> bool {
-    a == b || matches!(a, ASYNC | NOSTREAM) && matches!(b, ASYNC | NOSTREAM)
+    use voicex_core::settings::services::volc_official;
+    a == b || volc_official(a) && volc_official(b)
 }
 
 pub struct Options {
@@ -91,8 +112,20 @@ impl Draft {
             }
             Ok(value.to_string())
         };
-        let app = credentials(&self.app, &s.asr_app_key, "App key")?;
-        let access = credentials(&self.access, &s.asr_access_key, "Access key")?;
+        let single = s.services.volc_asr_uses_api_key();
+        let app = if single {
+            if !voicex_core::settings::services::volc_official(url) {
+                return Err(tr("请检查实时识别配置和凭证").into());
+            }
+            String::new()
+        } else {
+            credentials(&self.app, &s.asr_app_key, "App key")?
+        };
+        let access = credentials(
+            &self.access,
+            &s.asr_access_key,
+            if single { "API Key" } else { "Access key" },
+        )?;
         let resource = credentials(&self.resource, "", "Resource ID")?;
         let end = duration(&self.end, tr("判停静音时长"), 5000)?;
         let force = duration(&self.force, tr("最短判停语音时长"), 60000)?;
@@ -168,6 +201,29 @@ mod tests {
         assert_eq!(s.asr_access_key, "secret");
         assert_eq!(s.qwen_asr_api_key, "unrelated");
     }
+    #[test]
+    fn speech_key_can_switch_to_batch_without_app_or_new_connection() {
+        use voicex_core::settings::services::{VOLC_ASR, VOLC_TTS};
+        let mut s = AppSettings {
+            volc_tts_api_key: "speech".into(),
+            ..Default::default()
+        };
+        s.import_services();
+        let id = s.services.bindings[VOLC_TTS].clone();
+        crate::inputs::Edit::Bind(VOLC_ASR.into(), id.clone())
+            .apply(&mut s)
+            .unwrap();
+        let mut d = draft(NOSTREAM);
+        d.app.clear();
+        d.access.clear();
+        d.apply(&mut s).unwrap();
+        s.import_services();
+        assert_eq!(s.services.bindings[VOLC_ASR], id);
+        assert!(Preferences::from(&s).config_error.is_none());
+        assert_eq!(s.asr_access_key, "speech");
+        assert!(s.asr_app_key.is_empty());
+    }
+
     #[test]
     fn invalid_fields_or_a_new_destination_cannot_reuse_or_overwrite_keys() {
         let mut s = AppSettings::default();

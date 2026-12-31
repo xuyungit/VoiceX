@@ -1,5 +1,5 @@
-//! Manual, billable checks. Only the opt-in test binary reads the supplied settings
-//! file. Use the settings-page actions, never live dictation, history or injection.
+//! Manual provider checks, including billable model probes. Only the opt-in
+//! test binary reads the supplied settings. Never use live dictation or history.
 //! Reports contain fixed catalog labels and verdicts, never keys, URLs, server
 //! bodies, user-defined names, model IDs from the database, or free-form errors.
 use crate::{
@@ -29,7 +29,8 @@ fn settings() -> AppSettings {
             |row| row.get(0),
         )
         .expect("no settings");
-    let Ok(mut s) = serde_json::from_str::<AppSettings>(&raw) else {
+    let Ok(mut s) = serde_json::from_str(&raw).and_then(voicex_core::storage::decode_settings)
+    else {
         panic!("invalid settings");
     };
     s.enable_diagnostics = false;
@@ -228,6 +229,32 @@ fn coverage_includes_every_online_service_and_selectable_model() {
 }
 
 #[tokio::test]
+#[ignore = "network: run only the connection checks with saved credentials, without inference"]
+async fn connections() {
+    use crate::connection_check::{checkable, verify};
+    use voicex_core::settings::services::{BAILIAN, ROUTES};
+    let settings = settings();
+    for (i, a) in settings.services.accounts.iter().enumerate() {
+        let slot = match a.slot.as_str() {
+            s if ROUTES.contains(&s) || s == BAILIAN => s,
+            s if s.starts_with("custom:") => "custom",
+            _ => "unknown",
+        };
+        let label = format!("connections/{slot}");
+        if !selected(&label) {
+            continue;
+        }
+        if !a.complete() || !checkable(a) {
+            println!("{label}/{i} skipped");
+            continue;
+        }
+        let start = Instant::now();
+        let result = verify(a).await;
+        println!("{label}/{i} {result:?} {}ms", start.elapsed().as_millis());
+    }
+}
+
+#[tokio::test]
 #[ignore = "billable: use the settings-page fixed audio for every online ASR model"]
 async fn speech() {
     let s = settings();
@@ -244,7 +271,7 @@ async fn speech() {
         }
         let now = Instant::now();
         let (reply, rx) = oneshot::channel();
-        asr::Sample { change, reply }.start(Some(&s));
+        asr::Sample { change, reply }.start(Some(&s), None);
         let result = tokio::time::timeout(Duration::from_secs(100), rx).await;
         let verdict = match result {
             Ok(Ok(Ok(text))) if text.trim().is_empty() => "empty",
@@ -299,7 +326,7 @@ async fn language_models() {
                 endpoint: endpoint.clone(),
                 reply,
             }
-            .start(Some(&s), None);
+            .start(Some(&s), None, None);
             let result = tokio::time::timeout(Duration::from_secs(35), rx).await;
             let verdict = match result {
                 Ok(Ok(Ok(Answer::Models(ids)))) if !ids.is_empty() => {

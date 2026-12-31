@@ -8,6 +8,10 @@ use std::{
 use voicex_core::settings::AppSettings;
 
 pub fn request(stream: &mut TcpStream) -> (String, Value) {
+    request_with_key(stream, "fixture-key")
+}
+
+pub fn request_with_key(stream: &mut TcpStream, key: &str) -> (String, Value) {
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
@@ -19,7 +23,11 @@ pub fn request(stream: &mut TcpStream) -> (String, Value) {
         assert_ne!(reader.read_line(&mut headers).unwrap(), 0);
     }
     let headers = headers.to_lowercase();
-    assert!(headers.contains("authorization: bearer fixture-key"));
+    assert!(
+        headers
+            .lines()
+            .any(|line| line == format!("authorization: bearer {key}"))
+    );
     let len = headers
         .lines()
         .find_map(|s| s.strip_prefix("content-length: "))

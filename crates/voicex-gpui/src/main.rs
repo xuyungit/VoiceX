@@ -5,6 +5,7 @@ use crate::i18n::tr;
 use voicex_desktop::app_icons;
 mod asr;
 mod audio;
+mod connection_check;
 #[cfg(debug_assertions)]
 mod dev;
 mod profile;
@@ -131,6 +132,7 @@ enum Event {
     Library(library::Reply),
     Query(library::Request),
     Provider(Box<polish::Request>),
+    ConnectionIssue(connection_check::Scope, connection_check::Issue),
     AsrSample(asr::Sample),
     Models(asr::local::Update),
     LocalTtsChanged(Option<String>),
@@ -839,6 +841,10 @@ impl Lab {
                 if s.inputs.page == shell::Page::Input {
                     cx.notify();
                 }
+            }),
+            Event::ConnectionIssue(key, issue) => self.shell.update(cx, |s, cx| {
+                s.connection_issue(key, issue);
+                cx.notify();
             }),
             Event::InputSaved(result) => self.settings_saved(result.map(|settings| *settings), cx),
             Event::HotkeyRecorded(id, cfg) => self.captured(id, cfg, cx)?,
@@ -1720,7 +1726,7 @@ fn main() -> anyhow::Result<()> {
     if sandbox.is_none() && (args.is_empty() || restarting || args == [autostart::AUTOSTART_ARG]) {
         platform::macos::listen_for_reopen(&paths.logs, bus.clone())?;
     }
-    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    let app = gpui_kit::application().with_assets(shell::ShellAssets);
     #[cfg(windows)]
     reopen_event.listen(bus.clone())?;
     #[cfg(target_os = "macos")]
@@ -1809,7 +1815,7 @@ fn main() -> anyhow::Result<()> {
                             && (s.inputs.page.has_shortcuts()
                                 || matches!(
                                     s.inputs.page,
-                                    shell::Page::Polish
+                                    shell::Page::Polish | shell::Page::Services
                                         | shell::Page::Recognition
                                         | shell::Page::Rules
                                         | shell::Page::Sync

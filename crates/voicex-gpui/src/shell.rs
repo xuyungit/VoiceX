@@ -31,8 +31,10 @@ mod rules;
 pub use history::View;
 mod dropdown;
 mod icons;
+pub(crate) use icons::ShellAssets;
 mod inputs;
 mod secret;
+pub(crate) mod services;
 #[cfg(all(test, feature = "settings-ui-tests"))]
 pub(crate) mod settings_tests;
 use crate::inputs::SecretKey;
@@ -49,13 +51,15 @@ mod voices;
 mod workspace;
 pub use workspace::Page;
 pub struct Shell {
+    services: services::Panel,
     pub updates: crate::updates::State,
     sync: sync_page::Panel,
     pub recent_apps: Vec<crate::foreground_app::RecentTargetApp>,
     dictionary: Option<dictionary::Form>,
     rules: Option<rules::Form>,
     expanded_prompt: Option<prompts::Expanded>,
-    pub polish_form: Option<polish::Form>,
+    pub polish_form: Option<polish::Controls>,
+    pub models: polish::Models,
     pub double_tap: Option<gpui_kit::Entity<gpui_kit::component::input::InputState>>,
     pub(crate) speech_form: Option<reading::Form>,
     pub voice_pickers: Option<voices::Pickers>,
@@ -88,7 +92,9 @@ impl Shell {
             inputs: Default::default(),
             dictionary: None,
             rules: None,
+            services: Default::default(),
             polish_form: None,
+            models: Default::default(),
             expanded_prompt: None,
             speech_form: None,
             voice_pickers: None,

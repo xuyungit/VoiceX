@@ -77,20 +77,18 @@ impl Shell {
                                     translate,
                                     service,
                                     correct: llm.enabled,
-                                    providers: llm
-                                        .profiles
-                                        .iter()
-                                        .filter_map(|p| {
-                                            Some((
-                                                p.endpoint.label().to_owned(),
-                                                p.endpoint.selection_key()?,
-                                            ))
-                                        })
-                                        .collect(),
-                                    provider: llm.profiles[llm.selected]
-                                        .endpoint
-                                        .selection_key()
-                                        .unwrap_or_default(),
+                                    providers: std::iter::once((
+                                        tr("按任务设置").to_string(),
+                                        "task".to_owned(),
+                                    ))
+                                    .chain(llm.profiles.iter().filter_map(|p| {
+                                        Some((
+                                            p.endpoint.label().to_owned(),
+                                            p.endpoint.history_key()?,
+                                        ))
+                                    }))
+                                    .collect(),
+                                    provider: "task".into(),
                                     task: None,
                                     result: None,
                                 });

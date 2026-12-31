@@ -15,6 +15,9 @@ use voicex_core::{
 // The built-in DeepSeek credential follows its configured LLM origin.
 // ASR and TTS always connect to the official service.
 pub(crate) fn validate_deepseek_speech(s: &AppSettings) -> Result<(), &'static str> {
+    if s.services.bound("asr:deepseek").is_some() || s.services.bound("tts:deepseek").is_some() {
+        return Ok(());
+    }
     let official = reqwest::Url::parse(voicex_core::settings::llm::default_deepseek_base_url())
         .expect("DeepSeek endpoint");
     if reqwest::Url::parse(s.llm_deepseek_base_url.trim()).is_ok_and(|url| {
@@ -41,6 +44,7 @@ const BUILTINS: [(&str, &str); 6] = [
 
 #[derive(Clone)]
 pub struct Endpoint {
+    pub account: Option<String>,
     pub provider: &'static str,
     pub id: Option<String>,
     // Stable across successive edits while a new profile's first write is in flight.
@@ -54,6 +58,8 @@ pub struct Profile {
     pub has_key: bool,
 }
 pub struct Preferences {
+    pub polish_ready: bool,
+    pub translation_ready: bool,
     pub profiles: Vec<Profile>,
     pub selected: usize,
     pub enabled: bool,
@@ -71,7 +77,7 @@ impl Profile {
 }
 impl Preferences {
     pub fn configured(&self) -> bool {
-        (self.enabled || self.translation) && self.profiles[self.selected].configured()
+        (self.enabled && self.polish_ready) || (self.translation && self.translation_ready)
     }
 }
 impl From<&AppSettings> for Preferences {
@@ -97,6 +103,7 @@ impl From<&AppSettings> for Preferences {
             profiles.push(Profile {
                 endpoint: Endpoint {
                     provider,
+                    account: None,
                     id: id.cloned(),
                     creation_id: None,
                     name: name.into(),
@@ -113,7 +120,71 @@ impl From<&AppSettings> for Preferences {
             add("custom", &endpoint.name, Some(&endpoint.id));
         }
         add("custom", "＋ 添加自定义节点…", None);
+        // Keep one placeholder for the active (possibly incomplete) service.
+        // Other entries come from compatible local connections.
+        if settings.services.revision > 0 {
+            if settings.llm_provider_type == "custom" && active_id.is_none() {
+                selected = profiles.len() - 1;
+                let missing = &mut profiles[selected].endpoint;
+                missing.name = tr("所选服务不可用").into();
+                missing.id = Some(settings.llm_active_custom_endpoint_id.clone());
+            }
+            let base = profiles;
+            profiles = Vec::new();
+            let active = selected;
+            for (i, profile) in base.into_iter().enumerate() {
+                let Some(key) = profile.endpoint.selection_key() else {
+                    continue;
+                };
+                let slot = voicex_core::settings::services::llm_slot(&key);
+                if settings.services.bound(&slot).is_none() && i == active {
+                    selected = profiles.len();
+                    let mut endpoint = profile.endpoint.clone();
+                    endpoint.name = format!("{} · {}", endpoint.name, tr("未连接"));
+                    profiles.push(Profile {
+                        endpoint,
+                        has_key: profile.has_key,
+                    });
+                }
+                for a in settings
+                    .services
+                    .accounts
+                    .iter()
+                    .filter(|a| a.supports(&slot))
+                {
+                    let current = settings.services.bindings.get(&slot) == Some(&a.id);
+                    if current && i == active {
+                        selected = profiles.len();
+                    }
+                    let mut endpoint = profile.endpoint.clone();
+                    if !current {
+                        let mut projected = settings.clone();
+                        if projected.bind(&slot, &a.id).is_err() {
+                            continue;
+                        }
+                        endpoint.config = llm::build_llm_config_for_key(&projected, &key);
+                        endpoint.config.api_key.clear();
+                    }
+                    endpoint.account = Some(a.id.clone());
+                    endpoint.name = crate::shell::services::label(a, &settings.services);
+                    profiles.push(Profile {
+                        endpoint,
+                        has_key: a.complete(),
+                    });
+                }
+            }
+        }
+        let ready = |task| {
+            settings.task_settings(task).is_ok_and(|s| {
+                llm::validate_llm_provider_key(&s, "follow").is_ok()
+                    && build_llm_config_from_settings(&s)
+                        .missing_request_fields()
+                        .is_empty()
+            })
+        };
         Self {
+            polish_ready: ready(voicex_core::settings::services::Task::Polish),
+            translation_ready: ready(voicex_core::settings::services::Task::Translate),
             profiles,
             selected,
             enabled: settings.enable_llm_correction,
@@ -125,44 +196,8 @@ impl From<&AppSettings> for Preferences {
     }
 }
 
-/// Match the original selector. Removing the first row selects its successor.
-pub fn delete_custom(s: &mut AppSettings, id: &str) -> Result<(), String> {
-    let index = s
-        .llm_custom_endpoints
-        .iter()
-        .position(|e| e.id == id)
-        .ok_or(tr("此自定义节点已不存在"))?;
-    s.llm_custom_endpoints.remove(index);
-    if let Some(next) = s.llm_custom_endpoints.get(index.saturating_sub(1)) {
-        s.llm_active_custom_endpoint_id.clone_from(&next.id);
-        s.llm_provider_type = "custom".into();
-    } else {
-        s.llm_active_custom_endpoint_id.clear();
-        s.llm_provider_type = "volcengine".into();
-    }
-    Ok(())
-}
-
-pub fn saved_key(s: &AppSettings, provider: &str, id: Option<&str>) -> Option<String> {
-    if provider == "custom" {
-        // The normal runtime resolver falls back to the first node for an
-        // unknown ID. Viewing a credential must always require an exact ID.
-        let id = id?;
-        return s
-            .llm_custom_endpoints
-            .iter()
-            .find(|e| e.id == id)
-            .map(|e| e.api_key.clone());
-    }
-    BUILTINS
-        .iter()
-        .any(|(key, _)| *key == provider)
-        .then(|| llm::build_llm_config_for_key(s, provider).api_key)
-}
-
 #[derive(Clone)]
 pub struct Change {
-    pub endpoint: Endpoint,
     pub enabled: bool,
     pub translation: bool,
     pub translation_prompt: String,
@@ -192,7 +227,21 @@ impl Endpoint {
         }
     }
 
+    pub fn history_key(&self) -> Option<String> {
+        let key = self.selection_key()?;
+        Some(match self.account.as_deref() {
+            Some(id) => format!("connection:{id}/{key}"),
+            None => key,
+        })
+    }
+
     fn stored_config(&self, s: &AppSettings) -> Result<LLMConfig, String> {
+        if let Some(id) = &self.account {
+            let key = self.selection_key().ok_or("Missing model service")?;
+            let mut view = s.clone();
+            view.bind(&voicex_core::settings::services::llm_slot(&key), id)?;
+            return Ok(llm::build_llm_config_for_key(&view, &key));
+        }
         if self.provider == "custom" {
             let Some(id) = self.id.as_ref().or(self.creation_id.as_ref()) else {
                 return Ok(self.config.clone());
@@ -227,8 +276,14 @@ impl Endpoint {
         Ok(c)
     }
 
-    fn apply(self, s: &mut AppSettings, required: bool) -> Result<(), String> {
+    pub(crate) fn apply(self, s: &mut AppSettings, required: bool) -> Result<(), String> {
         let c = self.resolve(s)?;
+        if let Some(id) = &self.account {
+            let slot = voicex_core::settings::services::llm_slot(
+                &self.selection_key().ok_or("Missing model service")?,
+            );
+            s.bind(&slot, id)?;
+        }
         // An address blur must not silently delete a saved credential, even
         // while correction and translation are disabled.
         if !self.forget_key && c.api_key.is_empty() && !self.stored_config(s)?.api_key.is_empty() {
@@ -295,7 +350,12 @@ impl Endpoint {
             *model = c.model_name;
             *reasoning = effort;
         } else {
-            let name = self.name.trim();
+            let name = self
+                .account
+                .as_deref()
+                .and_then(|id| s.services.get(id))
+                .map(|a| a.name.trim())
+                .unwrap_or_else(|| self.name.trim());
             if name.is_empty() {
                 return Err(tr("请填写自定义服务名称").into());
             }
@@ -329,6 +389,36 @@ impl Endpoint {
     }
 }
 
+impl Endpoint {
+    pub fn apply_default(self, s: &mut AppSettings) -> Result<(), String> {
+        let switching = self.provider != s.llm_provider_type
+            || (self.provider == "custom"
+                && self.id.as_deref() != Some(&s.llm_active_custom_endpoint_id));
+        let connected = self
+            .account
+            .as_deref()
+            .and_then(|id| s.services.get(id))
+            .is_some_and(|a| a.complete());
+        if !connected
+            && s.services.revision != 0
+            && self.config.api_key.is_empty()
+            && !self.forget_key
+            && !switching
+        {
+            return Err(tr("未连接").into());
+        }
+        let old = s.default_model();
+        self.apply(
+            s,
+            s.enable_llm_correction || s.translation_enabled || switching,
+        )?;
+        if old != s.default_model() {
+            s.services.remember(None, old);
+        }
+        Ok(())
+    }
+}
+
 impl Change {
     pub fn apply(self, s: &mut AppSettings) -> Result<(), String> {
         if self.enabled && self.prompt.trim().is_empty() {
@@ -337,11 +427,6 @@ impl Change {
         if self.translation && self.translation_prompt.trim().is_empty() {
             return Err(tr("请填写翻译提示词，或恢复默认提示词。").into());
         }
-        let switching = self.endpoint.provider != s.llm_provider_type
-            || (self.endpoint.provider == "custom"
-                && self.endpoint.id.as_deref() != Some(&s.llm_active_custom_endpoint_id));
-        self.endpoint
-            .apply(s, self.enabled || self.translation || switching)?;
         s.translation_enabled = self.translation;
         s.translation_prompt_template = self.translation_prompt;
         s.enable_llm_correction = self.enabled;
@@ -362,6 +447,7 @@ pub enum Answer {
     Cached(catalog::Snapshot),
     Models(Vec<String>),
     Probe(Box<llm::LlmProviderProbeResult>),
+    Denied(String),
 }
 
 pub struct Request {
@@ -378,6 +464,7 @@ impl Request {
             &voicex_core::storage::Database,
             crossbeam_channel::Sender<Job>,
         )>,
+        bus: Option<crate::Bus>,
     ) {
         let Self {
             operation,
@@ -397,10 +484,15 @@ impl Request {
                 return;
             }
         };
+        let account = settings
+            .and_then(|s| s.services.get(endpoint.account.as_deref()?))
+            .map(|a| (a.id.clone(), a.revision));
         if operation == Operation::Restore {
             let result = cache
                 .ok_or_else(|| anyhow::anyhow!("No database"))
-                .and_then(|(db, _)| catalog::restore(db, endpoint.provider, &config))
+                .and_then(|(db, _)| {
+                    catalog::restore_for(db, endpoint.provider, &config, account.as_ref())
+                })
                 .map(Answer::Cached)
                 .map_err(|e| {
                     log::warn!("Unable to read model cache: {e}");
@@ -414,15 +506,33 @@ impl Request {
                 operation == Operation::Models
                     && (config.is_valid() || endpoint.provider == "custom")
             })
-            .map(|(_, jobs)| (jobs, catalog::key(endpoint.provider, &config)));
+            .map(|(_, jobs)| {
+                (
+                    jobs,
+                    catalog::scoped_key(endpoint.provider, &config, account.as_ref()),
+                )
+            });
         crate::runtime::spawn(async move {
+            let report = |status| {
+                if let (Some(bus), Some(key), Some(issue)) = (
+                    &bus,
+                    &account,
+                    crate::connection_check::Issue::http(
+                        status,
+                        voicex_core::settings::services::Capability::Llm,
+                    ),
+                ) {
+                    issue.send(bus, key.clone());
+                }
+            };
+
             tokio::select! {
                 biased;
                 _=reply.closed()=>{},
-                result=run(operation,config) => {
+                result=run(operation,config,report) => {
                     if let Some((jobs,key))=save {
                         let models=match &result {Ok(Answer::Models(list))=>Some(list.clone()),_=>None};
-                        let _=jobs.send(Job::CacheModels(catalog::Update{key,models}));
+                        let _=jobs.send(Job::CacheModels(catalog::Update{key,models,account}));
                     }
                     let _=reply.send(result);
                 }
@@ -470,7 +580,11 @@ fn describe_probe_error(issue: llm::ProbeError) -> String {
     }
 }
 
-async fn run(operation: Operation, config: LLMConfig) -> Result<Answer, String> {
+async fn run(
+    operation: Operation,
+    config: LLMConfig,
+    report: impl Fn(u16),
+) -> Result<Answer, String> {
     match operation {
         Operation::Restore => unreachable!("Cache reads stay on the database worker"),
         Operation::Models => {
@@ -485,6 +599,11 @@ async fn run(operation: Operation, config: LLMConfig) -> Result<Answer, String> 
             )
             .await
             .map_err(|reason| {
+                if crate::connection_check::Failure::catalog(&reason)
+                    == crate::connection_check::Failure::Authentication
+                {
+                    report(401);
+                }
                 tr_format!(
                     "模型列表加载失败，可手动输入模型 ID · {reason}",
                     "Could not load models. Enter an ID manually. {reason}"
@@ -497,7 +616,36 @@ async fn run(operation: Operation, config: LLMConfig) -> Result<Answer, String> 
                 return Err(tr("请填写服务地址、API Key 和模型 ID").into());
             }
             llm::validate_extra_body(config.extra_body.as_deref()).map_err(tr)?;
-            let result = llm::probe_provider_with_error(config, describe_probe_error).await?;
+            let mut denied = false;
+            let result = llm::probe_provider_with_error(config, |error| {
+                // Only a model-specific denial is evidence about this model.
+                // A generic 403, quota or expired credential is not.
+                if let llm::ProbeError::Provider(llm::LLMError::HttpStatus {
+                    status: 403,
+                    body,
+                    ..
+                }) = &error
+                {
+                    let body = body.to_ascii_lowercase();
+                    denied = [
+                        "model_not_allowed",
+                        "model_access_denied",
+                        "not have access to model",
+                        "permission to access this model",
+                    ]
+                    .iter()
+                    .any(|s| body.contains(s));
+                }
+                if let llm::ProbeError::Provider(llm::LLMError::HttpStatus { status, .. }) = &error
+                {
+                    report(*status);
+                }
+                describe_probe_error(error)
+            })
+            .await?;
+            if denied {
+                return Ok(Answer::Denied(result.error_message.unwrap_or_default()));
+            }
             if !result.ok {
                 let reason = result
                     .error_message
@@ -555,7 +703,7 @@ mod tests {
         assert!(describe("invalid model").contains("HTTP 400"));
     }
 
-    fn change(provider: &str, key: &str) -> Change {
+    fn change(provider: &str, key: &str) -> Endpoint {
         let mut endpoint = Preferences::from(&AppSettings::default())
             .profiles
             .into_iter()
@@ -569,8 +717,10 @@ mod tests {
             endpoint.config.base_url = "http://127.0.0.1:8080/v1".into();
             endpoint.config.api_mode = LLMApiMode::Responses;
         }
+        endpoint
+    }
+    fn controls() -> Change {
         Change {
-            endpoint,
             enabled: true,
             translation: false,
             translation_prompt: "仅翻译".into(),
@@ -611,7 +761,7 @@ mod tests {
             cfg.translation_prompt_template,
         ));
         let save = |prompt: &str| {
-            let mut form = change("openai", "fixture");
+            let mut form = controls();
             form.prompt = prompt.to_owned();
             Edit::Polish(Box::new(form)).persist(&db, Some(writes.clone()))
         };
@@ -632,7 +782,10 @@ mod tests {
     #[test]
     fn translation_has_its_own_switch_and_prompt_but_shares_the_model() {
         let mut settings = AppSettings::default();
-        let mut edit = change("openai", "test");
+        change("openai", "test")
+            .apply_default(&mut settings)
+            .unwrap();
+        let mut edit = controls();
         edit.enabled = false;
         edit.translation = true;
         edit.apply(&mut settings).unwrap();
@@ -641,49 +794,42 @@ mod tests {
         assert_eq!(p.prompt, "测试");
         assert_eq!(p.translation_prompt, "仅翻译");
         assert!(p.profiles[p.selected].has_key);
-        let mut invalid = change("openai", "");
+        let mut invalid = controls();
         invalid.translation = true;
         invalid.translation_prompt.clear();
         assert!(invalid.apply(&mut settings).is_err());
     }
     #[test]
-    fn deleting_custom_nodes_selects_the_neighbour_then_volcengine() {
+    fn deleting_active_custom_nodes_never_redirects_to_a_neighbour() {
         let mut s = AppSettings::default();
         s.llm_volcengine_api_key = "builtin".into();
         for id in ["one", "two", "three"] {
             let mut draft = change("custom", id);
-            draft.endpoint.creation_id = Some(id.into());
-            draft.apply(&mut s).unwrap();
+            draft.creation_id = Some(id.into());
+            draft.apply_default(&mut s).unwrap();
         }
         // Equal display names must not affect selection or credential lookup.
         s.llm_active_custom_endpoint_id = "two".into();
-        assert!(delete_custom(&mut s, "missing").is_err());
+        s.import_services();
+        assert!(s.remove_account("missing", true).is_err());
+        s.remove_account("two", true).unwrap();
         assert_eq!(s.llm_active_custom_endpoint_id, "two");
-        delete_custom(&mut s, "two").unwrap();
-        assert_eq!(s.llm_active_custom_endpoint_id, "one");
-        assert!(saved_key(&s, "custom", Some("two")).is_none());
-        assert!(saved_key(&s, "custom", None).is_none());
+        assert!(build_llm_config_from_settings(&s).api_key.is_empty());
+        assert!(llm::validate_llm_provider_key(&s, "follow").is_err());
         let mut stale = change("custom", "replacement");
-        stale.endpoint.id = Some("two".into());
-        assert!(stale.apply(&mut s).is_err());
-        delete_custom(&mut s, "one").unwrap();
-        assert_eq!(s.llm_active_custom_endpoint_id, "three");
-        assert_eq!(build_llm_config_from_settings(&s).api_key, "three");
-        delete_custom(&mut s, "three").unwrap();
-        assert!(s.llm_custom_endpoints.is_empty() && s.llm_active_custom_endpoint_id.is_empty());
-        assert_eq!(s.llm_provider_type, "volcengine");
-        assert_eq!(build_llm_config_from_settings(&s).api_key, "builtin");
-        assert!(s.enable_llm_correction);
+        stale.id = Some("two".into());
+        assert!(stale.apply_default(&mut s).is_err());
+        assert_eq!(s.llm_custom_endpoints.len(), 2);
     }
     #[test]
     fn multiple_writes_of_one_new_profile_update_the_same_record() {
         let mut s = AppSettings::default();
         let mut draft = change("custom", "fixture");
-        draft.endpoint.creation_id = Some("draft".into());
-        draft.clone().apply(&mut s).unwrap();
-        draft.endpoint.name = "Renamed".into();
-        draft.endpoint.config.api_key.clear();
-        draft.apply(&mut s).unwrap();
+        draft.creation_id = Some("draft".into());
+        draft.clone().apply_default(&mut s).unwrap();
+        draft.name = "Renamed".into();
+        draft.config.api_key.clear();
+        draft.apply_default(&mut s).unwrap();
         assert_eq!(s.llm_custom_endpoints.len(), 1);
         assert_eq!(s.llm_custom_endpoints[0].name, "Renamed");
         assert_eq!(s.llm_custom_endpoints[0].api_key, "fixture");
@@ -692,14 +838,14 @@ mod tests {
     fn named_services_keep_separate_keys_models_and_request_fields() {
         let mut s = AppSettings::default();
         let mut first = change("custom", "first-key");
-        first.endpoint.name = "First".into();
-        first.endpoint.config.extra_body = Some(r#"{"temperature":0.3}"#.into());
-        first.endpoint.config.reasoning = ReasoningChoice::Effort("medium".into());
-        first.apply(&mut s).unwrap();
+        first.name = "First".into();
+        first.config.extra_body = Some(r#"{"temperature":0.3}"#.into());
+        first.config.reasoning = ReasoningChoice::Effort("medium".into());
+        first.apply_default(&mut s).unwrap();
         let mut second = change("custom", "second-key");
-        second.endpoint.name = "Second".into();
-        second.endpoint.config.model_name = "new-model".into();
-        second.apply(&mut s).unwrap();
+        second.name = "Second".into();
+        second.config.model_name = "new-model".into();
+        second.apply_default(&mut s).unwrap();
         let prefs = Preferences::from(&s);
         assert_eq!(prefs.profiles[prefs.selected].endpoint.name, "Second");
         assert!(
@@ -730,42 +876,46 @@ mod tests {
     #[test]
     fn a_changed_address_never_sends_the_stored_key_or_saves_a_failed_draft() {
         let mut s = AppSettings::default();
-        change("openai", "saved-key").apply(&mut s).unwrap();
+        change("openai", "saved-key").apply_default(&mut s).unwrap();
         let mut draft = change("openai", "");
-        draft.endpoint.config.base_url = "https://example.invalid/v1".into();
-        assert!(draft.endpoint.resolve(&s).unwrap().api_key.is_empty());
-        assert!(draft.apply(&mut s).is_err());
+        draft.config.base_url = "https://example.invalid/v1".into();
+        assert!(draft.resolve(&s).unwrap().api_key.is_empty());
+        assert!(draft.apply_default(&mut s).is_err());
         assert_eq!(s.llm_openai_api_key, "saved-key");
         let mut invalid = change("custom", "test");
-        invalid.endpoint.config.extra_body = Some("[]".into());
-        assert!(invalid.apply(&mut s).is_err());
+        invalid.config.extra_body = Some("[]".into());
+        assert!(invalid.apply_default(&mut s).is_err());
         assert!(s.llm_custom_endpoints.is_empty());
         assert_eq!(s.llm_provider_type, "openai");
     }
     #[test]
     fn providers_and_custom_addresses_do_not_inherit_keys() {
-        let mut s = AppSettings::default();
+        let mut s = AppSettings {
+            enable_llm_correction: true,
+            ..Default::default()
+        };
         for (id, _) in BUILTINS.into_iter().chain([("custom", "Custom")]) {
-            assert!(change(id, "").apply(&mut s.clone()).is_err());
-            change(id, id).apply(&mut s).unwrap();
+            assert!(change(id, "").apply_default(&mut s.clone()).is_err());
+            change(id, id).apply_default(&mut s).unwrap();
             let saved = build_llm_config_from_settings(&s);
             assert_eq!(saved.api_key, id);
             assert_eq!(saved.model_name, "test-model");
         }
         let mut saved_change = change("custom", "");
-        saved_change.endpoint.id = Some(s.llm_active_custom_endpoint_id.clone());
-        saved_change.clone().apply(&mut s).unwrap();
+        saved_change.id = Some(s.llm_active_custom_endpoint_id.clone());
+        saved_change.clone().apply_default(&mut s).unwrap();
         let saved = build_llm_config_from_settings(&s);
         assert_eq!(saved.api_key, "custom");
         assert_eq!(saved.api_mode, LLMApiMode::Responses);
         let mut moved = saved_change;
-        moved.endpoint.config.base_url = "https://example.invalid/v1".into();
-        assert!(moved.clone().apply(&mut s.clone()).is_err());
-        moved.enabled = false;
-        assert!(moved.clone().apply(&mut s).is_err());
+        moved.config.base_url = "https://example.invalid/v1".into();
+        assert!(moved.clone().apply_default(&mut s.clone()).is_err());
+        s.enable_llm_correction = false;
+        s.translation_enabled = false;
+        assert!(moved.clone().apply_default(&mut s).is_err());
         assert_eq!(build_llm_config_from_settings(&s).api_key, "custom");
-        moved.endpoint.forget_key = true;
-        moved.apply(&mut s).unwrap();
+        moved.forget_key = true;
+        moved.apply_default(&mut s).unwrap();
         assert!(build_llm_config_from_settings(&s).api_key.is_empty());
         assert_eq!(s.llm_deepseek_api_key, "deepseek");
     }

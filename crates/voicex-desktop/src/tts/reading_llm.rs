@@ -165,6 +165,8 @@ impl LlmAttemptError {
     pub fn into_stage_error(self) -> LlmStageError {
         match self {
             Self::Stage(error) => error,
+            Self::Request(LLMError::HttpStatus {status: status @ (401 | 403), ..}) =>
+                LlmStageError::Http {status,code:"llm_failed"},
             Self::Request(error) => LlmStageError::Failed(error.to_string()),
         }
     }

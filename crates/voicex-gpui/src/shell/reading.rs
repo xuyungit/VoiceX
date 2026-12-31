@@ -11,13 +11,13 @@ use crate::{
     tts::{Detail, llm_stage::LANGUAGES, reading::ReadKind},
 };
 
-use crate::inputs::SecretKey;
 use crate::tts::aliyun;
 use gpui_kit::{
     Entity,
     component::IconName,
     component::input::{InputEvent, InputState, TextareaState},
 };
+use voicex_core::settings::services::Task as ModelTask;
 use voicex_core::settings::{SeedTtsModel, SummaryLanguage};
 
 // Reading choices dispatch a distinct settings edit. They must not also
@@ -55,20 +55,14 @@ fn aliyun_model_label(id: &str) -> String {
 
 pub(crate) struct Form {
     pub(super) save: super::autosave::Draft,
-    pub(super) key: super::secret::Secret,
     prompts: Prompts<Entity<TextareaState>>,
     voice_key: String,
-    setup: Option<Engine>,
+    pub(super) setup: Option<Engine>,
     neu: Option<crate::tts::neutts::Selection>,
     qwen: Option<crate::tts::qwen_mlx::Selection>,
-    qwen_manage: bool,
     pub(super) local_install: Option<std::sync::Arc<Edit>>,
-    neu_manage: bool,
-    neu_source: Option<crate::tts::neutts::Source>,
     pub(super) switch_after_save: Option<Edit>,
     instruction: Option<Entity<InputState>>,
-    region: Option<Entity<InputState>>,
-    seed_resource: Option<Entity<InputState>>,
     advanced: bool,
     custom: Option<[Entity<InputState>; 2]>,
     manual: [bool; 2],
@@ -77,18 +71,12 @@ impl Form {
     pub(super) fn new(read: &Preferences, w: &mut Window, cx: &mut Context<Shell>) -> Self {
         Self::for_engine(read, None, w, cx)
     }
-    fn for_engine(
+    pub(super) fn for_engine(
         read: &Preferences,
         setup: Option<Engine>,
         w: &mut Window,
         cx: &mut Context<Shell>,
     ) -> Self {
-        let engine = setup.or(read.engine);
-        let key = super::secret::Secret::new(
-            engine.and_then(|e| read.key_saved(e)).unwrap_or(false),
-            w,
-            cx,
-        );
         let mut input = |value: &str, placeholder: &'static str| {
             cx.new(|cx| {
                 InputState::new(w, cx)
@@ -101,12 +89,6 @@ impl Form {
             .as_deref()
             .filter(|_| setup.is_none())
             .map(|v| input(v, tr("留空使用默认风格")));
-        let region = (engine == Some(Engine::Azure)).then(|| input(&read.region, "eastus"));
-        let seed_resource = read
-            .seed_resource
-            .as_deref()
-            .filter(|_| setup.is_none())
-            .map(|id| input(id, voicex_core::settings::DEFAULT_RESOURCE_ID));
         let custom = (setup.is_none()
             && (read.engine == Some(Engine::Azure)
                 || (read.engine == Some(Engine::Aliyun)
@@ -158,18 +140,12 @@ impl Form {
         let form = Self {
             prompts,
             save: Default::default(),
-            key,
-            region,
-            seed_resource,
             advanced: false,
             voice_key: read.voice_key.clone(),
             setup,
             neu: None,
             qwen: None,
-            qwen_manage: false,
             local_install: None,
-            neu_manage: false,
-            neu_source: None,
             switch_after_save: None,
             instruction,
             custom,
@@ -198,38 +174,23 @@ impl Form {
             let switch = self.switch_after_save.take();
             *self = Self::new(read, w, cx);
             self.switch_after_save = switch;
-        } else if let Some(saved) = read.engine.and_then(|e| read.key_saved(e)) {
-            self.key.reset(saved, w, cx);
         }
     }
     fn fields(&self) -> impl Iterator<Item = &Entity<InputState>> {
-        std::iter::once(&self.key.field)
-            .chain(self.region.iter())
-            .chain(self.seed_resource.iter())
-            .chain(self.instruction.iter())
-            .chain(self.custom.iter().flatten())
-    }
-    pub(super) fn incomplete(&self, cx: &App) -> bool {
-        self.setup.is_some_and(|e| !e.local_model())
-            && (!self.key.filled(cx)
-                || self
-                    .region
-                    .as_ref()
-                    .is_some_and(|r| r.read(cx).value().trim().is_empty()))
+        self.instruction.iter().chain(self.custom.iter().flatten())
     }
     pub(super) fn change(&self, cx: &App) -> crate::reading::SpeechFields {
         let value = |i: &Entity<InputState>| i.read(cx).value().trim().to_owned();
         crate::reading::SpeechFields {
-            setup: self.setup.filter(|e| !e.local_model()),
+            setup: None,
             prompts: Prompts {
                 summary: self.prompts.summary.read(cx).value().to_string(),
                 translate: self.prompts.translate.read(cx).value().to_string(),
                 preprocess: self.prompts.preprocess.read(cx).value().to_string(),
             },
             voice_key: self.voice_key.clone(),
-            key: self.key.draft(cx),
-            region: self.region.as_ref().map(value),
-            seed_resource: self.seed_resource.as_ref().map(value),
+            key: String::new(),
+            region: None,
             instruction: self.instruction.as_ref().map(value),
             custom: std::array::from_fn(|i| {
                 self.custom
@@ -252,34 +213,13 @@ impl Form {
                 setting(cx, tr("朗读模型"), tr("不同版本的音色单独保存。"), true).child(selection(
                     "seed-model",
                     locked,
-                    [
-                        ("Seed-TTS 3.0".into(), SeedTtsModel::V3),
-                        ("Seed-TTS 2.0".into(), SeedTtsModel::V2),
-                    ],
+                    crate::reading::seed_models(read.seed_legacy),
                     read.seed,
                     |s, v, w, cx| s.switch_speech(Edit::Seed(v), w, cx),
                     cx,
                 )),
             );
         }
-        body = body.child(
-            setting(
-                cx,
-                "API Key",
-                if engine == Engine::DeepSeek {
-                    tr("与 DeepSeek 大语言模型和语音识别共用密钥。")
-                } else {
-                    tr("使用当前朗读服务的密钥，留空保留已保存的密钥。")
-                },
-                true,
-            )
-            .child(div().w(px(inputs::FIELD_WIDTH)).child(self.key.input(
-                "read-key",
-                SecretKey::Tts(engine),
-                locked,
-                cx,
-            ))),
-        );
         if self.setup.is_none() && engine == Engine::Aliyun {
             body = body.child(
                 setting(cx, tr("朗读模型"), tr("不同版本的音色单独保存。"), true).child(selection(
@@ -290,21 +230,6 @@ impl Form {
                     |s, v, w, cx| s.switch_speech(Edit::AliyunModel(v), w, cx),
                     cx,
                 )),
-            );
-        }
-        if let Some(region) = &self.region {
-            body = body.child(
-                setting(
-                    cx,
-                    tr("服务地域"),
-                    tr("填写 Azure 语音资源所在地域的短名，如 eastus。"),
-                    true,
-                )
-                .child(
-                    div()
-                        .w(px(inputs::FIELD_WIDTH))
-                        .child(inputs::input(region).id("read-region").disabled(locked)),
-                ),
             );
         }
         body.when_some(self.instruction.as_ref(), |d, f| {
@@ -557,86 +482,13 @@ impl Shell {
         )
     }
 
-    fn reading_llm(&self, read: &Preferences, locked: bool, cx: &Context<Self>) -> Div {
-        use voicex_core::llm::LLM_PROVIDER_FOLLOW;
-        let llm = &self.inputs.settings.as_ref().unwrap().polish;
-        let mut choices = vec![(
-            tr("跟随大模型设置").to_owned(),
-            LLM_PROVIDER_FOLLOW.to_owned(),
-        )];
-        let mut selected = None;
-        for (index, profile) in llm.profiles.iter().enumerate() {
-            let Some(key) = profile.endpoint.selection_key() else {
-                continue;
-            };
-            if read.llm_resolved
-                && (key == read.llm_key
-                    || (read.llm_key == LLM_PROVIDER_FOLLOW && index == llm.selected))
-            {
-                selected = Some(profile);
-            }
-            choices.push((profile.endpoint.label().to_owned(), key));
-        }
-        if !choices.iter().any(|(_, key)| key == &read.llm_key) {
-            choices.push((tr("所选服务不可用").to_owned(), read.llm_key.clone()));
-        }
-        let mut status = inputs::status(cx);
-        if let Some(profile) = selected {
-            let model = profile.endpoint.config.model_name.trim();
-            let label = profile.endpoint.label();
-            let title = if model.is_empty() {
-                label.to_owned()
-            } else {
-                format!("{label} · {model}")
-            };
-            status = status.child(
-                div()
-                    .id("reading-model")
-                    .truncate()
-                    .child(title.clone())
-                    .tooltip(move |w, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(title.clone()).build(w, cx)
-                    }),
-            );
-            if !profile.configured() {
-                status = status.child(tr("请在「LLM」配置模型和密钥。无需开启听写润色。"));
-            }
-        } else {
-            status = status.child(tr("所选大模型已不可用，请重新选择。"));
-        }
-        let link = self
-            .button("reading-llm-settings", tr("前往大模型设置"), || {
-                Event::Inputs(Action::Navigate(Page::Polish))
-            })
-            .small()
-            .ghost()
-            .disabled(locked);
-        let help =
-            tr("翻译、概要与朗读前整理共用。凭证和模型名在大模型设置页维护，这里只选用哪一个。");
-        let details = status.child(div().flex().child(link));
-        let row = inputs::row_base(cx, false)
-            .child(inputs::setting_details(cx, tr("大模型"), help, details))
-            .child(selection(
-                "reading-llm",
-                locked,
-                choices,
-                read.llm_key.clone(),
-                |s, key, _, cx| s.speech_change(Edit::ReadingLlm(key), cx),
-                cx,
-            ));
-        let note = tr(
-            "朗读前整理、翻译和生成概要会把正文发给所选模型。开启剪贴板朗读后，正文也可能来自剪贴板。",
-        );
-        group(
-            tr("朗读大模型"),
-            panel(cx).child(row).child(hint(cx, note).pb(px(8.))),
-        )
-    }
-
     fn reading_limits(&self, read: &Preferences, locked: bool, cx: &Context<Self>) -> Div {
         let limits = crate::tts::llm_stage::reading_limits();
         let mut body = panel(cx);
         for (kind, value) in ReadKind::ALL.into_iter().zip(read.limits) {
+            if ReadKind::ALL.get(self.services.reading_tab) != Some(&kind) {
+                continue;
+            }
             let (id, label, help) = match kind {
                 ReadKind::Read => (
                     "read-limit",
@@ -690,10 +542,39 @@ impl Shell {
         cx: &Context<Self>,
     ) -> gpui_kit::Div {
         let pane = &self.inputs;
+        let tab = self.services.reading_tab;
+        let tabs = line().justify_start().flex_wrap().children(
+            [tr("声音"), tr("翻译朗读"), tr("概要朗读"), tr("朗读前整理")]
+                .into_iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    Button::new(
+                        [
+                            "tab-voice",
+                            "tab-translate",
+                            "tab-summary",
+                            "tab-preprocess",
+                        ][i],
+                    )
+                    .small()
+                    .label(name)
+                    .when(tab != i, |b| b.ghost())
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.flush_form(cx);
+                        s.expanded_prompt = None;
+                        if s.services.reading_tab != i {
+                            s.models.task = None;
+                        }
+                        s.services.reading_tab = i;
+                        cx.notify();
+                    }))
+                }),
+        );
         let shortcuts = panel(cx)
             .children(
                 ReadKind::ALL
                     .into_iter()
+                    .filter(|kind|ReadKind::ALL.get(tab)==Some(kind))
                     .map(|kind| self.read_shortcut(locked, read, kind, cx)),
             )
             .when(self.stage == Stage::Active(Source::Reading), |v| {
@@ -710,22 +591,46 @@ impl Shell {
             .flex()
             .flex_col()
             .gap(px(24.))
-            .child(group(tr("选中朗读"), shortcuts));
-        let choices = Engine::ALL
-            .iter()
-            .filter(|e| e.available())
-            .map(|&engine| (engine.label().to_owned(), Some(engine)));
+            .child(tabs)
+            .when(tab < 3, |d| d.child(shortcuts));
+        fn slot(engine: Option<Engine>) -> Option<String> {
+            let engine = engine?;
+            matches!(
+                engine,
+                Engine::Volcengine
+                    | Engine::Aliyun
+                    | Engine::Mimo
+                    | Engine::DeepSeek
+                    | Engine::Azure
+            )
+            .then(|| format!("tts:{}", engine.id()))
+        }
         let form = self.speech_form.as_ref().unwrap();
         let selected = form.setup.or(read.engine);
-        let engines = selection(
+        let (choices, value) = services::speech_choices(
+            &pane.settings.as_ref().unwrap().services,
+            Engine::ALL
+                .iter()
+                .filter(|e| e.available())
+                .map(|&engine| (engine.label().to_owned(), Some(engine), true)),
+            selected,
+            slot,
+        );
+        let engines = Self::service_picker(
             "read-engine",
             locked,
             choices,
-            selected,
-            |s, engine, w, cx| {
+            value.clone(),
+            slot(selected),
+            value.1,
+            |s, (engine, id), w, cx| {
                 if let Some(engine) = engine {
                     s.hide_keys(w, cx);
-                    s.switch_speech(Edit::Provider(engine), w, cx);
+                    let edit = match (slot(Some(engine)), id) {
+                        (Some(slot), Some(id)) => Edit::Bind(slot, id),
+                        _ => Edit::Provider(engine),
+                    };
+                    s.switch_speech(edit, w, cx);
                 }
             },
             cx,
@@ -803,6 +708,9 @@ impl Shell {
             })
         };
         if let Some(engine) = selected {
+            if let Some(key) = slot(selected) {
+                body = body.children(self.connection_row(key, locked, cx));
+            }
             if read.key_saved(engine).is_some() {
                 body = form.controls(body, engine, read, locked, cx);
             } else if engine == Engine::DeepSeek {
@@ -1061,16 +969,6 @@ impl Shell {
                 ),
         );
         if form.advanced {
-            if let Some(field) = &form.seed_resource {
-                let help = tr("仅在火山引擎为项目指定了其他资源 ID 时修改。留空恢复默认值。");
-                advanced = advanced.child(
-                    setting(cx, tr("Seed-TTS 2.0 资源 ID"), help, true).child(
-                        div()
-                            .w(px(inputs::FIELD_WIDTH))
-                            .child(inputs::input(field).id("seed-resource").disabled(locked)),
-                    ),
-                );
-            }
             advanced = advanced.child(option(
                 "copy-selection",
                 tr("无法直接取词时尝试模拟复制"),
@@ -1167,6 +1065,7 @@ impl Shell {
                 )
                 .pb(px(8.)),
             )
+            .child(self.task_row(ModelTask::Summary, locked, cx))
             .child(self.prompt_row(Prompt::Summary, &prompts.summary, true, locked, cx));
         let translate = panel(cx)
             .child(
@@ -1236,6 +1135,7 @@ impl Shell {
                 read.copy_translation,
                 Edit::TranslateCopy(!read.copy_translation),
             ))
+            .child(self.task_row(ModelTask::ReadTranslate, locked, cx))
             .child(self.prompt_row(Prompt::Translate, &prompts.translate, true, locked, cx));
         let preprocess = section(cx)
             .child(option(
@@ -1246,13 +1146,14 @@ impl Shell {
                 Edit::Preprocess(!read.preprocess),
             ))
             .child(hint(cx, tr("保留原意并整理格式，整理失败时直接读原文。")))
+            .child(self.task_row(ModelTask::Preprocess, locked, cx))
             .child(self.prompt_row(Prompt::Preprocess, &prompts.preprocess, true, locked, cx));
-        page.child(group(tr("朗读引擎"), body))
-            .child(self.reading_llm(read, locked, cx))
-            .child(self.reading_limits(read, locked, cx))
-            .child(group(tr("概要朗读"), processing))
-            .child(group(tr("朗读译文"), translate))
-            .child(group(tr("朗读前整理"), preprocess))
-            .child(advanced)
+        let page = match tab {
+            1 => page.child(group(tr("翻译朗读"), translate)),
+            2 => page.child(group(tr("概要朗读"), processing)),
+            3 => page.child(group(tr("朗读前整理"), preprocess)),
+            _ => page.child(group(tr("朗读引擎"), body)).child(advanced),
+        };
+        page.when(tab < 3, |d| d.child(self.reading_limits(read, locked, cx)))
     }
 }

@@ -9,7 +9,6 @@ pub(super) struct Fields {
     pub profile: Profile,
     prompt: Option<Entity<TextareaState>>,
     pub(super) managed: Option<local_models::Session>,
-    secrets: BTreeMap<&'static str, Secret>,
     fields: BTreeMap<&'static str, Entity<InputState>>,
 }
 pub(super) fn profile(p: &Preferences, e: Engine) -> &Profile {
@@ -35,7 +34,6 @@ impl Fields {
         };
         let profile = profile(p, engine).clone();
         let mut fields = BTreeMap::new();
-        let mut secrets = BTreeMap::new();
         let mut prompt = None;
         for f in engine.fields() {
             let field = match f.kind {
@@ -65,12 +63,7 @@ impl Fields {
                     prompt = Some(state);
                     continue;
                 }
-                Kind::Secret => {
-                    let key = Secret::new(profile.saved.contains(&f.id), w, cx);
-                    let editor = key.field.clone();
-                    secrets.insert(f.id, key);
-                    editor
-                }
+                Kind::Secret => continue,
                 k if matches!(k, Kind::Text | Kind::CohereLanguage)
                     || editable(engine, f.id, k) =>
                 {
@@ -143,32 +136,8 @@ impl Fields {
             profile,
             prompt,
             fields,
-            secrets,
             managed,
         })
-    }
-    pub fn saved(&mut self, p: &Preferences, w: &mut Window, cx: &mut Context<Shell>) {
-        let profile = profile(p, self.profile.engine);
-        let same = profile
-            .engine
-            .fields()
-            .iter()
-            .filter(|f| f.kind == Kind::Address)
-            .all(|f| {
-                profile.values[f.id].trim_end_matches('/')
-                    == self.profile.values[f.id].trim().trim_end_matches('/')
-            });
-        for (id, key) in &self.secrets {
-            key.reset(same && profile.saved.contains(id), w, cx);
-        }
-    }
-    pub(super) fn hide_keys(&self, w: &mut Window, cx: &mut App) {
-        for key in self.secrets.values() {
-            key.hide(w, cx);
-        }
-    }
-    pub(super) fn missing_key(&self, cx: &App) -> bool {
-        self.secrets.values().any(|key| !key.filled(cx))
     }
     pub fn draft(&self, cx: &App) -> Profile {
         let mut p = self.profile.clone();
@@ -177,13 +146,7 @@ impl Fields {
                 .insert("openai_asr_prompt", text.read(cx).value().to_string());
         }
         for (&id, state) in &self.fields {
-            p.values.insert(
-                id,
-                match self.secrets.get(id) {
-                    Some(key) => key.draft(cx),
-                    None => state.read(cx).value().to_string(),
-                },
-            );
+            p.values.insert(id, state.read(cx).value().to_string());
         }
         p
     }
@@ -193,7 +156,7 @@ impl Fields {
         &mut self,
         id: &'static str,
         value: String,
-        prefs: &Preferences,
+        _prefs: &Preferences,
         w: &mut Window,
         cx: &mut Context<Shell>,
     ) {
@@ -207,9 +170,6 @@ impl Fields {
             field.update(cx, |input, cx| {
                 input.set_value(self.profile.values[update].clone(), w, cx)
             });
-        }
-        if id == "funasr_ws_url" {
-            self.saved(prefs, w, cx);
         }
     }
     fn editable_choice(
@@ -263,7 +223,13 @@ impl Fields {
             .child(input(state).disabled(locked).suffix(trigger))
     }
 
-    pub fn configuration(&self, advanced: bool, locked: bool, cx: &Context<Shell>) -> Div {
+    pub fn configuration(
+        &self,
+        advanced: bool,
+        combined: bool,
+        locked: bool,
+        cx: &Context<Shell>,
+    ) -> Div {
         let p = &self.profile;
         let mut body = panel(cx);
         if let Some(session) = &self.managed {
@@ -273,7 +239,20 @@ impl Fields {
             .engine
             .fields()
             .iter()
-            .filter(|f| p.visible(f))
+            .filter(|f| {
+                p.visible(f)
+                    && !(combined && f.id == "funasr_model")
+                    && !matches!(f.kind, Kind::Secret | Kind::Address)
+                    && !f.id.ends_with("_base_url")
+                    && !matches!(
+                        f.id,
+                        "coli_command_path"
+                            | "coli_sensevoice_model_path"
+                            | "google_stt_location"
+                            | "google_stt_project_id"
+                            | "tencent_asr_app_id"
+                    )
+            })
             .enumerate()
         {
             if matches!(f.id, "x_asr_hotword_score" | "qwen_mlx_matched_only") {
@@ -304,119 +283,90 @@ impl Fields {
                 tr(f.help)
             };
             let row = setting(cx, title, help, index > 0 || p.engine.managed_streaming());
-            let row =
-                match f.kind {
-                    Kind::Prompt => row.flex_col().items_start().gap_2().child(
-                        Textarea::new(self.prompt.as_ref().unwrap())
-                            .text_size(px(FONT))
-                            .w_full()
-                            .disabled(locked),
-                    ),
-                    k if editable(p.engine, id, k) => {
-                        row.child(self.editable_choice(id, k, locked, cx))
+            let row = match f.kind {
+                Kind::Prompt => row.flex_col().items_start().gap_2().child(
+                    Textarea::new(self.prompt.as_ref().unwrap())
+                        .text_size(px(FONT))
+                        .w_full()
+                        .disabled(locked),
+                ),
+                k if editable(p.engine, id, k) => {
+                    row.child(self.editable_choice(id, k, locked, cx))
+                }
+                _ if matches!(
+                    id,
+                    "google_stt_phrase_boost"
+                        | "soniox_max_endpoint_delay_ms"
+                        | "coli_asr_interval_ms"
+                ) =>
+                {
+                    row.child(
+                        div().w(px(FIELD_WIDTH)).child(
+                            NumberInput::new(&self.fields[id])
+                                .disabled(locked)
+                                .text_size(px(FONT))
+                                .h(px(28.)),
+                        ),
+                    )
+                }
+                _ if f.kind == Kind::Text || custom_cohere_language => row.child(
+                    div()
+                        .w(px(FIELD_WIDTH))
+                        .child(input(&self.fields[id]).disabled(locked)),
+                ),
+                Kind::Toggle => row.child(
+                    Switch::new(id)
+                        .checked(p.values[id] == "true")
+                        .disabled(locked)
+                        .accessibility_label(tr(f.title))
+                        .on_change(cx.listener(move |s, v: &bool, _, cx| {
+                            if let Some(form) = &mut s.asr_form {
+                                form.invalidate();
+                                if let Some(other) = &mut form.other {
+                                    other.profile.choose(id, v.to_string());
+                                    s.commit_choice(cx);
+                                }
+                            }
+                        })),
+                ),
+                _ => {
+                    let current = &p.values[id];
+                    let mut options = p.choices(f.kind);
+                    if !options.iter().any(|(_, v)| v == current) {
+                        let label = if f.kind == Kind::CohereLanguage {
+                            tr_format!(
+                                "{}（当前模型不支持）",
+                                "{} (unsupported by this model)",
+                                current
+                            )
+                        } else {
+                            current.clone()
+                        };
+                        options.push((label, current.clone()));
                     }
-                    _ if matches!(
+                    row.child(selection(
                         id,
-                        "google_stt_phrase_boost"
-                            | "soniox_max_endpoint_delay_ms"
-                            | "coli_asr_interval_ms"
-                    ) =>
-                    {
-                        row.child(
-                            div().w(px(FIELD_WIDTH)).child(
-                                NumberInput::new(&self.fields[id])
-                                    .disabled(locked)
-                                    .text_size(px(FONT))
-                                    .h(px(28.)),
-                            ),
-                        )
-                    }
-                    Kind::Secret => row.child(div().w(px(FIELD_WIDTH)).child(
-                        self.secrets[id].input(id, SecretKey::Asr(p.engine, id), locked, cx),
-                    )),
-                    Kind::Address => {
-                        let region = Region::from_url(&p.values[id]);
-                        row.child(selection(
-                            "funasr-region",
-                            locked,
-                            region.choices(),
-                            region,
-                            |s, region, w, cx| {
-                                if let Some(form) = &mut s.asr_form {
-                                    form.invalidate();
-                                    if let Some(other) = &mut form.other {
-                                        let prefs = &s.inputs.settings.as_ref().unwrap().asr;
-                                        other.choose(
-                                            "funasr_ws_url",
-                                            region.inference_url(),
-                                            prefs,
-                                            w,
-                                            cx,
-                                        );
-                                    }
+                        locked,
+                        options.into_iter().map(|(name, v)| (name, (id, v))),
+                        (id, current.clone()),
+                        |s, (key, value), w, cx| {
+                            if let Some(form) = &mut s.asr_form {
+                                form.invalidate();
+                                if let Some(o) = &mut form.other {
+                                    o.choose(
+                                        key,
+                                        value,
+                                        &s.inputs.settings.as_ref().unwrap().asr,
+                                        w,
+                                        cx,
+                                    );
                                 }
-                            },
-                            cx,
-                        ))
-                    }
-                    _ if f.kind == Kind::Text || custom_cohere_language => row.child(
-                        div()
-                            .w(px(FIELD_WIDTH))
-                            .child(input(&self.fields[id]).disabled(locked)),
-                    ),
-                    Kind::Toggle => row.child(
-                        Switch::new(id)
-                            .checked(p.values[id] == "true")
-                            .disabled(locked)
-                            .accessibility_label(tr(f.title))
-                            .on_change(cx.listener(move |s, v: &bool, _, cx| {
-                                if let Some(form) = &mut s.asr_form {
-                                    form.invalidate();
-                                    if let Some(other) = &mut form.other {
-                                        other.profile.choose(id, v.to_string());
-                                        s.commit_choice(cx);
-                                    }
-                                }
-                            })),
-                    ),
-                    _ => {
-                        let current = &p.values[id];
-                        let mut options = p.choices(f.kind);
-                        if !options.iter().any(|(_, v)| v == current) {
-                            let label = if f.kind == Kind::CohereLanguage {
-                                tr_format!(
-                                    "{}（当前模型不支持）",
-                                    "{} (unsupported by this model)",
-                                    current
-                                )
-                            } else {
-                                current.clone()
-                            };
-                            options.push((label, current.clone()));
-                        }
-                        row.child(selection(
-                            id,
-                            locked,
-                            options.into_iter().map(|(name, v)| (name, (id, v))),
-                            (id, current.clone()),
-                            |s, (key, value), w, cx| {
-                                if let Some(form) = &mut s.asr_form {
-                                    form.invalidate();
-                                    if let Some(o) = &mut form.other {
-                                        o.choose(
-                                            key,
-                                            value,
-                                            &s.inputs.settings.as_ref().unwrap().asr,
-                                            w,
-                                            cx,
-                                        );
-                                    }
-                                }
-                            },
-                            cx,
-                        ))
-                    }
-                };
+                            }
+                        },
+                        cx,
+                    ))
+                }
+            };
             body = body.child(row);
             if id == "funasr_model"
                 && let Some((context, hotword)) = asr::models::funasr_capabilities(&p.values[id])
@@ -459,11 +409,10 @@ impl Fields {
             return session.section(body, p.engine, cx);
         }
         let note = match p.engine {
-            Engine::DeepSeek => tr("与大语言模型中的 DeepSeek 共用 API Key。录音结束后整段识别。"),
             Engine::Baidu => tr("百度千帆实时识别。测试时只发送内置语音样例。"),
             Engine::Google => tr("使用 Chirp 3。请粘贴完整的服务账号 JSON，确认已开通所选地域。"),
             Engine::Coli => return group(p.engine.title(), body),
-            Engine::Step | Engine::Mimo | Engine::Cohere => {
+            Engine::DeepSeek | Engine::Step | Engine::Mimo | Engine::Cohere => {
                 tr("录音结束后，将整段音频发送至所选服务。")
             }
             Engine::Tencent | Engine::Soniox | Engine::Fun => {

@@ -101,7 +101,7 @@ Under **General → Overlay**, choose **Classic** or **Enhanced** and optionally
 
 ### 2. Choose a speech recognition engine
 
-On the **ASR** page, pick an engine and enter the credentials it asks for. See [Speech recognition engines](#speech-recognition-engines) for the available options. To have an LLM correct or translate your dictation, also set up a provider on the **LLM** page.
+Add a connection or download a local model in **Models & Services**, then choose an [engine](#speech-recognition-engines) in **Speech recognition**. For polishing or translation, choose a model in **Models & Services → Default language model** and enable the feature in **Polish & Translate**.
 
 ### 3. Start dictating
 
@@ -168,7 +168,7 @@ Engines that report progress can show a large caption for each sentence. When ca
   </picture>
 </p>
 
-Translation, summaries and tidying share the reading LLM. The caption switch is in the speech engine settings. Translation has its own target language, voice, clipboard and history settings.
+Translation, summaries and preprocessing can each use the default language model or their own model. The caption switch is in the speech engine settings. Translation has its own target language, voice, clipboard and history settings.
 
 <p align="center">
   <picture>
@@ -241,7 +241,7 @@ The output defaults to the input filename plus `.mp3` (such as `notes.md.mp3`); 
 
 ## Speech recognition engines
 
-Choose an engine and model and adjust its parameters on the **ASR** page; each parameter has a help icon next to it.
+Choose an engine and model and adjust its parameters on the **Speech recognition** page; each parameter has a help icon next to it.
 
 <p align="center">
   <picture>
@@ -298,7 +298,7 @@ Doubao, Qwen, ElevenLabs, Soniox, and Coli are currently recommended, but result
 
 - Cloud engines require credentials from their provider. Realtime recognition follows your system proxy settings.
 - Models a provider retires are removed from the presets. Saved settings move to the provider's corresponding model automatically; those that cannot be moved safely are kept and flagged on the settings page so you can choose another.
-- Coli accepts an absolute SenseVoice model directory or ONNX file path in ASR settings, with its matching `tokens.txt` alongside the model. Leave it empty to keep coli's default. Custom models and language selection require coli **0.0.20 or later** and apply to realtime, Batch, and SenseVoice final refinement; Whisper is unaffected. Download custom models yourself. The `2025-09-09` model focuses on Cantonese and does not support punctuation.
+- Coli accepts an absolute SenseVoice model directory or ONNX file path in **Models & Services → Local model**, with its matching `tokens.txt` alongside the model. Leave it empty to keep coli's default. Custom models and language selection require coli **0.0.20 or later** and apply to realtime, Batch, and SenseVoice final refinement; Whisper is unaffected. Download custom models yourself. The `2025-09-09` model focuses on Cantonese and does not support punctuation.
 
 ### Local offline recognition (Windows & macOS)
 
@@ -308,7 +308,7 @@ X-ASR and Qwen3-ASR (MLX) stream text as you speak. The transcribe.cpp and qwen-
 
 Cross-platform offline recognition for **Windows (x64, CPU)** and **Apple Silicon Macs (Metal)**. VoiceX bundles the `transcribe.cpp` shared libraries and Silero VAD speech detector (and the required Visual C++ runtime DLLs on Windows); no path, CLI tool, or GPU driver setup is needed.
 
-Choose **ASR → Local ASR (transcribe.cpp)**, pick a model and download source, then download it:
+Choose **Speech recognition → Local ASR (transcribe.cpp)**, pick a model and download source, then download it:
 
 - **Qwen3-ASR 0.6B (Q4_K_M, recommended)**: about 590 MB, smaller and faster; **Qwen3-ASR 0.6B (Q8_0)**: about 850 MB, higher quantization precision.
 - **HF Mirror (China mirror) and Hugging Face** serve identical GGUF files verified with SHA-256. Supports pause/resume across restarts and switching sources after pausing.
@@ -320,7 +320,7 @@ Choose **ASR → Local ASR (transcribe.cpp)**, pick a model and download source,
 
 VoiceX bundles the `qwen-asr` engine. It runs on Apple Silicon Macs and does not use a system installation.
 
-Choose **ASR → Qwen3-ASR (Local)**, select a model and download source, then download it:
+Choose **Speech recognition → Qwen3-ASR (Local)**, select a model and download source, then download it:
 
 - **0.6B (recommended)**: about 1.88 GB; **1.7B**: about 4.70 GB. First recognition creates additional cache files. Settings show total space used by the model, cache and partial download.
 - **ModelScope and Hugging Face** provide identical models. Pause and resume across app restarts, or pause to switch sources and continue. Completed files are verified with SHA-256.
@@ -333,7 +333,7 @@ Force Language defaults to Chinese; auto-detect can switch to English mid-senten
 
 #### 3. X-ASR (local streaming on Windows x64 and Apple Silicon Macs)
 
-Select **ASR → X-ASR (local streaming)** and click **Download model**. VoiceX downloads the bilingual INT8 model with punctuation and 160 ms chunks plus the sherpa-onnx runtime from GitHub (about 142–143 MB total). Choose **Test recognition** to try the built-in sample offline. The bilingual model recognizes both languages automatically, including mixed speech. Its chunk size is fixed. The HUD shows live text and the same model finalizes it when recording stops.
+Select **Speech recognition → X-ASR (local streaming)** and click **Download model**. VoiceX downloads the bilingual INT8 model with punctuation and 160 ms chunks plus the sherpa-onnx runtime from GitHub (about 142–143 MB total). Choose **Test recognition** to try the built-in sample offline. The bilingual model recognizes both languages automatically, including mixed speech. Its chunk size is fixed. The HUD shows live text and the same model finalizes it when recording stops.
 
 Recording can start while the model loads. Dictation, recognition tests and history transcription share one X-ASR instance, so overlapping requests queue up. X-ASR buffers up to about 30 seconds of unprocessed audio. You can keep dictating as the model processes it. If more audio arrives while the buffer is full, VoiceX stops recording and prompts you to retry. Saved audio can be transcribed again from History.
 
@@ -347,7 +347,7 @@ X-ASR uses your existing dictionary by default and boosts matching terms locally
 
 #### 4. Qwen3-ASR (local MLX streaming)
 
-On Apple silicon with macOS 15 or later, select **ASR → Qwen3-ASR (local MLX streaming) → Download model and runtime**. VoiceX downloads the [runtime](https://github.com/xuyungit/VoiceX/releases/tag/mlx-asr-runtime-0.1.0) from GitHub and the [0.6B 4-bit model](https://huggingface.co/mlx-community/Qwen3-ASR-0.6B-4bit) and [DFlash weights](https://huggingface.co/wilsonzheng0327/Qwen3-ASR-0.6B-dflash) from Hugging Face. Allow about 1.02 GB for the download and 1.16 GB on disk. Installation is independent of the other engines. You can pause, resume or remove the entire installation.
+On Apple silicon with macOS 15 or later, select **Speech recognition → Qwen3-ASR (local MLX streaming) → Download model and runtime**. VoiceX downloads the [runtime](https://github.com/xuyungit/VoiceX/releases/tag/mlx-asr-runtime-0.1.0) from GitHub and the [0.6B 4-bit model](https://huggingface.co/mlx-community/Qwen3-ASR-0.6B-4bit) and [DFlash weights](https://huggingface.co/wilsonzheng0327/Qwen3-ASR-0.6B-dflash) from Hugging Face. Allow about 1.02 GB for the download and 1.16 GB on disk. Installation is independent of the other engines. You can pause, resume or remove the entire installation.
 
 This option targets Chinese speech with some English. Gray text can change. The preview interval defaults to 500 ms. Choose 200 ms for quicker updates or 1000 ms to reduce processing. Long dictations confirm text near pauses about once a minute. Stopping confirms the remaining text. These boundaries do not insert paragraph breaks.
 
@@ -355,7 +355,9 @@ Dictionary hints are off by default. When enabled, previews match the first 30 t
 
 ## LLM
 
-An LLM can correct or translate dictation. On the **LLM** page, choose a provider, enter an API key and click **Refresh models** to fetch the available models.
+Add a connection in **Models & Services → Cloud services**. Open **Default language model** to choose a connection and model, adjust service tier and reasoning effort, or click **Refresh models** to fetch available models.
+
+Click a feature under **Usage** to open its settings in **Polish & Translate** or **Reading**. Choose **Customize** and save to assign a separate connection, model and parameters. Select **Use default** to follow the default again. Each feature keeps its own prompt.
 
 <p align="center">
   <picture>
@@ -385,9 +387,9 @@ In **Model name**, type a model ID directly or open the list and type to filter 
 
 - **Correction** — fixes recognition errors using your dictionary, with customizable prompts (`{{DICTIONARY}}` inserts the word list).
 - **Translation** — double-tap the hotkey to translate the result to English.
-- **Connection test** — sends one real correction request with the current provider and model so you can check speed, reasoning parameters, and quality.
+- **Test model** — sends one real correction request with the current provider and model so you can check speed, reasoning parameters, and quality.
 - **Recent input context** — optionally passes your last five inputs as reference, preferring edited versions.
-- **Lowest reasoning by default** — short corrections gain nothing from "thinking", so it is turned down to save time; the settings page shows exactly what is sent. A reply cut off at the output limit is reported as an error instead of being used.
+- **Lowest reasoning by default** — short corrections gain nothing from "thinking", so it is turned down to save time; the test report shows the parameters sent. A reply cut off at the output limit is reported as an error instead of being used.
 
 ## Dictionary and replacement rules
 
@@ -400,7 +402,7 @@ On the **Hotwords** page, type a term and press Enter to add it. Click × next t
   </picture>
 </p>
 
-- **Dictionary** — Turn on **Use hotwords / dictionary for this provider** on the ASR page to send the dictionary as recognition hints. The switch is saved per engine and starts off for Google Gemini and Tencent Cloud ASR. The switch is unavailable for Baidu ASR, Cohere, Xiaomi MiMo, DeepSeek, and Coli. LLM correction uses the dictionary independently.
+- **Dictionary** — Turn on **Use hotwords / dictionary for this provider** on the **Speech recognition** page to send the dictionary as recognition hints. The switch is saved per engine and starts off for Google Gemini and Tencent Cloud ASR. The switch is unavailable for Baidu ASR, Cohere, Xiaomi MiMo, DeepSeek, and Coli. LLM correction uses the dictionary independently.
 - **Tencent Cloud hotwords** — with the dictionary enabled, VoiceX sends up to 128 terms per session for both Hunyuan ASR 3.0 and the Chinese-English large model 2.0. Each term can have up to 30 characters, including up to 10 Chinese characters. Terms containing whitespace, commas, or vertical bars are skipped.
 - **Replacement rules** — exact, contains, or regex rules applied to the text before it is typed; exact matches ignore trailing punctuation.
 - **Text formatting** — trailing punctuation is removed from short sentences with an adjustable length threshold, with an option to remove extra blank lines.

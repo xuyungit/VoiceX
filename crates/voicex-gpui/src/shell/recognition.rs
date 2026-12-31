@@ -5,25 +5,93 @@ use super::{
 use crate::asr::{self, Mode, Preferences, Region, Service};
 use crate::i18n::tr;
 mod coli;
-mod local_models;
+pub(super) mod local_models;
 mod providers;
 mod volcengine;
+use asr::BailianChoice;
 use asr::providers::Engine;
 use gpui_kit::{
     Entity, Task,
     component::IconName,
     component::input::{InputEvent, InputState},
 };
+use voicex_core::settings::services::{Account, BAILIAN};
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum AsrSwitch {
     Service(Service),
-    Region(Region),
+    Connection(String, String),
+    Bailian(String, BailianChoice),
+}
+pub(super) fn connection_slot(service: Service) -> Option<String> {
+    if service.local() {
+        return None;
+    }
+    let key = match service {
+        Service::Volcengine => "volcengine",
+        Service::Qwen => "qwen",
+        Service::Provider(e) => e.id(),
+        Service::Local => return None,
+    };
+    Some(format!("asr:{key}"))
+}
+
+type AsrItem = (Service, Option<String>);
+type AsrMenu = Vec<(String, AsrItem, bool)>;
+// The adapter is selected by the model, not by a second provider row.
+fn bailian_menu(
+    choices: AsrMenu,
+    selected: AsrItem,
+    registry: &voicex_core::settings::services::Services,
+) -> (AsrMenu, AsrItem) {
+    let mut menu = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut value = selected.clone();
+    let fun = Service::Provider(Engine::Fun);
+    for (title, (service, id), available) in choices {
+        if !matches!(service, Service::Qwen | Service::Provider(Engine::Fun)) {
+            menu.push((title, (service, id), available));
+            continue;
+        }
+        if let Some(account) = id
+            .as_ref()
+            .and_then(|k| registry.get(k))
+            .filter(|a| a.slot == BAILIAN)
+        {
+            if !seen.insert(account.id.clone()) {
+                continue;
+            }
+            let use_fun = if selected.1 == id {
+                selected.0 == fun
+            } else {
+                registry.bindings.get("asr:funasr") == Some(&account.id)
+                    && registry.bindings.get("asr:qwen") != Some(&account.id)
+            };
+            let entry = (if use_fun { fun } else { Service::Qwen }, id);
+            if entry.1 == selected.1 {
+                value = entry.clone()
+            }
+            menu.push((services::label(account, registry), entry, available));
+        } else if id.is_some() {
+            menu.push((title, (service, id), available))
+        } else if service == Service::Qwen || selected.0 == fun && selected.1.is_none() {
+            if service == Service::Qwen && selected.0 == fun && selected.1.is_none() {
+                continue;
+            }
+            let label = if registry.accounts.iter().any(|a| a.slot == BAILIAN) {
+                format!("{} · {}", tr("阿里云百炼"), tr("未连接"))
+            } else {
+                tr("阿里云百炼").to_owned()
+            };
+            menu.push((label, (service, None), available));
+        }
+    }
+    (menu, value)
 }
 
 pub(crate) struct Form {
     pub(super) save: super::autosave::Draft,
-    service: Service,
+    pub(super) service: Service,
     pub(super) switch_after_save: Option<AsrSwitch>,
     volc: volcengine::Fields,
     other: Option<providers::Fields>,
@@ -40,7 +108,7 @@ pub(crate) struct Form {
     mode: Mode,
     batch_model: String,
     workspace: Entity<InputState>,
-    key: Secret,
+
     language: Entity<InputState>,
 }
 
@@ -149,7 +217,7 @@ impl Form {
                     .placeholder(tr("百炼业务空间 ID"))
                     .default_value(p.workspace.clone())
             }),
-            key: Secret::new(p.has_key, w, cx),
+
             language: cx.new(|cx| {
                 InputState::new(w, cx)
                     .placeholder(tr("留空为自动检测，多个语种用逗号分隔"))
@@ -158,7 +226,6 @@ impl Form {
         };
         for field in [
             &form.language,
-            &form.key.field,
             &form.workspace,
             &form.silence,
             &form.vocabulary,
@@ -168,50 +235,29 @@ impl Form {
         form
     }
 
-    pub(super) fn hide_keys(&self, w: &mut Window, cx: &mut App) {
-        self.key.hide(w, cx);
-        self.volc.hide_keys(w, cx);
-        if let Some(o) = &self.other {
-            o.hide_keys(w, cx);
-        }
-    }
     pub(super) fn leave(&mut self) {
         self.switch_after_save = None;
         self.invalidate();
         self.stop_preview();
     }
-    pub(super) fn saved(&mut self, p: &Preferences, w: &mut Window, cx: &mut Context<Shell>) {
-        match self.service {
-            Service::Qwen => {
-                self.options.silence = p.options.silence;
-                self.key.reset(p.has_key, w, cx);
-            }
-            Service::Volcengine => self.volc.clear_keys(&p.volc, w, cx),
-            Service::Provider(_) => self.other.as_mut().unwrap().saved(p, w, cx),
-            Service::Local => {}
-        }
+    pub(super) fn saved(&mut self, p: &Preferences, _w: &mut Window, _cx: &mut Context<Shell>) {
+        self.options.silence = p.options.silence;
     }
-    pub(super) fn incomplete(&self, p: &Preferences, cx: &App) -> bool {
-        if self.service == p.selected_service()
-            && self.region == p.region
-            && p.config_error.is_none()
-        {
+    pub(super) fn incomplete(&self, p: &Preferences, _cx: &App) -> bool {
+        if self.service == p.selected_service() {
             return false;
         }
-        match self.service {
-            Service::Volcengine => self.volc.incomplete(cx),
-            Service::Qwen => !self.key.filled(cx),
-            Service::Provider(engine) if engine.managed() => !self.model_ready(),
-            Service::Provider(_) => self.other.as_ref().unwrap().missing_key(cx),
-            Service::Local => false,
+        if self.service.managed() {
+            return !self.model_ready();
         }
+        self.service != p.selected_service() && !p.configured.contains(&self.service)
     }
     pub(super) fn change(&self, cx: &App) -> asr::Change {
         match self.service {
             Service::Provider(_) => asr::Change::Provider(self.other.as_ref().unwrap().draft(cx)),
             Service::Local => asr::Change::Local,
             Service::Qwen => asr::Change::Qwen(asr::Qwen {
-                key: self.key.draft(cx),
+                key: String::new(),
                 ..self.draft(cx)
             }),
             Service::Volcengine => asr::Change::Volcengine(self.volc.draft(cx)),
@@ -253,7 +299,6 @@ impl Form {
             };
             if form.service != Service::Qwen
                 || ![
-                    &form.key.field,
                     &form.workspace,
                     &form.silence,
                     &form.vocabulary,
@@ -270,7 +315,12 @@ impl Form {
         })
         .detach();
     }
-    fn test(&mut self, bus: &Bus, cx: &mut Context<Shell>) {
+    fn test(
+        &mut self,
+        bus: &Bus,
+        scope: Option<crate::connection_check::Scope>,
+        cx: &mut Context<Shell>,
+    ) {
         let (reply, rx) = tokio::sync::oneshot::channel();
         let started = std::time::Instant::now();
         let _ = bus.try_send(Event::AsrSample(asr::Sample {
@@ -294,6 +344,13 @@ impl Form {
                 });
             let _ = shell.update(cx, |s, cx| {
                 if let Some(f) = &mut s.asr_form {
+                    if result.is_ok()
+                        && let Some(scope) = scope
+                    {
+                        s.services
+                            .checks
+                            .tested(&scope, voicex_core::settings::services::Capability::Asr);
+                    }
                     f.result = Some(result);
                     f.pending = None;
                     cx.notify();
@@ -358,54 +415,72 @@ fn section(cx: &App, title: &'static str, divider: bool) -> Div {
         })
 }
 impl Form {
-    fn models(&self, locked: bool, cx: &Context<Shell>) -> Div {
-        let mode = selection(
-            "asr-mode",
-            locked,
-            [
-                (tr("实时识别").into(), Mode::Realtime),
-                (tr("实时识别 + 录后精修").into(), Mode::Refine),
-                (tr("录完识别").into(), Mode::Batch),
-            ],
-            self.mode,
-            |s, mode, _, _| {
-                if let Some(f) = &mut s.asr_form {
-                    f.invalidate();
-                    f.mode = mode;
-                }
-            },
-            cx,
-        );
-        let mut body = panel(cx).child(section(cx, tr("识别方式"), false)).child(
-            setting(
-                cx,
-                tr("识别模式"),
-                tr("实时识别边录音边出字。录后精修会在停止后再次转写整段音频，增加等待时间，失败时保留实时稿。录完识别在停止后一次性转写。"),
-                false,
-            )
-            .child(mode),
-        );
-        fn models(ids: impl Iterator<Item = &'static str>, current: &str) -> Vec<(String, String)> {
-            let mut choices: Vec<_> = ids.map(|id| (id.to_string(), id.to_string())).collect();
-            if !current.is_empty() && !choices.iter().any(|(_, id)| id == current) {
-                choices.push((current.into(), current.into()));
-            }
-            choices
-        }
-        if self.mode != Mode::Batch {
-            let realtime = selection(
-                "asr-realtime-model",
+    fn models(&self, account: Option<&Account>, locked: bool, cx: &Context<Shell>) -> Div {
+        let fun = self.service == Service::Provider(Engine::Fun);
+        let mode = if fun { Mode::Realtime } else { self.mode };
+        let workspace = account.is_none_or(|a| !a.access.project.is_empty());
+        let choose = |id: &'static str,
+                      items: Vec<(String, BailianChoice, bool)>,
+                      selected: BailianChoice| {
+            inputs::picker_with_availability(
+                id.into(),
+                FIELD_WIDTH,
                 locked,
-                models(asr::realtime_models(), &self.options.model),
-                self.options.model.clone(),
-                |s, m, _, _| {
-                    if let Some(f) = &mut s.asr_form {
-                        f.invalidate();
-                        f.options.model = m;
-                    }
-                },
+                items,
+                selected,
+                |s, choice, w, cx| s.choose_bailian(choice, w, cx),
                 cx,
-            );
+            )
+        };
+        let modes = choose(
+            "asr-mode",
+            [
+                (tr("实时识别"), Mode::Realtime),
+                (tr("实时识别 + 录后精修"), Mode::Refine),
+                (tr("录完识别"), Mode::Batch),
+            ]
+            .map(|(label, m)| (label.into(), BailianChoice::Mode(m), true))
+            .to_vec(),
+            BailianChoice::Mode(mode),
+        );
+        let mut body=panel(cx).child(section(cx,tr("识别方式"),false)).child(
+            setting(cx,tr("识别模式"),tr("实时识别边录音边出字。录后精修会在停止后再次转写整段音频，增加等待时间，失败时保留实时稿。录完识别在停止后一次性转写。"),false).child(modes)
+        );
+        let option = |model: &str, choice: BailianChoice, requires: bool| {
+            let ready = workspace || !requires;
+            let name = if !ready {
+                format!("{model} · {}", tr("需业务空间 ID"))
+            } else {
+                model.to_owned()
+            };
+            (name, choice, ready)
+        };
+        if mode != Mode::Batch {
+            let mut options = asr::realtime_models()
+                .map(|id| option(id, BailianChoice::Qwen(id.into()), asr::inference(id)))
+                .collect::<Vec<_>>();
+            if account.is_some() && mode == Mode::Realtime {
+                options.extend(
+                    asr::models::choices("funasr", "realtime")
+                        .map(|id| option(id, BailianChoice::Fun(id.into()), false)),
+                );
+            }
+            let current = if fun {
+                BailianChoice::Fun(
+                    self.other.as_ref().unwrap().profile.values["funasr_model"].clone(),
+                )
+            } else {
+                BailianChoice::Qwen(self.options.model.clone())
+            };
+            if !options.iter().any(|(_, v, _)| v == &current) {
+                let id = if let BailianChoice::Fun(id) = &current {
+                    id
+                } else {
+                    &self.options.model
+                };
+                options.push((id.clone(), current.clone(), true))
+            }
+            let realtime = choose("asr-realtime-model", options, current);
             body = body.child(
                 setting(
                     cx,
@@ -416,33 +491,37 @@ impl Form {
                 .child(realtime),
             );
         }
-        if self.mode != Mode::Realtime {
-            let batch = selection(
-                "asr-batch-model",
-                locked,
-                models(asr::batch_models(), &self.batch_model),
-                self.batch_model.clone(),
-                |s, m, _, _| {
-                    if let Some(f) = &mut s.asr_form {
-                        f.invalidate();
-                        f.batch_model = m;
-                    }
-                },
-                cx,
-            );
+        if mode != Mode::Realtime {
+            let current = BailianChoice::Batch(self.batch_model.clone());
+            let mut options = asr::batch_models()
+                .map(|id| {
+                    option(
+                        id,
+                        BailianChoice::Batch(id.into()),
+                        asr::needs_workspace(id),
+                    )
+                })
+                .collect::<Vec<_>>();
+            if !options.iter().any(|(_, v, _)| v == &current) {
+                options.push((self.batch_model.clone(), current.clone(), true))
+            }
+            let batch = choose("asr-batch-model", options, current);
             body = body.child(
                 setting(
                     cx,
-                    tr(if self.mode == Mode::Refine {
-                        "录后精修模型"
+                    if mode == Mode::Refine {
+                        tr("录后精修模型")
                     } else {
-                        "批处理模型"
-                    }),
-                    tr("用于整段录音识别或录后精修。列表只显示支持批量转写的模型。"),
+                        tr("批处理模型")
+                    },
+                    tr("用于录音结束后的整段识别。"),
                     true,
                 )
                 .child(batch),
             );
+        }
+        if fun {
+            return body;
         }
         if self.mode != Mode::Batch && asr::message(&self.options.model) {
             body = body.child(toggle(
@@ -456,60 +535,21 @@ impl Form {
         }
         body
     }
-    fn configuration(&self, has_words: bool, locked: bool, cx: &Context<Shell>) -> Div {
+    fn configuration(
+        &self,
+        has_words: bool,
+        account: Option<&Account>,
+        locked: bool,
+        cx: &Context<Shell>,
+    ) -> Div {
         let q = self.draft(cx);
         let o = &q.options;
-        let region = inputs::picker(
-            "asr-region".into(),
-            FIELD_WIDTH,
-            locked,
-            self.region.choices(),
-            self.region,
-            |s, region, w, cx| s.switch_asr(AsrSwitch::Region(region), w, cx),
-            cx,
-        );
         let field = |id: &'static str, state: &Entity<InputState>| {
             div()
                 .w(px(FIELD_WIDTH))
                 .child(input(state).id(id).disabled(locked))
         };
-        let mut body = self
-            .models(locked, cx)
-            .child(section(cx, tr("服务与凭证"), true))
-            .child(
-                setting(
-                    cx,
-                    tr("服务地域"),
-                    tr("选择 API Key 所属地域。切换地域需重新填写凭证。"),
-                    false,
-                )
-                .child(region),
-            );
-        if q.needs_space() && !q.embedded() {
-            body = body.child(
-                setting(
-                    cx,
-                    tr("百炼业务空间 ID"),
-                    tr("从百炼控制台复制当前地域的业务空间 ID。"),
-                    true,
-                )
-                .child(field("qwen-workspace", &self.workspace)),
-            );
-        }
-        body = body.child(
-            setting(
-                cx,
-                tr("API 凭证"),
-                tr("填写对应地域与业务空间的 DashScope API Key。已保存时留空保留原值。"),
-                true,
-            )
-            .child(div().w(px(FIELD_WIDTH)).child(self.key.input(
-                "qwen-key",
-                SecretKey::Qwen,
-                locked,
-                cx,
-            ))),
-        );
+        let mut body = self.models(account, locked, cx);
         if let Err(error) = q.validate_endpoints() {
             body = body.child(hint(cx, error).text_color(cx.theme().warning).pb_1());
         }
@@ -621,6 +661,26 @@ impl Form {
 }
 
 impl Shell {
+    fn choose_bailian(&mut self, choice: BailianChoice, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(f) = &mut self.asr_form else { return };
+        if let Some(a) = connection_slot(f.service)
+            .and_then(|k| self.inputs.settings.as_ref()?.services.bound(&k))
+            .filter(|a| a.slot == BAILIAN)
+        {
+            let target = AsrSwitch::Bailian(a.id.clone(), choice);
+            self.switch_asr(target, w, cx);
+            return;
+        }
+        // Existing single-product custom endpoints stay on their own adapter.
+        f.invalidate();
+        match choice {
+            BailianChoice::Mode(m) => f.mode = m,
+            BailianChoice::Qwen(m) => f.options.model = m,
+            BailianChoice::Batch(m) => f.batch_model = m,
+            BailianChoice::Fun(_) => return,
+        }
+        self.commit_choice(cx);
+    }
     fn switch_asr(&mut self, target: AsrSwitch, w: &mut Window, cx: &mut Context<Self>) {
         self.flush_form(cx);
         if let Some(f) = &mut self.asr_form {
@@ -639,19 +699,27 @@ impl Shell {
         self.switch_or_confirm(Page::Recognition, w, cx, move |s, w, cx| {
             let p = &s.inputs.settings.as_ref().unwrap().asr;
             let f = s.asr_form.as_mut().unwrap();
-            let service = match target {
-                AsrSwitch::Service(service) if service != f.service => service,
-                AsrSwitch::Region(region) if f.service == Service::Qwen && f.region != region => {
-                    Service::Qwen
+            let service = match &target {
+                AsrSwitch::Service(service) => *service,
+                AsrSwitch::Bailian(id, choice) => {
+                    s.asr_form = None;
+                    let _ = s.bus.try_send(Event::Inputs(crate::inputs::Action::Save(
+                        crate::inputs::Edit::BailianAsr(id.clone(), choice.clone()),
+                    )));
+                    return;
                 }
-                _ => return,
+                AsrSwitch::Connection(slot, id) => {
+                    s.asr_form = None;
+                    let _ = s.bus.try_send(Event::Inputs(crate::inputs::Action::Save(
+                        crate::inputs::Edit::Bind(slot.clone(), id.clone()),
+                    )));
+                    return;
+                }
             };
-            f.hide_keys(w, cx);
-            *f = Form::new(p, service, w, cx);
-            if let AsrSwitch::Region(region) = target {
-                f.region = region;
-                f.key.reset(p.has_key && region == p.region, w, cx);
+            if service == f.service {
+                return;
             }
+            *f = Form::new(p, service, w, cx);
             if f.service != p.selected_service()
                 && f.region == p.region
                 && p.configured.contains(&service)
@@ -670,16 +738,60 @@ impl Shell {
     ) -> Div {
         let settings = self.inputs.settings.as_ref().unwrap();
         let prefs = &settings.asr;
+        let resume = self.services.resume_asr.take();
+        let service = self
+            .asr_form
+            .as_ref()
+            .map(|f| f.service)
+            .or(resume)
+            .unwrap_or_else(|| prefs.selected_service());
+        let connection = if service.local() {
+            let index = Service::all()
+                .filter(|v| v.local())
+                .position(|v| v == service)
+                .unwrap_or_default();
+            Some(
+                inputs::row_base(cx, true)
+                    .child(div().text_size(px(inputs::FONT)).child(tr("本地文件")))
+                    .child(
+                        Button::new("manage-local-asr")
+                            .small()
+                            .label(tr("管理文件"))
+                            .on_click(
+                                cx.listener(move |s, _, _, cx| s.open_local_files(index, cx)),
+                            ),
+                    ),
+            )
+        } else {
+            connection_slot(service).and_then(|slot| self.connection_row(slot, locked, cx))
+        };
         let form = self
             .asr_form
-            .get_or_insert_with(|| Form::new(prefs, prefs.selected_service(), w, cx));
-        let provider = inputs::picker_with_availability(
-            "asr-provider".into(),
-            FIELD_WIDTH,
-            locked,
+            .get_or_insert_with(|| Form::new(prefs, service, w, cx));
+        let (choices, selected) = services::speech_choices(
+            &settings.services,
             Service::all().map(|service| form.coli.item(service, form.service)),
             form.service,
-            |s, service, w, cx| s.switch_asr(AsrSwitch::Service(service), w, cx),
+            connection_slot,
+        );
+        let bound = connection_slot(service)
+            .and_then(|key| settings.services.bound(&key))
+            .filter(|a| a.slot == BAILIAN);
+        let (choices, selected) = bailian_menu(choices, selected, &settings.services);
+        let provider = Self::service_picker(
+            "asr-provider",
+            locked,
+            choices,
+            selected.clone(),
+            connection_slot(service),
+            selected.1,
+            |s, (service, id), w, cx| {
+                let target = match (connection_slot(service), id) {
+                    (Some(slot), Some(id)) => AsrSwitch::Connection(slot, id),
+                    _ => AsrSwitch::Service(service),
+                };
+                s.switch_asr(target, w, cx);
+            },
             cx,
         );
         let common = panel(cx)
@@ -692,6 +804,7 @@ impl Shell {
                 )
                 .child(provider),
             )
+            .children(connection)
             .when(
                 !form.save.saving()
                     && (form.service != prefs.selected_service()
@@ -743,7 +856,10 @@ impl Shell {
                         f.invalidate();
                         cx.notify();
                     } else {
-                        f.test(&s.bus, cx);
+                        let scope = connection_slot(f.service)
+                            .and_then(|route| s.inputs.settings.as_ref()?.services.bound(&route))
+                            .map(|a| (a.id.clone(), a.revision));
+                        f.test(&s.bus, scope, cx);
                     }
                 }
             }));
@@ -782,11 +898,22 @@ impl Shell {
                     .child(test),
             );
         let details = if let Some(other) = &form.other {
-            other.configuration(form.advanced, locked, cx)
+            let combined = bound.is_some() && service == Service::Provider(Engine::Fun);
+            let fields = other.configuration(form.advanced, combined, locked, cx);
+            if combined {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(form.models(bound, locked, cx))
+                    .child(fields)
+            } else {
+                fields
+            }
         } else if form.service == Service::Volcengine {
             form.volc.configuration(locked, cx)
         } else if form.service == Service::Qwen {
-            form.configuration(prefs.has_words, locked, cx)
+            form.configuration(prefs.has_words, bound, locked, cx)
         } else {
             unreachable!("local services use managed provider fields")
         };
@@ -884,8 +1011,8 @@ mod tests {
         cx.simulate_window_resize(handle.into(), size(px(940.), px(1800.)));
         cx.update_window(handle.into(), |_, w, cx| {
             w.render_frame(cx);
-            assert!(w.try_find("asr-region").is_some());
-            assert!(w.try_find("qwen-workspace").is_some());
+            assert!(w.try_find("manage-connection").is_some());
+            assert!(w.try_find("qwen-workspace").is_none());
             assert!(w.try_find("asr-realtime-model").is_some());
             assert!(w.try_find("asr-batch-model").is_none());
             assert!(w.try_find("qwen-language").is_none());
@@ -952,7 +1079,7 @@ mod tests {
                         w.find("asr-realtime-model").label(),
                         Some(settings.qwen_asr_model.as_str())
                     );
-                    assert!(w.try_find("qwen-workspace").is_some());
+                    assert!(w.try_find("qwen-workspace").is_none());
                     assert!(w.try_find("qwen-silence").is_some());
                 } else {
                     assert!(w.try_find("asr-realtime-model").is_none());
@@ -1096,7 +1223,7 @@ mod tests {
             w.render_frame(cx);
             shell.update(cx, |s, cx| {
                 let local = AsrSwitch::Service(Service::Provider(Engine::Transcribe));
-                s.switch_asr(local, w, cx);
+                s.switch_asr(local.clone(), w, cx);
                 s.models_updated(transcribe_snapshot(Phase::Missing, Phase::Ready), cx);
                 s.switch_asr(AsrSwitch::Service(Service::Qwen), w, cx);
                 s.models_updated(transcribe_snapshot(Phase::Ready, Phase::Ready), cx);
@@ -1157,8 +1284,8 @@ mod tests {
                     s.form_saved(Page::Recognition, generation, result, w, cx);
                     if fail {
                         let old = s.asr_form.as_ref().unwrap().region;
-                        let other = if old == Region::Beijing { Region::Singapore } else { Region::Beijing };
-                        s.switch_asr(AsrSwitch::Region(other), w, cx);
+
+                        s.switch_asr(AsrSwitch::Service(Service::Volcengine), w, cx);
                         assert_eq!(s.asr_form.as_ref().unwrap().region, old);
                         assert_eq!(s.save_error(Page::Recognition), Some("invalid"));
                         assert!(rx.is_empty());

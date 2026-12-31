@@ -34,7 +34,7 @@ fn speak(
             || panic!("a valid selection must not read the clipboard"),
             &request.token,
             backend.as_ref(),
-            |source, text| request.stage(&settings, source, text),
+            |source, text| request.stage(&settings, &async_channel::unbounded().0, source, text),
         )
         .map(tts::read_session::Started::counters)
 }
@@ -63,7 +63,8 @@ fn translation_uses_its_voice_and_saves_only_local_translation_history() {
     s.tts_translate_voice_overrides
         .insert(PROVIDER_EDGE.into(), "english".into());
     s.llm_provider_type = "deepseek".into();
-    Edit::ReadingLlm("openai".into()).apply(&mut s).unwrap();
+    s.tts_llm_provider_key = "openai".into();
+    s.import_services();
     s.enable_llm_correction = false;
     s.translation_enabled = false;
     s.tts_preprocess_enabled = true;
@@ -139,7 +140,7 @@ fn select_custom_reader(s: &mut AppSettings) {
         extra_body: String::new(),
     };
     s.llm_custom_endpoints.push(endpoint);
-    Edit::ReadingLlm("custom:reader".into()).apply(s).unwrap();
+    s.tts_llm_provider_key = "custom:reader".into();
 }
 
 #[test]
@@ -149,16 +150,10 @@ fn deleting_the_pinned_reader_does_not_redirect_text_to_its_neighbour() {
     let mut other = s.llm_custom_endpoints[0].clone();
     other.id = "other".into();
     s.llm_custom_endpoints.push(other);
-    Edit::DeleteCustom("reader".into()).apply(&mut s).unwrap();
-    assert_eq!(s.llm_active_custom_endpoint_id, "other");
-    assert!(!Preferences::from_settings(&s).unwrap().llm_resolved);
-    assert!(
-        Edit::ReadingLlm("custom:reader".into())
-            .apply(&mut s)
-            .is_err()
-    );
-    assert!(Edit::ReadingLlm("unknown".into()).apply(&mut s).is_err());
-    assert_eq!(s.tts_llm_provider_key, "custom:reader");
+    s.import_services();
+    s.remove_account("reader", true).unwrap();
+    use voicex_core::settings::services::Task;
+    assert!(s.task_settings(Task::ReadTranslate).is_err());
     s.tts_preprocess_enabled = true;
     let (jobs, _rx) = crossbeam_channel::unbounded();
     let backend = Arc::new(Speech::default());
@@ -191,7 +186,10 @@ fn deleting_the_pinned_reader_does_not_redirect_text_to_its_neighbour() {
         std::io::ErrorKind::WouldBlock
     );
 
-    Edit::ReadingLlm("follow".into()).apply(&mut s).unwrap();
+    s.services.pin(Task::ReadTranslate, None);
+    assert!(validate_read_settings(ReadKind::Translate, Some(&s)).is_err());
+    s.llm_provider_type = "custom".into();
+    s.llm_active_custom_endpoint_id = "other".into();
     validate_read_settings(ReadKind::Translate, Some(&s)).unwrap();
 }
 
@@ -225,11 +223,17 @@ fn only_ordinary_reading_can_continue_after_a_model_error() {
     assert_eq!(run(ReadKind::Read, "原文").unwrap().llm_count, 0);
     assert!(matches!(
         run(ReadKind::Translate, "原文"),
-        Err(ReadError::Stage(LlmStageError::Failed(_)))
+        Err(ReadError::Stage(LlmStageError::Http {
+            status: 401,
+            code: "llm_failed"
+        }))
     ));
     assert!(matches!(
         run(ReadKind::Summary, "|数据|内容|"),
-        Err(ReadError::Stage(LlmStageError::Summary("summary_failed")))
+        Err(ReadError::Stage(LlmStageError::Http {
+            status: 401,
+            code: "summary_failed"
+        }))
     ));
     worker.join().unwrap();
     let requests = backend.requests.lock().unwrap();
@@ -276,7 +280,7 @@ fn summary_uses_the_clipboard_once_after_an_eligible_selection_miss() {
             || Ok("INFO 测试通过  0 错误".into()),
             &request.token,
             backend.as_ref(),
-            |source, text| request.stage(&settings, source, text),
+            |source, text| request.stage(&settings, &async_channel::unbounded().0, source, text),
         )
         .unwrap();
     worker.join().unwrap();
@@ -449,4 +453,51 @@ fn escape_during_processing_keeps_the_speaker_and_history_idle() {
         assert!(backend.requests.lock().unwrap().is_empty());
         assert!(rx.is_empty());
     }
+}
+
+#[test]
+fn two_history_intents_use_separate_accounts_on_the_same_model() {
+    use voicex_core::{
+        gesture::ProcessingIntent,
+        settings::services::{Account, Task},
+    };
+    let (server, mut s) = server::setup();
+    s.import_services();
+    let mut b = Account::new("llm:openai");
+    b.access.target = s.llm_openai_base_url.clone();
+    b.access.key = "translation-key".into();
+    let mut model = s.default_model();
+    model.account = b.id.clone();
+    s.save_account(b).unwrap();
+    s.services.pin(Task::Translate, Some(model));
+    let thread = thread::spawn(move || {
+        for key in ["fixture-key", "translation-key"] {
+            let (mut stream, _) = server.accept().unwrap();
+            let (path, body) = server::request_with_key(&mut stream, key);
+            assert!(path.starts_with("POST /v1/chat/completions "));
+            assert_eq!(body["model"], "fixture");
+            if key == "translation-key" {
+                assert!(!body.to_string().contains("private-history"))
+            }
+            server::reply(
+                &mut stream,
+                200,
+                json!({"choices":[{"message":{"content":"ok"}}]}),
+            );
+        }
+    });
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    for intent in [ProcessingIntent::Assistant, ProcessingIntent::TranslateEn] {
+        let (out, label) = runtime
+            .block_on(llm::history_request(
+                &s,
+                "hello world",
+                intent,
+                vec!["private-history".into()],
+            ))
+            .unwrap();
+        assert_eq!(out, "ok");
+        assert_eq!(label, "OpenAI / fixture");
+    }
+    thread.join().unwrap();
 }

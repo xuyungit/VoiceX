@@ -60,6 +60,15 @@ pub(crate) fn mount(
     (handle, shell.unwrap(), rx)
 }
 
+fn open_default_model(cx: &mut TestAppContext, handle: gpui::WindowHandle<Root>) {
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click(("service-tab", 2usize), cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
 fn restore_models(
     cx: &mut TestAppContext,
     handle: gpui::WindowHandle<Root>,
@@ -67,6 +76,7 @@ fn restore_models(
     refresh: bool,
 ) {
     use crate::polish::{Answer, Operation, catalog::Snapshot};
+    open_default_model(cx, handle);
     cx.update_window(handle.into(), |_, w, cx| w.render_frame(cx))
         .unwrap();
     let Event::Provider(req) = rx.try_recv().unwrap() else {
@@ -96,7 +106,7 @@ async fn browse_incomplete_models_and_return_to_qwen(cx: &mut TestAppContext) {
         llm_qwen_api_key: "saved".into(),
         ..Default::default()
     };
-    let (handle, shell, rx) = mount(cx, Page::Polish, &settings);
+    let (handle, shell, rx) = mount(cx, Page::Services, &settings);
     restore_models(cx, handle, &rx, false);
     cx.update_window(handle.into(), |_, w, cx| {
         for (keys, expected) in [
@@ -111,8 +121,8 @@ async fn browse_incomplete_models_and_return_to_qwen(cx: &mut TestAppContext) {
             }
             w.press("enter", cx);
             let s = shell.read(cx);
-            let form = s.polish_form.as_ref().unwrap();
-            assert_eq!(form.change(cx).endpoint.provider, expected);
+            let form = s.models.default.as_ref().unwrap();
+            assert_eq!(form.change(cx).provider, expected);
             assert!(form.save.clean());
             let p = &s.inputs.settings.as_ref().unwrap().polish;
             assert_eq!(p.profiles[p.selected].endpoint.provider, "qwen");
@@ -142,98 +152,68 @@ async fn partial_asr_credentials_survive_navigation_and_activate_together(cx: &m
     let mut settings = AppSettings {
         asr_provider_type: "qwen".into(),
         qwen_asr_api_key: "saved".into(),
+        asr_app_key: "app".into(),
         ..Default::default()
     };
-    let (handle, shell, rx) = mount(cx, Page::Recognition, &settings);
-    cx.simulate_window_resize(handle.into(), size(px(940.), px(1600.)));
+    settings.import_services();
+    let (handle, shell, rx) = mount(cx, Page::Services, &settings);
+    let account = settings
+        .services
+        .public()
+        .bound("asr:volcengine")
+        .unwrap()
+        .clone();
     cx.update_window(handle.into(), |_, w, cx| {
+        shell.update(cx, |s, cx| s.open_account(account, true, w, cx));
         w.render_frame(cx);
-        w.click("asr-provider", cx);
-        w.within("popup-menu").click(0usize, cx);
-        w.render_frame(cx);
-        w.click("volc-app", cx);
-        w.input("new-app", cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    cx.update_window(handle.into(), |_, w, cx| {
         change_tab(&shell, Page::Reading, w, cx);
-        change_tab(&shell, Page::Recognition, w, cx);
-        assert!(rx.is_empty());
-        assert!(shell.read(cx).save_error(Page::Recognition).is_none());
-    })
-    .unwrap();
-    cx.run_until_parked();
-    click(cx, handle, "volc-access");
-    cx.update_window(handle.into(), |_, w, cx| {
+        change_tab(&shell, Page::Services, w, cx);
+        w.render_frame(cx);
+        w.click("account-key-input", cx);
         w.input("new-access", cx);
-        w.press("enter", cx);
     })
     .unwrap();
-    cx.run_until_parked();
-    let Event::Inputs(Action::SaveForm(edit, _, _)) = rx.try_recv().unwrap() else {
-        panic!("expected ASR save")
+    click(cx, handle, "save-account");
+    assert!(rx.is_empty());
+    click(cx, handle, "save-account");
+    let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
+        panic!()
     };
     edit.apply(&mut settings).unwrap();
-    assert_eq!(settings.asr_provider_type, "volcengine");
-    assert_eq!(settings.asr_app_key, "new-app");
+    assert_eq!(settings.asr_app_key, "app");
     assert_eq!(settings.asr_access_key, "new-access");
-    assert_eq!(settings.qwen_asr_api_key, "saved");
-    assert!(rx.is_empty());
+    assert_eq!(settings.asr_provider_type, "qwen");
 }
 
 #[gpui_kit::test]
-async fn disabled_llm_browsing_is_transient_and_completing_setup_activates_it(
+async fn adding_a_second_account_keeps_disabled_llm_and_the_previous_default(
     cx: &mut TestAppContext,
 ) {
-    let mut settings = AppSettings {
+    let mut s = AppSettings {
         translation_enabled: false,
         enable_llm_correction: false,
         llm_provider_type: "qwen".into(),
         llm_qwen_api_key: "saved".into(),
         ..Default::default()
     };
-    let (handle, shell, rx) = mount(cx, Page::Polish, &settings);
-    restore_models(cx, handle, &rx, false);
+    s.import_services();
+    let (handle, _, rx) = mount(cx, Page::Services, &s);
+    click(cx, handle, "add-account");
     cx.update_window(handle.into(), |_, w, cx| {
-        for browse_only in [true, false] {
-            w.render_frame(cx);
-            assert_eq!(
-                shell
-                    .read(cx)
-                    .polish_form
-                    .as_ref()
-                    .unwrap()
-                    .change(cx)
-                    .endpoint
-                    .provider,
-                "qwen"
-            );
-            w.click("llm-provider", cx);
-            w.press("down", cx);
-            w.press("enter", cx);
-            w.render_frame(cx);
-            if browse_only {
-                change_tab(&shell, Page::Reading, w, cx);
-                change_tab(&shell, Page::Polish, w, cx);
-            } else {
-                w.click("llm-key", cx);
-                w.input("test-deepseek", cx);
-                w.press("enter", cx);
-            }
-        }
+        w.render_frame(cx);
+        w.click("account-key-input", cx);
+        w.input("new-key", cx);
     })
     .unwrap();
-    cx.run_until_parked();
-    let mut saves = std::iter::from_fn(|| rx.try_recv().ok()).filter_map(|e| match e {
-        Event::Inputs(Action::SaveForm(edit, _, _)) => Some(edit),
-        _ => None,
-    });
-    saves.next().unwrap().apply(&mut settings).unwrap();
-    assert!(saves.next().is_none());
-    assert_eq!(settings.llm_provider_type, "deepseek");
-    assert_eq!(settings.llm_deepseek_api_key, "test-deepseek");
-    assert!(!settings.translation_enabled && !settings.enable_llm_correction);
+    click(cx, handle, "save-account");
+    let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    edit.apply(&mut s).unwrap();
+    assert_eq!(s.services.accounts.len(), 2);
+    assert_eq!(s.llm_provider_type, "qwen");
+    assert!(!s.translation_enabled && !s.enable_llm_correction);
+    assert!(s.llm_openai_api_key.is_empty());
 }
 
 #[gpui_kit::test]
@@ -255,68 +235,35 @@ async fn reading_setup_keeps_edge_until_azure_credentials_are_saved(cx: &mut Tes
         }
         w.render_frame(cx);
         assert!(w.try_find("read-preview").is_none());
-        w.click("read-region", cx);
+        w.click("manage-connection", cx);
+    })
+    .unwrap();
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Event::Inputs(Action::Navigate(Page::Services)))
+    ));
+    cx.update_window(handle.into(), |_, w, cx| {
+        change_tab(&shell, Page::Services, w, cx);
+        w.render_frame(cx);
+        w.click("account-key-input", cx);
+        w.input("azure-test", cx);
+        w.click("account-resource", cx);
         w.press("secondary-a", cx);
         w.input("westus", cx);
     })
     .unwrap();
-    cx.run_until_parked();
-    cx.update_window(handle.into(), |_, w, cx| {
-        change_tab(&shell, Page::Polish, w, cx);
-        change_tab(&shell, Page::Reading, w, cx);
-        assert!(rx.is_empty());
-        assert_eq!(
-            shell.read(cx).inputs.settings.as_ref().unwrap().read.engine,
-            Some(Engine::Edge)
-        );
-    })
-    .unwrap();
-    cx.run_until_parked();
-    click(cx, handle, "read-key");
-    cx.update_window(handle.into(), |_, w, cx| {
-        w.input("azure-key", cx);
-        w.press("enter", cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    let Event::Inputs(Action::SaveForm(Edit::Speech(edit), generation, _)) = rx.try_recv().unwrap()
-    else {
-        panic!("expected Azure setup")
+    click(cx, handle, "save-account");
+    let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
+        panic!()
     };
-    let mut invalid = edit.clone();
-    invalid.region = Some("invalid region".into());
-    assert!(invalid.apply(&mut settings).is_err());
-    assert_eq!(settings.tts_provider_type, Engine::Edge.id());
-    assert!(settings.azure_tts_api_key.is_empty());
     edit.apply(&mut settings).unwrap();
-    assert_eq!(settings.tts_provider_type, Engine::Azure.id());
-    assert_eq!(settings.azure_tts_api_key, "azure-key");
+    assert_eq!(settings.tts_provider_type, "edge");
+    let id = settings.services.accounts.last().unwrap().id.clone();
+    Edit::Bind("tts:azure".into(), id)
+        .apply(&mut settings)
+        .unwrap();
     assert_eq!(settings.azure_tts_region, "westus");
-    cx.update_window(handle.into(), |_, w, cx| {
-        shell.update(cx, |s, cx| {
-            s.form_saved(
-                Page::Reading,
-                generation,
-                Settings::try_from(&settings),
-                w,
-                cx,
-            )
-        });
-        w.render_frame(cx);
-        assert!(w.find("read-preview").visible());
-        assert_eq!(w.find("read-engine").label(), Some(Engine::Azure.label()));
-        assert!(
-            shell
-                .read(cx)
-                .speech_form
-                .as_ref()
-                .unwrap()
-                .key
-                .draft(cx)
-                .is_empty()
-        );
-    })
-    .unwrap();
+    assert_eq!(settings.azure_tts_api_key, "azure-test");
 }
 
 #[gpui_kit::test]
@@ -370,7 +317,9 @@ async fn rejected_speech_edit_can_be_kept_or_discarded_on_switch(cx: &mut TestAp
 
 #[gpui_kit::test]
 async fn model_popup_filters_without_editing_or_reflowing_the_form(cx: &mut TestAppContext) {
-    let (handle, shell, rx) = mount(cx, Page::Polish, &fixture());
+    let mut settings = fixture();
+    settings.import_services();
+    let (handle, shell, rx) = mount(cx, Page::Services, &settings);
     restore_models(cx, handle, &rx, false);
     let before = cx
         .update_window(handle.into(), |_, w, cx| {
@@ -393,11 +342,11 @@ async fn model_popup_filters_without_editing_or_reflowing_the_form(cx: &mut Test
         assert_eq!(
             shell
                 .read(cx)
-                .polish_form
+                .models
+                .default
                 .as_ref()
                 .unwrap()
                 .change(cx)
-                .endpoint
                 .config
                 .model_name,
             "test-model"
@@ -414,14 +363,14 @@ async fn model_popup_filters_without_editing_or_reflowing_the_form(cx: &mut Test
         w.click("show-models", cx);
         w.render_frame(cx);
         assert!(w.try_find("model-options").is_some());
-        w.click("llm-mode", cx);
+        w.click("llm-provider", cx);
         w.render_frame(cx);
         assert!(w.try_find("model-options").is_none());
         let selected = w.within("popup-menu").find(0usize);
         assert_eq!(selected.selected(), Some(true));
         assert_eq!(
             selected.bounds().center().y,
-            w.find("llm-mode").bounds().center().y
+            w.find("llm-provider").bounds().center().y
         );
     })
     .unwrap();
@@ -433,14 +382,22 @@ async fn only_the_model_arrow_opens_the_list_after_fetching(cx: &mut TestAppCont
 
     for trigger in ["refresh-models", "show-models"] {
         let refresh = trigger == "refresh-models";
-        let settings = if refresh {
-            fixture()
-        } else {
-            AppSettings::default()
-        };
-        let (handle, _, rx) = mount(cx, Page::Polish, &settings);
+        let (handle, _, rx) = mount(cx, Page::Services, &fixture());
         if refresh {
             restore_models(cx, handle, &rx, false);
+        } else {
+            open_default_model(cx, handle);
+            let Event::Provider(req) = rx.try_recv().unwrap() else {
+                panic!("expected a local lookup")
+            };
+            assert!(req.operation == Operation::Restore);
+            let empty = crate::polish::catalog::Snapshot {
+                models: Vec::new(),
+                refresh: false,
+                failed: true,
+            };
+            assert!(req.reply.send(Ok(Answer::Cached(empty))).is_ok());
+            cx.run_until_parked();
         }
         click(cx, handle, trigger);
         let Event::Provider(req) = rx.try_recv().unwrap() else {
@@ -468,7 +425,7 @@ async fn only_the_model_arrow_opens_the_list_after_fetching(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 async fn long_model_list_reveals_the_saved_model_on_every_open(cx: &mut TestAppContext) {
-    let (handle, _, rx) = mount(cx, Page::Polish, &fixture());
+    let (handle, _, rx) = mount(cx, Page::Services, &fixture());
     restore_models(cx, handle, &rx, true);
     let Event::Provider(req) = rx.try_recv().unwrap() else {
         panic!()
@@ -503,7 +460,7 @@ async fn long_model_list_reveals_the_saved_model_on_every_open(cx: &mut TestAppC
 #[gpui_kit::test]
 async fn model_popup_commits_only_the_chosen_match(cx: &mut TestAppContext) {
     for keyboard in [false, true] {
-        let (handle, _, rx) = mount(cx, Page::Polish, &fixture());
+        let (handle, _, rx) = mount(cx, Page::Services, &fixture());
         cx.simulate_window_resize(handle.into(), size(px(940.), px(700.)));
         restore_models(cx, handle, &rx, true);
         let Event::Provider(req) = rx.try_recv().unwrap() else {
@@ -543,10 +500,11 @@ async fn model_popup_commits_only_the_chosen_match(cx: &mut TestAppContext) {
         if !keyboard {
             click_menu_row(cx, handle, "model-options", ("model-id", 1usize));
         }
-        let Event::Inputs(Action::SaveForm(Edit::Polish(edit), ..)) = rx.try_recv().unwrap() else {
+        let Event::Inputs(Action::SaveForm(Edit::DefaultModel(edit), ..)) = rx.try_recv().unwrap()
+        else {
             panic!()
         };
-        assert_eq!(edit.endpoint.config.model_name, long_id);
+        assert_eq!(edit.config.model_name, long_id);
         assert!(rx.is_empty());
     }
 }
@@ -559,7 +517,7 @@ async fn a_failed_background_refresh_keeps_the_last_list_and_manual_model(cx: &m
         llm_openai_model: "manual-id".into(),
         ..Default::default()
     };
-    let (handle, shell, rx) = mount(cx, Page::Polish, &s);
+    let (handle, shell, rx) = mount(cx, Page::Services, &s);
     restore_models(cx, handle, &rx, true);
     let Event::Provider(r) = rx.try_recv().unwrap() else {
         panic!("expected automatic refresh")
@@ -576,11 +534,11 @@ async fn a_failed_background_refresh_keeps_the_last_list_and_manual_model(cx: &m
         assert_eq!(
             shell
                 .read(cx)
-                .polish_form
+                .models
+                .default
                 .as_ref()
                 .unwrap()
                 .change(cx)
-                .endpoint
                 .config
                 .model_name,
             "manual-id"
@@ -656,6 +614,9 @@ async fn shortcut_review_routes_each_choice_on_both_settings_pages(cx: &mut Test
         ),
     ] {
         let (window, shell, rx) = mount(cx, page, &fixture());
+        if page == Page::Reading {
+            click(cx, window, "tab-translate");
+        }
         cx.simulate_window_resize(window.into(), size(px(800.), px(600.)));
         let message = shortcut_message(
             Assessment {
@@ -755,7 +716,7 @@ async fn short_work_area_keeps_the_last_page_reachable(cx: &mut TestAppContext) 
         let down = gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-500.)));
         w.render_frame(cx);
         assert!(!w.find(crate::i18n::tr("关于")).visible());
-        w.scroll("ASR", down, cx);
+        w.scroll("语音识别", down, cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -768,10 +729,11 @@ async fn short_work_area_keeps_the_last_page_reachable(cx: &mut TestAppContext) 
 
 #[gpui_kit::test]
 async fn reveal_copy_hide_and_confirm_delete(cx: &mut TestAppContext) {
-    let settings = fixture();
-    let (handle, shell, rx) = mount(cx, Page::Polish, &settings);
-    restore_models(cx, handle, &rx, false);
-    click(cx, handle, "llm-key");
+    let mut settings = fixture();
+    settings.import_services();
+    let (handle, shell, rx) = mount(cx, Page::Services, &settings);
+    click(cx, handle, "account-0");
+    click(cx, handle, "account-key");
     let Event::Inputs(Action::Reveal(key, reply)) = rx.try_recv().unwrap() else {
         panic!("expected key request")
     };
@@ -782,16 +744,14 @@ async fn reveal_copy_hide_and_confirm_delete(cx: &mut TestAppContext) {
         assert!(
             shell
                 .read(cx)
-                .polish_form
+                .services
+                .editor
                 .as_ref()
                 .unwrap()
-                .change(cx)
-                .endpoint
-                .config
-                .api_key
+                .key
+                .draft(cx)
                 .is_empty()
         );
-        assert!(w.find("Base URL").visible());
         w.press("secondary-c", cx);
         assert_eq!(
             cx.read_from_clipboard().unwrap().text().as_deref(),
@@ -799,17 +759,17 @@ async fn reveal_copy_hide_and_confirm_delete(cx: &mut TestAppContext) {
         );
     })
     .unwrap();
-    click(cx, handle, "llm-key");
+    click(cx, handle, "account-key");
     assert!(
         rx.is_empty(),
         "viewing a stored credential must not save it"
     );
-    click(cx, handle, "delete-llm-node");
-    click(cx, handle, "cancel");
+    click(cx, handle, "delete-account");
+    click(cx, handle, "cancel-account");
     assert!(rx.is_empty(), "cancelling deletion must not write anything");
-    click(cx, handle, "delete-llm-node");
-    click(cx, handle, "ok");
-    let Event::Inputs(Action::Save(Edit::DeleteCustom(id))) = rx.try_recv().unwrap() else {
+    click(cx, handle, "delete-account");
+    click(cx, handle, "delete-account");
+    let Event::Inputs(Action::Save(Edit::RemoveAccount(id, true))) = rx.try_recv().unwrap() else {
         panic!("expected deletion")
     };
     assert_eq!(id, "custom-a");
@@ -817,20 +777,21 @@ async fn reveal_copy_hide_and_confirm_delete(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn builtin_has_no_delete_and_a_late_reveal_is_discarded_on_blur(cx: &mut TestAppContext) {
-    let settings = AppSettings {
+async fn builtin_late_reveal_is_discarded_on_blur(cx: &mut TestAppContext) {
+    let mut settings = AppSettings {
         llm_provider_type: "openai".into(),
         llm_openai_api_key: "fixture".into(),
         ..Default::default()
     };
-    let (handle, shell, rx) = mount(cx, Page::Polish, &settings);
-    restore_models(cx, handle, &rx, false);
-    click(cx, handle, "llm-key");
+    settings.import_services();
+    let (handle, shell, rx) = mount(cx, Page::Services, &settings);
+    click(cx, handle, "account-0");
+    click(cx, handle, "account-key");
     let Event::Inputs(Action::Reveal(_, reply)) = rx.try_recv().unwrap() else {
         panic!("expected key request")
     };
     cx.update_window(handle.into(), |_, w, cx| {
-        assert!(w.try_find("delete-llm-node").is_none());
+        assert!(w.try_find("delete-account").is_some());
         assert!(w.try_find("Base URL").is_none());
         shell.update(cx, |s, cx| s.hide_keys(w, cx));
     })
@@ -839,7 +800,7 @@ async fn builtin_has_no_delete_and_a_late_reveal_is_discarded_on_blur(cx: &mut T
     cx.run_until_parked();
     // If the late reply had unmasked the editor, this click would hide it
     // rather than asking the worker for the current value.
-    click(cx, handle, "llm-key");
+    click(cx, handle, "account-key");
     assert!(matches!(
         rx.try_recv(),
         Ok(Event::Inputs(Action::Reveal(..)))
@@ -849,33 +810,39 @@ async fn builtin_has_no_delete_and_a_late_reveal_is_discarded_on_blur(cx: &mut T
 #[gpui_kit::test]
 async fn funasr_region_change_never_reuses_another_regions_key(cx: &mut TestAppContext) {
     let mut settings = AppSettings {
-        asr_provider_type: "funasr".into(),
-        funasr_api_key: "fixture-key".into(),
+        funasr_api_key: "saved".into(),
         ..Default::default()
     };
-    let original = settings.funasr_ws_url.clone();
-    let (handle, _, rx) = mount(cx, Page::Recognition, &settings);
-    click(cx, handle, "funasr-region");
+    settings.import_services();
+    let (handle, shell, rx) = mount(cx, Page::Services, &settings);
     cx.update_window(handle.into(), |_, w, cx| {
+        shell.update(cx, |s, cx| {
+            s.open_account(
+                voicex_core::settings::services::Account::new("asr:funasr"),
+                false,
+                w,
+                cx,
+            )
+        });
         w.render_frame(cx);
-        w.press("up", cx);
-        w.render_frame(cx);
+        w.click("account-key-input", cx);
+        w.input("domestic", cx);
+        w.click("connection-region", cx);
+        w.press("down", cx);
         w.press("enter", cx);
     })
     .unwrap();
-    cx.run_until_parked();
-    let Event::Inputs(Action::SaveForm(Edit::Asr(crate::asr::Change::Provider(profile)), ..)) =
-        rx.try_recv().unwrap()
-    else {
-        panic!("expected a region change")
+    click(cx, handle, "save-account");
+    let Event::Inputs(Action::Save(Edit::Account(account))) = rx.try_recv().unwrap() else {
+        panic!()
     };
+    assert!(account.access.key.is_empty());
     assert_eq!(
-        profile.values["funasr_ws_url"],
+        account.access.target,
         crate::asr::Region::Singapore.inference_url()
     );
-    assert!(profile.apply(&mut settings).is_err());
-    assert_eq!(settings.funasr_ws_url, original);
-    assert_eq!(settings.funasr_api_key, "fixture-key");
+    assert!(settings.save_account(*account).is_err());
+    assert_eq!(settings.funasr_api_key, "saved");
 }
 
 #[gpui_kit::test]
@@ -948,7 +915,7 @@ async fn resizing_closes_open_choices_without_saving(cx: &mut TestAppContext) {
     for (page, trigger, popup) in [
         (Page::General, "appearance", "popup-menu"),
         (Page::Recognition, "cohere_model", "popup-menu"),
-        (Page::Polish, "show-models", "model-options"),
+        (Page::Services, "show-models", "model-options"),
         (Page::Reading, "reading-voice", "voice-menu"),
     ] {
         let mut settings = fixture();
@@ -956,7 +923,7 @@ async fn resizing_closes_open_choices_without_saving(cx: &mut TestAppContext) {
         settings.asr_provider_type = "cohere".into();
         settings.cohere_model = "custom-model".into();
         let (handle, shell, rx) = mount(cx, page, &settings);
-        if page == Page::Polish {
+        if page == Page::Services {
             restore_models(cx, handle, &rx, false);
         } else if page == Page::Reading {
             shell.update(cx, |s, cx| {
@@ -1062,17 +1029,19 @@ async fn cohere_language_picker_saves_the_language_code(cx: &mut TestAppContext)
 
 #[gpui_kit::test]
 async fn asr_credentials_can_be_copied_without_submitting_a_new_key(cx: &mut TestAppContext) {
-    let settings = AppSettings {
+    let mut settings = AppSettings {
         asr_provider_type: "tencent".into(),
         tencent_asr_app_id: "12345".into(),
         tencent_asr_secret_id: "test-id".into(),
         tencent_asr_secret_key: "test-value".into(),
         ..Default::default()
     };
-    let (handle, _, rx) = mount(cx, Page::Recognition, &settings);
+    settings.import_services();
+    let (handle, _, rx) = mount(cx, Page::Services, &settings);
+    click(cx, handle, "account-0");
     for (id, expected) in [
-        ("tencent_asr_secret_id", "test-id"),
-        ("tencent_asr_secret_key", "test-value"),
+        ("account-secondary", "test-id"),
+        ("account-key", "test-value"),
     ] {
         click(cx, handle, id);
         let Event::Inputs(Action::Reveal(key, reply)) = rx.try_recv().unwrap() else {
@@ -1092,16 +1061,17 @@ async fn asr_credentials_can_be_copied_without_submitting_a_new_key(cx: &mut Tes
         click(cx, handle, id);
     }
     assert!(rx.is_empty());
-    click(cx, handle, "clear-tencent_asr_secret_id");
+    click(cx, handle, "delete-account");
     assert!(rx.is_empty());
-    click(cx, handle, "clear-tencent_asr_secret_id");
-    let Event::Inputs(Action::SaveForm(edit, _, _)) = rx.try_recv().unwrap() else {
+    click(cx, handle, "delete-account");
+    let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
         panic!()
     };
-    let mut updated = settings;
-    edit.apply(&mut updated).unwrap();
-    assert!(updated.tencent_asr_secret_id.is_empty());
-    assert_eq!(updated.tencent_asr_secret_key, "test-value");
+    edit.apply(&mut settings).unwrap();
+    assert!(settings.services.bound("asr:tencent").is_none());
+    assert!(
+        settings.tencent_asr_secret_id.is_empty() && settings.tencent_asr_secret_key.is_empty()
+    );
 }
 
 #[gpui_kit::test]
@@ -1519,6 +1489,7 @@ async fn voice_language_filters_then_commits_a_different_voice(cx: &mut TestAppC
     assert!(
         matches!(rx.try_recv(), Ok(Event::Inputs(Action::Save(Edit::Voice(Engine::Edge, id)))) if id == "ja-JP-NanamiNeural")
     );
+    click(cx, handle, "tab-translate");
     click(cx, handle, "translated-voice");
     click_menu_row(cx, handle, "voice-menu", ("voice-option", 1usize));
     assert!(
@@ -1639,6 +1610,10 @@ async fn edge_pickers_are_enabled_while_cached_voices_refresh(cx: &mut TestAppCo
             });
             w.render_frame(cx);
             for control in ["voice-language", "reading-voice", "translated-voice"] {
+                if control == "translated-voice" {
+                    w.click("tab-translate", cx);
+                    w.render_frame(cx);
+                }
                 w.click(control, cx);
                 w.render_frame(cx);
                 assert_eq!(w.find(control).expanded(), Some(cached), "{control}");
@@ -1647,6 +1622,8 @@ async fn edge_pickers_are_enabled_while_cached_voices_refresh(cx: &mut TestAppCo
                     w.render_frame(cx);
                 }
             }
+            w.click("tab-voice", cx);
+            w.render_frame(cx);
             assert_eq!(w.find("refresh-voices").disabled(), Some(true));
         }
     })
@@ -1670,7 +1647,7 @@ async fn reading_voice_id_edit_preserves_the_translation_and_catalog(cx: &mut Te
     click(cx, handle, "reading-voice-mode");
     cx.update_window(handle.into(), |_, w, cx| {
         w.render_frame(cx);
-        assert!(w.try_find("translated-voice").is_some());
+        assert!(w.try_find("translated-voice").is_none());
         w.click("reading-voice-id", cx);
         w.press("secondary-a", cx);
         w.input("manual-id", cx);
@@ -1703,18 +1680,20 @@ async fn reading_voice_id_edit_preserves_the_translation_and_catalog(cx: &mut Te
 
 #[gpui_kit::test]
 async fn reading_key_and_preview_use_the_selected_engine(cx: &mut TestAppContext) {
-    let settings = AppSettings {
+    let mut settings = AppSettings {
         tts_provider_type: "aliyun".into(),
         aliyun_tts_api_key: "test-aliyun".into(),
         aliyun_tts_model: crate::tts::aliyun::MODEL_COSYVOICE_V35.into(),
         ..Default::default()
     };
-    let (handle, shell, rx) = mount(cx, Page::Reading, &settings);
+    settings.import_services();
+    let (handle, shell, rx) = mount(cx, Page::Services, &settings);
+    click(cx, handle, "account-0");
     // GPUI only dispatches focus transitions for an active window.
     cx.update_window(handle.into(), |_, w, _| w.activate_window())
         .unwrap();
     cx.run_until_parked();
-    click(cx, handle, "read-key");
+    click(cx, handle, "account-key");
     let Event::Inputs(Action::Reveal(key, reply)) = rx.try_recv().unwrap() else {
         panic!("expected key request")
     };
@@ -1723,7 +1702,7 @@ async fn reading_key_and_preview_use_the_selected_engine(cx: &mut TestAppContext
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, w, cx| {
         w.render_frame(cx);
-        let key = &shell.read(cx).speech_form.as_ref().unwrap().key.field;
+        let key = &shell.read(cx).services.editor.as_ref().unwrap().key.field;
         assert!(w.is_window_active());
         assert!(!key.read(cx).presentation().is_masked());
         assert_eq!(key.read(cx).value().as_str(), "test-aliyun");
@@ -1733,10 +1712,14 @@ async fn reading_key_and_preview_use_the_selected_engine(cx: &mut TestAppContext
     .unwrap();
     cx.run_until_parked();
     shell.read_with(cx, |s, cx| {
-        let key = &s.speech_form.as_ref().unwrap().key.field;
+        let key = &s.services.editor.as_ref().unwrap().key.field;
         assert!(key.read(cx).presentation().is_masked());
         assert!(key.read(cx).value().is_empty());
     });
+    cx.update_window(handle.into(), |_, w, cx| {
+        change_tab(&shell, Page::Reading, w, cx)
+    })
+    .unwrap();
     click(cx, handle, "read-preview");
     assert!(matches!(
         rx.try_recv(),
@@ -1864,43 +1847,82 @@ async fn general_controls_the_shared_hud_during_reading_and_preview(cx: &mut Tes
 
 #[gpui_kit::test]
 async fn reading_llm_selects_a_saved_node_without_changing_dictation(cx: &mut TestAppContext) {
+    use voicex_core::settings::services::Task;
     let mut settings = fixture();
     settings.llm_provider_type = "openai".into();
-    settings.tts_llm_provider_key.clear();
+    settings.llm_openai_api_key = "dictation".into();
+    settings.import_services();
     let (handle, shell, rx) = mount(cx, Page::Reading, &settings);
-    cx.simulate_window_resize(handle.into(), size(px(940.), px(2700.)));
+    click(cx, handle, "tab-translate");
+    cx.simulate_window_resize(handle.into(), size(px(940.), px(1800.)));
+    click(cx, handle, "task-model-2");
+    click_menu_row(cx, handle, "popup-menu", 1usize);
     cx.update_window(handle.into(), |_, w, cx| {
         w.render_frame(cx);
-        assert_eq!(w.find("reading-llm").label(), Some("跟随大模型设置"));
-        w.click("reading-llm", cx);
-        w.render_frame(cx);
-        w.press("up", cx);
-        w.render_frame(cx);
+        assert_eq!(shell.read(cx).inputs.page, Page::Reading);
+        w.click("llm-provider", cx);
+        w.press("down", cx);
         w.press("enter", cx);
     })
     .unwrap();
-    cx.run_until_parked();
-    let Event::Inputs(Action::Save(edit @ Edit::ReadingLlm(_))) = rx.try_recv().unwrap() else {
-        panic!("expected a reading model change");
+    click(cx, handle, "save-task");
+    let edit = std::iter::from_fn(|| rx.try_recv().ok())
+        .find_map(|e| match e {
+            Event::Inputs(Action::Save(e)) => Some(e),
+            _ => None,
+        })
+        .unwrap();
+    edit.apply(&mut settings).unwrap();
+    assert_eq!(
+        settings.services.tasks[&Task::ReadTranslate].provider,
+        "custom:custom-a"
+    );
+    assert_eq!(settings.llm_provider_type, "openai");
+    assert_eq!(settings.services.tasks.len(), 1);
+}
+
+#[gpui_kit::test]
+async fn default_model_usage_opens_each_reading_mode(cx: &mut TestAppContext) {
+    use voicex_core::settings::services::Task;
+    let mut settings = fixture();
+    settings.import_services();
+    let (window, shell, rx) = mount(cx, Page::Services, &settings);
+    restore_models(cx, window, &rx, false);
+    for (i, task) in Task::READING.into_iter().enumerate() {
+        cx.update_window(window.into(), |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.try_find("manage-connection").is_none());
+            w.click(("task-usage", task as usize), cx);
+            assert_eq!(shell.read(cx).services.reading_tab, i + 1);
+        })
+        .unwrap();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Event::Inputs(Action::Navigate(Page::Reading)))
+        ));
+    }
+}
+
+#[gpui_kit::test]
+async fn choosing_follow_default_removes_only_the_polish_override(cx: &mut TestAppContext) {
+    use voicex_core::settings::services::Task;
+    let mut settings = fixture();
+    settings.import_services();
+    let mut pinned = settings.default_model();
+    pinned.model = "dedicated".into();
+    settings.services.pin(Task::Polish, Some(pinned.clone()));
+    settings.services.pin(Task::Translate, Some(pinned.clone()));
+    let (window, _, rx) = mount(cx, Page::Polish, &settings);
+    click(cx, window, "task-model-0");
+    click_menu_row(cx, window, "popup-menu", 0usize);
+    let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
+        panic!()
     };
     edit.apply(&mut settings).unwrap();
-    assert_eq!(settings.tts_llm_provider_key, "custom:custom-a");
-    assert_eq!(settings.llm_provider_type, "openai");
+    assert!(!settings.services.tasks.contains_key(&Task::Polish));
+    assert_eq!(settings.services.tasks[&Task::Translate], pinned);
+    assert_eq!(settings.default_model().model, "test-model");
     assert!(rx.is_empty());
-    shell.update(cx, |s, cx| {
-        s.inputs.settings = Some(Settings::try_from(&settings).unwrap());
-        cx.notify();
-    });
-    cx.update_window(handle.into(), |_, w, cx| {
-        w.render_frame(cx);
-        assert_eq!(w.find("reading-llm").label(), Some("Fixture A"));
-    })
-    .unwrap();
-    click(cx, handle, "reading-llm-settings");
-    assert!(matches!(
-        rx.try_recv(),
-        Ok(Event::Inputs(Action::Navigate(Page::Polish)))
-    ));
 }
 
 #[gpui_kit::test]
@@ -1910,6 +1932,7 @@ async fn summary_language_picker_is_independent_of_translation(cx: &mut TestAppC
     settings.tts_translate_target_language = "fr".into();
     let (handle, _, rx) = mount(cx, Page::Reading, &settings);
     cx.simulate_window_resize(handle.into(), size(px(940.), px(2700.)));
+    click(cx, handle, "tab-summary");
     cx.update_window(handle.into(), |_, w, cx| {
         w.render_frame(cx);
         assert_eq!(w.find("summary-language").label(), Some("跟随界面语言"));
@@ -1937,10 +1960,11 @@ async fn summary_editor_previews_without_rewriting_the_template(cx: &mut TestApp
     settings.tts_summary_prompt_template = Some("只讲结论".into());
     let (handle, _, rx) = mount(cx, Page::Reading, &settings);
     cx.simulate_window_resize(handle.into(), size(px(940.), px(2700.)));
+    click(cx, handle, "tab-summary");
     cx.update_window(handle.into(), |_, w, cx| {
         w.render_frame(cx);
         assert!(w.try_find("prompt-reset").is_none());
-        assert_eq!(w.find("translate-limit").label(), Some("16K"));
+        assert!(w.try_find("translate-limit").is_none());
         assert_eq!(w.find("summary-limit").label(), Some("32K"));
         assert_eq!(w.find("summary-简短").disabled(), Some(true));
     })
@@ -1949,6 +1973,17 @@ async fn summary_editor_previews_without_rewriting_the_template(cx: &mut TestApp
     click(cx, handle, "summary-insert-detail");
     assert!(rx.is_empty());
     click(cx, handle, "summary-preview");
+    assert!(rx.is_empty(), "preview must not commit the draft");
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("summary-preview").label(), Some("编辑"));
+    })
+    .unwrap();
+    assert!(rx.is_empty());
+    click(cx, handle, "prompt-reset");
+    click(cx, handle, "prompt-reset");
+    assert!(rx.is_empty(), "reset and undo only change the draft");
+    click(cx, handle, "prompt-save");
     let Event::Inputs(Action::SaveForm(edit, _, _)) = rx.try_recv().unwrap() else {
         panic!("expected template edit")
     };
@@ -1956,12 +1991,6 @@ async fn summary_editor_previews_without_rewriting_the_template(cx: &mut TestApp
     let template = settings.tts_summary_prompt_template.clone().unwrap();
     assert_eq!(template.replace("{{DETAIL}}", ""), "只讲结论");
     assert!(template.contains("{{DETAIL}}"));
-    cx.update_window(handle.into(), |_, w, cx| {
-        w.render_frame(cx);
-        assert_eq!(w.find("summary-preview").label(), Some("编辑"));
-    })
-    .unwrap();
-    assert!(rx.is_empty());
     click(cx, handle, "summary-简短");
     assert!(matches!(
         rx.try_recv(),
@@ -1969,19 +1998,21 @@ async fn summary_editor_previews_without_rewriting_the_template(cx: &mut TestApp
             crate::tts::Detail::Brief
         ))))
     ));
+    click(cx, handle, "summary");
     click(cx, handle, "prompt-reset");
+    click(cx, handle, "prompt-cancel");
+    assert!(rx.is_empty());
+    click(cx, handle, "summary");
+    click(cx, handle, "prompt-reset");
+    click(cx, handle, "prompt-save");
     let Event::Inputs(Action::SaveForm(edit, _, _)) = rx.try_recv().unwrap() else {
         panic!("expected reset")
     };
     edit.apply(&mut settings).unwrap();
     assert_eq!(settings.tts_summary_prompt_template, None);
-    click(cx, handle, "prompt-reset");
-    let Event::Inputs(Action::SaveForm(edit, _, _)) = rx.try_recv().unwrap() else {
-        panic!("expected undo")
-    };
-    edit.apply(&mut settings).unwrap();
-    assert_eq!(settings.tts_summary_prompt_template, Some(template));
+    click(cx, handle, "tab-preprocess");
     click(cx, handle, "ttsPreprocess");
+    click(cx, handle, "tab-translate");
     click(cx, handle, "ttsTranslate");
     click(cx, handle, "ttsTranslate");
     cx.update_window(handle.into(), |_, w, cx| {
@@ -1995,7 +2026,6 @@ async fn summary_editor_previews_without_rewriting_the_template(cx: &mut TestApp
 #[gpui_kit::test]
 async fn dictation_prompts_start_closed_and_browsing_never_saves(cx: &mut TestAppContext) {
     let (handle, _, rx) = mount(cx, Page::Polish, &fixture());
-    restore_models(cx, handle, &rx, false);
     cx.simulate_window_resize(handle.into(), size(px(940.), px(1900.)));
     for id in ["assistant", "translation", "translation"] {
         cx.update_window(handle.into(), |_, w, cx| {
@@ -2023,67 +2053,44 @@ async fn about_never_offers_an_installer_or_an_unrelated_log(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
-async fn reading_language_and_seed_resource_follow_the_selected_model(cx: &mut TestAppContext) {
-    let mut settings = fixture();
-    settings.tts_provider_type = crate::reading::Engine::Volcengine.id().into();
-    settings.volc_tts_model = voicex_core::settings::SeedTtsModel::V2;
+async fn renaming_speech_preserves_personal_seed_resource_and_binding(cx: &mut TestAppContext) {
+    let mut settings = AppSettings {
+        tts_provider_type: "volcengine".into(),
+        volc_tts_api_key: "test-key".into(),
+        volc_tts_resource_id: "private-pool".into(),
+        ..Default::default()
+    };
+    settings.import_services();
     let (handle, shell, rx) = mount(cx, Page::Reading, &settings);
-    cx.simulate_window_resize(handle.into(), size(px(940.), px(3100.)));
+    click(cx, handle, "tab-translate");
     cx.update_window(handle.into(), |_, w, cx| {
         w.render_frame(cx);
         assert_eq!(w.find("translate-source").label(), Some("自动检测"));
-        assert!(w.try_find("seed-resource").is_none());
+        change_tab(&shell, Page::Services, w, cx);
     })
     .unwrap();
-    click(cx, handle, "read-advanced");
+    click(cx, handle, "account-0");
     cx.update_window(handle.into(), |_, w, cx| {
         w.render_frame(cx);
-        w.click("seed-resource", cx);
+        assert!(w.try_find("account-resource").is_none());
+        assert!(w.try_find("account-peer-resource").is_none());
+        assert!(w.try_find("account-address").is_none());
+        w.click("account-name", cx);
         w.press("secondary-a", cx);
-        w.input("private-pool", cx);
+        w.input("工作", cx);
     })
     .unwrap();
-    cx.run_until_parked();
-    assert!(rx.is_empty());
-    click(cx, handle, "read-advanced");
-    let Event::Inputs(Action::SaveForm(Edit::Speech(mut draft), generation, _)) =
-        rx.try_recv().unwrap()
-    else {
-        panic!("expected one speech edit")
+    click(cx, handle, "save-account");
+    let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
+        panic!()
     };
-    cx.update_window(handle.into(), |_, w, cx| {
-        w.render_frame(cx);
-        assert!(w.try_find("seed-resource").is_none());
-        draft.clone().apply(&mut settings).unwrap();
-        assert_eq!(settings.volc_tts_resource_id, "private-pool");
-        // A control write can replace the entire editor before its older
-        // automatic save fails. That receipt belongs to the old form.
-        shell.update(cx, |s, cx| {
-            s.speech_form = None;
-            cx.notify();
-        });
-        w.render_frame(cx);
-        shell.update(cx, |s, cx| {
-            s.form_saved(Page::Reading, generation, Err("stale".into()), w, cx);
-            assert!(s.speech_form.as_ref().unwrap().save.clean());
-        });
-        draft.seed_resource = Some(String::new());
-        draft.apply(&mut settings).unwrap();
-        assert_eq!(
-            settings.volc_tts_resource_id,
-            voicex_core::settings::DEFAULT_RESOURCE_ID
-        );
-        settings.volc_tts_model = voicex_core::settings::SeedTtsModel::V3;
-        assert!(
-            Settings::try_from(&settings)
-                .unwrap()
-                .read
-                .seed_resource
-                .is_none()
-        );
-    })
-    .unwrap();
-    assert!(rx.is_empty());
+    edit.apply(&mut settings).unwrap();
+    assert_eq!(settings.volc_tts_resource_id, "private-pool");
+    assert_eq!(
+        settings.services.bound("tts:volcengine").unwrap().name,
+        "工作"
+    );
+    assert_eq!(settings.volc_tts_api_key, "test-key");
 }
 
 #[gpui_kit::test]
@@ -2418,4 +2425,525 @@ async fn fixed_choices_separate_highlight_from_selection_and_skip_disabled_rows(
         assert_eq!(view.unwrap().read(cx).saved, [14, 10]);
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+async fn bailian_realtime_model_switch_crosses_adapters_on_one_account(cx: &mut TestAppContext) {
+    let mut s = AppSettings {
+        asr_provider_type: "qwen".into(),
+        qwen_asr_api_key: "test".into(),
+        qwen_asr_workspace_id: "my-space".into(),
+        qwen_asr_vocabulary_id: "vocab".into(),
+        llm_qwen_api_key: "test".into(),
+        ..Default::default()
+    };
+    s.import_services();
+    let account = s.services.bindings["asr:qwen"].clone();
+    let model = s.qwen_asr_model.clone();
+    for (index, provider) in [
+        (crate::asr::realtime_models().count(), "funasr"),
+        (1, "qwen"),
+    ] {
+        let (handle, _, rx) = mount(cx, Page::Recognition, &s);
+        cx.simulate_window_resize(handle.into(), size(px(940.), px(1450.)));
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(
+                w.find("asr-provider").label(),
+                Some(crate::i18n::tr("阿里云百炼"))
+            );
+            w.click("asr-realtime-model", cx);
+            w.render_frame(cx);
+            w.within("popup-menu").click(index, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
+            panic!("expected model switch")
+        };
+        edit.apply(&mut s).unwrap();
+        s.import_services();
+        assert_eq!(s.asr_provider_type, provider);
+        assert_eq!(s.services.accounts.len(), 1);
+        assert_eq!(s.services.bindings[&format!("asr:{provider}")], account);
+        assert_eq!(s.qwen_asr_workspace_id, "my-space");
+        assert_eq!(s.qwen_asr_vocabulary_id, "vocab");
+        assert_eq!(s.llm_qwen_api_key, "test");
+    }
+    assert_eq!(s.qwen_asr_model, model);
+}
+
+#[gpui_kit::test]
+async fn connection_checks_survive_reopen_and_reject_old_credentials(cx: &mut TestAppContext) {
+    use crate::connection_check::{Failure, Issue, Snapshot};
+    use crate::dictation::Job;
+    use voicex_core::{settings::services::Capability, storage::Database};
+    let mut settings = fixture();
+    settings.import_services();
+    let id = settings.default_model().account;
+    let mut account = settings.services.get(&id).unwrap().clone();
+    let key = (id.clone(), account.revision);
+    let dir = tempfile::tempdir().unwrap();
+    let (_, first, events) = mount(cx, Page::Services, &settings);
+    let (writer, jobs) = crossbeam_channel::unbounded();
+    cx.update(|cx| {
+        first.update(cx, |s, _| {
+            s.restore_checks(Snapshot::default(), Some(writer.clone()));
+            s.services.checks.tested(&key, Capability::Llm);
+            s.connection_issue(key.clone(), Issue::Denied(Capability::Llm));
+        })
+    });
+    let db = Database::open(dir.path()).unwrap();
+    for job in jobs.try_iter() {
+        let Job::SaveChecks(snapshot) = job else {
+            panic!()
+        };
+        assert!(
+            !serde_json::to_string(&snapshot)
+                .unwrap()
+                .contains("test-credential")
+        );
+        snapshot.store(&db).unwrap();
+    }
+    drop(db);
+    let snapshot = Snapshot::load(&Database::open(dir.path()).unwrap()).unwrap();
+    let (revision, state) = &snapshot.0[&id];
+    assert_eq!(*revision, key.1);
+    assert_eq!(state.result, Some(Ok(())));
+    assert_eq!(
+        state.denied.iter().copied().collect::<Vec<_>>(),
+        [Capability::Llm]
+    );
+    let (window, second, after) = mount(cx, Page::Services, &settings);
+    cx.update(|cx| {
+        second.update(cx, |s, cx| {
+            s.restore_checks(snapshot, Some(writer));
+            s.install_settings(Settings::try_from(&settings).unwrap());
+            cx.notify();
+        })
+    });
+    let status = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, w, cx| {
+            w.render_frame(cx);
+            w.find(format!("check-status-{id}"))
+                .label()
+                .unwrap()
+                .to_owned()
+        })
+        .unwrap()
+    };
+    assert_eq!(status(cx), "验证通过");
+    assert!(events.is_empty() && after.is_empty() && jobs.is_empty());
+    cx.update(|cx| {
+        second.update(cx, |s, cx| {
+            s.connection_issue(key.clone(), Issue::InvalidCredentials);
+            cx.notify();
+        })
+    });
+    assert_eq!(status(cx), Failure::Authentication.message());
+    account.access.key = "changed".into();
+    settings.save_account(account).unwrap();
+    cx.update(|cx| {
+        second.update(cx, |s, cx| {
+            s.install_settings(Settings::try_from(&settings).unwrap());
+            s.connection_issue(key, Issue::InvalidCredentials);
+            cx.notify();
+        })
+    });
+    assert_eq!(status(cx), "连接尚未验证");
+    assert!(matches!(jobs.try_iter().last(), Some(Job::SaveChecks(s)) if s.0.is_empty()));
+}
+
+#[gpui_kit::test]
+async fn capability_tags_are_informational_and_one_working_model_is_enough(
+    cx: &mut TestAppContext,
+) {
+    use crate::connection_check::Failure;
+    use voicex_core::settings::services::{VOLC_ARK, VOLC_TTS};
+    let mut s = AppSettings {
+        volc_tts_api_key: "speech".into(),
+        llm_volcengine_api_key: "ark".into(),
+        llm_qwen_api_key: "bailian".into(),
+        ..Default::default()
+    };
+    s.import_services();
+    let id = &s.services.bindings["llm:qwen"];
+    let (handle, shell, rx) = mount(cx, Page::Services, &s);
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        for slot in [VOLC_ARK, VOLC_TTS, "llm:qwen"] {
+            let account = &s.services.bindings[slot];
+            for kind in ["ASR", "TTS", "LLM"] {
+                assert!(w.try_find(format!("models-{account}-{kind}")).is_none());
+            }
+            assert_eq!(
+                w.find(format!("verify-{account}")).label(),
+                Some("验证连接")
+            );
+        }
+        assert!(rx.is_empty());
+        w.click(format!("verify-{id}"), cx);
+    })
+    .unwrap();
+    let Event::Inputs(Action::CheckConnection(req)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(&req.scope.0, id);
+    cx.update(|cx| {
+        shell.update(cx, |view, cx| {
+            view.services
+                .checks
+                .tested(&req.scope, voicex_core::settings::services::Capability::Asr);
+            cx.notify();
+        })
+    });
+    let _ = req.reply.send(Err(Failure::Permission));
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(
+            w.find(format!("check-status-{id}")).label(),
+            Some("验证通过")
+        );
+    })
+    .unwrap();
+    assert!(rx.is_empty());
+}
+
+#[gpui_kit::test]
+async fn connection_footer_keeps_the_draft_and_checks_only_after_save_succeeds(
+    cx: &mut TestAppContext,
+) {
+    let mut s = AppSettings {
+        llm_volcengine_api_key: "fixture".into(),
+        ..Default::default()
+    };
+    s.import_services();
+    let (handle, shell, rx) = mount(cx, Page::Services, &s);
+    click(cx, handle, "account-0");
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        let delete = w.find("delete-account").bounds();
+        let cancel = w.find("cancel-account").bounds();
+        let save = w.find("save-account").bounds();
+        assert_eq!(delete.center().y, save.center().y);
+        assert_eq!(cancel.center().y, save.center().y);
+        assert!(cancel.left() - delete.right() > save.left() - cancel.right());
+        assert!(w.try_find("clear-account").is_none());
+        w.click("account-name", cx);
+        w.press("secondary-a", cx);
+        w.input("work", cx);
+    })
+    .unwrap();
+    click(cx, handle, "delete-account");
+    click(cx, handle, "cancel-account");
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("save-options").is_none());
+        assert!(w.try_find("credential-help").is_some());
+        assert!(rx.is_empty());
+        w.click("save-account", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let Event::Inputs(Action::Save(Edit::Account(draft))) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(draft.name, "work");
+    assert!(rx.is_empty());
+    let id = draft.id.clone();
+    Edit::Account(draft).apply(&mut s).unwrap();
+    cx.update(|cx| {
+        shell.update(cx, |view, cx| {
+            view.services_saved();
+            view.install_settings(Settings::try_from(&s).unwrap());
+            view.refresh_saved_connection(cx);
+            cx.notify();
+        });
+    });
+    let Event::Inputs(Action::CheckConnection(request)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(request.scope.0, id);
+    assert!(rx.is_empty());
+    let status = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            w.find(format!("check-status-{id}"))
+                .label()
+                .unwrap()
+                .to_owned()
+        })
+        .unwrap()
+    };
+    assert_eq!(status(cx), "验证中…");
+    use crate::connection_check::Failure;
+    request.reply.send(Err(Failure::Authentication)).unwrap();
+    assert_eq!(status(cx), Failure::Authentication.message());
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.click(format!("verify-{id}"), cx)
+    })
+    .unwrap();
+    let Event::Inputs(Action::CheckConnection(retry)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    retry.reply.send(Ok(())).unwrap();
+    assert_eq!(status(cx), "验证通过");
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.click(format!("verify-{id}"), cx)
+    })
+    .unwrap();
+    let Event::Inputs(Action::CheckConnection(old)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    let mut rotated = s.services.get(&id).unwrap().clone();
+    rotated.access.key = "another-key".into();
+    s.save_account(rotated).unwrap();
+    cx.update(|cx| {
+        shell.update(cx, |view, cx| {
+            view.install_settings(Settings::try_from(&s).unwrap());
+            cx.notify();
+        })
+    });
+    assert!(rx.is_empty());
+    let _ = old.reply.send(Err(Failure::Authentication));
+    assert_eq!(status(cx), "连接尚未验证");
+}
+
+#[gpui_kit::test]
+async fn openai_region_picker_never_reuses_a_saved_key_for_a_new_target(cx: &mut TestAppContext) {
+    let mut s = AppSettings {
+        llm_openai_api_key: "existing".into(),
+        ..Default::default()
+    };
+    s.import_services();
+    let (handle, _, rx) = mount(cx, Page::Services, &s);
+    click(cx, handle, "account-0");
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("account-address").is_none());
+        assert_eq!(w.find("connection-region").label(), Some("默认"));
+        w.click("connection-region", cx);
+        w.press("down", cx);
+        w.press("enter", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("connection-region").label(), Some("US"));
+        w.click("save-account", cx);
+    })
+    .unwrap();
+    assert!(rx.is_empty());
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("account-key-input", cx);
+        w.input("regional", cx);
+    })
+    .unwrap();
+    click(cx, handle, "save-account");
+    click(cx, handle, "save-account");
+    let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    edit.apply(&mut s).unwrap();
+    assert_eq!(s.llm_openai_api_key, "regional");
+    assert_eq!(s.llm_openai_base_url, "https://us.api.openai.com/v1");
+}
+
+#[gpui_kit::test]
+async fn saved_bailian_can_change_workspace_and_region_in_place(cx: &mut TestAppContext) {
+    use crate::asr::Region;
+    let mut s = AppSettings {
+        asr_provider_type: "qwen".into(),
+        qwen_asr_api_key: "first".into(),
+        qwen_asr_workspace_id: "old-space".into(),
+        qwen_asr_ws_url: Region::Beijing.inference_url(),
+        qwen_asr_vocabulary_id: "private".into(),
+        funasr_api_key: "first".into(),
+        llm_qwen_api_key: "first".into(),
+        aliyun_tts_api_key: "first".into(),
+        ..Default::default()
+    };
+    s.import_services();
+    let id = s.services.bindings["asr:qwen"].clone();
+    for change_region in [false, true] {
+        let (handle, _, rx) = mount(cx, Page::Services, &s);
+        cx.simulate_window_resize(handle.into(), size(px(940.), px(1220.)));
+        click(cx, handle, "account-0");
+        cx.update_window(handle.into(), |_, w, cx| {
+            w.render_frame(cx);
+            if change_region {
+                w.click("connection-region", cx);
+                w.press("down", cx);
+                w.press("enter", cx);
+                w.render_frame(cx);
+                w.click("account-key-input", cx);
+                w.input("second", cx);
+            }
+            w.click("account-project", cx);
+            w.press("secondary-a", cx);
+            w.input(
+                if change_region {
+                    "sg-space"
+                } else {
+                    "new-space"
+                },
+                cx,
+            );
+        })
+        .unwrap();
+        click(cx, handle, "save-account");
+        assert!(rx.is_empty());
+        click(cx, handle, "save-account");
+        let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        edit.apply(&mut s).unwrap();
+        s.import_services();
+        assert_eq!(s.services.accounts.len(), 1);
+        for slot in ["asr:qwen", "asr:funasr", "llm:qwen"] {
+            assert_eq!(s.services.bindings[slot], id);
+            assert_eq!(
+                s.access(slot).key,
+                if change_region { "second" } else { "first" }
+            );
+        }
+        assert!(s.qwen_asr_vocabulary_id.is_empty());
+        if !change_region {
+            assert_eq!(s.qwen_asr_workspace_id, "new-space");
+            assert_eq!(s.aliyun_tts_api_key, "first");
+        }
+    }
+    assert_eq!(s.qwen_asr_workspace_id, "sg-space");
+    assert_eq!(s.qwen_asr_ws_url, Region::Singapore.inference_url());
+    assert!(s.llm_qwen_base_url.contains("dashscope-intl."));
+    assert!(s.services.bound("tts:aliyun").is_none());
+    assert!(s.aliyun_tts_api_key.is_empty());
+}
+
+#[gpui_kit::test]
+async fn connection_shortcut_targets_the_selected_account_or_a_new_one(cx: &mut TestAppContext) {
+    let mut settings = AppSettings {
+        llm_provider_type: "openai".into(),
+        llm_openai_api_key: "first".into(),
+        ..Default::default()
+    };
+    settings.import_services();
+    let mut other = voicex_core::settings::services::Account::new("llm:openai");
+    other.access.key = "second".into();
+    settings.save_account(other).unwrap();
+    let (handle, _, rx) = mount(cx, Page::Services, &settings);
+    let shortcut = |cx: &mut TestAppContext, index: usize| {
+        open_default_model(cx, handle);
+        click(cx, handle, "llm-provider");
+        click_menu_row(cx, handle, "popup-menu", index);
+    };
+    click(cx, handle, "account-1");
+    shortcut(cx, 3);
+    click(cx, handle, "save-account");
+    let saved = std::iter::from_fn(|| rx.try_recv().ok()).find_map(|event| match event {
+        Event::Inputs(Action::Save(Edit::Account(a))) => Some(a.id),
+        _ => None,
+    });
+    assert_eq!(
+        saved.as_deref(),
+        Some(settings.default_model().account.as_str())
+    );
+
+    shortcut(cx, 2);
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("account-type").is_some());
+        assert!(w.try_find("delete-account").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn connection_shortcut_protects_unsaved_changes(cx: &mut TestAppContext) {
+    let mut settings = fixture();
+    settings.import_services();
+    let (handle, _, rx) = mount(cx, Page::Services, &settings);
+    click(cx, handle, "account-0");
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.click("account-name", cx);
+        w.press("secondary-a", cx);
+        w.input("Draft", cx);
+    })
+    .unwrap();
+    open_default_model(cx, handle);
+    for button in ["cancel", "ok"] {
+        click(cx, handle, "llm-provider");
+        click_menu_row(cx, handle, "popup-menu", 1usize);
+        click(cx, handle, button);
+    }
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("account-type").is_some());
+    })
+    .unwrap();
+    assert!(
+        !std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|e| matches!(e, Event::Inputs(Action::Save(_))))
+    );
+}
+
+#[gpui_kit::test]
+async fn connection_required_before_editing_default_model(cx: &mut TestAppContext) {
+    let mut settings = AppSettings::default();
+    settings.import_services();
+    let (handle, shell, rx) = mount(cx, Page::Services, &settings);
+    open_default_model(cx, handle);
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        let draft = |cx: &gpui::App| shell.read(cx).models.default.as_ref().unwrap().change(cx);
+        let mut edit = draft(cx);
+        let before = edit.config.model_name.clone();
+        edit.config.model_name = "unsaved-model".into();
+        assert!(edit.apply_default(&mut settings).is_err());
+        w.click("llm-model", cx);
+        w.press("secondary-a", cx);
+        w.input("unsaved-model", cx);
+        w.press("enter", cx);
+        assert_eq!(draft(cx).config.model_name, before);
+        for id in ["llm-effort", "refresh-models", "probe-model"] {
+            assert_eq!(w.find(id).disabled(), Some(true), "{id}");
+        }
+        w.click("manage-connection", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("account-type").is_some());
+    })
+    .unwrap();
+    assert!(rx.is_empty());
+}
+
+#[gpui_kit::test]
+async fn connection_shortcut_lists_each_shared_provider_once(cx: &mut TestAppContext) {
+    for (page, provider, label) in [
+        (Page::Recognition, "openai", "OpenAI"),
+        (Page::Recognition, "gemini", "Google Gemini"),
+        (Page::Reading, "mimo", "MiMo"),
+    ] {
+        let mut settings = AppSettings::default();
+        if page == Page::Reading {
+            settings.tts_provider_type = provider.into();
+        } else {
+            settings.asr_provider_type = provider.into();
+        }
+        settings.import_services();
+        let (handle, shell, _rx) = mount(cx, page, &settings);
+        click(cx, handle, "manage-connection");
+        cx.update_window(handle.into(), |_, w, cx| {
+            change_tab(&shell, Page::Services, w, cx);
+            assert_eq!(w.find("account-type").label(), Some(label));
+            w.click("account-type", cx);
+            w.render_frame(cx);
+            let menu = w.within("popup-menu");
+            let matches = (0usize..)
+                .map_while(|i| menu.try_find(i))
+                .filter(|row| row.label() == Some(label))
+                .count();
+            assert_eq!(matches, 1, "{label}");
+        })
+        .unwrap();
+    }
 }

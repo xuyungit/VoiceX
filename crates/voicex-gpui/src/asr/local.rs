@@ -224,7 +224,7 @@ mod tests {
             change: asr::Change::Provider(profile),
             reply,
         }
-        .start(Some(&settings));
+        .start(Some(&settings), None);
         let probe = rx.await.unwrap().unwrap();
         assert!(!probe.trim().is_empty());
         let pcm = crate::ogg_decoder::decode_ogg_opus(
@@ -328,7 +328,7 @@ mod tests {
             change: asr::Change::Provider(profile),
             reply: tx,
         }
-        .start(Some(&settings));
+        .start(Some(&settings), None);
         let probe = rx.await.unwrap().unwrap();
         assert!(!probe.trim().is_empty());
         let pcm = crate::ogg_decoder::decode_ogg_opus(
@@ -490,7 +490,7 @@ mod tests {
             change: asr::Change::Provider(profile.clone()),
             reply: tx,
         }
-        .start(Some(&settings));
+        .start(Some(&settings), None);
         let sample = rx.await.unwrap().unwrap();
         assert!(!sample.trim().is_empty());
 
@@ -547,7 +547,7 @@ mod tests {
             },
             reply,
         }
-        .start(Some(&db));
+        .start(Some(&db), async_channel::unbounded().0);
         let retry = rx.await.unwrap();
         asr::transcribe_local_client::shutdown_before_exit();
         let result = retry.unwrap();

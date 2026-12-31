@@ -19,6 +19,7 @@ pub(crate) fn display_error(provider: AsrProviderType, reason: &str) -> String {
 }
 // Keep the shared classifier and expose only the safe failure category.
 pub(crate) fn failure_text(failure: AsrFailure) -> String {
+    crate::connection_check::asr_failure(&failure);
     if failure.provider == AsrProviderType::QwenMlx {
         return if !qwen_mlx::ready() {
             tr(qwen_mlx::UNAVAILABLE).into()
@@ -331,9 +332,12 @@ impl Route {
                 Err(tr("无法读取识别配置").into())
             }
             Route::Volcengine(_) => {
+                let single = s.services.volc_asr_uses_api_key();
                 if !custom_endpoint(&s.asr_ws_url)
-                    || [&s.asr_app_key, &s.asr_access_key, &s.asr_resource_id]
-                        .iter()
+                    || (single && !voicex_core::settings::services::volc_official(&s.asr_ws_url))
+                    || [&s.asr_access_key, &s.asr_resource_id]
+                        .into_iter()
+                        .chain((!single).then_some(&s.asr_app_key))
                         .any(|v| {
                             v.trim().is_empty() || !v.trim().bytes().all(|b| b.is_ascii_graphic())
                         })
@@ -424,6 +428,7 @@ pub struct Preferences {
     pub workspace: String,
     pub route: Route,
     pub volc: volcengine::Options,
+    #[cfg(test)]
     pub has_key: bool,
     pub region: Region,
     pub language: String,
@@ -519,6 +524,7 @@ impl From<&AppSettings> for Preferences {
             workspace: s.qwen_asr_workspace_id.clone(),
             route,
             volc,
+            #[cfg(test)]
             has_key,
             region,
             language: s.qwen_asr_language.clone(),
@@ -542,7 +548,7 @@ pub struct Qwen {
     pub language: String,
     pub key: String,
 }
-fn custom_endpoint(raw: &str) -> bool {
+pub(crate) fn custom_endpoint(raw: &str) -> bool {
     reqwest::Url::parse(raw).is_ok_and(|u| {
         u.scheme() == "wss"
             && u.host().is_some()
@@ -573,13 +579,6 @@ impl Qwen {
             self.region.url().into()
         }
     }
-    pub fn embedded(&self) -> bool {
-        self.region == Region::Custom
-            && reqwest::Url::parse(&self.endpoint()).ok().is_some_and(|u| {
-                u.host_str()
-                    .is_some_and(|h| h.ends_with(".maas.aliyuncs.com"))
-            })
-    }
     pub fn validate_endpoints(&self) -> Result<(), String> {
         let base = self.endpoint();
         if self.region == Region::Custom && !custom_endpoint(&base) {
@@ -606,6 +605,78 @@ impl Qwen {
         Ok(())
     }
 }
+/// Both adapters have their own parameter sets. Crossing the protocol
+/// boundary changes only the selected model and this ASR binding.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BailianChoice {
+    Mode(Mode),
+    Qwen(String),
+    Batch(String),
+    Fun(String),
+}
+pub fn select_bailian(
+    s: &mut AppSettings,
+    id: &str,
+    choice: Option<&BailianChoice>,
+) -> Result<(), String> {
+    use voicex_core::settings::services::BAILIAN;
+    if !s
+        .services
+        .get(id)
+        .is_some_and(|a| a.slot == BAILIAN && a.complete())
+    {
+        return Err(tr("所选服务不可用").into());
+    }
+    if let Some(BailianChoice::Fun(model)) = choice {
+        s.bind("asr:funasr", id)?;
+        models::validate_model("funasr", model, "realtime")
+            .map_err(|_| tr("请选择千问实时识别模型"))?;
+        s.funasr_model = model.clone();
+        s.asr_provider_type = "funasr".into();
+        return Preferences::from(&*s).config_error.map_or(Ok(()), Err);
+    }
+    s.bind("asr:qwen", id)?;
+    let p = Preferences::from(&*s);
+    let mut q = Qwen {
+        key: String::new(),
+        options: p.options,
+        mode: p.mode,
+        region: p.region,
+        workspace: p.workspace,
+        batch_model: p.batch_model,
+        language: p.language,
+    };
+    match choice {
+        Some(BailianChoice::Mode(mode)) => q.mode = *mode,
+        Some(BailianChoice::Batch(model)) => q.batch_model = model.clone(),
+        Some(BailianChoice::Qwen(model)) => {
+            if s.asr_provider_type == "funasr" {
+                q.mode = Mode::Realtime
+            }
+            q.options.model = model.clone();
+        }
+        Some(BailianChoice::Fun(_)) => unreachable!(),
+        None => (),
+    }
+    // New official Key-only connections can use the older direct endpoint.
+    // Do not rewrite inactive models, or silently substitute a user-selected ID.
+    if q.workspace.is_empty() && matches!(choice, None | Some(BailianChoice::Mode(_))) {
+        if q.audio_realtime() {
+            q.options.model = realtime_models()
+                .find(|id| !inference(id))
+                .ok_or(tr("需业务空间 ID"))?
+                .into();
+        }
+        if q.audio_batch() {
+            q.batch_model = batch_models()
+                .find(|id| !needs_workspace(id))
+                .ok_or(tr("需业务空间 ID"))?
+                .into();
+        }
+    }
+    select(s, Some(q))
+}
+
 pub fn select(s: &mut AppSettings, change: Option<Qwen>) -> Result<(), String> {
     let Some(change) = change else {
         s.asr_provider_type = "transcribe-local".into();
@@ -848,7 +919,9 @@ impl Connection {
             return;
         }
         let config = Realtime::new(s, db);
-        runtime::spawn(self.run(bus, config));
+        runtime::spawn(
+            crate::connection_check::AsrCall::new(s, Some(&bus)).run(self.run(bus.clone(), config)),
+        );
     }
 
     async fn run(self, bus: Bus, config: Realtime) {
@@ -1177,5 +1250,40 @@ fn final_result_and_microphone_release_can_arrive_in_either_order() {
         let (ms, _, text, _) = live.completed().unwrap();
         assert_eq!((ms, text.as_str()), (123, "hello"));
         assert!(live.completed().is_none());
+    }
+}
+
+#[cfg(test)]
+mod bailian_tests {
+    use super::*;
+    #[test]
+    fn key_only_account_has_a_usable_direct_model_then_can_add_workspace() {
+        let mut s = AppSettings {
+            llm_qwen_api_key: "llm-key".into(),
+            ..Default::default()
+        };
+        s.import_services();
+        let id = s.services.bindings["llm:qwen"].clone();
+        select_bailian(&mut s, &id, None).unwrap();
+        assert!(!inference(&s.qwen_asr_model));
+        select_bailian(&mut s, &id, Some(&BailianChoice::Mode(Mode::Refine))).unwrap();
+        assert!(!needs_workspace(&s.qwen_asr_batch_model));
+        let mut edit = s.services.public().get(&id).unwrap().clone();
+        edit.access.project = "my-space".into();
+        s.save_account(edit).unwrap();
+        select_bailian(
+            &mut s,
+            &id,
+            Some(&BailianChoice::Qwen(
+                "qwen-audio-3.1-asr-flash-message".into(),
+            )),
+        )
+        .unwrap();
+        s.import_services();
+        assert_eq!(s.services.accounts.len(), 1);
+        assert_eq!(s.qwen_asr_workspace_id, "my-space");
+        assert_eq!(s.llm_qwen_api_key, "llm-key");
+        assert_eq!(s.qwen_asr_api_key, "llm-key");
+        assert!(s.aliyun_tts_api_key.is_empty());
     }
 }

@@ -233,25 +233,6 @@ impl Engine {
     pub fn managed_streaming(self) -> bool {
         matches!(self, Self::XAsr | Self::QwenMlx)
     }
-    pub fn clear_key(self, s: &mut AppSettings, id: &str) -> Result<(), String> {
-        let field = self
-            .fields()
-            .iter()
-            .find(|f| f.id == id && f.kind == Kind::Secret)
-            .ok_or_else(|| tr("无法读取识别配置").to_owned())?;
-        (field.write)(s, "")
-    }
-
-    pub fn saved_key(self, s: &AppSettings, id: &str) -> Option<String> {
-        if self == Self::DeepSeek {
-            crate::polish::validate_deepseek_speech(s).ok()?;
-        }
-        self.fields()
-            .iter()
-            .find(|f| f.id == id && f.kind == Kind::Secret)
-            .map(|f| (f.read)(s))
-    }
-
     pub fn dictionary_hint(self) -> &'static str {
         if self == Self::QwenMlx {
             return tr(
@@ -614,7 +595,7 @@ impl Engine {
 pub struct Profile {
     pub engine: Engine,
     pub values: BTreeMap<&'static str, String>,
-    pub saved: Vec<&'static str>,
+
     pub dictionary: Option<bool>,
 }
 fn numeric_choices<T: std::fmt::Display + PartialEq>(
@@ -664,23 +645,17 @@ pub(super) fn validate_x_asr(s: &AppSettings) -> Result<(), String> {
 impl Profile {
     pub fn read(engine: Engine, s: &AppSettings) -> Self {
         let mut values = BTreeMap::new();
-        let mut saved = Vec::new();
-        for field in engine.fields() {
-            if field.kind == Kind::Secret {
-                if engine
-                    .saved_key(s, field.id)
-                    .is_some_and(|v| !v.trim().is_empty())
-                {
-                    saved.push(field.id);
-                }
-            } else {
-                values.insert(field.id, (field.read)(s));
-            }
+        for field in engine
+            .fields()
+            .iter()
+            .filter(|field| field.kind != Kind::Secret)
+        {
+            values.insert(field.id, (field.read)(s));
         }
         Self {
             engine,
             values,
-            saved,
+
             dictionary: super::config::dictionary_preference(s, engine.id()),
         }
     }
@@ -882,7 +857,7 @@ pub(crate) fn validate_shared_key(s: &AppSettings) -> Result<(), String> {
     Ok(())
 }
 
-fn valid_address(engine: Engine, value: &str) -> bool {
+pub(crate) fn valid_address(engine: Engine, value: &str) -> bool {
     reqwest::Url::parse(value).is_ok_and(|u| {
         let scheme = if engine == Engine::Fun {
             u.scheme() == "wss"
@@ -992,7 +967,7 @@ mod tests {
             .unwrap();
         settings.llm_deepseek_base_url = "https://proxy.example.invalid/v1".into();
         assert!(validate_shared_key(&settings).is_err());
-        assert!(Profile::read(Engine::DeepSeek, &settings).saved.is_empty());
+        assert!(settings.speech_key("asr:deepseek").is_empty());
         assert!(
             configured(Engine::DeepSeek, &settings)
                 .apply(&mut settings)
@@ -1017,7 +992,7 @@ mod tests {
             for f in e.fields() {
                 if f.kind == Kind::Secret {
                     assert!(!profile.values.contains_key(f.id));
-                    assert!(profile.saved.contains(&f.id));
+                    assert!(!(f.read)(&saved).is_empty());
                 }
             }
             profile.apply(&mut settings).unwrap();
