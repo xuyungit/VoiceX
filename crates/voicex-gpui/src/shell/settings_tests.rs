@@ -217,6 +217,51 @@ async fn adding_a_second_account_keeps_disabled_llm_and_the_previous_default(
 }
 
 #[gpui_kit::test]
+async fn assemblyai_reading_language_and_connection_are_independent_of_dictation(
+    cx: &mut TestAppContext,
+) {
+    use voicex_core::settings::services::Account;
+    let mut s = AppSettings {
+        tts_provider_type: "assemblyai".into(),
+        asr_provider_type: "assemblyai".into(),
+        assemblyai_api_key: "shared-fixture".into(),
+        ..Default::default()
+    };
+    s.import_services();
+    assert_eq!(s.assemblyai_model, "dictation");
+    assert_eq!(
+        s.services.bindings["asr:assemblyai"],
+        s.services.bindings["tts:assemblyai"]
+    );
+    let (handle, _, rx) = mount(cx, Page::Reading, &s);
+    cx.simulate_window_resize(handle.into(), size(px(940.), px(1800.)));
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("assemblyai-language", cx);
+        w.press("down", cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    edit.apply(&mut s).unwrap();
+    assert_eq!(s.assemblyai_tts_language, "chinese");
+    let mut other = Account::new("asr:assemblyai");
+    other.access.key = "reading-fixture".into();
+    other.access.resource = "eu".into();
+    let id = other.id.clone();
+    s.save_account(other).unwrap();
+    s.bind("tts:assemblyai", &id).unwrap();
+    let mut saved = s.packed_settings();
+    assert!(saved.assemblyai_api_key.is_empty());
+    saved.hydrate_services().unwrap();
+    assert_eq!(saved.speech_key("tts:assemblyai"), "reading-fixture");
+    assert_eq!(saved.assemblyai_api_key, "shared-fixture");
+    assert_eq!(saved.assemblyai_region, "us");
+}
+
+#[gpui_kit::test]
 async fn reading_setup_keeps_edge_until_azure_credentials_are_saved(cx: &mut TestAppContext) {
     use crate::reading::Engine;
     let mut settings = AppSettings {
@@ -955,6 +1000,36 @@ async fn resizing_closes_open_choices_without_saving(cx: &mut TestAppContext) {
         cx.run_until_parked();
         assert!(rx.is_empty(), "{trigger}");
     }
+}
+
+#[gpui_kit::test]
+async fn assemblyai_model_switch_hides_the_dictation_preview_option(cx: &mut TestAppContext) {
+    let mut s = AppSettings {
+        asr_provider_type: "assemblyai".into(),
+        assemblyai_api_key: "fixture".into(),
+        ..Default::default()
+    };
+    assert!(!s.assemblyai_preview);
+    let (handle, _, rx) = mount(cx, Page::Recognition, &s);
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("assemblyai_model").label(), Some("Dictation"));
+        assert!(w.try_find("assemblyai_preview").is_some());
+        w.click("assemblyai_model", cx);
+        w.press("down", cx);
+        w.press("enter", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("assemblyai_preview").is_none());
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let Event::Inputs(Action::SaveForm(Edit::Asr(crate::asr::Change::Provider(profile)), ..)) =
+        rx.try_recv().unwrap()
+    else {
+        panic!("expected a model change")
+    };
+    profile.apply(&mut s).unwrap();
+    assert_eq!(s.assemblyai_model, "assemblyai-stt-3-7-realtime");
 }
 
 #[gpui_kit::test]
@@ -2947,6 +3022,8 @@ async fn connection_shortcut_lists_each_shared_provider_once(cx: &mut TestAppCon
     for (page, provider, label) in [
         (Page::Recognition, "openai", "OpenAI"),
         (Page::Recognition, "gemini", "Google Gemini"),
+        (Page::Reading, "assemblyai", "AssemblyAI"),
+        (Page::Recognition, "assemblyai", "AssemblyAI"),
         (Page::Reading, "mimo", "MiMo"),
     ] {
         let mut settings = AppSettings::default();

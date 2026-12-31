@@ -197,6 +197,12 @@ pub struct AsrConfig {
     pub elevenlabs_language: String,
     pub elevenlabs_enable_keyterms: bool,
 
+    pub assemblyai_api_key: String,
+    pub assemblyai_region: String,
+    pub assemblyai_model: String,
+    pub assemblyai_language: String,
+    pub assemblyai_preview: bool,
+
     // Soniox real-time ASR settings
     pub soniox_api_key: String,
     pub soniox_model: String,
@@ -338,6 +344,11 @@ impl Default for AsrConfig {
             elevenlabs_batch_model: crate::asr::models::default_model("elevenlabsBatch"),
             elevenlabs_language: String::new(),
             elevenlabs_enable_keyterms: true,
+            assemblyai_api_key: String::new(),
+            assemblyai_region: "us".into(),
+            assemblyai_model: super::models::default_model("assemblyai"),
+            assemblyai_language: String::new(),
+            assemblyai_preview: false,
             soniox_api_key: String::new(),
             soniox_model: crate::asr::models::default_model("soniox"),
             soniox_language: String::new(),
@@ -461,6 +472,7 @@ impl AsrProviderType {
             "cohere" => AsrProviderType::Cohere,
             "openai" => AsrProviderType::OpenAI,
             "elevenlabs" => AsrProviderType::ElevenLabs,
+            "assemblyai" => AsrProviderType::AssemblyAi,
             "soniox" => AsrProviderType::Soniox,
             "stepaudio" => AsrProviderType::StepAudio,
             "mimo" => AsrProviderType::Mimo,
@@ -554,6 +566,11 @@ impl From<&crate::asr::AppSettings> for AsrConfig {
             elevenlabs_batch_model: settings.elevenlabs_batch_model.clone(),
             elevenlabs_language: settings.elevenlabs_language.clone(),
             elevenlabs_enable_keyterms: use_dictionary,
+            assemblyai_api_key: settings.assemblyai_api_key.clone(),
+            assemblyai_region: settings.assemblyai_region.clone(),
+            assemblyai_model: settings.assemblyai_model.clone(),
+            assemblyai_language: settings.assemblyai_language.clone(),
+            assemblyai_preview: settings.assemblyai_preview,
             soniox_api_key: settings.soniox_api_key.clone(),
             soniox_model: settings.soniox_model.clone(),
             soniox_language: settings.soniox_language.clone(),
@@ -714,6 +731,7 @@ impl AsrConfig {
             },
             AsrProviderType::XAsr
             | AsrProviderType::QwenMlx
+            | AsrProviderType::AssemblyAi
             | AsrProviderType::Soniox
             | AsrProviderType::Baidu
             | AsrProviderType::Tencent => AsrProviderCapabilities {
@@ -806,6 +824,7 @@ impl AsrConfig {
             AsrProviderType::ElevenLabs => AsrPipelineMode::Realtime,
             AsrProviderType::XAsr
             | AsrProviderType::QwenMlx
+            | AsrProviderType::AssemblyAi
             | AsrProviderType::Soniox
             | AsrProviderType::Baidu
             | AsrProviderType::Tencent => AsrPipelineMode::Realtime,
@@ -827,6 +846,9 @@ impl AsrConfig {
         match (self.provider_type, self.pipeline_mode()) {
             (AsrProviderType::Qwen, AsrPipelineMode::Batch)
             | (AsrProviderType::Qwen, AsrPipelineMode::RealtimeWithFinalPass) => Some(5),
+            (AsrProviderType::AssemblyAi, _) => {
+                super::models::max_recording_minutes("assemblyai", &self.assemblyai_model)
+            }
             (AsrProviderType::StepAudio, AsrPipelineMode::Batch) => Some(30),
             (AsrProviderType::DeepSeek, AsrPipelineMode::Batch) => Some(2),
             (AsrProviderType::GeminiLive, _) => {
@@ -844,7 +866,7 @@ impl AsrConfig {
         let seconds = u64::from(minutes) * 60;
         if matches!(
             self.provider_type,
-            AsrProviderType::DeepSeek | AsrProviderType::Tencent
+            AsrProviderType::DeepSeek | AsrProviderType::Tencent | AsrProviderType::AssemblyAi
         ) && self.max_recording_minutes_limit() == Some(minutes)
         {
             seconds.saturating_sub(2 + elapsed).max(1)
@@ -1060,6 +1082,7 @@ impl AsrConfig {
                     );
                 }
             }
+            AssemblyAi => require("assemblyai_api_key", "API Key", &self.assemblyai_api_key),
             Soniox => {
                 require("soniox_api_key", "API Key", &self.soniox_api_key);
             }

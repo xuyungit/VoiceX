@@ -92,6 +92,7 @@ fn provider(slot: &str) -> &'static str {
         "mimo" => "MiMo",
         "azure" => "Azure Speech",
         "cohere" => "Cohere",
+        "assemblyai" => "AssemblyAI",
         "soniox" => "Soniox",
         "elevenlabs" => "ElevenLabs",
         "baidu" => tr("百度"),
@@ -203,6 +204,7 @@ fn credential_url(a: &Account) -> Option<&'static str> {
             "stepaudio" => "https://platform.stepfun.com/interface-key",
             "cohere" => "https://dashboard.cohere.com/api-keys",
             "elevenlabs" => "https://elevenlabs.io/app/developers/api-keys",
+            "assemblyai" => "https://www.assemblyai.com/dashboard/api-keys",
             "soniox" => "https://console.soniox.com/",
             "baidu" => "https://console.bce.baidu.com/ai/#/ai/speech/overview/index",
             "tencent" => "https://console.cloud.tencent.com/cam/capi",
@@ -367,7 +369,10 @@ impl Editor {
                 if e.saved
                     && ((*field == e.target && e.account.slot != BAILIAN)
                         || (*field == e.resource
-                            && matches!(e.account.slot.as_str(), "tts:azure" | "asr:google")))
+                            && matches!(
+                                e.account.slot.as_str(),
+                                "tts:azure" | "asr:google" | "asr:assemblyai"
+                            )))
                 {
                     let original = !e.draft(cx).destination_changed(&e.account);
                     e.key.reset(original && e.account.has_key, w, cx);
@@ -548,9 +553,8 @@ impl Shell {
             }
             None => Account::new(match slot.unwrap_or("llm:openai") {
                 key if BAILIAN_ROUTES.contains(&key) => BAILIAN,
-                "asr:deepseek" | "tts:deepseek" => "llm:deepseek",
                 x if x.starts_with("custom:") => "custom",
-                x => x,
+                x => voicex_core::settings::services::speech_source(x),
             }),
         };
         let saved = account.is_some();
@@ -866,6 +870,24 @@ impl Shell {
                         if let Some(e) = &s.services.editor {
                             e.resource.update(cx, |r, cx| r.set_value(v, w, cx));
                         }
+                    },
+                    cx,
+                )));
+            } else if slot == "asr:assemblyai" {
+                body = body.child(line().child(tr("服务地域")).child(picker(
+                    "assemblyai-region".into(),
+                    inputs::FIELD_WIDTH,
+                    locked,
+                    ["us", "eu"].map(|r| (r.to_uppercase(), r.to_owned())),
+                    e.resource.read(cx).value().to_string(),
+                    |s, v, w, cx| {
+                        let e = s.services.editor.as_ref().unwrap();
+                        if e.resource.read(cx).value().as_str() == v {
+                            return;
+                        }
+                        let original = e.saved && v == e.account.access.resource;
+                        e.resource.update(cx, |r, cx| r.set_value(v, w, cx));
+                        e.key.reset(original && e.account.has_key, w, cx);
                     },
                     cx,
                 )));

@@ -417,7 +417,16 @@ async fn cloud_reading() {
     ]
     .into_iter()
     .chain(aliyun::models().map(|id| (id, Speech::Aliyun)))
-    .chain([Speech::Mimo, Speech::DeepSeek, Speech::Azure, Speech::Edge].map(|e| (e.id(), e)));
+    .chain(
+        [
+            Speech::AssemblyAi,
+            Speech::Mimo,
+            Speech::DeepSeek,
+            Speech::Azure,
+            Speech::Edge,
+        ]
+        .map(|e| (e.id(), e)),
+    );
     for (label, engine) in cases {
         if !selected(label) {
             continue;
@@ -442,7 +451,7 @@ async fn cloud_reading() {
         let start = Instant::now();
         attempted += 1;
         let result = tokio::time::timeout(Duration::from_secs(35), async {
-            if matches!(engine, Speech::DeepSeek | Speech::Mimo) {
+            if matches!(engine, Speech::DeepSeek | Speech::Mimo | Speech::AssemblyAi) {
                 return tts::probe_pcm(&s, &request, &token).await;
             }
             let mut audio = Vec::new();

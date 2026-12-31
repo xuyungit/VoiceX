@@ -110,6 +110,7 @@ routes! {
     "asr:stepaudio"=>stepaudio_api_key,target:stepaudio_base_url;
     "asr:cohere"=>cohere_api_key;
     "asr:elevenlabs"=>elevenlabs_api_key;
+    "asr:assemblyai"=>assemblyai_api_key,resource:assemblyai_region;
     "asr:soniox"=>soniox_api_key;
     "asr:baidu"=>baidu_api_key;
     "llm:volcengine"=>llm_volcengine_api_key,target:llm_volcengine_base_url;
@@ -124,7 +125,24 @@ routes! {
     "tts:mimo"=>mimo_tts_api_key;
 }
 static DEFAULTS: std::sync::LazyLock<AppSettings> = std::sync::LazyLock::new(AppSettings::default);
-const SHARED: &[&str] = &["asr:deepseek", "tts:deepseek"];
+const SHARED: &[&str] = &["asr:deepseek", "tts:deepseek", "tts:assemblyai"];
+
+pub fn speech_source(slot: &str) -> &str {
+    match slot {
+        "tts:assemblyai" => "asr:assemblyai",
+        "asr:deepseek" | "tts:deepseek" => "llm:deepseek",
+        other => other,
+    }
+}
+
+pub fn assembly_region(region: &str) -> Option<&'static str> {
+    match region {
+        "us" => Some("us"),
+        "eu" => Some("eu"),
+        _ => None,
+    }
+}
+
 pub fn defaults(slot: &str) -> Access {
     DEFAULTS.access(if slot == BAILIAN { "asr:qwen" } else { slot })
 }
@@ -173,6 +191,9 @@ impl Account {
                             | "https://api.deepseek.com:443"
                             | "https://api.deepseek.com:443/v1"
                     ) => {}
+            ("asr:assemblyai", "tts:assemblyai") if official => {
+                a.resource = self.access.resource.clone();
+            }
             ("asr:mimo" | "tts:mimo", "asr:mimo" | "tts:mimo") if official => {}
             (root, _) if BAILIAN_ROUTES.contains(&root) && self.access.project.is_empty() => {
                 return self.bailian_access(slot);
@@ -187,8 +208,10 @@ impl Account {
     }
     pub fn destination_changed(&self, old: &Self) -> bool {
         self.access.target != old.access.target
-            || (matches!(self.slot.as_str(), "tts:azure" | "asr:google")
-                && self.access.resource != old.access.resource)
+            || (matches!(
+                self.slot.as_str(),
+                "tts:azure" | "asr:google" | "asr:assemblyai"
+            ) && self.access.resource != old.access.resource)
     }
     pub fn scope_changed(&self, old: &Self) -> bool {
         self.access.target != old.access.target
@@ -207,6 +230,7 @@ impl Account {
                     (self.has_secondary || !self.access.secondary.is_empty())
                         && !self.access.project.is_empty()
                 }
+                "asr:assemblyai" => assembly_region(&self.access.resource).is_some(),
                 "tts:azure" => !self.access.resource.is_empty(),
                 _ => true,
             }
@@ -318,6 +342,9 @@ impl AppSettings {
         if self.services.revision != 0 {
             return "";
         }
+        if matches!(slot, "tts:assemblyai" | "asr:assemblyai") {
+            return &self.assemblyai_api_key;
+        }
         let mut a = Account::new("llm:deepseek");
         a.access = self.access("llm:deepseek");
         if a.supports(slot) {
@@ -417,11 +444,8 @@ impl AppSettings {
         }
         if legacy {
             for &slot in SHARED {
-                if let Some(a) = self
-                    .services
-                    .bound("llm:deepseek")
-                    .filter(|a| a.supports(slot))
-                {
+                let source = speech_source(slot);
+                if let Some(a) = self.services.bound(source).filter(|a| a.supports(slot)) {
                     self.services.bindings.insert(slot.into(), a.id.clone());
                 }
             }

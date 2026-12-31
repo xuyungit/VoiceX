@@ -22,6 +22,7 @@ pub fn cloud_backend(
         PROVIDER_DEEPSEEK => Arc::new(DeepSeekBackend::new(
             settings?.speech_key("tts:deepseek").into(),
         )),
+        PROVIDER_ASSEMBLYAI => Arc::new(super::assemblyai::Backend::new(settings?)),
         PROVIDER_MIMO => Arc::new(MimoBackend::new(MimoConfig::from_settings(settings?))),
         PROVIDER_AZURE => Arc::new(AzureBackend::new(AzureConfig::from_settings(settings?))),
         _ => return None,
@@ -32,6 +33,7 @@ pub fn cloud_backend(
 /// in the original host dispatches on the same strings the settings store.
 pub const PROVIDER_VOLCENGINE: &str = "volcengine";
 pub const PROVIDER_ALIYUN: &str = "aliyun";
+pub const PROVIDER_ASSEMBLYAI: &str = "assemblyai";
 pub const PROVIDER_MIMO: &str = "mimo";
 pub const PROVIDER_DEEPSEEK: &str = "deepseek";
 pub const PROVIDER_AZURE: &str = "azure";
@@ -46,6 +48,7 @@ pub fn is_cloud_provider(provider: &str) -> bool {
         provider,
         PROVIDER_VOLCENGINE
             | PROVIDER_ALIYUN
+            | PROVIDER_ASSEMBLYAI
             | PROVIDER_MIMO
             | PROVIDER_DEEPSEEK
             | PROVIDER_AZURE
@@ -70,6 +73,7 @@ macro_rules! selected_voice {
                 // Unknown saved model IDs follow aliyun::spec_for.
                 _ => $($borrow)+ $s.aliyun_tts_voice_qwen3,
             },
+            PROVIDER_ASSEMBLYAI => $($borrow)+ $s.assemblyai_tts_voice,
             PROVIDER_MIMO => $($borrow)+ $s.mimo_tts_voice,
             PROVIDER_DEEPSEEK => $($borrow)+ $s.deepseek_tts_voice,
             PROVIDER_AZURE => $($borrow)+ $s.azure_tts_voice,
@@ -135,6 +139,11 @@ pub fn voice_request(settings: &AppSettings, text: String) -> TtsRequest {
             None,
         ),
         super::neutts::PROVIDER => (None, Some(settings.neutts_volume), None),
+        PROVIDER_ASSEMBLYAI => (
+            Some(settings.assemblyai_tts_rate),
+            Some(settings.assemblyai_tts_volume),
+            None,
+        ),
         // MiMo and DeepSeek support local playback gain only.
         PROVIDER_DEEPSEEK => (None, Some(settings.deepseek_tts_volume), None),
         PROVIDER_MIMO => (None, Some(settings.mimo_tts_volume), None),

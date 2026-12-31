@@ -1,4 +1,4 @@
-//! Pixel-exact CJK/Emoji safe 2-line text fitting & per-character shimmer coloring
+//! Pixel-exact CJK/Emoji safe HUD text fitting & per-character shimmer coloring
 //! backed directly by GPUI's CoreText `TextSystem`.
 
 use gpui_kit::{Font, Hsla, Pixels, SharedString, TextRun, Window, WrappedLine, px};
@@ -8,11 +8,16 @@ use super::state::{HudMode, HudPresentation};
 
 const ELLIPSIS: &str = "\u{2026}";
 
+const CAPTION_FONT_SIZE: f32 = 26.;
+const CAPTION_LINE_RATIO: f32 = 1.4;
+
 #[derive(Clone)]
 pub struct FittedText {
     pub display: String,
     pub width: f32,
     pub height: f32,
+    pub font_size: Pixels,
+    pub line_height: f32,
     pub pending_chars: usize,
 }
 
@@ -79,6 +84,44 @@ fn reflow_stream(text: &str, pending: usize) -> (String, usize) {
     (display, visible_pending)
 }
 
+/// Keep the complete current cue on screen, including when a provider can
+/// only report a whole request. Shrink before dropping any spoken words.
+fn fit_caption(
+    text: &str,
+    font: &Font,
+    width: Pixels,
+    max_lines: usize,
+    window: &Window,
+) -> FittedText {
+    let display = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let measure = |size: f32| measure_wrapped(&display, font, px(size), width, window);
+    let mut size = CAPTION_FONT_SIZE;
+    let (mut lines, mut widest) = measure(size);
+    if lines > max_lines {
+        // Search whole pixel sizes once per caption, using the same shaping as paint.
+        let (mut low, mut high) = (1, CAPTION_FONT_SIZE as usize - 1);
+        while low < high {
+            let mid = (low + high).div_ceil(2);
+            if measure(mid as f32).0 <= max_lines {
+                low = mid;
+            } else {
+                high = mid - 1;
+            }
+        }
+        size = low as f32;
+        (lines, widest) = measure(size);
+    }
+    let line_height = size * CAPTION_LINE_RATIO;
+    FittedText {
+        display,
+        width: widest.ceil(),
+        height: lines as f32 * line_height,
+        font_size: px(size),
+        line_height,
+        pending_chars: 0,
+    }
+}
+
 /// Fit transcript and pending text within the HUD.
 pub fn fit_hud_text(
     raw_text: &str,
@@ -94,6 +137,8 @@ pub fn fit_hud_text(
 ) -> FittedText {
     if raw_text.is_empty() {
         return FittedText {
+            font_size,
+            line_height,
             display: String::new(),
             width: 0.0,
             height: 0.0,
@@ -102,6 +147,9 @@ pub fn fit_hud_text(
     }
 
     let max_width = max_width.max(40.0);
+    if presentation == HudPresentation::Caption && mode != HudMode::Error {
+        return fit_caption(raw_text, font, px(max_width), max_lines, window);
+    }
     let measure = |text: &str| measure_wrapped(text, font, font_size, px(max_width), window);
     let is_batch = presentation == HudPresentation::Batch && mode != HudMode::Error;
     let is_stream = presentation == HudPresentation::Stream && mode != HudMode::Error;
@@ -125,6 +173,8 @@ pub fn fit_hud_text(
     }
     if lines <= max_lines {
         return FittedText {
+            font_size,
+            line_height,
             pending_chars: normalized.graphemes(true).take(pending).count(),
             display: normalized,
             width: widest.ceil(),
@@ -172,6 +222,8 @@ pub fn fit_hud_text(
         display,
         width: final_w.ceil().min(max_width),
         height: (final_lines.clamp(1, 2) as f32) * line_height,
+        font_size,
+        line_height,
         pending_chars: pending.min(shown_chars),
     }
 }
@@ -319,6 +371,44 @@ pub fn lerp_hsla(a: Hsla, b: Hsla, t: f32) -> Hsla {
 mod tests {
     use super::*;
     use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    async fn captions_keep_the_whole_playing_piece_on_wide_and_narrow_screens(
+        cx: &mut TestAppContext,
+    ) {
+        cx.add_empty_window().update(|window, _| {
+            let font = Font::default();
+            let fit = |text: &str, width| {
+                fit_hud_text(
+                    text,
+                    HudPresentation::Caption,
+                    HudMode::ReadingSpeak,
+                    0,
+                    &font,
+                    px(26.),
+                    36.4,
+                    width,
+                    2,
+                    window,
+                )
+            };
+            let short = fit("前一段。\r\n\r\n当前朗读 👩‍🔬", 1200.);
+            assert_eq!(short.display, "前一段。 当前朗读 👩‍🔬");
+            assert_eq!(short.font_size, px(CAPTION_FONT_SIZE));
+            let text = "中文".repeat(crate::tts::reading::CAPTION_PIECE_LIMIT / 2);
+            let (_, full_width) =
+                measure_wrapped(&text, &font, px(CAPTION_FONT_SIZE), px(10000.), window);
+            // Test fonts and native fonts have different glyph widths.
+            for (width, shrink) in [(full_width / 1.8, false), (full_width / 6., true)] {
+                let fitted = fit(&text, width);
+                assert_eq!(fitted.display, text);
+                let (rows, _) = measure_wrapped(&text, &font, fitted.font_size, px(width), window);
+                assert!(rows <= 2);
+                assert_eq!(fitted.height, rows as f32 * fitted.line_height);
+                assert_eq!(fitted.font_size < px(CAPTION_FONT_SIZE), shrink);
+            }
+        });
+    }
 
     #[gpui_kit::test]
     async fn stream_reflows_paragraphs_only_when_they_overflow(cx: &mut TestAppContext) {

@@ -237,36 +237,8 @@ fn mimo_mime_type(ext: Option<&str>) -> &'static str {
 
 /// Encode 16 kHz mono signed-16-bit-LE PCM as a standalone 48 kbps CBR MP3.
 fn encode_pcm16_mono_16k(pcm: &[u8]) -> Result<PreparedAudio, AsrError> {
-    use mp3lame_encoder::{Bitrate, Builder, FlushGap, MonoPcm, Quality};
-
-    let samples: Vec<i16> = pcm
-        .chunks_exact(2)
-        .map(|c| i16::from_le_bytes([c[0], c[1]]))
-        .collect();
-
-    let mut builder = Builder::new()
-        .ok_or_else(|| AsrError::ProtocolError("Failed to create MP3 encoder".to_string()))?;
-    let mp3_err = |e: mp3lame_encoder::BuildError| {
-        AsrError::ProtocolError(format!("MP3 encoder setup failed: {}", e))
-    };
-    builder.set_num_channels(1).map_err(mp3_err)?;
-    builder.set_sample_rate(16_000).map_err(mp3_err)?;
-    builder.set_brate(Bitrate::Kbps48).map_err(mp3_err)?;
-    builder.set_quality(Quality::Good).map_err(mp3_err)?;
-    let mut encoder = builder.build().map_err(mp3_err)?;
-
-    // LAME writes into the Vec's spare capacity, so it MUST be reserved up front
-    // — encoding into a zero-capacity buffer overruns memory (SIGSEGV).
-    let mut mp3 = Vec::with_capacity(mp3lame_encoder::max_required_buffer_size(samples.len()));
-    encoder
-        .encode_to_vec(MonoPcm(&samples), &mut mp3)
-        .map_err(|e| AsrError::ProtocolError(format!("MP3 encode failed: {}", e)))?;
-    // Each upload is a standalone MP3. A gapless flush leaves the final PCM buffered.
-    // LAME requires at least 7200 bytes of spare capacity for the final flush.
-    mp3.reserve(7200);
-    encoder
-        .flush_to_vec::<FlushGap>(&mut mp3)
-        .map_err(|e| AsrError::ProtocolError(format!("MP3 flush failed: {}", e)))?;
+    let mp3 = crate::audio::mp3::encode_mono(pcm, 16_000, mp3lame_encoder::Bitrate::Kbps48)
+        .map_err(AsrError::ProtocolError)?;
     Ok(PreparedAudio {
         mime_type: "audio/mpeg",
         bytes: mp3,

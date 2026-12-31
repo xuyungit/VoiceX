@@ -453,9 +453,7 @@ impl Render for HudView {
                 452.0_f32.min(safe_win_cap)
             };
 
-            let (font_size_f, line_height_f) = if is_caption {
-                (26.0f32, 36.4f32)
-            } else if st.mode == HudMode::Error {
+            let (font_size_f, line_height_f) = if st.mode == HudMode::Error {
                 (14.0f32, 20.0f32)
             } else {
                 (15.0f32, 22.0f32)
@@ -464,6 +462,7 @@ impl Render for HudView {
             let mut text_lines = Arc::default();
             let mut text_width = 0.0f32;
             let mut text_height = 0.0f32;
+            let mut text_line_height = 0.0f32;
 
             if st.has_visible_text() {
                 let raw = st.raw_display_text();
@@ -557,7 +556,7 @@ impl Render for HudView {
                         shape_styled_hud_lines(
                             &fitted.display,
                             &font_regular,
-                            px(font_size_f),
+                            fitted.font_size,
                             px(text_max_w),
                             fade(base_color),
                             fade(pending_color),
@@ -590,6 +589,7 @@ impl Render for HudView {
                 };
                 text_width = fitted.width;
                 text_height = fitted.height;
+                text_line_height = fitted.line_height;
                 if items > 0 {
                     chrome_w += gap;
                 }
@@ -700,7 +700,7 @@ impl Render for HudView {
                 text_lines,
                 text_width,
                 text_height,
-                text_line_height: line_height_f,
+                text_line_height,
                 text_centered: is_caption,
                 silence_label_line,
                 silence_label_w,

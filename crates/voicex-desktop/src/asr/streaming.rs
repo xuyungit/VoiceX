@@ -19,6 +19,7 @@ pub enum StreamClient {
     GeminiLive,
     OpenAI,
     ElevenLabs,
+    AssemblyAi,
     Soniox,
     Baidu,
     Tencent,
@@ -47,6 +48,7 @@ impl StreamClient {
             Provider::GeminiLive => Self::GeminiLive,
             Provider::OpenAI => Self::OpenAI,
             Provider::ElevenLabs => Self::ElevenLabs,
+            Provider::AssemblyAi => Self::AssemblyAi,
             Provider::Soniox => Self::Soniox,
             Provider::Baidu => Self::Baidu,
             Provider::Tencent => Self::Tencent,
@@ -125,6 +127,10 @@ impl StreamClient {
             Self::ElevenLabs => {
                 ElevenLabsRealtimeClient::new(config)
                     .stream_session(sample_rate, channels, rx, cancel, history, on_event)
+                    .await
+            }
+            Self::AssemblyAi => {
+                super::assemblyai::stream(&config, sample_rate, channels, rx, cancel, on_event)
                     .await
             }
             Self::Soniox => {

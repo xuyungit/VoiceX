@@ -1,10 +1,7 @@
 //! Azure Speech (Microsoft Cognitive Services) speech synthesis backend.
 //!
-//! One REST call per piece: POST SSML to the region's `/cognitiveservices/v1`
-//! endpoint and the response body *is* the MP3, streamed as chunked transfer
-//! encoding — no SSE framing, no base64, no mid-stream error frames. Failures
-//! are ordinary HTTP status codes before any audio byte arrives, which makes
-//! this the simplest of the cloud providers.
+//! Multi-cue playback uses the Speech WebSocket boundary events. Single
+//! cues, reads without captions and export keep the audio-only REST path.
 //!
 //! Probed live on 2026-08-31 from this account (eastus): first byte in
 //! 0.8–1.1 s, standard voices only (the Dragon HD tier costs ~40% more and is
@@ -17,7 +14,9 @@ use std::sync::mpsc::{self, Sender};
 #[cfg(test)]
 use std::thread;
 
+use super::microsoft::Turn;
 use futures_util::StreamExt;
+use tokio_tungstenite::tungstenite::{Error as WsError, client::IntoClientRequest, http};
 
 use super::cloud_backend::{CloudProvider, CloudRead, ReadSlot};
 use super::cloud_playback;
@@ -274,23 +273,31 @@ impl CloudProvider for AzureBackend {
         let client = cloud_http_client().map_err(TtsError::Backend)?;
         let tx = cloud_playback::start_mp3(&read, &token, sample_rate, gain, prebuffer)?;
         crate::tts::runtime::spawn(async move {
-            for piece in pieces.iter() {
+            let timeline = request.piece_limit.map(|_| read.timeline(sample_rate));
+            for (index, piece) in pieces.iter().enumerate() {
                 let Some(piece_tx) = CloudRead::open_piece(&tx, &token) else {
                     break;
                 };
-                let outcome = stream_audio(
-                    &client,
-                    &config,
-                    &Synthesis {
+                let synthesis = Synthesis {
+                    text: piece,
+                    voice: &voice,
+                    sample_rate,
+                    rate: speed,
+                };
+                let turn = timeline.as_ref().and_then(|timeline| {
+                    timeline.lock().unwrap().start_cues(index, piece)?;
+                    Some(Turn {
                         text: piece,
-                        voice: &voice,
-                        sample_rate,
-                        rate: speed,
-                    },
-                    &piece_tx,
-                    &token,
-                )
-                .await;
+                        index,
+                        timeline,
+                        caption_limit: super::reading::CAPTION_PIECE_LIMIT,
+                    })
+                });
+                let outcome = if let Some(turn) = turn {
+                    timed_audio(&client, &config, &synthesis, &piece_tx, &token, &turn).await
+                } else {
+                    stream_audio(&client, &config, &synthesis, &piece_tx, &token).await
+                };
                 if !read.finish_piece(piece_tx, outcome) {
                     break;
                 }
@@ -345,6 +352,93 @@ struct Synthesis<'a> {
     sample_rate: u32,
     /// Speed multiplier, 1.0 neutral, as SSML prosody takes it.
     rate: f32,
+}
+
+// Mirrors the SDK's SpeechSynthesisConnectionFactory and SynthesisContext.
+// Credentials belong only in the upgrade header, never the URL or messages.
+fn timed_request(config: &AzureConfig) -> Result<http::Request<()>, String> {
+    let region = checked_region(&config.region)?;
+    let mut request =
+        format!("wss://{region}.tts.speech.microsoft.com/tts/cognitiveservices/websocket/v1")
+            .into_client_request()
+            .map_err(|_| "Invalid Azure speech endpoint")?;
+    let headers = request.headers_mut();
+    let mut key =
+        http::HeaderValue::from_str(config.api_key.trim()).map_err(|_| "Invalid Azure key")?;
+    key.set_sensitive(true);
+    headers.insert("Ocp-Apim-Subscription-Key", key);
+    headers.insert(
+        "X-ConnectionId",
+        uuid::Uuid::new_v4().simple().to_string().parse().unwrap(),
+    );
+    Ok(request)
+}
+
+fn timed_messages(s: &Synthesis<'_>) -> [String; 3] {
+    let id = uuid::Uuid::new_v4().simple();
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let message = |path: &str, mime: &str, body: String| {
+        format!(
+            "Path:{path}\r\nX-RequestId:{id}\r\nX-Timestamp:{now}\r\nContent-Type:{mime}\r\n\r\n{body}"
+        )
+    };
+    let options = serde_json::json!({
+        "synthesis":{"audio":{
+            "outputFormat": output_format(s.sample_rate),
+            "metadataOptions":{
+                "sentenceBoundaryEnabled":true,"wordBoundaryEnabled":true,
+                "punctuationBoundaryEnabled":false,"sessionEndEnabled":true
+            }
+        }}
+    });
+    [
+        message(
+            "speech.config",
+            "application/json",
+            r#"{"context":{"system":{"name":"VoiceX"}}}"#.into(),
+        ),
+        message("synthesis.context", "application/json", options.to_string()),
+        message(
+            "ssml",
+            "application/ssml+xml",
+            build_ssml(s.text, s.voice, s.rate),
+        ),
+    ]
+}
+
+async fn timed_audio(
+    client: &reqwest::Client,
+    config: &AzureConfig,
+    s: &Synthesis<'_>,
+    tx: &Sender<Vec<u8>>,
+    token: &CancelToken,
+    turn: &Turn<'_>,
+) -> Result<bool, String> {
+    // A proxy may allow REST and refuse WebSocket upgrades. No synthesis
+    // request has been sent at this point. Never repeat after sending SSML.
+    let result = super::retry_cloud_request("azure", token, || async {
+        let request = timed_request(config).map_err(|e| CloudStreamError::response(e, false))?;
+        match crate::network::connect_async(request).await {
+            Ok((ws, _)) => turn.run(ws, timed_messages(s), tx, token).await.map(Some),
+            Err(WsError::Http(r)) if !matches!(r.status().as_u16(), 400 | 404 | 405 | 426) => Err(
+                CloudStreamError::http(r.status(), "Azure Speech handshake failed".into()),
+            ),
+            Err(_) => Ok(None),
+        }
+    })
+    .await?;
+    if let Some(done) = result.flatten() {
+        return Ok(done);
+    }
+    if token.is_cancelled() {
+        return Ok(false);
+    }
+    super::log_event("azure_caption_upgrade_unavailable", &[]);
+    turn.timeline
+        .lock()
+        .unwrap()
+        .replace_request(turn.index, vec![(0, s.text.into())]);
+    stream_audio(client, config, s, tx, token).await
 }
 
 /// Stream one synthesis response, forwarding MP3 bytes to `tx`.
@@ -461,6 +555,71 @@ mod tests {
             let minutes = piece_chars_for(speed) as f32 / (260.0 * speed);
             assert!(minutes < 9.0, "{speed}x renders {minutes:.1} min per piece");
         }
+    }
+
+    #[tokio::test]
+    async fn azure_boundaries_follow_playback_not_frame_arrival() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::{
+            WebSocketStream,
+            tungstenite::{Message, protocol::Role},
+        };
+        let config = AzureConfig {
+            region: "eastus".into(),
+            api_key: "test-key".into(),
+        };
+        let request = timed_request(&config).unwrap();
+        assert_eq!(
+            request.uri().host(),
+            Some("eastus.tts.speech.microsoft.com")
+        );
+        assert!(!request.uri().to_string().contains("test-key"));
+        assert!(request.headers()["ocp-apim-subscription-key"].is_sensitive());
+        let synthesis = Synthesis {
+            text: "第一句。第二句！",
+            voice: default_voice(),
+            sample_rate: 24000,
+            rate: 1.5,
+        };
+        let messages = timed_messages(&synthesis);
+        assert!(messages[1].contains("\"sentenceBoundaryEnabled\":true"));
+        assert!(messages[2].contains("rate='1.50'"));
+        let (client, server) = tokio::io::duplex(8192);
+        let client = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+        let mut server = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
+        let header = b"Path:audio\r\n";
+        let mut bytes = (header.len() as u16).to_be_bytes().to_vec();
+        bytes.extend(header);
+        bytes.extend(b"mp3");
+        server.send(Message::Binary(bytes.into())).await.unwrap();
+        let payload = serde_json::json!({"Metadata":[
+            {"Type":"SentenceBoundary","Data":{"Offset":0,"Duration":10000000,"text":{"Text":"第一句。"}}},
+            {"Type":"SentenceBoundary","Data":{"Offset":10000000,"Duration":10000000,"text":{"Text":"第二句！"}}}
+        ]});
+        server
+            .send(Message::Text(
+                format!("Path:audio.metadata\r\n\r\n{payload}").into(),
+            ))
+            .await
+            .unwrap();
+        server
+            .send(Message::Text("Path:turn.end\r\n\r\n".into()))
+            .await
+            .unwrap();
+        let timeline = CloudRead::default().timeline(24_000);
+        let turn = Turn {
+            text: synthesis.text,
+            index: 0,
+            timeline: &timeline,
+            caption_limit: 120,
+        };
+        let (tx, rx) = mpsc::channel();
+        let token = crate::tts::SessionSlot::default().claim();
+        assert!(turn.run(client, messages, &tx, &token).await.unwrap());
+        assert_eq!(rx.try_recv().unwrap(), b"mp3");
+        let timeline = timeline.lock().unwrap();
+        assert_eq!(timeline.at(0, 23999).unwrap().text, "第一句。");
+        assert_eq!(timeline.at(0, 24000).unwrap().text, "第二句！");
     }
 
     #[test]

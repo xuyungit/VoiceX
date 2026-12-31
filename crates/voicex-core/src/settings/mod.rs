@@ -89,6 +89,20 @@ pub enum SummaryLanguage {
     Fixed(String),
 }
 
+#[derive(Deserialize)]
+pub struct AssemblyVoice {
+    pub id: String,
+    pub name: String,
+    pub language: String,
+    pub locale: String,
+}
+pub static ASSEMBLYAI_VOICES: LazyLock<Vec<AssemblyVoice>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../../assets/config/reading/assemblyai.json"
+    ))
+    .expect("AssemblyAI voices")
+});
+
 pub mod seed_model;
 pub use seed_model::{DEFAULT_RESOURCE_ID, SeedTtsModel};
 
@@ -139,7 +153,7 @@ pub struct AppSettings {
     pub hotkey_defaults_version: u32,
 
     // ASR settings
-    pub asr_provider_type: String, // "volcengine" | "google" | "funasr" | "qwen" | "gemini" | "gemini-live" | "cohere" | "openai" | "elevenlabs" | "soniox" | "stepaudio" | "mimo" | "coli"
+    pub asr_provider_type: String, // "volcengine" | "google" | "funasr" | "qwen" | "gemini" | "gemini-live" | "cohere" | "openai" | "elevenlabs" | "assemblyai" | "soniox" | "stepaudio" | "mimo" | "coli"
     pub asr_app_key: String,
     pub asr_access_key: String,
     pub asr_resource_id: String,
@@ -217,6 +231,16 @@ pub struct AppSettings {
     pub elevenlabs_batch_model: String,
     pub elevenlabs_language: String,
     pub elevenlabs_enable_keyterms: bool, // Legacy fallback for asr_dictionary_enabled.
+
+    pub assemblyai_api_key: String,
+    pub assemblyai_region: String,
+    pub assemblyai_model: String,
+    pub assemblyai_language: String,
+    pub assemblyai_preview: bool,
+    pub assemblyai_tts_language: String,
+    pub assemblyai_tts_voice: String,
+    pub assemblyai_tts_rate: f32,
+    pub assemblyai_tts_volume: f32,
 
     // ASR Provider: Soniox
     pub soniox_api_key: String,
@@ -344,7 +368,7 @@ pub struct AppSettings {
     // between them, and the split removes the "is this shared or specific?"
     // question entirely for every provider added later.
     pub tts_enabled: bool,
-    pub tts_provider_type: String, // "system" | "volcengine" | "aliyun" | "mimo" | "azure" | "edge" | "neutts" | "qwen-mlx-tts"
+    pub tts_provider_type: String, // "system" | "volcengine" | "aliyun" | "assemblyai" | "mimo" | "azure" | "edge" | "neutts" | "qwen-mlx-tts"
     /// `None` means the built-in default binding (Option+Command+R on macOS,
     /// Ctrl+Alt+Win+R on Windows).
     pub tts_hotkey_config: Option<String>,
@@ -646,6 +670,15 @@ impl Default for AppSettings {
             elevenlabs_batch_model: asr::default_model("elevenlabsBatch"),
             elevenlabs_language: String::new(),
             elevenlabs_enable_keyterms: true,
+            assemblyai_api_key: String::new(),
+            assemblyai_region: "us".into(),
+            assemblyai_model: asr::default_model("assemblyai"),
+            assemblyai_language: String::new(),
+            assemblyai_preview: false,
+            assemblyai_tts_language: String::new(),
+            assemblyai_tts_voice: ASSEMBLYAI_VOICES[0].id.clone(),
+            assemblyai_tts_rate: 0.5,
+            assemblyai_tts_volume: 1.,
             soniox_api_key: String::new(),
             soniox_model: asr::default_model("soniox"),
             soniox_language: String::new(),

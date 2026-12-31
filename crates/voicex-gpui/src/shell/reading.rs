@@ -218,6 +218,33 @@ impl Form {
                 )),
             );
         }
+        if self.setup.is_none() && engine == Engine::AssemblyAi {
+            let mut languages = vec![(tr("跟随音色").to_owned(), String::new())];
+            for v in voicex_core::settings::ASSEMBLYAI_VOICES.iter() {
+                if languages.iter().any(|(_, id)| id == &v.language) {
+                    continue;
+                }
+                let (zh, en, _) = super::voices::language(&v.locale);
+                let label = if crate::i18n::english() { en } else { zh };
+                languages.push((label.to_owned(), v.language.clone()));
+            }
+            body = body.child(
+                setting(
+                    cx,
+                    tr("朗读语言"),
+                    tr("可让不同音色朗读同一种语言。语速由本机调整。"),
+                    true,
+                )
+                .child(selection(
+                    "assemblyai-language",
+                    locked,
+                    languages.into_iter(),
+                    read.assemblyai_language.clone(),
+                    |s, v, w, cx| s.switch_speech(Edit::AssemblyLanguage(v), w, cx),
+                    cx,
+                )),
+            );
+        }
         if self.setup.is_none() && engine == Engine::Aliyun {
             body = body.child(
                 setting(cx, tr("朗读模型"), tr("不同版本的音色单独保存。"), true).child(selection(
@@ -595,6 +622,7 @@ impl Shell {
                 engine,
                 Engine::Volcengine
                     | Engine::Aliyun
+                    | Engine::AssemblyAi
                     | Engine::Mimo
                     | Engine::DeepSeek
                     | Engine::Azure

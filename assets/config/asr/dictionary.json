@@ -6,6 +6,7 @@
   "gemini": { "defaultEnabled": false, "channel": "mixed" },
   "openai": { "defaultEnabled": true, "channel": "mixed" },
   "elevenlabs": { "defaultEnabled": true, "channel": "batch" },
+  "assemblyai": { "defaultEnabled": false, "channel": "native" },
   "soniox": { "defaultEnabled": true, "channel": "native" },
   "stepaudio": { "defaultEnabled": true, "channel": "native" },
   "x-asr": { "defaultEnabled": true, "channel": "native" },

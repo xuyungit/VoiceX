@@ -48,6 +48,7 @@ fn try_upload_client() -> Result<reqwest::Client, &'static reqwest::Error> {
     CLIENT.as_ref().cloned()
 }
 
+mod assemblyai;
 mod audio_upload;
 pub mod audio_utils;
 pub mod baidu_client;

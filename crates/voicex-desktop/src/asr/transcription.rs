@@ -62,6 +62,10 @@ async fn transcribe_file(
     // Coli reads a file directly even when microphone input uses its stream.
     // Google first tries sync Recognize and only streams after a failure.
     match config.provider_type {
+        AssemblyAi if config.assemblyai_model == super::models::DICTATION => {
+            let text = super::assemblyai::file(config, path).await?;
+            return file_stream_outcome(config, text);
+        }
         Coli => return run_coli_asr(path, config).await,
         Google => return run_google_asr(path, config, cancel, history).await,
         TranscribeLocal => return run_transcribe_local_asr(path, config, cancel).await,
@@ -241,7 +245,10 @@ async fn run_streaming_asr(
         | StreamClient::Qwen
         | StreamClient::QwenInference => file_stream::DEFAULT_PACING_MS,
         StreamClient::Soniox | StreamClient::OpenAI => 50,
-        StreamClient::GeminiLive | StreamClient::Baidu | StreamClient::ElevenLabs => 100,
+        StreamClient::AssemblyAi
+        | StreamClient::GeminiLive
+        | StreamClient::Baidu
+        | StreamClient::ElevenLabs => 100,
         StreamClient::Coli => unreachable!("Coli files use refine_file"),
     };
     let rx = file_stream::feed(pcm_data, pacing_ms, cancel.clone());

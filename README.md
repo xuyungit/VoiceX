@@ -154,7 +154,7 @@ Windows 不需要额外授权。只有当系统关闭了麦克风权限时才会
 
 概要、翻译和整理的提示词默认收起。展开「概要提示词」可编辑模板，预览包含概要语言要求的实际提示词或恢复默认。`{{DETAIL}}` 会替换为当前档位的要求，删除后可自行规定篇幅。超长文本分段时，模板用于最终讲稿。概要模板只保存在本机。
 
-引擎支持进度回报时，可逐句显示大字幕。关闭字幕或使用系统语音时，悬浮窗会切换为紧凑的朗读指示器。
+引擎支持进度回报时，可逐句显示大字幕。关闭字幕或使用 macOS 系统默认声音时，悬浮窗会切换为紧凑的朗读指示器。
 
 <p align="center">
   <img src="assets/screenshots/zh/reading-caption.png" alt="朗读中的当前句字幕" width="635" />
@@ -180,7 +180,7 @@ Windows 不需要额外授权。只有当系统关闭了麦克风权限时才会
 | | 说明 |
 |---|---|
 | **读什么** | 优先直接读取选中的文字。启用「取词兼容模式」后，必要时会模拟复制并恢复剪贴板。密码框和密码管理器隐藏的内容不会被读 |
-| **字幕** | 默认开启，最多两行，显示在 Dock 或任务栏上方。系统语音不回报进度，只显示紧凑的 HUD |
+| **字幕** | 默认开启，在 Dock 或任务栏上方显示当前朗读的内容，最多两行。空间不足时自动缩小字号。macOS 系统默认声音只显示朗读图标，选定具体音色后可显示逐句字幕 |
 | **翻译朗读** | 可按目标语言指定译文音色。翻译失败时在 HUD 上报错，**不会退回去朗读原文**。原文和译文默认保存在本机历史（不保存音频，不参与同步），也可以把译文复制到剪贴板 |
 | **长度上限** | 在「朗读长度」中分别设置三种模式的原文上限，可选不限或 4K–128K 字符（按字符计，空格和换行也算；1K = 1000 字符）。普通朗读默认不限，翻译朗读默认 16K，概要朗读默认 32K。超过上限时 HUD 会提示，不会截断后朗读；「朗读前整理」使用普通朗读的上限 |
 | **朗读前整理**（可选） | 先让大模型去掉 Markdown、HTML 标记和链接，只读正文；网页上复制的表格会读成完整句子。整理失败时照读原文 |
@@ -193,7 +193,10 @@ Windows 不需要额外授权。只有当系统关闭了麦克风权限时才会
   - 可选 Serena、Vivian、Uncle_Fu，默认用「技术说明」和 1.2 倍速。两档均可切换「自然朗读」，调速范围为 0.8～1.5 倍。1.7B 还可选「自定义」并输入朗读指令。
   - 在「本地模型」也可单独下载或删除各档模型。若要保留另一档，请保留共享的推理引擎和语音解码器。
 - **Microsoft Edge 在线朗读**：无需账号和密钥，Windows 上的默认引擎。
+- **AssemblyAI TTS 1.1** 可与语音识别共用「模型与服务」中的连接。内置 46 个音色，默认选用普通话 Hongbin。朗读语言默认跟随音色，也可单独指定。播放音量可调，语速在本机调整，支持 0.5–2 倍速，导出 MP3 时同样生效。开启字幕后，按[词级时间戳](https://www.assemblyai.com/docs/tts/word-boundaries)显示当前句，长句按短语分段显示。没有可用时间戳时显示当前合成段。
 - **火山引擎豆包 Seed-TTS**（默认 3.0，可选 2.0。API Key 所在项目需开通所选模型，两代分别保存音色）、**阿里云百炼**（Qwen-Audio、Qwen3-TTS 方言音色、CosyVoice）、**小米 MiMo**、**DeepSeek**、**Microsoft Azure Speech**。
+
+**字幕跟随播放进度。** Edge、Azure Speech、AssemblyAI、豆包 Seed-TTS 2.0 / 3.0、百炼 Qwen-Audio 3.0 / 3.1 和 CosyVoice v3 / v3.5 支持按时间戳显示当前句。macOS 选定具体音色后，字幕跟随系统回报的朗读位置。长句优先按短语切换。语种、音色或引擎不提供时间信息时，字幕显示当前合成段。
 
 云端引擎均为流式合成，开始出声的时间因服务和网络而异，长文本分段合成。音色和支持的参数按引擎保存，可先试听；部分阿里云模型还支持用一句话描述朗读风格。
 
@@ -226,6 +229,9 @@ cargo build --locked --release -p voicex-gpui --bin voicex-tts
 # 直接使用 Edge 在线语音，不经过大模型
 cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts edge --no-llm
 
+# 用 AssemblyAI 的 Hongbin 音色以 1.25 倍速导出原文
+cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts assemblyai --voice aai-hongbin --speed 1.25 --no-llm -o notes.assemblyai.mp3
+
 # 使用已配置的朗读大模型翻译成英文，并保留处理后的文本
 cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save-text notes.en.txt -o notes.en.mp3
 ```
@@ -256,6 +262,7 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save
 | Google Cloud Speech-to-Text V2 | 云端实时 | 使用 `chirp_3`；多语种，支持短语增强 |
 | Fun-ASR Realtime | 云端实时 | 阿里云百炼；低延迟；部分模型可使用词典作为上下文 |
 | 通义千问（百炼 ASR） | 云端实时流式（默认） / 录完识别 | Qwen Audio 需要百炼业务空间 ID 或完整的业务空间端点，支持热词权重和实时上下文。录后整段精修默认关闭；录完识别和启用录后精修时单次最长 5 分钟 |
+| AssemblyAI | 云端实时 | Dictation 松键后返回整段终稿，最长 20 分钟。[实时预览](https://www.assemblyai.com/docs/dictation/live-preview)额外计费，默认关闭。也可选 STT 3.7 的两个实时模型 |
 | Google Gemini | 云端实时 / 录完识别（默认） | 两个专用实时转写模型单次最长 10 分钟。`gemini-3.8-live` 和 `gemini-4-live` 可能在录音结束后才出字，也可能产生语音输出费用。4 Live 实测可能漏掉句尾 |
 | Cohere | 录完识别 | 14 种语言可选，Transcribe 2 / Nano 支持自动检测 |
 | Soniox | 云端实时 | 实时听写和历史重新转录均使用 Ogg Opus 上传，支持热词和语言提示。保留已有的 V4、V5 配置 |
@@ -281,6 +288,7 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save
 | 通义千问 | 实时 | `qwen-audio-3.1-asr-flash-message` | `qwen-audio-3.1-asr-flash-streaming`、`qwen-audio-3.0-asr-flash-streaming`、`qwen3-asr-flash-realtime` |
 | 通义千问 | 录完识别 | `qwen-audio-3.1-asr-flash` | `qwen3-asr-flash`、`qwen-audio-3.0-asr-flash` |
 | Fun-ASR | 实时 | `fun-asr-realtime` | `fun-asr-realtime-2026-02-28`、`fun-asr-flash-8k-realtime`、`fun-asr-flash-8k-realtime-2026-01-28` |
+| AssemblyAI | 实时 | Dictation | STT 3.7 Realtime、STT 3.7 Realtime Agent |
 | Google Gemini | 实时 | `gemini-transcribe-live-1` | `gemini-3.5-transcribe-live`、`gemini-3.8-live`、`gemini-4-live`（实验候选） |
 | Google Gemini | 录完识别 | `gemini-3.5-flash-lite` | `gemini-transcribe-1`、`gemini-3.1-flash-lite`、`gemini-3.5-transcribe` |
 | Cohere | 录完识别 | `cohere-transcribe-03-2026` | `cohere-transcribe-2.0`、`cohere-transcribe-2.0-nano`、`cohere-transcribe-arabic-07-2026` |
@@ -402,7 +410,7 @@ X-ASR 默认使用现有用户词典，在本机给热词加权。词条可以�
   </picture>
 </p>
 
-- **词典** — 在「语音识别」页为当前引擎打开「此服务使用热词 / 词典」，即可把词典作为识别提示传给该引擎。开关按引擎分别保存。Google Gemini 和腾讯云语音识别默认关闭。百度语音识别、Cohere、小米 MiMo、DeepSeek 和 Coli 的词典开关不可用。大模型纠错独立使用词典。
+- **词典** — 在「语音识别」页为当前引擎打开「此服务使用热词 / 词典」，即可把词典作为识别提示传给该引擎。开关按引擎分别保存。AssemblyAI、Google Gemini 和腾讯云语音识别默认关闭。AssemblyAI 最多支持 100 条热词，总计不超过 8,000 个字符。百度语音识别、Cohere、小米 MiMo、DeepSeek 和 Coli 的词典开关不可用。大模型纠错独立使用词典。
 - **腾讯云热词** — 打开词典开关后，混元 ASR 3.0 和中英大模型 2.0 每次均可发送最多 128 个词条。每条最多 30 个字符，其中汉字最多 10 个，且不能含空白、英文逗号或竖线。
 - **替换规则** — 精确、包含或正则匹配，在输入前替换识别结果；精确匹配忽略末尾标点。
 - **文本格式** — 自动去掉短句末尾的标点（字数阈值可调），也可选删除多余空行。

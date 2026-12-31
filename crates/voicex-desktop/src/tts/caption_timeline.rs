@@ -15,6 +15,90 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::SpeechProgress;
 use super::playback::PlaybackHandle;
 
+/// Keep the source intact so service offsets (including whitespace and
+/// paired punctuation) stay valid. Only the HUD normalizes whitespace.
+pub(super) fn sentence_cues(text: &str, limit: usize) -> Vec<String> {
+    use unicode_segmentation::UnicodeSegmentation;
+
+    // Soft width for two lines on a laptop. Actual glyph widths are measured by the HUD.
+    const HALF_WIDTH_UNITS: usize = 104;
+    let mut cues: Vec<String> = Vec::new();
+    let mut pending = String::new();
+    for sentence in text.split_sentence_bounds() {
+        let chars: Vec<_> = sentence.chars().collect();
+        let mut start = 0;
+        while start < chars.len() {
+            let mut width = 0;
+            let count = chars[start..]
+                .iter()
+                .take(limit.max(1))
+                .take_while(|c| {
+                    width += if c.is_ascii() { 1 } else { 2 };
+                    width <= HALF_WIDTH_UNITS
+                })
+                .count();
+            let len = if start + count == chars.len() {
+                count
+            } else {
+                super::speech_boundary(&chars, start, count, true)
+            };
+            pending.extend(&chars[start..start + len]);
+            if !pending.trim().is_empty() {
+                cues.push(std::mem::take(&mut pending));
+            } else if let Some(previous) = cues.last_mut() {
+                previous.push_str(&pending);
+                pending.clear();
+            }
+            start += len;
+        }
+    }
+    if cues.is_empty() {
+        cues.push(pending);
+    }
+    cues
+}
+
+/// For providers that time the first word after the cut. The aligner
+/// takes one-based positions. Some services attach a stop to the next
+/// word instead; those have their own convention (see Aliyun).
+pub(super) fn word_cuts(cues: &[String]) -> Vec<usize> {
+    cues.iter()
+        .take(cues.len().saturating_sub(1))
+        .scan(0, |at, part| {
+            *at += part.chars().count();
+            Some(*at + 1)
+        })
+        .collect()
+}
+
+/// An unavailable word boundary must not drop text or advance to the last
+/// sentence at time zero. Keep adjacent cues together until a known cut.
+pub(super) fn timed_cues(
+    cues: &[String],
+    first_ms: u64,
+    times: &[Option<u64>],
+    finished: bool,
+) -> Vec<(u64, String)> {
+    // While alignments are in flight the trailing cues are still in the future.
+    let cues = if finished {
+        cues
+    } else {
+        &cues[..times.iter().rposition(Option::is_some).map_or(1, |i| i + 2)]
+    };
+    let mut schedule = vec![(first_ms, cues[0].clone())];
+    for (i, part) in cues.iter().enumerate().skip(1) {
+        let (last_ms, text) = schedule.last_mut().unwrap();
+        if let Some(&Some(ms)) = times.get(i - 1)
+            && ms > *last_ms
+        {
+            schedule.push((ms, part.clone()));
+        } else {
+            text.push_str(part);
+        }
+    }
+    schedule
+}
+
 struct TimedCaption {
     /// Milliseconds from the first sample of the caption's request.
     start_ms: u64,
@@ -33,6 +117,14 @@ impl CaptionTimeline {
             sample_rate,
             requests: Vec::new(),
         }
+    }
+
+    /// A request can start playing before word boundaries are delivered.
+    /// A single cue needs no timing subscription at all.
+    pub(super) fn start_cues(&mut self, request: usize, text: &str) -> Option<Vec<String>> {
+        let cues = sentence_cues(text, super::reading::CAPTION_PIECE_LIMIT);
+        self.replace_request(request, vec![(0, cues[0].clone())]);
+        (cues.len() > 1).then_some(cues)
     }
 
     /// Start (or restart) placing captions for request `request`. A retried
@@ -55,6 +147,21 @@ impl CaptionTimeline {
             .last()
             .map_or(start_ms, |last| start_ms.max(last.start_ms));
         captions.push(TimedCaption { start_ms, text });
+    }
+
+    /// Replace only the open chunk as its cumulative word timings arrive.
+    /// Earlier chunks of the same request are already final.
+    pub(super) fn replace_provisional(
+        &mut self,
+        request: usize,
+        previous: usize,
+        schedule: Vec<(u64, String)>,
+    ) {
+        let entries = &mut self.requests[request];
+        entries.truncate(entries.len() - previous);
+        for (ms, text) in schedule {
+            self.push(request, ms, text);
+        }
     }
 
     /// Replace a request's schedule when sentence and word metadata arrive
@@ -170,6 +277,17 @@ pub fn cut_times(text: &[char], cuts: &[usize], spoken: &[(char, u64)]) -> Vec<O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sentence_cuts_keep_numbers_and_prefer_clauses_for_long_text() {
+        assert_eq!(
+            sentence_cues("使用 STT 3.7。\n\n下一句！", 120),
+            ["使用 STT 3.7。\n\n", "下一句！"]
+        );
+        let left = format!("{}，", "前".repeat(35));
+        let right = format!("{}。", "后".repeat(24));
+        assert_eq!(sentence_cues(&format!("{left}{right}"), 120), [left, right]);
+    }
 
     /// Spoken characters as the service reports them: per word, punctuation
     /// riding on the character after it.

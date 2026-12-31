@@ -37,6 +37,10 @@ impl AsrConfig {
                 Ok(())
             }
             FunAsr => validate_model_details("funasr", &self.funasr_model, "realtime"),
+            AssemblyAi => super::assemblyai::validate(self).map_err(|msg| ModelSelectionError {
+                technical_message: msg.clone(),
+                display_message: msg,
+            }),
             Soniox => validate_model_details("soniox", &self.soniox_model, "realtime"),
             Tencent => tencent_sentence_mode(&self.tencent_asr_model)
                 .map(|_| ())

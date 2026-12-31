@@ -13,10 +13,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::Utc;
-use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
-use serde_json::{Value, json};
-use tokio_tungstenite::tungstenite::{Error as WsError, Message, client::IntoClientRequest};
+use serde_json::json;
+use tokio_tungstenite::tungstenite::{Error as WsError, client::IntoClientRequest};
 
 use super::caption_timeline::CaptionTimeline;
 use super::cloud_backend::{CloudProvider, CloudRead, ReadSlot};
@@ -31,11 +30,8 @@ use super::{
 #[cfg(test)]
 use super::{TtsBackend, TtsStatus};
 
-#[path = "edge/captions.rs"]
-mod captions;
 #[path = "edge/drm.rs"]
 mod drm;
-use captions::{Boundary, CaptionFeed};
 use drm::gec_at;
 
 const CLIENT_TOKEN: &str = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
@@ -97,13 +93,6 @@ fn escape_xml(text: &str) -> String {
             _ => ch.to_string(),
         })
         .collect()
-}
-fn unescape_xml(text: &str) -> String {
-    text.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
 }
 fn speed(rate: Option<f32>) -> f32 {
     (rate.unwrap_or(0.5) / 0.5).clamp(0.5, 2.0)
@@ -456,73 +445,6 @@ async fn stream_with_retry(
         }
     }
 }
-fn frame<'a>(bytes: &'a [u8], binary: bool) -> Result<(&'a str, &'a [u8]), String> {
-    let (headers, body) = if binary {
-        if bytes.len() < 2 {
-            return Err("Edge binary frame has no header length".to_string());
-        }
-        let length = u16::from_be_bytes([bytes[0], bytes[1]]) as usize;
-        if length > bytes.len() - 2 {
-            return Err("Edge binary frame header is truncated".to_string());
-        }
-        (&bytes[2..2 + length], &bytes[2 + length..])
-    } else {
-        let end = bytes
-            .windows(4)
-            .position(|v| v == b"\r\n\r\n")
-            .ok_or("Edge text frame has no header separator")?;
-        (&bytes[..end], &bytes[end + 4..])
-    };
-    let headers = std::str::from_utf8(headers).map_err(|_| "Edge frame header is not UTF-8")?;
-    let path = headers
-        .lines()
-        .find_map(|line| line.strip_prefix("Path:"))
-        .map(str::trim)
-        .ok_or("Edge frame has no path")?;
-    Ok((path, body))
-}
-fn metadata(body: &[u8]) -> Result<Vec<Boundary>, String> {
-    let value: Value =
-        serde_json::from_slice(body).map_err(|_| "Invalid Edge sentence metadata")?;
-    let entries = value
-        .get("Metadata")
-        .and_then(Value::as_array)
-        .ok_or("Edge metadata has no entries")?;
-    let mut captions = Vec::new();
-    for entry in entries {
-        match entry.get("Type").and_then(Value::as_str) {
-            Some(kind @ ("SentenceBoundary" | "WordBoundary")) => {
-                let offset = entry
-                    .pointer("/Data/Offset")
-                    .and_then(Value::as_u64)
-                    .ok_or("Edge sentence has no timestamp")?;
-                let text = entry
-                    .pointer("/Data/text/Text")
-                    .and_then(Value::as_str)
-                    .ok_or("Edge sentence has no text")?;
-                let start_ms = offset / 10_000;
-                let text = unescape_xml(text);
-                captions.push(if kind == "SentenceBoundary" {
-                    let duration_ms = entry
-                        .pointer("/Data/Duration")
-                        .and_then(Value::as_u64)
-                        .ok_or("Edge sentence has no duration")?
-                        / 10_000;
-                    Boundary::Sentence {
-                        start_ms,
-                        duration_ms,
-                        text,
-                    }
-                } else {
-                    Boundary::Word { start_ms, text }
-                });
-            }
-            Some("SessionEnd") => {}
-            _ => return Err("Unexpected Edge metadata type".to_string()),
-        }
-    }
-    Ok(captions)
-}
 async fn stream_audio(
     s: &Synthesis<'_>,
     tx: &Sender<Vec<u8>>,
@@ -558,7 +480,7 @@ async fn stream_audio(
     let Some(connection) = cancellable(token, crate::network::connect_async(request)).await else {
         return Ok(false);
     };
-    let (mut ws, _) = connection.map_err(|e| ws_error(e, false, clock))?;
+    let (ws, _) = connection.map_err(|e| ws_error(e, false, clock))?;
     let body = ssml(s.text, s.voice, s.rate, s.pitch);
     let configuration = json!({"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"true","wordBoundaryEnabled":"true"},"outputFormat":OUTPUT_FORMAT}}}});
     let messages = [
@@ -577,102 +499,14 @@ async fn stream_audio(
             ("chars", s.text.chars().count().to_string()),
         ],
     );
-    for message in messages {
-        let Some(result) = cancellable(
-            token,
-            tokio::time::timeout(IDLE_TIMEOUT, ws.send(Message::Text(message.into()))),
-        )
-        .await
-        else {
-            return Ok(false);
-        };
-        result
-            .map_err(|_| {
-                CloudStreamError::new("Edge send timed out".to_string(), true, false, "timeout")
-            })?
-            .map_err(|e| ws_error(e, false, clock))?;
+    super::microsoft::Turn {
+        text: s.text,
+        index: s.index,
+        timeline: s.timeline,
+        caption_limit: s.caption_limit,
     }
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
-    let mut emitted = false;
-    let mut captions = CaptionFeed::new(s.text, s.caption_limit);
-    loop {
-        let receive = tokio::time::timeout_at(
-            deadline.min(tokio::time::Instant::now() + IDLE_TIMEOUT),
-            ws.next(),
-        );
-        let Some(result) = cancellable(token, receive).await else {
-            return Ok(false);
-        };
-        let next = result.map_err(|_| {
-            CloudStreamError::new(
-                "Edge audio reception timed out".to_string(),
-                true,
-                emitted,
-                "timeout",
-            )
-        })?;
-        let message = next
-            .ok_or_else(|| protocol_error("Edge connection ended before turn.end", emitted))?
-            .map_err(|e| ws_error(e, emitted, clock))?;
-        match message {
-            Message::Binary(bytes) => {
-                let (path, data) = frame(&bytes, true).map_err(|e| protocol_error(e, emitted))?;
-                if path != "audio" {
-                    return Err(protocol_error("Unexpected Edge binary frame", emitted));
-                }
-                if !data.is_empty() {
-                    if tx.send(data.to_vec()).is_err() {
-                        return Ok(false);
-                    }
-                    emitted = true;
-                }
-            }
-            Message::Text(text) => {
-                let (path, data) =
-                    frame(text.as_bytes(), false).map_err(|e| protocol_error(e, emitted))?;
-                match path {
-                    "audio.metadata" => {
-                        for event in metadata(data).map_err(|e| protocol_error(e, emitted))? {
-                            captions.read(event);
-                        }
-                        if let Some(schedule) = captions.schedule(false) {
-                            s.timeline
-                                .lock()
-                                .map_err(|_| {
-                                    protocol_error("Edge captions lock is poisoned", emitted)
-                                })?
-                                .replace_request(s.index, schedule);
-                        }
-                    }
-                    "turn.end" => {
-                        if let Some(schedule) = captions.schedule(true) {
-                            s.timeline
-                                .lock()
-                                .map_err(|_| {
-                                    protocol_error("Edge captions lock is poisoned", emitted)
-                                })?
-                                .replace_request(s.index, schedule);
-                        }
-                        return if emitted {
-                            Ok(true)
-                        } else {
-                            Err(protocol_error("Edge returned no audio", false))
-                        };
-                    }
-                    "turn.start" | "response" => {}
-                    _ => return Err(protocol_error("Unexpected Edge text frame", emitted)),
-                }
-            }
-            Message::Close(_) => {
-                return Err(protocol_error(
-                    "Edge connection closed before completion",
-                    emitted,
-                ));
-            }
-            Message::Ping(_) | Message::Pong(_) => {}
-            _ => return Err(protocol_error("Unexpected Edge WebSocket message", emitted)),
-        }
-    }
+    .run(ws, messages, tx, token)
+    .await
 }
 
 #[cfg(test)]
@@ -864,35 +698,6 @@ mod tests {
             r#"[{"ShortName":"zh-CN-XiaoxiaoNeural","DisplayName":"Xiaoxiao","Locale":"zh-CN"}]"#
         )
         .is_err());
-    }
-    #[test]
-    fn binary_frames_use_the_two_byte_header_length() {
-        let headers = b"Path:audio\r\nContent-Type:audio/mpeg\r\n";
-        let mut bytes = (headers.len() as u16).to_be_bytes().to_vec();
-        bytes.extend(headers);
-        bytes.extend([1, 2, 3]);
-        assert_eq!(frame(&bytes, true).unwrap(), ("audio", &[1, 2, 3][..]));
-        assert!(frame(&[0, 8, 1], true).is_err());
-        assert!(frame(b"Path:audio", false).is_err());
-    }
-    #[test]
-    fn sentence_metadata_uses_service_time_and_decodes_entities_once() {
-        let body=br#"{"Metadata":[{"Type":"SentenceBoundary","Data":{"Offset":1230000,"Duration":10000000,"text":{"Text":"A &amp;lt; B"}}},{"Type":"WordBoundary","Data":{"Offset":9000000,"text":{"Text":"second"}}}]}"#;
-        assert_eq!(
-            metadata(body).unwrap(),
-            vec![
-                Boundary::Sentence {
-                    start_ms: 123,
-                    duration_ms: 1000,
-                    text: "A &lt; B".into()
-                },
-                Boundary::Word {
-                    start_ms: 900,
-                    text: "second".into()
-                }
-            ]
-        );
-        assert!(metadata(br#"{"Metadata":[{"Type":"SentenceBoundary","Data":{}}]}"#).is_err());
     }
     #[test]
     fn connection_failure_cannot_retry_after_audio_emission() {

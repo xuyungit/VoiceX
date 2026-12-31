@@ -63,6 +63,14 @@ impl Failure {
     }
 }
 
+fn assembly_result(status: u16, body: &serde_json::Value) -> Result<(), Failure> {
+    match status {
+        200 if body["token"].as_str().is_some_and(|v| !v.trim().is_empty()) => Ok(()),
+        404 if body["detail"] == "Invalid API key" => Err(Failure::Authentication),
+        _ => Err(Failure::http(status)),
+    }
+}
+
 fn scribe_result(status: u16, body: &serde_json::Value) -> Result<(), Failure> {
     if status == 200
         && body["token"]
@@ -106,6 +114,7 @@ enum Probe {
     Baidu,
     Azure,
     Cohere,
+    AssemblyAi,
     Soniox,
     ElevenLabs,
     OpenAiCompatible,
@@ -125,6 +134,7 @@ fn probe(a: &Account) -> Option<Probe> {
         "asr:baidu" => Probe::Baidu,
         "tts:azure" => Probe::Azure,
         "asr:cohere" => Probe::Cohere,
+        "asr:assemblyai" => Probe::AssemblyAi,
         "asr:soniox" => Probe::Soniox,
         "asr:elevenlabs" => Probe::ElevenLabs,
         "asr:stepaudio" | "asr:mimo" | "tts:mimo" => Probe::OpenAiCompatible,
@@ -357,6 +367,14 @@ async fn probe_account(a: &Account) -> Result<(), Failure> {
                 .header("Ocp-Apim-Subscription-Key", key)
                 .body("")
         }
+        Probe::AssemblyAi => {
+            let region = voicex_core::settings::services::assembly_region(&a.access.resource)
+                .ok_or(Failure::Unconfirmed)?;
+            client
+                .post(format!("https://token.{region}.assemblyai.com/v1/token"))
+                .header("Authorization", key)
+                .json(&serde_json::json!({"product":"dictation","expires_in_seconds":1}))
+        }
         Probe::Soniox => client
             .get("https://api.soniox.com/v1/models")
             .bearer_auth(key),
@@ -384,7 +402,10 @@ async fn probe_account(a: &Account) -> Result<(), Failure> {
     };
     let response = req.send().await.map_err(|_| Failure::Unconfirmed)?;
     let status = response.status();
-    if !status.is_success() && !matches!(probe, Probe::ElevenLabs) {
+    if !status.is_success()
+        && !matches!(probe, Probe::ElevenLabs)
+        && !(matches!(probe, Probe::AssemblyAi) && status.as_u16() == 404)
+    {
         return Err(Failure::http(status.as_u16()));
     }
     if matches!(probe, Probe::Azure) {
@@ -397,6 +418,9 @@ async fn probe_account(a: &Account) -> Result<(), Failure> {
         };
     }
     let body: serde_json::Value = response.json().await.map_err(|_| Failure::Unconfirmed)?;
+    if matches!(probe, Probe::AssemblyAi) {
+        return assembly_result(status.as_u16(), &body);
+    }
     if matches!(probe, Probe::ElevenLabs) {
         return scribe_result(status.as_u16(), &body);
     }
@@ -412,7 +436,12 @@ async fn probe_account(a: &Account) -> Result<(), Failure> {
         })
     };
     let valid = match probe {
-        Probe::Speech | Probe::Azure | Probe::Google | Probe::Baidu | Probe::ElevenLabs => {
+        Probe::Speech
+        | Probe::Azure
+        | Probe::Google
+        | Probe::Baidu
+        | Probe::AssemblyAi
+        | Probe::ElevenLabs => {
             unreachable!()
         }
         Probe::Tencent => match body["Response"]["Error"]["Code"].as_str() {
@@ -459,6 +488,27 @@ fn scribe_check_requires_a_token_and_distinguishes_restricted_keys() {
     assert_eq!(
         Issue::provider("HTTP 401 missing_permissions", Capability::Asr),
         Some(Issue::Denied(Capability::Asr))
+    );
+}
+
+#[test]
+fn assemblyai_probe_requires_a_token_and_distinguishes_an_unknown_route() {
+    use serde_json::json;
+    assert_eq!(
+        assembly_result(200, &json!({"token":"short-lived"})),
+        Ok(())
+    );
+    assert_eq!(
+        assembly_result(200, &json!({"token":" "})),
+        Err(Failure::Unconfirmed)
+    );
+    assert_eq!(
+        assembly_result(404, &json!({"detail":"Not Found"})),
+        Err(Failure::Unconfirmed)
+    );
+    assert_eq!(
+        assembly_result(404, &json!({"detail":"Invalid API key"})),
+        Err(Failure::Authentication)
     );
 }
 

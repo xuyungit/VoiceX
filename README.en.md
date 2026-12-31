@@ -154,7 +154,7 @@ All three modes prefer the selection. If there is no selection or the app cannot
 
 All three prompt editors start collapsed. Expand **Summary prompt** to edit the template, preview the complete prompt including the language instruction, or restore the default. Keep `{{DETAIL}}` to include the selected level or remove it to control length yourself. For documents split into parts the template governs the final script. Summary templates stay on this device.
 
-Engines that report progress can show a large caption for each sentence. When captions are off or you use the system voice, a compact indicator shows playback.
+Engines that report progress can show a large caption for each sentence. When captions are off or you use the default macOS voice, a compact indicator shows playback.
 
 <p align="center">
   <img src="assets/screenshots/en/reading-caption.png" alt="Current sentence during playback" width="645" />
@@ -180,7 +180,7 @@ Translation, summaries and preprocessing can each use the default language model
 | | Detail |
 |---|---|
 | **What is read** | The selected text, read directly where possible; otherwise VoiceX simulates a copy and restores your clipboard afterwards (the "compatibility mode" Safari and VS Code need). Password fields and content a password manager hides are never read |
-| **Captions** | On by default, up to two lines, above the Dock or taskbar. The system voice reports no progress, so it shows the compact HUD instead |
+| **Captions** | On by default. Captions appear in up to two lines above the Dock or taskbar. The font shrinks only when needed to show the full text. The default macOS voice shows the compact HUD. Choose a specific system voice for sentence captions |
 | **Translate and read** | Optional voices per target language. A failed translation is reported on the HUD and **never falls back to reading the untranslated text**. Source and translation are kept in local history by default (no audio, not synced), and the translation can also be copied to the clipboard |
 | **Length limit** | Set each mode’s input limit under **Reading length**. Choose unlimited or 4K–128K characters (spaces and line breaks count; 1K = 1000 characters). The defaults are unlimited for plain reading, 16K for translation and 32K for summaries. Text over the limit is reported on the HUD rather than truncated; tidy-before-reading uses the plain-reading limit |
 | **Tidy before reading** (optional) | An LLM strips Markdown, HTML markup, and links first so only the prose is read; tables copied from web pages are read as sentences. If tidying fails, the original is read |
@@ -193,7 +193,10 @@ Translation, summaries and preprocessing can each use the default language model
   - Choose Serena, Vivian or Uncle_Fu. Both sizes offer Technical (default) and Natural styles at 0.8× to 1.5× speed, with 1.2× as the default. Select Custom on 1.7B to enter voice instructions.
   - You can also download or remove each model separately under **Local model**. Keep the shared runtime and decoder if you use either model.
 - **Microsoft Edge online speech**: no account or key; the default on Windows.
+- **AssemblyAI TTS 1.1** can share a connection with speech recognition. Choose from 46 voices, with Hongbin (Mandarin) selected by default. The language follows the voice unless you select one explicitly. Adjust playback volume and set the speed from 0.5× to 2×. Local speed adjustments also apply to MP3 exports. Captions use [word timings](https://www.assemblyai.com/docs/tts/word-boundaries) to show the current sentence or part of a long sentence. If timings are unavailable, captions show the full passage being synthesized.
 - **Volcengine Doubao Seed-TTS** (3.0 by default, with 2.0 also available. Enable the selected model in the API key’s project. Each version remembers its own voices), **Alibaba Cloud Model Studio** (Qwen-Audio, Qwen3-TTS dialect voices, CosyVoice), **Xiaomi MiMo**, **DeepSeek**, **Microsoft Azure Speech**.
+
+**Captions follow playback.** Edge, Azure Speech, AssemblyAI, Doubao Seed-TTS 2.0 and 3.0, Qwen-Audio 3.0 and 3.1, and CosyVoice v3 and v3.5 use timestamps to show the current sentence. A specific macOS voice reports the current text range directly. Long sentences can appear a phrase at a time. When a language, voice or engine provides no timing data, captions show the current audio segment.
 
 Cloud engines stream audio; startup time varies by provider and network, and long selections are synthesized in pieces. Voice and supported controls are saved per engine and can be previewed; some Alibaba Cloud models also accept a one-line description of the speaking style.
 
@@ -226,6 +229,9 @@ cargo build --locked --release -p voicex-gpui --bin voicex-tts
 # Use Edge online speech directly, without an LLM
 cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts edge --no-llm
 
+# Export the original text with AssemblyAI at 1.25×
+cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts assemblyai --voice aai-hongbin --speed 1.25 --no-llm -o notes.assemblyai.mp3
+
 # Translate to English with the configured reading LLM and save the prepared text
 cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save-text notes.en.txt -o notes.en.mp3
 ```
@@ -256,6 +262,7 @@ Choose an engine and model and adjust its parameters on the **Speech recognition
 | Google Cloud Speech-to-Text V2 | Cloud realtime | Uses `chirp_3` with multilingual recognition and phrase boost |
 | Fun-ASR Realtime | Cloud realtime | Alibaba Cloud Model Studio; low latency; some models use the dictionary as context |
 | Qwen (Model Studio ASR) | Cloud realtime streaming (default) / after recording | Qwen Audio requires a Model Studio workspace ID or a full workspace endpoint. It supports hotword weights and realtime context. Post-recording refinement defaults to off. Batch and realtime with refinement are limited to 5 minutes per recording |
+| AssemblyAI | Cloud realtime | Dictation returns the full transcript on release, up to 20 minutes. [Live preview](https://www.assemblyai.com/docs/dictation/live-preview) is billed separately and off by default. Two STT 3.7 realtime models are also available |
 | Google Gemini | Cloud realtime / after recording (default) | Both dedicated realtime transcription models support recordings up to 10 minutes. `gemini-3.8-live` and `gemini-4-live` may return text only after recording and incur audio output charges. 4 Live missed words at the end in testing |
 | Cohere | After recording | 14 selectable languages, with auto-detection on Transcribe 2 / Nano |
 | Soniox | Cloud realtime | Uses Ogg Opus for live dictation and history retranscription. Supports hot words and language hints. Preserves saved V4 and V5 settings |
@@ -281,6 +288,7 @@ The table lists the selectable presets in the [VoiceX model catalog](assets/conf
 | Qwen | Realtime | `qwen-audio-3.1-asr-flash-message` | `qwen-audio-3.1-asr-flash-streaming`, `qwen-audio-3.0-asr-flash-streaming`, `qwen3-asr-flash-realtime` |
 | Qwen | After recording | `qwen-audio-3.1-asr-flash` | `qwen3-asr-flash`, `qwen-audio-3.0-asr-flash` |
 | Fun-ASR | Realtime | `fun-asr-realtime` | `fun-asr-realtime-2026-02-28`, `fun-asr-flash-8k-realtime`, `fun-asr-flash-8k-realtime-2026-01-28` |
+| AssemblyAI | Realtime | Dictation | STT 3.7 Realtime, STT 3.7 Realtime Agent |
 | Google Gemini | Realtime | `gemini-transcribe-live-1` | `gemini-3.5-transcribe-live`, `gemini-3.8-live`, `gemini-4-live` (experimental for dictation) |
 | Google Gemini | After recording | `gemini-3.5-flash-lite` | `gemini-transcribe-1`, `gemini-3.1-flash-lite`, `gemini-3.5-transcribe` |
 | Cohere | After recording | `cohere-transcribe-03-2026` | `cohere-transcribe-2.0`, `cohere-transcribe-2.0-nano`, `cohere-transcribe-arabic-07-2026` |
@@ -402,7 +410,7 @@ On the **Hotwords** page, type a term and press Enter to add it. Click × next t
   </picture>
 </p>
 
-- **Dictionary** — Turn on **Use hotwords / dictionary for this provider** on the **Speech recognition** page to send the dictionary as recognition hints. The switch is saved per engine and starts off for Google Gemini and Tencent Cloud ASR. The switch is unavailable for Baidu ASR, Cohere, Xiaomi MiMo, DeepSeek, and Coli. LLM correction uses the dictionary independently.
+- **Dictionary** — Turn on **Use hotwords / dictionary for this provider** on the **Speech recognition** page to send the dictionary as recognition hints. The switch is saved per engine and starts off for AssemblyAI, Google Gemini and Tencent Cloud ASR. AssemblyAI accepts up to 100 terms totaling at most 8,000 characters. The switch is unavailable for Baidu ASR, Cohere, Xiaomi MiMo, DeepSeek, and Coli. LLM correction uses the dictionary independently.
 - **Tencent Cloud hotwords** — with the dictionary enabled, VoiceX sends up to 128 terms per session for both Hunyuan ASR 3.0 and the Chinese-English large model 2.0. Each term can have up to 30 characters, including up to 10 Chinese characters. Terms containing whitespace, commas, or vertical bars are skipped.
 - **Replacement rules** — exact, contains, or regex rules applied to the text before it is typed; exact matches ignore trailing punctuation.
 - **Text formatting** — trailing punctuation is removed from short sentences with an adjustable length threshold, with an option to remove extra blank lines.

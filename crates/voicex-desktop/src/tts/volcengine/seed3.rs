@@ -17,6 +17,7 @@ pub(super) fn request(
     speaker: &str,
     sample_rate: u32,
     speech_rate: i32,
+    subtitles: bool,
 ) -> RequestBuilder {
     let mut url = Url::parse("https://voice.cn-beijing.volces.com/api/v3/text-to-speech").unwrap();
     url.path_segments_mut()
@@ -38,8 +39,7 @@ pub(super) fn request(
         "voice_settings": voice_settings,
         // Read arbitrary selected text, which can contain Markdown link labels.
         "enable_inline_tag": false,
-        // The HUD uses the original pieces. Server alignment restricts the available languages.
-        "enable_subtitle": false,
+        "enable_subtitle": subtitles,
     }))
 }
 
@@ -47,10 +47,20 @@ pub(super) fn request(
 #[serde(tag = "event", rename_all = "lowercase")]
 enum WireEvent {
     Ready,
-    Audio { audio: String },
-    Alignment,
-    Final { is_final: bool, reason: String },
-    Error { error: ProviderError },
+    Audio {
+        audio: String,
+    },
+    Alignment {
+        #[serde(default)]
+        words: serde_json::Value,
+    },
+    Final {
+        is_final: bool,
+        reason: String,
+    },
+    Error {
+        error: ProviderError,
+    },
 }
 
 #[derive(Deserialize)]
@@ -76,7 +86,8 @@ pub(super) fn parse_event(line: &[u8]) -> Result<Event, String> {
     let event =
         serde_json::from_slice(line).map_err(|err| format!("malformed 3.0 event: {err}"))?;
     match event {
-        WireEvent::Ready | WireEvent::Alignment => Ok(Event::Metadata),
+        WireEvent::Ready => Ok(Event::Metadata),
+        WireEvent::Alignment { words } => Ok(Event::Alignment(words)),
         WireEvent::Audio { audio } if audio.is_empty() => Err("empty 3.0 audio event".into()),
         WireEvent::Audio { audio } => base64::engine::general_purpose::STANDARD
             .decode(audio)

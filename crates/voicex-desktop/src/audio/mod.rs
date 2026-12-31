@@ -3,6 +3,7 @@ pub mod chunker;
 pub mod cue;
 pub mod device;
 pub mod input;
+pub(crate) mod mp3;
 pub mod opus;
 pub mod output_mute;
 pub mod recording_meter;

@@ -28,6 +28,7 @@ engines! {
     Cohere => ("cohere", "Cohere Audio Transcription", "Cohere Batch 配置"),
     OpenAI => ("openai", "OpenAI Audio Transcription", "OpenAI 配置"),
     Eleven => ("elevenlabs", "ElevenLabs Speech to Text", "ElevenLabs 配置"),
+    AssemblyAi => ("assemblyai", "AssemblyAI", "AssemblyAI"),
     Soniox => ("soniox", "Soniox Real-Time STT", "Soniox 实时配置"),
     Step => ("stepaudio", "StepAudio", "StepAudio Batch 配置"),
     Mimo => ("mimo", "小米 MiMo ASR", "小米 MiMo Batch 配置"),
@@ -204,6 +205,9 @@ macro_rules! refine {
 }
 
 fn model_label(provider: &str, id: &str) -> String {
+    if let Some(label) = models::model_label(provider, id) {
+        return label.to_owned();
+    }
     let (note, legacy) = models::option_details(provider, id);
     let detail = match note {
         Some("modelLive") => tr("边说边出字"),
@@ -379,6 +383,17 @@ impl Engine {
                 ),
                 model!(elevenlabs_batch_model, "Batch 模型", "elevenlabs", "batch"),
                 language!(elevenlabs_language),
+            ],
+            Self::AssemblyAi => &[
+                key!(assemblyai_api_key),
+                model!(assemblyai_model, "模型", "assemblyai", "realtime"),
+                language!(assemblyai_language),
+                field!(
+                    assemblyai_preview,
+                    "实时预览",
+                    Toggle,
+                    "录音时在 HUD 显示预览。AssemblyAI 对预览额外计费，关闭后松键返回完整结果。"
+                ),
             ],
             Self::Soniox => &[
                 key!(soniox_api_key),
@@ -676,6 +691,9 @@ impl Profile {
     }
     pub fn visible(&self, field: &Field) -> bool {
         match field.kind {
+            _ if field.id == "assemblyai_preview" => {
+                self.values["assemblyai_model"] == models::DICTATION
+            }
             Kind::Address => self.engine == Engine::Fun,
             _ if field.id == "coli_use_vad" => self.values["coli_realtime"] == "true",
             _ if field.id == "coli_asr_interval_ms" => {

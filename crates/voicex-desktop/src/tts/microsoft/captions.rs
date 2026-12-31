@@ -1,6 +1,6 @@
-//! Short captions within large requests, timed by Edge's sentence/word events.
+//! Short captions within large requests, timed by Microsoft speech boundary events.
 
-use super::super::{caption_timeline, log_event, split_for_backend};
+use super::super::{caption_timeline, log_event};
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Boundary {
@@ -60,23 +60,13 @@ impl<'a> CaptionFeed<'a> {
                     } else {
                         self.remaining_text = None;
                         log_event(
-                            "edge_caption_text_mismatch",
+                            "microsoft_caption_text_mismatch",
                             &[("start_ms", start_ms.to_string())],
                         );
                     }
                 }
-                let parts = split_for_backend(&text, self.limit);
-                let cuts: Vec<usize> = parts
-                    .iter()
-                    .take(parts.len().saturating_sub(1))
-                    // Edge words omit punctuation. Select the first matched
-                    // character at/after the cut, rather than timing it on
-                    // the previous caption's last spoken character.
-                    .scan(0, |at, part| {
-                        *at += part.chars().count();
-                        Some(*at + 1)
-                    })
-                    .collect();
+                let parts = caption_timeline::sentence_cues(&text, self.limit);
+                let cuts = caption_timeline::word_cuts(&parts);
                 self.sentences.push(Sentence {
                     start_ms,
                     end_ms: start_ms.saturating_add(duration_ms),
@@ -102,13 +92,24 @@ impl<'a> CaptionFeed<'a> {
         if !finished && !self.new_sentence && self.new_word_chars < 64 {
             return None;
         }
+        if finished
+            && self.sentences.is_empty()
+            && !self.words.is_empty()
+            && let Some(text) = self.remaining_text.take()
+        {
+            self.read(Boundary::Sentence {
+                start_ms: 0,
+                duration_ms: u64::MAX,
+                text: text.to_owned(),
+            });
+        }
         self.new_sentence = false;
         self.new_word_chars = 0;
         let mut schedule = Vec::new();
         let mut untimed = 0;
         for sentence in &mut self.sentences {
-            schedule.push((sentence.start_ms, sentence.parts[0].clone()));
             if sentence.cuts.is_empty() {
+                schedule.push((sentence.start_ms, sentence.parts[0].clone()));
                 continue;
             }
             if sentence.times.iter().any(Option::is_none) {
@@ -130,17 +131,17 @@ impl<'a> CaptionFeed<'a> {
                     }
                 }
             }
-            for (text, time) in sentence.parts.iter().skip(1).zip(&sentence.times) {
-                if let Some(time) = time {
-                    schedule.push((*time, text.clone()));
-                } else {
-                    untimed += 1;
-                }
-            }
+            untimed += sentence.times.iter().filter(|t| t.is_none()).count();
+            schedule.extend(caption_timeline::timed_cues(
+                &sentence.parts,
+                sentence.start_ms,
+                &sentence.times,
+                finished,
+            ));
         }
         if finished && untimed > 0 {
             log_event(
-                "edge_caption_untimed",
+                "microsoft_caption_untimed",
                 &[("boundaries", untimed.to_string())],
             );
         }
@@ -151,7 +152,7 @@ impl<'a> CaptionFeed<'a> {
 const OPENING_MARKS: &str = "([{<（［｛〈《「『【〔〖〘〚“‘«‹";
 const CLOSING_MARKS: &str = ")]}>）］｝〉》」』】〕〗〙〛”’»›\"'";
 
-/// Edge can omit brackets and quotes from its sentence text. Match the rest
+/// Microsoft can omit brackets and quotes from its sentence text. Match the rest
 /// against the request in order, then take the original spelling and marks.
 fn take_written_sentence<'a>(source: &'a str, reported: &str) -> Option<(&'a str, &'a str)> {
     let is_anchor = |ch: char| {
@@ -255,6 +256,21 @@ mod tests {
     }
 
     #[test]
+    fn word_only_frames_time_the_original_sentences() {
+        let mut feed = CaptionFeed::new("你好。再见！", 120);
+        for (start_ms, text) in [(100, "你好"), (1550, "再见")] {
+            feed.read(Boundary::Word {
+                start_ms,
+                text: text.into(),
+            });
+        }
+        assert_eq!(
+            feed.schedule(true).unwrap(),
+            vec![(0, "你好。".into()), (1550, "再见！".into())]
+        );
+    }
+
+    #[test]
     fn normalized_words_align_without_inventing_times_for_unmatched_text() {
         let mut feed = CaptionFeed::new("增加10千牛。3组对比。", 6);
         feed.read(Boundary::Sentence {
@@ -287,6 +303,9 @@ mod tests {
             start_ms: 100,
             text: "你好".into(),
         });
-        assert_eq!(missing.schedule(true).unwrap(), vec![(0, "你好。".into())]);
+        assert_eq!(
+            missing.schedule(true).unwrap(),
+            vec![(0, "你好。123".into())]
+        );
     }
 }

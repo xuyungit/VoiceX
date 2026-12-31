@@ -60,6 +60,7 @@ pub enum Engine {
     Edge,
     Volcengine,
     Aliyun,
+    AssemblyAi,
     Mimo,
     DeepSeek,
     Azure,
@@ -78,6 +79,7 @@ impl Engine {
         Self::QwenMlx,
         Self::Volcengine,
         Self::Aliyun,
+        Self::AssemblyAi,
         Self::Mimo,
         Self::DeepSeek,
         Self::Azure,
@@ -98,6 +100,7 @@ impl Engine {
             Self::Edge => tr("Edge 在线"),
             Self::Volcengine => tr("火山引擎"),
             Self::Aliyun => tr("阿里云百炼（通义千问 TTS）"),
+            Self::AssemblyAi => "AssemblyAI TTS 1.1",
             Self::Mimo => tr("小米 MiMo"),
             Self::DeepSeek => tr("DeepSeek 语音合成"),
             Self::Azure => tr("微软 Azure Speech"),
@@ -107,6 +110,7 @@ impl Engine {
         match self {
             Self::Volcengine => Some(&s.volc_tts_api_key),
             Self::Aliyun => Some(&s.aliyun_tts_api_key),
+            Self::AssemblyAi => Some(s.speech_key("tts:assemblyai")),
             Self::Mimo => Some(&s.mimo_tts_api_key),
             Self::DeepSeek => crate::polish::validate_deepseek_speech(s)
                 .ok()
@@ -124,6 +128,7 @@ impl Engine {
             Self::Edge => PROVIDER_EDGE,
             Self::Volcengine => tts::voice::PROVIDER_VOLCENGINE,
             Self::Aliyun => tts::voice::PROVIDER_ALIYUN,
+            Self::AssemblyAi => tts::voice::PROVIDER_ASSEMBLYAI,
             Self::Mimo => tts::voice::PROVIDER_MIMO,
             Self::DeepSeek => tts::voice::PROVIDER_DEEPSEEK,
             Self::Azure => tts::voice::PROVIDER_AZURE,
@@ -249,6 +254,7 @@ impl SpeechFields {
                 }
                 &mut s.aliyun_tts_api_key
             }
+            Some(Engine::AssemblyAi) => &mut s.assemblyai_api_key,
             Some(Engine::Mimo) => {
                 if let Some(text) = self.instruction {
                     s.mimo_tts_instruction = text;
@@ -304,6 +310,7 @@ pub struct Preferences {
     pub seed: voicex_core::settings::SeedTtsModel,
     pub seed_legacy: bool,
     pub aliyun: String,
+    pub assemblyai_language: String,
     pub pitch: i32,
     pub instruction: Option<String>,
     credentials: Vec<(Engine, bool)>,
@@ -381,6 +388,7 @@ impl Preferences {
             seed: s.volc_tts_model,
             seed_legacy: s.services.volc_tts_legacy().is_some(),
             aliyun: s.aliyun_tts_model.clone(),
+            assemblyai_language: s.assemblyai_tts_language.clone(),
             pitch: s.volc_tts_pitch_v3,
             instruction: match engine {
                 // Changing a style does not rebuild the provider form.
@@ -1222,6 +1230,7 @@ mod tests {
             (Engine::Volcengine, "doubao-seed-tts-3.0"),
             (Engine::Mimo, ""),
             (Engine::DeepSeek, ""),
+            (Engine::AssemblyAi, ""),
             (Engine::Azure, ""),
         ]
         .into_iter()

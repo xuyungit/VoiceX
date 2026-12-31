@@ -539,6 +539,7 @@ pub enum Edit {
     Volume(Engine, f32),
     Seed(voicex_core::settings::SeedTtsModel),
     AliyunModel(String),
+    AssemblyLanguage(String),
     SeedPitch(i32),
     EdgePitch(i32),
     #[cfg(target_os = "macos")]
@@ -817,6 +818,7 @@ impl Edit {
             Self::EdgePitch(pitch) => settings.edge_tts_pitch_hz = pitch,
             #[cfg(target_os = "macos")]
             Self::SystemPitch(pitch) => settings.system_tts_pitch = pitch,
+            Self::AssemblyLanguage(language) => settings.assemblyai_tts_language = language,
             Self::AliyunModel(model) => settings.aliyun_tts_model = model,
             Self::Volume(engine, volume) => match engine {
                 #[cfg(target_os = "macos")]
@@ -826,6 +828,7 @@ impl Edit {
                 Engine::Edge => settings.edge_tts_volume = volume,
                 Engine::Volcengine => settings.volc_tts_volume = volume,
                 Engine::Aliyun => settings.aliyun_tts_volume = volume,
+                Engine::AssemblyAi => settings.assemblyai_tts_volume = volume,
                 Engine::Mimo => settings.mimo_tts_volume = volume,
                 Engine::DeepSeek => settings.deepseek_tts_volume = volume,
                 Engine::Azure => settings.azure_tts_volume = volume,
@@ -836,6 +839,7 @@ impl Edit {
                 Engine::Edge => settings.edge_tts_rate = rate,
                 Engine::Volcengine => settings.volc_tts_rate = rate,
                 Engine::Aliyun => settings.aliyun_tts_rate = rate,
+                Engine::AssemblyAi => settings.assemblyai_tts_rate = rate,
                 Engine::Azure => settings.azure_tts_rate = rate,
                 Engine::QwenMlx => settings.qwen_tts_speed_percent = (rate * 200.).round() as u16,
                 Engine::NeuTts | Engine::Mimo | Engine::DeepSeek => {

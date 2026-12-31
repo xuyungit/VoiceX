@@ -17,6 +17,7 @@
 - [百炼](https://help.aliyun.com/zh/model-studio/list-models)、Gemini 和 Anthropic 的验证请求只取第一页，页大小为 1。其他大语言模型连接只发一次目录请求。自定义兼容连接仅向配置的 HTTPS 或本机回环地址查询，不跟随重定向。
 - [豆包语音](https://console.volcengine.com/speech)只进行 [WebSocket 建连](https://docs.volcengine.com/docs/doubao-voice/bidirectional-streaming-text-to-speech-websocket?lang=zh)，收到 ConnectionStarted 后结束连接。检查使用 Seed-TTS 2.0 资源，不创建合成会话。只有识别权限时可通过识别测试确认连接。
 - [百度](https://cloud.baidu.com/doc/SPEECH/s/rmwdj6ina)复用实时 ASR 接口，发送 `START` 和 `CANCEL`，只接受正常关闭或明确的取消回执。仅凭 WebSocket 升级无法判断鉴权成功。服务端返回 `-3004` 时提示权限不足。
+- AssemblyAI 的识别与朗读可绑定同一连接。地域默认美国，可选欧洲。向所选地域申请有效期 1 秒的 [Dictation 临时令牌](https://www.assemblyai.com/docs/temporary-tokens)，仅在 HTTP 200 且令牌为非空字符串时通过，随即丢弃。HTTP 404 仅在响应明确包含 `detail: Invalid API key` 时表示凭据失效。验证不检查余额或具体型号权限。实时识别返回 1008 并提示并发超限时按限流处理。
 - [ElevenLabs](https://elevenlabs.io/docs/api-reference/tokens/create)申请 Scribe 单次令牌，取得后立即丢弃，不读取用户资料或建立识别会话。
 - Google 服务账号和 Azure Speech 走令牌交换，[腾讯云](https://cloud.tencent.com/document/api/1312/66098)通过 STS GetCallerIdentity 查询调用者身份，使用必填的 `X-TC-Region`，不改变识别配置。[Cohere](https://docs.cohere.com/reference/check-api-key) 校验 Key。其他内置语音连接尝试读取模型列表。
 

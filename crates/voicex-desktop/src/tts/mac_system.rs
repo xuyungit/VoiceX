@@ -30,7 +30,7 @@ use objc2_avf_audio::{
     AVSpeechBoundary, AVSpeechSynthesisVoice, AVSpeechSynthesizer, AVSpeechSynthesizerDelegate,
     AVSpeechUtterance,
 };
-use objc2_foundation::NSString;
+use objc2_foundation::{NSRange, NSString};
 
 use super::{
     CancelToken, SpeechProgress, TtsBackend, TtsError, TtsRequest, TtsStatus, TtsVoice, log_event,
@@ -78,6 +78,7 @@ struct Speaking {
     /// callback, so its address cannot be handed to a later allocation while we
     /// still care about it.
     utterances: Vec<usize>,
+    cues: Vec<UtteranceCues>,
 }
 
 /// Whether the utterance at `index` is the read's last, whose finish is the
@@ -85,6 +86,41 @@ struct Speaking {
 /// to the next piece, which its start callback reports.
 fn is_last(speaking: &Speaking, index: usize) -> bool {
     index + 1 == speaking.utterances.len()
+}
+
+/// Apple reports NSRange locations in UTF-16 units, relative to the utterance.
+struct UtteranceCues {
+    first: usize,
+    ends: Vec<usize>,
+}
+
+impl UtteranceCues {
+    fn append(piece: &str, limit: usize, captions: &mut Vec<String>) -> Self {
+        let first = captions.len();
+        let mut end = 0;
+        let mut ends = Vec::new();
+        for cue in super::caption_timeline::sentence_cues(piece, limit) {
+            end += cue.encode_utf16().count();
+            ends.push(end);
+            captions.push(cue);
+        }
+        Self { first, ends }
+    }
+
+    fn at(&self, location: usize) -> usize {
+        self.first
+            + self
+                .ends
+                .partition_point(|&end| end <= location)
+                .min(self.ends.len() - 1)
+    }
+}
+
+impl Speaking {
+    fn mark(&self, index: usize, location: usize) {
+        let cue = self.cues.get(index).map_or(index, |map| map.at(location));
+        self.state.current.store(cue, Ordering::SeqCst);
+    }
 }
 
 fn address_of(utterance: &AVSpeechUtterance) -> usize {
@@ -122,12 +158,27 @@ define_class!(
             }
             // The engine's own "now speaking this one" is the progress signal
             // captions follow; there is no sample stream to measure here.
-            speaking.state.current.store(index, Ordering::SeqCst);
+            speaking.mark(index, 0);
             if !speaking.started.swap(true, Ordering::SeqCst) {
                 // Only now is it audible, which is what `status` reports and
                 // what the HUD uses to tell waiting apart from speaking.
                 speaking.state.speaking.store(true, Ordering::SeqCst);
                 log_event("speak_started", &[]);
+            }
+        }
+
+        #[unsafe(method(speechSynthesizer:willSpeakRangeOfSpeechString:utterance:))]
+        fn will_speak(
+            &self,
+            _synthesizer: &AVSpeechSynthesizer,
+            range: NSRange,
+            utterance: &AVSpeechUtterance,
+        ) {
+            if let Some((speaking, index)) = self.matching(utterance)
+                && !speaking.token.is_cancelled()
+                && !speaking.cues.is_empty()
+            {
+                speaking.mark(index, range.location);
             }
         }
 
@@ -258,10 +309,9 @@ struct BackendState {
     /// Whether audio is actually coming out. Raised by the delegate when the
     /// engine reports it began, not when the utterance was accepted.
     speaking: AtomicBool,
-    /// The current request's text as the pieces it was queued in, one
-    /// utterance each, which is what `progress` reports on.
+    /// Captions in reading order, possibly several per utterance, which is what `progress` reports on.
     pieces: Mutex<Vec<String>>,
-    /// Index into `pieces` of the utterance the engine reported starting
+    /// Index into `pieces` of the caption the engine reported speaking
     /// last, or [`NO_PIECE`].
     current: AtomicUsize,
 }
@@ -346,6 +396,7 @@ mod tests {
             token: slot.claim(),
             state: state.clone(),
             started: AtomicBool::new(false),
+            cues: vec![],
             utterances: vec![0x1000],
         });
         delegate.set(current);
@@ -356,6 +407,15 @@ mod tests {
         // And leaves the registration in place.
         assert!(delegate.address_matches(0x1000).is_some());
         assert!(slot.is_active(), "the live read must still own the session");
+    }
+
+    #[test]
+    fn spoken_range_tracks_utf16_across_utterances() {
+        let mut captions = vec!["开头。".into()];
+        let map = UtteranceCues::append("看🌙。下一句！", 120, &mut captions);
+        assert_eq!(map.at(3), 1);
+        assert_eq!(map.at(4), 2);
+        assert_eq!(captions[map.at(4)], "下一句！");
     }
 
     #[test]
@@ -370,6 +430,7 @@ mod tests {
             token: slot.claim(),
             state: Arc::new(BackendState::default()),
             started: AtomicBool::new(false),
+            cues: vec![],
             utterances: vec![0x1000, 0x2000, 0x3000],
         }));
 
@@ -414,9 +475,8 @@ impl TtsBackend for MacSystemBackend {
             ..
         } = request;
 
-        // One utterance per piece: the engine reports each utterance's start,
-        // and that is the progress signal captions follow. Without a limit the
-        // whole text is one utterance, as it always was.
+        // Preserve utterance boundaries and pacing. The range delegate
+        // advances the caption inside each utterance.
         let pieces = match piece_limit {
             Some(limit) => split_for_backend(&text, limit),
             None => vec![text],
@@ -424,8 +484,19 @@ impl TtsBackend for MacSystemBackend {
         if pieces.len() > 1 {
             log_event("speak_chunked", &[("pieces", pieces.len().to_string())]);
         }
+        let mut captions = Vec::new();
+        let cues = match piece_limit {
+            Some(limit) => pieces
+                .iter()
+                .map(|piece| UtteranceCues::append(piece, limit, &mut captions))
+                .collect(),
+            None => {
+                captions.clone_from(&pieces);
+                Vec::new()
+            }
+        };
         if let Ok(mut slot) = self.state.pieces.lock() {
-            *slot = pieces.clone();
+            *slot = captions;
         }
         self.state.current.store(NO_PIECE, Ordering::SeqCst);
 
@@ -482,6 +553,7 @@ impl TtsBackend for MacSystemBackend {
                     token: speak_token.clone(),
                     state,
                     started: AtomicBool::new(false),
+                    cues,
                     utterances: utterances.iter().map(|u| address_of(u)).collect(),
                 });
                 delegate.set(speaking.clone());

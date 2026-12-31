@@ -118,11 +118,8 @@ struct ModelSpec {
     /// phrasings on the voice list and answer anything else with `Engine
     /// return error code: 428`, and Qwen3-TTS has no such field on this model.
     accepts_instruction: bool,
-    /// Whether the stream names each chunk it synthesizes and, asked with
-    /// `word_timestamp_enabled`, when every character of it is spoken. With
-    /// captions on, such a model keeps the read in one request and each
-    /// caption is placed by that timing (see [`caption_timeline`]); every
-    /// other model goes out in caption-sized requests, one caption each.
+    /// Per-character timing via word_timestamp_enabled, subject to
+    /// individual voice support. Request sizes remain model-specific.
     /// Verified on Qwen-Audio 3.1 (2026-09-24): chunk texts concatenate back
     /// to the input exactly, chunk starts land within 0.2 s of the audio, and
     /// the timestamps leave the audio byte-for-byte unchanged.
@@ -242,7 +239,7 @@ const SPECS: [ModelSpec; 5] = [
         // single-sentence probe came back complete, ~10x realtime.
         piece_chars: 9_000,
         accepts_instruction: true,
-        timed_chunks: false,
+        timed_chunks: true,
         voices: VoiceSource::Preset(&voices::QWEN_AUDIO),
         build_body: speech_synthesizer_body,
     },
@@ -282,7 +279,7 @@ const SPECS: [ModelSpec; 5] = [
         // ~half minute of speech.
         piece_chars: 120,
         accepts_instruction: false,
-        timed_chunks: false,
+        timed_chunks: true,
         voices: VoiceSource::Preset(&voices::COSYVOICE),
         build_body: speech_synthesizer_body,
     },
@@ -300,7 +297,7 @@ const SPECS: [ModelSpec; 5] = [
         // v3's 120 applies unchanged until dense text is measured here too.
         piece_chars: 120,
         accepts_instruction: true,
-        timed_chunks: false,
+        timed_chunks: true,
         voices: VoiceSource::Custom,
         build_body: speech_synthesizer_body,
     },
@@ -506,7 +503,7 @@ impl CloudProvider for AliyunBackend {
         // starts, so `progress` can name the piece the sink is on.
         let instruction = instruction_for(spec, &config);
 
-        let (split_limit, caption_limit) = piece_plan(spec, request.piece_limit);
+        let (split_limit, caption_limit) = piece_plan(spec, &voice, request.piece_limit);
         let written = read.split(&request.text, split_limit);
         let timeline = caption_limit.map(|_| read.timeline(sample_rate));
         let pieces: Vec<SentPiece> = written
@@ -564,7 +561,7 @@ pub async fn render(
     let voice = voice_for(spec, request)?;
     let speed = speed_from_normalized(request.rate);
     let instruction = instruction_for(spec, &config);
-    let (split_limit, _) = piece_plan(spec, request.piece_limit);
+    let (split_limit, _) = piece_plan(spec, &voice, request.piece_limit);
     let written = split_for_backend(&request.text, split_limit);
     let client = cloud_http_client()?;
     let total = written.len();
@@ -597,17 +594,29 @@ pub async fn render(
 /// How a read is split into requests, and the caption size when the service
 /// times the captions itself.
 ///
-/// With captions on, a model is split into caption-sized requests, one
-/// caption each — except one that times its own speech: that read stays in as
-/// few requests as the service takes, and its captions are placed by the
-/// service's clock, so no cut of ours lands anywhere the service's own
-/// chunking would not.
-fn piece_plan(spec: &ModelSpec, caption_limit: Option<usize>) -> (usize, Option<usize>) {
+/// Keep the existing synthesis budgets. Only Qwen-Audio 3.1 has been
+/// verified with long, multi-chunk requests and cumulative timings.
+fn piece_plan(
+    spec: &ModelSpec,
+    voice: &str,
+    caption_limit: Option<usize>,
+) -> (usize, Option<usize>) {
     let own_limit = spec.piece_chars.min(spec.max_chars);
-    match caption_limit.filter(|_| spec.timed_chunks) {
-        Some(limit) => (own_limit, Some(limit)),
-        None => (piece_limit_for(caption_limit, own_limit), None),
-    }
+    // The provider's voice lists explicitly exclude these English presets.
+    let timed = spec.timed_chunks
+        && !matches!(
+            (spec.id, voice),
+            (
+                MODEL_QWEN_AUDIO,
+                "loongmary" | "loongeva_v3.6" | "loongjohn"
+            ) | (MODEL_COSYVOICE, "loongabby_v3")
+        );
+    let limit = if spec.id == MODEL_QWEN_AUDIO_31 && timed {
+        own_limit
+    } else {
+        piece_limit_for(caption_limit, own_limit)
+    };
+    (limit, caption_limit.filter(|_| timed))
 }
 
 /// One request of a read: the text sent, and for a read whose captions the
@@ -625,6 +634,18 @@ impl SentPiece {
         written: &str,
         captions: Option<(usize, Arc<Mutex<CaptionTimeline>>)>,
     ) -> Self {
+        let captions = captions.filter(|(limit, timeline)| {
+            if written.chars().count() > *limit
+                || caption_timeline::sentence_cues(written, *limit).len() > 1
+            {
+                return true;
+            }
+            timeline
+                .lock()
+                .unwrap()
+                .replace_request(request, vec![(0, written.to_owned())]);
+            false
+        });
         let written: Vec<char> = written.chars().collect();
         let kept = number_spacing_kept(&written);
         let text: String = kept.iter().map(|&index| written[index]).collect();
@@ -669,10 +690,9 @@ impl CaptionFeed {
 
 /// One attempt at a timed request, following the service through its chunks.
 ///
-/// A chunk's first caption goes up as soon as the chunk begins, starting
-/// where the previous chunk's speech ended; the timing of the rest arrives
-/// with the chunk's last frame, which the service sends long before playback
-/// gets there (it renders at ~12x realtime).
+/// Show the first cue at chunk start. Word times on audio frames are
+/// cumulative within that chunk. Waiting for sentence-end can miss several
+/// cues on a fast or long read.
 struct ChunkReader<'a> {
     feed: &'a CaptionFeed,
     /// Characters of `feed.sent` the chunks so far have covered.
@@ -681,6 +701,8 @@ struct ChunkReader<'a> {
     spoken_until: u64,
     /// The chunk being synthesized, as written, and its captions.
     open: Option<(Vec<char>, Vec<String>)>,
+    placed: usize,
+    untimed: bool,
 }
 
 impl<'a> ChunkReader<'a> {
@@ -693,19 +715,25 @@ impl<'a> ChunkReader<'a> {
             cursor: 0,
             spoken_until: 0,
             open: None,
+            placed: 0,
+            untimed: false,
         }
     }
 
     fn read(&mut self, event: ChunkEvent) {
         match event {
             ChunkEvent::Begin(text) => self.begin(&text),
-            ChunkEvent::End(words) => self.end(&words),
+            ChunkEvent::Progress(words) => self.align(&words, false),
+            ChunkEvent::End(words) => self.align(&words, true),
         }
     }
 
     fn begin(&mut self, sent: &str) {
         // A chunk that never reported its end still gets its captions up.
         self.finish();
+        if self.untimed || sent.is_empty() {
+            return;
+        }
         let feed = self.feed;
         let chunk: Vec<char> = sent.chars().collect();
         let end = self.cursor + chunk.len();
@@ -724,35 +752,72 @@ impl<'a> ChunkReader<'a> {
             chunk
         };
         self.cursor = end;
-        let captions = split_for_backend(&written.iter().collect::<String>(), feed.limit);
+        let captions =
+            caption_timeline::sentence_cues(&written.iter().collect::<String>(), feed.limit);
         feed.place(self.spoken_until, captions[0].clone());
+        self.placed = 1;
         self.open = Some((written, captions));
     }
 
-    fn end(&mut self, words: &[SpokenWord]) {
-        let Some((written, captions)) = self.open.take() else {
+    fn align(&mut self, words: &[SpokenWord], finished: bool) {
+        let Some((written, captions)) = &self.open else {
             return;
         };
-        let spoken: Vec<(char, u64)> = words
+        if !finished && (captions.len() == 1 || words.is_empty()) {
+            return;
+        }
+        if words.is_empty() {
+            self.open = None;
+            self.untimed = true;
+            self.show_request();
+            return;
+        }
+        let mut spoken: Vec<(char, u64)> = words
             .iter()
             .flat_map(|word| word.text.chars().map(move |ch| (ch, word.begin_ms)))
             .collect();
+        // CosyVoice times a standalone stop at the *start* of the pause.
+        // Qwen-Audio attaches it to the next sound. Keep the stop for
+        // alignment (the following digit may be spoken as a different glyph)
+        // but switch at the first spoken character after the pause.
+        // A partial frame can end with the stop alone. Wait for the next
+        // sound before publishing that cut.
+        while spoken.last().is_some_and(|(ch, _)| !ch.is_alphanumeric()) {
+            spoken.pop();
+        }
+        let mut next_sound = None;
+        for (ch, ms) in spoken.iter_mut().rev() {
+            if ch.is_alphanumeric() {
+                next_sound = Some(*ms);
+            } else if let Some(start) = next_sound {
+                *ms = start;
+            }
+        }
         let cuts: Vec<usize> = captions
             .iter()
             .scan(0, |at, caption| {
                 *at += caption.chars().count();
-                Some(*at)
+                Some(*at + usize::from(caption.ends_with(char::is_alphanumeric)))
             })
             .take(captions.len() - 1)
             .collect();
-        let times = caption_timeline::cut_times(&written, &cuts, &spoken);
-        // Nothing recognizable after a cut: its caption comes up with the
-        // chunk's last word rather than never.
-        let last_word = words.last().map_or(self.spoken_until, |word| word.begin_ms);
+        let times = caption_timeline::cut_times(written, &cuts, &spoken);
         let untimed = times.iter().filter(|time| time.is_none()).count();
         let count = captions.len();
-        for (caption, time) in captions.into_iter().skip(1).zip(times) {
-            self.feed.place(time.unwrap_or(last_word), caption);
+        // The next chunk was tentatively placed at the previous word's
+        // end. Its own first timestamp can include a pause at that seam.
+        let start_ms = if self.spoken_until == 0 {
+            0
+        } else {
+            self.spoken_until.max(words[0].begin_ms)
+        };
+        let schedule = caption_timeline::timed_cues(captions, start_ms, &times, finished);
+        if let Ok(mut timeline) = self.feed.timeline.lock() {
+            let previous = std::mem::replace(&mut self.placed, schedule.len());
+            timeline.replace_provisional(self.feed.request, previous, schedule);
+        }
+        if !finished {
+            return;
         }
         if let Some(last) = words.last() {
             self.spoken_until = last.end_ms;
@@ -765,12 +830,23 @@ impl<'a> ChunkReader<'a> {
                 ("untimed", untimed.to_string()),
             ],
         );
+        self.open = None;
+    }
+
+    fn show_request(&self) {
+        log_event("aliyun_caption_untimed", &[]);
+        if let Ok(mut timeline) = self.feed.timeline.lock() {
+            timeline.replace_request(
+                self.feed.request,
+                vec![(0, self.feed.written.iter().collect())],
+            );
+        }
     }
 
     /// Place whatever the open chunk still holds, timed or not.
     fn finish(&mut self) {
         if self.open.is_some() {
-            self.end(&[]);
+            self.align(&[], true);
         }
     }
 }
@@ -863,13 +939,16 @@ async fn stream_response(
     }
     if let Some(chunks) = chunks.as_mut() {
         chunks.finish();
+        if chunks.cursor == 0 && !chunks.untimed {
+            chunks.show_request();
+        }
     }
 
     Ok(true)
 }
 
-/// One word as the service times it. Punctuation rides on the word after it:
-/// a sentence's first word reads `"。直"`.
+/// One word as timed by the service. A token may be a standalone
+/// punctuation mark or start with one, e.g. `"。直"`.
 #[derive(Debug, Clone, PartialEq)]
 struct SpokenWord {
     text: String,
@@ -882,6 +961,7 @@ struct SpokenWord {
 enum ChunkEvent {
     /// `sentence-begin`, with the chunk's text as it was sent.
     Begin(String),
+    Progress(Vec<SpokenWord>),
     /// `sentence-end`, with every word of the chunk when timestamps were
     /// asked for.
     End(Vec<SpokenWord>),
@@ -951,8 +1031,8 @@ fn chunk_event(value: &Value) -> Option<ChunkEvent> {
                 .unwrap_or_default()
                 .to_string(),
         )),
-        "sentence-end" => {
-            let words = output
+        kind @ ("sentence-synthesis" | "sentence-end") => {
+            let words: Vec<SpokenWord> = output
                 .pointer("/sentence/words")
                 .and_then(Value::as_array)
                 .map(|words| {
@@ -968,7 +1048,11 @@ fn chunk_event(value: &Value) -> Option<ChunkEvent> {
                         .collect()
                 })
                 .unwrap_or_default();
-            Some(ChunkEvent::End(words))
+            if kind == "sentence-end" {
+                Some(ChunkEvent::End(words))
+            } else {
+                (!words.is_empty()).then_some(ChunkEvent::Progress(words))
+            }
         }
         _ => None,
     }
@@ -1215,13 +1299,21 @@ mod tests {
     }
 
     #[test]
-    fn only_qwen_audio_31_times_its_captions() {
+    fn speech_synthesizer_models_request_word_times_only_for_captions() {
         let timed: Vec<&str> = SPECS
             .iter()
             .filter(|spec| spec.timed_chunks)
             .map(|spec| spec.id)
             .collect();
-        assert_eq!(timed, vec![MODEL_QWEN_AUDIO_31]);
+        assert_eq!(
+            timed,
+            vec![
+                MODEL_QWEN_AUDIO,
+                MODEL_QWEN_AUDIO_31,
+                MODEL_COSYVOICE,
+                MODEL_COSYVOICE_V35
+            ]
+        );
 
         let synthesis = Synthesis {
             text: "hi",
@@ -1242,12 +1334,22 @@ mod tests {
     }
 
     #[test]
-    fn only_a_timed_model_keeps_a_captioned_read_in_one_request() {
-        let plan = |model, captions| piece_plan(spec_for(model), captions);
+    fn word_timings_respect_voice_support_and_request_budgets() {
+        let plan = |model, captions| piece_plan(spec_for(model), "", captions);
         assert_eq!(plan(MODEL_QWEN_AUDIO_31, Some(120)), (9_000, Some(120)));
         assert_eq!(plan(MODEL_QWEN_AUDIO_31, None), (9_000, None));
         // Every other model is split into caption-sized requests as before.
-        assert_eq!(plan(MODEL_QWEN_AUDIO, Some(120)), (120, None));
+        for model in [MODEL_QWEN_AUDIO, MODEL_COSYVOICE, MODEL_COSYVOICE_V35] {
+            assert_eq!(plan(model, Some(120)), (120, Some(120)));
+        }
+        assert_eq!(
+            piece_plan(spec_for(MODEL_COSYVOICE), "loongabby_v3", Some(120)),
+            (120, None)
+        );
+        assert_eq!(
+            piece_plan(spec_for(MODEL_QWEN_AUDIO), "loongmary", Some(120)),
+            (120, None)
+        );
         assert_eq!(plan(MODEL_QWEN3, Some(120)), (120, None));
         assert_eq!(plan(MODEL_COSYVOICE, None), (120, None));
     }
@@ -1306,7 +1408,7 @@ mod tests {
 
     #[test]
     fn a_timed_chunk_captions_the_text_as_written_by_the_services_clock() {
-        let (piece, timeline) = feed("共 698 片，最短的 24 字。直观地说：折返更早。", 20);
+        let (piece, timeline) = feed("共 698 片，最短的 24 字。直观地说：折返更早。", 120);
         // The service echoes the spaces-closed text it was sent.
         assert_eq!(piece.text, "共698片，最短的24字。直观地说：折返更早。");
         let mut chunks = ChunkReader::new(piece.captions.as_ref().unwrap());
@@ -1352,6 +1454,57 @@ mod tests {
         )));
         assert_eq!(heard(1_400).unwrap().0, 0);
         assert_eq!(heard(1_500), Some((1, "直观地说：折返更早。".to_string())));
+    }
+
+    #[test]
+    fn streaming_word_updates_advance_before_the_chunk_ends_without_duplicating_cues() {
+        let (piece, timeline) = feed("你好。明天见。再见。", 120);
+        let mut chunks = ChunkReader::new(piece.captions.as_ref().unwrap());
+        chunks.read(ChunkEvent::Begin(piece.text.clone()));
+        let frame = |tail: &str| {
+            parse_line(format!(r#"data:{{"output":{{"type":"sentence-synthesis","sentence":{{"words":[{{"text":"你好","begin_time":0,"end_time":400}},{{"text":"。","begin_time":400,"end_time":600}}{tail}]}}}}}}"#).as_bytes()).unwrap().chunk.unwrap()
+        };
+        chunks.read(frame(""));
+        assert_eq!(timeline.lock().unwrap().at(0, 500).unwrap().text, "你好。");
+        chunks.read(frame(r#",{"text":"明","begin_time":720,"end_time":900}"#));
+        let at = |ms| timeline.lock().unwrap().at(0, ms).unwrap();
+        assert_eq!(at(719).text, "你好。");
+        assert_eq!(at(720).text, "明天见。");
+        chunks.read(ChunkEvent::End(spoken(
+            &[("你好", 0), ("。明天见", 720), ("。再见", 1700)],
+            2000,
+        )));
+        assert_eq!(at(1700).index, 2);
+        assert_eq!(at(1700).text, "再见。");
+    }
+
+    #[test]
+    fn standalone_punctuation_waits_for_the_next_sound_even_before_a_rewritten_number() {
+        let (piece, timeline) = feed("你好。3 组。", 120);
+        let mut chunks = ChunkReader::new(piece.captions.as_ref().unwrap());
+        chunks.read(ChunkEvent::Begin(piece.text.clone()));
+        chunks.read(ChunkEvent::End(spoken(
+            &[("你好", 0), ("。", 800), ("三", 1080), ("组", 1300)],
+            1500,
+        )));
+        let timeline = timeline.lock().unwrap();
+        assert_eq!(timeline.at(0, 1079).unwrap().text, "你好。");
+        assert_eq!(timeline.at(0, 1080).unwrap().text, "3 组。");
+    }
+
+    #[test]
+    fn unavailable_boundaries_keep_the_written_request_visible() {
+        let (piece, timeline) = feed("一次。", 120);
+        assert!(piece.captions.is_none());
+        assert_eq!(timeline.lock().unwrap().at(0, 0).unwrap().text, "一次。");
+        let (piece, timeline) = feed("第一句。第二句！", 120);
+        let mut chunks = ChunkReader::new(piece.captions.as_ref().unwrap());
+        chunks.read(ChunkEvent::Begin(piece.text.clone()));
+        chunks.read(ChunkEvent::End(vec![]));
+        assert_eq!(
+            timeline.lock().unwrap().at(0, 5000).unwrap().text,
+            "第一句。第二句！"
+        );
     }
 
     #[test]

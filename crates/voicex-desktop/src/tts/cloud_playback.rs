@@ -210,7 +210,7 @@ impl PcmConverter {
     }
 }
 
-/// MiMo and DeepSeek stream little-endian mono PCM at 24 kHz. Keep the
+/// The PCM backends stream little-endian mono audio at 24 kHz. Keep the
 /// converter running across both network and piece boundaries.
 pub(super) fn run_pcm(
     pieces: Receiver<PieceStream>,

@@ -18,12 +18,12 @@ pub(super) enum Realtime {
 impl Realtime {
     pub fn new(s: &AppSettings, db: Option<&Database>) -> Self {
         let config = super::AsrConfig::from(s);
-        let local = matches!(
+        let skip_history = matches!(
             config.provider_type,
-            AsrProviderType::XAsr | AsrProviderType::QwenMlx
+            AsrProviderType::XAsr | AsrProviderType::QwenMlx | AsrProviderType::AssemblyAi
         );
         let recent = || {
-            db.filter(|_| s.enable_asr_context && !local)
+            db.filter(|_| s.enable_asr_context && !skip_history)
                 .map(|db| voicex_core::llm::recent(db, 3))
                 .unwrap_or_default()
         };

@@ -78,6 +78,11 @@ impl ModelName {
                     Self::elevenlabs_realtime_model_name(&config.elevenlabs_realtime_model)
                 }
             },
+            AsrProviderType::AssemblyAi => Self::format_provider_model(
+                "AssemblyAI",
+                super::models::model_label("assemblyai", &config.assemblyai_model)
+                    .unwrap_or(&config.assemblyai_model),
+            ),
             AsrProviderType::Soniox => Self::format_provider_model("Soniox", &config.soniox_model),
             AsrProviderType::StepAudio => {
                 Self::format_provider_model("StepAudio", &config.stepaudio_model)

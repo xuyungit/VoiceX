@@ -143,12 +143,8 @@ pub const HUD_ERROR_LINGER_MS: u64 = 2_600;
 
 /// Longest piece a read with captions is synthesized in, in characters.
 ///
-/// A caption is the piece being spoken, so the piece has to be about a
-/// sentence: long enough that a normal sentence is not cut, short enough
-/// that the HUD's four lines hold it. CosyVoice already ran at this size;
-/// for most other providers it means more, smaller requests per read. A
-/// model whose service times its own speech (Qwen-Audio 3.1) keeps one
-/// request per read and places captions of this size by that timing.
+/// Without timing information each request is one caption. Timed providers
+/// can advance through several shorter captions within a single request.
 pub const CAPTION_PIECE_LIMIT: usize = 120;
 
 /// Sentence-sized pieces cost extra requests, so a read is only split that

@@ -19,7 +19,9 @@ pub(super) fn profile(p: &Preferences, e: Engine) -> &Profile {
 }
 fn editable(engine: Engine, id: &str, kind: Kind) -> bool {
     id == "google_stt_location"
-        || (matches!(kind, Kind::Model(..)) && !engine.local() && engine != Engine::Tencent)
+        || (matches!(kind, Kind::Model(..))
+            && !engine.local()
+            && !matches!(engine, Engine::Tencent | Engine::AssemblyAi))
 }
 
 impl Fields {
@@ -84,6 +86,7 @@ impl Fields {
                             }
                             "elevenlabs_language" => state.placeholder(tr("留空表示 auto")),
                             "cohere_language" => state.placeholder("zh"),
+                            "assemblyai_language" => state.placeholder(tr("留空自动检测")),
                             "funasr_language" => state.placeholder(tr("留空自动检测")),
                             "openai_asr_language" | "soniox_language" => {
                                 state.placeholder("zh, en")
@@ -415,7 +418,10 @@ impl Fields {
             Engine::DeepSeek | Engine::Step | Engine::Mimo | Engine::Cohere => {
                 tr("录音结束后，将整段音频发送至所选服务。")
             }
-            Engine::Tencent | Engine::Soniox | Engine::Fun => {
+            Engine::AssemblyAi if p.values["assemblyai_model"] == asr::models::DICTATION => {
+                tr("录音时实时发送音频，松键后使用整段听写结果。")
+            }
+            Engine::Tencent | Engine::Soniox | Engine::Fun | Engine::AssemblyAi => {
                 tr("录音时实时发送音频，HUD 显示识别进度。")
             }
             _ => tr("批处理与精修使用整段音频，精修完成后只回填一次。"),

@@ -35,6 +35,7 @@ struct DefaultMigration {
 struct Model {
     provider: String,
     id: String,
+    label: Option<String>,
     modes: Vec<String>,
     note: Option<String>,
     status: Option<String>,
@@ -158,11 +159,19 @@ pub fn choices(provider: &'static str, mode: &'static str) -> impl Iterator<Item
         .map(|m| m.id.as_str())
 }
 
-pub fn option_details(provider: &str, id: &str) -> (Option<&'static str>, bool) {
+fn exact_model(provider: &str, id: &str) -> Option<&'static Model> {
     catalog()
         .models
         .iter()
         .find(|m| m.provider == provider && m.id == id)
+}
+
+pub fn model_label(provider: &str, id: &str) -> Option<&'static str> {
+    exact_model(provider, id)?.label.as_deref()
+}
+
+pub fn option_details(provider: &str, id: &str) -> (Option<&'static str>, bool) {
+    exact_model(provider, id)
         .map(|m| (m.note.as_deref(), m.status.as_deref() == Some("legacy")))
         .unwrap_or_default()
 }
@@ -247,15 +256,18 @@ pub fn gemini_transcription(provider: &str, id: &str) -> Option<&'static GeminiT
 }
 
 fn tencent_model(id: &str) -> Option<&'static Model> {
-    catalog()
-        .models
-        .iter()
-        .find(|model| model.provider == "tencent" && model.id == id)
+    exact_model("tencent", id)
 }
 
 pub fn tencent_sentence_mode(id: &str) -> Option<bool> {
     tencent_model(id).map(|model| model.tencent_sentence_mode)
 }
+
+pub fn assemblyai_max_hotwords(id: &str) -> Option<usize> {
+    exact_model("assemblyai", id)?.max_hotwords
+}
+
+pub const DICTATION: &str = "dictation";
 
 pub fn tencent_max_hotwords(id: &str) -> Option<usize> {
     tencent_model(id).and_then(|model| model.max_hotwords)

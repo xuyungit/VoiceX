@@ -10,8 +10,9 @@
 //! concurrently — network, decode, playback — because the whole point is to
 //! start speaking at the first chunk rather than after the last one.
 
-use std::sync::Arc;
+use super::caption_timeline::{self, CaptionTimeline};
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
 #[cfg(test)]
 use std::thread;
 
@@ -137,6 +138,7 @@ struct AudioParams {
     sample_rate: u32,
     speech_rate: i32,
     loudness_rate: i32,
+    enable_subtitle: bool,
 }
 
 /// Convert the stored 0.0..=1.0 rate into the provider's own scale.
@@ -211,10 +213,25 @@ impl CloudProvider for VolcengineBackend {
         let client = cloud_http_client().map_err(TtsError::Backend)?;
         let tx = cloud_playback::start_mp3(&read, &token, sample_rate, gain, prebuffer)?;
         crate::tts::runtime::spawn(async move {
-            for piece in pieces.iter() {
+            let timeline = request.piece_limit.map(|_| read.timeline(sample_rate));
+            for (index, piece) in pieces.iter().enumerate() {
                 let Some(piece_tx) = CloudRead::open_piece(&tx, &token) else {
                     break;
                 };
+                let captions = timeline.as_ref().and_then(|timeline| {
+                    let mut schedule = timeline.lock().unwrap();
+                    let cues = schedule.start_cues(index, piece)?;
+                    if config.model == SeedTtsModel::V3
+                        && let Some(opening) = short_opening(&cues)
+                    {
+                        schedule.replace_request(index, vec![(0, opening)]);
+                    }
+                    Some(SeedCaptions {
+                        timeline,
+                        index,
+                        cues,
+                    })
+                });
                 let outcome = stream_audio(
                     &client,
                     &config,
@@ -224,6 +241,7 @@ impl CloudProvider for VolcengineBackend {
                     speech_rate,
                     &piece_tx,
                     &token,
+                    captions.as_ref(),
                 )
                 .await;
                 if !read.finish_piece(piece_tx, outcome) {
@@ -266,12 +284,76 @@ pub async fn render(
             speech_rate,
             &tx,
             token,
+            None,
         )
         .await;
         drop(tx);
         sink(index, total, piece, collect_piece(outcome, rx)?)?;
     }
     Ok(())
+}
+
+fn unsupported_subtitles(detail: &str) -> bool {
+    let msg = detail.to_ascii_lowercase();
+    (msg.contains("subtitle") || msg.contains("alignment") || msg.contains("字幕"))
+        && (msg.contains("unsupported") || msg.contains("not support") || msg.contains("不支持"))
+}
+
+// Seed 2.0 sends sentence.words alongside audio, 3.0 sends separate
+// alignment events. Both use seconds in the returned (already sped-up) audio.
+fn append_words(spoken: &mut Vec<(char, u64)>, words: &serde_json::Value) {
+    let Some(words) = words.as_array() else {
+        return;
+    };
+    for item in words {
+        if let (Some(word), Some(seconds)) = (item["word"].as_str(), item["startTime"].as_f64())
+            && seconds >= 0.
+        {
+            let ms = (seconds * 1000.).round() as u64;
+            spoken.extend(word.chars().map(|ch| (ch, ms)));
+        }
+    }
+}
+
+// Seed 3 can time a short greeting together with the next sentence, long
+// after both have started playing. Keep both visible until the first
+// alignment arrives, without delaying audio or guessing the second start.
+fn short_opening(cues: &[String]) -> Option<String> {
+    let [first, second, ..] = cues else {
+        return None;
+    };
+    if first
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .take(6)
+        .count()
+        >= 6
+    {
+        return None;
+    }
+    Some(format!("{first}{second}"))
+}
+
+struct SeedCaptions<'a> {
+    timeline: &'a Mutex<CaptionTimeline>,
+    index: usize,
+    cues: Vec<String>,
+}
+
+impl SeedCaptions<'_> {
+    fn place(&self, spoken: &[(char, u64)], finished: bool) {
+        let text: Vec<_> = self.cues.iter().flat_map(|cue| cue.chars()).collect();
+        let cuts = caption_timeline::word_cuts(&self.cues);
+        let times = caption_timeline::cut_times(&text, &cuts, spoken);
+        if finished && times.iter().any(Option::is_none) {
+            super::log_event("seed_caption_untimed", &[]);
+        }
+        let schedule = caption_timeline::timed_cues(&self.cues, 0, &times, finished);
+        self.timeline
+            .lock()
+            .unwrap()
+            .replace_request(self.index, schedule);
+    }
 }
 
 /// Stream one synthesis response, forwarding decoded audio bytes to `tx`.
@@ -289,33 +371,62 @@ async fn stream_audio(
     speech_rate: i32,
     tx: &Sender<Vec<u8>>,
     token: &CancelToken,
+    captions: Option<&SeedCaptions<'_>>,
 ) -> Result<bool, String> {
-    retry_cloud_stream("volcengine", token, || {
-        let request_id = uuid::Uuid::new_v4().to_string();
-        let request = match config.model {
-            SeedTtsModel::V2 => client
-                .post(ENDPOINT)
-                .header("X-Api-Resource-Id", &config.resource_id)
-                .header("X-Api-Request-Id", &request_id)
-                .json(&RequestBody {
-                    user: User { uid: "voicex" },
-                    req_params: ReqParams {
-                        text,
-                        speaker,
-                        audio_params: AudioParams {
-                            format: "mp3",
-                            sample_rate,
-                            speech_rate,
-                            loudness_rate: 0,
+    retry_cloud_stream("volcengine", token, || async {
+        let send = |subtitles: bool| {
+            let request_id = uuid::Uuid::new_v4().to_string();
+            let request = match config.model {
+                SeedTtsModel::V2 => client
+                    .post(ENDPOINT)
+                    .header("X-Api-Resource-Id", &config.resource_id)
+                    .header("X-Api-Request-Id", &request_id)
+                    .json(&RequestBody {
+                        user: User { uid: "voicex" },
+                        req_params: ReqParams {
+                            text,
+                            speaker,
+                            audio_params: AudioParams {
+                                format: "mp3",
+                                sample_rate,
+                                speech_rate,
+                                loudness_rate: 0,
+                                enable_subtitle: subtitles,
+                            },
                         },
-                    },
-                }),
-            SeedTtsModel::V3 => {
-                seed3::request(client, config, text, speaker, sample_rate, speech_rate)
-                    .header("X-Request-Id", &request_id)
-            }
+                    }),
+                SeedTtsModel::V3 => seed3::request(
+                    client,
+                    config,
+                    text,
+                    speaker,
+                    sample_rate,
+                    speech_rate,
+                    subtitles,
+                )
+                .header("X-Request-Id", &request_id),
+            };
+            stream_response(
+                config.authorize(request),
+                config.model,
+                tx,
+                token,
+                if subtitles { captions } else { None },
+            )
         };
-        stream_response(config.authorize(request), config.model, tx, token)
+        let result = send(captions.is_some()).await;
+        // Auto language detection can reject subtitles for an otherwise valid
+        // voice. Only resend on that explicit rejection, before any audio.
+        if let Some(captions) = captions
+            && let Err(e) = &result
+            && !e.audio_emitted
+            && unsupported_subtitles(&e.detail)
+        {
+            super::log_event("seed_subtitles_unsupported", &[]);
+            captions.place(&[], true);
+            return send(false).await;
+        }
+        result
     })
     .await
 }
@@ -325,6 +436,7 @@ async fn stream_response(
     model: SeedTtsModel,
     tx: &Sender<Vec<u8>>,
     token: &CancelToken,
+    captions: Option<&SeedCaptions<'_>>,
 ) -> Result<bool, CloudStreamError> {
     let response = request.send().await.map_err(CloudStreamError::request)?;
 
@@ -337,11 +449,12 @@ async fn stream_response(
         };
         return Err(CloudStreamError::http(status, detail));
     }
-    read_events(response.bytes_stream(), model, tx, token).await
+    read_events(response.bytes_stream(), model, tx, token, captions).await
 }
 
 enum Event {
     Metadata,
+    Alignment(serde_json::Value),
     Audio(Vec<u8>),
     Finished,
 }
@@ -351,17 +464,20 @@ async fn read_events<B: AsRef<[u8]>>(
     model: SeedTtsModel,
     tx: &Sender<Vec<u8>>,
     token: &CancelToken,
+    captions: Option<&SeedCaptions<'_>>,
 ) -> Result<bool, CloudStreamError> {
     let mut pending = Vec::new();
     let mut emitted = false;
     // Some responses omit the newline after the last JSON object.
-    let forward = |line: &[u8], emitted: &mut bool| -> Result<Option<bool>, CloudStreamError> {
+    let mut spoken = Vec::new();
+    let mut forward = |line: &[u8], emitted: &mut bool| -> Result<Option<bool>, CloudStreamError> {
         if line.iter().all(u8::is_ascii_whitespace) {
             return Ok(None);
         }
+        let before = spoken.len();
         let event = match model {
             SeedTtsModel::V2 => {
-                parse_line(line).map(|audio| audio.map_or(Event::Metadata, Event::Audio))
+                parse_v2(line, &mut spoken).map(|audio| audio.map_or(Event::Metadata, Event::Audio))
             }
             SeedTtsModel::V3 => seed3::parse_event(line),
         }
@@ -379,8 +495,19 @@ async fn read_events<B: AsRef<[u8]>>(
                     false,
                 ));
             }
-            Event::Finished => return Ok(Some(true)),
+            Event::Finished => {
+                if let Some(captions) = captions {
+                    captions.place(&spoken, true);
+                }
+                return Ok(Some(true));
+            }
+            Event::Alignment(words) => append_words(&mut spoken, &words),
             Event::Metadata => {}
+        }
+        if let Some(captions) = captions
+            && spoken.len() != before
+        {
+            captions.place(&spoken, false);
         }
         Ok(None)
     };
@@ -404,7 +531,12 @@ async fn read_events<B: AsRef<[u8]>>(
         return Ok(done);
     }
     match model {
-        SeedTtsModel::V2 => Ok(true),
+        SeedTtsModel::V2 => {
+            if let Some(captions) = captions {
+                captions.place(&spoken, true);
+            }
+            Ok(true)
+        }
         SeedTtsModel::V3 => Err(CloudStreamError::response(
             "stream ended before the final event".into(),
             emitted,
@@ -413,7 +545,12 @@ async fn read_events<B: AsRef<[u8]>>(
 }
 
 /// Decode one response line into audio bytes, or `None` when it carries none.
+#[cfg(test)]
 fn parse_line(line: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    parse_v2(line, &mut Vec::new())
+}
+
+fn parse_v2(line: &[u8], spoken: &mut Vec<(char, u64)>) -> Result<Option<Vec<u8>>, String> {
     if line.iter().all(|byte| byte.is_ascii_whitespace()) {
         return Ok(None);
     }
@@ -432,6 +569,9 @@ fn parse_line(line: &[u8]) -> Result<Option<Vec<u8>>, String> {
         return Err(format!("provider error {code}: {message}"));
     }
 
+    if let Some(words) = value.pointer("/sentence/words") {
+        append_words(spoken, words);
+    }
     let Some(data) = value.get("data").and_then(|data| data.as_str()) else {
         return Ok(None);
     };
@@ -497,6 +637,53 @@ mod tests {
     }
 
     #[test]
+    fn only_a_short_opening_shares_a_provisional_caption() {
+        let cues = caption_timeline::sentence_cues("你好。现在开始。下一句。", 120);
+        assert_eq!(short_opening(&cues).as_deref(), Some("你好。现在开始。"));
+        assert!(
+            short_opening(&caption_timeline::sentence_cues(
+                "今天天气很好。明天呢？",
+                120
+            ))
+            .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn subtitles_use_the_audio_clock_and_keep_original_text_for_both_models() {
+        let words = r#"[{"word":"开始","startTime":0.08},{"word":"结束","startTime":1.025}]"#;
+        let v2 = format!(r#"{{"code":0,"data":"YQ==","sentence":{{"words":{words}}}}}"#);
+        let v3 = format!(
+            "{{\"event\":\"audio\",\"audio\":\"YQ==\"}}\n{{\"event\":\"alignment\",\"words\":{words}}}\n{{\"event\":\"final\",\"is_final\":true,\"reason\":\"TTS_STREAM_FINAL_REASON_CLOSED\"}}"
+        );
+        for (model, data) in [(SeedTtsModel::V2, v2), (SeedTtsModel::V3, v3)] {
+            let timeline = Mutex::new(CaptionTimeline::new(1000));
+            let cues = timeline
+                .lock()
+                .unwrap()
+                .start_cues(0, "开始。结束！")
+                .unwrap();
+            let captions = SeedCaptions {
+                timeline: &timeline,
+                index: 0,
+                cues,
+            };
+            let (tx, rx) = mpsc::channel();
+            let token = crate::tts::SessionSlot::default().claim();
+            let stream = futures_util::stream::iter(data.as_bytes().chunks(13).map(Ok));
+            assert!(
+                read_events(stream, model, &tx, &token, Some(&captions))
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(rx.try_recv().unwrap(), b"a");
+            let timeline = timeline.lock().unwrap();
+            assert_eq!(timeline.at(0, 1024).unwrap().text, "开始。");
+            assert_eq!(timeline.at(0, 1025).unwrap().text, "结束！");
+        }
+    }
+
+    #[test]
     fn seed3_request_encodes_custom_voice_and_reading_controls() {
         let mut config = VolcengineConfig::from_settings(&Default::default());
         config.instruction = " calm ".into();
@@ -508,6 +695,7 @@ mod tests {
             "a/b?#%",
             44100,
             25,
+            false,
         )
         .build()
         .unwrap();
@@ -540,7 +728,7 @@ mod tests {
         ];
         let stream = futures_util::stream::iter(chunks.iter().map(Ok));
         assert!(
-            read_events(stream, SeedTtsModel::V3, &tx, &token)
+            read_events(stream, SeedTtsModel::V3, &tx, &token, None)
                 .await
                 .unwrap()
         );
@@ -559,7 +747,7 @@ mod tests {
             (r#"{"event":"audio","audio":"!!"}"#, "bad base64"),
         ] {
             let stream = futures_util::stream::iter([Ok(chunks[0]), Ok(chunks[1]), Ok(last)]);
-            let err = read_events(stream, SeedTtsModel::V3, &tx, &token)
+            let err = read_events(stream, SeedTtsModel::V3, &tx, &token, None)
                 .await
                 .unwrap_err();
             assert!(err.to_string().contains(expected), "{err}");
@@ -674,6 +862,7 @@ mod tests {
             0,
             &tx,
             &token,
+            None,
         ));
         drop(tx);
         outcome.expect("streaming failed");
