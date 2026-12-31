@@ -23,6 +23,7 @@ pub fn cloud_backend(
             settings?.speech_key("tts:deepseek").into(),
         )),
         PROVIDER_ASSEMBLYAI => Arc::new(super::assemblyai::Backend::new(settings?)),
+        PROVIDER_OPENAI => Arc::new(super::openai::Backend::new(settings?)),
         PROVIDER_GEMINI => Arc::new(super::gemini::Backend::new(settings?)),
         PROVIDER_MIMO => Arc::new(MimoBackend::new(MimoConfig::from_settings(settings?))),
         PROVIDER_AZURE => Arc::new(AzureBackend::new(AzureConfig::from_settings(settings?))),
@@ -35,6 +36,7 @@ pub fn cloud_backend(
 pub const PROVIDER_VOLCENGINE: &str = "volcengine";
 pub const PROVIDER_ALIYUN: &str = "aliyun";
 pub const PROVIDER_ASSEMBLYAI: &str = "assemblyai";
+pub const PROVIDER_OPENAI: &str = "openai";
 pub const PROVIDER_GEMINI: &str = "gemini";
 pub const PROVIDER_MIMO: &str = "mimo";
 pub const PROVIDER_DEEPSEEK: &str = "deepseek";
@@ -51,6 +53,7 @@ pub fn is_cloud_provider(provider: &str) -> bool {
         PROVIDER_VOLCENGINE
             | PROVIDER_ALIYUN
             | PROVIDER_ASSEMBLYAI
+            | PROVIDER_OPENAI
             | PROVIDER_GEMINI
             | PROVIDER_MIMO
             | PROVIDER_DEEPSEEK
@@ -77,6 +80,7 @@ macro_rules! selected_voice {
                 _ => $($borrow)+ $s.aliyun_tts_voice_qwen3,
             },
             PROVIDER_ASSEMBLYAI => $($borrow)+ $s.assemblyai_tts_voice,
+            PROVIDER_OPENAI => $($borrow)+ $s.openai_tts_voice,
             PROVIDER_GEMINI => $($borrow)+ $s.gemini_tts_voice,
             PROVIDER_MIMO => $($borrow)+ $s.mimo_tts_voice,
             PROVIDER_DEEPSEEK => $($borrow)+ $s.deepseek_tts_voice,
@@ -146,6 +150,11 @@ pub fn voice_request(settings: &AppSettings, text: String) -> TtsRequest {
         PROVIDER_ASSEMBLYAI => (
             Some(settings.assemblyai_tts_rate),
             Some(settings.assemblyai_tts_volume),
+            None,
+        ),
+        PROVIDER_OPENAI => (
+            Some(settings.openai_tts_rate),
+            Some(settings.openai_tts_volume),
             None,
         ),
         // These providers use local playback gain without a numeric rate.

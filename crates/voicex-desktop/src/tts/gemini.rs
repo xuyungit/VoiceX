@@ -153,7 +153,7 @@ impl PcmSpeech for Prepared {
     const MAX_CHARS: usize = MAX_CHARS;
     const THREAD: &'static str = "voicex-tts-gemini";
     async fn stream(
-        &self,
+        &mut self,
         client: &reqwest::Client,
         text: &str,
         tx: &mpsc::Sender<Vec<u8>>,

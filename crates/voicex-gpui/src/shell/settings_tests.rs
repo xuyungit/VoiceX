@@ -292,6 +292,43 @@ async fn assemblyai_reading_language_and_connection_are_independent_of_dictation
 }
 
 #[gpui_kit::test]
+async fn openai_reading_model_switch_keeps_voice_speed_and_region(cx: &mut TestAppContext) {
+    let mut s = AppSettings {
+        tts_provider_type: "openai".into(),
+        llm_openai_api_key: "fixture".into(),
+        llm_openai_base_url: "https://eu.api.openai.com/v1".into(),
+        openai_tts_voice: "cedar".into(),
+        openai_tts_rate: 0.75,
+        ..Default::default()
+    };
+    s.import_services();
+    let (handle, _, rx) = mount(cx, Page::Reading, &s);
+    cx.simulate_window_resize(handle.into(), size(px(940.), px(1800.)));
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("openai-tts-model").label(),
+            Some("GPT-Realtime 2.1 mini")
+        );
+        w.click("openai-tts-model", cx);
+        w.press("down", cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    edit.apply(&mut s).unwrap();
+    assert_eq!(s.openai_tts_model, "gpt-realtime-2.1");
+    assert_eq!(s.openai_tts_voice, "cedar");
+    assert_eq!(s.openai_tts_rate, 0.75);
+    assert_eq!(
+        s.openai_speech(),
+        Some(("https://eu.api.openai.com/v1", "fixture"))
+    );
+}
+
+#[gpui_kit::test]
 async fn gemini_model_switch_keeps_the_voice_and_shared_speech_key(cx: &mut TestAppContext) {
     use crate::reading::Engine;
     let mut settings = AppSettings {

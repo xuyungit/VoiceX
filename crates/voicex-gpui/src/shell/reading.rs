@@ -245,18 +245,39 @@ impl Form {
                 )),
             );
         }
-        if self.setup.is_none() && engine == Engine::Gemini {
+        if self.setup.is_none() && matches!(engine, Engine::Gemini | Engine::OpenAi) {
+            use voicex_core::settings::{GEMINI_TTS, OPENAI_TTS};
+            let (id, catalog, selected, edit): (
+                _,
+                _,
+                _,
+                fn(&mut Shell, String, &mut Window, &mut Context<Shell>),
+            ) = if engine == Engine::OpenAi {
+                (
+                    "openai-tts-model",
+                    &*OPENAI_TTS,
+                    &read.openai,
+                    |s, v, w, cx| s.switch_speech(Edit::OpenAiTtsModel(v), w, cx),
+                )
+            } else {
+                (
+                    "gemini-tts-model",
+                    &*GEMINI_TTS,
+                    &read.gemini,
+                    |s, v, w, cx| s.switch_speech(Edit::GeminiTtsModel(v), w, cx),
+                )
+            };
             body = body.child(
                 setting(cx, tr("朗读模型"), tr("两个模型共用音色和朗读风格。"), true).child(
                     selection(
-                        "gemini-tts-model",
+                        id,
                         locked,
-                        voicex_core::settings::GEMINI_TTS
+                        catalog
                             .models
                             .iter()
                             .map(|m| (m.name.clone(), m.id.clone())),
-                        read.gemini.clone(),
-                        |s, v, w, cx| s.switch_speech(Edit::GeminiTtsModel(v), w, cx),
+                        selected.clone(),
+                        edit,
                         cx,
                     ),
                 ),
@@ -640,6 +661,7 @@ impl Shell {
                 Engine::Volcengine
                     | Engine::Aliyun
                     | Engine::AssemblyAi
+                    | Engine::OpenAi
                     | Engine::Gemini
                     | Engine::Mimo
                     | Engine::DeepSeek
@@ -752,6 +774,12 @@ impl Shell {
         if let Some(engine) = selected {
             if let Some(key) = slot(selected) {
                 body = body.children(self.connection_row(key, locked, cx));
+            }
+            if engine == Engine::OpenAi {
+                body = body.child(hint(
+                    cx,
+                    tr("OpenAI 朗读使用 AI 合成声音。语速由本机调整。"),
+                ));
             }
             if read.key_saved(engine).is_some() {
                 body = form.controls(body, engine, read, locked, cx);

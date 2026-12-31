@@ -53,9 +53,9 @@ Arguments:
 
 Options:
   -o, --output <FILE>          Output MP3 path [default: <INPUT_FILE>.mp3]
-      --tts <PROVIDER>         TTS provider: edge, volcengine, aliyun, assemblyai, gemini, mimo, azure
+      --tts <PROVIDER>         TTS provider: edge, volcengine, aliyun, assemblyai, gemini, openai, mimo, azure
       --voice <VOICE>          Voice / speaker ID for the selected TTS provider
-      --tts-model <MODEL>      Volcengine, AssemblyAI, Aliyun or Gemini model (e.g. gemini-3.8-flash-tts)
+      --tts-model <MODEL>      Volcengine, AssemblyAI, Aliyun, OpenAI or Gemini model (e.g. gemini-3.8-flash-tts)
       --speed <MULTIPLIER>     Speaking speed multiplier in 0.5..=2.0 (1.0 = normal)
       --llm <PROVIDER|off>     LLM provider for speech cleanup: follow, volcengine, openai,
                                qwen, deepseek, gemini, anthropic, custom:<id>, or 'off'

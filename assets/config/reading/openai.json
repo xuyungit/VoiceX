@@ -1,0 +1,9 @@
+{
+  "models": [
+    { "id": "gpt-realtime-2.1-mini", "name": "GPT-Realtime 2.1 mini" },
+    { "id": "gpt-realtime-2.1", "name": "GPT-Realtime 2.1" }
+  ],
+  "voices": [
+    "marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse"
+  ]
+}

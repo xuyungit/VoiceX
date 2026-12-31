@@ -90,14 +90,14 @@ pub enum SummaryLanguage {
 }
 
 #[derive(Deserialize)]
-pub struct GeminiTtsModel {
+pub struct SpeechModel {
     pub id: String,
     pub name: String,
 }
 
 #[derive(Deserialize)]
-pub struct GeminiTtsCatalog {
-    pub models: Vec<GeminiTtsModel>,
+pub struct SpeechCatalog {
+    pub models: Vec<SpeechModel>,
     pub voices: Vec<String>,
 }
 
@@ -116,11 +116,18 @@ pub static ASSEMBLYAI_VOICES: LazyLock<Vec<AssemblyVoice>> = LazyLock::new(|| {
 });
 
 // Both models use the same voice IDs. The first entries are the defaults.
-pub static GEMINI_TTS: LazyLock<GeminiTtsCatalog> = LazyLock::new(|| {
+pub static GEMINI_TTS: LazyLock<SpeechCatalog> = LazyLock::new(|| {
     serde_json::from_str(include_str!(
         "../../../../assets/config/reading/gemini.json"
     ))
     .expect("bundled Gemini TTS catalog")
+});
+
+pub static OPENAI_TTS: LazyLock<SpeechCatalog> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../../assets/config/reading/openai.json"
+    ))
+    .expect("bundled OpenAI TTS catalog")
 });
 
 pub mod seed_model;
@@ -388,7 +395,7 @@ pub struct AppSettings {
     // between them, and the split removes the "is this shared or specific?"
     // question entirely for every provider added later.
     pub tts_enabled: bool,
-    pub tts_provider_type: String, // "system" | "volcengine" | "aliyun" | "assemblyai" | "gemini" | "mimo" | "deepseek" | "azure" | "edge" | "neutts" | "qwen-mlx-tts"
+    pub tts_provider_type: String, // "system" | "volcengine" | "aliyun" | "assemblyai" | "gemini" | "openai" | "mimo" | "deepseek" | "azure" | "edge" | "neutts" | "qwen-mlx-tts"
     /// `None` means the built-in default binding (Option+Command+R on macOS,
     /// Ctrl+Alt+Win+R on Windows).
     pub tts_hotkey_config: Option<String>,
@@ -507,6 +514,12 @@ pub struct AppSettings {
     /// 0.5..=2.0 multiplier, so one pair covers them.
     pub aliyun_tts_rate: f32,
     pub aliyun_tts_volume: f32,
+
+    pub openai_tts_model: String,
+    pub openai_tts_voice: String,
+    pub openai_tts_instruction: String,
+    pub openai_tts_rate: f32,
+    pub openai_tts_volume: f32,
 
     pub gemini_tts_model: String,
     pub gemini_tts_voice: String,
@@ -855,6 +868,11 @@ impl Default for AppSettings {
                 .to_string(),
             aliyun_tts_rate: 0.5,
             aliyun_tts_volume: 1.0,
+            openai_tts_model: OPENAI_TTS.models[0].id.clone(),
+            openai_tts_voice: OPENAI_TTS.voices[0].clone(),
+            openai_tts_instruction: String::new(),
+            openai_tts_rate: 0.5,
+            openai_tts_volume: 1.0,
             gemini_tts_model: GEMINI_TTS.models[0].id.clone(),
             gemini_tts_voice: GEMINI_TTS.voices[0].clone(),
             gemini_tts_instruction: String::new(),

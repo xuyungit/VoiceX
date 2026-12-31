@@ -128,12 +128,14 @@ static DEFAULTS: std::sync::LazyLock<AppSettings> = std::sync::LazyLock::new(App
 const SHARED: &[&str] = &[
     "asr:deepseek",
     "tts:deepseek",
+    "tts:openai",
     "tts:gemini",
     "tts:assemblyai",
 ];
 
 pub fn speech_source(slot: &str) -> &str {
     match slot {
+        "tts:openai" => "llm:openai",
         "tts:gemini" => "asr:gemini",
         "tts:assemblyai" => "asr:assemblyai",
         "asr:deepseek" | "tts:deepseek" => "llm:deepseek",
@@ -181,7 +183,7 @@ impl Account {
         let url = self.access.target.trim().trim_end_matches('/');
         let official = url == defaults(root).target.trim_end_matches('/');
         match (root, slot) {
-            ("asr:openai" | "llm:openai", "asr:openai" | "llm:openai")
+            ("asr:openai" | "llm:openai", "asr:openai" | "llm:openai" | "tts:openai")
                 if llm::is_official_openai_base_url(url) =>
             {
                 a.target = self.access.target.clone()
@@ -338,7 +340,25 @@ impl AppSettings {
             self.model_for(&self.llm_provider_type)
         }
     }
+    /// Keep the Realtime endpoint and key on the same selected official connection.
+    pub fn openai_speech(&self) -> Option<(&str, &str)> {
+        let (base, key) = if let Some(a) = self.services.bound("tts:openai") {
+            if !matches!(a.slot.as_str(), "llm:openai" | "asr:openai") {
+                return None;
+            }
+            (&a.access.target, &a.access.key)
+        } else if self.services.revision == 0 {
+            (&self.llm_openai_base_url, &self.llm_openai_api_key)
+        } else {
+            return None;
+        };
+        llm::is_official_openai_base_url(base)
+            .then(|| (base.trim().trim_end_matches('/'), key.trim()))
+    }
     pub fn speech_key(&self, slot: &str) -> &str {
+        if slot == "tts:openai" {
+            return self.openai_speech().map_or("", |(_, key)| key);
+        }
         if let Some(a) = self.services.bound(slot) {
             if a.supports(slot) {
                 return &a.access.key;
@@ -866,6 +886,8 @@ mod tests {
         q.access.project = "private".into();
         assert!(!q.supports("llm:qwen"));
         for (from, to) in [
+            ("llm:openai", "tts:openai"),
+            ("asr:openai", "tts:openai"),
             ("llm:openai", "asr:openai"),
             ("llm:deepseek", "tts:deepseek"),
             ("asr:mimo", "tts:mimo"),
@@ -902,6 +924,10 @@ mod tests {
         assert_eq!(s.openai_asr_api_key, "shared");
         assert_eq!(s.llm_openai_api_key, "shared");
         s.bind(other, "").unwrap();
+        // Reading still references this official connection.
+        assert_eq!(s.speech_key("tts:openai"), "shared");
+        assert!(s.save_account(a.clone()).is_err());
+        s.bind("tts:openai", "").unwrap();
         a.access.key.clear();
         assert!(s.save_account(a.clone()).is_err());
         a.access.key = "new".into();

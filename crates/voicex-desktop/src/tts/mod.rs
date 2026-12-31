@@ -29,6 +29,7 @@ pub mod mac_system;
 mod microsoft;
 pub mod mimo;
 pub mod neutts;
+mod openai;
 mod pcm_speech;
 pub mod playback;
 pub mod qwen_mlx;
@@ -254,6 +255,12 @@ pub async fn probe_pcm(
     } else if s.tts_provider_type == voice::PROVIDER_ASSEMBLYAI {
         use pcm_speech::PcmSpeech;
         assemblyai::Backend::new(s)
+            .prepare(request)?
+            .stream(&cloud_http_client()?, &request.text, &tx, token, None)
+            .await?;
+    } else if s.tts_provider_type == voice::PROVIDER_OPENAI {
+        use pcm_speech::PcmSpeech;
+        openai::Backend::new(s)
             .prepare(request)?
             .stream(&cloud_http_client()?, &request.text, &tx, token, None)
             .await?;

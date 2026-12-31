@@ -4,17 +4,17 @@ use super::{
     CancelToken, CloudStreamError, TtsError, TtsRequest,
     cloud_backend::CloudRead,
     cloud_http_client,
-    cloud_playback::{self, PCM_RATE},
+    cloud_playback::{self, PCM_RATE, PcmConverter},
     piece::{PieceSink, collect_piece},
     piece_limit_for, split_for_backend,
 };
 use std::sync::{Arc, mpsc};
 
-pub(super) trait PcmSpeech: Send + Sync + Sized + 'static {
+pub(super) trait PcmSpeech: Send + Sized + 'static {
     const MAX_CHARS: usize;
     const THREAD: &'static str;
     fn stream(
-        &self,
+        &mut self,
         client: &reqwest::Client,
         text: &str,
         tx: &mpsc::Sender<Vec<u8>>,
@@ -23,7 +23,7 @@ pub(super) trait PcmSpeech: Send + Sync + Sized + 'static {
     ) -> impl Future<Output = Result<bool, String>> + Send;
 
     fn play(
-        self,
+        mut self,
         request: TtsRequest,
         token: CancelToken,
         read: Arc<CloudRead>,
@@ -58,7 +58,7 @@ pub(super) trait PcmSpeech: Send + Sync + Sized + 'static {
     }
 
     async fn render(
-        self,
+        mut self,
         request: &TtsRequest,
         token: &CancelToken,
         sink: &mut PieceSink<'_>,
@@ -123,6 +123,59 @@ impl SpeechEvents {
                     )
                 })?;
             self.buffer.extend_from_slice(&chunk);
+        }
+    }
+}
+
+/// Local pitch-preserving speed control. Drain the last window at each piece boundary.
+pub(super) struct Tempo {
+    engine: wsola::TimeStretch,
+    converter: PcmConverter,
+    input: Vec<f32>,
+    output: Vec<f32>,
+}
+
+impl Tempo {
+    pub(super) fn new(speed: f32) -> Self {
+        let mut engine =
+            wsola::TimeStretch::new(PCM_RATE.try_into().unwrap(), 1u16.try_into().unwrap())
+                .unwrap();
+        engine.set_tempo(speed);
+        let output = vec![0.; engine.min_output_buff_size() * 8];
+        Self {
+            engine,
+            converter: PcmConverter::new(),
+            input: Vec::new(),
+            output,
+        }
+    }
+    pub(super) fn process(
+        &mut self,
+        bytes: Option<&[u8]>,
+        tx: &mpsc::Sender<Vec<u8>>,
+    ) -> Result<bool, CloudStreamError> {
+        if let Some(chunk) = bytes {
+            self.converter.process(chunk, &mut self.input);
+            self.engine.push(&self.input);
+        } else {
+            self.engine.set_draining();
+        }
+        loop {
+            let n = match self.engine.pull(&mut self.output) {
+                Ok(n) => n,
+                Err(wsola::Error::NotEnoughInput) => return Ok(true),
+                Err(e) => return Err(CloudStreamError::response(e.to_string(), true)),
+            };
+            let pcm = self.output[..n]
+                .iter()
+                .flat_map(|v| ((*v * 32768.) as i16).to_le_bytes())
+                .collect();
+            if tx.send(pcm).is_err() {
+                return Ok(false);
+            }
+            if n < self.output.len() {
+                return Ok(true);
+            }
         }
     }
 }

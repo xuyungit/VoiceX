@@ -189,11 +189,13 @@ Windows 不需要额外授权。只有当系统关闭了麦克风权限时才会
 **朗读引擎：**
 
 - **系统语音**（仅 macOS）：离线、免配置，默认使用「系统设置 → 辅助功能 → 朗读内容」中的声音。
+- **NeuTTS Mini 1（本地）** 支持 Apple Silicon Mac 和具备 AVX2、FMA、F16C 的 Windows x64 电脑。在「模型与服务 → 本地模型」按需下载推理插件、基础模型和语言包，回到「朗读」选择主声线即可离线使用。共 9 种语言、22 个音色，覆盖中、英、日、韩、德、法、西、葡、意。中文、日语和韩语可为文中的英文另选声线。日语还需下载 Open JTalk 词典。
 - **Qwen3-TTS（本地 MLX）** 适用于 macOS 15 及以上的 Apple Silicon Mac。在「设置 → 朗读」选择 0.6B 或 1.7B，点「管理文件」进入「模型与服务 → 本地模型」，再点「下载所需文件」。下载完成后回到「朗读」选择使用。两档共用[推理引擎和内置音色](https://github.com/xuyungit/VoiceX/releases/tag/mlx-tts-runtime-0.1.0)及语音解码器，模型权重按需从 Hugging Face 下载。首次下载约 2.54 GB 或 4.57 GB。文件就绪后可离线合成语音。
-  - 可选 Serena、Vivian、Uncle_Fu，默认用「技术说明」和 1.2 倍速。两档均可切换「自然朗读」，调速范围为 0.8～1.5 倍。1.7B 还可选「自定义」并输入朗读指令。
+  - 提供 [9 个音色](assets/config/reading/qwen_mlx_voices.json)，包括普通话、北京话、四川话、英语、日语和韩语音色。朗读语言可自动识别或单独指定。默认用「技术说明」和 1.2 倍速。两档均可切换「自然朗读」，调速范围为 0.8～1.5 倍。1.7B 还可选「自定义」并输入朗读指令。
   - 在「本地模型」也可单独下载或删除各档模型。若要保留另一档，请保留共享的推理引擎和语音解码器。
 - **Microsoft Edge 在线朗读**：无需账号和密钥，Windows 上的默认引擎。
 - **AssemblyAI TTS 1.1** 可与语音识别共用「模型与服务」中的连接。内置 46 个音色，默认选用普通话 Hongbin。朗读语言默认跟随音色，也可单独指定。播放音量可调，语速在本机调整，支持 0.5–2 倍速，导出 MP3 时同样生效。开启字幕后，按[词级时间戳](https://www.assemblyai.com/docs/tts/word-boundaries)显示当前句，长句按短语分段显示。没有可用时间戳时显示当前合成段。
+- **OpenAI** 使用 [Realtime API](https://developers.openai.com/api/docs/guides/text-to-speech) 生成 AI 合成语音。在「朗读」选择已有的 OpenAI 官方连接，或在「模型与服务」中添加连接。朗读、语音识别和大模型可以共用连接，也可分别绑定。默认使用 `gpt-realtime-2.1-mini` 和 `marin`，可切换到 `gpt-realtime-2.1`。支持 10 个音色、朗读风格、音量和本机 0.5–2 倍速。字幕显示当前播放的合成段。
 - **Google Gemini** 支持 [Gemini 3.8 Flash-Lite TTS 和 Flash TTS](https://aistudio.google.com/docs/speech-generation)，默认使用 Flash-Lite 和 Kore 音色。两款模型共用 30 个预置音色，可在「朗读风格」填写「语气平静，稍慢」等指令。朗读与语音识别可以共用「模型与服务」中的同一个 Gemini 连接，也可以分别选择不同的连接。只有共用连接时，修改或清除该连接的 API Key 才会同时影响两者。
 - **火山引擎豆包 Seed-TTS**（默认 3.0，可选 2.0。API Key 所在项目需开通所选模型，两代分别保存音色）、**阿里云百炼**（Qwen-Audio、Qwen3-TTS 方言音色、CosyVoice）、**小米 MiMo**、**DeepSeek**、**Microsoft Azure Speech**。
 
@@ -232,6 +234,9 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts edge --no-llm
 
 # 用 AssemblyAI 的 Hongbin 音色以 1.25 倍速导出原文
 cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts assemblyai --voice aai-hongbin --speed 1.25 --no-llm -o notes.assemblyai.mp3
+
+# 使用已在「朗读」中绑定的 OpenAI 连接，以 1.25 倍速导出原文
+cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts openai --tts-model gpt-realtime-2.1-mini --voice marin --speed 1.25 --no-llm -o notes.openai.mp3
 
 # 使用 Gemini Flash 朗读原文。切换到 Flash-Lite 时使用 gemini-3.8-flash-lite-tts
 cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts gemini --tts-model gemini-3.8-flash-tts --voice Kore --no-llm -o notes.gemini.mp3
@@ -310,6 +315,7 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save
 
 - 云端引擎需要对应平台的凭据。实时识别会使用系统代理设置。
 - 服务商下线的模型会从预设中移除：已保存的配置会自动迁移到同一服务商的对应模型；无法安全迁移的会保留并在设置页提示手动选择。
+- **AssemblyAI** 在「模型与服务」中选择美国（US，默认）或欧洲（EU）地域。识别和 TTS 1.1 可共用一个连接，也可分别选择。首次使用默认选 Dictation。需要边说边出字时，可开启 Dictation 实时预览，或选择 `assemblyai-stt-3-7-realtime` 或 `assemblyai-stt-3-7-realtime-agent`。三款识别模型都支持语言提示（如 `zh,en`）和热词。
 - Coli 可在「模型与服务 → 本地模型」中指定 SenseVoice 模型目录或 ONNX 文件的绝对路径，旁边需有配套的 `tokens.txt`；留空仍使用 coli 默认模型。自定义模型和指定语言需要 coli **0.0.20 或更新版本**，适用于实时识别、Batch 和 SenseVoice 录后精修，不影响 Whisper。`2025-09-09` 版侧重粤语且不支持标点，需自行下载后指定路径。
 
 ### 本地离线识别（Windows 与 macOS）

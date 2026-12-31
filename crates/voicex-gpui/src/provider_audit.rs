@@ -407,6 +407,7 @@ async fn cloud_reading() {
     use voicex_core::settings::SeedTtsModel;
     let mut s = settings();
     s.aliyun_tts_instruction.clear();
+    s.openai_tts_instruction.clear();
     s.gemini_tts_instruction.clear();
     s.volc_tts_instruction_v3.clear();
     use crate::reading::Engine as Speech;
@@ -418,6 +419,12 @@ async fn cloud_reading() {
     ]
     .into_iter()
     .chain(aliyun::models().map(|id| (id, Speech::Aliyun)))
+    .chain(
+        voicex_core::settings::OPENAI_TTS
+            .models
+            .iter()
+            .map(|m| (m.id.as_str(), Speech::OpenAi)),
+    )
     .chain(
         voicex_core::settings::GEMINI_TTS
             .models
@@ -442,6 +449,7 @@ async fn cloud_reading() {
         match engine {
             Speech::Volcengine => s.volc_tts_model = label.parse::<SeedTtsModel>().unwrap(),
             Speech::Aliyun => s.aliyun_tts_model = label.into(),
+            Speech::OpenAi => s.openai_tts_model = label.into(),
             Speech::Gemini => s.gemini_tts_model = label.into(),
             _ => (),
         }
@@ -461,7 +469,11 @@ async fn cloud_reading() {
         let result = tokio::time::timeout(Duration::from_secs(35), async {
             if matches!(
                 engine,
-                Speech::DeepSeek | Speech::Mimo | Speech::Gemini | Speech::AssemblyAi
+                Speech::DeepSeek
+                    | Speech::Mimo
+                    | Speech::OpenAi
+                    | Speech::Gemini
+                    | Speech::AssemblyAi
             ) {
                 return tts::probe_pcm(&s, &request, &token).await;
             }

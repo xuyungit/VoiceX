@@ -189,11 +189,13 @@ Translation, summaries and preprocessing can each use the default language model
 **Speech engines:**
 
 - **System voice** (macOS only): offline with no setup; by default the voice from System Settings → Accessibility → Spoken Content.
+- **NeuTTS Mini 1 (local)** runs on Apple silicon Macs and Windows x64 PCs with AVX2, FMA and F16C. Download the runtime, base model and language packs under **Models & Services → Local model**, then select a primary voice in **Reading** for offline use. Its 22 voices cover Chinese, English, Japanese, Korean, German, French, Spanish, Portuguese and Italian. Chinese, Japanese and Korean can use a separate voice for English passages. Japanese also requires the Open JTalk dictionary.
 - **Qwen3-TTS (local MLX)** runs on Apple silicon with macOS 15 or later. In **Settings → Reading**, select 0.6B or 1.7B. Click **Manage files** to open **Models & Services → Local model**, then click **Download required files**. Return to **Reading** to activate the installed model. Both sizes share the [runtime and preset voices](https://github.com/xuyungit/VoiceX/releases/tag/mlx-tts-runtime-0.1.0) and the speech decoder. VoiceX downloads model weights from Hugging Face. The first download is about 2.54 GB or 4.57 GB. Speech synthesis works offline after installation.
-  - Choose Serena, Vivian or Uncle_Fu. Both sizes offer Technical (default) and Natural styles at 0.8× to 1.5× speed, with 1.2× as the default. Select Custom on 1.7B to enter voice instructions.
+  - Choose from [nine voices](assets/config/reading/qwen_mlx_voices.json) covering Mandarin, Beijing and Sichuan dialects, English, Japanese and Korean. You can let the model detect the language or choose it yourself. Both sizes offer Technical (default) and Natural styles at 0.8× to 1.5× speed, with 1.2× as the default. Select Custom on 1.7B to enter voice instructions.
   - You can also download or remove each model separately under **Local model**. Keep the shared runtime and decoder if you use either model.
 - **Microsoft Edge online speech**: no account or key; the default on Windows.
 - **AssemblyAI TTS 1.1** can share a connection with speech recognition. Choose from 46 voices, with Hongbin (Mandarin) selected by default. The language follows the voice unless you select one explicitly. Adjust playback volume and set the speed from 0.5× to 2×. Local speed adjustments also apply to MP3 exports. Captions use [word timings](https://www.assemblyai.com/docs/tts/word-boundaries) to show the current sentence or part of a long sentence. If timings are unavailable, captions show the full passage being synthesized.
+- **OpenAI** generates AI speech via the [Realtime API](https://developers.openai.com/api/docs/guides/text-to-speech). Select an existing official OpenAI connection in **Reading** or add one in **Models & Services**. Reading, speech recognition and language models can share a connection or use separate ones. The default is `gpt-realtime-2.1-mini` with `marin`. You can also select `gpt-realtime-2.1`. Choose from 10 voices, set a reading style, adjust playback volume and change speed locally from 0.5× to 2×. Captions show the current audio segment.
 - **Google Gemini** supports [Gemini 3.8 Flash-Lite TTS and Flash TTS](https://aistudio.google.com/docs/speech-generation). The defaults are Flash-Lite and the Kore voice. Both models share 30 preset voices. Use **Reading style** to describe the delivery, such as “calm and slightly slower”. Reading and speech recognition can use the same Gemini connection from **Models & Services** or separate connections. Changing or clearing a connection’s API key affects both features only when they share that connection.
 - **Volcengine Doubao Seed-TTS** (3.0 by default, with 2.0 also available. Enable the selected model in the API key’s project. Each version remembers its own voices), **Alibaba Cloud Model Studio** (Qwen-Audio, Qwen3-TTS dialect voices, CosyVoice), **Xiaomi MiMo**, **DeepSeek**, **Microsoft Azure Speech**.
 
@@ -232,6 +234,9 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts edge --no-llm
 
 # Export the original text with AssemblyAI at 1.25×
 cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts assemblyai --voice aai-hongbin --speed 1.25 --no-llm -o notes.assemblyai.mp3
+
+# Export at 1.25× using the OpenAI connection selected in Reading
+cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts openai --tts-model gpt-realtime-2.1-mini --voice marin --speed 1.25 --no-llm -o notes.openai.mp3
 
 # Read the original text with Gemini Flash. For Flash-Lite, use gemini-3.8-flash-lite-tts.
 cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts gemini --tts-model gemini-3.8-flash-tts --voice Kore --no-llm -o notes.gemini.mp3
@@ -310,6 +315,7 @@ Doubao, Qwen, ElevenLabs, Soniox, and Coli are currently recommended, but result
 
 - Cloud engines require credentials from their provider. Realtime recognition follows your system proxy settings.
 - Models a provider retires are removed from the presets. Saved settings move to the provider's corresponding model automatically; those that cannot be moved safely are kept and flagged on the settings page so you can choose another.
+- **AssemblyAI** supports US (default) and EU connections in **Models & Services**. Recognition and TTS 1.1 can share a connection or use separate ones. Dictation is the default. For live text, enable Dictation live preview or choose `assemblyai-stt-3-7-realtime` or `assemblyai-stt-3-7-realtime-agent`. All three accept language hints such as `zh,en` and dictionary terms.
 - Coli accepts an absolute SenseVoice model directory or ONNX file path in **Models & Services → Local model**, with its matching `tokens.txt` alongside the model. Leave it empty to keep coli's default. Custom models and language selection require coli **0.0.20 or later** and apply to realtime, Batch, and SenseVoice final refinement; Whisper is unaffected. Download custom models yourself. The `2025-09-09` model focuses on Cantonese and does not support punctuation.
 
 ### Local offline recognition (Windows & macOS)
