@@ -195,6 +195,7 @@ Windows 不需要额外授权。只有当系统关闭了麦克风权限时才会
   - 在「本地模型」也可单独下载或删除各档模型。若要保留另一档，请保留共享的推理引擎和语音解码器。
 - **Microsoft Edge 在线朗读**：无需账号和密钥，Windows 上的默认引擎。
 - **AssemblyAI TTS 1.1** 可与语音识别共用「模型与服务」中的连接。内置 46 个音色，默认选用普通话 Hongbin。朗读语言默认跟随音色，也可单独指定。播放音量可调，语速在本机调整，支持 0.5–2 倍速，导出 MP3 时同样生效。开启字幕后，按[词级时间戳](https://www.assemblyai.com/docs/tts/word-boundaries)显示当前句，长句按短语分段显示。没有可用时间戳时显示当前合成段。
+- **[Deepgram Aura-2](https://developers.deepgram.com/docs/tts-models)** 在「朗读」中可选择已有的 Deepgram 识别连接，也可单独绑定。内置 [92 个音色](assets/config/reading/deepgram.json)，默认使用美式英语 Thalia。请按文本语言选择英语、西班牙语、德语、法语、意大利语、荷兰语或日语音色，暂不支持中文。试听使用所选音色的语言。字幕显示当前合成段。可调播放音量，播放和 MP3 导出均支持本机 0.5–2 倍变速。VoiceX 请求 Deepgram [不保留合成文本和音频](https://developers.deepgram.com/trust-security/your-data)。
 - **OpenAI** 使用 [Realtime API](https://developers.openai.com/api/docs/guides/text-to-speech) 生成 AI 合成语音。在「朗读」选择已有的 OpenAI 官方连接，或在「模型与服务」中添加连接。朗读、语音识别和大模型可以共用连接，也可分别绑定。默认使用 `gpt-realtime-2.1-mini` 和 `marin`，可切换到 `gpt-realtime-2.1`。支持 10 个音色、朗读风格、音量和本机 0.5–2 倍速。字幕显示当前播放的合成段。
 - **Google Gemini** 支持 [Gemini 3.8 Flash-Lite TTS 和 Flash TTS](https://aistudio.google.com/docs/speech-generation)，默认使用 Flash-Lite 和 Kore 音色。两款模型共用 30 个预置音色，可在「朗读风格」填写「语气平静，稍慢」等指令。朗读与语音识别可以共用「模型与服务」中的同一个 Gemini 连接，也可以分别选择不同的连接。只有共用连接时，修改或清除该连接的 API Key 才会同时影响两者。
 - **火山引擎豆包 Seed-TTS**（默认 3.0，可选 2.0。API Key 所在项目需开通所选模型，两代分别保存音色）、**阿里云百炼**（Qwen-Audio、Qwen3-TTS 方言音色、CosyVoice）、**小米 MiMo**、**DeepSeek**、**Microsoft Azure Speech**。
@@ -235,6 +236,9 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts edge --no-llm
 # 用 AssemblyAI 的 Hongbin 音色以 1.25 倍速导出原文
 cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts assemblyai --voice aai-hongbin --speed 1.25 --no-llm -o notes.assemblyai.mp3
 
+# 使用 Deepgram 的美式英语音色 Thalia 导出英文原文
+cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts deepgram --voice aura-2-thalia-en --no-llm -o notes.deepgram.mp3
+
 # 使用已在「朗读」中绑定的 OpenAI 连接，以 1.25 倍速导出原文
 cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts openai --tts-model gpt-realtime-2.1-mini --voice marin --speed 1.25 --no-llm -o notes.openai.mp3
 
@@ -274,6 +278,7 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save
 | AssemblyAI | 云端实时 | Dictation 松键后返回整段终稿，最长 20 分钟。[实时预览](https://www.assemblyai.com/docs/dictation/live-preview)额外计费，默认关闭。也可选 STT 3.7 的两个实时模型 |
 | Google Gemini | 云端实时 / 录完识别（默认） | 两个专用实时转写模型单次最长 10 分钟。`gemini-3.8-live` 和 `gemini-4-live` 可能在录音结束后才出字，也可能产生语音输出费用。4 Live 实测可能漏掉句尾 |
 | Cohere | 录完识别 | 14 种语言可选，Transcribe 2 / Nano 支持自动检测 |
+| [Deepgram](https://developers.deepgram.com/reference/speech-to-text/listen-streaming) | 云端实时 | 默认识别中文（`zh`），可选语言或填写语言代码。Nova-3 支持多语混说（`multi`），Nova-2 的 `multi` 仅支持英语和西班牙语。VoiceX 请求[不保留音频和转写内容](https://developers.deepgram.com/trust-security/your-data) |
 | Soniox | 云端实时 | 实时听写和历史重新转录均使用 Ogg Opus 上传，支持热词和语言提示。保留已有的 V4、V5 配置 |
 | StepAudio（阶跃星辰） | 录完识别 | 单次录音最长 30 分钟 |
 | 小米 MiMo | 录完识别 | 默认自动检测语言，可指定中文或英文 |
@@ -301,6 +306,7 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save
 | Google Gemini | 实时 | `gemini-transcribe-live-1` | `gemini-3.5-transcribe-live`、`gemini-3.8-live`、`gemini-4-live`（实验候选） |
 | Google Gemini | 录完识别 | `gemini-3.5-flash-lite` | `gemini-transcribe-1`、`gemini-3.1-flash-lite`、`gemini-3.5-transcribe` |
 | Cohere | 录完识别 | `cohere-transcribe-03-2026` | `cohere-transcribe-2.0`、`cohere-transcribe-2.0-nano`、`cohere-transcribe-arabic-07-2026` |
+| Deepgram | 实时 | `nova-3` | `nova-2` |
 | Soniox | 实时 | `stt-rt-v6` | |
 | StepAudio | 录完识别 | `stepaudio-3-asr-max` | `stepaudio-2.5-asr` |
 | 小米 MiMo | 录完识别 | `mimo-v2.5-asr` | |
@@ -316,6 +322,7 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save
 - 云端引擎需要对应平台的凭据。实时识别会使用系统代理设置。
 - 服务商下线的模型会从预设中移除：已保存的配置会自动迁移到同一服务商的对应模型；无法安全迁移的会保留并在设置页提示手动选择。
 - **AssemblyAI** 在「模型与服务」中选择美国（US，默认）或欧洲（EU）地域。识别和 TTS 1.1 可共用一个连接，也可分别选择。首次使用默认选 Dictation。需要边说边出字时，可开启 Dictation 实时预览，或选择 `assemblyai-stt-3-7-realtime` 或 `assemblyai-stt-3-7-realtime-agent`。三款识别模型都支持语言提示（如 `zh,en`）和热词。
+- **Deepgram** 开启词典后，实时听写和历史重转会向服务发送热词。「测试识别」不发送词典。[Nova-3](https://developers.deepgram.com/docs/keyterm) 每行保留一个完整词条或短语，[额外计费](https://deepgram.com/pricing)。服务端上限为 500 token。VoiceX 从前 100 条去重词条中按顺序选取，按 UTF-8 共计 500 字节、每条另计 1 字节来估算，跳过放不下的词条。[Nova-2](https://developers.deepgram.com/docs/keywords) 按空白拆词后去重，跳过含英文冒号的词，最多发送 100 个词、共 2,000 字节。建议把重要词条放在前面。
 - Coli 可在「模型与服务 → 本地模型」中指定 SenseVoice 模型目录或 ONNX 文件的绝对路径，旁边需有配套的 `tokens.txt`；留空仍使用 coli 默认模型。自定义模型和指定语言需要 coli **0.0.20 或更新版本**，适用于实时识别、Batch 和 SenseVoice 录后精修，不影响 Whisper。`2025-09-09` 版侧重粤语且不支持标点，需自行下载后指定路径。
 
 ### 本地离线识别（Windows 与 macOS）
@@ -420,7 +427,7 @@ X-ASR 默认使用现有用户词典，在本机给热词加权。词条可以�
   </picture>
 </p>
 
-- **词典** — 在「语音识别」页为当前引擎打开「此服务使用热词 / 词典」，即可把词典作为识别提示传给该引擎。开关按引擎分别保存。AssemblyAI、Google Gemini 和腾讯云语音识别默认关闭。AssemblyAI 最多支持 100 条热词，总计不超过 8,000 个字符。百度语音识别、Cohere、小米 MiMo、DeepSeek 和 Coli 的词典开关不可用。大模型纠错独立使用词典。
+- **词典** — 在「语音识别」页为当前引擎打开「此服务使用热词 / 词典」，即可把词典作为识别提示传给该引擎。开关按引擎分别保存。AssemblyAI、Deepgram、Google Gemini 和腾讯云语音识别默认关闭。AssemblyAI 最多支持 100 条热词，总计不超过 8,000 个字符。百度语音识别、Cohere、小米 MiMo、DeepSeek 和 Coli 的词典开关不可用。大模型纠错独立使用词典。
 - **腾讯云热词** — 打开词典开关后，混元 ASR 3.0 和中英大模型 2.0 每次均可发送最多 128 个词条。每条最多 30 个字符，其中汉字最多 10 个，且不能含空白、英文逗号或竖线。
 - **替换规则** — 精确、包含或正则匹配，在输入前替换识别结果；精确匹配忽略末尾标点。
 - **文本格式** — 自动去掉短句末尾的标点（字数阈值可调），也可选删除多余空行。

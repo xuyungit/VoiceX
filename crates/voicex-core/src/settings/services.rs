@@ -111,6 +111,7 @@ routes! {
     "asr:cohere"=>cohere_api_key;
     "asr:elevenlabs"=>elevenlabs_api_key;
     "asr:assemblyai"=>assemblyai_api_key,resource:assemblyai_region;
+    "asr:deepgram"=>deepgram_api_key;
     "asr:soniox"=>soniox_api_key;
     "asr:baidu"=>baidu_api_key;
     "llm:volcengine"=>llm_volcengine_api_key,target:llm_volcengine_base_url;
@@ -131,6 +132,7 @@ const SHARED: &[&str] = &[
     "tts:openai",
     "tts:gemini",
     "tts:assemblyai",
+    "tts:deepgram",
 ];
 
 pub fn speech_source(slot: &str) -> &str {
@@ -138,6 +140,7 @@ pub fn speech_source(slot: &str) -> &str {
         "tts:openai" => "llm:openai",
         "tts:gemini" => "asr:gemini",
         "tts:assemblyai" => "asr:assemblyai",
+        "tts:deepgram" => "asr:deepgram",
         "asr:deepseek" | "tts:deepseek" => "llm:deepseek",
         other => other,
     }
@@ -199,6 +202,7 @@ impl Account {
                             | "https://api.deepseek.com:443"
                             | "https://api.deepseek.com:443/v1"
                     ) => {}
+            ("asr:deepgram", "tts:deepgram") if official => {}
             ("asr:assemblyai", "tts:assemblyai") if official => {
                 a.resource = self.access.resource.clone();
             }
@@ -370,6 +374,9 @@ impl AppSettings {
         }
         if matches!(slot, "tts:assemblyai" | "asr:assemblyai") {
             return &self.assemblyai_api_key;
+        }
+        if matches!(slot, "tts:deepgram" | "asr:deepgram") {
+            return &self.deepgram_api_key;
         }
         if slot == "tts:gemini" {
             return &self.gemini_api_key;
@@ -891,6 +898,7 @@ mod tests {
             ("llm:openai", "asr:openai"),
             ("llm:deepseek", "tts:deepseek"),
             ("asr:mimo", "tts:mimo"),
+            ("asr:deepgram", "tts:deepgram"),
             ("llm:gemini", "asr:gemini"),
             ("llm:gemini", "tts:gemini"),
         ] {

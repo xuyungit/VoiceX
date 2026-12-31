@@ -154,101 +154,77 @@ pub(super) async fn render(
 }
 
 async fn stream_response(
-    mut response: reqwest::Response,
+    response: reqwest::Response,
     speed: f32,
     tx: &mpsc::Sender<Vec<u8>>,
     token: &CancelToken,
     captions: Option<&Captions<'_>>,
 ) -> Result<bool, CloudStreamError> {
-    let mut format = response
+    let Some(captions) = captions else {
+        return super::pcm_speech::stream_raw_pcm(response, "audio/pcm", speed, tx, token).await;
+    };
+    let content_type = response
         .headers()
         .get("Content-Type")
         .and_then(|h| h.to_str().ok())
-        .unwrap_or("")
-        .split(';')
+        .and_then(|s| s.split(';').next())
         .map(str::trim);
-    let content_type = format.next();
+    if content_type != Some("text/event-stream") {
+        return Err(CloudStreamError::response(
+            "Expected AssemblyAI speech events".into(),
+            false,
+        ));
+    }
     let mut tempo = (speed != 1.).then(|| Tempo::new(speed));
     let mut total = 0;
-    let mut output = |chunk: std::borrow::Cow<'_, [u8]>| match tempo.as_mut() {
-        Some(t) => t.process(Some(&chunk), tx),
-        None => Ok(tx.send(chunk.into_owned()).is_ok()),
-    };
-    if let Some(captions) = captions {
-        if content_type != Some("text/event-stream") {
-            return Err(CloudStreamError::response(
-                "Expected AssemblyAI speech events".into(),
-                false,
-            ));
-        }
-        let mut events = SpeechEvents::new(response);
-        let mut started = false;
-        let mut flushed = false;
-        let mut received_boundaries = false;
-        while !token.is_cancelled() {
-            let event = events.next(total > 0).await?;
-            let fail = |msg: &str| CloudStreamError::response(msg.into(), total > 0);
-            match event["type"].as_str() {
-                Some("Begin") if !started => {
-                    let config = &event["configuration"];
-                    if config["sample_rate"] != PCM_RATE || config["encoding"] != "pcm_s16le" {
-                        return Err(fail("Unexpected AssemblyAI PCM format"));
-                    }
-                    started = true;
+    let mut events = SpeechEvents::new(response);
+    let mut started = false;
+    let mut flushed = false;
+    let mut received_boundaries = false;
+    while !token.is_cancelled() {
+        let event = events.next(total > 0).await?;
+        let fail = |msg: &str| CloudStreamError::response(msg.into(), total > 0);
+        match event["type"].as_str() {
+            Some("Begin") if !started => {
+                let config = &event["configuration"];
+                if config["sample_rate"] != PCM_RATE || config["encoding"] != "pcm_s16le" {
+                    return Err(fail("Unexpected AssemblyAI PCM format"));
                 }
-                Some("Audio") if started && !flushed => {
-                    let data = event["audio"]
-                        .as_str()
-                        .ok_or_else(|| fail("Missing AssemblyAI PCM"))?;
-                    let pcm = STANDARD
-                        .decode(data)
-                        .map_err(|_| fail("Invalid AssemblyAI PCM"))?;
-                    total += pcm.len();
-                    if !output(pcm.into())? {
-                        return Ok(false);
-                    }
-                }
-                Some("FlushDone") if started && !flushed => flushed = true,
-                Some("WordBoundaries") if flushed => {
-                    captions.finish(&event["words"], speed);
-                    received_boundaries = true;
-                }
-                Some("Termination") if flushed => {
-                    if !received_boundaries {
-                        captions.finish(&Value::Null, speed);
-                    }
-                    break;
-                }
-                Some("Error") => return Err(fail("AssemblyAI speech synthesis failed")),
-                _ => return Err(fail("Unexpected AssemblyAI speech event")),
+                started = true;
             }
-        }
-        if token.is_cancelled() {
-            return Ok(false);
-        }
-    } else {
-        if content_type != Some("audio/pcm")
-            || !format.clone().any(|s| s == "rate=24000")
-            || !format.any(|s| s == "channels=1")
-        {
-            return Err(CloudStreamError::response(
-                "Unexpected AssemblyAI PCM format".into(),
-                false,
-            ));
-        }
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|e| CloudStreamError::stream(e, total > 0))?
-        {
-            if token.is_cancelled() {
-                return Ok(false);
+            Some("Audio") if started && !flushed => {
+                let data = event["audio"]
+                    .as_str()
+                    .ok_or_else(|| fail("Missing AssemblyAI PCM"))?;
+                let pcm = STANDARD
+                    .decode(data)
+                    .map_err(|_| fail("Invalid AssemblyAI PCM"))?;
+                total += pcm.len();
+                let sent = match tempo.as_mut() {
+                    Some(t) => t.process(Some(&pcm), tx)?,
+                    None => tx.send(pcm).is_ok(),
+                };
+                if !sent {
+                    return Ok(false);
+                }
             }
-            total += chunk.len();
-            if !output(chunk.as_ref().into())? {
-                return Ok(false);
+            Some("FlushDone") if started && !flushed => flushed = true,
+            Some("WordBoundaries") if flushed => {
+                captions.finish(&event["words"], speed);
+                received_boundaries = true;
             }
+            Some("Termination") if flushed => {
+                if !received_boundaries {
+                    captions.finish(&Value::Null, speed);
+                }
+                break;
+            }
+            Some("Error") => return Err(fail("AssemblyAI speech synthesis failed")),
+            _ => return Err(fail("Unexpected AssemblyAI speech event")),
         }
+    }
+    if token.is_cancelled() {
+        return Ok(false);
     }
     if total == 0 || total % 2 != 0 {
         return Err(CloudStreamError::response(

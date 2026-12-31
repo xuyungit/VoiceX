@@ -20,6 +20,7 @@ pub enum StreamClient {
     OpenAI,
     ElevenLabs,
     AssemblyAi,
+    Deepgram,
     Soniox,
     Baidu,
     Tencent,
@@ -49,6 +50,7 @@ impl StreamClient {
             Provider::OpenAI => Self::OpenAI,
             Provider::ElevenLabs => Self::ElevenLabs,
             Provider::AssemblyAi => Self::AssemblyAi,
+            Provider::Deepgram => Self::Deepgram,
             Provider::Soniox => Self::Soniox,
             Provider::Baidu => Self::Baidu,
             Provider::Tencent => Self::Tencent,
@@ -132,6 +134,9 @@ impl StreamClient {
             Self::AssemblyAi => {
                 super::assemblyai::stream(&config, sample_rate, channels, rx, cancel, on_event)
                     .await
+            }
+            Self::Deepgram => {
+                super::deepgram::stream(&config, sample_rate, channels, rx, cancel, on_event).await
             }
             Self::Soniox => {
                 SonioxClient::new(config)

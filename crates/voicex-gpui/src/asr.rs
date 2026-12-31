@@ -20,6 +20,11 @@ pub(crate) fn display_error(provider: AsrProviderType, reason: &str) -> String {
 // Keep the shared classifier and expose only the safe failure category.
 pub(crate) fn failure_text(failure: AsrFailure) -> String {
     crate::connection_check::asr_failure(&failure);
+    if failure.provider == AsrProviderType::Deepgram
+        && failure.technical_message.contains("keyterm limit exceeded")
+    {
+        return tr("Deepgram 热词超限，请精简词典或关闭此服务的词典开关后重试。").into();
+    }
     if failure.provider == AsrProviderType::QwenMlx {
         return if !qwen_mlx::ready() {
             tr(qwen_mlx::UNAVAILABLE).into()

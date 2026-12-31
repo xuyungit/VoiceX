@@ -9,6 +9,21 @@ use crate::tts::volcengine::{VolcengineBackend, VolcengineConfig};
 use crate::tts::{AppSettings, TtsBackend, TtsRequest, aliyun, volcengine::SeedTtsModel};
 use std::sync::Arc;
 
+pub(super) fn preview_sample(language: &str) -> &'static str {
+    match language {
+        "zh" => "你好，这是一段语音合成测试。",
+        "ja" => "こんにちは。会議は明日の午後三時です。",
+        "ko" => "안녕하세요. 내일 오후 세 시에 회의가 있습니다.",
+        "fr" => "Bonjour. La réunion est prévue demain à quinze heures.",
+        "de" => "Guten Morgen. Die Besprechung ist morgen um drei Uhr.",
+        "es" => "Buenos días. La reunión es mañana a las tres.",
+        "it" => "Buongiorno. La riunione è domani alle tre.",
+        "pt" => "Bom dia. A reunião será amanhã às três.",
+        "nl" => "Goedemorgen. De vergadering is morgen om drie uur.",
+        _ => "Good morning. Please bring the latest report to the meeting.",
+    }
+}
+
 pub fn cloud_backend(
     provider: &str,
     settings: Option<&AppSettings>,
@@ -23,6 +38,7 @@ pub fn cloud_backend(
             settings?.speech_key("tts:deepseek").into(),
         )),
         PROVIDER_ASSEMBLYAI => Arc::new(super::assemblyai::Backend::new(settings?)),
+        PROVIDER_DEEPGRAM => Arc::new(super::deepgram::Backend::new(settings?)),
         PROVIDER_OPENAI => Arc::new(super::openai::Backend::new(settings?)),
         PROVIDER_GEMINI => Arc::new(super::gemini::Backend::new(settings?)),
         PROVIDER_MIMO => Arc::new(MimoBackend::new(MimoConfig::from_settings(settings?))),
@@ -36,6 +52,7 @@ pub fn cloud_backend(
 pub const PROVIDER_VOLCENGINE: &str = "volcengine";
 pub const PROVIDER_ALIYUN: &str = "aliyun";
 pub const PROVIDER_ASSEMBLYAI: &str = "assemblyai";
+pub const PROVIDER_DEEPGRAM: &str = "deepgram";
 pub const PROVIDER_OPENAI: &str = "openai";
 pub const PROVIDER_GEMINI: &str = "gemini";
 pub const PROVIDER_MIMO: &str = "mimo";
@@ -53,6 +70,7 @@ pub fn is_cloud_provider(provider: &str) -> bool {
         PROVIDER_VOLCENGINE
             | PROVIDER_ALIYUN
             | PROVIDER_ASSEMBLYAI
+            | PROVIDER_DEEPGRAM
             | PROVIDER_OPENAI
             | PROVIDER_GEMINI
             | PROVIDER_MIMO
@@ -80,6 +98,7 @@ macro_rules! selected_voice {
                 _ => $($borrow)+ $s.aliyun_tts_voice_qwen3,
             },
             PROVIDER_ASSEMBLYAI => $($borrow)+ $s.assemblyai_tts_voice,
+            PROVIDER_DEEPGRAM => $($borrow)+ $s.deepgram_tts_voice,
             PROVIDER_OPENAI => $($borrow)+ $s.openai_tts_voice,
             PROVIDER_GEMINI => $($borrow)+ $s.gemini_tts_voice,
             PROVIDER_MIMO => $($borrow)+ $s.mimo_tts_voice,
@@ -147,6 +166,11 @@ pub fn voice_request(settings: &AppSettings, text: String) -> TtsRequest {
             None,
         ),
         super::neutts::PROVIDER => (None, Some(settings.neutts_volume), None),
+        PROVIDER_DEEPGRAM => (
+            Some(settings.deepgram_tts_rate),
+            Some(settings.deepgram_tts_volume),
+            None,
+        ),
         PROVIDER_ASSEMBLYAI => (
             Some(settings.assemblyai_tts_rate),
             Some(settings.assemblyai_tts_volume),

@@ -1013,35 +1013,10 @@ fn plan_speech_chunks(
     chunks
 }
 
-fn is_cjk_or_fullwidth(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{3000}'..='\u{303F}'
-            | '\u{3040}'..='\u{30FF}'
-            | '\u{3400}'..='\u{4DBF}'
-            | '\u{4E00}'..='\u{9FFF}'
-            | '\u{F900}'..='\u{FAFF}'
-            | '\u{FF00}'..='\u{FFEF}'
-    )
-}
-
 fn join_chunk_transcripts(parts: &[String]) -> String {
     let mut out = String::new();
-    for raw in parts {
-        let part = raw.trim();
-        if part.is_empty() {
-            continue;
-        }
-        if let (Some(prev), Some(next)) = (out.chars().last(), part.chars().next()) {
-            if !prev.is_whitespace()
-                && !next.is_whitespace()
-                && !is_cjk_or_fullwidth(prev)
-                && !is_cjk_or_fullwidth(next)
-            {
-                out.push(' ');
-            }
-        }
-        out.push_str(part);
+    for part in parts {
+        super::transcript_accumulator::append_segment(&mut out, part);
     }
     out
 }

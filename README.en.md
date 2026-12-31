@@ -195,6 +195,7 @@ Translation, summaries and preprocessing can each use the default language model
   - You can also download or remove each model separately under **Local model**. Keep the shared runtime and decoder if you use either model.
 - **Microsoft Edge online speech**: no account or key; the default on Windows.
 - **AssemblyAI TTS 1.1** can share a connection with speech recognition. Choose from 46 voices, with Hongbin (Mandarin) selected by default. The language follows the voice unless you select one explicitly. Adjust playback volume and set the speed from 0.5× to 2×. Local speed adjustments also apply to MP3 exports. Captions use [word timings](https://www.assemblyai.com/docs/tts/word-boundaries) to show the current sentence or part of a long sentence. If timings are unavailable, captions show the full passage being synthesized.
+- **[Deepgram Aura-2](https://developers.deepgram.com/docs/tts-models)** can use your Deepgram speech recognition connection or a separate one. In **Reading**, filter the [92 voices](assets/config/reading/deepgram.json) by language. The default is Thalia (US English). Choose a voice matching your text in English, Spanish, German, French, Italian, Dutch or Japanese. Chinese is currently unsupported. Previews use the voice’s language. Captions show the current audio segment. You can adjust playback volume and set local speed from 0.5× to 2× for playback and MP3 export. VoiceX asks Deepgram [to discard the text and audio](https://developers.deepgram.com/trust-security/your-data).
 - **OpenAI** generates AI speech via the [Realtime API](https://developers.openai.com/api/docs/guides/text-to-speech). Select an existing official OpenAI connection in **Reading** or add one in **Models & Services**. Reading, speech recognition and language models can share a connection or use separate ones. The default is `gpt-realtime-2.1-mini` with `marin`. You can also select `gpt-realtime-2.1`. Choose from 10 voices, set a reading style, adjust playback volume and change speed locally from 0.5× to 2×. Captions show the current audio segment.
 - **Google Gemini** supports [Gemini 3.8 Flash-Lite TTS and Flash TTS](https://aistudio.google.com/docs/speech-generation). The defaults are Flash-Lite and the Kore voice. Both models share 30 preset voices. Use **Reading style** to describe the delivery, such as “calm and slightly slower”. Reading and speech recognition can use the same Gemini connection from **Models & Services** or separate connections. Changing or clearing a connection’s API key affects both features only when they share that connection.
 - **Volcengine Doubao Seed-TTS** (3.0 by default, with 2.0 also available. Enable the selected model in the API key’s project. Each version remembers its own voices), **Alibaba Cloud Model Studio** (Qwen-Audio, Qwen3-TTS dialect voices, CosyVoice), **Xiaomi MiMo**, **DeepSeek**, **Microsoft Azure Speech**.
@@ -235,6 +236,9 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts edge --no-llm
 # Export the original text with AssemblyAI at 1.25×
 cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts assemblyai --voice aai-hongbin --speed 1.25 --no-llm -o notes.assemblyai.mp3
 
+# Export English text with Deepgram’s Thalia voice
+cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts deepgram --voice aura-2-thalia-en --no-llm -o notes.deepgram.mp3
+
 # Export at 1.25× using the OpenAI connection selected in Reading
 cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts openai --tts-model gpt-realtime-2.1-mini --voice marin --speed 1.25 --no-llm -o notes.openai.mp3
 
@@ -274,6 +278,7 @@ Choose an engine and model and adjust its parameters on the **Speech recognition
 | AssemblyAI | Cloud realtime | Dictation returns the full transcript on release, up to 20 minutes. [Live preview](https://www.assemblyai.com/docs/dictation/live-preview) is billed separately and off by default. Two STT 3.7 realtime models are also available |
 | Google Gemini | Cloud realtime / after recording (default) | Both dedicated realtime transcription models support recordings up to 10 minutes. `gemini-3.8-live` and `gemini-4-live` may return text only after recording and incur audio output charges. 4 Live missed words at the end in testing |
 | Cohere | After recording | 14 selectable languages, with auto-detection on Transcribe 2 / Nano |
+| [Deepgram](https://developers.deepgram.com/reference/speech-to-text/listen-streaming) | Cloud realtime | Choose a language or enter a code. Defaults to Chinese (`zh`). For multilingual speech, use Nova-3 with `multi`. Nova-2 limits `multi` to English and Spanish. VoiceX requests [zero retention of audio and transcripts](https://developers.deepgram.com/trust-security/your-data) |
 | Soniox | Cloud realtime | Uses Ogg Opus for live dictation and history retranscription. Supports hot words and language hints. Preserves saved V4 and V5 settings |
 | StepAudio (StepFun) | After recording | Recordings up to 30 minutes |
 | Xiaomi MiMo | After recording | Detects the language by default. You can also choose Chinese or English |
@@ -301,6 +306,7 @@ The table lists the selectable presets in the [VoiceX model catalog](assets/conf
 | Google Gemini | Realtime | `gemini-transcribe-live-1` | `gemini-3.5-transcribe-live`, `gemini-3.8-live`, `gemini-4-live` (experimental for dictation) |
 | Google Gemini | After recording | `gemini-3.5-flash-lite` | `gemini-transcribe-1`, `gemini-3.1-flash-lite`, `gemini-3.5-transcribe` |
 | Cohere | After recording | `cohere-transcribe-03-2026` | `cohere-transcribe-2.0`, `cohere-transcribe-2.0-nano`, `cohere-transcribe-arabic-07-2026` |
+| Deepgram | Realtime | `nova-3` | `nova-2` |
 | Soniox | Realtime | `stt-rt-v6` | |
 | StepAudio | After recording | `stepaudio-3-asr-max` | `stepaudio-2.5-asr` |
 | Xiaomi MiMo | After recording | `mimo-v2.5-asr` | |
@@ -316,6 +322,7 @@ Doubao, Qwen, ElevenLabs, Soniox, and Coli are currently recommended, but result
 - Cloud engines require credentials from their provider. Realtime recognition follows your system proxy settings.
 - Models a provider retires are removed from the presets. Saved settings move to the provider's corresponding model automatically; those that cannot be moved safely are kept and flagged on the settings page so you can choose another.
 - **AssemblyAI** supports US (default) and EU connections in **Models & Services**. Recognition and TTS 1.1 can share a connection or use separate ones. Dictation is the default. For live text, enable Dictation live preview or choose `assemblyai-stt-3-7-realtime` or `assemblyai-stt-3-7-realtime-agent`. All three accept language hints such as `zh,en` and dictionary terms.
+- **Deepgram** receives dictionary terms during dictation and history retranscription when enabled. **Test recognition** omits the dictionary. [Nova-3](https://developers.deepgram.com/docs/keyterm) preserves each line as a term or phrase and [costs extra](https://deepgram.com/pricing). To stay within the 500-token limit, VoiceX considers the first 100 unique entries in order and budgets 500 UTF-8 bytes, counting one extra byte per entry. Entries that do not fit are skipped. [Nova-2](https://developers.deepgram.com/docs/keywords) splits on whitespace, skips words containing a colon and sends up to 100 unique words within 2,000 bytes. Put important terms first.
 - Coli accepts an absolute SenseVoice model directory or ONNX file path in **Models & Services → Local model**, with its matching `tokens.txt` alongside the model. Leave it empty to keep coli's default. Custom models and language selection require coli **0.0.20 or later** and apply to realtime, Batch, and SenseVoice final refinement; Whisper is unaffected. Download custom models yourself. The `2025-09-09` model focuses on Cantonese and does not support punctuation.
 
 ### Local offline recognition (Windows & macOS)
@@ -420,7 +427,7 @@ On the **Hotwords** page, type a term and press Enter to add it. Click × next t
   </picture>
 </p>
 
-- **Dictionary** — Turn on **Use hotwords / dictionary for this provider** on the **Speech recognition** page to send the dictionary as recognition hints. The switch is saved per engine and starts off for AssemblyAI, Google Gemini and Tencent Cloud ASR. AssemblyAI accepts up to 100 terms totaling at most 8,000 characters. The switch is unavailable for Baidu ASR, Cohere, Xiaomi MiMo, DeepSeek, and Coli. LLM correction uses the dictionary independently.
+- **Dictionary** — Turn on **Use hotwords / dictionary for this provider** on the **Speech recognition** page to send the dictionary as recognition hints. The switch is saved per engine and starts off for AssemblyAI, Deepgram, Google Gemini and Tencent Cloud ASR. AssemblyAI accepts up to 100 terms totaling at most 8,000 characters. The switch is unavailable for Baidu ASR, Cohere, Xiaomi MiMo, DeepSeek, and Coli. LLM correction uses the dictionary independently.
 - **Tencent Cloud hotwords** — with the dictionary enabled, VoiceX sends up to 128 terms per session for both Hunyuan ASR 3.0 and the Chinese-English large model 2.0. Each term can have up to 30 characters, including up to 10 Chinese characters. Terms containing whitespace, commas, or vertical bars are skipped.
 - **Replacement rules** — exact, contains, or regex rules applied to the text before it is typed; exact matches ignore trailing punctuation.
 - **Text formatting** — trailing punctuation is removed from short sentences with an adjustable length threshold, with an option to remove extra blank lines.

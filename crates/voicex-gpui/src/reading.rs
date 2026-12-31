@@ -61,6 +61,7 @@ pub enum Engine {
     Volcengine,
     Aliyun,
     AssemblyAi,
+    Deepgram,
     OpenAi,
     Gemini,
     Mimo,
@@ -82,6 +83,7 @@ impl Engine {
         Self::Volcengine,
         Self::Aliyun,
         Self::AssemblyAi,
+        Self::Deepgram,
         Self::OpenAi,
         Self::Gemini,
         Self::Mimo,
@@ -105,6 +107,7 @@ impl Engine {
             Self::Volcengine => tr("火山引擎"),
             Self::Aliyun => tr("阿里云百炼（通义千问 TTS）"),
             Self::AssemblyAi => "AssemblyAI TTS 1.1",
+            Self::Deepgram => "Deepgram Aura-2",
             Self::OpenAi => "OpenAI",
             Self::Gemini => "Google Gemini",
             Self::Mimo => tr("小米 MiMo"),
@@ -117,6 +120,7 @@ impl Engine {
             Self::Volcengine => Some(&s.volc_tts_api_key),
             Self::Aliyun => Some(&s.aliyun_tts_api_key),
             Self::AssemblyAi => Some(s.speech_key("tts:assemblyai")),
+            Self::Deepgram => Some(s.speech_key("tts:deepgram")),
             Self::OpenAi => Some(s.speech_key("tts:openai")),
             Self::Gemini => Some(s.speech_key("tts:gemini")),
             Self::Mimo => Some(&s.mimo_tts_api_key),
@@ -137,6 +141,7 @@ impl Engine {
             Self::Volcengine => tts::voice::PROVIDER_VOLCENGINE,
             Self::Aliyun => tts::voice::PROVIDER_ALIYUN,
             Self::AssemblyAi => tts::voice::PROVIDER_ASSEMBLYAI,
+            Self::Deepgram => tts::voice::PROVIDER_DEEPGRAM,
             Self::OpenAi => tts::voice::PROVIDER_OPENAI,
             Self::Gemini => tts::voice::PROVIDER_GEMINI,
             Self::Mimo => tts::voice::PROVIDER_MIMO,
@@ -265,6 +270,7 @@ impl SpeechFields {
                 &mut s.aliyun_tts_api_key
             }
             Some(Engine::AssemblyAi) => &mut s.assemblyai_api_key,
+            Some(Engine::Deepgram) => &mut s.deepgram_api_key,
             Some(Engine::OpenAi) => {
                 if let Some(text) = self.instruction {
                     s.openai_tts_instruction = text;
@@ -735,6 +741,9 @@ impl Request {
                     let request = tts::voice::voice_request(
                         &settings,
                         match engine {
+                            Engine::Deepgram => tts::deepgram::preview(&settings)
+                                .map_err(|e| ReadError::Engine(tts::TtsError::Backend(e)))?
+                                .into(),
                             Engine::NeuTts => tts::neutts::Selection::from_settings(&settings)
                                 .preview()
                                 .into(),
@@ -1260,6 +1269,7 @@ mod tests {
             (Engine::Mimo, ""),
             (Engine::DeepSeek, ""),
             (Engine::AssemblyAi, ""),
+            (Engine::Deepgram, ""),
             (Engine::OpenAi, ""),
             (Engine::Gemini, ""),
             (Engine::Azure, ""),

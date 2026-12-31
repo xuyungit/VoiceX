@@ -6,6 +6,7 @@
     "gemini": "gemini-3.5-flash-lite",
     "geminiLive": "gemini-transcribe-live-1",
     "assemblyai": "dictation",
+    "deepgram": "nova-3",
     "soniox": "stt-rt-v6",
     "qwen": "qwen-audio-3.1-asr-flash-message",
     "qwenBatch": "qwen-audio-3.1-asr-flash",
@@ -166,6 +167,8 @@
     { "provider": "assemblyai", "id": "dictation", "label": "Dictation", "modes": ["realtime"], "maxRecordingMinutes": 20, "maxHotwords": 100 },
     { "provider": "assemblyai", "id": "assemblyai-stt-3-7-realtime", "label": "STT 3.7 Realtime", "modes": ["realtime"], "maxHotwords": 100 },
     { "provider": "assemblyai", "id": "assemblyai-stt-3-7-realtime-agent", "label": "STT 3.7 Realtime Agent", "modes": ["realtime"], "maxHotwords": 100 },
+    { "provider": "deepgram", "id": "nova-3", "label": "Nova-3", "modes": ["realtime"] },
+    { "provider": "deepgram", "id": "nova-2", "label": "Nova-2", "modes": ["realtime"] },
     {
       "provider": "soniox",
       "id": "stt-rt-v6",

@@ -29,6 +29,7 @@ engines! {
     OpenAI => ("openai", "OpenAI Audio Transcription", "OpenAI 配置"),
     Eleven => ("elevenlabs", "ElevenLabs Speech to Text", "ElevenLabs 配置"),
     AssemblyAi => ("assemblyai", "AssemblyAI", "AssemblyAI"),
+    Deepgram => ("deepgram", "Deepgram", "Deepgram"),
     Soniox => ("soniox", "Soniox Real-Time STT", "Soniox 实时配置"),
     Step => ("stepaudio", "StepAudio", "StepAudio Batch 配置"),
     Mimo => ("mimo", "小米 MiMo ASR", "小米 MiMo Batch 配置"),
@@ -238,6 +239,11 @@ impl Engine {
         matches!(self, Self::XAsr | Self::QwenMlx)
     }
     pub fn dictionary_hint(self) -> &'static str {
+        if self == Self::Deepgram {
+            return tr(
+                "最多 100 项，长词典按字节限制。Nova-3 支持短语，另行计费。Nova-2 按空白拆词。",
+            );
+        }
         if self == Self::QwenMlx {
             return tr(
                 "取前 30 个词条，预览时按读音或拼写提示。定稿命中词条时在本机复核，减少误抄。",
@@ -393,6 +399,30 @@ impl Engine {
                     "实时预览",
                     Toggle,
                     "录音时在 HUD 显示预览。AssemblyAI 对预览额外计费，关闭后松键返回完整结果。"
+                ),
+            ],
+            Self::Deepgram => &[
+                key!(deepgram_api_key),
+                model!(deepgram_model, "模型", "deepgram", "realtime"),
+                field!(
+                    deepgram_language,
+                    "语言",
+                    List(&[
+                        ZH,
+                        EN,
+                        ("multi", "多语混说"),
+                        ("zh-Hant", "繁体中文"),
+                        ("zh-HK", "粤语"),
+                        ("ja", "日语"),
+                        ("ko", "韩语"),
+                        ("es", "西班牙语"),
+                        ("fr", "法语"),
+                        ("de", "德语"),
+                        ("it", "意大利语"),
+                        ("pt", "葡萄牙语"),
+                        ("vi", "越南语"),
+                    ]),
+                    "选择或输入一种语言代码。中英混说选 Nova-3 和 multi。Nova-2 的 multi 仅支持英语和西班牙语。"
                 ),
             ],
             Self::Soniox => &[
@@ -913,6 +943,27 @@ mod tests {
             p.values.insert("tencent_asr_app_id", "1000".into());
         }
         p
+    }
+
+    #[test]
+    fn deepgram_retry_preserves_model_language_and_credentials() {
+        let mut s = AppSettings::default();
+        let mut p = configured(Engine::Deepgram, &s);
+        assert_eq!(p.dictionary, Some(false));
+        s.dictionary_text = " 反力\n反力\nVoice X".into();
+        p.dictionary = Some(true);
+        assert_eq!(p.values["deepgram_model"], "nova-3");
+        p.choose("deepgram_model", "nova-2".into());
+        p.choose("deepgram_language", "en-GB".into());
+        p.apply(&mut s).unwrap();
+        let retry = AsrConfig::from(&s).into_history_retry();
+        assert_eq!(StreamClient::select(&retry), Some(StreamClient::Deepgram));
+        assert_eq!(retry.deepgram_model, "nova-2");
+        assert_eq!(retry.deepgram_language, "en-GB");
+        assert_eq!(retry.deepgram_api_key, "fixture-deepgram");
+        assert_eq!(retry.hotwords, ["反力", "Voice X"]);
+        super::super::sample::strip_context(&mut s);
+        assert!(AsrConfig::from(&s).hotwords.is_empty());
     }
 
     #[test]

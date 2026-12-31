@@ -1,3 +1,26 @@
+fn is_cjk_or_fullwidth(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{3000}'..='\u{303F}'
+            | '\u{3040}'..='\u{30FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{FF00}'..='\u{FFEF}'
+    )
+}
+
+/// Join independently formatted segments without adding spaces within CJK text.
+pub(super) fn append_segment(out: &mut String, segment: &str) {
+    let part = segment.trim();
+    if let (Some(prev), Some(next)) = (out.chars().next_back(), part.chars().next()) {
+        if !prev.is_whitespace() && !is_cjk_or_fullwidth(prev) && !is_cjk_or_fullwidth(next) {
+            out.push(' ');
+        }
+    }
+    out.push_str(part);
+}
+
 /// Coli and Qwen can send either the full transcript or just the next segment.
 /// Only a confirmed segment or an explicit flush advances the committed prefix.
 #[derive(Default)]

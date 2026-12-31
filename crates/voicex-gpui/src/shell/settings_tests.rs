@@ -3127,6 +3127,8 @@ async fn connection_shortcut_lists_each_shared_provider_once(cx: &mut TestAppCon
     for (page, provider, label) in [
         (Page::Recognition, "openai", "OpenAI"),
         (Page::Recognition, "gemini", "Google Gemini"),
+        (Page::Reading, "deepgram", "Deepgram"),
+        (Page::Recognition, "deepgram", "Deepgram"),
         (Page::Reading, "assemblyai", "AssemblyAI"),
         (Page::Recognition, "assemblyai", "AssemblyAI"),
         (Page::Reading, "mimo", "MiMo"),

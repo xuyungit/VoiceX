@@ -661,6 +661,7 @@ impl Shell {
                 Engine::Volcengine
                     | Engine::Aliyun
                     | Engine::AssemblyAi
+                    | Engine::Deepgram
                     | Engine::OpenAi
                     | Engine::Gemini
                     | Engine::Mimo
@@ -775,6 +776,12 @@ impl Shell {
             if let Some(key) = slot(selected) {
                 body = body.children(self.connection_row(key, locked, cx));
             }
+            if engine == Engine::Deepgram {
+                body = body.child(hint(
+                    cx,
+                    tr("请根据朗读文本的语言选择音色。Aura-2 暂不支持中文。语速由本机调整。"),
+                ));
+            }
             if engine == Engine::OpenAi {
                 body = body.child(hint(
                     cx,
@@ -805,7 +812,7 @@ impl Shell {
                     engine == Engine::Aliyun && aliyun::supports_custom_voices(&read.aliyun);
                 let missing_key =
                     (account_voices || engine == Engine::Azure) && read.catalog_scope.is_none();
-                if matches!(engine, Engine::Edge | Engine::Azure)
+                if matches!(engine, Engine::Edge | Engine::Azure | Engine::Deepgram)
                     && let Some(pickers) = pickers
                 {
                     body = body.child(

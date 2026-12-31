@@ -203,6 +203,11 @@ pub struct AsrConfig {
     pub assemblyai_language: String,
     pub assemblyai_preview: bool,
 
+    // Deepgram streaming ASR
+    pub deepgram_api_key: String,
+    pub deepgram_model: String,
+    pub deepgram_language: String,
+
     // Soniox real-time ASR settings
     pub soniox_api_key: String,
     pub soniox_model: String,
@@ -349,6 +354,9 @@ impl Default for AsrConfig {
             assemblyai_model: super::models::default_model("assemblyai"),
             assemblyai_language: String::new(),
             assemblyai_preview: false,
+            deepgram_api_key: String::new(),
+            deepgram_model: crate::asr::models::default_model("deepgram"),
+            deepgram_language: crate::asr::models::DEEPGRAM_LANGUAGE.into(),
             soniox_api_key: String::new(),
             soniox_model: crate::asr::models::default_model("soniox"),
             soniox_language: String::new(),
@@ -473,6 +481,7 @@ impl AsrProviderType {
             "openai" => AsrProviderType::OpenAI,
             "elevenlabs" => AsrProviderType::ElevenLabs,
             "assemblyai" => AsrProviderType::AssemblyAi,
+            "deepgram" => AsrProviderType::Deepgram,
             "soniox" => AsrProviderType::Soniox,
             "stepaudio" => AsrProviderType::StepAudio,
             "mimo" => AsrProviderType::Mimo,
@@ -571,6 +580,9 @@ impl From<&crate::asr::AppSettings> for AsrConfig {
             assemblyai_model: settings.assemblyai_model.clone(),
             assemblyai_language: settings.assemblyai_language.clone(),
             assemblyai_preview: settings.assemblyai_preview,
+            deepgram_api_key: settings.deepgram_api_key.clone(),
+            deepgram_model: settings.deepgram_model.clone(),
+            deepgram_language: settings.deepgram_language.clone(),
             soniox_api_key: settings.soniox_api_key.clone(),
             soniox_model: settings.soniox_model.clone(),
             soniox_language: settings.soniox_language.clone(),
@@ -732,6 +744,7 @@ impl AsrConfig {
             AsrProviderType::XAsr
             | AsrProviderType::QwenMlx
             | AsrProviderType::AssemblyAi
+            | AsrProviderType::Deepgram
             | AsrProviderType::Soniox
             | AsrProviderType::Baidu
             | AsrProviderType::Tencent => AsrProviderCapabilities {
@@ -825,6 +838,7 @@ impl AsrConfig {
             AsrProviderType::XAsr
             | AsrProviderType::QwenMlx
             | AsrProviderType::AssemblyAi
+            | AsrProviderType::Deepgram
             | AsrProviderType::Soniox
             | AsrProviderType::Baidu
             | AsrProviderType::Tencent => AsrPipelineMode::Realtime,
@@ -1083,6 +1097,10 @@ impl AsrConfig {
                 }
             }
             AssemblyAi => require("assemblyai_api_key", "API Key", &self.assemblyai_api_key),
+            Deepgram => {
+                require("deepgram_api_key", "API Key", &self.deepgram_api_key);
+                require("deepgram_language", "识别语言", &self.deepgram_language);
+            }
             Soniox => {
                 require("soniox_api_key", "API Key", &self.soniox_api_key);
             }

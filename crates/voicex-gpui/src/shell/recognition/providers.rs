@@ -18,10 +18,13 @@ pub(super) fn profile(p: &Preferences, e: Engine) -> &Profile {
         .expect("known ASR service")
 }
 fn editable(engine: Engine, id: &str, kind: Kind) -> bool {
-    id == "google_stt_location"
+    matches!(id, "google_stt_location" | "deepgram_language")
         || (matches!(kind, Kind::Model(..))
             && !engine.local()
-            && !matches!(engine, Engine::Tencent | Engine::AssemblyAi))
+            && !matches!(
+                engine,
+                Engine::Tencent | Engine::AssemblyAi | Engine::Deepgram
+            ))
 }
 
 impl Fields {
@@ -421,9 +424,11 @@ impl Fields {
             Engine::AssemblyAi if p.values["assemblyai_model"] == asr::models::DICTATION => {
                 tr("录音时实时发送音频，松键后使用整段听写结果。")
             }
-            Engine::Tencent | Engine::Soniox | Engine::Fun | Engine::AssemblyAi => {
-                tr("录音时实时发送音频，HUD 显示识别进度。")
-            }
+            Engine::Deepgram
+            | Engine::Tencent
+            | Engine::Soniox
+            | Engine::Fun
+            | Engine::AssemblyAi => tr("录音时实时发送音频，HUD 显示识别进度。"),
             _ => tr("批处理与精修使用整段音频，精修完成后只回填一次。"),
         };
         group(p.engine.title(), body.child(hint(cx, note).py_2()))

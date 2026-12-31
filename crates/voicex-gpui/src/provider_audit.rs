@@ -434,6 +434,7 @@ async fn cloud_reading() {
     .chain(
         [
             Speech::AssemblyAi,
+            Speech::Deepgram,
             Speech::Mimo,
             Speech::DeepSeek,
             Speech::Azure,
@@ -453,7 +454,12 @@ async fn cloud_reading() {
             Speech::Gemini => s.gemini_tts_model = label.into(),
             _ => (),
         }
-        let request = controller::voice_request(&s, "这是一段语音合成测试。".into());
+        let sample = if engine == Speech::Deepgram {
+            tts::deepgram::preview(&s).expect("saved Deepgram voice")
+        } else {
+            "这是一段语音合成测试。"
+        };
+        let request = controller::voice_request(&s, sample.into());
         if label == aliyun::MODEL_COSYVOICE_V35 && request.voice.is_none() {
             println!("{label}: skipped (custom voice required)");
             continue;
@@ -474,6 +480,7 @@ async fn cloud_reading() {
                     | Speech::OpenAi
                     | Speech::Gemini
                     | Speech::AssemblyAi
+                    | Speech::Deepgram
             ) {
                 return tts::probe_pcm(&s, &request, &token).await;
             }

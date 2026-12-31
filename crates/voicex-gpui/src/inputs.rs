@@ -833,6 +833,7 @@ impl Edit {
                 Engine::Volcengine => settings.volc_tts_volume = volume,
                 Engine::Aliyun => settings.aliyun_tts_volume = volume,
                 Engine::AssemblyAi => settings.assemblyai_tts_volume = volume,
+                Engine::Deepgram => settings.deepgram_tts_volume = volume,
                 Engine::OpenAi => settings.openai_tts_volume = volume,
                 Engine::Gemini => settings.gemini_tts_volume = volume,
                 Engine::Mimo => settings.mimo_tts_volume = volume,
@@ -847,6 +848,7 @@ impl Edit {
                 Engine::Aliyun => settings.aliyun_tts_rate = rate,
                 Engine::OpenAi => settings.openai_tts_rate = rate,
                 Engine::AssemblyAi => settings.assemblyai_tts_rate = rate,
+                Engine::Deepgram => settings.deepgram_tts_rate = rate,
                 Engine::Azure => settings.azure_tts_rate = rate,
                 Engine::QwenMlx => settings.qwen_tts_speed_percent = (rate * 200.).round() as u16,
                 Engine::NeuTts | Engine::Gemini | Engine::Mimo | Engine::DeepSeek => {

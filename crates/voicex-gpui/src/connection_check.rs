@@ -115,6 +115,7 @@ enum Probe {
     Azure,
     Cohere,
     AssemblyAi,
+    Deepgram,
     Soniox,
     ElevenLabs,
     OpenAiCompatible,
@@ -135,6 +136,7 @@ fn probe(a: &Account) -> Option<Probe> {
         "tts:azure" => Probe::Azure,
         "asr:cohere" => Probe::Cohere,
         "asr:assemblyai" => Probe::AssemblyAi,
+        "asr:deepgram" => Probe::Deepgram,
         "asr:soniox" => Probe::Soniox,
         "asr:elevenlabs" => Probe::ElevenLabs,
         "asr:stepaudio" | "asr:mimo" | "tts:mimo" => Probe::OpenAiCompatible,
@@ -375,6 +377,9 @@ async fn probe_account(a: &Account) -> Result<(), Failure> {
                 .header("Authorization", key)
                 .json(&serde_json::json!({"product":"dictation","expires_in_seconds":1}))
         }
+        Probe::Deepgram => client
+            .get("https://api.deepgram.com/v1/auth/token")
+            .header("Authorization", format!("Token {key}")),
         Probe::Soniox => client
             .get("https://api.soniox.com/v1/models")
             .bearer_auth(key),
@@ -460,6 +465,7 @@ async fn probe_account(a: &Account) -> Result<(), Failure> {
             Some(false) => return Err(Failure::Authentication),
             valid => valid == Some(true),
         },
+        Probe::Deepgram => body["subject"].is_string() && body["scopes"].is_array(),
         Probe::Soniox => listed(&body["models"]),
         Probe::OpenAiCompatible => listed(&body["data"]),
     };

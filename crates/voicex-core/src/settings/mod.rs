@@ -102,17 +102,25 @@ pub struct SpeechCatalog {
 }
 
 #[derive(Deserialize)]
-pub struct AssemblyVoice {
+pub struct SpeechVoice {
     pub id: String,
     pub name: String,
     pub language: String,
     pub locale: String,
 }
-pub static ASSEMBLYAI_VOICES: LazyLock<Vec<AssemblyVoice>> = LazyLock::new(|| {
+pub static ASSEMBLYAI_VOICES: LazyLock<Vec<SpeechVoice>> = LazyLock::new(|| {
     serde_json::from_str(include_str!(
         "../../../../assets/config/reading/assemblyai.json"
     ))
     .expect("AssemblyAI voices")
+});
+
+// Aura-2 voices from https://api.deepgram.com/v1/models, default first.
+pub static DEEPGRAM_VOICES: LazyLock<Vec<SpeechVoice>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../../assets/config/reading/deepgram.json"
+    ))
+    .expect("Deepgram voices")
 });
 
 // Both models use the same voice IDs. The first entries are the defaults.
@@ -180,7 +188,7 @@ pub struct AppSettings {
     pub hotkey_defaults_version: u32,
 
     // ASR settings
-    pub asr_provider_type: String, // "volcengine" | "google" | "funasr" | "qwen" | "gemini" | "gemini-live" | "cohere" | "openai" | "elevenlabs" | "assemblyai" | "soniox" | "stepaudio" | "mimo" | "coli"
+    pub asr_provider_type: String, // "volcengine" | "google" | "funasr" | "qwen" | "gemini" | "gemini-live" | "cohere" | "openai" | "elevenlabs" | "assemblyai" | "deepgram" | "soniox" | "stepaudio" | "mimo" | "coli"
     pub asr_app_key: String,
     pub asr_access_key: String,
     pub asr_resource_id: String,
@@ -268,6 +276,14 @@ pub struct AppSettings {
     pub assemblyai_tts_voice: String,
     pub assemblyai_tts_rate: f32,
     pub assemblyai_tts_volume: f32,
+
+    // Deepgram streaming ASR and Aura-2
+    pub deepgram_api_key: String,
+    pub deepgram_model: String,
+    pub deepgram_language: String,
+    pub deepgram_tts_voice: String,
+    pub deepgram_tts_rate: f32,
+    pub deepgram_tts_volume: f32,
 
     // ASR Provider: Soniox
     pub soniox_api_key: String,
@@ -395,7 +411,7 @@ pub struct AppSettings {
     // between them, and the split removes the "is this shared or specific?"
     // question entirely for every provider added later.
     pub tts_enabled: bool,
-    pub tts_provider_type: String, // "system" | "volcengine" | "aliyun" | "assemblyai" | "gemini" | "openai" | "mimo" | "deepseek" | "azure" | "edge" | "neutts" | "qwen-mlx-tts"
+    pub tts_provider_type: String, // "system" | "volcengine" | "aliyun" | "assemblyai" | "deepgram" | "gemini" | "openai" | "mimo" | "deepseek" | "azure" | "edge" | "neutts" | "qwen-mlx-tts"
     /// `None` means the built-in default binding (Option+Command+R on macOS,
     /// Ctrl+Alt+Win+R on Windows).
     pub tts_hotkey_config: Option<String>,
@@ -717,6 +733,12 @@ impl Default for AppSettings {
             assemblyai_tts_voice: ASSEMBLYAI_VOICES[0].id.clone(),
             assemblyai_tts_rate: 0.5,
             assemblyai_tts_volume: 1.,
+            deepgram_api_key: String::new(),
+            deepgram_model: asr::default_model("deepgram"),
+            deepgram_language: asr::DEEPGRAM_LANGUAGE.into(),
+            deepgram_tts_voice: DEEPGRAM_VOICES[0].id.clone(),
+            deepgram_tts_rate: 0.5,
+            deepgram_tts_volume: 1.,
             soniox_api_key: String::new(),
             soniox_model: asr::default_model("soniox"),
             soniox_language: String::new(),

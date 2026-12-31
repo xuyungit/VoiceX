@@ -244,6 +244,9 @@ async fn run_streaming_asr(
         | StreamClient::FunAsr
         | StreamClient::Qwen
         | StreamClient::QwenInference => file_stream::DEFAULT_PACING_MS,
+        // Deepgram throttles above 1.25x real time. Pace each 100 ms chunk
+        // so long files don't build up a backlog before CloseStream.
+        StreamClient::Deepgram => 80,
         StreamClient::Soniox | StreamClient::OpenAI => 50,
         StreamClient::AssemblyAi
         | StreamClient::GeminiLive

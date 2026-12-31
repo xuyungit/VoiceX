@@ -41,6 +41,7 @@ impl AsrConfig {
                 technical_message: msg.clone(),
                 display_message: msg,
             }),
+            Deepgram => validate_model_details("deepgram", &self.deepgram_model, "realtime"),
             Soniox => validate_model_details("soniox", &self.soniox_model, "realtime"),
             Tencent => tencent_sentence_mode(&self.tencent_asr_model)
                 .map(|_| ())

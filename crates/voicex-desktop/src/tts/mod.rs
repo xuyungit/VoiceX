@@ -18,6 +18,7 @@ pub mod clipboard_text;
 pub mod cloud_backend;
 pub mod cloud_playback;
 pub mod decode;
+pub mod deepgram;
 pub mod deepseek;
 pub mod edge;
 mod gemini;
@@ -252,6 +253,12 @@ pub async fn probe_pcm(
             token,
         )
         .await?;
+    } else if s.tts_provider_type == voice::PROVIDER_DEEPGRAM {
+        use pcm_speech::PcmSpeech;
+        deepgram::Backend::new(s)
+            .prepare(request)?
+            .stream(&cloud_http_client()?, &request.text, &tx, token, None)
+            .await?;
     } else if s.tts_provider_type == voice::PROVIDER_ASSEMBLYAI {
         use pcm_speech::PcmSpeech;
         assemblyai::Backend::new(s)

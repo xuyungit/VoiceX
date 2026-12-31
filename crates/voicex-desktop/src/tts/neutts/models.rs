@@ -311,17 +311,9 @@ impl Selection {
     pub fn preview(&self) -> &'static str {
         match (self.language().unwrap_or_default(), self.dual_active()) {
             ("zh", true) => "打开 Settings，选择 Text to Speech，然后按 Esc 停止朗读。",
-            ("zh", false) => "你好，这是一段语音合成测试。",
             ("ja", true) => "Settings を開いて、Text to Speech を選択してください。",
-            ("ja", false) => "こんにちは。会議は明日の午後三時です。",
             ("ko", true) => "Settings 메뉴를 열어 주세요. Please check the microphone.",
-            ("ko", false) => "안녕하세요. 내일 오후 세 시에 회의가 있습니다.",
-            ("fr", _) => "Bonjour. La réunion est prévue demain à quinze heures.",
-            ("de", _) => "Guten Morgen. Die Besprechung ist morgen um drei Uhr.",
-            ("es", _) => "Buenos días. La reunión es mañana a las tres.",
-            ("it", _) => "Buongiorno. La riunione è domani alle tre.",
-            ("pt", _) => "Bom dia. A reunião será amanhã às três.",
-            _ => "Good morning. Please bring the latest report to the meeting.",
+            (lang, _) => crate::tts::voice::preview_sample(lang),
         }
     }
 }

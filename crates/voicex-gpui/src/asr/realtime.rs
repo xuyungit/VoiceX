@@ -20,7 +20,10 @@ impl Realtime {
         let config = super::AsrConfig::from(s);
         let skip_history = matches!(
             config.provider_type,
-            AsrProviderType::XAsr | AsrProviderType::QwenMlx | AsrProviderType::AssemblyAi
+            AsrProviderType::XAsr
+                | AsrProviderType::QwenMlx
+                | AsrProviderType::AssemblyAi
+                | AsrProviderType::Deepgram
         );
         let recent = || {
             db.filter(|_| s.enable_asr_context && !skip_history)
