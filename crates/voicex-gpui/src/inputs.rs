@@ -1043,7 +1043,6 @@ pub enum Action {
     Voices(u64, Engine, Result<Vec<TtsVoice>, String>),
     Timeout(u64),
     Save(Edit),
-    LocalInstallFinished(std::sync::Arc<Edit>, bool),
     SaveForm(Edit, u64, Option<FormWrites>),
     SaveAudio(bool),
     CheckConnection(crate::connection_check::Request),
@@ -1560,16 +1559,6 @@ impl Lab {
             }
             SaveForm(edit, generation, base) if pane.settings.is_some() => {
                 self.save_input(edit, generation, base, cx)?;
-            }
-            LocalInstallFinished(choice, installed) => {
-                let edit = self
-                    .shell
-                    .update(cx, |s, cx| s.finish_local_install(choice, installed, cx));
-                if let Some(edit) = edit {
-                    // Downloads can finish during another read. That read owns its
-                    // settings snapshot. Queue the choice for the next request.
-                    self.save_input(edit, 0, None, cx)?;
-                }
             }
             Save(edit)
                 if pane.settings.is_some()

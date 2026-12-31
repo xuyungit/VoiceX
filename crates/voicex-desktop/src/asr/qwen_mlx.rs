@@ -19,7 +19,7 @@ pub const REFRESH_MS: &[u16] = &[200, 500, 1000];
 // The worker looks for a pause around this target after receiving more audio.
 const SEGMENT_SECONDS: u8 = 60;
 const MAX_TERMS: usize = 30;
-pub const UNAVAILABLE: &str = "请在语音识别设置中下载或检查 MLX 模型和引擎。";
+pub const UNAVAILABLE: &str = "请在「模型与服务」中下载或检查 MLX 模型和引擎。";
 pub const UNSUPPORTED: &str = "MLX 需要 Apple Silicon 芯片和 macOS 15 或更高版本。";
 const LIMIT: Duration = Duration::from_secs(15);
 

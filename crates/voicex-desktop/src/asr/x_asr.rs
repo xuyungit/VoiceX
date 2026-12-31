@@ -27,7 +27,7 @@ pub const LABEL: &str = "X-ASR · 160 ms · INT8";
 pub const THREADS: &[u8] = &[1, 2, 4];
 pub const PATHS: &[u8] = &[2, 4, 8];
 pub const HOTWORD_SCORES: &[f32] = &[1., 1.5, 2.5, 3., 5.];
-pub const CORRUPT_MESSAGE: &str = "X-ASR 文件校验失败，请在语音识别设置中重新下载。";
+pub const CORRUPT_MESSAGE: &str = "X-ASR 文件校验失败，请在「模型与服务」中重新下载。";
 pub type Models = ModelManager<Spec>;
 static GLOBAL: OnceLock<Models> = OnceLock::new();
 
@@ -219,7 +219,7 @@ pub fn check_ready() -> Result<(), String> {
 pub fn message(error: &str) -> String {
     match error {
         "unsupported_platform" => "X-ASR 仅支持 Apple Silicon Mac 和 Windows x64。".into(),
-        "model_not_installed" => "请先在语音识别设置中下载 X-ASR 模型和引擎。".into(),
+        "model_not_installed" => "请先在「模型与服务」中下载 X-ASR 模型和引擎。".into(),
         "model_in_use" => "X-ASR 正在更新，请稍后重试。".into(),
         "model_corrupt" => CORRUPT_MESSAGE.into(),
         _ => format!("X-ASR 加载失败，请检查本地模型或重新下载。({error})"),

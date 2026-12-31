@@ -60,7 +60,6 @@ pub(crate) struct Form {
     pub(super) setup: Option<Engine>,
     neu: Option<crate::tts::neutts::Selection>,
     qwen: Option<crate::tts::qwen_mlx::Selection>,
-    pub(super) local_install: Option<std::sync::Arc<Edit>>,
     pub(super) switch_after_save: Option<Edit>,
     instruction: Option<Entity<InputState>>,
     advanced: bool,
@@ -145,7 +144,6 @@ impl Form {
             setup,
             neu: None,
             qwen: None,
-            local_install: None,
             switch_after_save: None,
             instruction,
             custom,
@@ -296,8 +294,6 @@ impl Shell {
         self.switch_or_confirm(Page::Reading, w, cx, move |s, w, cx| {
             let read = &s.inputs.settings.as_ref().unwrap().read;
             let form = s.speech_form.as_mut().unwrap();
-            // A newer choice supersedes a still-running download.
-            form.local_install = None;
             if let Edit::Provider(engine) = edit {
                 if Some(engine) == read.engine {
                     *form = Form::new(read, w, cx);

@@ -1,10 +1,7 @@
 //! Keep incomplete local selections separate from the active reader.
-use super::local::{Source as Files, package_row, task};
 use super::*;
-use crate::asr::model_manager::Phase;
-use crate::shell::model_status::{active, bytes, message, progress};
+use crate::shell::model_status::message;
 use crate::tts::neutts as local;
-use std::sync::Arc;
 
 pub(super) fn language(code: &str) -> &str {
     let (zh, en, _) = crate::shell::voices::language(code);
@@ -36,7 +33,7 @@ pub(super) fn translation(body: Div, read: &Preferences, locked: bool, cx: &Cont
         setting(
             cx,
             tr("翻译朗读音色"),
-            tr("请先在「管理语言包」下载目标语言所需的文件。"),
+            tr("请先在「模型与服务」下载目标语言所需的文件。"),
             true,
         )
         .child(selection(
@@ -61,7 +58,6 @@ impl Shell {
         let saved = &self.inputs.settings.as_ref().unwrap().read.neutts;
         let mut next = f.neu.clone().unwrap_or_else(|| saved.clone());
         update(&mut next);
-        f.local_install = None;
         if local::models().is_ok_and(|m| next.check(m).is_ok()) {
             self.switch_speech(Edit::NeuTts(next), w, cx);
         } else {
@@ -146,58 +142,15 @@ impl Shell {
             Ok(ids) => ids,
             Err(e) => return body.child(hint(cx, e)),
         };
-        let missing = inventory
-            .models
-            .iter()
-            .filter(|m| required.contains(&m.id.as_str()) && !m.installed)
-            .collect::<Vec<_>>();
-        let busy = form.local_install.is_some() || inventory.models.iter().any(active);
-        let ready = missing.is_empty();
-        let plugin_missing = missing.iter().any(|m| m.id == local::RUNTIME);
         let pending = form.setup.is_some() || form.neu.is_some();
-        let mut controls = line().child(self.voice_files("neu-manage", Engine::NeuTts, cx));
-        let source = self.services.neu_source.unwrap_or(inventory.source);
-        if !ready && !busy {
-            let size = missing
-                .iter()
-                .map(|m| m.download_bytes.saturating_sub(m.downloaded_bytes))
-                .sum::<u64>();
-            let ids = required.clone();
-            let choice = chosen.clone();
-            let restart = missing
-                .iter()
-                .any(|m| m.error.as_deref() == Some("staged_model_corrupt"));
-            controls = controls.child(
-                Button::new("neu-install")
-                    .small()
-                    .primary()
-                    .disabled(locked)
-                    .label(format!(
-                        "{} · {}",
-                        if plugin_missing {
-                            tr("安装并使用")
-                        } else {
-                            tr("下载并使用")
-                        },
-                        bytes(size)
-                    ))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        let choice = Arc::new(Edit::NeuTts(choice.clone()));
-                        s.speech_form.as_mut().unwrap().local_install = Some(choice.clone());
-                        let ids = ids.clone();
-                        let bus = s.bus.clone();
-                        task(bus.clone(), async move {
-                            let result = local::install(ids, source, restart).await;
-                            let _ = bus.try_send(Event::Inputs(Action::LocalInstallFinished(
-                                choice,
-                                result.is_ok(),
-                            )));
-                            result
-                        });
-                        cx.notify();
-                    })),
-            );
-        } else if ready && pending && !busy {
+        let (mut controls, ready) = self.voice_files(
+            "neu-manage",
+            Engine::NeuTts,
+            required,
+            &inventory.models,
+            cx,
+        );
+        if ready && pending {
             let chosen = chosen.clone();
             controls = controls.child(
                 Button::new("neu-use")
@@ -223,38 +176,6 @@ impl Shell {
             )
             .child(controls),
         );
-        if form.local_install.is_some() {
-            body = body.child(hint(cx, tr("下载完成后自动切换到所选声线。")));
-        }
-        if !ready {
-            body = body.child(hint(cx,tr("引擎来自 PyPI，模型和日语词典来自 Hugging Face 社区副本，声线来自官方 GitHub。文件下载后校验。")));
-            if required.contains(&local::DICTIONARY) {
-                body = body.child(hint(
-                    cx,
-                    tr("日语需额外下载 Open JTalk 词典，两条日语声线共用。"),
-                ));
-            }
-        }
-        let reading =
-            read.engine == Some(Engine::NeuTts) && self.stage == Stage::Active(Source::Reading);
-        for (package, m) in local::packages().iter().zip(&inventory.models) {
-            let id = package.id.as_str();
-            if active(m) || (!ready && required.contains(&id)) || m.phase == Phase::Error {
-                let row = package_row(
-                    m,
-                    id,
-                    Files::Neu(source),
-                    locked || busy,
-                    reading,
-                    false,
-                    cx,
-                );
-                body = body.child(row);
-                if active(m) {
-                    body = body.child(progress(m, cx))
-                }
-            }
-        }
         body
     }
 }
@@ -289,7 +210,7 @@ mod tests {
             });
             w.render_frame(cx);
             assert!(w.find("neu-main").visible() && w.find("neu-english").visible());
-            assert!(w.find("neu-install").visible());
+            assert!(w.try_find("neu-install").is_none());
             w.click("neu-dual", cx);
             w.render_frame(cx);
             assert!(w.try_find("neu-english").is_none());
@@ -301,24 +222,22 @@ mod tests {
                 shell.read(cx).inputs.settings.as_ref().unwrap().read.engine,
                 Some(Engine::Edge)
             );
+            w.click("neu-manage", cx);
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(Event::Inputs(Action::Navigate(Page::Services)))
+            ));
             shell.update(cx, |s, cx| {
-                let selection = s.speech_form.as_ref().unwrap().neu.clone().unwrap();
-                let download = Arc::new(Edit::NeuTts(selection.clone()));
-                // Preloading a language or finishing an interrupted install cannot switch.
-                assert!(s.finish_local_install(download.clone(), true, cx).is_none());
-                s.speech_form.as_mut().unwrap().local_install = Some(download.clone());
-                assert!(
-                    s.finish_local_install(download.clone(), false, cx)
-                        .is_none()
-                );
-                // Only the current download may apply, even after leaving the page.
-                let current = Arc::new(Edit::NeuTts(selection.clone()));
-                s.speech_form.as_mut().unwrap().local_install = Some(current.clone());
                 s.leave_form(Page::Reading);
-                assert!(s.finish_local_install(download, true, cx).is_none());
-                assert!(matches!(s.finish_local_install(current, true, cx),
-                    Some(Edit::NeuTts(saved)) if saved == selection));
+                s.inputs.page = Page::Services;
+                cx.notify();
             });
+            w.render_frame(cx);
+            assert!(w.find("library-install").visible());
+            assert!(w.find("library-source").visible());
+            while let Ok(event) = rx.try_recv() {
+                assert!(matches!(event, Event::LocalTtsChanged(None)));
+            }
         })
         .unwrap();
     }

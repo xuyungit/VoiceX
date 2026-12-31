@@ -745,26 +745,25 @@ impl Shell {
             .map(|f| f.service)
             .or(resume)
             .unwrap_or_else(|| prefs.selected_service());
-        let connection = if service.local() {
-            let index = Service::all()
-                .filter(|v| v.local())
-                .position(|v| v == service)
-                .unwrap_or_default();
-            Some(
-                inputs::row_base(cx, true)
-                    .child(div().text_size(px(inputs::FONT)).child(tr("本地文件")))
-                    .child(
-                        Button::new("manage-local-asr")
-                            .small()
-                            .label(tr("管理文件"))
-                            .on_click(
-                                cx.listener(move |s, _, _, cx| s.open_local_files(index, cx)),
-                            ),
-                    ),
-            )
-        } else {
-            connection_slot(service).and_then(|slot| self.connection_row(slot, locked, cx))
-        };
+        let connection =
+            if let Service::Provider(engine) = service
+                && engine.local()
+            {
+                Some(
+                    inputs::row_base(cx, true)
+                        .child(div().text_size(px(inputs::FONT)).child(tr("本地文件")))
+                        .child(
+                            Button::new("manage-local-asr")
+                                .small()
+                                .label(tr("管理文件"))
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.open_recognition_files(engine, cx)
+                                })),
+                        ),
+                )
+            } else {
+                connection_slot(service).and_then(|slot| self.connection_row(slot, locked, cx))
+            };
         let form = self
             .asr_form
             .get_or_insert_with(|| Form::new(prefs, service, w, cx));
@@ -1186,7 +1185,8 @@ mod tests {
             };
             shell.update(cx, |s, cx| s.models_updated(snapshot(Phase::Missing), cx));
             w.render_frame(cx);
-            assert!(w.try_find("model-download").is_some());
+            assert!(w.try_find("model-download").is_none());
+            assert!(w.try_find("manage-local-asr").is_some());
             assert!(w.try_find("qwen_mlx_refresh_ms").is_some());
             assert!(w.try_find("qwen_mlx_rollback_tokens").is_none());
             w.click("asr-advanced", cx);

@@ -1212,11 +1212,7 @@ async fn inspecting_a_model_only_commits_when_activated(cx: &mut TestAppContext)
     cx.update_window(handle.into(), |_, w, cx| {
         w.render_frame(cx);
         let provider = w.find("asr-provider").bounds();
-        for key in [
-            "transcribe_local_model",
-            "model-source",
-            "transcribe_local_language",
-        ] {
+        for key in ["transcribe_local_model", "transcribe_local_language"] {
             let row = w.find(key).bounds();
             assert_eq!(row.origin.x, provider.origin.x);
             assert_eq!(row.size, provider.size);
@@ -1236,10 +1232,28 @@ async fn inspecting_a_model_only_commits_when_activated(cx: &mut TestAppContext)
         cx.run_until_parked();
     };
     choose_last(cx, "transcribe_local_model");
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        for id in [
+            "model-source",
+            "model-download",
+            "model-more",
+            "model-pause",
+            "model-use",
+        ] {
+            assert!(w.try_find(id).is_none(), "{id}");
+        }
+        w.click("manage-local-asr", cx);
+        change_tab(&shell, Page::Services, w, cx);
+    })
+    .unwrap();
+    snapshot(cx, Phase::Missing);
     choose_last(cx, "model-source");
     cx.update_window(handle.into(), |_, w, cx| {
         w.render_frame(cx);
         assert!(w.find("model-download").visible());
+        assert!(w.try_find("model-use").is_none());
+        assert!(w.find("model-more").visible());
     })
     .unwrap();
     snapshot(cx, Phase::Downloading);
@@ -1248,6 +1262,12 @@ async fn inspecting_a_model_only_commits_when_activated(cx: &mut TestAppContext)
         assert!(w.find("model-pause").visible());
         assert_eq!(w.find("model-source").label(), Some("Hugging Face"));
         assert_eq!(w.find("model-source").disabled(), Some(true));
+    })
+    .unwrap();
+    snapshot(cx, Phase::Paused);
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("model-download").label(), Some("继续下载"));
     })
     .unwrap();
     snapshot(cx, Phase::Ready);
@@ -1260,6 +1280,12 @@ async fn inspecting_a_model_only_commits_when_activated(cx: &mut TestAppContext)
         })
     };
     assert_eq!(saves().count(), 0);
+    cx.update_window(handle.into(), |_, w, cx| {
+        change_tab(&shell, Page::Recognition, w, cx);
+    })
+    .unwrap();
+    snapshot(cx, Phase::Ready);
+    choose_last(cx, "transcribe_local_model");
     click(cx, handle, "model-use");
     let Edit::Asr(asr::Change::Provider(profile)) = saves().next().unwrap() else {
         panic!("missing provider edit")

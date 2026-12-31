@@ -29,17 +29,30 @@ enum ServiceChoice<T> {
     Manage,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LocalEngine {
+    Recognition(crate::asr::providers::Engine),
+    Reading(crate::reading::Engine),
+}
+
+#[derive(Default)]
+pub(super) struct LocalLibrary {
+    pub requested: bool,
+    pub voice_packages: Option<Vec<&'static str>>,
+    pub asr: Option<(
+        crate::asr::providers::Engine,
+        super::recognition::local_models::Session,
+    )>,
+}
+
 #[derive(Default)]
 pub(super) struct Panel {
     pub(super) checks: checks::Checks,
     pub tab: Tab,
-    pub local_index: usize,
+    pub local_engine: Option<LocalEngine>,
+    pub library: LocalLibrary,
     pub coli: Option<[Entity<InputState>; 2]>,
     pub access: std::collections::BTreeMap<(String, u64), std::collections::BTreeMap<String, bool>>,
-    pub library: Option<(
-        crate::asr::providers::Engine,
-        super::recognition::local_models::Session,
-    )>,
     pub neu_source: Option<crate::tts::neutts::Source>,
     pub(super) editor: Option<Editor>,
     pub reading_tab: usize,
@@ -498,7 +511,7 @@ impl Shell {
     pub(crate) fn services_saved(&mut self) {
         self.services.editor = None;
         self.services.coli = None;
-        self.services.library = None;
+        self.services.library = LocalLibrary::default();
         self.return_from_connection();
         self.models.task = None;
         self.language_changed();
@@ -669,10 +682,10 @@ impl Shell {
         )
     }
 
-    pub(super) fn open_local_files(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub(super) fn open_local_files(&mut self, engine: LocalEngine, cx: &mut Context<Self>) {
         self.services.tab = Tab::Local;
-        self.services.local_index = index;
-        self.services.library = None;
+        self.services.local_engine = Some(engine);
+        self.services.library = LocalLibrary::default();
         let _ = self
             .bus
             .try_send(Event::Inputs(Action::Navigate(Page::Services)));

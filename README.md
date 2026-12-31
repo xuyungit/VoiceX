@@ -189,9 +189,9 @@ Windows 不需要额外授权。只有当系统关闭了麦克风权限时才会
 **朗读引擎：**
 
 - **系统语音**（仅 macOS）：离线、免配置，默认使用「系统设置 → 辅助功能 → 朗读内容」中的声音。
-- **Qwen3-TTS（本地 MLX）** 适用于 macOS 15 及以上的 Apple Silicon Mac。在「设置 → 朗读」选择 0.6B 或 1.7B，点「下载并使用」。两档共用[推理引擎和内置音色](https://github.com/xuyungit/VoiceX/releases/tag/mlx-tts-runtime-0.1.0)及语音解码器，模型权重按需从 Hugging Face 下载。首次下载约 2.54 GB 或 4.57 GB。文件就绪后可离线合成语音。
+- **Qwen3-TTS（本地 MLX）** 适用于 macOS 15 及以上的 Apple Silicon Mac。在「设置 → 朗读」选择 0.6B 或 1.7B，点「管理文件」进入「模型与服务 → 本地模型」，再点「下载所需文件」。下载完成后回到「朗读」选择使用。两档共用[推理引擎和内置音色](https://github.com/xuyungit/VoiceX/releases/tag/mlx-tts-runtime-0.1.0)及语音解码器，模型权重按需从 Hugging Face 下载。首次下载约 2.54 GB 或 4.57 GB。文件就绪后可离线合成语音。
   - 可选 Serena、Vivian、Uncle_Fu，默认用「技术说明」和 1.2 倍速。两档均可切换「自然朗读」，调速范围为 0.8～1.5 倍。1.7B 还可选「自定义」并输入朗读指令。
-  - 「管理文件」可单独下载或删除各档模型。若要保留另一档，请保留共享的推理引擎和语音解码器。
+  - 在「本地模型」也可单独下载或删除各档模型。若要保留另一档，请保留共享的推理引擎和语音解码器。
 - **Microsoft Edge 在线朗读**：无需账号和密钥，Windows 上的默认引擎。
 - **火山引擎豆包 Seed-TTS**（默认 3.0，可选 2.0。API Key 所在项目需开通所选模型，两代分别保存音色）、**阿里云百炼**（Qwen-Audio、Qwen3-TTS 方言音色、CosyVoice）、**小米 MiMo**、**DeepSeek**、**Microsoft Azure Speech**。
 
@@ -308,7 +308,7 @@ X-ASR 和 Qwen3-ASR（MLX）边说边出字。transcribe.cpp 和原有的 Qwen3-
 
 跨平台离线识别方案，支持 **Windows（x64，纯 CPU）** 与 **Apple Silicon Mac（Metal 加速）**。VoiceX 安装包自带 `transcribe.cpp` 动态库与 Silero VAD 语音检测模型（Windows 安装包同时随附所需 VC++ 运行库），无需额外配置路径、命令行工具或显卡驱动。
 
-在 **语音识别 → 本地模型（transcribe.cpp）** 中选择模型和下载源，下载完成后即可使用：
+在 **模型与服务 → 本地模型 → 本地模型（transcribe.cpp）** 中选择模型和下载源，下载完成后回到 **语音识别** 选择使用：
 
 - **Qwen3-ASR 0.6B（Q4_K_M，推荐）**：约 590 MB，体积更小、速度更快；**Qwen3-ASR 0.6B（Q8_0）**：约 850 MB，量化精度更高。
 - **HF Mirror（国内镜像）和 Hugging Face** 提供完全相同的 GGUF 文件并校验 SHA-256；支持暂停、重启后续传以及暂停后切源续传。
@@ -320,7 +320,7 @@ X-ASR 和 Qwen3-ASR（MLX）边说边出字。transcribe.cpp 和原有的 Qwen3-
 
 仅支持 **Apple Silicon Mac**。VoiceX 安装包自带 `qwen-asr` 引擎，无需安装 Rust 或命令行工具，也不使用系统中已有的引擎。Windows 和 Intel Mac 暂不支持。
 
-在 **语音识别 → Qwen3-ASR（本地）** 中选择模型和下载源，下载完成后即可使用：
+在 **模型与服务 → 本地模型 → Qwen3-ASR（本地）** 中选择模型和下载源，下载完成后回到 **语音识别** 选择使用：
 
 - **0.6B（推荐）**：下载约 1.88 GB；**1.7B**：下载约 4.70 GB。首次识别还会生成缓存，界面显示模型、缓存及未完成下载的总占用。
 - **ModelScope（魔搭）和 Hugging Face** 提供相同模型。支持暂停、退出应用后续传，以及暂停后切换下载源续传；完整文件会校验 SHA-256。
@@ -333,7 +333,7 @@ X-ASR 和 Qwen3-ASR（MLX）边说边出字。transcribe.cpp 和原有的 Qwen3-
 
 #### 3. X-ASR（本地流式，支持 Windows x64 与 Apple Silicon Mac）
 
-在 **语音识别 → 识别服务 → X-ASR（本地流式）** 点击「下载模型」。VoiceX 从 GitHub 下载 160 ms 分块的中英双语 INT8 标点模型和 sherpa-onnx 引擎，共约 142–143 MB。安装完成后点击「测试识别」可离线识别内置样例。模型自动识别中英文，支持混说，分块长度由模型固定。日常听写时，HUD 实时出字，停录后由同一个模型定稿。
+在 **模型与服务 → 本地模型 → X-ASR（本地流式）** 点击「下载模型」。VoiceX 从 GitHub 下载 160 ms 分块的中英双语 INT8 标点模型和 sherpa-onnx 引擎，共约 142–143 MB。安装完成后回到「语音识别」选择 X-ASR，点击「测试识别」可离线识别内置样例。模型自动识别中英文，支持混说，分块长度由模型固定。日常听写时，HUD 实时出字，停录后由同一个模型定稿。
 
 首次加载模型时即可录音。听写、测试识别和历史转录共用一个 X-ASR 实例，重叠的请求会排队。X-ASR 最多可缓冲约 30 秒尚未处理的音频，正常识别时可以持续听写。缓冲满后仍有新音频进入，VoiceX 会停止录音并提示重试。录音保存成功后可在历史记录里重新转录。
 
@@ -347,7 +347,7 @@ X-ASR 默认使用现有用户词典，在本机给热词加权。词条可以�
 
 #### 4. Qwen3-ASR（MLX 本地流式）
 
-仅支持 macOS 15 及以上的 Apple Silicon Mac。在 **语音识别 → 识别服务 → Qwen3-ASR（MLX 本地流式）** 点击「下载模型和引擎」。VoiceX 从 GitHub 下载[运行包](https://github.com/xuyungit/VoiceX/releases/tag/mlx-asr-runtime-0.1.0)，从 Hugging Face 下载 [0.6B 4-bit 主模型](https://huggingface.co/mlx-community/Qwen3-ASR-0.6B-4bit)和 [DFlash 辅助模型](https://huggingface.co/wilsonzheng0327/Qwen3-ASR-0.6B-dflash)。共下载约 1.02 GB，安装后占约 1.16 GB。可暂停和继续下载。「更多 → 删除模型」会一并移除这套引擎和模型，其他本地模型不受影响。
+仅支持 macOS 15 及以上的 Apple Silicon Mac。在 **模型与服务 → 本地模型 → Qwen3-ASR（MLX 本地流式）** 点击「下载模型和引擎」。VoiceX 从 GitHub 下载[运行包](https://github.com/xuyungit/VoiceX/releases/tag/mlx-asr-runtime-0.1.0)，从 Hugging Face 下载 [0.6B 4-bit 主模型](https://huggingface.co/mlx-community/Qwen3-ASR-0.6B-4bit)和 [DFlash 辅助模型](https://huggingface.co/wilsonzheng0327/Qwen3-ASR-0.6B-dflash)。共下载约 1.02 GB，安装后占约 1.16 GB。可暂停和继续下载。「更多 → 删除模型」会一并移除这套引擎和模型，其他本地模型不受影响。
 
 适合以中文为主、夹杂英文的听写。灰字仍可修订，默认每 500 毫秒刷新。希望更快看到变化可选 200 毫秒，希望减少计算可选 1000 毫秒。长录音约每分钟优先在停顿处确认并转为黑字，停录时确认剩余文字。这些确认位置不会自动插入换行。
 

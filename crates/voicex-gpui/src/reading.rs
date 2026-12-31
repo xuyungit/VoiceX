@@ -667,7 +667,7 @@ impl Request {
                             "unsupported_platform" | "bundled_engine_missing" => {
                                 tr("当前设备无法加载 NeuTTS 推理库。")
                             }
-                            _ => tr("请先在朗读设置中下载所需的 NeuTTS 模型和语言包。"),
+                            _ => tr("请先在「模型与服务」中下载所需的 NeuTTS 模型和语言包。"),
                         };
                         let _ = bus.try_send(Event::Failed(id, message.into()));
                         return Ok(None);
@@ -680,7 +680,7 @@ impl Request {
                         .is_err()
                 {
                     let message = if tts::qwen_mlx::supported() {
-                        tr("请先在朗读设置中下载 Qwen3-TTS 引擎和所选模型。")
+                        tr("请先在「模型与服务」中下载 Qwen3-TTS 引擎和所选模型。")
                     } else {
                         tr("MLX 需要 Apple Silicon 芯片和 macOS 15 或更高版本。")
                     };

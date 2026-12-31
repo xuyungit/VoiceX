@@ -1,10 +1,9 @@
 //! Shared lifecycle and file controls for on-demand reading engines.
 use super::*;
 use crate::asr::model_manager::{ModelStatus, Phase};
-use crate::shell::model_status::{active, bytes, message, model_details};
+use crate::shell::model_status::{active, bytes, message, model_details, phase_label};
 use crate::tts::{neutts, qwen_mlx};
 use gpui_kit::component::{WindowExt, button::ButtonVariant};
-use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 pub(super) enum Source {
@@ -18,10 +17,28 @@ impl Source {
             Self::Qwen => qwen_mlx::models()?.pause(id).await,
         }
     }
-    async fn install(self, id: &'static str, restart: bool) -> Result<(), String> {
+    async fn install(self, files: Vec<(&'static str, bool)>) -> Result<(), String> {
+        // Restart only corrupt packages. Other partial downloads must resume.
+        for group in files.chunk_by(|a, b| a.1 == b.1) {
+            let restart = group[0].1;
+            let ids = group.iter().map(|&(id, _)| id).collect();
+            match self {
+                Self::Neu(source) => neutts::install(ids, source, restart).await?,
+                Self::Qwen => qwen_mlx::install(ids, restart).await?,
+            }
+        }
+        Ok(())
+    }
+    async fn download(self, id: &'static str, restart: bool) -> Result<(), String> {
         match self {
-            Self::Neu(source) => neutts::install(vec![id], source, restart).await,
-            Self::Qwen => qwen_mlx::install(vec![id], restart).await,
+            Self::Neu(source) => neutts::models()?.start(id, source, restart).await,
+            Self::Qwen => qwen_mlx::models()?.start(id, (), restart).await,
+        }
+    }
+    fn clear_partial(self, id: &str) -> Result<(), String> {
+        match self {
+            Self::Neu(_) => neutts::models()?.remove(id, true),
+            Self::Qwen => qwen_mlx::models()?.remove(id, true),
         }
     }
     fn remove(self, id: Option<&'static str>) -> Result<(), String> {
@@ -45,40 +62,6 @@ pub(super) fn task(
     });
 }
 
-impl Shell {
-    pub(crate) fn finish_local_install(
-        &mut self,
-        choice: Arc<Edit>,
-        installed: bool,
-        cx: &mut Context<Self>,
-    ) -> Option<Edit> {
-        let form = self.speech_form.as_mut()?;
-        // Ignore completions from a previous editor, even for identical voices.
-        if !form
-            .local_install
-            .as_ref()
-            .is_some_and(|pending| Arc::ptr_eq(pending, &choice))
-        {
-            return None;
-        }
-        form.local_install = None;
-        cx.notify();
-        if !installed || form.switch_after_save.is_some() {
-            return None;
-        }
-        let edit = Arc::unwrap_or_clone(choice);
-        if form.save.saving() {
-            form.switch_after_save = Some(edit);
-            return None;
-        }
-        if !form.save.clean() {
-            return None;
-        }
-        form.neu = None;
-        form.qwen = None;
-        Some(edit)
-    }
-}
 pub(super) fn remove_button(
     source: Source,
     button: Button,
@@ -128,7 +111,6 @@ pub(super) fn package_row(
     source: Source,
     locked: bool,
     protect: bool,
-    manage: bool,
     cx: &Context<Shell>,
 ) -> Div {
     let name = match source {
@@ -173,25 +155,46 @@ pub(super) fn package_row(
                 })),
         );
     }
-    if !manage {
-        return row;
-    }
-    let mut actions = line();
-    if !m.installed {
-        let restart = m.error.as_deref() == Some("staged_model_corrupt");
-        let label = if restart {
+    let mut actions = line().flex_wrap();
+    let partial = m.downloaded_bytes > 0 || m.phase == Phase::Paused;
+    let corrupt = m.error.as_deref() == Some("staged_model_corrupt");
+    if !m.installed || partial || corrupt {
+        let label = if corrupt {
             tr("重新下载")
-        } else if m.downloaded_bytes > 0 {
+        } else if partial {
             tr("继续下载")
         } else {
             tr("下载")
         };
         actions = actions.child(btn("get").label(label).disabled(locked).on_click(
-            cx.listener(move |s, _, _, _| task(s.bus.clone(), source.install(id, restart))),
+            cx.listener(move |s, _, _, _| task(s.bus.clone(), source.download(id, corrupt))),
         ));
     }
+    if (m.installed || partial) && !corrupt {
+        actions = actions.child(
+            btn("restart")
+                .label(tr("重新下载"))
+                .disabled(locked || protect)
+                .on_click(
+                    cx.listener(move |s, _, _, _| task(s.bus.clone(), source.download(id, true))),
+                ),
+        );
+    }
+    if m.downloaded_bytes > 0 {
+        actions = actions.child(
+            btn("clear")
+                .label(tr("清理未完成下载"))
+                .disabled(locked)
+                .on_click(cx.listener(move |s, _, _, _| {
+                    task(
+                        s.bus.clone(),
+                        crate::runtime::blocking(move || source.clear_partial(id)),
+                    )
+                })),
+        );
+    }
     if (matches!(source, Source::Qwen) || id != neutts::RUNTIME)
-        && (m.installed || m.disk_bytes > 0)
+        && (m.installed || m.disk_bytes > m.downloaded_bytes)
     {
         if protect {
             actions = actions.child(hint(cx, tr("当前使用")));
@@ -220,55 +223,143 @@ impl Shell {
         &self,
         id: &'static str,
         engine: Engine,
+        required: Vec<&'static str>,
+        models: &[ModelStatus],
         cx: &Context<Self>,
-    ) -> Button {
-        let index = crate::asr::Service::all().filter(|v| v.local()).count()
-            + usize::from(engine == Engine::QwenMlx);
-        Button::new(id)
+    ) -> (Div, bool) {
+        let status = models
+            .iter()
+            .filter(|m| required.contains(&m.id.as_str()) && (!m.installed || active(m)))
+            .min_by_key(|m| {
+                if active(m) {
+                    0
+                } else if m.phase == Phase::Missing {
+                    2
+                } else {
+                    1
+                }
+            });
+        let ready = status.is_none() && !models.iter().any(active);
+        let manage = Button::new(id)
             .small()
             .label(tr("管理文件"))
             .on_click(cx.listener(move |s, _, _, cx| {
-                if engine == Engine::NeuTts {
-                    // Include cache files created since the last synthesis.
-                    let bus = s.bus.clone();
-                    task(bus.clone(), async move {
-                        crate::runtime::blocking(|| neutts::models()?.status().map(|_| ())).await?;
-                        let _ = bus.try_send(Event::LocalTtsChanged(None));
-                        Ok(())
-                    });
-                }
-                s.open_local_files(index, cx);
-            }))
+                s.open_local_files(crate::shell::services::LocalEngine::Reading(engine), cx);
+                s.services.library.voice_packages = Some(required.clone());
+            }));
+        (
+            line()
+                .when_some(status, |row, m| row.child(hint(cx, phase_label(m, false))))
+                .child(manage),
+            ready,
+        )
     }
     pub(in crate::shell) fn voice_library(
-        &self,
+        &mut self,
         engine: Engine,
         locked: bool,
         cx: &Context<Self>,
     ) -> Div {
+        if !self.services.library.requested {
+            self.services.library.requested = true;
+            // Re-read disk usage once on entry, including caches created by synthesis.
+            let bus = self.bus.clone();
+            task(bus.clone(), async move {
+                crate::runtime::blocking(move || match engine {
+                    Engine::NeuTts => neutts::models()?.status().map(|_| ()),
+                    Engine::QwenMlx => qwen_mlx::models()?.status().map(|_| ()),
+                    _ => unreachable!(),
+                })
+                .await?;
+                let _ = bus.try_send(Event::LocalTtsChanged(None));
+                Ok(())
+            });
+        }
         let mut body = panel(cx);
+        let read = &self.inputs.settings.as_ref().unwrap().read;
+        let install = |body: Div, models: &[ModelStatus], source: Source| {
+            let required = match &self.services.library.voice_packages {
+                Some(files) => files.clone(),
+                None => {
+                    let files = match source {
+                        Source::Neu(_) => read.neutts.required(),
+                        Source::Qwen => qwen_mlx::required(&read.qwen.model).map(Vec::from),
+                    };
+                    match files {
+                        Ok(files) => files,
+                        Err(error) => {
+                            return body.child(hint(cx, error).text_color(cx.theme().danger));
+                        }
+                    }
+                }
+            };
+            let missing = required
+                .into_iter()
+                .filter_map(|id| {
+                    models
+                        .iter()
+                        .find(|m| m.id == id && !m.installed)
+                        .map(|m| (id, m))
+                })
+                .collect::<Vec<_>>();
+            if missing.is_empty() || models.iter().any(active) {
+                return body;
+            }
+            let restart = |m: &ModelStatus| m.error.as_deref() == Some("staged_model_corrupt");
+            let size = missing
+                .iter()
+                .map(|(_, m)| {
+                    if restart(m) {
+                        m.download_bytes
+                    } else {
+                        m.download_bytes.saturating_sub(m.downloaded_bytes)
+                    }
+                })
+                .sum();
+            let names = missing
+                .iter()
+                .map(|(_, m)| m.label.as_str())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let ids = missing
+                .into_iter()
+                .map(|(id, m)| (id, restart(m)))
+                .collect::<Vec<_>>();
+            body.child(
+                inputs::row_base(cx, false)
+                    .child(hint(cx, names).flex_1())
+                    .child(
+                        Button::new("library-install")
+                            .small()
+                            .primary()
+                            .disabled(locked)
+                            .label(format!("{} · {}", tr("下载所需文件"), bytes(size)))
+                            .on_click(cx.listener(move |s, _, _, _| {
+                                task(s.bus.clone(), source.install(ids.clone()))
+                            })),
+                    ),
+            )
+        };
         let row = |body: Div, m: &ModelStatus, id: &'static str, source: Source, busy: bool| {
             let protect = m.in_use
-                || self.inputs.settings.as_ref().unwrap().read.engine == Some(engine)
+                || read.engine == Some(engine)
                     && self.stage == Stage::Active(super::super::Source::Reading);
-            body.child(package_row(
-                m,
-                id,
-                source,
-                locked || busy,
-                protect,
-                true,
-                cx,
-            ))
-            .when(active(m), |d| {
-                d.child(super::super::model_status::progress(m, cx))
-            })
+            body.child(package_row(m, id, source, locked || busy, protect, cx))
+                .when(active(m), |d| {
+                    d.child(super::super::model_status::progress(m, cx))
+                })
         };
         if engine == Engine::NeuTts {
             let inventory = match neutts::models().and_then(|m| m.cached_status()) {
                 Ok(v) => v,
                 Err(e) => return hint(cx, message(&e).to_owned()),
             };
+            if !inventory.supported {
+                return hint(
+                    cx,
+                    tr("需要 Apple 芯片 Mac 或支持 AVX2、FMA 和 F16C 的 Windows x64 电脑。"),
+                );
+            }
             let source = self.services.neu_source.unwrap_or(inventory.source);
             let busy = inventory.models.iter().any(active);
             body = body.child(
@@ -289,10 +380,11 @@ impl Shell {
                     ),
                 ),
             );
+            body = install(body, &inventory.models, Source::Neu(source));
             for (package, m) in neutts::packages().iter().zip(&inventory.models) {
                 body = row(body, m, &package.id, Source::Neu(source), busy);
             }
-            let reading = self.inputs.settings.as_ref().unwrap().read.engine == Some(engine)
+            let reading = read.engine == Some(engine)
                 && self.stage == Stage::Active(super::super::Source::Reading);
             let total = inventory.models.iter().map(|m| m.disk_bytes).sum::<u64>();
             if total > 0 {
@@ -320,6 +412,7 @@ impl Shell {
                 Err(e) => return hint(cx, message(&e).to_owned()),
             };
             let busy = inventory.models.iter().any(active);
+            body = install(body, &inventory.models, Source::Qwen);
             for m in &inventory.models {
                 if let Some(id) = qwen_mlx::PACKAGES.into_iter().find(|&id| id == m.id) {
                     body = row(body, m, id, Source::Qwen, busy)

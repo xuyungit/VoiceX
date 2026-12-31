@@ -1,9 +1,7 @@
 //! A draft selection becomes active only once its three packages are ready.
-use super::local::{Source as Files, package_row, task};
 use super::*;
-use crate::shell::model_status::{active, bytes, message, progress};
+use crate::shell::model_status::message;
 use crate::tts::qwen_mlx as qwen;
-use std::sync::Arc;
 
 fn voices() -> impl Iterator<Item = (String, String)> {
     qwen::VOICES.iter().map(|v| {
@@ -87,7 +85,6 @@ impl Shell {
         let saved = &self.inputs.settings.as_ref().unwrap().read.qwen;
         let mut next = f.qwen.clone().unwrap_or_else(|| saved.clone());
         update(&mut next);
-        f.local_install = None;
         if next.check().is_ok() {
             self.switch_speech(Edit::QwenTts(next), w, cx);
         } else {
@@ -206,44 +203,14 @@ impl Shell {
             Ok(ids) => ids,
             Err(e) => return body.child(hint(cx, e)),
         };
-        let busy = form.local_install.is_some() || inventory.models.iter().any(active);
-        let missing = inventory
-            .models
-            .iter()
-            .filter(|m| required.contains(&m.id.as_str()) && !m.installed)
-            .collect::<Vec<_>>();
-        let mut actions = line().child(self.voice_files("qwen-manage", Engine::QwenMlx, cx));
-        if !busy && !missing.is_empty() {
-            let size = missing
-                .iter()
-                .map(|m| m.download_bytes.saturating_sub(m.downloaded_bytes))
-                .sum();
-            let restart = missing
-                .iter()
-                .any(|m| m.error.as_deref() == Some("staged_model_corrupt"));
-            let choice = chosen.clone();
-            actions = actions.child(
-                Button::new("qwen-install")
-                    .small()
-                    .primary()
-                    .disabled(locked)
-                    .label(format!("{} · {}", tr("下载并使用"), bytes(size)))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        let edit = Arc::new(Edit::QwenTts(choice.clone()));
-                        s.speech_form.as_mut().unwrap().local_install = Some(edit.clone());
-                        let bus = s.bus.clone();
-                        task(bus.clone(), async move {
-                            let result = qwen::install(required.to_vec(), restart).await;
-                            let _ = bus.try_send(Event::Inputs(Action::LocalInstallFinished(
-                                edit,
-                                result.is_ok(),
-                            )));
-                            result
-                        });
-                        cx.notify();
-                    })),
-            );
-        } else if !busy && pending {
+        let (mut actions, ready) = self.voice_files(
+            "qwen-manage",
+            Engine::QwenMlx,
+            required.to_vec(),
+            &inventory.models,
+            cx,
+        );
+        if ready && pending {
             let choice = chosen.clone();
             actions = actions.child(
                 Button::new("qwen-use")
@@ -265,31 +232,6 @@ impl Shell {
             )
             .child(actions),
         );
-        if !missing.is_empty() {
-            body = body.child(hint(
-                cx,
-                tr("引擎和内置音色来自 VoiceX GitHub，模型来自 Hugging Face，下载后自动校验。"),
-            ));
-        }
-        for m in &inventory.models {
-            let Some(id) = qwen::PACKAGES.into_iter().find(|&id| id == m.id) else {
-                continue;
-            };
-            if active(m) || (!missing.is_empty() && required.contains(&id)) || m.error.is_some() {
-                body = body.child(package_row(
-                    m,
-                    id,
-                    Files::Qwen,
-                    locked || busy,
-                    m.in_use,
-                    false,
-                    cx,
-                ));
-                if active(m) {
-                    body = body.child(progress(m, cx));
-                }
-            }
-        }
         body
     }
 }
@@ -329,7 +271,20 @@ mod tests {
         }
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("models");
-        qwen::register(qwen::Models::open(dir.clone(), dir).unwrap()).unwrap();
+        use crate::asr::model_manager::LocalModel;
+        let manager = qwen::Models::open(dir.clone(), dir).unwrap();
+        let spec = qwen::Package::catalog()
+            .models
+            .iter()
+            .find(|m| m.info().id == qwen::LARGE)
+            .unwrap();
+        let partial = manager
+            .staging(qwen::LARGE)
+            .join(&spec.info().files[0].name);
+        std::fs::create_dir_all(partial.parent().unwrap()).unwrap();
+        std::fs::write(&partial, b"partial").unwrap();
+        manager.status().unwrap();
+        qwen::register(manager).unwrap();
         let settings = AppSettings {
             tts_provider_type: Engine::Edge.id().into(),
             ..Default::default()
@@ -342,7 +297,7 @@ mod tests {
                 s.switch_speech(Edit::Provider(Engine::QwenMlx), w, cx)
             });
             w.render_frame(cx);
-            assert!(w.find("qwen-model").visible() && w.find("qwen-install").visible());
+            assert!(w.find("qwen-model").visible() && w.try_find("qwen-install").is_none());
             assert!(w.try_find("read-preview").is_none());
             assert!(w.try_find("qwen-language").is_none());
             w.click("read-advanced", cx);
@@ -374,8 +329,20 @@ mod tests {
                 cx.notify();
             });
             w.render_frame(cx);
-            assert!(w.find("qwen-get-0.6b").visible() && w.find("qwen-get-1.7b").visible());
-            assert!(rx.is_empty());
+            assert!(w.find("library-install").visible());
+            assert_eq!(
+                shell.read(cx).services.library.voice_packages.as_deref(),
+                Some(qwen::required(qwen::LARGE).unwrap().as_slice())
+            );
+            assert_eq!(w.find("qwen-get-0.6b").label(), Some("下载"));
+            assert_eq!(w.find("qwen-get-1.7b").label(), Some("继续下载"));
+            assert!(w.find("qwen-restart-1.7b").visible());
+            assert!(w.find("qwen-clear-1.7b").visible());
+            while let Ok(event) = rx.try_recv() {
+                assert!(matches!(event, Event::LocalTtsChanged(None)));
+            }
+            shell.update(cx, |s, _| s.leave_form(Page::Services));
+            assert!(shell.read(cx).services.library.voice_packages.is_none());
             assert_eq!(
                 shell.read(cx).inputs.settings.as_ref().unwrap().read.engine,
                 Some(Engine::Edge)

@@ -284,7 +284,7 @@ impl Shell {
             Page::Reading => {
                 if let Some(f) = &mut self.speech_form {
                     f.switch_after_save = None;
-                    if f.save.clean() && f.local_install.is_none() {
+                    if f.save.clean() {
                         self.speech_form = None;
                     }
                 }
@@ -293,6 +293,7 @@ impl Shell {
                 self.polish_form = None
             }
             Page::Services => {
+                self.services.library = Default::default();
                 if let Some(f) = &mut self.models.default {
                     f.leave();
                     if f.save.clean() {

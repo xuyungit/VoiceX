@@ -189,9 +189,9 @@ Translation, summaries and preprocessing can each use the default language model
 **Speech engines:**
 
 - **System voice** (macOS only): offline with no setup; by default the voice from System Settings → Accessibility → Spoken Content.
-- **Qwen3-TTS (local MLX)** runs on Apple silicon with macOS 15 or later. In **Settings → Reading**, select 0.6B or 1.7B and click **Download and use**. Both sizes share the [runtime and preset voices](https://github.com/xuyungit/VoiceX/releases/tag/mlx-tts-runtime-0.1.0) and the speech decoder. VoiceX downloads model weights from Hugging Face. The first download is about 2.54 GB or 4.57 GB. Speech synthesis works offline after installation.
+- **Qwen3-TTS (local MLX)** runs on Apple silicon with macOS 15 or later. In **Settings → Reading**, select 0.6B or 1.7B. Click **Manage files** to open **Models & Services → Local model**, then click **Download required files**. Return to **Reading** to activate the installed model. Both sizes share the [runtime and preset voices](https://github.com/xuyungit/VoiceX/releases/tag/mlx-tts-runtime-0.1.0) and the speech decoder. VoiceX downloads model weights from Hugging Face. The first download is about 2.54 GB or 4.57 GB. Speech synthesis works offline after installation.
   - Choose Serena, Vivian or Uncle_Fu. Both sizes offer Technical (default) and Natural styles at 0.8× to 1.5× speed, with 1.2× as the default. Select Custom on 1.7B to enter voice instructions.
-  - **Manage files** lets you download or remove each model separately. Keep the shared runtime and decoder if you use either model.
+  - You can also download or remove each model separately under **Local model**. Keep the shared runtime and decoder if you use either model.
 - **Microsoft Edge online speech**: no account or key; the default on Windows.
 - **Volcengine Doubao Seed-TTS** (3.0 by default, with 2.0 also available. Enable the selected model in the API key’s project. Each version remembers its own voices), **Alibaba Cloud Model Studio** (Qwen-Audio, Qwen3-TTS dialect voices, CosyVoice), **Xiaomi MiMo**, **DeepSeek**, **Microsoft Azure Speech**.
 
@@ -308,7 +308,7 @@ X-ASR and Qwen3-ASR (MLX) stream text as you speak. The transcribe.cpp and qwen-
 
 Cross-platform offline recognition for **Windows (x64, CPU)** and **Apple Silicon Macs (Metal)**. VoiceX bundles the `transcribe.cpp` shared libraries and Silero VAD speech detector (and the required Visual C++ runtime DLLs on Windows); no path, CLI tool, or GPU driver setup is needed.
 
-Choose **Speech recognition → Local ASR (transcribe.cpp)**, pick a model and download source, then download it:
+Choose **Models & Services → Local model → Local ASR (transcribe.cpp)**, pick a model and download source, then download it:
 
 - **Qwen3-ASR 0.6B (Q4_K_M, recommended)**: about 590 MB, smaller and faster; **Qwen3-ASR 0.6B (Q8_0)**: about 850 MB, higher quantization precision.
 - **HF Mirror (China mirror) and Hugging Face** serve identical GGUF files verified with SHA-256. Supports pause/resume across restarts and switching sources after pausing.
@@ -320,7 +320,7 @@ Choose **Speech recognition → Local ASR (transcribe.cpp)**, pick a model and d
 
 VoiceX bundles the `qwen-asr` engine. It runs on Apple Silicon Macs and does not use a system installation.
 
-Choose **Speech recognition → Qwen3-ASR (Local)**, select a model and download source, then download it:
+Choose **Models & Services → Local model → Qwen3-ASR (Local)**, select a model and download source, then download it:
 
 - **0.6B (recommended)**: about 1.88 GB; **1.7B**: about 4.70 GB. First recognition creates additional cache files. Settings show total space used by the model, cache and partial download.
 - **ModelScope and Hugging Face** provide identical models. Pause and resume across app restarts, or pause to switch sources and continue. Completed files are verified with SHA-256.
@@ -333,7 +333,7 @@ Force Language defaults to Chinese; auto-detect can switch to English mid-senten
 
 #### 3. X-ASR (local streaming on Windows x64 and Apple Silicon Macs)
 
-Select **Speech recognition → X-ASR (local streaming)** and click **Download model**. VoiceX downloads the bilingual INT8 model with punctuation and 160 ms chunks plus the sherpa-onnx runtime from GitHub (about 142–143 MB total). Choose **Test recognition** to try the built-in sample offline. The bilingual model recognizes both languages automatically, including mixed speech. Its chunk size is fixed. The HUD shows live text and the same model finalizes it when recording stops.
+Select **Models & Services → Local model → X-ASR (local streaming)** and click **Download model**. VoiceX downloads the bilingual INT8 model with punctuation and 160 ms chunks plus the sherpa-onnx runtime from GitHub (about 142–143 MB total). Return to **Speech recognition**, select X-ASR, and click **Test recognition** to try the built-in sample offline. The bilingual model recognizes both languages automatically, including mixed speech. Its chunk size is fixed. The HUD shows live text and the same model finalizes it when recording stops.
 
 Recording can start while the model loads. Dictation, recognition tests and history transcription share one X-ASR instance, so overlapping requests queue up. X-ASR buffers up to about 30 seconds of unprocessed audio. You can keep dictating as the model processes it. If more audio arrives while the buffer is full, VoiceX stops recording and prompts you to retry. Saved audio can be transcribed again from History.
 
@@ -347,7 +347,7 @@ X-ASR uses your existing dictionary by default and boosts matching terms locally
 
 #### 4. Qwen3-ASR (local MLX streaming)
 
-On Apple silicon with macOS 15 or later, select **Speech recognition → Qwen3-ASR (local MLX streaming) → Download model and runtime**. VoiceX downloads the [runtime](https://github.com/xuyungit/VoiceX/releases/tag/mlx-asr-runtime-0.1.0) from GitHub and the [0.6B 4-bit model](https://huggingface.co/mlx-community/Qwen3-ASR-0.6B-4bit) and [DFlash weights](https://huggingface.co/wilsonzheng0327/Qwen3-ASR-0.6B-dflash) from Hugging Face. Allow about 1.02 GB for the download and 1.16 GB on disk. Installation is independent of the other engines. You can pause, resume or remove the entire installation.
+On Apple silicon with macOS 15 or later, select **Models & Services → Local model → Qwen3-ASR (local MLX streaming) → Download model and runtime**. VoiceX downloads the [runtime](https://github.com/xuyungit/VoiceX/releases/tag/mlx-asr-runtime-0.1.0) from GitHub and the [0.6B 4-bit model](https://huggingface.co/mlx-community/Qwen3-ASR-0.6B-4bit) and [DFlash weights](https://huggingface.co/wilsonzheng0327/Qwen3-ASR-0.6B-dflash) from Hugging Face. Allow about 1.02 GB for the download and 1.16 GB on disk. Installation is independent of the other engines. You can pause, resume or remove the entire installation.
 
 This option targets Chinese speech with some English. Gray text can change. The preview interval defaults to 500 ms. Choose 200 ms for quicker updates or 1000 ms to reduce processing. Long dictations confirm text near pauses about once a minute. Stopping confirms the remaining text. These boundaries do not insert paragraph breaks.
 

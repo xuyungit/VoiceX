@@ -28,9 +28,8 @@ pub(super) fn message(reason: &str) -> &str {
     }
 }
 
-pub(super) fn model_details(m: &ModelStatus, bundled: bool, cx: &App) -> Div {
-    let mut details = inputs::status(cx);
-    let phase = match m.phase {
+pub(super) fn phase_label(m: &ModelStatus, bundled: bool) -> &'static str {
+    match m.phase {
         _ if bundled => tr("已安装（开发版只读模型）"),
         Phase::Ready => tr("已安装"),
         Phase::Missing => tr("未下载"),
@@ -41,7 +40,12 @@ pub(super) fn model_details(m: &ModelStatus, bundled: bool, cx: &App) -> Div {
         Phase::WaitingForIdle => tr("文件已就绪，等待应用空闲"),
         Phase::Error if m.error.as_deref() == Some("model_corrupt") => tr("文件损坏"),
         Phase::Error => tr("下载或文件检查失败"),
-    };
+    }
+}
+
+pub(super) fn model_details(m: &ModelStatus, bundled: bool, cx: &App) -> Div {
+    let mut details = inputs::status(cx);
+    let phase = phase_label(m, bundled);
     let mut size = tr_format!("下载 {}", "Download {}", bytes(m.download_bytes));
     if m.disk_bytes > 0 {
         size.push_str(&tr_format!(
