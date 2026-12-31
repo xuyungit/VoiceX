@@ -1204,6 +1204,7 @@ fn english_text(text: &str) -> &str {
         "你好，这是一段语音合成测试。" => "Hello, this is a sample of the selected voice.",
         "小米 MiMo" => "Xiaomi MiMo",
         "该引擎不支持设置语速" => "This provider does not support speech rate.",
+        "两个模型共用音色和朗读风格。" => "Both models share the same voice and reading style.",
         "与 DeepSeek 大语言模型和语音识别共用密钥。" => "Shares the API key with DeepSeek language models and speech recognition.",
         "填写 Azure 语音资源所在地域的短名，如 eastus。" => "Enter the Azure Speech region code, such as eastus.",
         "只调整当前引擎的播放音量。" => "Adjust playback volume for the current engine.",

@@ -1,0 +1,13 @@
+{
+  "models": [
+    { "id": "gemini-3.8-flash-lite-tts", "name": "Gemini 3.8 Flash-Lite TTS" },
+    { "id": "gemini-3.8-flash-tts", "name": "Gemini 3.8 Flash TTS" }
+  ],
+  "voices": [
+    "Kore", "Zephyr", "Puck", "Charon", "Fenrir", "Leda", "Orus", "Aoede",
+    "Callirrhoe", "Autonoe", "Enceladus", "Iapetus", "Umbriel", "Algieba",
+    "Despina", "Erinome", "Algenib", "Rasalgethi", "Laomedeia", "Achernar",
+    "Alnilam", "Schedar", "Gacrux", "Pulcherrima", "Achird", "Zubenelgenubi",
+    "Vindemiatrix", "Sadachbia", "Sadaltager", "Sulafat"
+  ]
+}

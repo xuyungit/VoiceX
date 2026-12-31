@@ -23,6 +23,7 @@ pub fn cloud_backend(
             settings?.speech_key("tts:deepseek").into(),
         )),
         PROVIDER_ASSEMBLYAI => Arc::new(super::assemblyai::Backend::new(settings?)),
+        PROVIDER_GEMINI => Arc::new(super::gemini::Backend::new(settings?)),
         PROVIDER_MIMO => Arc::new(MimoBackend::new(MimoConfig::from_settings(settings?))),
         PROVIDER_AZURE => Arc::new(AzureBackend::new(AzureConfig::from_settings(settings?))),
         _ => return None,
@@ -34,6 +35,7 @@ pub fn cloud_backend(
 pub const PROVIDER_VOLCENGINE: &str = "volcengine";
 pub const PROVIDER_ALIYUN: &str = "aliyun";
 pub const PROVIDER_ASSEMBLYAI: &str = "assemblyai";
+pub const PROVIDER_GEMINI: &str = "gemini";
 pub const PROVIDER_MIMO: &str = "mimo";
 pub const PROVIDER_DEEPSEEK: &str = "deepseek";
 pub const PROVIDER_AZURE: &str = "azure";
@@ -49,6 +51,7 @@ pub fn is_cloud_provider(provider: &str) -> bool {
         PROVIDER_VOLCENGINE
             | PROVIDER_ALIYUN
             | PROVIDER_ASSEMBLYAI
+            | PROVIDER_GEMINI
             | PROVIDER_MIMO
             | PROVIDER_DEEPSEEK
             | PROVIDER_AZURE
@@ -74,6 +77,7 @@ macro_rules! selected_voice {
                 _ => $($borrow)+ $s.aliyun_tts_voice_qwen3,
             },
             PROVIDER_ASSEMBLYAI => $($borrow)+ $s.assemblyai_tts_voice,
+            PROVIDER_GEMINI => $($borrow)+ $s.gemini_tts_voice,
             PROVIDER_MIMO => $($borrow)+ $s.mimo_tts_voice,
             PROVIDER_DEEPSEEK => $($borrow)+ $s.deepseek_tts_voice,
             PROVIDER_AZURE => $($borrow)+ $s.azure_tts_voice,
@@ -144,7 +148,8 @@ pub fn voice_request(settings: &AppSettings, text: String) -> TtsRequest {
             Some(settings.assemblyai_tts_volume),
             None,
         ),
-        // MiMo and DeepSeek support local playback gain only.
+        // These providers use local playback gain without a numeric rate.
+        PROVIDER_GEMINI => (None, Some(settings.gemini_tts_volume), None),
         PROVIDER_DEEPSEEK => (None, Some(settings.deepseek_tts_volume), None),
         PROVIDER_MIMO => (None, Some(settings.mimo_tts_volume), None),
         _ => return crate::tts::reading::builtin_voice_request(settings, text),

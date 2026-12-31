@@ -194,6 +194,7 @@ Windows 不需要额外授权。只有当系统关闭了麦克风权限时才会
   - 在「本地模型」也可单独下载或删除各档模型。若要保留另一档，请保留共享的推理引擎和语音解码器。
 - **Microsoft Edge 在线朗读**：无需账号和密钥，Windows 上的默认引擎。
 - **AssemblyAI TTS 1.1** 可与语音识别共用「模型与服务」中的连接。内置 46 个音色，默认选用普通话 Hongbin。朗读语言默认跟随音色，也可单独指定。播放音量可调，语速在本机调整，支持 0.5–2 倍速，导出 MP3 时同样生效。开启字幕后，按[词级时间戳](https://www.assemblyai.com/docs/tts/word-boundaries)显示当前句，长句按短语分段显示。没有可用时间戳时显示当前合成段。
+- **Google Gemini** 支持 [Gemini 3.8 Flash-Lite TTS 和 Flash TTS](https://aistudio.google.com/docs/speech-generation)，默认使用 Flash-Lite 和 Kore 音色。两款模型共用 30 个预置音色，可在「朗读风格」填写「语气平静，稍慢」等指令。朗读与语音识别可以共用「模型与服务」中的同一个 Gemini 连接，也可以分别选择不同的连接。只有共用连接时，修改或清除该连接的 API Key 才会同时影响两者。
 - **火山引擎豆包 Seed-TTS**（默认 3.0，可选 2.0。API Key 所在项目需开通所选模型，两代分别保存音色）、**阿里云百炼**（Qwen-Audio、Qwen3-TTS 方言音色、CosyVoice）、**小米 MiMo**、**DeepSeek**、**Microsoft Azure Speech**。
 
 **字幕跟随播放进度。** Edge、Azure Speech、AssemblyAI、豆包 Seed-TTS 2.0 / 3.0、百炼 Qwen-Audio 3.0 / 3.1 和 CosyVoice v3 / v3.5 支持按时间戳显示当前句。macOS 选定具体音色后，字幕跟随系统回报的朗读位置。长句优先按短语切换。语种、音色或引擎不提供时间信息时，字幕显示当前合成段。
@@ -231,6 +232,9 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts edge --no-llm
 
 # 用 AssemblyAI 的 Hongbin 音色以 1.25 倍速导出原文
 cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts assemblyai --voice aai-hongbin --speed 1.25 --no-llm -o notes.assemblyai.mp3
+
+# 使用 Gemini Flash 朗读原文。切换到 Flash-Lite 时使用 gemini-3.8-flash-lite-tts
+cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts gemini --tts-model gemini-3.8-flash-tts --voice Kore --no-llm -o notes.gemini.mp3
 
 # 使用已配置的朗读大模型翻译成英文，并保留处理后的文本
 cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save-text notes.en.txt -o notes.en.mp3

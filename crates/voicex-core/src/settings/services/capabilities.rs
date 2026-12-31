@@ -10,7 +10,7 @@ pub const BAILIAN_ROUTES: [&str; 4] = ["asr:qwen", "asr:funasr", "llm:qwen", "tt
 pub fn provider_id(route: &str) -> &str {
     match route {
         r if r.starts_with("custom:") => "custom",
-        "asr:google" | "asr:gemini" | "llm:gemini" => "google",
+        "asr:google" | "asr:gemini" | "llm:gemini" | "tts:gemini" => "google",
         r if BAILIAN_ROUTES.contains(&r) => BAILIAN,
         _ => route.split_once(':').map_or(route, |(_, id)| id),
     }

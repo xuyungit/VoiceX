@@ -1592,6 +1592,7 @@ fn service_upgrade_preserves_old_routes_and_creates_a_standalone_snapshot() {
         let s = read_settings_for_update(&conn).unwrap();
         assert_eq!(s.services.accounts.len(), 4);
         assert_eq!(s.gemini_api_key, old.gemini_api_key);
+        assert_eq!(s.speech_key("tts:gemini"), old.gemini_api_key);
         assert_eq!(s.tencent_asr_secret_id, old.tencent_asr_secret_id);
         assert_eq!(
             s.tts_summary_prompt_template,

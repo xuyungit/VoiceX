@@ -217,6 +217,36 @@ async fn adding_a_second_account_keeps_disabled_llm_and_the_previous_default(
 }
 
 #[gpui_kit::test]
+async fn reading_menu_selects_a_second_gemini_account_without_switching_recognition(
+    cx: &mut TestAppContext,
+) {
+    let mut settings = AppSettings {
+        tts_provider_type: "gemini".into(),
+        gemini_api_key: "voice-fixture".into(),
+        llm_gemini_api_key: "other-fixture".into(),
+        ..Default::default()
+    };
+    settings.import_services();
+    let second = settings.services.bindings["llm:gemini"].clone();
+    let (handle, _, rx) = mount(cx, Page::Reading, &settings);
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("read-engine", cx);
+        w.press("down", cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
+        panic!("expected a connection selection");
+    };
+    edit.apply(&mut settings).unwrap();
+    assert_eq!(settings.services.bindings["tts:gemini"], second);
+    assert_eq!(settings.speech_key("tts:gemini"), "other-fixture");
+    assert_eq!(settings.gemini_api_key, "voice-fixture");
+    assert!(rx.is_empty());
+}
+
+#[gpui_kit::test]
 async fn assemblyai_reading_language_and_connection_are_independent_of_dictation(
     cx: &mut TestAppContext,
 ) {
@@ -259,6 +289,44 @@ async fn assemblyai_reading_language_and_connection_are_independent_of_dictation
     assert_eq!(saved.speech_key("tts:assemblyai"), "reading-fixture");
     assert_eq!(saved.assemblyai_api_key, "shared-fixture");
     assert_eq!(saved.assemblyai_region, "us");
+}
+
+#[gpui_kit::test]
+async fn gemini_model_switch_keeps_the_voice_and_shared_speech_key(cx: &mut TestAppContext) {
+    use crate::reading::Engine;
+    let mut settings = AppSettings {
+        tts_provider_type: Engine::Gemini.id().into(),
+        gemini_api_key: "speech".into(),
+        llm_gemini_api_key: "llm".into(),
+        gemini_tts_voice: "Puck".into(),
+        ..Default::default()
+    };
+    let (handle, _, rx) = mount(cx, Page::Reading, &settings);
+    cx.simulate_window_resize(handle.into(), size(px(940.), px(1800.)));
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("gemini-tts-model").label(),
+            Some("Gemini 3.8 Flash-Lite TTS")
+        );
+        w.click("gemini-tts-model", cx);
+        w.press("down", cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
+        panic!("expected a model switch")
+    };
+    edit.apply(&mut settings).unwrap();
+    assert_eq!(settings.gemini_tts_model, "gemini-3.8-flash-tts");
+    assert_eq!(settings.gemini_tts_voice, "Puck");
+    assert_eq!(Engine::Gemini.credential(&settings), Some("speech"));
+    settings.import_services();
+    Edit::RemoveAccount(settings.services.bindings["tts:gemini"].clone(), false)
+        .apply(&mut settings)
+        .unwrap();
+    assert!(settings.gemini_api_key.is_empty());
+    assert_eq!(settings.llm_gemini_api_key, "llm");
 }
 
 #[gpui_kit::test]

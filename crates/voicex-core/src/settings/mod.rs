@@ -90,6 +90,18 @@ pub enum SummaryLanguage {
 }
 
 #[derive(Deserialize)]
+pub struct GeminiTtsModel {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Deserialize)]
+pub struct GeminiTtsCatalog {
+    pub models: Vec<GeminiTtsModel>,
+    pub voices: Vec<String>,
+}
+
+#[derive(Deserialize)]
 pub struct AssemblyVoice {
     pub id: String,
     pub name: String,
@@ -101,6 +113,14 @@ pub static ASSEMBLYAI_VOICES: LazyLock<Vec<AssemblyVoice>> = LazyLock::new(|| {
         "../../../../assets/config/reading/assemblyai.json"
     ))
     .expect("AssemblyAI voices")
+});
+
+// Both models use the same voice IDs. The first entries are the defaults.
+pub static GEMINI_TTS: LazyLock<GeminiTtsCatalog> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../../assets/config/reading/gemini.json"
+    ))
+    .expect("bundled Gemini TTS catalog")
 });
 
 pub mod seed_model;
@@ -198,7 +218,7 @@ pub struct AppSettings {
     pub qwen_asr_max_sentence_silence_ms: u32,
     pub qwen_asr_heartbeat: bool,
 
-    // ASR Provider: Gemini Audio Transcription
+    // Legacy Gemini speech key. Reading and recognition can bind separate connections.
     pub gemini_api_key: String,
     pub gemini_model: String,
     pub gemini_live_model: String,
@@ -368,7 +388,7 @@ pub struct AppSettings {
     // between them, and the split removes the "is this shared or specific?"
     // question entirely for every provider added later.
     pub tts_enabled: bool,
-    pub tts_provider_type: String, // "system" | "volcengine" | "aliyun" | "assemblyai" | "mimo" | "azure" | "edge" | "neutts" | "qwen-mlx-tts"
+    pub tts_provider_type: String, // "system" | "volcengine" | "aliyun" | "assemblyai" | "gemini" | "mimo" | "deepseek" | "azure" | "edge" | "neutts" | "qwen-mlx-tts"
     /// `None` means the built-in default binding (Option+Command+R on macOS,
     /// Ctrl+Alt+Win+R on Windows).
     pub tts_hotkey_config: Option<String>,
@@ -487,6 +507,11 @@ pub struct AppSettings {
     /// 0.5..=2.0 multiplier, so one pair covers them.
     pub aliyun_tts_rate: f32,
     pub aliyun_tts_volume: f32,
+
+    pub gemini_tts_model: String,
+    pub gemini_tts_voice: String,
+    pub gemini_tts_instruction: String,
+    pub gemini_tts_volume: f32,
 
     // TTS Provider: DeepSeek (shares its API key with the LLM and ASR)
     pub deepseek_tts_voice: String,
@@ -830,6 +855,10 @@ impl Default for AppSettings {
                 .to_string(),
             aliyun_tts_rate: 0.5,
             aliyun_tts_volume: 1.0,
+            gemini_tts_model: GEMINI_TTS.models[0].id.clone(),
+            gemini_tts_voice: GEMINI_TTS.voices[0].clone(),
+            gemini_tts_instruction: String::new(),
+            gemini_tts_volume: 1.0,
             deepseek_tts_voice: "stella".to_string(),
             deepseek_tts_volume: 1.0,
             mimo_tts_api_key: String::new(),

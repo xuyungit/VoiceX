@@ -245,6 +245,23 @@ impl Form {
                 )),
             );
         }
+        if self.setup.is_none() && engine == Engine::Gemini {
+            body = body.child(
+                setting(cx, tr("朗读模型"), tr("两个模型共用音色和朗读风格。"), true).child(
+                    selection(
+                        "gemini-tts-model",
+                        locked,
+                        voicex_core::settings::GEMINI_TTS
+                            .models
+                            .iter()
+                            .map(|m| (m.name.clone(), m.id.clone())),
+                        read.gemini.clone(),
+                        |s, v, w, cx| s.switch_speech(Edit::GeminiTtsModel(v), w, cx),
+                        cx,
+                    ),
+                ),
+            );
+        }
         if self.setup.is_none() && engine == Engine::Aliyun {
             body = body.child(
                 setting(cx, tr("朗读模型"), tr("不同版本的音色单独保存。"), true).child(selection(
@@ -623,6 +640,7 @@ impl Shell {
                 Engine::Volcengine
                     | Engine::Aliyun
                     | Engine::AssemblyAi
+                    | Engine::Gemini
                     | Engine::Mimo
                     | Engine::DeepSeek
                     | Engine::Azure

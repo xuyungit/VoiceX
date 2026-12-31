@@ -20,6 +20,7 @@ pub mod cloud_playback;
 pub mod decode;
 pub mod deepseek;
 pub mod edge;
+mod gemini;
 pub mod llm_stage;
 #[cfg(target_os = "macos")]
 pub mod mac_say;
@@ -255,6 +256,10 @@ pub async fn probe_pcm(
         assemblyai::Backend::new(s)
             .prepare(request)?
             .stream(&cloud_http_client()?, &request.text, &tx, token, None)
+            .await?;
+    } else if s.tts_provider_type == voice::PROVIDER_GEMINI {
+        gemini::Config::new(s)
+            .stream_piece(&cloud_http_client()?, voice, &request.text, &tx, token)
             .await?;
     } else {
         let body = mimo::build_body(&request.text, voice, "");

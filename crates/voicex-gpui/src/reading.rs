@@ -61,6 +61,7 @@ pub enum Engine {
     Volcengine,
     Aliyun,
     AssemblyAi,
+    Gemini,
     Mimo,
     DeepSeek,
     Azure,
@@ -80,6 +81,7 @@ impl Engine {
         Self::Volcengine,
         Self::Aliyun,
         Self::AssemblyAi,
+        Self::Gemini,
         Self::Mimo,
         Self::DeepSeek,
         Self::Azure,
@@ -101,6 +103,7 @@ impl Engine {
             Self::Volcengine => tr("火山引擎"),
             Self::Aliyun => tr("阿里云百炼（通义千问 TTS）"),
             Self::AssemblyAi => "AssemblyAI TTS 1.1",
+            Self::Gemini => "Google Gemini",
             Self::Mimo => tr("小米 MiMo"),
             Self::DeepSeek => tr("DeepSeek 语音合成"),
             Self::Azure => tr("微软 Azure Speech"),
@@ -111,6 +114,7 @@ impl Engine {
             Self::Volcengine => Some(&s.volc_tts_api_key),
             Self::Aliyun => Some(&s.aliyun_tts_api_key),
             Self::AssemblyAi => Some(s.speech_key("tts:assemblyai")),
+            Self::Gemini => Some(s.speech_key("tts:gemini")),
             Self::Mimo => Some(&s.mimo_tts_api_key),
             Self::DeepSeek => crate::polish::validate_deepseek_speech(s)
                 .ok()
@@ -129,6 +133,7 @@ impl Engine {
             Self::Volcengine => tts::voice::PROVIDER_VOLCENGINE,
             Self::Aliyun => tts::voice::PROVIDER_ALIYUN,
             Self::AssemblyAi => tts::voice::PROVIDER_ASSEMBLYAI,
+            Self::Gemini => tts::voice::PROVIDER_GEMINI,
             Self::Mimo => tts::voice::PROVIDER_MIMO,
             Self::DeepSeek => tts::voice::PROVIDER_DEEPSEEK,
             Self::Azure => tts::voice::PROVIDER_AZURE,
@@ -255,6 +260,12 @@ impl SpeechFields {
                 &mut s.aliyun_tts_api_key
             }
             Some(Engine::AssemblyAi) => &mut s.assemblyai_api_key,
+            Some(Engine::Gemini) => {
+                if let Some(text) = self.instruction {
+                    s.gemini_tts_instruction = text;
+                }
+                &mut s.gemini_api_key
+            }
             Some(Engine::Mimo) => {
                 if let Some(text) = self.instruction {
                     s.mimo_tts_instruction = text;
@@ -311,6 +322,7 @@ pub struct Preferences {
     pub seed_legacy: bool,
     pub aliyun: String,
     pub assemblyai_language: String,
+    pub gemini: String,
     pub pitch: i32,
     pub instruction: Option<String>,
     credentials: Vec<(Engine, bool)>,
@@ -389,10 +401,12 @@ impl Preferences {
             seed_legacy: s.services.volc_tts_legacy().is_some(),
             aliyun: s.aliyun_tts_model.clone(),
             assemblyai_language: s.assemblyai_tts_language.clone(),
+            gemini: s.gemini_tts_model.clone(),
             pitch: s.volc_tts_pitch_v3,
             instruction: match engine {
                 // Changing a style does not rebuild the provider form.
                 Some(Engine::QwenMlx) => Some(s.qwen_tts_instruction.clone()),
+                Some(Engine::Gemini) => Some(s.gemini_tts_instruction.clone()),
                 Some(Engine::Mimo) => Some(s.mimo_tts_instruction.clone()),
                 Some(Engine::Volcengine)
                     if s.volc_tts_model == voicex_core::settings::SeedTtsModel::V3 =>
@@ -1231,6 +1245,7 @@ mod tests {
             (Engine::Mimo, ""),
             (Engine::DeepSeek, ""),
             (Engine::AssemblyAi, ""),
+            (Engine::Gemini, ""),
             (Engine::Azure, ""),
         ]
         .into_iter()

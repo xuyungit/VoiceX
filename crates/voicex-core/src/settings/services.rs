@@ -125,10 +125,16 @@ routes! {
     "tts:mimo"=>mimo_tts_api_key;
 }
 static DEFAULTS: std::sync::LazyLock<AppSettings> = std::sync::LazyLock::new(AppSettings::default);
-const SHARED: &[&str] = &["asr:deepseek", "tts:deepseek", "tts:assemblyai"];
+const SHARED: &[&str] = &[
+    "asr:deepseek",
+    "tts:deepseek",
+    "tts:gemini",
+    "tts:assemblyai",
+];
 
 pub fn speech_source(slot: &str) -> &str {
     match slot {
+        "tts:gemini" => "asr:gemini",
         "tts:assemblyai" => "asr:assemblyai",
         "asr:deepseek" | "tts:deepseek" => "llm:deepseek",
         other => other,
@@ -344,6 +350,9 @@ impl AppSettings {
         }
         if matches!(slot, "tts:assemblyai" | "asr:assemblyai") {
             return &self.assemblyai_api_key;
+        }
+        if slot == "tts:gemini" {
+            return &self.gemini_api_key;
         }
         let mut a = Account::new("llm:deepseek");
         a.access = self.access("llm:deepseek");
@@ -861,6 +870,7 @@ mod tests {
             ("llm:deepseek", "tts:deepseek"),
             ("asr:mimo", "tts:mimo"),
             ("llm:gemini", "asr:gemini"),
+            ("llm:gemini", "tts:gemini"),
         ] {
             let mut a = Account::new(from);
             assert!(a.supports(to));

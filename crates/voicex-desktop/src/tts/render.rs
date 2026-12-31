@@ -23,7 +23,7 @@ use super::llm_stage::{
 use super::mimo::{self, MimoConfig};
 use super::voice::{
     PROVIDER_ALIYUN, PROVIDER_ASSEMBLYAI, PROVIDER_AZURE, PROVIDER_DEEPSEEK, PROVIDER_EDGE,
-    PROVIDER_MIMO, PROVIDER_VOLCENGINE, provider_voice_slot, voice_request,
+    PROVIDER_GEMINI, PROVIDER_MIMO, PROVIDER_VOLCENGINE, provider_voice_slot, voice_request,
 };
 use super::volcengine::{self, VolcengineConfig};
 use super::{CancelToken, SessionSlot, TtsRequest, split_for_backend};
@@ -60,7 +60,7 @@ pub enum LlmMode {
 /// Overrides the caller (e.g. CLI flags) may apply on top of [`AppSettings`].
 #[derive(Debug, Clone, Default)]
 pub struct RenderOptions {
-    /// Cloud TTS provider (`edge`, `volcengine`, `aliyun`, `assemblyai`, `mimo`, `azure`).
+    /// Cloud TTS provider (`edge`, `volcengine`, `aliyun`, `assemblyai`, `gemini`, `mimo`, `azure`).
     /// `None` uses `settings.tts_provider_type`, or `"edge"` when the stored
     /// provider is `"system"` (which speaks through the OS without producing
     /// MP3 bytes).
@@ -159,18 +159,18 @@ pub fn resolve_tts_provider(
             super::qwen_mlx::PROVIDER => Err("Qwen3-TTS does not support MP3 export".into()),
             super::neutts::PROVIDER => Err("NeuTTS does not support MP3 export".into()),
             PROVIDER_EDGE | PROVIDER_VOLCENGINE | PROVIDER_ALIYUN | PROVIDER_ASSEMBLYAI
-            | PROVIDER_MIMO | PROVIDER_AZURE => Ok(provider),
+            | PROVIDER_GEMINI | PROVIDER_MIMO | PROVIDER_AZURE => Ok(provider),
             PROVIDER_DEEPSEEK => Err(
                 "DeepSeek TTS does not yet support MP3 export; select another provider with --tts"
                     .to_string(),
             ),
             "system" => Err(
                 "the 'system' voice speaks directly through the OS and cannot export MP3; \
-                 choose one of: edge, volcengine, aliyun, assemblyai, mimo, azure"
+                 choose one of: edge, volcengine, aliyun, assemblyai, gemini, mimo, azure"
                     .to_string(),
             ),
             other => Err(format!(
-                "unknown TTS provider '{other}' (expected: edge, volcengine, aliyun, assemblyai, mimo, azure)"
+                "unknown TTS provider '{other}' (expected: edge, volcengine, aliyun, assemblyai, gemini, mimo, azure)"
             )),
         };
     }
@@ -180,7 +180,7 @@ pub fn resolve_tts_provider(
         super::qwen_mlx::PROVIDER => Err("Qwen3-TTS does not support MP3 export".into()),
         super::neutts::PROVIDER => Err("NeuTTS does not support MP3 export".into()),
         PROVIDER_EDGE | PROVIDER_VOLCENGINE | PROVIDER_ALIYUN | PROVIDER_ASSEMBLYAI
-        | PROVIDER_MIMO | PROVIDER_AZURE => Ok(configured.to_string()),
+        | PROVIDER_GEMINI | PROVIDER_MIMO | PROVIDER_AZURE => Ok(configured.to_string()),
         PROVIDER_DEEPSEEK => Err(
             "DeepSeek TTS does not yet support MP3 export; select another provider with --tts"
                 .to_string(),
@@ -211,6 +211,10 @@ pub fn build_render_request(
             PROVIDER_ASSEMBLYAI if model != super::assemblyai::MODEL => {
                 return Err(format!("Unknown AssemblyAI TTS model: {model}"));
             }
+            PROVIDER_GEMINI => {
+                super::gemini::check_model(model)?;
+                effective.gemini_tts_model = model.into();
+            }
             PROVIDER_ALIYUN => effective.aliyun_tts_model = model.to_string(),
             _ => {}
         }
@@ -227,6 +231,9 @@ pub fn build_render_request(
 
     let mut request = voice_request(&effective, text);
     if let Some(speed) = options.speed {
+        if effective.tts_provider_type == PROVIDER_GEMINI {
+            return Err("Gemini TTS uses style instructions and does not support --speed".into());
+        }
         if !speed.is_finite() || !(0.5..=2.0).contains(&speed) {
             return Err(format!(
                 "invalid speed {speed}: expected a multiplier between 0.5 and 2.0"
@@ -517,6 +524,7 @@ pub fn synthesize_to_writer<W: Write>(
             PROVIDER_ASSEMBLYAI => {
                 super::assemblyai::render(settings, request, &token, &mut sink).await
             }
+            PROVIDER_GEMINI => super::gemini::render(settings, request, &token, &mut sink).await,
             PROVIDER_MIMO => {
                 mimo::render(
                     MimoConfig::from_settings(settings),

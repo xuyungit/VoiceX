@@ -194,6 +194,7 @@ Translation, summaries and preprocessing can each use the default language model
   - You can also download or remove each model separately under **Local model**. Keep the shared runtime and decoder if you use either model.
 - **Microsoft Edge online speech**: no account or key; the default on Windows.
 - **AssemblyAI TTS 1.1** can share a connection with speech recognition. Choose from 46 voices, with Hongbin (Mandarin) selected by default. The language follows the voice unless you select one explicitly. Adjust playback volume and set the speed from 0.5× to 2×. Local speed adjustments also apply to MP3 exports. Captions use [word timings](https://www.assemblyai.com/docs/tts/word-boundaries) to show the current sentence or part of a long sentence. If timings are unavailable, captions show the full passage being synthesized.
+- **Google Gemini** supports [Gemini 3.8 Flash-Lite TTS and Flash TTS](https://aistudio.google.com/docs/speech-generation). The defaults are Flash-Lite and the Kore voice. Both models share 30 preset voices. Use **Reading style** to describe the delivery, such as “calm and slightly slower”. Reading and speech recognition can use the same Gemini connection from **Models & Services** or separate connections. Changing or clearing a connection’s API key affects both features only when they share that connection.
 - **Volcengine Doubao Seed-TTS** (3.0 by default, with 2.0 also available. Enable the selected model in the API key’s project. Each version remembers its own voices), **Alibaba Cloud Model Studio** (Qwen-Audio, Qwen3-TTS dialect voices, CosyVoice), **Xiaomi MiMo**, **DeepSeek**, **Microsoft Azure Speech**.
 
 **Captions follow playback.** Edge, Azure Speech, AssemblyAI, Doubao Seed-TTS 2.0 and 3.0, Qwen-Audio 3.0 and 3.1, and CosyVoice v3 and v3.5 use timestamps to show the current sentence. A specific macOS voice reports the current text range directly. Long sentences can appear a phrase at a time. When a language, voice or engine provides no timing data, captions show the current audio segment.
@@ -231,6 +232,9 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts edge --no-llm
 
 # Export the original text with AssemblyAI at 1.25×
 cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts assemblyai --voice aai-hongbin --speed 1.25 --no-llm -o notes.assemblyai.mp3
+
+# Read the original text with Gemini Flash. For Flash-Lite, use gemini-3.8-flash-lite-tts.
+cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts gemini --tts-model gemini-3.8-flash-tts --voice Kore --no-llm -o notes.gemini.mp3
 
 # Translate to English with the configured reading LLM and save the prepared text
 cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save-text notes.en.txt -o notes.en.mp3
