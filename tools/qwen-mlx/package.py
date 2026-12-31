@@ -18,6 +18,37 @@ VAD = ROOT / "crates/voicex-desktop/vendor/transcribe-cpp"
 OUT = ROOT / "target/voicex-mlx-build"
 SONIC = "b93885dcb70aae50c6f76b0fe4e0868f029a077e"
 SONIC_DIR = ROOT / "target/qwen-tts/sonic"
+TTS_VOICES = ROOT / "assets/config/reading/qwen_mlx_voices.json"
+
+
+def prepare_voices(worker, model):
+    voices = json.loads(TTS_VOICES.read_bytes())
+    scripts = json.loads((HERE / "tts/references.json").read_bytes())
+
+    def generate(prompts):
+        return json.loads(
+            subprocess.check_output(
+                [worker, model, "--prepare"],
+                input=json.dumps(prompts, ensure_ascii=False).encode(),
+            )
+        )
+
+    native, extra = {}, {}
+    for voice in voices:
+        locale = voice["locale"]
+        prompt = scripts[locale.split("-")[0]].copy()
+        # Auto lets the model's speaker table supply its dialect token.
+        if "-x-" in locale:
+            prompt["language"] = "Auto"
+        native[voice["id"]] = prompt
+        for code in voice.get("additional_references", []):
+            extra.setdefault(code, {})[voice["id"]] = scripts[code]
+
+    profiles = generate(native)
+    for code, prompts in extra.items():
+        for name, styles in generate(prompts).items():
+            profiles[name][scripts[code]["language"]] = styles
+    return profiles
 
 
 def patched(source, old, new):
@@ -160,9 +191,7 @@ def build(omni, work, worker, tts):
         # A deployable tree also needs the Metal library next to the worker.
         shutil.copyfile(mlx / "mlx.metallib", OUT / "mlx.metallib")
         profiles = {
-            size: json.loads(
-                subprocess.check_output([OUT / worker, tts / size, "--prepare"])
-            )
+            size: prepare_voices(OUT / worker, tts / size)
             for size in ("0.6b", "1.7b")
         }
         (OUT / "voices.json").write_text(json.dumps(profiles, ensure_ascii=False))

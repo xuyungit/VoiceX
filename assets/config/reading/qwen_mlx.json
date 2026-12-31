@@ -1,16 +1,16 @@
 {
   "runtime": {
-    "version": "0.1.0",
+    "version": "0.2.4-local.language",
     "archive": {
-      "name": "voicex-mlx-tts-0.1.0-macos-arm64.tar.gz",
-      "bytes": 45193310,
-      "sha256": "f9857de49ca2b8f1cfb5d1b05d63be6d3de88522cce8341859cb794d098509ee"
+      "name": "voicex-mlx-tts-0.2.4-local.language-macos-arm64.tar.gz",
+      "bytes": 45241757,
+      "sha256": "c6b479c3c358adaa1326b396fdabb277d0a43ca8385e722e6cc193e10c6009ee"
     },
     "files": [
       {
         "name": "voicex-mlx-tts",
-        "bytes": 968272,
-        "sha256": "b3c1c140dd04bb91758f5bf29e5a69066af86752552c91e841a7aefd3fa011d3"
+        "bytes": 991232,
+        "sha256": "509298d56d92fd5b00ce82bee1c6742a8b97c38f6ec0a68cdbd86f12bbb8fce8"
       },
       {
         "name": "libmlx.dylib",
@@ -24,8 +24,8 @@
       },
       {
         "name": "voices.json",
-        "bytes": 43977,
-        "sha256": "193470bff0694c8aad2ed43cc6ea77ded1ebc3ae91e9968d688bae37cf7af382"
+        "bytes": 173671,
+        "sha256": "e570b927f8800877123b8c6c7415c4f23478c53d424305afb2e331f151edaca9"
       },
       {
         "name": "NOTICES.txt",

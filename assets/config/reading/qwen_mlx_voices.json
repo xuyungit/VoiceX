@@ -1,0 +1,11 @@
+[
+  {"id": "Serena", "locale": "zh-CN"},
+  {"id": "Vivian", "locale": "zh-CN"},
+  {"id": "Uncle_Fu", "locale": "zh-CN"},
+  {"id": "Dylan", "locale": "zh-CN-x-beijing"},
+  {"id": "Eric", "locale": "zh-CN-x-sichuan"},
+  {"id": "Ryan", "locale": "en-US"},
+  {"id": "Aiden", "locale": "en-US"},
+  {"id": "Ono_Anna", "locale": "ja-JP", "additional_references": ["zh", "en"]},
+  {"id": "Sohee", "locale": "ko-KR", "additional_references": ["zh", "en"]}
+]

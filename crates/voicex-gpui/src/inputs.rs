@@ -759,6 +759,7 @@ impl Edit {
                 choice.check()?;
                 settings.tts_provider_type = Engine::QwenMlx.id().into();
                 settings.qwen_tts_voice = choice.voice;
+                settings.qwen_tts_language = choice.language;
                 settings.qwen_tts_model = choice.model;
                 settings.qwen_tts_style = choice.style;
             }

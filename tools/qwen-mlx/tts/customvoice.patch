@@ -79,39 +79,236 @@
    int speaker_id = 0;
 --- qwen3_tts_codec.h
 +++ qwen3_tts_codec.h
-@@ -72,6 +72,8 @@
-   SpeechStream(const SpeechDecoder &decoder, bool streamed,
-                int first_chunk_frames = 5);
+@@ -6,6 +6,7 @@
 
-+  std::vector<int32_t> reference;
+ #include <filesystem>
+ #include <string>
++#include <unordered_map>
+ #include <vector>
+
+ #include "common/layers.h"
+@@ -14,6 +15,15 @@
+
+ namespace qwen3_tts {
+
++// A separate instance belongs to each synthesis attempt. Position includes
++// the reference prefix and never resets when an attention window rolls.
++struct DecoderState {
++  std::unordered_map<std::string, mlx::core::array> history;
++  int position = 0;
++  mlx::core::array Extend(const mlx::core::array &x, const std::string &key,
++                          int rows, int time_axis);
++};
 +
-   // Adds one frame's codes [codebooks]; returns the samples a completed
-   // chunk adds, empty until one does.
-   std::vector<float> Push(const mlx::core::array &frame_codes);
+ class SpeechDecoder {
+ public:
+   // Reads speech_tokenizer/config.json and its safetensors.
+@@ -21,7 +31,12 @@
+       const std::filesystem::path &speech_tokenizer_directory);
+
+   // Codes [frames, codebooks] to float32 samples [frames * samples_per_frame].
+-  mlx::core::array Decode(const mlx::core::array &codes) const;
++  mlx::core::array Decode(const mlx::core::array &codes) const {
++    DecoderState fresh;
++    return Decode(codes, fresh);
++  }
++  mlx::core::array Decode(const mlx::core::array &codes,
++                          DecoderState &state) const;
+   int samples_per_frame() const { return samples_per_frame_; }
+   int sample_rate() const { return sample_rate_; }
+   int codebook_count() const { return codebook_count_; }
+@@ -32,17 +47,18 @@
+   // MLX's layout, transposed ones as their stride-1 phases.
+   static omni_common::WeightMap PrepareWeights(const nlohmann::json &config,
+                                                omni_common::WeightMap weights);
+-  mlx::core::array TransformerLayer(const mlx::core::array &x, int layer) const;
++  mlx::core::array TransformerLayer(const mlx::core::array &x, int layer,
++                                    DecoderState &state) const;
+   mlx::core::array Snake(const mlx::core::array &x,
+                          const std::string &prefix) const;
+   // A causal convolution: left padding of the dilated kernel's reach.
+   mlx::core::array CausalConvolution(const mlx::core::array &x,
+                                      const std::string &prefix, int dilation,
+-                                     int groups) const;
++                                     int groups, DecoderState &state) const;
+   // A transposed convolution trimmed on the right to stride times its input.
+   mlx::core::array TransposedConvolution(const mlx::core::array &x,
+-                                         const std::string &prefix,
+-                                         int stride) const;
++                                         const std::string &prefix, int stride,
++                                         DecoderState &state) const;
+
+   omni_common::Checkpoint checkpoint_;
+   int codebook_count_;
 --- qwen3_tts_codec.cpp
 +++ qwen3_tts_codec.cpp
-@@ -370,11 +370,21 @@
-   const int start_frame = emitted_frames_ - context_frames;
-   const std::vector<mx::array> window(frames_.begin() + start_frame,
-                                       frames_.begin() + end_frame);
-+  // Supply only the missing left context. Never emit the reference itself.
-+  mx::array codes = mx::stack(window, 0);
-+  const int books = codes.shape(1);
-+  const int preceding = std::min(kLeftContextFrames - context_frames,
-+                                 static_cast<int>(reference.size()) / books);
-+  if (preceding > 0) {
-+    auto start = reference.end() - preceding * books;
-+    codes = mx::concatenate(
-+        {mx::array(start, {preceding, books}, mx::int32), codes}, 0);
+@@ -163,13 +163,32 @@
+                             checkpoint_.Weight(prefix + ".beta"), true);
+ }
+
++// Convolutions expect left padding at stream start. Attention starts with
++// actual keys only. Keep a compact copy so no view pins a complete batch.
++mx::array DecoderState::Extend(const mx::array &x, const std::string &key,
++                               int rows, int time_axis) {
++  if (rows == 0)
++    return x;
++  mx::array extended = x;
++  if (position > 0) {
++    extended = mx::concatenate({history.at(key), x}, time_axis);
++  } else if (time_axis == 1) {
++    extended = mx::pad(x, {{0, 0}, {rows, 0}, {0, 0}});
 +  }
-   const int samples_per_frame = decoder_.samples_per_frame();
-   const mx::array audio =
--      mx::slice(decoder_.Decode(mx::stack(window, 0)),
--                {context_frames * samples_per_frame},
--                {(end_frame - start_frame) * samples_per_frame});
-+      mx::slice(decoder_.Decode(codes),
-+                {(context_frames + preceding) * samples_per_frame},
-+                {(end_frame - start_frame + preceding) * samples_per_frame});
-   mx::eval(audio);
-   emitted_frames_ = end_frame;
-   std::vector<float> samples(audio.data<float>(),
++  const int end = extended.shape(time_axis);
++  const int start = std::max(0, end - rows);
++  history.insert_or_assign(
++      key, mx::take(extended, mx::arange(start, end), time_axis));
++  return extended;
++}
++
+ mx::array SpeechDecoder::CausalConvolution(const mx::array &x,
+                                            const std::string &prefix,
+-                                           int dilation, int groups) const {
++                                           int dilation, int groups,
++                                           DecoderState &state) const {
+   const mx::array &weight = checkpoint_.Weight(prefix + ".weight");
+   const int padding = (weight.shape(1) - 1) * dilation;
+-  const mx::array padded =
+-      padding > 0 ? mx::pad(x, {{0, 0}, {padding, 0}, {0, 0}}) : x;
++  const mx::array padded = state.Extend(x, prefix, padding, 1);
+   const mx::array y = mx::conv1d(padded, weight, 1, 0, dilation, groups);
+   if (checkpoint_.Has(prefix + ".bias")) {
+     return mx::add(y, checkpoint_.Weight(prefix + ".bias"));
+@@ -180,16 +199,20 @@
+
+ mx::array SpeechDecoder::TransposedConvolution(const mx::array &x,
+                                                const std::string &prefix,
+-                                               int stride) const {
++                                               int stride,
++                                               DecoderState &state) const {
+   const mx::array &phases = checkpoint_.Weight(prefix + ".weight");
+-  const mx::array y = omni_common::ConvolveTransposed(x, phases, stride,
+-                                                      phases.shape(1) * stride);
+-  return mx::add(
+-      mx::slice(y, {0, 0, 0}, {y.shape(0), x.shape(1) * stride, y.shape(2)}),
+-      checkpoint_.Weight(prefix + ".bias"));
+-}
+-
+-mx::array SpeechDecoder::TransformerLayer(const mx::array &x, int layer) const {
++  // The prepared stride phases form a causal convolution. Include
++  // contributions across the cut and add the bias exactly once.
++  const auto extended = state.Extend(x, prefix, phases.shape(1) - 1, 1);
++  const auto raw = mx::conv1d(extended, phases);
++  const auto y = mx::reshape(
++      raw, {x.shape(0), x.shape(1) * stride, phases.shape(0) / stride});
++  return mx::add(y, checkpoint_.Weight(prefix + ".bias"));
++}
++
++mx::array SpeechDecoder::TransformerLayer(const mx::array &x, int layer,
++                                          DecoderState &state) const {
+   const std::string prefix =
+       std::string(kPrefix) + ".pre_transformer.layers." + std::to_string(layer);
+   const int batch = x.shape(0);
+@@ -204,13 +227,19 @@
+         {0, 2, 1, 3});
+   };
+   const auto rotate = [&](const mx::array &projected) {
+-    return mx::fast::rope(projected, head_dim_, false, rope_theta_, 1.0f, 0);
++    return mx::fast::rope(projected, head_dim_, false, rope_theta_, 1.0f,
++                          state.position);
+   };
+   // Note (Jiaxin Deng): the decoder's attention is causal within its
+   // sliding window, as the CUDA vocoder's; a full causal mask changes the
+   // samples of chunks longer than the window.
++  // This frame itself occupies one position in the sliding window.
++  const int history = sliding_window_frames_ - 1;
++  const auto k =
++      state.Extend(rotate(heads("k_proj")), prefix + ".K", history, 2);
++  const auto v = state.Extend(heads("v_proj"), prefix + ".V", history, 2);
+   const mx::array attended = mx::fast::scaled_dot_product_attention(
+-      rotate(heads("q_proj")), rotate(heads("k_proj")), heads("v_proj"),
++      rotate(heads("q_proj")), k, v,
+       static_cast<float>(std::pow(static_cast<double>(head_dim_), -0.5)),
+       sliding_window_frames_, "causal");
+   const mx::array attention_output = checkpoint_.Linear(
+@@ -232,7 +261,8 @@
+                                       mlp_output));
+ }
+
+-mx::array SpeechDecoder::Decode(const mx::array &codes) const {
++mx::array SpeechDecoder::Decode(const mx::array &codes,
++                                DecoderState &state) const {
+   const std::string prefix = kPrefix;
+   const int frame_count = codes.shape(0);
+   // [1, frames] per codebook; each quantizer sums its codebooks' rows and
+@@ -261,12 +291,12 @@
+                                   codebook_count_ - semantic_codebook_count_));
+   } else {
+   }
+-  hidden = CausalConvolution(hidden, prefix + ".pre_conv.conv", 1, 1);
++  hidden = CausalConvolution(hidden, prefix + ".pre_conv.conv", 1, 1, state);
+
+   const std::string transformer = prefix + ".pre_transformer";
+   hidden = checkpoint_.Linear(hidden, transformer + ".input_proj");
+   for (int layer = 0; layer < transformer_layer_count_; ++layer) {
+-    hidden = TransformerLayer(hidden, layer);
++    hidden = TransformerLayer(hidden, layer, state);
+   }
+   hidden = checkpoint_.Linear(
+       checkpoint_.RmsNorm(hidden, transformer + ".norm", rms_norm_eps_),
+@@ -276,11 +306,11 @@
+     const std::string stage_prefix =
+         prefix + ".upsample." + std::to_string(stage);
+     hidden = TransposedConvolution(hidden, stage_prefix + ".0.conv",
+-                                   upsampling_ratios_[stage]);
++                                   upsampling_ratios_[stage], state);
+     const std::string block = stage_prefix + ".1";
+     const mx::array residual = hidden;
+-    mx::array x =
+-        CausalConvolution(hidden, block + ".dwconv.conv", 1, hidden.shape(2));
++    mx::array x = CausalConvolution(hidden, block + ".dwconv.conv", 1,
++                                    hidden.shape(2), state);
+     x = checkpoint_.LayerNorm(x, block + ".norm", kConvNextNormEps);
+     x = omni_common::Gelu(checkpoint_.Linear(x, block + ".pwconv1"));
+     x = checkpoint_.Linear(x, block + ".pwconv2");
+@@ -289,20 +319,20 @@
+   }
+
+   const std::string stack = prefix + ".decoder";
+-  mx::array wave = CausalConvolution(hidden, stack + ".0.conv", 1, 1);
++  mx::array wave = CausalConvolution(hidden, stack + ".0.conv", 1, 1, state);
+   for (size_t stage = 0; stage < upsample_rates_.size(); ++stage) {
+     const std::string block =
+         stack + "." + std::to_string(stage + 1) + ".block";
+     wave = Snake(wave, block + ".0");
+-    wave =
+-        TransposedConvolution(wave, block + ".1.conv", upsample_rates_[stage]);
++    wave = TransposedConvolution(wave, block + ".1.conv",
++                                 upsample_rates_[stage], state);
+     for (size_t unit = 0; unit < kResidualDilations.size(); ++unit) {
+       const std::string unit_prefix = block + "." + std::to_string(unit + 2);
+       mx::array x = Snake(wave, unit_prefix + ".act1");
+       x = CausalConvolution(x, unit_prefix + ".conv1.conv",
+-                            kResidualDilations[unit], 1);
++                            kResidualDilations[unit], 1, state);
+       x = Snake(x, unit_prefix + ".act2");
+-      x = CausalConvolution(x, unit_prefix + ".conv2.conv", 1, 1);
++      x = CausalConvolution(x, unit_prefix + ".conv2.conv", 1, 1, state);
+       wave = mx::add(x, wave);
+     }
+     // Note (XXXXRT666): each stage's buffers are larger than the last's, so as
+@@ -314,7 +344,14 @@
+   const int output_stage = static_cast<int>(upsample_rates_.size()) + 1;
+   wave = Snake(wave, stack + "." + std::to_string(output_stage));
+   wave = CausalConvolution(
+-      wave, stack + "." + std::to_string(output_stage + 1) + ".conv", 1, 1);
++      wave, stack + "." + std::to_string(output_stage + 1) + ".conv", 1, 1,
++      state);
++  state.position += frame_count;
++  // Resolve pending tails alongside the output before releasing this graph.
++  std::vector<mx::array> arrays{wave};
++  for (const auto &entry : state.history)
++    arrays.push_back(entry.second);
++  mx::eval(arrays);
+   return mx::reshape(mx::clip(mx::astype(wave, mx::float32), mx::array(-1.0f),
+                               mx::array(1.0f)),
+                      {-1});

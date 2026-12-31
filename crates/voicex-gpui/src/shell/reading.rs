@@ -969,6 +969,9 @@ impl Shell {
                 ),
         );
         if form.advanced {
+            if selected == Some(Engine::QwenMlx) && Engine::QwenMlx.available() {
+                advanced = self.qwen_language(advanced, read, locked, cx);
+            }
             advanced = advanced.child(option(
                 "copy-selection",
                 tr("无法直接取词时尝试模拟复制"),

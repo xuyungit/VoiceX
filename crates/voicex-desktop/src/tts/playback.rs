@@ -516,18 +516,22 @@ impl Playback {
         true
     }
 
+    pub(super) fn queued_samples(&self) -> u64 {
+        self.shared
+            .pushed
+            .load(Ordering::Relaxed)
+            .saturating_sub(self.shared.played.load(Ordering::Relaxed))
+    }
+
     /// Pace a file decoder to one second ahead, allowing larger startup buffers.
     pub fn push_paced(&self, samples: &[f32], token: &CancelToken) -> bool {
-        let ahead = || {
-            self.shared
-                .pushed
-                .load(Ordering::Relaxed)
-                .saturating_sub(self.shared.played.load(Ordering::Relaxed))
-        };
+        self.push_with_lead(samples, token, u64::from(self.sample_rate()))
+    }
+
+    pub(super) fn push_with_lead(&self, samples: &[f32], token: &CancelToken, lead: u64) -> bool {
         // The producer must be able to fill the resume buffer before it waits.
-        let limit =
-            u64::from(self.sample_rate()).max(self.shared.gate_resume.load(Ordering::Relaxed));
-        while ahead() >= limit {
+        let limit = lead.max(self.shared.gate_resume.load(Ordering::Relaxed));
+        while self.queued_samples() >= limit {
             if token.is_cancelled() || self.shared.stopped.load(Ordering::SeqCst) || self.failed() {
                 return false;
             }

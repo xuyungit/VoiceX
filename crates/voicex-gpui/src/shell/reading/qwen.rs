@@ -6,9 +6,19 @@ use crate::tts::qwen_mlx as qwen;
 use std::sync::Arc;
 
 fn voices() -> impl Iterator<Item = (String, String)> {
-    qwen::VOICES
-        .into_iter()
-        .map(|v| (v.to_string(), v.to_string()))
+    qwen::VOICES.iter().map(|v| {
+        let (zh, en) = match v.locale.as_str() {
+            "zh-CN" => ("普通话", "Mandarin"),
+            "zh-CN-x-beijing" => ("北京话", "Beijing dialect"),
+            "zh-CN-x-sichuan" => ("四川话", "Sichuan dialect"),
+            locale => {
+                let (zh, en, _) = crate::shell::voices::language(locale.split('-').next().unwrap());
+                (zh, en)
+            }
+        };
+        let name = v.name();
+        (tr_format!("{name}（{zh}）", "{name} ({en})"), v.id.clone())
+    })
 }
 
 pub(super) fn translation(body: Div, read: &Preferences, locked: bool, cx: &Context<Shell>) -> Div {
@@ -34,6 +44,39 @@ pub(super) fn translation(body: Div, read: &Preferences, locked: bool, cx: &Cont
 }
 
 impl Shell {
+    pub(super) fn qwen_language(
+        &self,
+        body: Div,
+        read: &Preferences,
+        locked: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let form = self.speech_form.as_ref().unwrap();
+        let chosen = form.qwen.as_ref().unwrap_or(&read.qwen);
+        let automatic = (tr("自动（由千问判断）").to_owned(), qwen::AUTO.to_owned());
+        let languages = qwen::LANGUAGES.iter().map(|lang| {
+            let (zh, en, _) = crate::shell::voices::language(lang.code);
+            let name = if crate::i18n::english() { en } else { zh };
+            (name.to_owned(), lang.code.to_owned())
+        });
+        body.child(
+            setting(
+                cx,
+                tr("朗读语言"),
+                tr("仅用于普通朗读和试听。翻译和概要按各自的语言设置朗读。"),
+                true,
+            )
+            .child(selection(
+                "qwen-language",
+                locked,
+                std::iter::once(automatic).chain(languages),
+                chosen.language.clone(),
+                |s, id, w, cx| s.choose_qwen(w, cx, |v| v.language = id),
+                cx,
+            )),
+        )
+    }
+
     fn choose_qwen(
         &mut self,
         w: &mut Window,
@@ -103,7 +146,13 @@ impl Shell {
                 )),
             )
             .child(
-                setting(cx, tr("音色"), tr("各段使用同一份内置音色参考。"), true).child(selection(
+                setting(
+                    cx,
+                    tr("音色"),
+                    tr("括号内为音色的原生语言。每次朗读使用同一份音色参考。"),
+                    true,
+                )
+                .child(selection(
                     "qwen-voice",
                     locked,
                     voices(),
@@ -251,6 +300,28 @@ mod tests {
     use gpui_kit::{TestAppContext, size, test::TestWindowExt};
     use voicex_core::settings::AppSettings;
 
+    #[test]
+    #[ignore = "requires both local Qwen3-TTS sizes in VOICEX_QWEN_TTS_TEST_ROOT"]
+    fn installed_qwen_language_survives_save_and_model_change() {
+        let root = std::path::PathBuf::from(std::env::var_os("VOICEX_QWEN_TTS_TEST_ROOT").unwrap());
+        qwen::register(qwen::Models::open(root.clone(), root).unwrap()).unwrap();
+        let mut settings = AppSettings::default();
+        let mut choice = qwen::Selection::from_settings(&settings);
+        choice.language = "zh".into();
+        choice.voice = "Ono_Anna".into();
+        for model in qwen::SIZES {
+            choice.select_model(model);
+            Edit::QwenTts(choice).apply(&mut settings).unwrap();
+            let saved = serde_json::to_vec(&settings).unwrap();
+            settings = serde_json::from_slice(&saved).unwrap();
+            choice = qwen::Selection::from_settings(&settings);
+            assert_eq!(choice.model, model);
+            assert_eq!(choice.language, "zh");
+            assert_eq!(choice.voice, "Ono_Anna");
+            assert!(choice.preview().unwrap().contains("麦克风"));
+        }
+    }
+
     #[gpui_kit::test]
     async fn qwen_drafts_do_not_switch_the_active_engine(cx: &mut TestAppContext) {
         if !qwen::supported() {
@@ -273,9 +344,26 @@ mod tests {
             w.render_frame(cx);
             assert!(w.find("qwen-model").visible() && w.find("qwen-install").visible());
             assert!(w.try_find("read-preview").is_none());
+            assert!(w.try_find("qwen-language").is_none());
+            w.click("read-advanced", cx);
+            w.render_frame(cx);
+            assert!(w.find("qwen-language").visible());
             shell.update(cx, |s, cx| {
+                s.choose_qwen(w, cx, |v| v.language = "ja".into());
                 s.choose_qwen(w, cx, |v| v.select_model(qwen::LARGE))
             });
+            assert_eq!(
+                shell
+                    .read(cx)
+                    .speech_form
+                    .as_ref()
+                    .unwrap()
+                    .qwen
+                    .as_ref()
+                    .unwrap()
+                    .language,
+                "ja"
+            );
             w.click("qwen-manage", cx);
             assert!(matches!(
                 rx.try_recv(),

@@ -546,31 +546,43 @@ pub struct Request {
     jobs: crossbeam_channel::Sender<Job>,
 }
 
+fn output_language(kind: ReadKind, s: &AppSettings) -> Option<String> {
+    use voicex_core::settings::SummaryLanguage;
+    match kind {
+        ReadKind::Read => None,
+        ReadKind::Translate => Some(s.tts_translate_target_language.clone()),
+        ReadKind::Summary => match &s.tts_summary_language {
+            SummaryLanguage::Source => None,
+            SummaryLanguage::Ui => Some(voicex_core::ui_locale::resolve_ui_locale(&s.ui_language)),
+            SummaryLanguage::Fixed(lang) => Some(lang.clone()),
+        },
+    }
+}
+
 fn select_local_voice(
     kind: ReadKind,
     s: &AppSettings,
     choice: &mut tts::neutts::Selection,
 ) -> Result<(), String> {
-    use voicex_core::settings::SummaryLanguage;
-    match kind {
-        ReadKind::Read => Ok(()),
-        ReadKind::Translate => choice.for_target(
-            &s.tts_translate_target_language,
-            translation_voice(s, tts::neutts::PROVIDER),
-        ),
-        ReadKind::Summary => match &s.tts_summary_language {
-            SummaryLanguage::Source => Ok(()),
-            SummaryLanguage::Ui => choice.for_target(
-                &voicex_core::ui_locale::resolve_ui_locale(&s.ui_language),
-                None,
-            ),
-            SummaryLanguage::Fixed(lang) => choice.for_target(lang, None),
-        },
-    }
+    let Some(target) = output_language(kind, s) else {
+        return Ok(());
+    };
+    let selected = if kind == ReadKind::Translate {
+        translation_voice(s, tts::neutts::PROVIDER)
+    } else {
+        None
+    };
+    choice.for_target(&target, selected)
 }
 
 fn plan_for(kind: ReadKind, settings: &mut AppSettings) -> ReadPlan {
-    if kind == ReadKind::Translate && Engine::from_settings(settings) != Some(Engine::NeuTts) {
+    let engine = Engine::from_settings(settings);
+    // Only this read's settings snapshot is passed to the backend.
+    if engine == Some(Engine::QwenMlx) && kind != ReadKind::Read {
+        settings.qwen_tts_language =
+            output_language(kind, settings).unwrap_or_else(|| tts::qwen_mlx::AUTO.into());
+    }
+    if kind == ReadKind::Translate && engine != Some(Engine::NeuTts) {
         tts::voice::apply_translate_voice_override(settings);
     }
     ReadPlan::new(
@@ -686,9 +698,14 @@ impl Request {
                     let request = tts::voice::voice_request(
                         &settings,
                         match engine {
-                            Engine::NeuTts => tts::neutts::Selection::from_settings(&settings).preview().into(),
-                            Engine::QwenMlx => tr("采样频率设为每秒一百次。打开 VoiceX 设置，确认麦克风的名称后，单击保存。").into(),
-                            _ => tr("你好，这是一段语音合成测试。").into()
+                            Engine::NeuTts => tts::neutts::Selection::from_settings(&settings)
+                                .preview()
+                                .into(),
+                            Engine::QwenMlx => tts::qwen_mlx::Selection::from_settings(&settings)
+                                .preview()
+                                .map_err(|e| ReadError::Engine(tts::TtsError::Backend(e)))?
+                                .into(),
+                            _ => tr("你好，这是一段语音合成测试。").into(),
                         },
                     );
                     if self.token.is_cancelled() {
@@ -985,6 +1002,41 @@ impl Lab {
 mod tests {
     use super::*;
     use crate::tts::read_session::{StagedText, test_support::Speech};
+
+    #[test]
+    fn qwen_uses_the_output_language_without_overwriting_the_reading_preference() {
+        use voicex_core::settings::SummaryLanguage;
+        let mut saved = AppSettings {
+            tts_provider_type: tts::qwen_mlx::PROVIDER.into(),
+            tts_translate_target_language: "ja".into(),
+            qwen_tts_language: "de".into(),
+            ui_language: "en-US".into(),
+            ..Default::default()
+        };
+        saved
+            .tts_translate_voice_overrides
+            .insert(tts::qwen_mlx::PROVIDER.into(), "Ono_Anna".into());
+        let language = |kind, saved: &AppSettings| {
+            let mut snapshot = saved.clone();
+            let plan = plan_for(kind, &mut snapshot);
+            let voice = if kind == ReadKind::Translate {
+                "Ono_Anna"
+            } else {
+                "Serena"
+            };
+            assert_eq!(plan.request.voice.as_deref(), Some(voice));
+            tts::qwen_mlx::Selection::from_settings(&snapshot).language
+        };
+        assert_eq!(language(ReadKind::Read, &saved), "de");
+        assert_eq!(language(ReadKind::Translate, &saved), "ja");
+        saved.tts_summary_language = SummaryLanguage::Ui;
+        assert_eq!(language(ReadKind::Summary, &saved), "en-US");
+        saved.tts_summary_language = SummaryLanguage::Fixed("zh-TW".into());
+        assert_eq!(language(ReadKind::Summary, &saved), "zh-TW");
+        saved.tts_summary_language = SummaryLanguage::Source;
+        assert_eq!(language(ReadKind::Summary, &saved), "auto");
+        assert_eq!(saved.qwen_tts_language, "de");
+    }
 
     #[test]
     fn summary_progress_is_local_to_each_reading_and_can_include_the_clipboard() {

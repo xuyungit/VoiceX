@@ -1,0 +1,22 @@
+{
+  "zh": {
+    "language": "Chinese",
+    "natural": ["下面一起来看看今天的主要内容。", "我们先从一个简单的例子开始，了解这个问题。"],
+    "technical": ["以下是本次测量的技术说明。", "请按照操作步骤依次核对各项数据。"]
+  },
+  "en": {
+    "language": "English",
+    "natural": ["Here is a short overview of the topic. ", "We can start with a simple example to see how it works."],
+    "technical": ["These are the instructions for the measurement. ", "Please check each reading in the order shown on the screen."]
+  },
+  "ja": {
+    "language": "Japanese",
+    "natural": ["それでは、今日の内容を見ていきましょう。", "まずは身近な例を使って、この仕組みを説明します。"],
+    "technical": ["今回の測定手順を説明します。", "画面の表示に従って、順番に数値を確認してください。"]
+  },
+  "ko": {
+    "language": "Korean",
+    "natural": ["오늘의 주요 내용을 살펴보겠습니다. ", "먼저 간단한 예를 통해 원리를 알아보겠습니다."],
+    "technical": ["이번 측정 방법을 설명하겠습니다. ", "화면에 표시된 순서대로 각 측정값을 확인해 주세요."]
+  }
+}
