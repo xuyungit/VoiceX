@@ -101,7 +101,16 @@ Windows 不需要额外授权。只有当系统关闭了麦克风权限时才会
 
 ### 2. 选择语音识别引擎
 
-在 **模型与服务** 中添加云服务连接或下载本地模型，再到 **语音识别** 选择[识别引擎](#语音识别引擎)。需要润色或翻译时，在 **模型与服务 → 默认语言模型** 选择模型，再到 **润色与翻译** 开启对应功能。
+在 **模型与服务 → 云服务** 点击「添加连接」，或在 **本地模型** 下载离线模型。然后到 **语音识别** 选择[识别引擎](#语音识别引擎)。云服务列表会显示每个连接支持的功能和当前用途。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/zh/cloud-services-dark.png" />
+    <img src="assets/screenshots/zh/cloud-services.png" alt="模型与服务的云服务列表，显示添加连接按钮、各连接支持的功能和当前用途" width="900" />
+  </picture>
+</p>
+
+需要润色或翻译时，在 **模型与服务 → 默认语言模型** 选择模型，再到 **润色与翻译** 开启对应功能。
 
 ### 3. 开始听写
 
@@ -154,7 +163,16 @@ Windows 不需要额外授权。只有当系统关闭了麦克风权限时才会
 
 概要、翻译和整理的提示词默认收起。展开「概要提示词」可编辑模板，预览包含概要语言要求的实际提示词或恢复默认。`{{DETAIL}}` 会替换为当前档位的要求，删除后可自行规定篇幅。超长文本分段时，模板用于最终讲稿。概要模板只保存在本机。
 
-引擎支持进度回报时，可逐句显示大字幕。关闭字幕或使用 macOS 系统默认声音时，悬浮窗会切换为紧凑的朗读指示器。
+在 **朗读 → 概要朗读** 中可以单独指定模型。下图中，概要朗读使用 Gemini，其他功能仍使用默认语言模型。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/zh/summary-reading-settings-dark.png" />
+    <img src="assets/screenshots/zh/summary-reading-settings.png" alt="概要朗读跟随界面语言，使用标准详略程度和单独设置的 Gemini 模型" width="900" />
+  </picture>
+</p>
+
+在 **朗读 → 声音** 中选择引擎和音色，开启「朗读字幕」。支持进度回报的引擎可以逐句显示大字幕。关闭字幕或使用 macOS 系统默认声音时，悬浮窗会切换为紧凑的朗读指示器。
 
 <p align="center">
   <img src="assets/screenshots/zh/reading-caption.png" alt="朗读中的当前句字幕" width="635" />
@@ -164,16 +182,16 @@ Windows 不需要额外授权。只有当系统关闭了麦克风权限时才会
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/zh/reading-settings-dark.png" />
-    <img src="assets/screenshots/zh/reading-settings.png" alt="VoiceX 朗读设置：热键、语音引擎和音色" width="900" />
+    <img src="assets/screenshots/zh/reading-settings.png" alt="朗读的声音选项卡，显示普通朗读热键、引擎、音色和字幕开关" width="900" />
   </picture>
 </p>
 
-翻译朗读、概要朗读和朗读前整理都可以跟随默认语言模型，也可以各自单独设置。字幕开关在朗读引擎里。翻译朗读还可以指定目标语言和译文音色，选择是否复制译文、保存历史。
+在 **朗读 → 翻译朗读** 选择目标语言和译文音色，设置是否复制译文、保存历史。翻译朗读、概要朗读和朗读前整理都可以跟随默认语言模型，也可以各自单独设置。
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/zh/translate-reading-settings-dark.png" />
-    <img src="assets/screenshots/zh/translate-reading-settings.png" alt="VoiceX 朗读长度、概要详略程度和译文音色" width="900" />
+    <img src="assets/screenshots/zh/translate-reading-settings.png" alt="翻译朗读的目标语言、译文音色、历史记录和跟随默认的翻译模型" width="900" />
   </picture>
 </p>
 
@@ -265,7 +283,7 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/zh/asr-settings-dark.png" />
-    <img src="assets/screenshots/zh/asr-settings.png" alt="VoiceX 语音识别设置：Soniox 示例配置与就地帮助" width="900" />
+    <img src="assets/screenshots/zh/asr-settings.png" alt="语音识别页中的 Soniox 实时模型、热词开关、语言提示和测试识别按钮" width="900" />
   </picture>
 </p>
 
@@ -333,7 +351,14 @@ X-ASR 和 Qwen3-ASR（MLX）边说边出字。transcribe.cpp 和原有的 Qwen3-
 
 跨平台离线识别方案，支持 **Windows（x64，纯 CPU）** 与 **Apple Silicon Mac（Metal 加速）**。VoiceX 安装包自带 `transcribe.cpp` 动态库与 Silero VAD 语音检测模型（Windows 安装包同时随附所需 VC++ 运行库），无需额外配置路径、命令行工具或显卡驱动。
 
-在 **模型与服务 → 本地模型 → 本地模型（transcribe.cpp）** 中选择模型和下载源，下载完成后回到 **语音识别** 选择使用：
+在 **模型与服务 → 本地模型** 选择 **ASR · 本地模型（transcribe.cpp）**，再选择模型和下载源。下载完成后，回到 **语音识别** 选择已安装的模型。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/zh/local-models-dark.png" />
+    <img src="assets/screenshots/zh/local-models.png" alt="本地模型页中 transcribe.cpp 的模型选择、下载源和下载按钮" width="900" />
+  </picture>
+</p>
 
 - **Qwen3-ASR 0.6B（Q4_K_M，推荐）**：约 590 MB，体积更小、速度更快；**Qwen3-ASR 0.6B（Q8_0）**：约 850 MB，量化精度更高。
 - **HF Mirror（国内镜像）和 Hugging Face** 提供完全相同的 GGUF 文件并校验 SHA-256；支持暂停、重启后续传以及暂停后切源续传。
@@ -382,12 +407,10 @@ X-ASR 默认使用现有用户词典，在本机给热词加权。词条可以�
 
 在 **模型与服务 → 云服务** 添加连接。打开 **默认语言模型**，选择连接和模型，按需调整服务档位和推理强度。点击「刷新模型」可获取可用模型。
 
-在「使用情况」中点击功能名，进入对应的 **润色与翻译** 或 **朗读** 设置。选择「单独设置」并保存后，该功能将使用自己的连接、模型和参数。选择「跟随默认」即可恢复。提示词由各个功能单独保存。
-
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/zh/llm-settings-dark.png" />
-    <img src="assets/screenshots/zh/llm-settings.png" alt="VoiceX 大模型设置：提供商、模型刷新、推理强度预览与连通性测试" width="900" />
+    <img src="assets/screenshots/zh/llm-settings.png" alt="默认语言模型的服务提供方、模型名称、服务档位、推理强度和各功能使用情况" width="900" />
   </picture>
 </p>
 
@@ -409,6 +432,15 @@ X-ASR 默认使用现有用户词典，在本机给热词加权。词条可以�
 | Google Gemini | `gemini-3.5-flash-lite` |
 | Anthropic（Claude，也可填写兼容接口） | `claude-haiku-5-5` |
 | 自定义 | 任何 OpenAI 或 Gemini 兼容接口 |
+
+在「使用情况」中点击功能名，进入对应的 **润色与翻译** 或 **朗读** 设置。选择「单独设置」并保存后，该功能将使用自己的连接、模型和参数。选择「跟随默认」即可恢复。提示词由各个功能单独保存。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/zh/polish-settings-dark.png" />
+    <img src="assets/screenshots/zh/polish-settings.png" alt="润色与翻译页，听写润色和听写翻译各有模型选择和提示词" width="900" />
+  </picture>
+</p>
 
 - **纠错** — 结合词典修正识别错误，提示词可自定义（`{{DICTIONARY}}` 占位符插入词典）。
 - **翻译** — 双击热键时把结果翻译成英文。

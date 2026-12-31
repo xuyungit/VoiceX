@@ -101,7 +101,16 @@ Under **General → Overlay**, choose **Classic** or **Enhanced** and optionally
 
 ### 2. Choose a speech recognition engine
 
-Add a connection or download a local model in **Models & Services**, then choose an [engine](#speech-recognition-engines) in **Speech recognition**. For polishing or translation, choose a model in **Models & Services → Default language model** and enable the feature in **Polish & Translate**.
+In **Models & Services**, choose **Cloud services → Add connection** or download an offline model under **Local model**. Then select an [engine](#speech-recognition-engines) in **Speech recognition**. The cloud service list shows what each connection supports and which features use it.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en/cloud-services-dark.png" />
+    <img src="assets/screenshots/en/cloud-services.png" alt="Cloud services with the Add connection button, supported features and current uses for each connection" width="900" />
+  </picture>
+</p>
+
+For polishing or translation, choose a model in **Models & Services → Default language model** and enable the feature in **Polish & Translate**.
 
 ### 3. Start dictating
 
@@ -154,7 +163,16 @@ All three modes prefer the selection. If there is no selection or the app cannot
 
 All three prompt editors start collapsed. Expand **Summary prompt** to edit the template, preview the complete prompt including the language instruction, or restore the default. Keep `{{DETAIL}}` to include the selected level or remove it to control length yourself. For documents split into parts the template governs the final script. Summary templates stay on this device.
 
-Engines that report progress can show a large caption for each sentence. When captions are off or you use the default macOS voice, a compact indicator shows playback.
+In this example, **Reading → Summary** uses Gemini. The other features keep the default language model.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en/summary-reading-settings-dark.png" />
+    <img src="assets/screenshots/en/summary-reading-settings.png" alt="Summary settings with the app language, standard detail and a separate Gemini model" width="900" />
+  </picture>
+</p>
+
+Under **Reading → Voice**, choose a speech engine and voice and turn on **Captions while reading**. Engines that report progress can show a large caption for each sentence. When captions are off or you use the default macOS voice, a compact indicator shows playback.
 
 <p align="center">
   <img src="assets/screenshots/en/reading-caption.png" alt="Current sentence during playback" width="645" />
@@ -164,16 +182,16 @@ Engines that report progress can show a large caption for each sentence. When ca
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en/reading-settings-dark.png" />
-    <img src="assets/screenshots/en/reading-settings.png" alt="VoiceX Reading settings with hotkeys, speech engine, and voice selection" width="900" />
+    <img src="assets/screenshots/en/reading-settings.png" alt="Voice tab with the reading shortcut, speech engine, voice and caption switch" width="900" />
   </picture>
 </p>
 
-Translation, summaries and preprocessing can each use the default language model or their own model. The caption switch is in the speech engine settings. Translation has its own target language, voice, clipboard and history settings.
+Under **Reading → Read translation**, choose the target language and voice, and decide whether to copy the translation or save it in history. Translation, summaries and cleanup can each use the default language model or a separate model.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en/translate-reading-settings-dark.png" />
-    <img src="assets/screenshots/en/translate-reading-settings.png" alt="VoiceX reading limits, summary detail and translation voice" width="900" />
+    <img src="assets/screenshots/en/translate-reading-settings.png" alt="Read translation with target language, voice, history and the default translation model" width="900" />
   </picture>
 </p>
 
@@ -260,12 +278,12 @@ The output defaults to the input filename plus `.mp3` (such as `notes.md.mp3`); 
 
 ## Speech recognition engines
 
-Choose an engine and model and adjust its parameters on the **Speech recognition** page; each parameter has a help icon next to it.
+Choose an engine and model under **Speech recognition**. Use the help icons to check what each setting does.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en/asr-settings-dark.png" />
-    <img src="assets/screenshots/en/asr-settings.png" alt="VoiceX ASR settings with a demo Soniox configuration and inline help" width="900" />
+    <img src="assets/screenshots/en/asr-settings.png" alt="Speech recognition with a Soniox real-time model, hotword switch, language hint and Test recognition button" width="900" />
   </picture>
 </p>
 
@@ -333,7 +351,14 @@ X-ASR and Qwen3-ASR (MLX) stream text as you speak. The transcribe.cpp and qwen-
 
 Cross-platform offline recognition for **Windows (x64, CPU)** and **Apple Silicon Macs (Metal)**. VoiceX bundles the `transcribe.cpp` shared libraries and Silero VAD speech detector (and the required Visual C++ runtime DLLs on Windows); no path, CLI tool, or GPU driver setup is needed.
 
-Choose **Models & Services → Local model → Local ASR (transcribe.cpp)**, pick a model and download source, then download it:
+Under **Models & Services → Local model**, select **ASR · Local ASR (transcribe.cpp)**, then choose a model and download source. After downloading, select the installed model in **Speech recognition**.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en/local-models-dark.png" />
+    <img src="assets/screenshots/en/local-models.png" alt="Local model tab showing the transcribe.cpp model, download source and Download model button" width="900" />
+  </picture>
+</p>
 
 - **Qwen3-ASR 0.6B (Q4_K_M, recommended)**: about 590 MB, smaller and faster; **Qwen3-ASR 0.6B (Q8_0)**: about 850 MB, higher quantization precision.
 - **HF Mirror (China mirror) and Hugging Face** serve identical GGUF files verified with SHA-256. Supports pause/resume across restarts and switching sources after pausing.
@@ -382,12 +407,10 @@ Dictionary hints are off by default. When enabled, previews match the first 30 t
 
 Add a connection in **Models & Services → Cloud services**. Open **Default language model** to choose a connection and model, adjust service tier and reasoning effort, or click **Refresh models** to fetch available models.
 
-Click a feature under **Usage** to open its settings in **Polish & Translate** or **Reading**. Choose **Customize** and save to assign a separate connection, model and parameters. Select **Use default** to follow the default again. Each feature keeps its own prompt.
-
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en/llm-settings-dark.png" />
-    <img src="assets/screenshots/en/llm-settings.png" alt="VoiceX LLM settings with provider configuration, model refresh, reasoning preview, and connection test" width="900" />
+    <img src="assets/screenshots/en/llm-settings.png" alt="Default language model settings with provider, model name, service tier, reasoning effort and usage by feature" width="900" />
   </picture>
 </p>
 
@@ -409,6 +432,15 @@ In **Model name**, type a model ID directly or open the list and type to filter 
 | Google Gemini | `gemini-3.5-flash-lite` |
 | Anthropic (Claude, or any compatible endpoint) | `claude-haiku-5-5` |
 | Custom | Any OpenAI- or Gemini-compatible endpoint |
+
+Click a feature under **Usage** to open its settings in **Polish & Translate** or **Reading**. Choose **Customize** and save to assign a separate connection, model and parameters. Select **Use default** to follow the default again. Each feature keeps its own prompt.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en/polish-settings-dark.png" />
+    <img src="assets/screenshots/en/polish-settings.png" alt="Polish &amp; Translate with separate model and prompt controls for dictation correction and translation" width="900" />
+  </picture>
+</p>
 
 - **Correction** — fixes recognition errors using your dictionary, with customizable prompts (`{{DICTIONARY}}` inserts the word list).
 - **Translation** — double-tap the hotkey to translate the result to English.
