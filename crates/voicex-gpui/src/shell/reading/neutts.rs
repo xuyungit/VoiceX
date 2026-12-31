@@ -1,9 +1,9 @@
 //! Keep incomplete local selections separate from the active reader.
+use super::local::{Source as Files, package_row, remove_button, task};
 use super::*;
-use crate::asr::model_manager::{ModelStatus, Phase};
-use crate::shell::model_status::{active, bytes, message, model_details, progress};
+use crate::asr::model_manager::Phase;
+use crate::shell::model_status::{active, bytes, message, progress};
 use crate::tts::neutts as local;
-use gpui_kit::component::{WindowExt, button::ButtonVariant};
 use std::sync::Arc;
 
 fn language(code: &str) -> &str {
@@ -50,49 +50,7 @@ pub(super) fn translation(body: Div, read: &Preferences, locked: bool, cx: &Cont
     )
 }
 
-fn task(bus: crate::Bus, job: impl Future<Output = Result<(), String>> + Send + 'static) {
-    crate::runtime::spawn(async move {
-        if let Err(e) = job.await
-            && e != "cancelled"
-        {
-            let _ = bus.try_send(Event::NeuTtsChanged(Some(message(&e).to_string())));
-        }
-    });
-}
-
 impl Shell {
-    pub(crate) fn finish_neu_install(
-        &mut self,
-        choice: Arc<local::Selection>,
-        installed: bool,
-        cx: &mut Context<Self>,
-    ) -> Option<Edit> {
-        let form = self.speech_form.as_mut()?;
-        // Ignore completions from a previous editor, even for identical voices.
-        if !form
-            .neu_install
-            .as_ref()
-            .is_some_and(|pending| Arc::ptr_eq(pending, &choice))
-        {
-            return None;
-        }
-        form.neu_install = None;
-        cx.notify();
-        if !installed || form.switch_after_save.is_some() {
-            return None;
-        }
-        let edit = Edit::NeuTts(Arc::unwrap_or_clone(choice));
-        if form.save.saving() {
-            form.switch_after_save = Some(edit);
-            return None;
-        }
-        if !form.save.clean() {
-            return None;
-        }
-        form.neu = None;
-        Some(edit)
-    }
-
     fn choose_neu(
         &mut self,
         w: &mut Window,
@@ -103,7 +61,7 @@ impl Shell {
         let saved = &self.inputs.settings.as_ref().unwrap().read.neutts;
         let mut next = f.neu.clone().unwrap_or_else(|| saved.clone());
         update(&mut next);
-        f.neu_install = None;
+        f.local_install = None;
         if local::models().is_ok_and(|m| next.check(m).is_ok()) {
             self.switch_speech(Edit::NeuTts(next), w, cx);
         } else {
@@ -193,7 +151,7 @@ impl Shell {
             .iter()
             .filter(|m| required.contains(&m.id.as_str()) && !m.installed)
             .collect::<Vec<_>>();
-        let busy = form.neu_install.is_some() || inventory.models.iter().any(active);
+        let busy = form.local_install.is_some() || inventory.models.iter().any(active);
         let ready = missing.is_empty();
         let plugin_missing = missing.iter().any(|m| m.id == local::RUNTIME);
         let pending = form.setup.is_some() || form.neu.is_some();
@@ -214,7 +172,7 @@ impl Shell {
                         task(bus.clone(), async move {
                             crate::runtime::blocking(|| local::models()?.status().map(|_| ()))
                                 .await?;
-                            let _ = bus.try_send(Event::NeuTtsChanged(None));
+                            let _ = bus.try_send(Event::LocalTtsChanged(None));
                             Ok(())
                         });
                     }
@@ -247,13 +205,13 @@ impl Shell {
                         bytes(size)
                     ))
                     .on_click(cx.listener(move |s, _, _, cx| {
-                        let choice = Arc::new(choice.clone());
-                        s.speech_form.as_mut().unwrap().neu_install = Some(choice.clone());
+                        let choice = Arc::new(Edit::NeuTts(choice.clone()));
+                        s.speech_form.as_mut().unwrap().local_install = Some(choice.clone());
                         let ids = ids.clone();
                         let bus = s.bus.clone();
                         task(bus.clone(), async move {
                             let result = local::install(ids, source, restart).await;
-                            let _ = bus.try_send(Event::Inputs(Action::NeuInstallFinished(
+                            let _ = bus.try_send(Event::Inputs(Action::LocalInstallFinished(
                                 choice,
                                 result.is_ok(),
                             )));
@@ -288,7 +246,7 @@ impl Shell {
             )
             .child(controls),
         );
-        if form.neu_install.is_some() {
+        if form.local_install.is_some() {
             body = body.child(hint(cx, tr("下载完成后自动切换到所选声线。")));
         }
         if !ready || form.neu_manage {
@@ -328,7 +286,22 @@ impl Shell {
                 || (!ready && required.contains(&id))
                 || m.phase == Phase::Error
             {
-                let row = package_row(m, id, source, locked || busy, reading, form.neu_manage, cx);
+                let name = match id {
+                    local::RUNTIME => tr("推理引擎"),
+                    local::BASE => tr("基础模型"),
+                    local::DICTIONARY => tr("日语词典"),
+                    _ => language(id),
+                };
+                let row = package_row(
+                    m,
+                    id,
+                    name,
+                    Files::Neu(source),
+                    locked || busy,
+                    reading,
+                    form.neu_manage,
+                    cx,
+                );
                 body = body.child(row);
                 if active(m) {
                     body = body.child(progress(m, cx))
@@ -345,6 +318,7 @@ impl Shell {
                 inputs::row_base(cx, true)
                     .child(hint(cx, format!("NeuTTS · {}", bytes(total))))
                     .child(remove_button(
+                        Files::Neu(source),
                         Button::new("neu-uninstall").small(),
                         None,
                         prompt,
@@ -355,125 +329,6 @@ impl Shell {
         }
         body
     }
-}
-
-fn remove_button(
-    button: Button,
-    id: Option<&'static str>,
-    prompt: String,
-    locked: bool,
-    cx: &Context<Shell>,
-) -> Button {
-    let label = if id.is_some() {
-        tr("删除")
-    } else {
-        tr("卸载插件")
-    };
-    button
-        .label(label)
-        .disabled(locked)
-        .on_click(cx.listener(move |s, _, w, cx| {
-            let bus = s.bus.clone();
-            let prompt = prompt.clone();
-            w.open_alert_dialog(cx, move |d, _, _| {
-                let bus = bus.clone();
-                d.entrance(gpui_kit::component::dialog::DialogEntrance::None)
-                    .confirm()
-                    .title(if id.is_some() {
-                        tr("删除模型")
-                    } else {
-                        label
-                    })
-                    .description(prompt.clone())
-                    .ok_variant(ButtonVariant::Danger)
-                    .ok_text(label)
-                    .cancel_text(tr("取消"))
-                    .on_ok(move |_, _, _| {
-                        task(
-                            bus.clone(),
-                            crate::runtime::blocking(move || local::remove(local::models()?, id)),
-                        );
-                        true
-                    })
-            });
-        }))
-}
-
-fn package_row(
-    m: &ModelStatus,
-    id: &'static str,
-    source: local::Source,
-    locked: bool,
-    protect: bool,
-    manage: bool,
-    cx: &Context<Shell>,
-) -> Div {
-    let name = match id {
-        local::RUNTIME => tr("推理引擎"),
-        local::BASE => tr("基础模型"),
-        local::DICTIONARY => tr("日语词典"),
-        _ => language(id),
-    };
-    let row = inputs::row_base(cx, true).child(
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .child(format!("{name} · {}", m.label))
-            .child(model_details(m, false, cx)),
-    );
-    let btn = |prefix: &str| {
-        Button::new(gpui_kit::SharedString::from(format!("neu-{prefix}-{id}"))).small()
-    };
-    if active(m) {
-        return row.child(
-            btn("pause")
-                .label(tr("暂停"))
-                .disabled(m.phase == Phase::Pausing)
-                .on_click(cx.listener(move |s, _, _, _| {
-                    task(
-                        s.bus.clone(),
-                        async move { local::models()?.pause(id).await },
-                    )
-                })),
-        );
-    }
-    if !manage {
-        return row;
-    }
-    let mut actions = line();
-    if !m.installed {
-        let restart = m.error.as_deref() == Some("staged_model_corrupt");
-        let label = if restart {
-            tr("重新下载")
-        } else if m.downloaded_bytes > 0 {
-            tr("继续下载")
-        } else {
-            tr("下载")
-        };
-        actions = actions.child(
-            btn("get")
-                .label(label)
-                .disabled(locked)
-                .on_click(cx.listener(move |s, _, _, _| {
-                    task(s.bus.clone(), local::install(vec![id], source, restart))
-                })),
-        );
-    }
-    if id != local::RUNTIME && (m.installed || m.disk_bytes > 0) {
-        if protect {
-            actions = actions.child(hint(cx, tr("当前使用")));
-        } else {
-            let prompt = tr_format!(
-                "删除 {} 及其缓存和未完成下载，释放约 {}？删除后可重新下载。",
-                "Delete {} and its cache and partial downloads to free about {}? You can download it again.",
-                name,
-                bytes(m.disk_bytes)
-            );
-            actions = actions.child(remove_button(btn("remove"), Some(id), prompt, locked, cx));
-        }
-    }
-    row.child(actions)
 }
 
 #[cfg(all(test, feature = "settings-ui-tests"))]
@@ -520,17 +375,20 @@ mod tests {
             );
             shell.update(cx, |s, cx| {
                 let selection = s.speech_form.as_ref().unwrap().neu.clone().unwrap();
-                let download = Arc::new(selection.clone());
+                let download = Arc::new(Edit::NeuTts(selection.clone()));
                 // Preloading a language or finishing an interrupted install cannot switch.
-                assert!(s.finish_neu_install(download.clone(), true, cx).is_none());
-                s.speech_form.as_mut().unwrap().neu_install = Some(download.clone());
-                assert!(s.finish_neu_install(download.clone(), false, cx).is_none());
+                assert!(s.finish_local_install(download.clone(), true, cx).is_none());
+                s.speech_form.as_mut().unwrap().local_install = Some(download.clone());
+                assert!(
+                    s.finish_local_install(download.clone(), false, cx)
+                        .is_none()
+                );
                 // Only the current download may apply, even after leaving the page.
-                let current = Arc::new(selection.clone());
-                s.speech_form.as_mut().unwrap().neu_install = Some(current.clone());
+                let current = Arc::new(Edit::NeuTts(selection.clone()));
+                s.speech_form.as_mut().unwrap().local_install = Some(current.clone());
                 s.leave_form(Page::Reading);
-                assert!(s.finish_neu_install(download, true, cx).is_none());
-                assert!(matches!(s.finish_neu_install(current, true, cx),
+                assert!(s.finish_local_install(download, true, cx).is_none());
+                assert!(matches!(s.finish_local_install(current, true, cx),
                     Some(Edit::NeuTts(saved)) if saved == selection));
             });
         })

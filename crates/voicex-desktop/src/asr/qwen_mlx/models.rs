@@ -2,11 +2,11 @@
 //! revision-pinned Hugging Face repositories. Only metadata ships with VoiceX.
 use super::MODEL;
 use crate::asr::{
-    model_download::{self, extract_files, verify_files},
+    model_download::{self, verify_files},
     model_manager::{Catalog, Engine, LocalModel, ModelFile, ModelInfo, ModelManager},
 };
 use serde::Deserialize;
-use std::{collections::HashMap, fs, io, path::Path, sync::OnceLock};
+use std::{collections::HashMap, io, path::Path, sync::OnceLock};
 use tokio_util::sync::CancellationToken;
 
 pub const ID: &str = "qwen3-asr-0.6b-mlx-4bit";
@@ -73,25 +73,6 @@ pub struct Spec {
 impl Spec {
     pub(super) fn verify_runtime(&self, dir: &Path, cancel: &CancellationToken) -> io::Result<()> {
         verify_files(&self.files[..self.runtime_count], dir, cancel)
-    }
-
-    fn unpack(&self, stage: &Path, cancel: &CancellationToken) -> io::Result<()> {
-        let archive = stage.join(&self.downloads[0].name);
-        let input = flate2::read::GzDecoder::new(io::BufReader::new(fs::File::open(&archive)?));
-        let mut pending: Vec<_> = self.files[..self.runtime_count].iter().collect();
-        extract_files(input, stage, &mut pending, cancel)?;
-        if !pending.is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Incomplete MLX runtime",
-            ));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(stage.join(WORKER), fs::Permissions::from_mode(0o700))?;
-        }
-        fs::remove_file(archive)
     }
 }
 
@@ -172,10 +153,13 @@ impl LocalModel for Spec {
         self.urls[&file.name].clone()
     }
     fn prepare_install(&self, stage: &Path, cancel: &CancellationToken) -> Result<(), String> {
-        self.unpack(stage, cancel).map_err(|e| match e.kind() {
-            io::ErrorKind::InvalidData => model_download::corrupt(e),
-            _ => e.to_string(),
-        })
+        model_download::unpack_runtime(
+            stage,
+            &self.downloads[0],
+            &self.files[..self.runtime_count],
+            WORKER,
+            cancel,
+        )
     }
 }
 

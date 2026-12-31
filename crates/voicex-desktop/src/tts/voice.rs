@@ -72,6 +72,7 @@ macro_rules! selected_voice {
             PROVIDER_DEEPSEEK => $($borrow)+ $s.deepseek_tts_voice,
             PROVIDER_AZURE => $($borrow)+ $s.azure_tts_voice,
             PROVIDER_EDGE => $($borrow)+ $s.edge_tts_voice,
+            super::qwen_mlx::PROVIDER => $($borrow)+ $s.qwen_tts_voice,
             super::neutts::PROVIDER => $($borrow)+ $s.neutts_voice,
             _ => $($borrow)+ $s.system_tts_voice_id,
         }
@@ -124,6 +125,11 @@ pub fn voice_request(settings: &AppSettings, text: String) -> TtsRequest {
         PROVIDER_AZURE => (
             Some(settings.azure_tts_rate),
             Some(settings.azure_tts_volume),
+            None,
+        ),
+        super::qwen_mlx::PROVIDER => (
+            Some(settings.qwen_tts_speed_percent as f32 / 200.),
+            Some(settings.qwen_tts_volume),
             None,
         ),
         super::neutts::PROVIDER => (None, Some(settings.neutts_volume), None),

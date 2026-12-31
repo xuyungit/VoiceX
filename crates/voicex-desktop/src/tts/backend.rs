@@ -520,7 +520,38 @@ pub fn split_for_backend(text: &str, limit: usize) -> Vec<String> {
     pieces
 }
 
-/// Both fixed-size requests and NeuTTS's duration budget use the same
+fn local_speech_pieces(text: &str, max_chars: Option<usize>) -> Vec<String> {
+    // Bound each synthesis request by estimated speaking time. Digits
+    // can expand into several words. Keep paragraph breaks for captions.
+    let limit = max_chars.filter(|&n| n > 0).unwrap_or(usize::MAX);
+    let mut lines = Vec::new();
+    for paragraph in text.split_inclusive('\n') {
+        let chars: Vec<_> = paragraph.chars().collect();
+        let mut start = 0;
+        while start < chars.len() {
+            let mut cost = 0;
+            let mut end = chars.len();
+            for (i, c) in chars[start..].iter().enumerate() {
+                cost += if c.is_numeric() {
+                    5
+                } else if c.is_ascii() {
+                    1
+                } else {
+                    2
+                };
+                if cost > 120 || i == limit {
+                    end = start + speech_boundary(&chars, start, i, true);
+                    break;
+                }
+            }
+            lines.push(chars[start..end].iter().collect());
+            start = end;
+        }
+    }
+    lines
+}
+
+/// Both fixed-size requests and local synthesis use the same
 /// sentence and clause boundaries, including the rules for inline numbers.
 fn speech_boundary(chars: &[char], start: usize, limit: usize, prefer_word: bool) -> usize {
     /// How far back to look for a boundary. Everything here counts

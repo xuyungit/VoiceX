@@ -1,4 +1,6 @@
+mod local;
 mod neutts;
+mod qwen;
 use super::inputs::{group, hint, line, panel, section, setting};
 use super::*;
 use crate::i18n::tr;
@@ -58,7 +60,9 @@ pub(crate) struct Form {
     voice_key: String,
     setup: Option<Engine>,
     neu: Option<crate::tts::neutts::Selection>,
-    pub(super) neu_install: Option<std::sync::Arc<crate::tts::neutts::Selection>>,
+    qwen: Option<crate::tts::qwen_mlx::Selection>,
+    qwen_manage: bool,
+    pub(super) local_install: Option<std::sync::Arc<Edit>>,
     neu_manage: bool,
     neu_source: Option<crate::tts::neutts::Source>,
     pub(super) switch_after_save: Option<Edit>,
@@ -161,7 +165,9 @@ impl Form {
             voice_key: read.voice_key.clone(),
             setup,
             neu: None,
-            neu_install: None,
+            qwen: None,
+            qwen_manage: false,
+            local_install: None,
             neu_manage: false,
             neu_source: None,
             switch_after_save: None,
@@ -188,7 +194,7 @@ impl Form {
     }
     pub(super) fn saved(&mut self, read: &Preferences, w: &mut Window, cx: &mut Context<Shell>) {
         // Saving shared prompts does not activate an unfinished local install.
-        if self.setup.is_some_and(|engine| engine != Engine::NeuTts) {
+        if self.setup.is_some_and(|engine| !engine.local_model()) {
             let switch = self.switch_after_save.take();
             *self = Self::new(read, w, cx);
             self.switch_after_save = switch;
@@ -204,7 +210,7 @@ impl Form {
             .chain(self.custom.iter().flatten())
     }
     pub(super) fn incomplete(&self, cx: &App) -> bool {
-        self.setup.is_some_and(|e| e != Engine::NeuTts)
+        self.setup.is_some_and(|e| !e.local_model())
             && (!self.key.filled(cx)
                 || self
                     .region
@@ -214,7 +220,7 @@ impl Form {
     pub(super) fn change(&self, cx: &App) -> crate::reading::SpeechFields {
         let value = |i: &Entity<InputState>| i.read(cx).value().trim().to_owned();
         crate::reading::SpeechFields {
-            setup: self.setup.filter(|e| *e != Engine::NeuTts),
+            setup: self.setup.filter(|e| !e.local_model()),
             prompts: Prompts {
                 summary: self.prompts.summary.read(cx).value().to_string(),
                 translate: self.prompts.translate.read(cx).value().to_string(),
@@ -366,7 +372,7 @@ impl Shell {
             let read = &s.inputs.settings.as_ref().unwrap().read;
             let form = s.speech_form.as_mut().unwrap();
             // A newer choice supersedes a still-running download.
-            form.neu_install = None;
+            form.local_install = None;
             if let Edit::Provider(engine) = edit {
                 if Some(engine) == read.engine {
                     *form = Form::new(read, w, cx);
@@ -377,7 +383,11 @@ impl Shell {
                     return;
                 }
             }
-            if !form.save.clean() || form.setup.is_some() || form.neu.is_some() {
+            if !form.save.clean()
+                || form.setup.is_some()
+                || form.neu.is_some()
+                || form.qwen.is_some()
+            {
                 *form = Form::new(read, w, cx);
             }
             let _ = s.bus.try_send(Event::Inputs(Action::Save(edit.clone())));
@@ -703,6 +713,7 @@ impl Shell {
             .child(group(tr("选中朗读"), shortcuts));
         let choices = Engine::ALL
             .iter()
+            .filter(|e| e.available())
             .map(|&engine| (engine.label().to_owned(), Some(engine)));
         let form = self.speech_form.as_ref().unwrap();
         let selected = form.setup.or(read.engine);
@@ -723,13 +734,13 @@ impl Shell {
             setting(
                 cx,
                 tr("朗读引擎"),
-                tr("系统语音在本地播放。在线引擎会将朗读文本发送给对应的服务商。"),
+                tr("本地引擎在设备上合成语音。在线引擎会将朗读文本发送给对应的服务商。"),
                 false,
             )
             .child(engines),
         );
         if let Some(engine) = selected
-            && engine != Engine::NeuTts
+            && !engine.local_model()
             && !read.configured(engine)
             && !form.save.saving()
         {
@@ -802,10 +813,15 @@ impl Shell {
         }
         if selected == Some(Engine::NeuTts) {
             body = self.neutts_controls(body, read, locked, cx);
+        } else if selected == Some(Engine::QwenMlx) {
+            body = self.qwen_controls(body, read, locked, cx);
         }
         // Pickers and preview operate on the persisted voice catalogue only.
-        if let Some(engine) = read.engine.filter(|_| form.setup.is_none()) {
-            if engine != Engine::NeuTts {
+        if let Some(engine) = read
+            .engine
+            .filter(|e| form.setup.is_none() && e.available() && form.qwen.is_none())
+        {
+            if !engine.local_model() {
                 let edge = engine == Engine::Edge;
                 let account_voices =
                     engine == Engine::Aliyun && aliyun::supports_custom_voices(&read.aliyun);
@@ -887,9 +903,13 @@ impl Shell {
                     "rate",
                     tr("语速"),
                     format!("{:.2}×", rate * 2.),
-                    10..=40,
+                    if engine == Engine::QwenMlx {
+                        16..=30
+                    } else {
+                        10..=40
+                    },
                     (rate * 40.).round() as i32,
-                    20,
+                    if engine == Engine::QwenMlx { 24 } else { 20 },
                     |i| Edit::Rate(engine, i as f32 / 40.),
                     locked,
                     cx,
@@ -963,7 +983,7 @@ impl Shell {
                     })
                     .disabled(
                         locked
-                            || (engine == Engine::NeuTts
+                            || (engine.local_model()
                                 && (form.neu.is_some() || !read.configured(engine))),
                     )
                 }),
@@ -1183,6 +1203,9 @@ impl Shell {
                 )),
             )
             .when(form.setup.is_none(), |d| {
+                if read.engine == Some(Engine::QwenMlx) {
+                    return qwen::translation(d, read, locked, cx);
+                }
                 if read.engine == Some(Engine::NeuTts) {
                     return neutts::translation(d, read, locked, cx);
                 }

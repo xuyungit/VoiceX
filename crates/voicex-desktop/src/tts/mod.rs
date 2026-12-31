@@ -27,6 +27,7 @@ pub mod mac_system;
 pub mod mimo;
 pub mod neutts;
 pub mod playback;
+pub mod qwen_mlx;
 pub mod summary;
 pub mod voice;
 pub mod volcengine;

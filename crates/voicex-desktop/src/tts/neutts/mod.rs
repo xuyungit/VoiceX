@@ -190,7 +190,7 @@ fn render(
     let mut any = false;
     let dual = engine.selection.dual_active();
     let chinese = dual && engine.selection.language()? == "zh";
-    for line in lines(text) {
+    for line in super::local_speech_pieces(text, None) {
         let mut caption = Some(line.trim());
         let spoken = if chinese {
             segments::chinese_labels(&line)
@@ -219,36 +219,6 @@ fn render(
     Ok(())
 }
 
-fn lines(text: &str) -> Vec<String> {
-    // Keep an individual request below the 30s cap. Digits can expand
-    // into several spoken words. Never split by byte length.
-    let mut lines = Vec::new();
-    for paragraph in text.split_inclusive('\n') {
-        let chars: Vec<_> = paragraph.chars().collect();
-        let mut start = 0;
-        while start < chars.len() {
-            let mut cost = 0;
-            let mut end = chars.len();
-            for (i, c) in chars[start..].iter().enumerate() {
-                cost += if c.is_numeric() {
-                    5
-                } else if c.is_ascii() {
-                    1
-                } else {
-                    2
-                };
-                if cost > 120 {
-                    end = start + super::speech_boundary(&chars, start, i, true);
-                    break;
-                }
-            }
-            lines.push(chars[start..end].iter().collect());
-            start = end;
-        }
-    }
-    lines
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,7 +230,7 @@ mod tests {
             "see read_me.rs at 10:30 ".repeat(15),
             "1234567890".repeat(8)
         );
-        let parts = lines(&text);
+        let parts = crate::tts::local_speech_pieces(&text, None);
         assert_eq!(parts.concat(), text);
         assert_eq!(parts[0], "请看 VoiceX 1.13 版本。");
         assert!(

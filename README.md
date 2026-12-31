@@ -189,6 +189,9 @@ Windows 不需要额外授权。只有当系统关闭了麦克风权限时才会
 **朗读引擎：**
 
 - **系统语音**（仅 macOS）：离线、免配置，默认使用「系统设置 → 辅助功能 → 朗读内容」中的声音。
+- **Qwen3-TTS（本地 MLX）** 适用于 macOS 15 及以上的 Apple Silicon Mac。在「设置 → 朗读」选择 0.6B 或 1.7B，点「下载并使用」。两档共用[推理引擎和内置音色](https://github.com/xuyungit/VoiceX/releases/tag/mlx-tts-runtime-0.1.0)及语音解码器，模型权重按需从 Hugging Face 下载。首次下载约 2.54 GB 或 4.57 GB。文件就绪后可离线合成语音。
+  - 可选 Serena、Vivian、Uncle_Fu，默认用「技术说明」和 1.2 倍速。两档均可切换「自然朗读」，调速范围为 0.8～1.5 倍。1.7B 还可选「自定义」并输入朗读指令。
+  - 「管理文件」可单独下载或删除各档模型。若要保留另一档，请保留共享的推理引擎和语音解码器。
 - **Microsoft Edge 在线朗读**：无需账号和密钥，Windows 上的默认引擎。
 - **火山引擎豆包 Seed-TTS**（默认 3.0，可选 2.0。API Key 所在项目需开通所选模型，两代分别保存音色）、**阿里云百炼**（Qwen-Audio、Qwen3-TTS 方言音色、CosyVoice）、**小米 MiMo**、**DeepSeek**、**Microsoft Azure Speech**。
 
@@ -227,7 +230,7 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts edge --no-llm
 cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save-text notes.en.txt -o notes.en.mp3
 ```
 
-默认输出为输入文件名加 `.mp3`（如 `notes.md.mp3`），完整选项见 `--help`。桌面端选择系统语音时，导出改用 Edge；DeepSeek 暂不支持 MP3 导出，请使用 `--tts` 选择其他引擎。合成全部成功后才替换目标文件，失败时保留原文件。
+默认输出为输入文件名加 `.mp3`（如 `notes.md.mp3`），完整选项见 `--help`。桌面端选择系统语音时，导出改用 Edge；DeepSeek、NeuTTS 和本地 Qwen3-TTS 暂不支持 MP3 导出，请使用 `--tts` 选择其他引擎。合成全部成功后才替换目标文件，失败时保留原文件。
 
 ### 数据去向
 

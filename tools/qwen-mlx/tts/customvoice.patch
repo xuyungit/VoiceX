@@ -1,0 +1,117 @@
+--- qwen3_tts_model.cpp
++++ qwen3_tts_model.cpp
+@@ -110,7 +110,7 @@
+           omni_common::LoadSafetensors(model_directory), config,
+           kQuantizationGroupSize, LayerBits)),
+       tokenizer_(model_directory),
+-      speech_decoder_(model_directory / "speech_tokenizer"),
++      speech_decoder_(model_directory.parent_path() / "speech_tokenizer"),
+       // Note (Jiaxin Deng): the talker's multimodal rotary positions are all
+       // the text position for speech, which is plain rotary embedding.
+       talker_(checkpoint_, kTalkerPrefix,
+@@ -128,9 +128,12 @@
+   const nlohmann::json &talker = config.at("talker_config");
+   const nlohmann::json &code_predictor = talker.at("code_predictor_config");
+   if (code_predictor.at("hidden_size") != talker.at("hidden_size")) {
+-    throw std::runtime_error("the code predictor must share the talker's "
+-                             "hidden size");
+-  } else {
++    const int input_size = talker.at("hidden_size").get<int>();
++    const int output_size = code_predictor.at("hidden_size").get<int>();
++    checkpoint_.RequireShape("talker.code_predictor.small_to_mtp_projection.weight",
++                             {output_size, input_size});
++    checkpoint_.RequireShape("talker.code_predictor.small_to_mtp_projection.bias",
++                             {output_size});
+   }
+   talker_norm_eps_ = talker.at("rms_norm_eps").get<float>();
+   code_predictor_norm_eps_ = code_predictor.at("rms_norm_eps").get<float>();
+@@ -277,6 +280,8 @@
+       checkpoint_.Weight("talker.code_predictor.lm_head.0.weight").shape(0);
+   const mx::array noise = mx::random::gumbel(
+       {codebook_count_ - 1, vocabulary_size}, mx::float32, keys.next());
++  const bool project = checkpoint_.Has(
++      "talker.code_predictor.small_to_mtp_projection.weight");
+   std::vector<mx::array> codes = {first_code};
+   mx::array input = mx::concatenate(
+       {hidden, checkpoint_.Embed(first_code, std::string(kTalkerPrefix) +
+@@ -288,6 +293,9 @@
+           codes.back(), std::string(kCodePredictorPrefix) +
+                             ".codec_embedding." + std::to_string(codebook - 2));
+     } else {
++    }
++    if (project) {
++      input = checkpoint_.Linear(input, "talker.code_predictor.small_to_mtp_projection");
+     }
+     const mx::array normed = checkpoint_.RmsNorm(
+         code_predictor_.Forward(input, caches),
+@@ -379,6 +387,22 @@
+     embeddings =
+         mx::concatenate({EmbedText(prompt.instruction_ids), embeddings}, 1);
+   } else {
++  }
++  // Prime the talker with the same precomputed voice for every new piece.
++  const auto &flat = prompt.reference;
++  if (!flat.empty()) {
++    const int frames = static_cast<int>(flat.size() / codebook_count_);
++    // As in EmbedFrame, sum all 16 codebooks, vectorized across time.
++    const mx::array codes(flat.begin(), {frames, codebook_count_}, mx::int32);
++    auto column = [&](int i) {
++      return mx::reshape(mx::slice(codes,{0,i},{frames,i+1}),{1,frames});
++    };
++    mx::array audio = checkpoint_.Embed(column(0), std::string(kTalkerPrefix) + ".codec_embedding");
++    for (int j = 1; j < codebook_count_; ++j) {
++      audio = mx::add(audio,checkpoint_.Embed(column(j),
++          std::string(kCodePredictorPrefix) + ".codec_embedding." + std::to_string(j-1)));
++    }
++    embeddings = mx::concatenate({embeddings,mx::add(tts_pad,audio)},1);
+   }
+   const int trailing_length = prompt.text_up_front ? 0 : trailing.shape(1);
+   mx::random::KeySequence keys(sampling.seed.value_or(std::random_device()()));
+--- qwen3_tts_model.h
++++ qwen3_tts_model.h
+@@ -44,6 +44,7 @@
+ // the instructions, if any, the preset speaker's codec id, and the
+ // language's codec id, if any.
+ struct SpeechPrompt {
++  std::vector<int32_t> reference;
+   std::vector<int> text_ids;
+   std::vector<int> instruction_ids;
+   int speaker_id = 0;
+--- qwen3_tts_codec.h
++++ qwen3_tts_codec.h
+@@ -72,6 +72,8 @@
+   SpeechStream(const SpeechDecoder &decoder, bool streamed,
+                int first_chunk_frames = 5);
+
++  std::vector<int32_t> reference;
++
+   // Adds one frame's codes [codebooks]; returns the samples a completed
+   // chunk adds, empty until one does.
+   std::vector<float> Push(const mlx::core::array &frame_codes);
+--- qwen3_tts_codec.cpp
++++ qwen3_tts_codec.cpp
+@@ -370,11 +370,21 @@
+   const int start_frame = emitted_frames_ - context_frames;
+   const std::vector<mx::array> window(frames_.begin() + start_frame,
+                                       frames_.begin() + end_frame);
++  // Supply only the missing left context. Never emit the reference itself.
++  mx::array codes = mx::stack(window, 0);
++  const int books = codes.shape(1);
++  const int preceding = std::min(kLeftContextFrames - context_frames,
++                                 static_cast<int>(reference.size()) / books);
++  if (preceding > 0) {
++    auto start = reference.end() - preceding * books;
++    codes = mx::concatenate(
++        {mx::array(start, {preceding, books}, mx::int32), codes}, 0);
++  }
+   const int samples_per_frame = decoder_.samples_per_frame();
+   const mx::array audio =
+-      mx::slice(decoder_.Decode(mx::stack(window, 0)),
+-                {context_frames * samples_per_frame},
+-                {(end_frame - start_frame) * samples_per_frame});
++      mx::slice(decoder_.Decode(codes),
++                {(context_frames + preceding) * samples_per_frame},
++                {(end_frame - start_frame + preceding) * samples_per_frame});
+   mx::eval(audio);
+   emitted_frames_ = end_frame;
+   std::vector<float> samples(audio.data<float>(),

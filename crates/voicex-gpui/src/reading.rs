@@ -47,6 +47,7 @@ pub enum Engine {
     #[cfg(target_os = "macos")]
     System,
     NeuTts,
+    QwenMlx,
     Edge,
     Volcengine,
     Aliyun,
@@ -65,6 +66,7 @@ impl Engine {
         #[cfg(target_os = "macos")]
         Self::System,
         Self::NeuTts,
+        Self::QwenMlx,
         Self::Volcengine,
         Self::Aliyun,
         Self::Mimo,
@@ -72,10 +74,17 @@ impl Engine {
         Self::Azure,
         Self::Edge,
     ];
+    pub fn local_model(self) -> bool {
+        matches!(self, Self::NeuTts | Self::QwenMlx)
+    }
+    pub fn available(self) -> bool {
+        self != Self::QwenMlx || tts::qwen_mlx::supported()
+    }
     pub fn label(self) -> &'static str {
         match self {
             #[cfg(target_os = "macos")]
             Self::System => tr("系统语音"),
+            Self::QwenMlx => tr("Qwen3-TTS（本地 MLX）"),
             Self::NeuTts => tr("NeuTTS Mini 1（本地）"),
             Self::Edge => tr("Edge 在线"),
             Self::Volcengine => tr("火山引擎"),
@@ -101,6 +110,7 @@ impl Engine {
         match self {
             #[cfg(target_os = "macos")]
             Self::System => "system",
+            Self::QwenMlx => tts::qwen_mlx::PROVIDER,
             Self::NeuTts => tts::neutts::PROVIDER,
             Self::Edge => PROVIDER_EDGE,
             Self::Volcengine => tts::voice::PROVIDER_VOLCENGINE,
@@ -116,6 +126,7 @@ impl Engine {
             Self::System if _default_voice => Arc::new(tts::mac_say::MacSayBackend::new()),
             #[cfg(target_os = "macos")]
             Self::System => Arc::new(tts::mac_system::MacSystemBackend::new(MainThread)),
+            Self::QwenMlx => Arc::new(tts::qwen_mlx::Backend::new(s)),
             Self::NeuTts => Arc::new(tts::neutts::Backend::new(
                 tts::neutts::Selection::from_settings(s),
             )),
@@ -208,6 +219,14 @@ impl SpeechFields {
         s.tts_preprocess_prompt_template = self.prompts.preprocess;
         let key = match Engine::from_settings(s) {
             Some(Engine::Edge | Engine::NeuTts) => return Ok(()),
+            Some(Engine::QwenMlx) => {
+                if s.qwen_tts_style == tts::qwen_mlx::CUSTOM
+                    && let Some(text) = self.instruction
+                {
+                    s.qwen_tts_instruction = text;
+                }
+                return Ok(());
+            }
             #[cfg(target_os = "macos")]
             Some(Engine::System) => return Ok(()),
             Some(Engine::Volcengine) => {
@@ -277,6 +296,7 @@ pub struct Preferences {
     pub summary_unassigned: bool,
     summary: Option<Binding>,
     pub engine: Option<Engine>,
+    pub qwen: tts::qwen_mlx::Selection,
     pub neutts: tts::neutts::Selection,
     pub catalog_scope: Option<tts::catalog::Scope>,
     pub voice_key: String,
@@ -311,6 +331,7 @@ impl Preferences {
     pub fn configured(&self, engine: Engine) -> bool {
         match engine {
             Engine::Edge => true,
+            Engine::QwenMlx => self.qwen.check().is_ok(),
             Engine::NeuTts => tts::neutts::models().is_ok_and(|m| self.neutts.check(m).is_ok()),
             #[cfg(target_os = "macos")]
             Engine::System => true,
@@ -357,6 +378,7 @@ impl Preferences {
             summary_unassigned: s.tts_summary_hotkey_config.is_none(),
             summary,
             engine,
+            qwen: tts::qwen_mlx::Selection::from_settings(s),
             neutts: tts::neutts::Selection::from_settings(s),
             catalog_scope: tts::catalog::Query::from_settings(s).map(|q| q.scope()),
             region: s.azure_tts_region.clone(),
@@ -364,6 +386,8 @@ impl Preferences {
             aliyun: s.aliyun_tts_model.clone(),
             pitch: s.volc_tts_pitch_v3,
             instruction: match engine {
+                // Changing a style does not rebuild the provider form.
+                Some(Engine::QwenMlx) => Some(s.qwen_tts_instruction.clone()),
                 Some(Engine::Mimo) => Some(s.mimo_tts_instruction.clone()),
                 Some(Engine::Volcengine)
                     if s.volc_tts_model == voicex_core::settings::SeedTtsModel::V3 =>
@@ -627,6 +651,19 @@ impl Request {
                     }
                     settings.neutts_voice = choice.main;
                 }
+                if Engine::from_settings(&settings) == Some(Engine::QwenMlx)
+                    && tts::qwen_mlx::Selection::from_settings(&settings)
+                        .check()
+                        .is_err()
+                {
+                    let message = if tts::qwen_mlx::supported() {
+                        tr("请先在朗读设置中下载 Qwen3-TTS 引擎和所选模型。")
+                    } else {
+                        tr("MLX 需要 Apple Silicon 芯片和 macOS 15 或更高版本。")
+                    };
+                    let _ = bus.try_send(Event::Failed(id, message.into()));
+                    return Ok(None);
+                }
                 let plan = plan_for(kind, &mut settings);
                 let engine = Engine::from_settings(&settings).ok_or_else(|| {
                     ReadError::Engine(tts::TtsError::Backend("unsupported provider".into()))
@@ -637,12 +674,10 @@ impl Request {
                 let Some(target) = self.target else {
                     let request = tts::voice::voice_request(
                         &settings,
-                        if engine == Engine::NeuTts {
-                            tts::neutts::Selection::from_settings(&settings)
-                                .preview()
-                                .into()
-                        } else {
-                            tr("你好，这是一段语音合成测试。").into()
+                        match engine {
+                            Engine::NeuTts => tts::neutts::Selection::from_settings(&settings).preview().into(),
+                            Engine::QwenMlx => tr("采样频率设为每秒一百次。打开 VoiceX 设置，确认麦克风的名称后，单击保存。").into(),
+                            _ => tr("你好，这是一段语音合成测试。").into()
                         },
                     );
                     if self.token.is_cancelled() {

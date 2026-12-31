@@ -189,6 +189,9 @@ Translation, summaries and tidying share the reading LLM. The caption switch is 
 **Speech engines:**
 
 - **System voice** (macOS only): offline with no setup; by default the voice from System Settings → Accessibility → Spoken Content.
+- **Qwen3-TTS (local MLX)** runs on Apple silicon with macOS 15 or later. In **Settings → Reading**, select 0.6B or 1.7B and click **Download and use**. Both sizes share the [runtime and preset voices](https://github.com/xuyungit/VoiceX/releases/tag/mlx-tts-runtime-0.1.0) and the speech decoder. VoiceX downloads model weights from Hugging Face. The first download is about 2.54 GB or 4.57 GB. Speech synthesis works offline after installation.
+  - Choose Serena, Vivian or Uncle_Fu. Both sizes offer Technical (default) and Natural styles at 0.8× to 1.5× speed, with 1.2× as the default. Select Custom on 1.7B to enter voice instructions.
+  - **Manage files** lets you download or remove each model separately. Keep the shared runtime and decoder if you use either model.
 - **Microsoft Edge online speech**: no account or key; the default on Windows.
 - **Volcengine Doubao Seed-TTS** (3.0 by default, with 2.0 also available. Enable the selected model in the API key’s project. Each version remembers its own voices), **Alibaba Cloud Model Studio** (Qwen-Audio, Qwen3-TTS dialect voices, CosyVoice), **Xiaomi MiMo**, **DeepSeek**, **Microsoft Azure Speech**.
 
@@ -227,7 +230,7 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts edge --no-llm
 cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save-text notes.en.txt -o notes.en.mp3
 ```
 
-The output defaults to the input filename plus `.mp3` (such as `notes.md.mp3`); see `--help` for all options. If the desktop app uses the system voice, export uses Edge instead. DeepSeek does not yet support MP3 export; select another engine with `--tts`. The target file is replaced only after synthesis succeeds, so a failed export keeps any existing file.
+The output defaults to the input filename plus `.mp3` (such as `notes.md.mp3`); see `--help` for all options. If the desktop app uses the system voice, export uses Edge instead. For DeepSeek, NeuTTS and local Qwen3-TTS, select a different engine with `--tts` to export MP3. The target file is replaced only after synthesis succeeds, so a failed export keeps any existing file.
 
 ### Where the text goes
 

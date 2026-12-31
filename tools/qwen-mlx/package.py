@@ -16,7 +16,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 VAD = ROOT / "crates/voicex-desktop/vendor/transcribe-cpp"
 OUT = ROOT / "target/voicex-mlx-build"
-WORKER = "voicex-mlx-asr"
+SONIC = "b93885dcb70aae50c6f76b0fe4e0868f029a077e"
+SONIC_DIR = ROOT / "target/qwen-tts/sonic"
 
 
 def patched(source, old, new):
@@ -25,7 +26,7 @@ def patched(source, old, new):
     (OUT / source.name).write_text(text.replace(old, new))
 
 
-def build(omni, work):
+def build(omni, work, worker, tts):
     if (
         subprocess.check_output(["git", "-C", omni, "rev-parse", "HEAD"])
         .decode()
@@ -37,34 +38,85 @@ def build(omni, work):
     cmake = work / "cmake"
     # Reuse the upstream compiler flags and dependency list. Link only our
     # stdin worker, with no HTTP server, capture or device enumeration.
+    target = "qwen3_tts_server" if tts else "qwen3_asr_server"
     commands = subprocess.check_output(
-        [work / "venv/bin/ninja", "-C", cmake, "-t", "commands", "qwen3_asr_server"],
+        [work / "venv/bin/ninja", "-C", cmake, "-t", "commands", target],
         text=True,
     ).splitlines()
-    cc = shlex.split(next(c for c in commands if c.endswith("/qwen3_asr_server.cpp")))
+    cc = shlex.split(next(c for c in commands if c.endswith(f"/{target}.cpp")))
     flags = cc[: cc.index("-MD")] + ["-I" + str(HERE)]
     link = shlex.split(commands[-1])[2:-2]
     deps = [x for x in link[link.index("-o") + 2 :] if not x.startswith("-Wl,-rpath,")]
     mlx = Path(next(x for x in deps if x.endswith("/libmlx.dylib"))).parent
-    subprocess.run(
-        [
-            "patch",
-            "-s",
-            "-o",
+    extra = []
+    libs = VAD / "macos-aarch64"
+    if tts:
+        if (
+            subprocess.check_output(
+                ["git", "-C", SONIC_DIR, "rev-parse", "HEAD"], text=True
+            ).strip()
+            != SONIC
+        ):
+            raise SystemExit(f"Expected Sonic {SONIC}")
+        folder = OUT / "qwen3_tts"
+        folder.mkdir(exist_ok=True)
+        for file in (src / "qwen3_tts").glob("qwen3_tts_*"):
+            if file.stem != "qwen3_tts_server":
+                shutil.copyfile(file, folder / file.name)
+        subprocess.run(
+            ["patch", "-s", "-p0", "-i", HERE / "tts/customvoice.patch"],
+            cwd=folder,
+            check=True,
+        )
+        flags[1:1] = ["-I" + str(OUT), "-I" + str(SONIC_DIR)]
+        subprocess.run(
+            [
+                "cc",
+                "-O3",
+                "-arch",
+                "arm64",
+                "-mmacosx-version-min=15.0",
+                "-c",
+                SONIC_DIR / "sonic.c",
+                "-o",
+                OUT / "sonic.o",
+            ],
+            check=True,
+        )
+        extra = [OUT / "sonic.o"]
+        sources = [
+            HERE / "tts/main.cpp",
+            folder / "qwen3_tts_model.cpp",
+            folder / "qwen3_tts_codec.cpp",
+        ]
+    else:
+        subprocess.run(
+            [
+                "patch",
+                "-s",
+                "-o",
+                OUT / "realtime.cpp",
+                src / "qwen3_asr/realtime.cpp",
+                HERE / "realtime.patch",
+            ],
+            check=True,
+        )
+        # Choose upstream's idle GPU implementation and a 2 s acoustic attention
+        # window. Keep the downloaded model config byte-identical to upstream.
+        patched(src / "common/gpu_clock.cpp", "#ifdef __APPLE__", "#if 0")
+        patched(
+            src / "qwen3_asr/qwen3_asr_model.cpp",
+            'audio.at("n_window_infer").get<int>()',
+            "200",
+        )
+
+        sources = [
+            HERE / "main.cpp",
             OUT / "realtime.cpp",
-            src / "qwen3_asr/realtime.cpp",
-            HERE / "realtime.patch",
-        ],
-        check=True,
-    )
-    # Choose upstream's idle GPU implementation and a 2 s acoustic attention
-    # window. Keep the downloaded model config byte-identical to upstream.
-    patched(src / "common/gpu_clock.cpp", "#ifdef __APPLE__", "#if 0")
-    patched(
-        src / "qwen3_asr/qwen3_asr_model.cpp",
-        'audio.at("n_window_infer").get<int>()',
-        "200",
-    )
+            OUT / "gpu_clock.cpp",
+            OUT / "qwen3_asr_model.cpp",
+        ]
+        extra = [libs / "libtranscribe.dylib"]
 
     def compile_object(path):
         obj = OUT / (path.stem + ".o")
@@ -72,28 +124,17 @@ def build(omni, work):
         return obj
 
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
-        objs = list(
-            pool.map(
-                compile_object,
-                [
-                    HERE / "main.cpp",
-                    OUT / "realtime.cpp",
-                    OUT / "gpu_clock.cpp",
-                    OUT / "qwen3_asr_model.cpp",
-                ],
-            )
-        )
-    libs = VAD / "macos-aarch64"
+        objs = list(pool.map(compile_object, sources))
     subprocess.run(
         [
             *link[: next(i for i, x in enumerate(link) if x.endswith(".o"))],
             *objs,
             "-o",
-            OUT / WORKER,
+            OUT / worker,
             "-Wl,-rpath,@loader_path",
             "-Wl,-dead_strip",
             *deps,
-            libs / "libtranscribe.dylib",
+            *extra,
         ],
         cwd=cmake,
         check=True,
@@ -106,18 +147,32 @@ def build(omni, work):
         data,
     )
     (OUT / "libmlx.dylib").write_bytes(data)
-    files = [OUT / WORKER, OUT / "libmlx.dylib"]
-    for p in sorted(libs.glob("*.dylib")):
+    files = [OUT / worker, OUT / "libmlx.dylib"]
+    for p in [] if tts else sorted(libs.glob("*.dylib")):
         files.append(Path(shutil.copyfile(p, OUT / p.name)))
     for p in files:
         if bytes(Path.home()) in p.read_bytes():
             raise ValueError(f"local path in {p.name}")
         subprocess.run(["codesign", "-f", "-s", "-", p], check=True)
         subprocess.run(["codesign", "--verify", p], check=True)
-    return files + [mlx / "mlx.metallib", VAD / "silero-vad-v6.2-F32.gguf"]
+    files.append(mlx / "mlx.metallib")
+    if tts:
+        # A deployable tree also needs the Metal library next to the worker.
+        shutil.copyfile(mlx / "mlx.metallib", OUT / "mlx.metallib")
+        profiles = {
+            size: json.loads(
+                subprocess.check_output([OUT / worker, tts / size, "--prepare"])
+            )
+            for size in ("0.6b", "1.7b")
+        }
+        (OUT / "voices.json").write_text(json.dumps(profiles, ensure_ascii=False))
+        files.append(OUT / "voices.json")
+    else:
+        files.append(VAD / "silero-vad-v6.2-F32.gguf")
+    return files
 
 
-def notices(omni, work):
+def notices(omni, work, tts):
     deps, mdeps = work / "cmake/_deps", work / "mlx-build/_deps"
     sources = [
         ("VoiceX", ROOT / "LICENSE"),
@@ -135,10 +190,13 @@ def notices(omni, work):
         ("PCRE2", deps / "pcre2-src/LICENCE"),
         ("yaml-cpp", deps / "yaml_cpp-src/LICENSE"),
     ]
-    sources.extend(
-        (f"transcribe.cpp {p.parent.name}", p)
-        for p in sorted((VAD / "licenses").rglob("LICENSE"))
-    )
+    if tts:
+        sources.extend([(f"Sonic {SONIC} (Bill Cox, 2010)", SONIC_DIR / "LICENSE")])
+    else:
+        sources.extend(
+            (f"transcribe.cpp {p.parent.name}", p)
+            for p in sorted((VAD / "licenses").rglob("LICENSE"))
+        )
     p = OUT / "NOTICES.txt"
     p.write_text(
         "".join(f"\n--- {name} ---\n{path.read_text()}\n" for name, path in sources)
@@ -160,17 +218,26 @@ def main():
     parser.add_argument("omni", type=Path)
     parser.add_argument("work", type=Path)
     parser.add_argument("version")
+    parser.add_argument(
+        "--tts",
+        type=Path,
+        help="Parent of prepared 0.6b, 1.7b and speech_tokenizer directories",
+    )
     args = parser.parse_args()
+    global OUT
+    if args.tts:
+        OUT = ROOT / "target/qwen-tts/runtime"
+    worker = "voicex-mlx-tts" if args.tts else "voicex-mlx-asr"
     omni, work = args.omni.resolve(), args.work.resolve()
     OUT.mkdir(exist_ok=True, parents=True)
-    files = build(omni, work) + [notices(omni, work)]
-    archive = OUT / f"{WORKER}-{args.version}-macos-arm64.tar.gz"
+    files = build(omni, work, worker, args.tts) + [notices(omni, work, args.tts)]
+    archive = OUT / f"{worker}-{args.version}-macos-arm64.tar.gz"
     with tarfile.open(
         archive, "w:gz", format=tarfile.USTAR_FORMAT, compresslevel=6
     ) as tar:
         for path in files:
             h = tarfile.TarInfo(path.name)
-            h.mode = 0o755 if path.name == WORKER else 0o644
+            h.mode = 0o755 if path.name == worker else 0o644
             h.size = path.stat().st_size
             with path.open("rb") as f:
                 tar.addfile(h, f)

@@ -158,6 +158,7 @@ pub fn resolve_tts_provider(
     if let Some(raw) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
         let provider = raw.to_ascii_lowercase();
         return match provider.as_str() {
+            super::qwen_mlx::PROVIDER => Err("Qwen3-TTS does not support MP3 export".into()),
             super::neutts::PROVIDER => Err("NeuTTS does not support MP3 export".into()),
             PROVIDER_EDGE | PROVIDER_VOLCENGINE | PROVIDER_ALIYUN | PROVIDER_MIMO
             | PROVIDER_AZURE => Ok(provider),
@@ -178,6 +179,7 @@ pub fn resolve_tts_provider(
 
     let configured = settings.tts_provider_type.trim();
     match configured {
+        super::qwen_mlx::PROVIDER => Err("Qwen3-TTS does not support MP3 export".into()),
         super::neutts::PROVIDER => Err("NeuTTS does not support MP3 export".into()),
         PROVIDER_EDGE | PROVIDER_VOLCENGINE | PROVIDER_ALIYUN | PROVIDER_MIMO | PROVIDER_AZURE => {
             Ok(configured.to_string())
@@ -788,7 +790,7 @@ mod tests {
 
     #[test]
     fn unsupported_mp3_exports_require_explicit_provider_selection() {
-        for provider in ["deepseek", "neutts"] {
+        for provider in ["deepseek", "neutts", super::super::qwen_mlx::PROVIDER] {
             let settings = AppSettings {
                 tts_provider_type: provider.into(),
                 ..Default::default()

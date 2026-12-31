@@ -1,0 +1,133 @@
+{
+  "runtime": {
+    "version": "0.1.0",
+    "archive": {
+      "name": "voicex-mlx-tts-0.1.0-macos-arm64.tar.gz",
+      "bytes": 45193310,
+      "sha256": "f9857de49ca2b8f1cfb5d1b05d63be6d3de88522cce8341859cb794d098509ee"
+    },
+    "files": [
+      {
+        "name": "voicex-mlx-tts",
+        "bytes": 968272,
+        "sha256": "b3c1c140dd04bb91758f5bf29e5a69066af86752552c91e841a7aefd3fa011d3"
+      },
+      {
+        "name": "libmlx.dylib",
+        "bytes": 21983344,
+        "sha256": "8c79aab1aa0e279e10714d317944cefc2af7749e86fa9fa050d45faf75ca11d6"
+      },
+      {
+        "name": "mlx.metallib",
+        "bytes": 153200256,
+        "sha256": "831f038f0f03a88d335f4e590c786462c123cee2c63eb8d8e2b21707a5f43d44"
+      },
+      {
+        "name": "voices.json",
+        "bytes": 43977,
+        "sha256": "193470bff0694c8aad2ed43cc6ea77ded1ebc3ae91e9968d688bae37cf7af382"
+      },
+      {
+        "name": "NOTICES.txt",
+        "bytes": 56535,
+        "sha256": "487d0f45429e1dc6ae9dd996bbbc2c5d22de31d3864305e0f1ae4f6902c0d5f1"
+      }
+    ]
+  },
+  "models": [
+    {
+      "id": "speech_tokenizer",
+      "repository": "mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16",
+      "revision": "6415d95f88be018ff9e46813119dc3bc12261328",
+      "prefix": "speech_tokenizer/",
+      "files": [
+        {
+          "name": "config.json",
+          "bytes": 2336,
+          "sha256": "ee65bb901c876664ab8707c487157aa1a6ee57c65969b28fb5ec9dc211e68167"
+        },
+        {
+          "name": "model.safetensors",
+          "bytes": 682293092,
+          "sha256": "836b7b357f5ea43e889936a3709af68dfe3751881acefe4ecf0dbd30ba571258"
+        }
+      ]
+    },
+    {
+      "id": "0.6b",
+      "repository": "mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16",
+      "revision": "6415d95f88be018ff9e46813119dc3bc12261328",
+      "prefix": "",
+      "files": [
+        {
+          "name": "config.json",
+          "bytes": 5853,
+          "sha256": "69c1b78421a5e408b5e91a74a9995213546613ffe2a1d87a00c7743900ead6ee"
+        },
+        {
+          "name": "model.safetensors",
+          "bytes": 1811626550,
+          "sha256": "e6eb20e645c5a28ee66bf8434edb5b67a5f151530dab63afe22787d71bcf5382"
+        },
+        {
+          "name": "merges.txt",
+          "bytes": 1671839,
+          "sha256": "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3"
+        },
+        {
+          "name": "vocab.json",
+          "bytes": 2776833,
+          "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+        },
+        {
+          "name": "tokenizer_config.json",
+          "bytes": 7344,
+          "sha256": "dc3c31c3bdaedd5016382bb3cbe07323026775ad51f5a4fb564505992ae4a670"
+        },
+        {
+          "name": "model.safetensors.index.json",
+          "bytes": 32289,
+          "sha256": "1b1e10fb201a65a1b24991cf8f6800d785441ad9ca0ad83828d6bf00f6d5e8ec"
+        }
+      ]
+    },
+    {
+      "id": "1.7b",
+      "repository": "mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16",
+      "revision": "52f4770fd9726457eae3d3b6aa92047a25a10776",
+      "prefix": "",
+      "files": [
+        {
+          "name": "config.json",
+          "bytes": 5853,
+          "sha256": "9c0f62abb48c432361fdcd54da1fd9fe00a993c0acccef5d45c2d3edd5932fb1"
+        },
+        {
+          "name": "model.safetensors",
+          "bytes": 3833402589,
+          "sha256": "3a791fb8250fc32ab0259b679d834159d3c8516af62f033ff2b9f42913e3fab6"
+        },
+        {
+          "name": "merges.txt",
+          "bytes": 1671839,
+          "sha256": "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3"
+        },
+        {
+          "name": "vocab.json",
+          "bytes": 2776833,
+          "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+        },
+        {
+          "name": "tokenizer_config.json",
+          "bytes": 7344,
+          "sha256": "dc3c31c3bdaedd5016382bb3cbe07323026775ad51f5a4fb564505992ae4a670"
+        },
+        {
+          "name": "model.safetensors.index.json",
+          "bytes": 32458,
+          "sha256": "abf019e063dcc595d7aef7c9554d2806ffdc58746a7ac6238cb26177af8d431f"
+        }
+      ]
+    }
+  ]
+}

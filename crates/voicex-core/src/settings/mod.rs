@@ -342,7 +342,7 @@ pub struct AppSettings {
     // between them, and the split removes the "is this shared or specific?"
     // question entirely for every provider added later.
     pub tts_enabled: bool,
-    pub tts_provider_type: String, // "system" | "volcengine" | "aliyun" | "mimo" | "azure" | "edge" | "neutts"
+    pub tts_provider_type: String, // "system" | "volcengine" | "aliyun" | "mimo" | "azure" | "edge" | "neutts" | "qwen-mlx-tts"
     /// `None` means the built-in default binding (Option+Command+R on macOS,
     /// Ctrl+Alt+Win+R on Windows).
     pub tts_hotkey_config: Option<String>,
@@ -397,6 +397,12 @@ pub struct AppSettings {
     pub neutts_english_voice: String,
     pub neutts_dual: bool,
     pub neutts_volume: f32,
+    pub qwen_tts_model: String,
+    pub qwen_tts_voice: String,
+    pub qwen_tts_style: String,
+    pub qwen_tts_instruction: String,
+    pub qwen_tts_speed_percent: u16,
+    pub qwen_tts_volume: f32,
 
     // TTS Provider: macOS system voice
     /// Voice identifier; empty means "whatever the engine picks".
@@ -753,6 +759,12 @@ impl Default for AppSettings {
             neutts_english_voice: "amelia".into(),
             neutts_dual: true,
             neutts_volume: 1.0,
+            qwen_tts_model: "0.6b".into(),
+            qwen_tts_voice: "Serena".into(),
+            qwen_tts_style: "technical".into(),
+            qwen_tts_instruction: String::new(),
+            qwen_tts_speed_percent: 120,
+            qwen_tts_volume: 1.0,
             system_tts_voice_id: String::new(),
             // 0.5 is AVSpeechUtteranceDefaultSpeechRate, i.e. the 1x mark.
             system_tts_rate: 0.5,

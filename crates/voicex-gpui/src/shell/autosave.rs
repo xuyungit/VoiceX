@@ -302,7 +302,7 @@ impl Shell {
             Page::Reading => {
                 if let Some(f) = &mut self.speech_form {
                     f.switch_after_save = None;
-                    if f.save.clean() && f.neu_install.is_none() {
+                    if f.save.clean() && f.local_install.is_none() {
                         self.speech_form = None;
                     }
                 }

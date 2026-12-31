@@ -561,6 +561,7 @@ pub enum Edit {
     ReadingEnabled(ReadKind, bool),
     Provider(Engine),
     NeuTts(crate::tts::neutts::Selection),
+    QwenTts(crate::tts::qwen_mlx::Selection),
     Voice(Engine, String),
     Rate(Engine, f32),
     Volume(Engine, f32),
@@ -688,6 +689,13 @@ impl Edit {
             Self::Theme(theme) => settings.ui_theme = theme.key().into(),
             Self::Asr(change) => change.apply(settings)?,
             Self::Provider(engine) => settings.tts_provider_type = engine.id().into(),
+            Self::QwenTts(choice) => {
+                choice.check()?;
+                settings.tts_provider_type = Engine::QwenMlx.id().into();
+                settings.qwen_tts_voice = choice.voice;
+                settings.qwen_tts_model = choice.model;
+                settings.qwen_tts_style = choice.style;
+            }
             Self::NeuTts(choice) => {
                 choice.check(crate::tts::neutts::models()?)?;
                 settings.tts_provider_type = Engine::NeuTts.id().into();
@@ -750,6 +758,7 @@ impl Edit {
             Self::Volume(engine, volume) => match engine {
                 #[cfg(target_os = "macos")]
                 Engine::System => settings.system_tts_volume = volume,
+                Engine::QwenMlx => settings.qwen_tts_volume = volume,
                 Engine::NeuTts => settings.neutts_volume = volume,
                 Engine::Edge => settings.edge_tts_volume = volume,
                 Engine::Volcengine => settings.volc_tts_volume = volume,
@@ -765,6 +774,7 @@ impl Edit {
                 Engine::Volcengine => settings.volc_tts_rate = rate,
                 Engine::Aliyun => settings.aliyun_tts_rate = rate,
                 Engine::Azure => settings.azure_tts_rate = rate,
+                Engine::QwenMlx => settings.qwen_tts_speed_percent = (rate * 200.).round() as u16,
                 Engine::NeuTts | Engine::Mimo | Engine::DeepSeek => {
                     return Err(tr("该引擎不支持设置语速").into());
                 }
@@ -816,7 +826,7 @@ impl Edit {
             Self::Asr(_) | Self::ForgetSpeechKey(_) => Write::Form(Page::Recognition, generation),
             Self::Polish(_) => Write::Form(Page::Polish, generation),
             Self::Speech(_) => Write::Form(Page::Reading, generation),
-            Self::NeuTts(_) => Write::Control(Page::Reading),
+            Self::QwenTts(_) | Self::NeuTts(_) => Write::Control(Page::Reading),
             Self::Window(ms) => Write::Interval(*ms),
             Self::DeleteCustom(_) => Write::DeleteCustom,
             Self::Theme(_) | Self::Language(_) => Write::Control(Page::General),
@@ -964,7 +974,7 @@ pub enum Action {
     Voices(u64, Engine, Result<Vec<TtsVoice>, String>),
     Timeout(u64),
     Save(Edit),
-    NeuInstallFinished(std::sync::Arc<crate::tts::neutts::Selection>, bool),
+    LocalInstallFinished(std::sync::Arc<Edit>, bool),
     SaveForm(Edit, u64, Option<FormWrites>),
     SaveAudio(bool),
     Reveal(SecretKey, tokio::sync::oneshot::Sender<Option<String>>),
@@ -1461,10 +1471,10 @@ impl Lab {
             SaveForm(edit, generation, base) if pane.settings.is_some() => {
                 self.save_input(edit, generation, base, cx)?;
             }
-            NeuInstallFinished(choice, installed) => {
+            LocalInstallFinished(choice, installed) => {
                 let edit = self
                     .shell
-                    .update(cx, |s, cx| s.finish_neu_install(choice, installed, cx));
+                    .update(cx, |s, cx| s.finish_local_install(choice, installed, cx));
                 if let Some(edit) = edit {
                     // Downloads can finish during another read. That read owns its
                     // settings snapshot. Queue the choice for the next request.

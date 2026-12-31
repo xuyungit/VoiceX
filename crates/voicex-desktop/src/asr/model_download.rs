@@ -53,7 +53,7 @@ pub(crate) fn copy_verified(
     Ok(())
 }
 
-pub(super) fn verify_files(
+pub(crate) fn verify_files(
     files: &[ModelFile],
     dir: &Path,
     cancel: &CancellationToken,
@@ -69,6 +69,38 @@ pub(super) fn verify_files(
         copy_verified(file, File::open(path)?, io::sink(), cancel)?;
     }
     Ok(())
+}
+
+pub(crate) fn unpack_runtime(
+    stage: &Path,
+    spec: &ModelFile,
+    files: &[ModelFile],
+    worker: &str,
+    cancel: &CancellationToken,
+) -> Result<(), String> {
+    use std::fs;
+    (|| -> io::Result<()> {
+        let archive = stage.join(&spec.name);
+        let input = flate2::read::GzDecoder::new(io::BufReader::new(fs::File::open(&archive)?));
+        let mut pending: Vec<_> = files.iter().collect();
+        extract_files(input, stage, &mut pending, cancel)?;
+        if !pending.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Incomplete MLX runtime",
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(stage.join(worker), fs::Permissions::from_mode(0o700))?;
+        }
+        fs::remove_file(archive)
+    })()
+    .map_err(|e| match e.kind() {
+        io::ErrorKind::InvalidData => corrupt(e),
+        _ => e.to_string(),
+    })
 }
 
 // Only publish verified regular files under catalogue names. Ignore archive

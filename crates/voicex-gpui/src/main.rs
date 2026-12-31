@@ -133,7 +133,7 @@ enum Event {
     Provider(Box<polish::Request>),
     AsrSample(asr::Sample),
     Models(asr::local::Update),
-    NeuTtsChanged(Option<String>),
+    LocalTtsChanged(Option<String>),
     View(shell::View),
     Delete(String),
     Copy(String),
@@ -1082,7 +1082,7 @@ impl Lab {
             {
                 self.publish(seq, row, result, cx)?;
             }
-            Event::NeuTtsChanged(error) => {
+            Event::LocalTtsChanged(error) => {
                 if let Some(error) = error {
                     self.status(error, cx);
                 }
@@ -1888,9 +1888,18 @@ fn main() -> anyhow::Result<()> {
                         updates::GATE.clone(),
                         None,
                         move |_| {
-                            let _ = events.try_send(Event::NeuTtsChanged(None));
+                            let _ = events.try_send(Event::LocalTtsChanged(None));
                         },
                     )).map_err(anyhow::Error::msg)?;
+                    if tts::qwen_mlx::supported(){
+                        let events=bus.clone();
+                        let models=storage::private_dir(&root,"models")?.join("qwen-tts");
+                        tts::qwen_mlx::register(tts::qwen_mlx::Models::with_events(
+                            models.clone(),models,updates::GATE.clone(),None,move |_| {
+                                let _=events.try_send(Event::LocalTtsChanged(None));
+                            }
+                        )).map_err(anyhow::Error::msg)?;
+                    }
                     asr::local::init(&root, resources.clone(), bus.clone())
                         .map_err(anyhow::Error::msg)?;
                 }
