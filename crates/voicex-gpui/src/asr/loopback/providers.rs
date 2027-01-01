@@ -87,16 +87,15 @@ async fn openai_live_pcm_and_final_pass_use_the_selected_profile() {
 }
 
 #[tokio::test]
-async fn history_retry_posts_archived_opus_directly_to_the_refinement_model() {
+async fn history_retry_can_switch_from_a_rejected_stream_to_file_refinement() {
     use crate::history_task::{Action, Request};
     use voicex_core::storage::{Database, HistoryRecord};
 
     timeout(Duration::from_secs(5), async {
         let (listener, mut s) = fixture().await;
         s.openai_asr_mode = "realtime".into();
-        s.openai_asr_post_recording_refine = "batch_refine".into();
-        s.openai_asr_model = "unused-realtime-model".into();
-        s.openai_asr_refine_model = "gpt-4o-transcribe".into();
+        s.openai_asr_post_recording_refine = "off".into();
+        s.openai_asr_model = models::default_model("openaiRealtime");
         let dir = tempfile::tempdir().unwrap();
         let db = Database::open(&dir.path().canonicalize().unwrap()).unwrap();
         crate::audio::archive::directory(db.recordings_dir()).unwrap();
@@ -110,18 +109,42 @@ async fn history_retry_posts_archived_opus_directly_to_the_refinement_model() {
         let saved = std::fs::read(row.audio_path.as_ref().unwrap()).unwrap();
         let id = row.id.clone();
         db.persist_record(row).unwrap();
-        let (reply_tx, result) = tokio::sync::oneshot::channel();
-        Request {
-            action: Action::Retry {
-                id,
-                service: Service::Provider(Engine::OpenAI),
-                llm: None,
-            },
-            reply: reply_tx,
-        }
-        .start(Some(&db), async_channel::unbounded().0);
+        let retry = |asr| {
+            let (reply, result) = tokio::sync::oneshot::channel();
+            Request::Run {
+                action: Action::Retry {
+                    id: id.clone(),
+                    asr,
+                    llm: None,
+                },
+                reply,
+            }
+            .start(Some(&db), async_channel::unbounded().0);
+            result
+        };
+        let options = async || {
+            let (reply, rx) = tokio::sync::oneshot::channel();
+            Request::Options(voicex_core::settings::services::Task::Polish, reply)
+                .start(Some(&db), async_channel::unbounded().0);
+            rx.await.unwrap().unwrap().asr
+        };
+        let result = retry(options().await.current().unwrap().clone());
+        let (peer, headers, _) = request(&listener).await;
+        assert!(headers.contains("upgrade: websocket"));
+        reply(peer, 401, json!({})).await;
+        assert!(result.await.unwrap().is_err());
+
+        s.openai_asr_post_recording_refine = "batch_refine".into();
+        s.openai_asr_model = "unused-realtime-model".into();
+        s.openai_asr_refine_model = "gpt-4o-transcribe".into();
+        db.save_settings(&s).unwrap();
+        let menu = options().await;
+        let selected = menu.current().unwrap();
+        assert_eq!(selected.model, "gpt-4o-transcribe");
+        let result = retry(selected.clone());
         let (peer, headers, body) = request(&listener).await;
         assert!(headers.starts_with("post /v1/audio/transcriptions "));
+        assert!(headers.contains("authorization: bearer only-asr"));
         assert!(String::from_utf8_lossy(&body).contains("gpt-4o-transcribe"));
         assert!(String::from_utf8_lossy(&body).contains("audio/ogg"));
         assert!(body.windows(saved.len()).any(|w| w == saved));

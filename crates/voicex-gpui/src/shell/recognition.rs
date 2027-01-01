@@ -23,18 +23,7 @@ pub(super) enum AsrSwitch {
     Connection(String, String),
     Bailian(String, BailianChoice),
 }
-pub(super) fn connection_slot(service: Service) -> Option<String> {
-    if service.local() {
-        return None;
-    }
-    let key = match service {
-        Service::Volcengine => "volcengine",
-        Service::Qwen => "qwen",
-        Service::Provider(e) => e.id(),
-        Service::Local => return None,
-    };
-    Some(format!("asr:{key}"))
-}
+pub(super) use asr::connection_slot;
 
 type AsrItem = (Service, Option<String>);
 type AsrMenu = Vec<(String, AsrItem, bool)>;

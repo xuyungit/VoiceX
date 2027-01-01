@@ -143,6 +143,18 @@ fn read(db: &Database) -> anyhow::Result<Entries> {
     Ok(entries)
 }
 
+// Read once per history dialog, regardless of the number of connections.
+pub(crate) fn cached_models(db: &Database) -> Result<BTreeMap<String, Vec<String>>, String> {
+    read(db)
+        .map(|entries| {
+            entries
+                .into_iter()
+                .filter_map(|(k, e)| Some((k, e.models?)))
+                .collect()
+        })
+        .map_err(|_| crate::i18n::tr("无法读取模型缓存，请手动刷新。").to_owned())
+}
+
 #[cfg(all(test, feature = "polish-integration"))]
 fn restore(db: &Database, provider: &str, config: &LLMConfig) -> anyhow::Result<Snapshot> {
     restore_for(db, provider, config, None)

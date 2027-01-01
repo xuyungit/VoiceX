@@ -209,6 +209,83 @@ fn address(value: &str) -> &str {
     value.trim().trim_end_matches('/')
 }
 
+// Keep the task-specific options (reasoning, tier and extra body) attached
+// to their original model and connection, just like the task editor.
+pub fn history_models(
+    s: &AppSettings,
+    task: voicex_core::settings::services::Task,
+    cached: &std::collections::BTreeMap<String, Vec<String>>,
+) -> Result<crate::history_task::Choices<voicex_core::settings::services::Model>, String> {
+    use crate::history_task::{Choices, Provider};
+    use voicex_core::settings::services::llm_slot;
+    let mut choices = Choices::default();
+    let default = s.default_model();
+    let active = s.services.tasks.get(&task).unwrap_or(&default);
+    for a in s.services.accounts.iter().filter(|a| a.complete()) {
+        let key = if a.slot.starts_with("custom:") {
+            &a.slot
+        } else if let Some((key, _)) = BUILTINS.iter().find(|(key, _)| a.supports(&llm_slot(key))) {
+            *key
+        } else {
+            continue;
+        };
+        let mut view = s.clone();
+        view.bind(&llm_slot(key), &a.id)?;
+        let preset = view.model_for(key);
+        let mut models = Vec::new();
+        let remembered = s
+            .services
+            .memory
+            .iter()
+            .rev()
+            .filter(|(t, _)| *t == Some(task) || t.is_none())
+            .map(|(_, m)| m);
+        for m in [active, &preset].into_iter().chain(remembered) {
+            if m.account == a.id
+                && m.provider == key
+                && !m.model.is_empty()
+                && !models.iter().any(|(id, _)| id == &m.model)
+            {
+                models.push((m.model.clone(), m.clone()));
+            }
+        }
+        let config = llm::build_llm_config_for_key(&view, key);
+        let provider = if key.starts_with("custom:") {
+            "custom"
+        } else {
+            key
+        };
+        let scope = catalog::scoped_key(provider, &config, Some(&(a.id.clone(), a.revision)));
+        if let Some(ids) = cached.get(&scope) {
+            let known = models.len();
+            for id in ids {
+                if !models[..known].iter().any(|(name, _)| name == id) {
+                    models.push((
+                        id.clone(),
+                        voicex_core::settings::services::Model {
+                            account: a.id.clone(),
+                            provider: key.into(),
+                            model: id.clone(),
+                            ..Default::default()
+                        },
+                    ));
+                }
+            }
+        }
+        if !models.is_empty() {
+            if active.account == a.id && active.model == models[0].0 {
+                choices.selected = Some(choices.providers.len());
+            }
+            choices.providers.push(Provider {
+                label: crate::shell::services::label(a, &s.services),
+                models,
+                selected: Some(0),
+            });
+        }
+    }
+    Ok(choices)
+}
+
 impl Endpoint {
     pub fn label(&self) -> &str {
         if self.id.is_some() {
@@ -225,14 +302,6 @@ impl Endpoint {
         } else {
             Some(self.provider.into())
         }
-    }
-
-    pub fn history_key(&self) -> Option<String> {
-        let key = self.selection_key()?;
-        Some(match self.account.as_deref() {
-            Some(id) => format!("connection:{id}/{key}"),
-            None => key,
-        })
     }
 
     fn stored_config(&self, s: &AppSettings) -> Result<LLMConfig, String> {

@@ -93,6 +93,7 @@ pub(crate) fn failure_text(failure: AsrFailure) -> String {
 }
 pub mod local;
 pub mod providers;
+pub mod retry;
 use providers::{Engine, Profile};
 pub(crate) use qwen_batch::qwen_audio_flash_batch_model as needs_workspace;
 
@@ -143,6 +144,16 @@ impl Region {
             .into_iter()
             .find(|r| r.url() == normalized)
             .unwrap_or(Self::Custom)
+    }
+
+    fn model_endpoint(self, model: &str, custom: &str) -> String {
+        if self == Self::Custom {
+            custom.trim().to_owned()
+        } else if inference(model) {
+            self.inference_url()
+        } else {
+            self.url().into()
+        }
     }
 
     pub fn inference_url(self) -> String {
@@ -230,7 +241,19 @@ pub enum Service {
     Volcengine,
     Provider(Engine),
 }
+pub fn connection_slot(service: Service) -> Option<String> {
+    (!service.local()).then(|| format!("asr:{}", service.id()))
+}
+
 impl Service {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Volcengine => "volcengine",
+            Self::Qwen => "qwen",
+            Self::Local => Engine::Transcribe.id(),
+            Self::Provider(engine) => engine.id(),
+        }
+    }
     pub fn all() -> impl Iterator<Item = Self> {
         std::iter::once(Self::Volcengine).chain(
             Engine::ALL
@@ -575,14 +598,8 @@ impl Qwen {
         self.audio_realtime() || self.audio_batch()
     }
     fn endpoint(&self) -> String {
-        if self.region == Region::Custom {
-            return self.options.endpoint.trim().to_owned();
-        }
-        if inference(&self.options.model) {
-            self.region.inference_url()
-        } else {
-            self.region.url().into()
-        }
+        self.region
+            .model_endpoint(&self.options.model, &self.options.endpoint)
     }
     pub fn validate_endpoints(&self) -> Result<(), String> {
         let base = self.endpoint();

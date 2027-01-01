@@ -1,22 +1,61 @@
 //! Read-only history actions. Only the database worker resolves recording paths
 //! and credentials. Closing the dialog drops the receiver and cancels the call.
 use crate::{
-    asr::{self, Service},
+    asr::{self, retry::Selection},
     i18n::tr,
     polish, runtime,
 };
 use std::path::PathBuf;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
-use voicex_core::{gesture::ProcessingIntent, llm, settings::AppSettings, storage::Database};
+use voicex_core::{
+    gesture::ProcessingIntent,
+    llm,
+    settings::{
+        AppSettings,
+        services::{Model, Task as ModelTask},
+    },
+    storage::Database,
+};
 
-#[derive(Clone)]
+pub struct Provider<T> {
+    pub label: String,
+    pub models: Vec<(String, T)>,
+    pub selected: Option<usize>,
+}
+
+#[derive(Default)]
+pub struct Choices<T> {
+    pub providers: Vec<Provider<T>>,
+    pub selected: Option<usize>,
+}
+
+impl<T> Choices<T> {
+    pub fn current(&self) -> Option<&T> {
+        let provider = self.providers.get(self.selected?)?;
+        Some(&provider.models[provider.selected?].1)
+    }
+}
+
+pub struct Options {
+    pub asr: Choices<Selection>,
+    pub llm: Choices<Model>,
+}
+
+pub fn intent(mode: &str) -> ProcessingIntent {
+    if mode.starts_with(voicex_core::storage::HISTORY_MODE_TRANSLATE_PREFIX) {
+        ProcessingIntent::TranslateEn
+    } else {
+        ProcessingIntent::Assistant
+    }
+}
+
 pub enum Action {
     Translate(String),
     Retry {
         id: String,
-        service: Service,
-        llm: Option<String>,
+        asr: Selection,
+        llm: Option<Box<Model>>,
     },
 }
 pub struct Output {
@@ -25,20 +64,41 @@ pub struct Output {
     pub text: String,
     pub warning: Option<String>,
 }
-pub struct Request {
-    pub action: Action,
-    pub reply: oneshot::Sender<Result<Output, String>>,
+pub enum Request {
+    Options(ModelTask, oneshot::Sender<Result<Options, String>>),
+    Run {
+        action: Action,
+        reply: oneshot::Sender<Result<Output, String>>,
+    },
 }
 impl Request {
     pub fn start(self, db: Option<&Database>, bus: crate::Bus) {
-        let Self { action, mut reply } = self;
+        let db = db.ok_or_else(|| tr("无法读取设置").to_owned());
+        let (action, mut reply) = match self {
+            Self::Options(task, reply) => {
+                let settings = db.and_then(|db| {
+                    let s = db.get_settings().map_err(|e| e.to_string())?;
+                    let cached = polish::catalog::cached_models(db)?;
+                    Ok((s, cached))
+                });
+                runtime::spawn_blocking(move || {
+                    if !reply.is_closed() {
+                        let _ = reply.send(settings.and_then(|(s, cached)| {
+                            Ok(Options {
+                                asr: asr::retry::choices(&s)?,
+                                llm: polish::history_models(&s, task, &cached)?,
+                            })
+                        }));
+                    }
+                });
+                return;
+            }
+            Self::Run { action, reply } => (action, reply),
+        };
         if reply.is_closed() {
             return;
         }
-        let task = match db
-            .ok_or_else(|| tr("无法读取设置").to_owned())
-            .and_then(|db| prepare(db, action))
-        {
+        let task = match db.and_then(|db| prepare(db, action)) {
             Ok(task) => task,
             Err(e) => {
                 let _ = reply.send(Err(e));
@@ -48,10 +108,14 @@ impl Request {
         runtime::spawn(async move {
             let cancel = CancellationToken::new();
             let _guard = cancel.clone().drop_guard();
+            let call = crate::connection_check::AsrCall::new(&task.settings, Some(&bus));
+            // Keep the large transcription future out of the task-local and
+            // select wrappers. Together they can exhaust a Tokio worker's stack.
+            let request = Box::pin(task.run(cancel, &bus));
             tokio::select! {
                 biased;
-                _=reply.closed()=>(),
-                result=crate::connection_check::AsrCall::new(&task.settings, Some(&bus)).run(task.run(cancel, &bus))=>{ let _=reply.send(result); }
+                _ = reply.closed() => (),
+                result = call.run(request) => { let _ = reply.send(result); }
             }
         });
     }
@@ -85,43 +149,23 @@ fn prepare(db: &Database, action: Action) -> Result<Task, String> {
                 recent: vec![],
             })
         }
-        Action::Retry {
-            id,
-            service,
-            llm: llm_key,
-        } => {
+        Action::Retry { id, asr, llm } => {
             let path = db
                 .history_recording(&id)
                 .map_err(|_| tr("找不到这条记录的录音").to_string())?;
             let row = db.history_record(&id).map_err(|e| e.to_string())?;
-            settings.asr_provider_type = match service {
-                Service::Volcengine => "volcengine",
-                Service::Qwen => "qwen",
-                Service::Local => "transcribe-local",
-                Service::Provider(e) => e.id(),
+            asr.apply(&mut settings)?;
+            let intent = intent(&row.mode);
+            let correct = llm.is_some();
+            if let Some(model) = llm {
+                let task = llm::model_task(intent);
+                settings.services.tasks.insert(task, *model);
+                llm::validate_llm_provider_key(
+                    &*settings.task_settings(task)?,
+                    llm::LLM_PROVIDER_FOLLOW,
+                )?;
             }
-            .into();
-            asr::providers::validate_shared_key(&settings)?;
-            let intent = if row.mode.starts_with("translate_en") {
-                ProcessingIntent::TranslateEn
-            } else {
-                ProcessingIntent::Assistant
-            };
-            if let Some(key) = llm_key.as_deref().filter(|key| *key != "task") {
-                let provider = if let Some((id, provider)) = key
-                    .strip_prefix("connection:")
-                    .and_then(|key| key.split_once('/'))
-                {
-                    settings.bind(&voicex_core::settings::services::llm_slot(provider), id)?;
-                    provider
-                } else {
-                    key
-                };
-                llm::validate_llm_provider_key(&settings, provider)?;
-                settings = llm::settings_for_llm_key(&settings, provider).into_owned();
-                settings.services.tasks.clear();
-            }
-            let recent = if llm_key.is_some()
+            let recent = if correct
                 && intent == ProcessingIntent::Assistant
                 && settings.enable_llm_history_context
             {
@@ -134,7 +178,7 @@ fn prepare(db: &Database, action: Action) -> Result<Task, String> {
                 text: String::new(),
                 recording: Some((path, row.duration_ms)),
                 intent,
-                correct: llm_key.is_some(),
+                correct,
                 recent,
             })
         }
@@ -212,6 +256,14 @@ impl Task {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn local() -> Selection {
+        Selection {
+            service: asr::Service::Local,
+            account: None,
+            model: asr::transcribe_models::default_model(),
+            batch: true,
+        }
+    }
     #[test]
     fn actions_require_valid_input_and_never_create_a_row() {
         let dir = tempfile::tempdir().unwrap();
@@ -222,7 +274,7 @@ mod tests {
                 &db,
                 Action::Retry {
                     id: "missing".into(),
-                    service: Service::Qwen,
+                    asr: local(),
                     llm: None
                 }
             )
@@ -257,7 +309,7 @@ mod tests {
                 &db,
                 Action::Retry {
                     id: id.clone(),
-                    service: Service::Local,
+                    asr: local(),
                     llm: None,
                 },
             )
@@ -267,11 +319,15 @@ mod tests {
                 &db,
                 Action::Retry {
                     id: id.clone(),
-                    service: Service::Local,
-                    llm: Some("custom:removed".into()),
+                    asr: local(),
+                    llm: Some(Box::new(Model {
+                        account: "removed".into(),
+                        provider: "custom:removed".into(),
+                        ..Default::default()
+                    })),
                 }
             )
-            .is_err_and(|e| e.contains("removed"))
+            .is_err()
         );
         let (path, _) = retry().unwrap().recording.unwrap();
         assert!(path.exists());

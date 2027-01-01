@@ -539,10 +539,15 @@ mod tests {
         let row_id = row.id.clone();
         db.persist_record(row).unwrap();
         let (reply, rx) = tokio::sync::oneshot::channel();
-        crate::history_task::Request {
+        crate::history_task::Request::Run {
             action: crate::history_task::Action::Retry {
                 id: row_id,
-                service: asr::Service::Provider(Engine::Transcribe),
+                asr: asr::retry::Selection {
+                    service: asr::Service::Provider(Engine::Transcribe),
+                    account: None,
+                    model: settings.transcribe_local_model.clone(),
+                    batch: true,
+                },
                 llm: None,
             },
             reply,

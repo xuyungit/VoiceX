@@ -71,7 +71,7 @@ const COHERE_LANGUAGES: &[(&str, &str)] = &[
     AR,
 ];
 
-fn cohere_languages(model: &str) -> Option<&'static [(&'static str, &'static str)]> {
+pub(super) fn cohere_languages(model: &str) -> Option<&'static [(&'static str, &'static str)]> {
     match model.trim() {
         "cohere-transcribe-2.0" | "cohere-transcribe-2.0-nano" => Some(COHERE_LANGUAGES),
         "cohere-transcribe-03-2026" => Some(&COHERE_LANGUAGES[1..]),
@@ -110,6 +110,38 @@ pub struct Field {
     read: fn(&AppSettings) -> String,
     write: fn(&mut AppSettings, &str) -> Result<(), String>,
 }
+impl Field {
+    // OpenAI's main model field covers both modes. The refinement field
+    // points to the same batch catalogue and is not a second choice.
+    pub(super) fn retry_model(&self) -> Option<(&'static str, &'static str, &'static str)> {
+        match self.kind {
+            Kind::Model(provider, mode) if self.id != "openai_asr_refine_model" => {
+                Some((self.id, provider, mode))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn apply_retry(
+        &self,
+        s: &mut AppSettings,
+        mode: &str,
+        model: &str,
+    ) -> Result<(), String> {
+        match self.kind {
+            Kind::Mode => (self.write)(s, mode),
+            Kind::Refine => (self.write)(s, "off"),
+            _ if self
+                .retry_model()
+                .is_some_and(|(_, _, m)| m == "auto" || m == mode) =>
+            {
+                (self.write)(s, model)
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 macro_rules! field {
     ($key:ident,$title:expr,$kind:expr,$help:expr) => {
         Field {
