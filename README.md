@@ -34,9 +34,9 @@ VoiceX 是一款适用于 macOS 和 Windows 的桌面语音工具。在任意应
 
 从 [GitHub Releases](https://github.com/xuyungit/VoiceX/releases/latest) 下载最新版本。
 
-**macOS（Apple Silicon）**
+**macOS（Apple Silicon 和 Intel）**
 
-1. 打开 `VoiceX_x.y.z_aarch64.dmg`，把 VoiceX 拖到「应用程序」，再从那里启动。
+1. Apple Silicon 选择 `VoiceX_x.y.z_aarch64.dmg`，Intel Mac 选择 `VoiceX_x.y.z_x86_64.dmg`（以该版本发布的文件为准）。打开后把 VoiceX 拖到「应用程序」，再从那里启动。
 2. 安装包使用本地证书签名，未经 Apple 公证，首次打开会被系统拦截。到 **系统设置 → 隐私与安全性** 点击「仍要打开」，或在终端执行：
 
    ```bash
@@ -313,7 +313,7 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save
 | [Coli](https://www.npmjs.com/package/@marswave/coli) | 本地离线，实时（默认） / 录完识别 | 基于 SenseVoice / Whisper，需单独安装 |
 | Qwen3-ASR（MLX 本地流式） | 本地离线，实时出字 | 仅 Apple Silicon Mac，macOS 15 及以上。0.6B 4-bit，模型和引擎按需下载。 |
 | [X-ASR（本地流式）](https://k2-fsa.github.io/sherpa/onnx/x-asr/index.html) | 本地离线，实时识别 | Windows x64 和 Apple Silicon Mac，支持中英双语和标点，模型和引擎按需下载 |
-| 本地模型（transcribe.cpp） | 本地离线，录完识别 | 跨平台支持 Windows（CPU）与 Apple Silicon Mac（Metal），内置 Silero VAD，完全离线；见下文 |
+| 本地模型（transcribe.cpp） | 本地离线，录完识别 | Windows 和 Intel Mac 使用 CPU，Apple Silicon Mac 使用 Metal，内置 Silero VAD，完全离线；见下文 |
 | Qwen3-ASR（本地） | 本地离线，录完识别 | 仅 Apple Silicon Mac，阿里开源模型，完全离线；见下文 |
 
 ### 内置 ASR 模型预设
@@ -352,9 +352,9 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save
 
 X-ASR 和 Qwen3-ASR（MLX）边说边出字。transcribe.cpp 和原有的 Qwen3-ASR（本地）在松开热键后整段识别。四种方式都在本机处理音频。
 
-#### 1. 本地模型（transcribe.cpp，支持 Windows 与 Apple Silicon Mac）
+#### 1. 本地模型（transcribe.cpp，支持 Windows 与 macOS）
 
-跨平台离线识别方案，支持 **Windows（x64，纯 CPU）** 与 **Apple Silicon Mac（Metal 加速）**。VoiceX 安装包自带 `transcribe.cpp` 动态库与 Silero VAD 语音检测模型（Windows 安装包同时随附所需 VC++ 运行库），无需额外配置路径、命令行工具或显卡驱动。
+跨平台离线识别方案，支持 **Windows x64 和 Intel Mac（CPU）** 与 **Apple Silicon Mac（Metal 加速）**。VoiceX 安装包自带 `transcribe.cpp` 动态库与 Silero VAD 语音检测模型（Windows 安装包同时随附所需 VC++ 运行库），无需额外配置路径、命令行工具或显卡驱动。
 
 在 **模型与服务 → 本地模型** 选择 **ASR · 本地模型（transcribe.cpp）**，再选择模型和下载源。下载完成后，回到 **语音识别** 选择已安装的模型。
 
@@ -515,7 +515,7 @@ X-ASR 默认使用现有用户词典，在本机给热词加权。词条可以�
 
 ## 已知限制
 
-- macOS 安装包仅支持 Apple Silicon，且未经 Apple 公证。
+- macOS 安装包按芯片架构分别提供，未经 Apple 公证。应用内更新会选择与当前应用架构一致的版本。
 - 本地 Qwen3-ASR 暂不支持 Windows。
 
 ## 从源码构建

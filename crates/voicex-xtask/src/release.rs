@@ -2,6 +2,10 @@ use super::*;
 use serde_json::Value;
 use tempfile::tempdir_in;
 
+#[cfg(target_os = "macos")]
+#[path = "../../voicex-gpui/src/updates/macho.rs"]
+mod macho;
+
 #[path = "../../voicex-gpui/src/updates/notes/sections.rs"]
 mod sections;
 
@@ -30,15 +34,57 @@ fn release_notes_require_both_about_languages() {
     }
 }
 
-fn check_payload(bin: &Path) -> Result<()> {
+fn check_payload(bin: &Path, platform: Platform) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        macho::check(bin, platform.arch())?;
+        let runtime = bin.parent().unwrap().join("../Resources/transcribe-cpp");
+        for file in fs::read_dir(&runtime)? {
+            let path = file?.path();
+            if path.extension().is_some_and(|s| s == "dylib") {
+                macho::check(&path, platform.arch())?;
+                run(Command::new("codesign")
+                    .args(["--verify", "--strict"])
+                    .arg(path))?;
+            }
+        }
+        if platform == Platform::MacIntel {
+            for library in [
+                "libggml.dylib",
+                "libggml-base.dylib",
+                "libggml-cpu.dylib",
+                "libtranscribe.dylib",
+            ] {
+                ensure!(
+                    runtime.join(library).is_file(),
+                    "missing Intel runtime {library}"
+                );
+            }
+            ensure!(
+                !bin.with_file_name("qwen-asr").exists(),
+                "unexpected Intel qwen-asr"
+            );
+        } else {
+            macho::check(&bin.with_file_name("qwen-asr"), platform.arch())?;
+        }
+    }
+    if platform != Platform::HOST {
+        eprintln!("Intel cross-build: static checks only. Run VoiceX --check-package on Intel.");
+        return Ok(());
+    }
     run(Command::new(bin).arg("--check-package"))
 }
 
-fn macos(root: &Path, dir: &Path, file: &Path, version: &Version) -> Result<()> {
+fn macos(
+    root: &Path,
+    dir: &Path,
+    file: &Path,
+    version: &Version,
+    platform: Platform,
+) -> Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::symlink("/Applications", root.join("Applications"))?;
-    let arch = env::consts::ARCH;
-    let dmg = dir.join(format!("VoiceX_{version}_{arch}.dmg"));
+    let dmg = dir.join(platform.dmg(version));
     run(Command::new("hdiutil")
         .args([
             "create",
@@ -67,7 +113,7 @@ fn macos(root: &Path, dir: &Path, file: &Path, version: &Version) -> Result<()> 
         .arg(extracted.path()))?;
     let app = extracted.path().join("VoiceX.app");
     bundle::verify_mac(&app)?;
-    check_payload(&app.join("Contents/MacOS/VoiceX"))
+    check_payload(&app.join("Contents/MacOS/VoiceX"), platform)
 }
 
 fn uninstall_files(payload: &Path, dir: &Path) -> Result<String> {
@@ -135,25 +181,71 @@ fn windows(root: &Path, file: &Path, version: &Version) -> Result<()> {
     run(Command::new(probe).arg("/VERIFYONLY"))
 }
 
+// The Mac draft owns the notes, date and both Mac architectures. A Windows
+// upload (including a retry) may only replace its own pair of entries.
+fn add_windows(manifest: &mut Value, windows: &Value) -> Result<()> {
+    let platforms = manifest["platforms"].as_object_mut().context("platforms")?;
+    for key in Platform::Windows.keys() {
+        platforms.insert(
+            key.into(),
+            windows["platforms"].get(key).context(key)?.clone(),
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn windows_upload_keeps_both_mac_packages_and_release_notes() {
+    let mut draft = serde_json::json!({"notes":"original","platforms":{
+        "darwin-aarch64":"arm","darwin-aarch64-app":"arm",
+        "darwin-x86_64":"intel","darwin-x86_64-app":"intel"
+    }});
+    let windows = serde_json::json!({"notes":"","platforms":{
+        "windows-x86_64":"win","windows-x86_64-nsis":"win"
+    }});
+    for _ in 0..2 {
+        add_windows(&mut draft, &windows).unwrap();
+    }
+    assert_eq!(draft["notes"], "original");
+    for (platform, value) in [
+        (Platform::MacArm, "arm"),
+        (Platform::MacIntel, "intel"),
+        (Platform::Windows, "win"),
+    ] {
+        for key in platform.keys() {
+            assert_eq!(draft["platforms"][key], value);
+        }
+    }
+}
+
 impl Project {
-    pub fn package(&self, tag: Option<&str>, notes: &str) -> Result<PathBuf> {
+    pub fn package(&self, tag: Option<&str>, notes: &str, targets: &[Platform]) -> Result<PathBuf> {
         let official = tag.is_some();
         let parent = self.target.join("package");
         fs::create_dir_all(&parent)?;
         let tmp = tempdir_in(&parent)?;
-        let root = tmp.path().join("payload");
         let dir = tmp.path().join("artifacts");
         fs::create_dir(&dir)?;
-        let bin = self.application("release", official, Some(&root))?;
-        check_payload(&bin)?;
-        let file = dir.join(signing::filename(&self.version));
-        if cfg!(windows) {
-            windows(&root, &file, &self.version)?;
-        } else {
-            macos(&root, &dir, &file, &self.version)?;
+        for &platform in targets {
+            let root = tmp.path().join(platform.arch());
+            let bin = self
+                .stage_application("release", official, Some(&root), None, platform)?
+                .install()?;
+            check_payload(&bin, platform)?;
+            let file = dir.join(platform.filename(&self.version));
+            if platform == Platform::Windows {
+                windows(&root, &file, &self.version)?;
+            } else {
+                macos(&root, &dir, &file, &self.version, platform)?;
+            }
         }
-        signing::sign(&dir, &self.version, official, notes)?;
-        let out = parent.join(tag.unwrap_or("test"));
+        signing::sign(&dir, &self.version, official, notes, targets)?;
+        let test = if targets.len() > 1 {
+            "test-macos"
+        } else {
+            "test"
+        };
+        let out = parent.join(tag.unwrap_or(test));
         bundle::replace_dir(&dir, &out, "latest.json")?;
         println!("{}", out.display());
         Ok(out)
@@ -188,9 +280,19 @@ impl Project {
         run(Command::new("git").args(["merge-base", "--is-ancestor", "HEAD", "origin/main"]))
     }
 
-    pub fn publish(&self, tag: &str, notes_file: Option<&str>, publish: bool) -> Result<()> {
+    pub fn publish(
+        &self,
+        tag: &str,
+        notes_file: Option<&str>,
+        publish: bool,
+        targets: &[Platform],
+    ) -> Result<()> {
         ensure!(
-            !MAC_INTEL && cfg!(windows) == notes_file.is_none(),
+            if notes_file.is_some() {
+                cfg!(target_os = "macos") && Platform::HOST == Platform::MacArm
+            } else {
+                cfg!(windows)
+            },
             "publish on Apple Silicon, upload-windows on Windows"
         );
         self.check_tag(tag)?;
@@ -201,9 +303,8 @@ impl Project {
         if notes_file.is_some() {
             check_release_notes(&notes)?;
         }
-        let dir = self.package(Some(tag), &notes)?;
+        let dir = self.package(Some(tag), &notes, targets)?;
         let manifest = dir.join("latest.json");
-        let filename = signing::filename(&self.version);
         let gh = |op: &str| {
             let mut cmd = Command::new("gh");
             cmd.args(["release", op, tag, "--repo", signing::REPO]);
@@ -211,17 +312,30 @@ impl Project {
         };
         self.check_tag(tag)?;
         let mut upload = gh("upload");
-        upload
-            .arg(dir.join(&filename))
-            .arg(dir.join(format!("{filename}.sig")));
+        for &platform in targets {
+            let filename = platform.filename(&self.version);
+            upload
+                .arg(dir.join(&filename))
+                .arg(dir.join(format!("{filename}.sig")));
+            if platform != Platform::Windows {
+                upload.arg(dir.join(platform.dmg(&self.version)));
+            }
+        }
         if let Some(path) = notes_file {
-            let existing = gh("view")
-                .args(["--json", "isDraft", "--jq", ".isDraft"])
-                .output()?;
+            let existing = gh("view").args(["--json", "isDraft,assets"]).output()?;
             if existing.status.success() {
+                let draft: Value = serde_json::from_slice(&existing.stdout)?;
+                ensure!(draft["isDraft"] == true, "release already published");
                 ensure!(
-                    String::from_utf8(existing.stdout)?.trim() == "true",
-                    "release already published"
+                    targets.contains(&Platform::MacIntel)
+                        || !draft["assets"]
+                            .as_array()
+                            .context("draft assets")?
+                            .iter()
+                            .any(|asset| asset["name"]
+                                .as_str()
+                                .is_some_and(|name| name.contains("_x86_64."))),
+                    "draft already contains Intel assets; remove them before using --skip-intel"
                 );
                 run(gh("edit").args(["--notes-file", path]))?;
             } else {
@@ -234,10 +348,9 @@ impl Project {
                     path,
                 ]))?;
             }
-            upload.arg(dir.join(format!("VoiceX_{}_aarch64.dmg", self.version)));
         } else {
             let temp = tempfile::tempdir()?;
-            let mac = signing::names(&self.version, false).1;
+            let mac = Platform::MacArm.filename(&self.version);
             run(gh("download")
                 .args([
                     "--pattern",
@@ -252,11 +365,14 @@ impl Project {
             let mut original: Value =
                 serde_json::from_slice(&fs::read(temp.path().join("latest.json"))?)?;
             let new: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
-            signing::verify_artifact(temp.path(), &original, &self.version, true, false)?;
-            original["platforms"]
-                .as_object_mut()
-                .context("platforms")?
-                .extend(new["platforms"].as_object().unwrap().clone());
+            signing::verify_artifact(
+                temp.path(),
+                &original,
+                &self.version,
+                true,
+                Platform::MacArm,
+            )?;
+            add_windows(&mut original, &new)?;
             fs::write(&manifest, serde_json::to_vec_pretty(&original)?)?;
             signing::verify_directory(&dir, &self.version, true)?;
         }

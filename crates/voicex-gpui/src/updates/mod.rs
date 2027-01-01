@@ -2,6 +2,8 @@
 //! but only the main event loop can admit an installation and request shutdown.
 mod client;
 mod install;
+#[cfg(target_os = "macos")]
+mod macho;
 mod notes;
 
 use crate::{Bus, Event, Job, Lab, Stage, inputs, shell::Page, work_gate::WorkGate};

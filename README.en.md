@@ -34,9 +34,9 @@ These screenshots show the native macOS app. The first image uses real dictation
 
 Download the latest version from [GitHub Releases](https://github.com/xuyungit/VoiceX/releases/latest).
 
-**macOS (Apple Silicon)**
+**macOS (Apple Silicon and Intel)**
 
-1. Open `VoiceX_x.y.z_aarch64.dmg`, drag VoiceX into Applications and launch it from there.
+1. Choose `VoiceX_x.y.z_aarch64.dmg` for Apple Silicon or `VoiceX_x.y.z_x86_64.dmg` for Intel if available in the release. Open the disk image, drag VoiceX into Applications and launch it from there.
 2. The app is signed with a local certificate and not notarized by Apple, so macOS blocks the first launch. Click **Open Anyway** under **System Settings → Privacy & Security**, or run:
 
    ```bash
@@ -313,7 +313,7 @@ Choose an engine and model under **Speech recognition**. Use the help icons to c
 | [Coli](https://www.npmjs.com/package/@marswave/coli) | Local, offline, realtime (default) / after recording | SenseVoice / Whisper based. Install separately |
 | Qwen3-ASR (local MLX streaming) | Local, offline, streaming | 0.6B 4-bit on Apple silicon with macOS 15 or later. Model and runtime downloaded on demand. |
 | [X-ASR (local streaming)](https://k2-fsa.github.io/sherpa/onnx/x-asr/index.html) | Local, offline, streaming | Chinese and English with punctuation on Windows x64 and Apple Silicon Macs. Model and runtime download on demand. |
-| Local ASR (transcribe.cpp) | Local, offline, after recording | Cross-platform for Windows (CPU) and Apple Silicon Macs (Metal), with bundled Silero VAD; see below |
+| Local ASR (transcribe.cpp) | Local, offline, after recording | Windows and Intel Macs (CPU) and Apple Silicon Macs (Metal), with bundled Silero VAD; see below |
 | Qwen3-ASR (Local) | Local, offline, after recording | Apple Silicon Macs only; Alibaba's open-weight model, fully offline; see below |
 
 ### Built-in ASR model presets
@@ -352,9 +352,9 @@ Doubao, Qwen, ElevenLabs, Soniox, and Coli are currently recommended, but result
 
 X-ASR and Qwen3-ASR (MLX) stream text as you speak. The transcribe.cpp and qwen-asr CLI options transcribe the recording after you release the hotkey. All four process audio on your device.
 
-#### 1. Local ASR (transcribe.cpp — Windows & Apple Silicon Macs)
+#### 1. Local ASR (transcribe.cpp — Windows & macOS)
 
-Cross-platform offline recognition for **Windows (x64, CPU)** and **Apple Silicon Macs (Metal)**. VoiceX bundles the `transcribe.cpp` shared libraries and Silero VAD speech detector (and the required Visual C++ runtime DLLs on Windows); no path, CLI tool, or GPU driver setup is needed.
+Cross-platform offline recognition for **Windows x64 and Intel Macs (CPU)** and **Apple Silicon Macs (Metal)**. VoiceX bundles the `transcribe.cpp` shared libraries and Silero VAD speech detector (and the required Visual C++ runtime DLLs on Windows); no path, CLI tool, or GPU driver setup is needed.
 
 Under **Models & Services → Local model**, select **ASR · Local ASR (transcribe.cpp)**, then choose a model and download source. After downloading, select the installed model in **Speech recognition**.
 
@@ -515,7 +515,7 @@ Pair devices under **Settings → Sync** to share end-to-end encrypted statistic
 
 ## Known limitations
 
-- The macOS build is Apple Silicon only and not notarized by Apple.
+- The macOS installers are specific to each architecture and are not notarized by Apple. In-app updates match the architecture of the installed app.
 - Local Qwen3-ASR is not available on Windows.
 
 ## Building from source

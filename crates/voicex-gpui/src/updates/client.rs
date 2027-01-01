@@ -384,6 +384,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mac_updates_never_substitute_the_other_architecture() {
+        let current = Version::new(1, 0, 0);
+        let manifest = br#"{"version":"1.1.0","platforms":{
+            "darwin-aarch64":{"url":"https://example.invalid/arm","signature":"arm"},
+            "darwin-x86_64":{"url":"https://example.invalid/intel","signature":"intel"}
+        }}"#;
+        for (target, name) in [("darwin-aarch64", "arm"), ("darwin-x86_64", "intel")] {
+            let Report::Available(offer) = parse(manifest, target, &current).unwrap() else {
+                panic!("missing {target}")
+            };
+            assert_eq!(offer.package.url, format!("https://example.invalid/{name}"));
+            assert_eq!(offer.package.signature, name);
+        }
+    }
+
+    #[test]
     fn platform_selection_and_notes_follow_the_published_manifest() {
         let manifest = br#"{"version":"v1.4.0","notes":"Latest","platforms":{
             "windows-x86_64":{"url":"https://example.invalid/setup.exe","signature":"signed"}

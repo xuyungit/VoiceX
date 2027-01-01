@@ -103,7 +103,7 @@ pub(super) fn watch() -> Result<()> {
     let (_watcher, changes) = sources()?;
     let dir = tempfile::tempdir()?;
     let ack = dir.path().join("reload");
-    let exe = Project::load()?.application("dev", false, None)?;
+    let exe = Project::load()?.application("dev")?;
     let mut child = launch(&exe, &ack, false)?;
     let mut changed = false;
     eprintln!("Watching desktop sources. Quit VoiceX to stop.");
@@ -121,8 +121,9 @@ pub(super) fn watch() -> Result<()> {
         }
         while changes.recv_timeout(QUIET).is_ok() {}
         eprintln!("Sources changed. Rebuilding VoiceX…");
-        let build = Project::load()
-            .and_then(|project| project.stage_application("dev", false, None, Some(&exe)));
+        let build = Project::load().and_then(|project| {
+            project.stage_application("dev", false, None, Some(&exe), Platform::HOST)
+        });
         // Keep the old process through another build if a save arrived while
         // Cargo was still working. Do not restart into an intermediate edit.
         changed = changes.try_recv().is_ok();

@@ -1,0 +1,40 @@
+name: mac-intel-check
+
+# Exercise the actual published archive on an Intel CPU. No signing credentials
+# or release writes. This job is independent of the Windows upload.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: >-
+      !github.event.release.prerelease &&
+      contains(join(github.event.release.assets.*.name, ','), '_x86_64.app.tar.gz')
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Download the signed Intel update
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          archive="VoiceX_${TAG#v}_x86_64.app.tar.gz"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/update" \
+            --pattern "$archive" --pattern "$archive.sig" --pattern latest.json
+      - name: Verify the release signature and run the packaged engine and database checks
+        run: |
+          test "$(uname -m)" = x86_64
+          cargo xtask verify "$RUNNER_TEMP/update" --official
+          cd "$RUNNER_TEMP/update"
+          tar -xzf ./*_x86_64.app.tar.gz
+          codesign --verify --deep --strict VoiceX.app
+          ./VoiceX.app/Contents/MacOS/VoiceX --check-package

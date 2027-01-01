@@ -173,6 +173,10 @@ mod platform {
         ensure!(field("CFBundleIdentifier")? == crate::profile::ID);
         ensure!(field("CFBundleExecutable")? == "VoiceX");
         ensure!(field("CFBundleShortVersionString")? == version.to_string());
+        super::super::macho::check(
+            &bundle.join("Contents/MacOS/VoiceX"),
+            std::env::consts::ARCH,
+        )?;
         let check = Command::new("/usr/bin/codesign")
             .args(["--verify", "--strict", "--deep"])
             .arg(bundle)

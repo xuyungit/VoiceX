@@ -1,10 +1,12 @@
 mod bundle;
 mod clean;
 mod dev;
+mod platform;
 mod release;
 mod signing;
 
 use anyhow::{Context, Result, bail, ensure};
+use platform::Platform;
 use semver::Version;
 use std::{
     env, fs,
@@ -12,21 +14,20 @@ use std::{
     process::Command,
 };
 
-const MAC_INTEL: bool = cfg!(all(target_os = "macos", target_arch = "x86_64"));
-
 const HELP: &str = "\
 Run from the repository root:
   cargo xtask dev [--no-watch | --build-only]
   cargo xtask release|lab [--build-only]
   cargo xtask check|test|integration
   cargo xtask clean [--dry-run] [--profile dev | --release] [--verbose]
-  cargo xtask package [--notes-file PATH]
-  cargo xtask verify DIRECTORY
-  cargo xtask publish vX.Y.Z --notes-file PATH [--publish]
+  cargo xtask package [--with-intel] [--notes-file PATH]
+  cargo xtask verify DIRECTORY [--official]
+  cargo xtask publish vX.Y.Z --notes-file PATH [--skip-intel] [--publish]
   cargo xtask upload-windows vX.Y.Z
 Dev watches desktop sources and restarts after VoiceX becomes idle.
 Clean removes the entire Cargo target directory by default. Use --dry-run to preview.
 Package builds are local and signed with a disposable test key.
+Apple Silicon publishes both Mac architectures by default. Test packages are native unless --with-intel is given.
 Publication requires a clean, tagged main commit. Only --publish makes a draft public.";
 
 fn run(cmd: &mut Command) -> Result<()> {
@@ -154,7 +155,15 @@ fn main() -> Result<()> {
         println!("{HELP}");
         return Ok(());
     }
-    env::set_current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))?;
+    // A shared Cargo target can contain an xtask from another checkout.
+    // Never let that binary switch a package or publish operation to its tree.
+    ensure!(
+        env::current_dir()?
+            .join("crates/voicex-xtask")
+            .canonicalize()?
+            == Path::new(env!("CARGO_MANIFEST_DIR")).canonicalize()?,
+        "xtask belongs to another checkout; use a separate CARGO_TARGET_DIR"
+    );
     match (action.as_str(), opts) {
         ("check", []) => check(),
         ("test", []) => test(false),
@@ -165,25 +174,37 @@ fn main() -> Result<()> {
         ("dev" | "release" | "lab", args) if args.is_empty() || args == ["--build-only"] => {
             launch(action, args.is_empty())
         }
-        ("package", []) => Project::load()?.package(None, "").map(|_| ()),
-        ("package", [flag, path]) if flag == "--notes-file" => Project::load()?
-            .package(None, &fs::read_to_string(path)?)
-            .map(|_| ()),
-        ("verify", [dir]) => {
-            signing::verify_directory(Path::new(dir), &Project::load()?.version, false)
+        ("package", args) => {
+            let dual = args.first().is_some_and(|flag| flag == "--with-intel");
+            let notes = match &args[usize::from(dual)..] {
+                [] => String::new(),
+                [flag, path] if flag == "--notes-file" => fs::read_to_string(path)?,
+                _ => bail!("{HELP}"),
+            };
+            Project::load()?.package(None, &notes, Platform::packages(dual)?)?;
+            Ok(())
         }
-        ("publish", [tag, flag, path, rest @ ..])
-            if flag == "--notes-file" && (rest.is_empty() || rest == ["--publish"]) =>
-        {
-            Project::load()?.publish(tag, Some(path), !rest.is_empty())
+        ("verify", [dir, rest @ ..]) if rest.is_empty() || rest == ["--official"] => {
+            signing::verify_directory(Path::new(dir), &Project::load()?.version, !rest.is_empty())
         }
-        ("upload-windows", [tag]) => Project::load()?.publish(tag, None, false),
+        ("publish", [tag, flag, path, rest @ ..]) if flag == "--notes-file" => {
+            let skip = rest.first().is_some_and(|arg| arg == "--skip-intel");
+            let publish = match &rest[usize::from(skip)..] {
+                [] => false,
+                [arg] if arg == "--publish" => true,
+                _ => bail!("{HELP}"),
+            };
+            Project::load()?.publish(tag, Some(path), publish, Platform::packages(!skip)?)
+        }
+        ("upload-windows", [tag]) => {
+            Project::load()?.publish(tag, None, false, &[Platform::Windows])
+        }
         _ => bail!("{HELP}"),
     }
 }
 
 fn launch(mode: &str, start: bool) -> Result<()> {
-    let exe = Project::load()?.application(mode, false, None)?;
+    let exe = Project::load()?.application(mode)?;
     println!("{}", exe.display());
     if start {
         run(&mut Command::new(exe))?;

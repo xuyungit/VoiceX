@@ -40,29 +40,6 @@ fn official_key() -> Result<KeyPair> {
     Ok(KeyPair { pk, sk })
 }
 
-pub(super) fn names(v: &Version, windows: bool) -> ([&'static str; 2], String) {
-    if windows {
-        (
-            ["windows-x86_64", "windows-x86_64-nsis"],
-            format!("VoiceX_{v}_x64-setup.exe"),
-        )
-    } else if MAC_INTEL {
-        (
-            ["darwin-x86_64", "darwin-x86_64-app"],
-            format!("VoiceX_{v}_x86_64.app.tar.gz"),
-        )
-    } else {
-        (
-            ["darwin-aarch64", "darwin-aarch64-app"],
-            format!("VoiceX_{v}_aarch64.app.tar.gz"),
-        )
-    }
-}
-
-pub fn filename(v: &Version) -> String {
-    names(v, cfg!(windows)).1
-}
-
 fn url(v: &Version, file: &str, official: bool) -> String {
     if official {
         format!("https://github.com/{REPO}/releases/download/v{v}/{file}")
@@ -71,7 +48,13 @@ fn url(v: &Version, file: &str, official: bool) -> String {
     }
 }
 
-pub fn sign(dir: &Path, v: &Version, official: bool, notes: &str) -> Result<()> {
+pub fn sign(
+    dir: &Path,
+    v: &Version,
+    official: bool,
+    notes: &str,
+    targets: &[Platform],
+) -> Result<()> {
     let key = if official {
         official_key()?
     } else {
@@ -82,34 +65,51 @@ pub fn sign(dir: &Path, v: &Version, official: bool, notes: &str) -> Result<()> 
         )?;
         key
     };
-    let (platforms, name) = names(v, cfg!(windows));
     let now = chrono::Utc::now();
-    let comment = format!("timestamp:{}\tfile:{name}\tversion:{v}", now.timestamp());
-    let sig = minisign::sign(
-        Some(&key.pk),
-        &key.sk,
-        fs::File::open(dir.join(&name))?,
-        Some(&comment),
-        None,
-    )?;
-    let encoded = STANDARD.encode(sig.to_bytes());
-    fs::write(dir.join(format!("{name}.sig")), &encoded)?;
-    let entry = json!({"signature":encoded,"url":url(v,&name,official)});
     let mut manifest =
         json!({"version":v.to_string(),"notes":notes,"pub_date":now.to_rfc3339(),"platforms":{}});
-    for platform in platforms {
-        manifest["platforms"][platform] = entry.clone();
+    for &target in targets {
+        let name = target.filename(v);
+        let comment = format!("timestamp:{}\tfile:{name}\tversion:{v}", now.timestamp());
+        let sig = minisign::sign(
+            Some(&key.pk),
+            &key.sk,
+            fs::File::open(dir.join(&name))?,
+            Some(&comment),
+            None,
+        )?;
+        let encoded = STANDARD.encode(sig.to_bytes());
+        fs::write(dir.join(format!("{name}.sig")), &encoded)?;
+        let entry = json!({"signature":encoded,"url":url(v,&name,official)});
+        for platform in target.keys() {
+            manifest["platforms"][platform] = entry.clone();
+        }
     }
     fs::write(
         dir.join("latest.json"),
         serde_json::to_vec_pretty(&manifest)?,
     )?;
-    verify_directory(dir, v, official)
+    let saved: Value = serde_json::from_slice(&fs::read(dir.join("latest.json"))?)?;
+    for &target in targets {
+        verify_artifact(dir, &saved, v, official, target)?;
+    }
+    Ok(())
 }
 
 pub fn verify_directory(dir: &Path, v: &Version, official: bool) -> Result<()> {
     let manifest: Value = serde_json::from_slice(&fs::read(dir.join("latest.json"))?)?;
-    verify_artifact(dir, &manifest, v, official, cfg!(windows))
+    verify_artifact(dir, &manifest, v, official, Platform::HOST)?;
+    let intel = Platform::MacIntel;
+    if Platform::HOST == Platform::MacArm
+        && (dir.join(intel.filename(v)).exists()
+            || intel
+                .keys()
+                .iter()
+                .any(|key| manifest["platforms"].get(key).is_some()))
+    {
+        verify_artifact(dir, &manifest, v, official, intel)?;
+    }
+    Ok(())
 }
 
 pub(super) fn verify_artifact(
@@ -117,7 +117,7 @@ pub(super) fn verify_artifact(
     manifest: &Value,
     v: &Version,
     official: bool,
-    windows: bool,
+    target: Platform,
 ) -> Result<()> {
     let key = if official {
         PUBLIC_KEY.to_owned()
@@ -129,9 +129,9 @@ pub(super) fn verify_artifact(
         manifest["version"] == v.to_string(),
         "wrong manifest version"
     );
-    let (platforms, file) = names(v, windows);
+    let file = target.filename(v);
     let encoded = fs::read_to_string(dir.join(format!("{file}.sig")))?;
-    for platform in platforms {
+    for platform in target.keys() {
         let entry = &manifest["platforms"][platform];
         ensure!(
             entry["url"] == url(v, &file, official) && entry["signature"] == encoded,
@@ -154,23 +154,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn two_mac_archives_use_distinct_signed_entries_and_one_key() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        let v = Version::new(1, 2, 3);
+        let targets = [Platform::MacArm, Platform::MacIntel];
+        for p in targets {
+            fs::write(dir.join(p.filename(&v)), p.arch())?;
+        }
+        sign(dir, &v, false, "notes", &targets)?;
+        let mut m: Value = serde_json::from_slice(&fs::read(dir.join("latest.json"))?)?;
+        assert_eq!(m["platforms"].as_object().unwrap().len(), 4);
+        assert_eq!(
+            m["platforms"]["darwin-x86_64"]["url"],
+            "https://example.invalid/VoiceX_1.2.3_x86_64.app.tar.gz"
+        );
+        m["platforms"]["darwin-x86_64"] = m["platforms"]["darwin-aarch64"].clone();
+        assert!(verify_artifact(dir, &m, &v, false, Platform::MacIntel).is_err());
+        verify_artifact(dir, &m, &v, false, Platform::MacArm)
+    }
+
+    #[test]
     fn updater_rejects_changed_payload_or_alias() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let dir = temp.path();
         let v = Version::new(1, 2, 3);
-        let file = dir.join(filename(&v));
+        let file = dir.join(Platform::HOST.filename(&v));
         fs::write(&file, b"fixture")?;
-        sign(dir, &v, false, "test")?;
+        sign(dir, &v, false, "test", &[Platform::HOST])?;
         assert!(verify_directory(dir, &v, true).is_err());
         fs::write(&file, b"tampered")?;
         assert!(verify_directory(dir, &v, false).is_err());
         fs::write(&file, b"fixture")?;
         let path = dir.join("latest.json");
         let mut manifest: Value = serde_json::from_slice(&fs::read(&path)?)?;
-        let [primary, alias] = names(&v, cfg!(windows)).0;
+        let [primary, alias] = Platform::HOST.keys();
         let mut wrong_url = manifest.clone();
         wrong_url["platforms"][primary]["url"] = json!("https://example.invalid/other");
-        assert!(verify_artifact(dir, &wrong_url, &v, false, cfg!(windows)).is_err());
+        assert!(verify_artifact(dir, &wrong_url, &v, false, Platform::HOST).is_err());
         manifest["platforms"][alias] = Value::Null;
         fs::write(path, serde_json::to_vec(&manifest)?)?;
         assert!(verify_directory(dir, &v, false).is_err());

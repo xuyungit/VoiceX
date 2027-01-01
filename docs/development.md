@@ -123,8 +123,24 @@ On an Intel Mac, use the same native commands. Run `cargo xtask package` and
 `cargo xtask verify target/package/test` to build and verify the local
 `*_x86_64.dmg` and update archive. Intel builds use the transcribe.cpp CPU
 backend, the only local speech engine bundled for Intel. The Qwen CLI, X-ASR,
-NeuTTS and MLX engines are unavailable. Official macOS releases and automatic
-updates remain Apple Silicon only.
+NeuTTS and MLX engines are unavailable. Both Mac releases are signed on Apple Silicon.
+Official updates select the architecture of the installed binary.
+
+On Apple Silicon, prepare the Intel target once for dual packaging. With a
+rustup-managed compiler, run `rustup target add x86_64-apple-darwin`. If
+your native compiler only ships the host standard library (e.g. Homebrew),
+install its matching rustup toolchain without switching the default:
+
+```sh
+rustup toolchain install "$(rustc --version | cut -d' ' -f2)" --profile minimal --target x86_64-apple-darwin
+```
+
+Run `cargo xtask package --with-intel` and
+`cargo xtask verify target/package/test-macos`. The cross-build uses
+`target/mac-intel` for its own Cargo cache. To reclaim just that space,
+use `cargo clean --target-dir target/mac-intel` (adjust for `CARGO_TARGET_DIR`).
+No Rosetta installation is required. See [release checks](../RELEASE.md)
+for the difference between local static checks and native Intel validation.
 
 The Intel libraries and contract in
 `crates/voicex-desktop/vendor/transcribe-cpp/macos-x86_64` come from

@@ -13,7 +13,7 @@ fn copy(src: impl AsRef<Path>, dst: &Path) -> Result<()> {
     Ok(())
 }
 
-fn stage_runtime(resources: &Path, official: bool) -> Result<()> {
+fn stage_runtime(resources: &Path, official: bool, platform: Platform) -> Result<()> {
     let runtime = resources.join("transcribe-cpp");
     fs::create_dir_all(&runtime)?;
     copy(
@@ -22,7 +22,7 @@ fn stage_runtime(resources: &Path, official: bool) -> Result<()> {
     )?;
     let root = Path::new(ENGINE);
     copy(root.join(VAD), &runtime.join(VAD))?;
-    let dir = format!("{}-{}", env::consts::OS, env::consts::ARCH);
+    let dir = format!("{}-{}", env::consts::OS, platform.arch());
     let ext = env::consts::DLL_EXTENSION;
     for file in fs::read_dir(root.join(dir))? {
         let file = file?;
@@ -270,9 +270,47 @@ impl StagedApp {
     }
 }
 
+// Keep cross-compiled dependencies and host build scripts out of the
+// native release cache. No Intel tools or executables run on Apple Silicon.
+fn intel_build(build: &mut Command, target: &Path) -> Result<PathBuf> {
+    const TRIPLE: &str = "x86_64-apple-darwin";
+    let dir = target.join("mac-intel");
+    build.args(["--target", TRIPLE, "--target-dir"]).arg(&dir);
+    let rustc = env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let sysroot = |compiler: &std::ffi::OsStr| -> Result<PathBuf> {
+        Ok(output(Command::new(compiler).args(["--print", "sysroot"]))?.into())
+    };
+    let std_dir = Path::new("lib/rustlib").join(TRIPLE).join("lib");
+    let mut root = sysroot(&rustc)?;
+    if !root.join(&std_dir).is_dir() {
+        // Homebrew Rust ships only the host standard library. Use a matching
+        // rustup compiler for this child only; never change the user's default.
+        let info = output(Command::new(&rustc).arg("--version"))?;
+        let version = info.split_whitespace().nth(1).context("Rust version")?;
+        let hint = format!(
+            "Install the Intel target: rustup toolchain install {version} --profile minimal --target {TRIPLE}"
+        );
+        let compiler =
+            output(Command::new("rustup").args(["which", "--toolchain", version, "rustc"]))
+                .context(hint.clone())?;
+        root = sysroot(compiler.as_ref())?;
+        ensure!(root.join(&std_dir).is_dir(), "{hint}");
+        eprintln!("Building Intel with {compiler}");
+        build.env("RUSTC", compiler);
+    }
+    // rust-objcopy resolves libLLVM from the compiler's own sysroot.
+    let mut libs = vec![root.join("lib")];
+    if let Some(paths) = env::var_os("DYLD_FALLBACK_LIBRARY_PATH") {
+        libs.extend(env::split_paths(&paths));
+    }
+    build.env("DYLD_FALLBACK_LIBRARY_PATH", env::join_paths(libs)?);
+    Ok(dir.join(TRIPLE))
+}
+
 impl Project {
-    pub fn application(&self, mode: &str, official: bool, out: Option<&Path>) -> Result<PathBuf> {
-        self.stage_application(mode, official, out, None)?.install()
+    pub fn application(&self, mode: &str) -> Result<PathBuf> {
+        self.stage_application(mode, false, None, None, Platform::HOST)?
+            .install()
     }
 
     pub(super) fn stage_application(
@@ -281,6 +319,7 @@ impl Project {
         official: bool,
         out: Option<&Path>,
         running: Option<&Path>,
+        platform: Platform,
     ) -> Result<StagedApp> {
         ensure!(
             MAC || cfg!(all(windows, target_arch = "x86_64")),
@@ -288,9 +327,14 @@ impl Project {
         );
         let daily = mode != "lab";
         let release = mode != "dev";
-        let profile = self.target.join(if release { "release" } else { "debug" });
-        let parent = out.unwrap_or(if daily { &profile } else { &self.target });
         let mut build = cargo("build");
+        let output = if platform != Platform::HOST {
+            intel_build(&mut build, &self.target)?
+        } else {
+            self.target.clone()
+        };
+        let profile = output.join(if release { "release" } else { "debug" });
+        let parent = out.unwrap_or(if daily { &profile } else { &self.target });
         build.args(["-p", "voicex-gpui", "--bin", "voicex-gpui"]);
         if daily {
             build.args([
@@ -351,13 +395,13 @@ impl Project {
         )?;
         if MAC {
             let res = root.join("Contents/Resources");
-            stage_runtime(&res, official)?;
+            stage_runtime(&res, official, platform)?;
             copy(
                 "crates/voicex-desktop/icons/icon.icns",
                 &res.join("icon.icns"),
             )?;
             #[cfg(target_os = "macos")]
-            if !MAC_INTEL {
+            if platform == Platform::MacArm {
                 stage_qwen(&self.target, &bindir.join("qwen-asr"), official)?;
             }
             fs::write(
@@ -368,7 +412,7 @@ impl Project {
             verify_mac(&root)?;
         } else {
             stage_crt(&root)?;
-            stage_runtime(&root, official)?;
+            stage_runtime(&root, official, platform)?;
         }
         Ok(StagedApp {
             _temp: tmp,
