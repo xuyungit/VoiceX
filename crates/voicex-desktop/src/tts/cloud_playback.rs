@@ -210,41 +210,67 @@ impl PcmConverter {
     }
 }
 
-/// The PCM backends stream little-endian mono audio at 24 kHz. Keep the
-/// converter running across both network and piece boundaries.
+/// Keep the converter across network packets, but never carry a partial
+/// sample or a WSOLA tail into the next synthesis request.
 pub(super) fn run_pcm(
     pieces: Receiver<PieceStream>,
     gain: f32,
+    rate: Option<f32>,
     token: CancelToken,
     read: &CloudRead,
 ) {
     let Some(playback) = open_output(PCM_RATE, gain, 0, &token, read) else {
         return;
     };
+    let result = stream_pcm(pieces, rate, &token, read, &playback);
+    finish(&playback, &token, &read.error, result.err());
+}
+
+fn stream_pcm(
+    pieces: Receiver<PieceStream>,
+    rate: Option<f32>,
+    token: &CancelToken,
+    read: &CloudRead,
+    playback: &Playback,
+) -> Result<(), String> {
     let mut started = false;
-    let mut converter = PcmConverter::new();
+    let mut tempo = super::tempo::PlaybackTempo::from_rate(rate);
     let mut samples = Vec::new();
-    'pieces: while let Some(piece) = receive(&pieces, &token, &playback) {
-        // Marked before the piece's first byte, so the boundary is exactly
-        // where the previous piece's samples ended.
-        playback.begin_piece();
-        while let Some(chunk) = receive(&piece, &token, &playback) {
-            converter.process(&chunk, &mut samples);
-            if samples.is_empty() {
-                continue;
+    while let Some(piece) = receive(&pieces, token, playback) {
+        let mut converter = PcmConverter::new();
+        let mut first = true;
+        let mut emit = |pcm: &[f32]| {
+            if token.is_cancelled() {
+                return false;
+            }
+            if first {
+                playback.begin_piece();
+                first = false;
             }
             if !started {
                 started = true;
                 read.speaking.store(true, Ordering::SeqCst);
                 log_event("speak_started", &[]);
             }
-            if !playback.push(&samples) {
-                break 'pieces;
+            playback.push(pcm)
+        };
+        while let Some(chunk) = receive(&piece, token, playback) {
+            converter.process(&chunk, &mut samples);
+            if !tempo.process(Some(&samples), &mut emit)? {
+                return Ok(());
             }
         }
+        if token.is_cancelled() || playback.failed() || read.error.lock().unwrap().is_some() {
+            break;
+        }
+        if converter.pending.is_some() {
+            return Err("Incomplete speech PCM".into());
+        }
+        if !tempo.process(None, emit)? {
+            break;
+        }
     }
-
-    finish(&playback, &token, &read.error, None);
+    Ok(())
 }
 
 #[cfg(test)]

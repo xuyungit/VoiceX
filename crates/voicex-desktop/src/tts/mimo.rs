@@ -5,8 +5,7 @@
 //! instruction, and with `stream: true` the audio comes back as server-sent
 //! events base64-encoded in `choices[0].delta.audio.data`. The stream is fixed
 //! at 24 kHz mono — no sample-rate, speed or volume parameter exists on the
-//! API, so speed is not offered for this provider and volume is local playback
-//! gain.
+//! API. Playback applies both speed and gain locally.
 //!
 //! The streamed format is `pcm16`, not `mp3`, and that is a correctness choice,
 //! not a taste one: each streamed MP3 chunk is an *independently encoded* file
@@ -148,9 +147,6 @@ impl CloudProvider for MimoBackend {
     ) -> Result<(), TtsError> {
         let config = self.config()?;
         let voice = voice_for(&request);
-        // `request.rate` is deliberately ignored: the API has no speed
-        // parameter, and the settings page hides the rate slider for this
-        // provider so an ignored value cannot look like a broken one.
         let gain = request.volume.unwrap_or(1.0);
 
         // One request per piece, all feeding the same PCM pipeline: the
@@ -168,7 +164,7 @@ impl CloudProvider for MimoBackend {
             &token,
             "voicex-tts-cloud",
             "failed to spawn the decoder",
-            move |rx, token, read| cloud_playback::run_pcm(rx, gain, token, read),
+            move |rx, token, read| cloud_playback::run_pcm(rx, gain, request.rate, token, read),
         )?;
         crate::tts::runtime::spawn(async move {
             for piece in pieces.iter() {
@@ -341,40 +337,49 @@ async fn stream_response(
 ) -> Result<bool, CloudStreamError> {
     let mut stream = response.bytes_stream();
     let mut pending = Vec::<u8>::new();
-    let mut audio_emitted = false;
+    let mut audio_bytes = 0;
 
     while let Some(chunk) = stream.next().await {
         if token.is_cancelled() {
             return Ok(false);
         }
-        let chunk = chunk.map_err(|err| CloudStreamError::stream(err, audio_emitted))?;
+        let chunk = chunk.map_err(|err| CloudStreamError::stream(err, audio_bytes > 0))?;
         pending.extend_from_slice(&chunk);
 
         // Server-sent events are line-oriented and a chunk may split a line.
         while let Some(newline) = pending.iter().position(|byte| *byte == b'\n') {
             let line: Vec<u8> = pending.drain(..=newline).collect();
             let audio = parse_line(&line[..line.len() - 1])
-                .map_err(|err| CloudStreamError::response(err, audio_emitted))?;
+                .map_err(|err| CloudStreamError::response(err, audio_bytes > 0))?;
             if let Some(audio) = audio {
+                audio_bytes += audio.len();
                 if tx.send(audio).is_err() {
                     // The decoder is gone; nothing left to stream into.
                     return Ok(false);
                 }
-                audio_emitted = true;
             }
         }
     }
 
     if !pending.is_empty() {
         let audio =
-            parse_line(&pending).map_err(|err| CloudStreamError::response(err, audio_emitted))?;
+            parse_line(&pending).map_err(|err| CloudStreamError::response(err, audio_bytes > 0))?;
         if let Some(audio) = audio {
+            audio_bytes += audio.len();
             if tx.send(audio).is_err() {
                 return Ok(false);
             }
         }
     }
 
+    // SSE events can split a sample. Only a complete, nonempty piece may
+    // advance the caption index and open the next synthesis request.
+    if audio_bytes == 0 || audio_bytes % 2 != 0 {
+        return Err(CloudStreamError::response(
+            "Empty or incomplete MiMo speech PCM".into(),
+            audio_bytes > 0,
+        ));
+    }
     Ok(true)
 }
 
@@ -516,6 +521,27 @@ mod tests {
         // service but sending one anyway would be noise in every request.
         let messages = build_body("你好", "茉莉", "   ")["messages"].clone();
         assert_eq!(messages.as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_piece_requires_complete_samples_across_all_events() {
+        let byte = r#"data: {"choices":[{"delta":{"audio":{"data":"AQ=="}}}]}"#;
+        for (input, valid) in [
+            ("data: [DONE]".to_owned(), false),
+            (byte.to_owned(), false),
+            (format!("{byte}\n{byte}"), true),
+        ] {
+            let (tx, rx) = mpsc::channel();
+            let response = http::Response::new(reqwest::Body::from(input)).into();
+            let token = crate::tts::SessionSlot::default().claim();
+            let result = stream_response(response, &tx, &token).await;
+            if valid {
+                assert!(result.unwrap());
+                assert_eq!(rx.try_iter().flatten().collect::<Vec<_>>(), [1, 1]);
+            } else {
+                assert!(result.is_err());
+            }
+        }
     }
 
     #[test]

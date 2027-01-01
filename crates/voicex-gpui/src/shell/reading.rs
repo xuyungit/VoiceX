@@ -247,20 +247,16 @@ impl Form {
                 languages.push((label.to_owned(), v.language.clone()));
             }
             body = body.child(
-                setting(
-                    cx,
-                    tr("朗读语言"),
-                    tr("可让不同音色朗读同一种语言。语速由本机调整。"),
-                    true,
-                )
-                .child(selection(
-                    "assemblyai-language",
-                    locked,
-                    languages.into_iter(),
-                    read.assemblyai_language.clone(),
-                    |s, v, w, cx| s.switch_speech(Edit::AssemblyLanguage(v), w, cx),
-                    cx,
-                )),
+                setting(cx, tr("朗读语言"), tr("可让不同音色朗读同一种语言。"), true).child(
+                    selection(
+                        "assemblyai-language",
+                        locked,
+                        languages.into_iter(),
+                        read.assemblyai_language.clone(),
+                        |s, v, w, cx| s.switch_speech(Edit::AssemblyLanguage(v), w, cx),
+                        cx,
+                    ),
+                ),
             );
         }
         if self.setup.is_none() && matches!(engine, Engine::Gemini | Engine::OpenAi) {
@@ -400,7 +396,7 @@ impl Shell {
     fn speech_value(
         &self,
         id: &'static str,
-        name: &'static str,
+        (name, help): (&'static str, &'static str),
         label: String,
         range: std::ops::RangeInclusive<i32>,
         value: i32,
@@ -411,11 +407,6 @@ impl Shell {
     ) -> Div {
         let lo = *range.start();
         let hi = *range.end();
-        let help = match id {
-            "rate" => tr("调整当前朗读引擎的播放速度。"),
-            "volume" => tr("只调整当前引擎的播放音量。"),
-            _ => tr("提高或降低当前音色的音调。"),
-        };
         setting(cx, name, help, true).child(
             div()
                 .flex()
@@ -810,16 +801,13 @@ impl Shell {
                 body = body.child(hint(
                     cx,
                     match read.deepgram {
-                        DeepgramTtsModel::Aura2 => tr("Aura-2 的语速由本机调整。朗读普通话或粤语，请切换到 Flux TTS。"),
+                        DeepgramTtsModel::Aura2 => tr("朗读普通话或粤语，请切换到 Flux TTS。"),
                         DeepgramTtsModel::Flux => tr("Flux 支持普通话和粤语。中文目前处于早期试用阶段，建议将数字、日期和缩写写成希望听到的读法。"),
                     },
                 ));
             }
             if engine == Engine::OpenAi {
-                body = body.child(hint(
-                    cx,
-                    tr("OpenAI 朗读使用 AI 合成声音。语速由本机调整。"),
-                ));
+                body = body.child(hint(cx, tr("OpenAI 朗读使用 AI 合成声音。")));
             }
             if read.key_saved(engine).is_some() {
                 body = form.controls(body, engine, read, locked, cx);
@@ -917,26 +905,39 @@ impl Shell {
                     });
             }
             if let Some(rate) = plan.request.rate {
+                let local = tr("在本机调整播放速度，保留原音调。");
+                let (range, help) = match engine {
+                    Engine::NeuTts | Engine::Gemini | Engine::Mimo | Engine::DeepSeek => {
+                        (crate::tts::PLAYBACK_SPEED, local)
+                    }
+                    Engine::QwenMlx => (0.8..=1.5, local),
+                    Engine::AssemblyAi | Engine::OpenAi => (0.5..=2., local),
+                    Engine::Deepgram if read.deepgram == DeepgramTtsModel::Aura2 => {
+                        (0.5..=2., local)
+                    }
+                    Engine::Deepgram => (0.5..=2., tr("合成时先调到最接近的语速，再由本机微调。")),
+                    _ => (0.5..=2., tr("在合成时调整语速。")),
+                };
+                const STEPS_PER_X: f32 = 20.;
+                let steps = |speed: f32| (speed * STEPS_PER_X).round() as i32;
+                let speed = rate * 2.;
                 body = body.child(self.speech_value(
                     "rate",
-                    tr("语速"),
-                    format!("{:.2}×", rate * 2.),
-                    if engine == Engine::QwenMlx {
-                        16..=30
-                    } else {
-                        10..=40
-                    },
-                    (rate * 40.).round() as i32,
-                    if engine == Engine::QwenMlx { 24 } else { 20 },
-                    |i| Edit::Rate(engine, i as f32 / 40.),
+                    (tr("语速"), help),
+                    format!("{speed:.2}×"),
+                    steps(*range.start())..=steps(*range.end()),
+                    steps(speed),
+                    steps(if engine == Engine::QwenMlx { 1.2 } else { 1. }),
+                    |i| Edit::Rate(engine, i as f32 / (2. * STEPS_PER_X)),
                     locked,
                     cx,
                 ));
             }
+            let pitch_label = (tr("音调"), tr("提高或降低当前音色的音调。"));
             if engine == Engine::Volcengine && read.seed == SeedTtsModel::V3 {
                 body = body.child(self.speech_value(
                     "seed-pitch",
-                    tr("音调"),
+                    pitch_label,
                     format!("{:+}", read.pitch),
                     -12..=12,
                     read.pitch,
@@ -949,7 +950,7 @@ impl Shell {
             if let Some(hz) = plan.request.pitch_hz {
                 body = body.child(self.speech_value(
                     "edge-pitch",
-                    tr("音调"),
+                    pitch_label,
                     format!("{hz:+} Hz"),
                     -20..=20,
                     hz / 5,
@@ -963,7 +964,7 @@ impl Shell {
             if let Some(pitch) = plan.request.pitch {
                 body = body.child(self.speech_value(
                     "system-pitch",
-                    tr("音调"),
+                    pitch_label,
                     format!("{pitch:.2}×"),
                     10..=40,
                     (pitch * 20.).round() as i32,
@@ -976,7 +977,7 @@ impl Shell {
             if let Some(volume) = plan.request.volume {
                 body = body.child(self.speech_value(
                     "volume",
-                    tr("音量"),
+                    (tr("音量"), tr("只调整当前引擎的播放音量。")),
                     format!("{:.0}%", volume * 100.),
                     0..=20,
                     (volume * 20.).round() as i32,

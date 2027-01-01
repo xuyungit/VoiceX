@@ -7,7 +7,8 @@ mod segments;
 use super::{
     CancelToken, TtsError, TtsRequest, TtsVoice,
     cloud_backend::{CloudProvider, CloudRead, ReadSlot},
-    cloud_playback,
+    cloud_playback::{self, PCM_RATE},
+    tempo::PlaybackTempo,
 };
 pub use models::*;
 use std::{
@@ -16,7 +17,6 @@ use std::{
 };
 
 pub const PROVIDER: &str = "neutts";
-const RATE: u32 = 24_000;
 pub struct Backend {
     reads: ReadSlot,
     selection: Selection,
@@ -56,6 +56,7 @@ impl CloudProvider for Backend {
         let job = Job {
             selected,
             text: req.text,
+            rate: req.rate,
             gain: req.volume.unwrap_or(1.).clamp(0., 1.),
             read,
             token,
@@ -78,6 +79,7 @@ impl CloudProvider for Backend {
 struct Job {
     selected: Selection,
     text: String,
+    rate: Option<f32>,
     gain: f32,
     token: CancelToken,
     read: Arc<CloudRead>,
@@ -151,15 +153,17 @@ impl Job {
             return Ok(());
         }
         let engine = session.as_ref().unwrap();
-        let Some(output) = cloud_playback::open_output(RATE, self.gain, 0, &self.token, &self.read)
+        let Some(output) =
+            cloud_playback::open_output(PCM_RATE, self.gain, 0, &self.token, &self.read)
         else {
             return Ok(());
         };
-        let timeline = self.read.timeline(RATE);
+        let timeline = self.read.timeline(PCM_RATE);
         let mut index = 0;
         let result = render(
             engine,
             &self.text,
+            self.rate,
             |caption, samples| {
                 if let Some(line) = caption {
                     timeline
@@ -184,14 +188,20 @@ impl Job {
 fn render(
     engine: &native::Session,
     text: &str,
+    rate: Option<f32>,
     mut sink: impl FnMut(Option<&str>, &[f32]) -> bool,
     cancel: impl Fn() -> bool,
 ) -> Result<(), String> {
+    let mut tempo = PlaybackTempo::from_rate(rate);
     let mut any = false;
     let dual = engine.selection.dual_active();
     let chinese = dual && engine.selection.language()? == "zh";
     for line in super::local_speech_pieces(text, None) {
         let mut caption = Some(line.trim());
+        let mut emit = |pcm: &[f32]| {
+            any = true;
+            !cancel() && sink(caption.take(), pcm)
+        };
         let spoken = if chinese {
             segments::chinese_labels(&line)
         } else {
@@ -204,13 +214,21 @@ fn render(
             if !part.text.contains(char::is_alphanumeric) {
                 continue;
             }
+            let mut result = Ok(true);
             let complete = engine.speak(part.english, part.text, |samples| {
-                any = true;
-                !cancel() && sink(caption.take(), samples)
+                if cancel() {
+                    return false;
+                }
+                result = tempo.process(Some(samples), &mut emit);
+                matches!(result, Ok(true))
             })?;
-            if !complete {
+            if !result? || !complete {
                 return Ok(());
             }
+        }
+        // Voice switches within one caption share a continuous stream.
+        if cancel() || !tempo.process(None, emit)? {
+            return Ok(());
         }
     }
     if !any {
@@ -295,6 +313,7 @@ mod tests {
             render(
                 &session,
                 &s,
+                Some(0.625),
                 |caption, pcm| {
                     frames += pcm.len();
                     count += usize::from(caption.is_some());
@@ -317,8 +336,9 @@ mod tests {
             register(manager.clone()).unwrap();
             let backend = Backend::new(Selection::from_settings(&Default::default()));
             let slot = SessionSlot::default();
-            for stop in [false, true] {
+            for (rate, stop) in [(0.5, false), (0.4, true), (0.75, false)] {
                 let mut request = TtsRequest::plain("情况A，打开 Settings。\n按 Esc 停止。".into());
+                request.rate = Some(rate);
                 request.volume = Some(0.);
                 backend.start(request, slot.claim()).unwrap();
                 let deadline = std::time::Instant::now() + Duration::from_secs(15);

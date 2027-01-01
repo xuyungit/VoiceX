@@ -35,6 +35,8 @@ mod pcm_speech;
 pub mod playback;
 pub mod qwen_mlx;
 pub mod summary;
+mod tempo;
+pub use tempo::PLAYBACK_SPEED;
 pub mod voice;
 pub mod volcengine;
 

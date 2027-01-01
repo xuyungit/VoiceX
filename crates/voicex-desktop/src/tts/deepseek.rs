@@ -71,7 +71,7 @@ impl CloudProvider for DeepSeekBackend {
             &token,
             "voicex-tts-deepseek",
             "failed to spawn playback",
-            move |rx, token, read| cloud_playback::run_pcm(rx, gain, token, read),
+            move |rx, token, read| cloud_playback::run_pcm(rx, gain, request.rate, token, read),
         )?;
         crate::tts::runtime::spawn(async move {
             for piece in pieces.iter() {

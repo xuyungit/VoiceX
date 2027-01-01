@@ -568,6 +568,42 @@ async fn openai_reading_model_switch_keeps_voice_speed_and_region(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+async fn local_speed_controls_update_preview_and_reset_per_engine(cx: &mut TestAppContext) {
+    use crate::reading::Engine;
+    let mut settings: AppSettings = serde_json::from_str("{}").unwrap();
+    for engine in [
+        Engine::Gemini,
+        Engine::Mimo,
+        Engine::DeepSeek,
+        Engine::NeuTts,
+    ] {
+        settings.tts_provider_type = engine.id().into();
+        for (button, before, after) in [("rate-plus", 0.5, 0.525), ("rate-reset", 0.525, 0.5)] {
+            assert_eq!(
+                crate::tts::voice::voice_request(&settings, String::new()).rate,
+                Some(before)
+            );
+            let (handle, _, rx) = mount(cx, Page::Reading, &settings);
+            cx.simulate_window_resize(handle.into(), size(px(940.), px(1800.)));
+            cx.update_window(handle.into(), |_, w, cx| {
+                w.render_frame(cx);
+                w.click(button, cx);
+            })
+            .unwrap();
+            let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
+                panic!("expected a speed change")
+            };
+            edit.apply(&mut settings).unwrap();
+            settings = serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+            assert_eq!(
+                crate::tts::voice::voice_request(&settings, String::new()).rate,
+                Some(after)
+            );
+        }
+    }
+}
+
+#[gpui_kit::test]
 async fn gemini_model_switch_keeps_the_voice_and_shared_speech_key(cx: &mut TestAppContext) {
     use crate::reading::Engine;
     let mut settings = AppSettings {
@@ -575,6 +611,7 @@ async fn gemini_model_switch_keeps_the_voice_and_shared_speech_key(cx: &mut Test
         gemini_api_key: "speech".into(),
         llm_gemini_api_key: "llm".into(),
         gemini_tts_voice: "Puck".into(),
+        gemini_tts_rate: 0.625,
         ..Default::default()
     };
     let (handle, _, rx) = mount(cx, Page::Reading, &settings);
@@ -596,6 +633,7 @@ async fn gemini_model_switch_keeps_the_voice_and_shared_speech_key(cx: &mut Test
     edit.apply(&mut settings).unwrap();
     assert_eq!(settings.gemini_tts_model, "gemini-3.8-flash-tts");
     assert_eq!(settings.gemini_tts_voice, "Puck");
+    assert_eq!(settings.gemini_tts_rate, 0.625);
     assert_eq!(Engine::Gemini.credential(&settings), Some("speech"));
     settings.import_services();
     Edit::RemoveAccount(settings.services.bindings["tts:gemini"].clone(), false)

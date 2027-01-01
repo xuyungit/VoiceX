@@ -210,7 +210,11 @@ pub fn voice_request(settings: &AppSettings, text: String) -> TtsRequest {
             Some(settings.qwen_tts_volume),
             None,
         ),
-        super::neutts::PROVIDER => (None, Some(settings.neutts_volume), None),
+        super::neutts::PROVIDER => (
+            Some(settings.neutts_rate),
+            Some(settings.neutts_volume),
+            None,
+        ),
         PROVIDER_DEEPGRAM => (
             Some(settings.deepgram_tts_rate),
             Some(settings.deepgram_tts_volume),
@@ -226,10 +230,21 @@ pub fn voice_request(settings: &AppSettings, text: String) -> TtsRequest {
             Some(settings.openai_tts_volume),
             None,
         ),
-        // These providers use local playback gain without a numeric rate.
-        PROVIDER_GEMINI => (None, Some(settings.gemini_tts_volume), None),
-        PROVIDER_DEEPSEEK => (None, Some(settings.deepseek_tts_volume), None),
-        PROVIDER_MIMO => (None, Some(settings.mimo_tts_volume), None),
+        PROVIDER_GEMINI => (
+            Some(settings.gemini_tts_rate),
+            Some(settings.gemini_tts_volume),
+            None,
+        ),
+        PROVIDER_DEEPSEEK => (
+            Some(settings.deepseek_tts_rate),
+            Some(settings.deepseek_tts_volume),
+            None,
+        ),
+        PROVIDER_MIMO => (
+            Some(settings.mimo_tts_rate),
+            Some(settings.mimo_tts_volume),
+            None,
+        ),
         _ => return crate::tts::reading::builtin_voice_request(settings, text),
     };
 
@@ -469,19 +484,24 @@ mod tests {
     }
 
     #[test]
-    fn mimo_and_deepseek_have_separate_voices_and_volume_but_no_rate() {
+    fn translation_overrides_the_voice_but_keeps_the_engine_playback_settings() {
         let mut settings = AppSettings {
             mimo_tts_voice: "冰糖".into(),
+            mimo_tts_rate: 0.625,
             mimo_tts_volume: 0.7,
             deepseek_tts_voice: "stella".into(),
+            deepseek_tts_rate: 0.4,
             deepseek_tts_volume: 0.4,
             ..Default::default()
         };
-        for (provider, voice, volume) in [("mimo", "冰糖", 0.7), ("deepseek", "stella", 0.4)] {
+        for (provider, voice, volume, rate) in [
+            ("mimo", "冰糖", 0.7, 0.625),
+            ("deepseek", "stella", 0.4, 0.4),
+        ] {
             settings.tts_provider_type = provider.into();
             let request = voice_request(&settings, String::new());
             assert_eq!(request.voice.as_deref(), Some(voice));
-            assert_eq!(request.rate, None);
+            assert_eq!(request.rate, Some(rate));
             assert_eq!(request.volume, Some(volume));
             settings
                 .tts_translate_voice_overrides
@@ -490,6 +510,7 @@ mod tests {
             apply_translate_voice_override(&mut translated);
             let request = voice_request(&translated, String::new());
             assert_eq!(request.voice.as_deref(), Some("translator"));
+            assert_eq!(request.rate, Some(rate));
             assert_eq!(request.volume, Some(volume));
         }
     }

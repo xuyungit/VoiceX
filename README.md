@@ -222,6 +222,8 @@ Windows 不需要额外授权。只有当系统关闭了麦克风权限时才会
 - **Google Gemini** 支持 [Gemini 3.8 Flash-Lite TTS 和 Flash TTS](https://aistudio.google.com/docs/speech-generation)，默认使用 Flash-Lite 和 Kore 音色。两款模型共用 30 个预置音色，可在「朗读风格」填写「语气平静，稍慢」等指令。朗读与语音识别可以共用「模型与服务」中的同一个 Gemini 连接，也可以分别选择不同的连接。只有共用连接时，修改或清除该连接的 API Key 才会同时影响两者。
 - **火山引擎豆包 Seed-TTS**（默认 3.0，可选 2.0。API Key 所在项目需开通所选模型，两代分别保存音色）、**阿里云百炼**（Qwen-Audio、Qwen3-TTS 方言音色、CosyVoice）、**小米 MiMo**、**DeepSeek**、**Microsoft Azure Speech**。
 
+**本机变速。** Gemini、MiMo、DeepSeek 和 NeuTTS 支持 0.80–1.50 倍速，每次调整 0.05 倍。1.00 倍原样播放，其他倍率在本机变速并保留音调。每个引擎单独记住语速，试听、普通朗读、翻译朗读和概要朗读共用。Gemini 和 MiMo 的 MP3 导出保持原速，不接受 `--speed`。
+
 **字幕跟随播放进度。** Edge、Azure Speech、AssemblyAI、豆包 Seed-TTS 2.0 / 3.0、百炼 Qwen-Audio 3.0 / 3.1 和 CosyVoice v3 / v3.5 支持按时间戳显示当前句。macOS 选定具体音色后，字幕跟随系统回报的朗读位置。长句优先按短语切换。语种、音色或引擎不提供时间信息时，字幕显示当前合成段。
 
 云端引擎均为流式合成，开始出声的时间因服务和网络而异，长文本分段合成。音色和支持的参数按引擎保存，可先试听；部分阿里云模型还支持用一句话描述朗读风格。
@@ -230,7 +232,7 @@ Edge 无需密钥。保存朗读密钥后，可按区域查询 Azure 音色，�
 
 这三家服务的音色列表在本地缓存 24 小时，切换引擎或重启后仍可复用。过期后再次打开时可先选用已有音色，列表会在后台更新。点刷新可立即重新查询。查询不会发送朗读文本。
 
-DeepSeek 语音识别和朗读与 DeepSeek 大模型共用 API Key；语速不可调。
+DeepSeek 语音识别和朗读与 DeepSeek 大模型共用 API Key。
 
 **Windows：** 没有系统语音，默认使用 Edge 在线朗读。以管理员身份运行的应用读不到选中文字，除非 VoiceX 也以管理员身份运行。
 

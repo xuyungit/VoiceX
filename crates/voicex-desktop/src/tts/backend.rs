@@ -45,7 +45,7 @@ pub struct TtsRequest {
     /// Backend-specific voice identifier; `None` uses the engine default.
     pub voice: Option<String>,
     /// Normalized 0.0..=1.0 speaking rate; `None` uses the engine default.
-    /// The user-facing scale is 0.5x–2x, converted in the settings UI.
+    /// 0.5 is normal speed. The available range depends on the engine.
     pub rate: Option<f32>,
     /// Normalized 0.0..=1.0 volume; `None` uses the engine default.
     pub volume: Option<f32>,

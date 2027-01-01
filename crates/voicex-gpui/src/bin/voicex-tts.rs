@@ -57,6 +57,7 @@ Options:
       --voice <VOICE>          Voice / speaker ID for the selected TTS provider
       --tts-model <MODEL>      Volcengine, AssemblyAI, Deepgram (aura-2 or flux), Aliyun, OpenAI or Gemini model
       --speed <MULTIPLIER>     Speaking speed multiplier in 0.5..=2.0 (1.0 = normal)
+                               Unavailable for Gemini and MiMo MP3 export
       --llm <PROVIDER|off>     LLM provider for speech cleanup: follow, volcengine, openai,
                                qwen, deepseek, gemini, anthropic, custom:<id>, or 'off'
       --no-llm                 Skip LLM optimization and synthesize the raw file content
@@ -271,7 +272,8 @@ fn run() -> Result<(), String> {
 
     let settings = load_app_settings(db_path, quiet)?;
     // Do not send a local-only request to a cleanup service before detecting unsupported export.
-    voicex_desktop::tts::render::resolve_tts_provider(&settings, options.tts_provider.as_deref())?;
+    let (effective_settings, mut request) =
+        build_render_request(&settings, &options, String::new())?;
 
     let prepared_text = match resolve_llm_stage(&settings, &options.llm)? {
         Some((llm_config, prompt)) => {
@@ -339,7 +341,7 @@ fn run() -> Result<(), String> {
         }
     }
 
-    let (effective_settings, request) = build_render_request(&settings, &options, prepared_text)?;
+    request.text = prepared_text;
     if !quiet {
         eprintln!(
             "[tts] provider={} voice={} chars={}",

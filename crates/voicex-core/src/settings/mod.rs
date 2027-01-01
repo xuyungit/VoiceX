@@ -503,6 +503,7 @@ pub struct AppSettings {
     pub neutts_voice: String,
     pub neutts_english_voice: String,
     pub neutts_dual: bool,
+    pub neutts_rate: f32,
     pub neutts_volume: f32,
     pub qwen_tts_model: String,
     pub qwen_tts_voice: String,
@@ -578,10 +579,12 @@ pub struct AppSettings {
     pub gemini_tts_model: String,
     pub gemini_tts_voice: String,
     pub gemini_tts_instruction: String,
+    pub gemini_tts_rate: f32,
     pub gemini_tts_volume: f32,
 
     // TTS Provider: DeepSeek (shares its API key with the LLM and ASR)
     pub deepseek_tts_voice: String,
+    pub deepseek_tts_rate: f32,
     pub deepseek_tts_volume: f32,
 
     // TTS Provider: Xiaomi MiMo
@@ -592,7 +595,7 @@ pub struct AppSettings {
     /// Optional natural-language style instruction, MiMo's only delivery
     /// control — the API has no speed or pitch parameter.
     pub mimo_tts_instruction: String,
-    /// Local playback gain; the API has no volume parameter either.
+    pub mimo_tts_rate: f32,
     pub mimo_tts_volume: f32,
 
     // TTS Provider: Azure Speech (Microsoft Cognitive Services)
@@ -896,6 +899,7 @@ impl Default for AppSettings {
             neutts_voice: "mei".into(),
             neutts_english_voice: "amelia".into(),
             neutts_dual: true,
+            neutts_rate: 0.5,
             neutts_volume: 1.0,
             qwen_tts_model: "0.6b".into(),
             qwen_tts_voice: "Serena".into(),
@@ -939,12 +943,15 @@ impl Default for AppSettings {
             gemini_tts_model: GEMINI_TTS.models[0].id.clone(),
             gemini_tts_voice: GEMINI_TTS.voices[0].clone(),
             gemini_tts_instruction: String::new(),
+            gemini_tts_rate: 0.5,
             gemini_tts_volume: 1.0,
             deepseek_tts_voice: "stella".to_string(),
+            deepseek_tts_rate: 0.5,
             deepseek_tts_volume: 1.0,
             mimo_tts_api_key: String::new(),
             mimo_tts_voice: "mimo_default".to_string(),
             mimo_tts_instruction: String::new(),
+            mimo_tts_rate: 0.5,
             mimo_tts_volume: 1.0,
             azure_tts_api_key: String::new(),
             azure_tts_region: "eastus".to_string(),

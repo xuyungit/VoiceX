@@ -573,6 +573,8 @@ impl AppSettings {
                 || suffix.ends_with("SecretId")
                 || suffix == "Location"
                 || suffix == "Volume"
+                // Local playback speed follows the engine across connections.
+                || matches!(field.as_str(), "geminiTtsRate" | "mimoTtsRate" | "deepseekTtsRate")
             {
                 continue;
             }
@@ -942,6 +944,30 @@ mod tests {
         s.save_account(a.clone()).unwrap();
         assert_eq!(s.access(&a.slot), a.access);
     }
+
+    #[test]
+    fn switching_speech_connections_keeps_local_playback_speed() {
+        let mut settings = AppSettings {
+            gemini_tts_rate: 0.625,
+            mimo_tts_rate: 0.4,
+            deepseek_tts_rate: 0.75,
+            ..Default::default()
+        };
+        for (slot, product) in [
+            ("tts:gemini", "llm:gemini"),
+            ("tts:mimo", "tts:mimo"),
+            ("tts:deepseek", "llm:deepseek"),
+        ] {
+            let mut account = Account::new(product);
+            account.access.key = "fixture".into();
+            settings.save_account(account.clone()).unwrap();
+            settings.bind(slot, &account.id).unwrap();
+            assert_eq!(settings.gemini_tts_rate, 0.625);
+            assert_eq!(settings.mimo_tts_rate, 0.4);
+            assert_eq!(settings.deepseek_tts_rate, 0.75);
+        }
+    }
+
     #[test]
     fn account_specific_private_resources_are_not_copied_on_switch() {
         let mut s = AppSettings {

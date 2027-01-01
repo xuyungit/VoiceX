@@ -150,6 +150,7 @@ impl CloudProvider for Backend {
 
 struct Prepared(Config, String);
 impl PcmSpeech for Prepared {
+    const RATE_AT_PLAYBACK: bool = true;
     const MAX_CHARS: usize = MAX_CHARS;
     const THREAD: &'static str = "voicex-tts-gemini";
     async fn stream(

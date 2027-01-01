@@ -853,9 +853,10 @@ impl Edit {
                 Engine::Deepgram => settings.deepgram_tts_rate = rate,
                 Engine::Azure => settings.azure_tts_rate = rate,
                 Engine::QwenMlx => settings.qwen_tts_speed_percent = (rate * 200.).round() as u16,
-                Engine::NeuTts | Engine::Gemini | Engine::Mimo | Engine::DeepSeek => {
-                    return Err(tr("该引擎不支持设置语速").into());
-                }
+                Engine::NeuTts => settings.neutts_rate = rate,
+                Engine::Gemini => settings.gemini_tts_rate = rate,
+                Engine::Mimo => settings.mimo_tts_rate = rate,
+                Engine::DeepSeek => settings.deepseek_tts_rate = rate,
             },
             Self::ReadySound(on) => settings.play_recording_ready_sound = on,
             Self::HudTransparent(on) => settings.hud_transparent = on,

@@ -1112,6 +1112,33 @@ mod tests {
     }
 
     #[test]
+    fn all_reading_modes_use_the_current_engines_preview_rate() {
+        let mut settings = AppSettings {
+            neutts_rate: 0.4,
+            gemini_tts_rate: 0.55,
+            mimo_tts_rate: 0.625,
+            deepseek_tts_rate: 0.75,
+            ..Default::default()
+        };
+        for (engine, rate) in [
+            (Engine::NeuTts, 0.4),
+            (Engine::Gemini, 0.55),
+            (Engine::Mimo, 0.625),
+            (Engine::DeepSeek, 0.75),
+        ] {
+            settings.tts_provider_type = engine.id().into();
+            let preview = tts::voice::voice_request(&settings, String::new());
+            assert_eq!(preview.rate, Some(rate));
+            for kind in ReadKind::ALL {
+                assert_eq!(
+                    plan_for(kind, &mut settings.clone()).request.rate,
+                    preview.rate
+                );
+            }
+        }
+    }
+
+    #[test]
     fn qwen_uses_the_output_language_without_overwriting_the_reading_preference() {
         use voicex_core::settings::SummaryLanguage;
         let mut saved = AppSettings {

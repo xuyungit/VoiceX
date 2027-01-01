@@ -7,12 +7,15 @@ use super::{
     cloud_playback::{self, PCM_RATE, PcmConverter},
     piece::{PieceSink, collect_piece},
     piece_limit_for, split_for_backend,
+    tempo::PlaybackTempo,
 };
 use std::sync::{Arc, mpsc};
 
 pub(super) trait PcmSpeech: Send + Sized + 'static {
     const MAX_CHARS: usize;
     const THREAD: &'static str;
+    // Most providers already apply rate while producing the PCM stream.
+    const RATE_AT_PLAYBACK: bool = false;
     fn max_chars(&self) -> usize {
         Self::MAX_CHARS
     }
@@ -40,11 +43,16 @@ pub(super) trait PcmSpeech: Send + Sized + 'static {
             piece_limit_for(request.piece_limit, self.max_chars()),
         );
         let gain = request.volume.unwrap_or(1.);
+        let rate = if Self::RATE_AT_PLAYBACK {
+            request.rate
+        } else {
+            None
+        };
         let tx = read.spawn(
             &token,
             Self::THREAD,
             "failed to spawn playback",
-            move |rx, token, read| cloud_playback::run_pcm(rx, gain, token, read),
+            move |rx, token, read| cloud_playback::run_pcm(rx, gain, rate, token, read),
         )?;
         crate::runtime::spawn(async move {
             for (index, piece) in pieces.iter().enumerate() {
@@ -221,26 +229,19 @@ impl SpeechEvents {
     }
 }
 
-/// Local pitch-preserving speed control. Drain the last window at each piece boundary.
+/// Byte adapter for providers that also export the adjusted PCM stream.
 pub(super) struct Tempo {
-    engine: wsola::TimeStretch,
+    stretch: PlaybackTempo,
     converter: PcmConverter,
     input: Vec<f32>,
-    output: Vec<f32>,
 }
 
 impl Tempo {
     pub(super) fn new(speed: f32) -> Self {
-        let mut engine =
-            wsola::TimeStretch::new(PCM_RATE.try_into().unwrap(), 1u16.try_into().unwrap())
-                .unwrap();
-        engine.set_tempo(speed);
-        let output = vec![0.; engine.min_output_buff_size() * 8];
         Self {
-            engine,
+            stretch: PlaybackTempo::new(speed),
             converter: PcmConverter::new(),
             input: Vec::new(),
-            output,
         }
     }
     pub(super) fn process(
@@ -248,29 +249,19 @@ impl Tempo {
         bytes: Option<&[u8]>,
         tx: &mpsc::Sender<Vec<u8>>,
     ) -> Result<bool, CloudStreamError> {
-        if let Some(chunk) = bytes {
+        let input = bytes.map(|chunk| {
             self.converter.process(chunk, &mut self.input);
-            self.engine.push(&self.input);
-        } else {
-            self.engine.set_draining();
-        }
-        loop {
-            let n = match self.engine.pull(&mut self.output) {
-                Ok(n) => n,
-                Err(wsola::Error::NotEnoughInput) => return Ok(true),
-                Err(e) => return Err(CloudStreamError::response(e.to_string(), true)),
-            };
-            let pcm = self.output[..n]
-                .iter()
-                .flat_map(|v| ((*v * 32768.) as i16).to_le_bytes())
-                .collect();
-            if tx.send(pcm).is_err() {
-                return Ok(false);
-            }
-            if n < self.output.len() {
-                return Ok(true);
-            }
-        }
+            self.input.as_slice()
+        });
+        self.stretch
+            .process(input, |samples| {
+                let pcm = samples
+                    .iter()
+                    .flat_map(|v| ((*v * 32768.) as i16).to_le_bytes())
+                    .collect();
+                tx.send(pcm).is_ok()
+            })
+            .map_err(|e| CloudStreamError::response(e, true))
     }
 }
 

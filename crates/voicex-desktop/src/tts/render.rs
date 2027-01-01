@@ -238,10 +238,19 @@ pub fn build_render_request(
     }
 
     let mut request = voice_request(&effective, text);
-    if let Some(speed) = options.speed {
-        if effective.tts_provider_type == PROVIDER_GEMINI {
-            return Err("Gemini TTS uses style instructions and does not support --speed".into());
+    if matches!(
+        effective.tts_provider_type.as_str(),
+        PROVIDER_GEMINI | PROVIDER_MIMO
+    ) {
+        if options.speed.is_some() {
+            return Err(format!(
+                "{} MP3 export does not support --speed",
+                effective.tts_provider_type
+            ));
         }
+        // These engines adjust speed at playback only.
+        request.rate = None;
+    } else if let Some(speed) = options.speed {
         if !speed.is_finite() || !(0.5..=2.0).contains(&speed) {
             return Err(format!(
                 "invalid speed {speed}: expected a multiplier between 0.5 and 2.0"
@@ -880,7 +889,6 @@ mod tests {
             ("volcengine", "seed-tts-2.0", "volcTtsSpeaker"),
             ("volcengine", "doubao-seed-tts-3.0", "volcTtsSpeakerV3"),
             ("azure", "", "azureTtsVoice"),
-            ("mimo", "", "mimoTtsVoice"),
             ("edge", "", "edgeTtsVoice"),
         ] {
             let options = RenderOptions {
@@ -942,6 +950,31 @@ mod tests {
         let (updated, _) = build_render_request(&saved_v2, &options, "new".into()).unwrap();
         assert_eq!(updated.volc_tts_speaker_v3, "custom-v3");
         assert_eq!(updated.volc_tts_speaker, "custom-v2");
+    }
+
+    #[test]
+    fn playback_only_speed_is_not_silently_applied_to_mp3_exports() {
+        for provider in ["gemini", "mimo"] {
+            let settings = AppSettings {
+                tts_provider_type: provider.into(),
+                gemini_tts_rate: 0.625,
+                mimo_tts_rate: 0.75,
+                ..Default::default()
+            };
+            let mut options = RenderOptions {
+                voice: Some("custom".into()),
+                ..Default::default()
+            };
+            let (_, request) = build_render_request(&settings, &options, "text".into()).unwrap();
+            assert_eq!(request.voice.as_deref(), Some("custom"));
+            assert_eq!(request.rate, None);
+            options.speed = Some(1.25);
+            assert!(
+                build_render_request(&settings, &options, "text".into())
+                    .unwrap_err()
+                    .contains("--speed")
+            );
+        }
     }
 
     #[test]

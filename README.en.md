@@ -222,6 +222,8 @@ Under **Reading → Read translation**, choose the target language and voice, an
 - **Google Gemini** supports [Gemini 3.8 Flash-Lite TTS and Flash TTS](https://aistudio.google.com/docs/speech-generation). The defaults are Flash-Lite and the Kore voice. Both models share 30 preset voices. Use **Reading style** to describe the delivery, such as “calm and slightly slower”. Reading and speech recognition can use the same Gemini connection from **Models & Services** or separate connections. Changing or clearing a connection’s API key affects both features only when they share that connection.
 - **Volcengine Doubao Seed-TTS** (3.0 by default, with 2.0 also available. Enable the selected model in the API key’s project. Each version remembers its own voices), **Alibaba Cloud Model Studio** (Qwen-Audio, Qwen3-TTS dialect voices, CosyVoice), **Xiaomi MiMo**, **DeepSeek**, **Microsoft Azure Speech**.
 
+**Local playback speed.** Gemini, MiMo, DeepSeek and NeuTTS support 0.80× to 1.50× in steps of 0.05×. At 1.00×, VoiceX plays the original audio. At other speeds, it preserves pitch while adjusting playback locally. Each engine remembers one speed for previews, reading, translations and summaries. Gemini and MiMo MP3 exports keep the original speed and do not accept `--speed`.
+
 **Captions follow playback.** Edge, Azure Speech, AssemblyAI, Doubao Seed-TTS 2.0 and 3.0, Qwen-Audio 3.0 and 3.1, and CosyVoice v3 and v3.5 use timestamps to show the current sentence. A specific macOS voice reports the current text range directly. Long sentences can appear a phrase at a time. When a language, voice or engine provides no timing data, captions show the current audio segment.
 
 Cloud engines stream audio; startup time varies by provider and network, and long selections are synthesized in pieces. Voice and supported controls are saved per engine and can be previewed; some Alibaba Cloud models also accept a one-line description of the speaking style.
@@ -230,7 +232,7 @@ Edge needs no key. With a saved speech key, Reading settings can look up Azure v
 
 VoiceX caches these three services’ voice lists locally for 24 hours, even across engine switches and restarts. When you return after the cache expires, you can keep choosing voices while the list updates in the background. Use Refresh to query again at any time. Voice lookup sends no reading text.
 
-DeepSeek ASR and TTS share the DeepSeek LLM API key; speech rate is not adjustable.
+DeepSeek ASR and TTS share the DeepSeek LLM API key.
 
 **Windows:** there is no system voice, so Edge online speech is the default. Apps running as administrator cannot be read unless VoiceX also runs as administrator.
 
