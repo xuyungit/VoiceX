@@ -1079,6 +1079,9 @@ mod tests {
     fn each_profile_round_trips_without_exposing_or_clearing_credentials() {
         let mut settings = AppSettings::default();
         for &e in Engine::ALL {
+            if e == Engine::QwenMlx && !super::super::qwen_mlx::supported() {
+                continue;
+            }
             let p = configured(e, &settings);
             p.apply(&mut settings)
                 .unwrap_or_else(|err| panic!("{}: {err}", e.id()));

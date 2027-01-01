@@ -22,11 +22,8 @@ fn stage_runtime(resources: &Path, official: bool) -> Result<()> {
     )?;
     let root = Path::new(ENGINE);
     copy(root.join(VAD), &runtime.join(VAD))?;
-    let (dir, ext) = if MAC {
-        ("macos-aarch64", "dylib")
-    } else {
-        ("windows-x86_64", "dll")
-    };
+    let dir = format!("{}-{}", env::consts::OS, env::consts::ARCH);
+    let ext = env::consts::DLL_EXTENSION;
     for file in fs::read_dir(root.join(dir))? {
         let file = file?;
         if file.path().extension().is_some_and(|s| s == ext) {
@@ -286,11 +283,8 @@ impl Project {
         running: Option<&Path>,
     ) -> Result<StagedApp> {
         ensure!(
-            cfg!(any(
-                all(target_os = "macos", target_arch = "aarch64"),
-                all(windows, target_arch = "x86_64")
-            )),
-            "requires Apple Silicon or Windows x64"
+            MAC || cfg!(all(windows, target_arch = "x86_64")),
+            "requires macOS or Windows x64"
         );
         let daily = mode != "lab";
         let release = mode != "dev";
@@ -363,7 +357,9 @@ impl Project {
                 &res.join("icon.icns"),
             )?;
             #[cfg(target_os = "macos")]
-            stage_qwen(&self.target, &bindir.join("qwen-asr"), official)?;
+            if !MAC_INTEL {
+                stage_qwen(&self.target, &bindir.join("qwen-asr"), official)?;
+            }
             fs::write(
                 root.join("Contents/Info.plist"),
                 plist(name, id, exe, &self.version),

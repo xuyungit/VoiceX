@@ -112,12 +112,25 @@ use `cargo clean` directly with the same options.
 
 ### Platform prerequisites
 
-On Apple Silicon install Xcode command line tools. Reuse the existing VoiceX
+On macOS install Xcode command line tools. Reuse the existing VoiceX
 code signing certificate. For a new development machine run
 `bash scripts/setup-macos-local-signing.sh`. A disposable check can use
-`LAB_SIGN_IDENTITY=-` without stable app permissions. The first app build
+`LAB_SIGN_IDENTITY=-` without stable app permissions. The first Apple Silicon build
 downloads the pinned Qwen engine into the Cargo target directory and verifies
 the archive and executable. Users download speech models separately.
+
+On an Intel Mac, use the same native commands. Run `cargo xtask package` and
+`cargo xtask verify target/package/test` to build and verify the local
+`*_x86_64.dmg` and update archive. Intel builds use the transcribe.cpp CPU
+backend, the only local speech engine bundled for Intel. The Qwen CLI, X-ASR,
+NeuTTS and MLX engines are unavailable. Official macOS releases and automatic
+updates remain Apple Silicon only.
+
+The Intel libraries and contract in
+`crates/voicex-desktop/vendor/transcribe-cpp/macos-x86_64` come from
+[transcribe.cpp v0.6.0](https://github.com/handy-computer/transcribe.cpp/releases/tag/v0.6.0),
+`transcribe-native-0.6.0-macos-x86_64-cpu.tar.gz` (SHA-256
+`0b5382a82b973c6d2bed58a6fb309af0eb863fc3296a220d5f548dc2c7c3967f`).
 
 On Windows x64 use the Rust MSVC toolchain and install Visual Studio C++ Build
 Tools with the Windows SDK, CMake and the MSVC redistributables. With CMake 4 set

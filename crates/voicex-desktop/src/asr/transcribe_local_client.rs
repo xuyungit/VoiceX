@@ -8,7 +8,7 @@
 //! Key platform and quality guards (validated on macOS and Windows):
 //! - Windows always selects strict `CPU` backend (4 threads max) so broken integrated
 //!   GPU Vulkan drivers cannot produce garbled transcripts.
-//! - Apple Silicon Mac uses `Metal` GPU acceleration.
+//! - Apple Silicon Mac uses `Metal` GPU acceleration. Intel Macs use `CPU`.
 //! - Silero VAD v6.2 (CPU, 1 thread, ~1.2 MB) gates inference so silence and steady
 //!   room/fan background noise do not trigger Qwen3-ASR hotword hallucinations.
 //! - Background prewarm loads the runtime and model while the user is speaking, then
@@ -1452,11 +1452,7 @@ mod tests {
 
     fn dev_engine_and_vad() -> (PathBuf, PathBuf) {
         let manifest_dir = PathBuf::from(crate::asr::RESOURCE_ROOT);
-        let subdir = if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
-            "windows-x86_64"
-        } else {
-            "macos-aarch64"
-        };
+        let subdir = transcribe_models::dev_vendor_subdir();
         let vendor = manifest_dir.join("vendor/transcribe-cpp");
         (
             vendor.join(subdir),
