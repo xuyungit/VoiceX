@@ -31,6 +31,19 @@ pub struct Choices<T> {
 }
 
 impl<T> Choices<T> {
+    pub fn ordered(
+        mut groups: Vec<(crate::shell::services::ProviderOrder, bool, Provider<T>)>,
+    ) -> Self {
+        groups.sort_by(|a, b| a.0.cmp(&b.0));
+        Self {
+            selected: groups.iter().position(|(_, current, _)| *current),
+            providers: groups
+                .into_iter()
+                .map(|(_, _, provider)| provider)
+                .collect(),
+        }
+    }
+
     pub fn current(&self) -> Option<&T> {
         let provider = self.providers.get(self.selected?)?;
         Some(&provider.models[provider.selected?].1)

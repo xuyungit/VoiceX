@@ -690,8 +690,9 @@ impl Shell {
         }
         let form = self.speech_form.as_ref().unwrap();
         let selected = form.setup.or(read.engine);
-        let (choices, value) = services::speech_choices(
-            &pane.settings.as_ref().unwrap().services,
+        let registry = &pane.settings.as_ref().unwrap().services;
+        let (mut choices, value) = services::speech_choices(
+            registry,
             Engine::ALL
                 .iter()
                 .filter(|e| e.available())
@@ -699,6 +700,9 @@ impl Shell {
             selected,
             slot,
         );
+        choices.sort_by_cached_key(|(name, (engine, id), _)| {
+            services::ProviderOrder::speech(slot(*engine), name, id.as_deref(), registry)
+        });
         let engines = Self::service_picker(
             "read-engine",
             locked,

@@ -76,21 +76,12 @@ fn asr_menu(
             menu.push((label, (service, None), available));
         }
     }
-    // Sort only the displayed ASR menu, after grouping Bailian's two adapters.
-    // Stable sorting keeps a provider's accounts together in their saved order.
     menu.sort_by_cached_key(|(_, (service, id), _)| {
-        let account = id.as_ref().and_then(|id| registry.get(id));
-        let custom = account.is_some_and(services::custom_target);
-        let label = if matches!(service, Service::Qwen | Service::Provider(Engine::Fun))
-            && (account.is_none() || account.is_some_and(|a| a.slot == BAILIAN))
-        {
-            "阿里云百炼"
-        } else {
-            service.label()
-        };
-        (
-            custom,
-            crate::i18n::english_text(label).to_ascii_lowercase(),
+        services::ProviderOrder::speech(
+            connection_slot(*service),
+            service.label(),
+            id.as_deref(),
+            registry,
         )
     });
     (menu, value)

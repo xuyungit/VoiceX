@@ -566,6 +566,7 @@ async fn retry_selects_a_connection_then_its_model(cx: &mut gpui_kit::TestAppCon
         llm_provider_type: "openai".into(),
         llm_openai_api_key: "test".into(),
         llm_openai_model: "fixture-llm".into(),
+        llm_deepseek_api_key: "another-llm".into(),
         ..Default::default()
     };
     s.import_services();
@@ -598,19 +599,10 @@ async fn retry_selects_a_connection_then_its_model(cx: &mut gpui_kit::TestAppCon
         })
         .unwrap();
     let asr = asr::retry::choices(&s).unwrap();
-    let index = asr
-        .providers
-        .iter()
-        .position(|p| p.label.contains("Deepgram"))
-        .unwrap();
-    assert!(
-        reply
-            .send(Ok(Options {
-                asr,
-                llm: polish::history_models(&s, task, &Default::default()).unwrap()
-            }))
-            .is_ok()
-    );
+    let llm = polish::history_models(&s, task, &Default::default()).unwrap();
+    assert!(asr.providers[0].label.contains("Deepgram"));
+    assert!(llm.providers[0].label.contains("DeepSeek"));
+    assert!(reply.send(Ok(Options { asr, llm })).is_ok());
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, w, cx| {
         w.render_frame(cx);
@@ -618,7 +610,7 @@ async fn retry_selects_a_connection_then_its_model(cx: &mut gpui_kit::TestAppCon
         assert!(w.find("retry-asr").bounds().right() < w.find("retry-model").bounds().left());
         w.click("retry-asr", cx);
         w.render_frame(cx);
-        w.within("popup-menu").click(index, cx);
+        w.within("popup-menu").click(0usize, cx);
         w.render_frame(cx);
         assert_eq!(w.find("retry-model").label(), Some("Nova-3"));
         w.click("retry-model", cx);

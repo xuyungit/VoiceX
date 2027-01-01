@@ -98,6 +98,23 @@ fn restore_models(
     }
 }
 
+fn choose_provider(w: &mut gpui::Window, cx: &mut gpui::App, picker: &'static str, label: &str) {
+    w.click(picker, cx);
+    w.render_frame(cx);
+    let menu = w.within("popup-menu");
+    let mut rows = (0usize..).map_while(|i| menu.try_find(i));
+    let selected = rows
+        .clone()
+        .position(|row| row.selected() == Some(true))
+        .unwrap();
+    let target = rows.position(|row| row.label() == Some(label)).unwrap();
+    let direction = if target < selected { "up" } else { "down" };
+    for _ in 0..selected.abs_diff(target) {
+        w.press(direction, cx);
+    }
+    w.press("enter", cx);
+}
+
 #[gpui_kit::test]
 async fn browse_incomplete_models_and_return_to_qwen(cx: &mut TestAppContext) {
     let settings = AppSettings {
@@ -109,17 +126,17 @@ async fn browse_incomplete_models_and_return_to_qwen(cx: &mut TestAppContext) {
     let (handle, shell, rx) = mount(cx, Page::Services, &settings);
     restore_models(cx, handle, &rx, false);
     cx.update_window(handle.into(), |_, w, cx| {
-        for (keys, expected) in [
-            (&["up"][..], "openai"),
-            (&["down", "down"][..], "deepseek"),
-            (&["up"][..], "qwen"),
-        ] {
+        for expected in ["openai", "deepseek", "qwen"] {
             w.render_frame(cx);
-            w.click("llm-provider", cx);
-            for key in keys {
-                w.press(key, cx);
-            }
-            w.press("enter", cx);
+            let settings = shell.read(cx).inputs.settings.as_ref().unwrap();
+            let profile = settings
+                .polish
+                .profiles
+                .iter()
+                .find(|p| p.endpoint.provider == expected)
+                .unwrap();
+            let label = profile.endpoint.label().to_owned();
+            choose_provider(w, cx, "llm-provider", &label);
             let s = shell.read(cx);
             let form = s.models.default.as_ref().unwrap();
             assert_eq!(form.change(cx).provider, expected);
@@ -426,11 +443,9 @@ async fn reading_setup_keeps_edge_until_azure_credentials_are_saved(cx: &mut Tes
     let (handle, shell, rx) = mount(cx, Page::Reading, &settings);
     cx.simulate_window_resize(handle.into(), size(px(940.), px(1800.)));
     cx.update_window(handle.into(), |_, w, cx| {
-        for key in ["up", "up", "down", "down", "up"] {
+        for engine in [Engine::Azure, Engine::DeepSeek, Engine::Azure] {
             w.render_frame(cx);
-            w.click("read-engine", cx);
-            w.press(key, cx);
-            w.press("enter", cx);
+            choose_provider(w, cx, "read-engine", engine.label());
             assert!(rx.is_empty());
         }
         w.render_frame(cx);
@@ -480,9 +495,7 @@ async fn rejected_speech_edit_can_be_kept_or_discarded_on_switch(cx: &mut TestAp
         else {
             panic!("expected speech edit")
         };
-        w.click("read-engine", cx);
-        w.press("down", cx);
-        w.press("enter", cx);
+        choose_provider(w, cx, "read-engine", Engine::Edge.label());
         assert!(rx.is_empty());
         shell.update(cx, |s, cx| {
             s.form_saved(
@@ -503,9 +516,7 @@ async fn rejected_speech_edit_can_be_kept_or_discarded_on_switch(cx: &mut TestAp
             Some("invalid region")
         );
         w.render_frame(cx);
-        w.click("read-engine", cx);
-        w.press("down", cx);
-        w.press("enter", cx);
+        choose_provider(w, cx, "read-engine", Engine::Edge.label());
     })
     .unwrap();
     click(cx, handle, "ok");
@@ -3170,6 +3181,44 @@ async fn connection_required_before_editing_default_model(cx: &mut TestAppContex
     })
     .unwrap();
     assert!(rx.is_empty());
+}
+
+#[gpui_kit::test]
+async fn cloud_and_model_lists_keep_the_active_provider_in_alphabetical_position(
+    cx: &mut TestAppContext,
+) {
+    let mut settings = AppSettings {
+        llm_provider_type: "openai".into(),
+        llm_openai_api_key: "active".into(),
+        llm_deepseek_api_key: "unused".into(),
+        ..fixture()
+    };
+    settings.import_services();
+    let (handle, _, rx) = mount(cx, Page::Services, &settings);
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        for (button, name) in [
+            ("account-0", "DeepSeek"),
+            ("account-1", "OpenAI"),
+            ("account-2", "Fixture A"),
+        ] {
+            assert!(w.find(button).label().unwrap().contains(name));
+        }
+    })
+    .unwrap();
+    restore_models(cx, handle, &rx, false);
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.click("llm-provider", cx);
+        w.render_frame(cx);
+        let menu = w.within("popup-menu");
+        for (i, name) in ["DeepSeek", "OpenAI", "Fixture A"].into_iter().enumerate() {
+            let row = menu.find(i);
+            assert!(row.label().unwrap().contains(name));
+            assert_eq!(row.selected(), Some(i == 1));
+        }
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

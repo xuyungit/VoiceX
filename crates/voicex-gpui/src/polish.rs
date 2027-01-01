@@ -218,7 +218,7 @@ pub fn history_models(
 ) -> Result<crate::history_task::Choices<voicex_core::settings::services::Model>, String> {
     use crate::history_task::{Choices, Provider};
     use voicex_core::settings::services::llm_slot;
-    let mut choices = Choices::default();
+    let mut groups = Vec::new();
     let default = s.default_model();
     let active = s.services.tasks.get(&task).unwrap_or(&default);
     for a in s.services.accounts.iter().filter(|a| a.complete()) {
@@ -273,17 +273,18 @@ pub fn history_models(
             }
         }
         if !models.is_empty() {
-            if active.account == a.id && active.model == models[0].0 {
-                choices.selected = Some(choices.providers.len());
-            }
-            choices.providers.push(Provider {
-                label: crate::shell::services::label(a, &s.services),
-                models,
-                selected: Some(0),
-            });
+            groups.push((
+                crate::shell::services::ProviderOrder::account(a),
+                active.account == a.id && active.model == models[0].0,
+                Provider {
+                    label: crate::shell::services::label(a, &s.services),
+                    models,
+                    selected: Some(0),
+                },
+            ));
         }
     }
-    Ok(choices)
+    Ok(Choices::ordered(groups))
 }
 
 impl Endpoint {

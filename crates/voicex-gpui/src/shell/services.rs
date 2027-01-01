@@ -102,6 +102,47 @@ fn provider(slot: &str) -> &'static str {
         _ => tr("自定义接口"),
     }
 }
+
+// Sort the visible choices only. Connection names and translated labels
+// must not move accounts away from their provider or change their saved order.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ProviderOrder {
+    custom: bool,
+    name: String,
+}
+
+impl ProviderOrder {
+    pub(crate) fn named(name: &str) -> Self {
+        Self {
+            custom: false,
+            name: crate::i18n::english_text(name).to_ascii_lowercase(),
+        }
+    }
+
+    pub(super) fn slot(slot: &str, account: Option<&Account>) -> Self {
+        Self {
+            custom: slot.starts_with("custom") || account.is_some_and(custom_target),
+            ..Self::named(provider(slot))
+        }
+    }
+
+    pub(crate) fn account(account: &Account) -> Self {
+        Self::slot(&account.slot, Some(account))
+    }
+
+    pub(super) fn speech(
+        slot: Option<String>,
+        name: &str,
+        id: Option<&str>,
+        registry: &Services,
+    ) -> Self {
+        match slot {
+            Some(slot) => Self::slot(&slot, id.and_then(|id| registry.get(id))),
+            None => Self::named(name),
+        }
+    }
+}
+
 fn volc_name(slot: &str) -> &'static str {
     match slot {
         VOLC_ASR => tr("豆包语音（旧版）"),
@@ -121,6 +162,28 @@ fn provider_choice(slot: &str) -> &str {
         s => s,
     }
 }
+
+fn connection_options(slot: &str) -> Vec<(String, String)> {
+    let mut choices = ROUTES
+        .iter()
+        .copied()
+        .filter(|s| provider_choice(s) == *s && (*s == slot || !BAILIAN_ROUTES.contains(s)))
+        .chain([BAILIAN, "custom"])
+        .map(|s| {
+            (
+                if s == VOLC_TTS {
+                    provider(s).into()
+                } else {
+                    product(s)
+                },
+                s.to_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    choices.sort_by_cached_key(|(_, key)| ProviderOrder::slot(key, None));
+    choices
+}
+
 fn product(slot: &str) -> String {
     let p = provider(slot);
     match slot {
@@ -174,7 +237,7 @@ pub(crate) fn label(a: &Account, services: &Services) -> String {
     }
 }
 
-pub(super) fn custom_target(a: &Account) -> bool {
+fn custom_target(a: &Account) -> bool {
     let slot = a.slot.as_str();
     let target = a.access.target.trim_end_matches('/');
     match slot {
@@ -768,29 +831,11 @@ impl Shell {
                     }),
             );
             if !e.saved {
-                let choices = ROUTES
-                    .iter()
-                    .copied()
-                    .filter(|s| {
-                        provider_choice(s) == *s && (*s == slot || !BAILIAN_ROUTES.contains(s))
-                    })
-                    .chain([BAILIAN, "custom"])
-                    .map(|s| {
-                        (
-                            if s == VOLC_TTS {
-                                provider(s).into()
-                            } else {
-                                product(s)
-                            },
-                            s.to_owned(),
-                        )
-                    })
-                    .collect::<Vec<_>>();
                 body = body.child(line().child(tr("服务提供方")).child(picker(
                     "account-type".into(),
                     inputs::FIELD_WIDTH,
                     locked,
-                    choices,
+                    connection_options(slot),
                     provider_choice(slot).to_owned(),
                     |s, v, w, cx| s.open_account(Account::new(&v), false, w, cx),
                     cx,
@@ -1159,50 +1204,17 @@ impl Shell {
             .iter()
             .map(|a| (a, usage(p, a, false)))
             .collect::<Vec<_>>();
-        let volc = accounts
-            .iter()
-            .filter(|(a, _)| VOLC_PRODUCTS.contains(&a.slot.as_str()));
-        let grouped = volc.clone().count() > 1;
-        let volc_used = volc.clone().any(|(_, uses)| !uses.is_empty());
-        let order = |a: &Account, unused: bool| {
-            let product = VOLC_PRODUCTS.iter().position(|s| *s == a.slot);
-            (
-                if product.is_some() {
-                    !volc_used
-                } else {
-                    unused
-                },
-                product,
-            )
-        };
-        accounts.sort_by(|(a, left), (b, right)| {
-            let (ax, ai) = order(a, left.is_empty());
-            let (bx, bi) = order(b, right.is_empty());
-            (ax, provider_id(&a.slot), ai).cmp(&(bx, provider_id(&b.slot), bi))
-        });
-        let active = accounts.partition_point(|(a, uses)| !order(a, uses.is_empty()).0);
-        let others = accounts.len() - active;
+        accounts.sort_by_cached_key(|(a, _)| ProviderOrder::account(a));
         let mut cards = div().flex().flex_col().gap_3();
+        // Official and custom Volcengine connections can belong to separate runs.
         let mut group: Option<Div> = None;
-        for (i, (a, uses)) in accounts.into_iter().enumerate() {
-            let in_group = grouped && VOLC_PRODUCTS.contains(&a.slot.as_str());
-            if !in_group && let Some(v) = group.take() {
-                cards = cards.child(v);
-            }
-            if i == active && active > 0 {
-                cards = cards.child(
-                    line()
-                        .mt_2()
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(tr("其他连接")),
-                        )
-                        .child(hint(cx, others.to_string()))
-                        .child(div().flex_1().h(px(1.)).bg(cx.theme().border)),
-                );
-            }
+        let mut accounts = accounts.into_iter().enumerate().peekable();
+        while let Some((i, (a, uses))) = accounts.next() {
+            let volc = VOLC_PRODUCTS.contains(&a.slot.as_str());
+            let next_volc = accounts
+                .peek()
+                .is_some_and(|(_, (next, _))| VOLC_PRODUCTS.contains(&next.slot.as_str()));
+            let in_group = volc && (group.is_some() || next_volc);
             let account = a.clone();
             let name = label(a, &p.services);
             let title = line()
@@ -1312,12 +1324,16 @@ impl Shell {
                             .child(tr("火山引擎")),
                     )
                 });
-                group = Some(root.child(body));
+                if next_volc {
+                    group = Some(root.child(body));
+                } else {
+                    cards = cards.child(root.child(body));
+                }
             } else {
                 cards = cards.child(body);
             }
         }
-        page.child(cards.children(group))
+        page.child(cards)
     }
 }
 
@@ -1362,6 +1378,20 @@ mod tests {
         })
         .unwrap();
         assert!(rx.is_empty());
+    }
+
+    #[test]
+    fn add_connection_orders_english_provider_names_before_custom() {
+        let entries = connection_options("llm:openai");
+        let (custom, builtins) = entries.split_last().unwrap();
+        assert_eq!(custom.1, "custom");
+        assert_eq!(builtins[0].1, BAILIAN);
+        assert!(
+            builtins
+                .iter()
+                .map(|(name, _)| crate::i18n::english_text(name).to_ascii_lowercase())
+                .is_sorted()
+        );
     }
 
     #[test]

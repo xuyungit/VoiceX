@@ -1058,7 +1058,6 @@ pub(crate) fn english_text(text: &str) -> &str {
         "云服务" => "Cloud services",
         "使用情况" => "Usage",
         "当前用途" => "Selected for",
-        "其他连接" => "Other connections",
         "支持能力" => "Capabilities",
         "关联用途" => "Used by",
         "确认保存" => "Confirm changes",

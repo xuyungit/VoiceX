@@ -5,6 +5,7 @@ use super::{
     *,
 };
 use crate::history_task::{Choices, Provider};
+use crate::shell::services::ProviderOrder;
 use voicex_core::settings::services::volc_official;
 
 #[derive(Clone)]
@@ -61,10 +62,7 @@ impl Selection {
 }
 
 pub fn choices(s: &AppSettings) -> Result<Choices<Selection>, String> {
-    let mut result = Choices {
-        providers: vec![],
-        selected: None,
-    };
+    let mut groups = Vec::new();
     let current = Route::resolve(s).0.service();
     let current_account = connection_slot(current).and_then(|slot| s.services.bindings.get(&slot));
     for a in s.services.accounts.iter().filter(|a| a.complete()) {
@@ -88,10 +86,11 @@ pub fn choices(s: &AppSettings) -> Result<Choices<Selection>, String> {
             group.extend(&view, service, Some(&a.id), preferred);
         }
         if !group.models.is_empty() {
-            if current_account == Some(&a.id) {
-                result.selected = Some(result.providers.len());
-            }
-            result.providers.push(group);
+            groups.push((
+                ProviderOrder::account(a),
+                current_account == Some(&a.id),
+                group,
+            ));
         }
     }
     for service in Service::all().filter(|v| v.local()) {
@@ -104,15 +103,12 @@ pub fn choices(s: &AppSettings) -> Result<Choices<Selection>, String> {
         };
         group.extend(&view, service, None, true);
         if !group.models.is_empty() {
-            if current == service
-                || current == Service::Local && service == Service::Provider(Engine::Transcribe)
-            {
-                result.selected = Some(result.providers.len());
-            }
-            result.providers.push(group);
+            let active = current == service
+                || current == Service::Local && service == Service::Provider(Engine::Transcribe);
+            groups.push((ProviderOrder::named(service.label()), active, group));
         }
     }
-    Ok(result)
+    Ok(Choices::ordered(groups))
 }
 
 impl Provider<Selection> {

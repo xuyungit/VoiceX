@@ -584,7 +584,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Div {
         use crate::reading::Engine as Voice;
-        let choices = Service::all()
+        let mut choices = Service::all()
             .filter_map(|s| match s {
                 Service::Provider(e) if e.local() => {
                     Some((format!("ASR · {}", e.label()), LocalEngine::Recognition(e)))
@@ -600,6 +600,12 @@ impl Shell {
             )
             .collect::<Vec<_>>();
         let selected = self.services.local_engine.unwrap_or(choices[0].1);
+        choices.sort_by_cached_key(|(_, engine)| {
+            services::ProviderOrder::named(match engine {
+                LocalEngine::Recognition(e) => e.label(),
+                LocalEngine::Reading(e) => e.label(),
+            })
+        });
         let page = div()
             .flex()
             .flex_col()

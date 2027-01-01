@@ -749,19 +749,29 @@ impl Shell {
                 action("probe-model", tr("测试模型"), Operation::Probe)
                     .tooltip(tr("使用当前表单发送内置纠错样句，不发送听写记录")),
             );
-        let slot = f
-            .endpoint
-            .selection_key()
-            .map(|key| voicex_core::settings::services::llm_slot(&key))
-            .unwrap_or_else(|| "custom".into());
+        let registry = &self.inputs.settings.as_ref().unwrap().services;
+        let slot_for = |endpoint: &Endpoint| {
+            endpoint
+                .selection_key()
+                .map(|key| voicex_core::settings::services::llm_slot(&key))
+                .unwrap_or_else(|| "custom".into())
+        };
+        let slot = slot_for(&f.endpoint);
+        let mut choices = p
+            .profiles
+            .iter()
+            .enumerate()
+            .map(|(i, profile)| (profile.endpoint.label().to_owned(), i, true))
+            .collect::<Vec<_>>();
+        choices.sort_by_cached_key(|(_, i, _)| {
+            let endpoint = &p.profiles[*i].endpoint;
+            let account = endpoint.account.as_deref().and_then(|id| registry.get(id));
+            services::ProviderOrder::slot(&slot_for(endpoint), account)
+        });
         let provider = Self::service_picker(
             "llm-provider",
             busy,
-            p.profiles
-                .iter()
-                .enumerate()
-                .map(|(i, profile)| (profile.endpoint.label().to_owned(), i, true))
-                .collect::<Vec<_>>(),
+            choices,
             form.selected,
             Some(slot.clone()),
             f.endpoint.account.clone(),
