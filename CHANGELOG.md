@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.26.1] - 2027-01-01
+
+### Fixed
+
+- On macOS, VoiceX could crash when saving settings after loading a local engine, including when switching voices after reading with NeuTTS. VoiceX moves existing models and runtimes out of the database directory on upgrade so they can be reused without downloading them again.
+
+### Changed
+
+- Speech recognition, language model and reading menus now show configured connections that support the selected task. The menus update as connections change and list local engines once a model or voice is installed. You can still add connections and manage local models from the menus.
+
 ## [0.26.0] - 2027-01-01
 
 ### Added

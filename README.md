@@ -210,7 +210,7 @@ Windows 不需要额外授权。只有当系统关闭了麦克风权限时才会
 
 - **系统语音**（仅 macOS）：离线、免配置，默认使用「系统设置 → 辅助功能 → 朗读内容」中的声音。
 - **NeuTTS Mini 1（本地）** 支持 Apple Silicon Mac 和具备 AVX2、FMA、F16C 的 Windows x64 电脑。在「模型与服务 → 本地模型」按需下载推理插件、基础模型和语言包，回到「朗读」选择主声线即可离线使用。共 9 种语言、22 个音色，覆盖中、英、日、韩、德、法、西、葡、意。中文、日语和韩语可为文中的英文另选声线。日语还需下载 Open JTalk 词典。
-- **Qwen3-TTS（本地 MLX）** 适用于 macOS 15 及以上的 Apple Silicon Mac。在「设置 → 朗读」选择 0.6B 或 1.7B，点「管理文件」进入「模型与服务 → 本地模型」，再点「下载所需文件」。下载完成后回到「朗读」选择使用。两档共用[推理引擎和内置音色](https://github.com/xuyungit/VoiceX/releases/tag/mlx-tts-runtime-0.2.4-local.language)及语音解码器，模型权重按需从 Hugging Face 下载。首次下载约 2.54 GB 或 4.57 GB。文件就绪后可离线合成语音。
+- **Qwen3-TTS（本地 MLX）** 适用于 macOS 15 及以上的 Apple Silicon Mac。首次使用时，在「模型与服务 → 本地模型」选择 Qwen3-TTS，点「下载所需文件」。下载完成后，回到「朗读」选择 Qwen3-TTS 和已安装的型号。两档共用[推理引擎和内置音色](https://github.com/xuyungit/VoiceX/releases/tag/mlx-tts-runtime-0.2.4-local.language)及语音解码器，模型权重按需从 Hugging Face 下载。首次下载约 2.54 GB 或 4.57 GB。文件就绪后可离线合成语音。
   - 提供 [9 个音色](assets/config/reading/qwen_mlx_voices.json)，包括普通话、北京话、四川话、英语、日语和韩语音色。朗读语言可自动识别或单独指定。默认用「技术说明」和 1.2 倍速。两档均可切换「自然朗读」，调速范围为 0.8～1.5 倍。1.7B 还可选「自定义」并输入朗读指令。
   - 在「本地模型」也可单独下载或删除各档模型。若要保留另一档，请保留共享的推理引擎和语音解码器。
 - **Microsoft Edge 在线朗读**：无需账号和密钥，Windows 上的默认引擎。
