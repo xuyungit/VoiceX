@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.26.0] - 2027-01-01
+
+### Added
+
+- **Models & Services** brings cloud connections and local model downloads together. Assign a connection and model to each task, or reuse one connection across tasks.
+- **History** lets you choose the speech service, recognition model and optional correction or translation model for a single re-transcription without changing your defaults.
+- **Offline speech** now includes NeuTTS Mini 1 for reading on Apple Silicon and compatible Windows x64 PCs. Apple Silicon Macs running macOS 15 or later also support streaming Qwen3-ASR and Qwen3-TTS (0.6B and 1.7B) with MLX.
+- **Cloud speech** adds AssemblyAI and Deepgram recognition and reading, plus OpenAI Realtime and Gemini 3.8 voices for reading and MP3 export. Deepgram Nova-3 and Soniox offer language hint pickers.
+- **Intel Macs** now have a separate installer and signed updates. Local recognition runs on the CPU with transcribe.cpp.
+
+### Changed
+
+- Reading captions follow playback on supported engines and split long sentences into phrases. Spoken summaries are less likely to add introductions or commentary.
+- The dictation overlay keeps the latest text visible when long transcripts overflow.
+
+### Fixed
+
+- Recording can recover from more microphone startup failures. VoiceX temporarily uses the system default when a selected microphone is disconnected and switches back on the next recording after reconnection.
+- On macOS, typing mode pastes multiline results in one operation to keep paragraphs in order.
+- Edit tracking ignores cleared text and avoids attributing unrelated changes to a dictation. Streaming Qwen and Volcengine recognition preserve confirmed text when partial results change.
+
 ## [0.25.3] - 2026-12-25
 
 ### Fixed

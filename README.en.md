@@ -145,6 +145,8 @@ In the Enhanced HUD, a gold waveform tells you that translation mode is active a
 
 Enable **Mute while recording** under **Input → Recording** to mute the default system output while you dictate and restore it afterwards. Only the mute switch changes, not the volume, and players keep playing, so music no longer leaks into the microphone. Devices that were already muted are left alone; outputs that cannot be muted by software (such as HDMI on macOS) are flagged on the settings page.
 
+Choose your preferred microphone under **Input → Recording**. If it is disconnected when you start recording, VoiceX temporarily uses the system default. After you reconnect it, VoiceX switches back on the next recording.
+
 ## Reading, translation and summaries
 
 Select text in **any application** and press a hotkey to hear it:
@@ -208,7 +210,7 @@ Under **Reading → Read translation**, choose the target language and voice, an
 
 - **System voice** (macOS only): offline with no setup; by default the voice from System Settings → Accessibility → Spoken Content.
 - **NeuTTS Mini 1 (local)** runs on Apple silicon Macs and Windows x64 PCs with AVX2, FMA and F16C. Download the runtime, base model and language packs under **Models & Services → Local model**, then select a primary voice in **Reading** for offline use. Its 22 voices cover Chinese, English, Japanese, Korean, German, French, Spanish, Portuguese and Italian. Chinese, Japanese and Korean can use a separate voice for English passages. Japanese also requires the Open JTalk dictionary.
-- **Qwen3-TTS (local MLX)** runs on Apple silicon with macOS 15 or later. In **Settings → Reading**, select 0.6B or 1.7B. Click **Manage files** to open **Models & Services → Local model**, then click **Download required files**. Return to **Reading** to activate the installed model. Both sizes share the [runtime and preset voices](https://github.com/xuyungit/VoiceX/releases/tag/mlx-tts-runtime-0.1.0) and the speech decoder. VoiceX downloads model weights from Hugging Face. The first download is about 2.54 GB or 4.57 GB. Speech synthesis works offline after installation.
+- **Qwen3-TTS (local MLX)** runs on Apple silicon with macOS 15 or later. In **Settings → Reading**, select 0.6B or 1.7B. Click **Manage files** to open **Models & Services → Local model**, then click **Download required files**. Return to **Reading** to activate the installed model. Both sizes share the [runtime and preset voices](https://github.com/xuyungit/VoiceX/releases/tag/mlx-tts-runtime-0.2.4-local.language) and the speech decoder. VoiceX downloads model weights from Hugging Face. The first download is about 2.54 GB or 4.57 GB. Speech synthesis works offline after installation.
   - Choose from [nine voices](assets/config/reading/qwen_mlx_voices.json) covering Mandarin, Beijing and Sichuan dialects, English, Japanese and Korean. You can let the model detect the language or choose it yourself. Both sizes offer Technical (default) and Natural styles at 0.8× to 1.5× speed, with 1.2× as the default. Select Custom on 1.7B to enter voice instructions.
   - You can also download or remove each model separately under **Local model**. Keep the shared runtime and decoder if you use either model.
 - **Microsoft Edge online speech**: no account or key; the default on Windows.
@@ -490,7 +492,7 @@ On the **Hotwords** page, type a term and press Enter to add it. Click × next t
 - Edit the final text directly. VoiceX marks the entry as "Edited" and copies your edit. To share edits across devices, turn on both **Also sync dictation history** and **Sync edited versions** in **Sync**.
 - Turn on **Track edits after dictation** under Input to briefly watch for your follow-up edits in supported apps and compare both versions under **History → Edits** (off by default).
 - Translate an entry into English and copy the translation.
-- Re-transcribe any recording with another engine to compare results, or type the result into the current app again.
+- When you re-transcribe a recording, choose a speech service and model for that recording. You can also choose a model for AI correction or, for translated dictation, English translation. Compare the results or insert the text into the active app. Your usual dictation settings stay the same.
 - Recordings whose recognition failed are kept so you can retry later instead of dictating again.
 - Keep text and audio for 7 / 30 / 180 / 365 days or forever.
 - In **Overview**, select **All devices** to compare totals with this device, or **This device** to see local usage alone. **Activity & Apps** shows 52 weeks of dictation activity, the app breakdown and model usage.
