@@ -56,7 +56,7 @@ pub fn tr(text: &str) -> &str {
 }
 
 #[rustfmt::skip]
-fn english_text(text: &str) -> &str {
+pub(crate) fn english_text(text: &str) -> &str {
     match text {
         "粘贴来自其他设备的 VXSYNC2-... 同步码" => "Paste the VXSYNC2-... code from another device",
         "例如：MacBook Pro" => "For example: MacBook Pro",
@@ -251,7 +251,8 @@ fn english_text(text: &str) -> &str {
         "API 凭证" => "API credentials",
         "只保存在本机设置中。留空沿用当前服务已保存的密钥。" => "Stored only on this device. Leave blank to keep the saved key.",
         "多语混说" => "Multilingual",
-        "选择或输入一种语言代码。中英混说选 Nova-3 和 multi。Nova-2 的 multi 仅支持英语和西班牙语。" => "Choose or enter one language code. For Chinese and English together, use Nova-3 with multi. Nova-2 multi only supports English and Spanish.",
+        "中英混说请选择 Nova-3 和「多语混说」。Nova-2 的多语混说仅支持英语和西班牙语。" => "For Chinese and English together, select Nova-3 and Multilingual. Nova-2 supports only English and Spanish in this mode.",
+        "可多选。不选时自动识别。勾选后优先识别这些语言，也能识别其他语言。" => "Leave all unchecked for automatic detection. Selected languages are preferred, but other languages can still be recognized.",
         "语言提示" => "Language hint",
         "填写服务支持的语言代码，例如 zh 或 en。" => "Enter a supported language code such as zh or en.",
         "选择模型支持的语言。已知语种的短句建议指定语言。" => "Choose a supported language. For short utterances, select the language if known.",

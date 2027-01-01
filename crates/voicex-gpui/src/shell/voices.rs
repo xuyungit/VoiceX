@@ -49,6 +49,14 @@ fn primary(tag: &str) -> String {
         .unwrap_or_default()
         .to_ascii_lowercase()
 }
+pub(super) fn region(code: &str) -> (&str, &str, usize) {
+    LABELS
+        .regions
+        .get(code)
+        .copied()
+        .unwrap_or((code, "", usize::MAX))
+}
+
 pub(super) fn language(code: &str) -> (&str, &str, usize) {
     LABELS
         .languages
@@ -84,11 +92,7 @@ impl Choice {
             .rsplit_once('-')
             .map(|(_, s)| s.to_ascii_uppercase())
             .unwrap_or_default();
-        let (area, english, region_order) = LABELS
-            .regions
-            .get(region.as_str())
-            .copied()
-            .unwrap_or((&region, "", usize::MAX));
+        let (area, english, region_order) = self::region(&region);
         let label = if edge {
             let name = v.name.strip_prefix("Microsoft ").unwrap_or(&v.name);
             let name = name.split(" Online (Natural)").next().unwrap_or(name);

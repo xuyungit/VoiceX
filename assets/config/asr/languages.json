@@ -1,0 +1,44 @@
+{
+  "nova3": [
+    "zh", "en", "multi", "zh-Hant", "zh-HK", "ja", "ko", "es", "fr", "de",
+    "it", "pt", "vi", "ab", "ady", "af", "af-ZA", "ak", "sq", "am",
+    "ar", "ar-AE", "ar-SA", "ar-QA", "ar-KW", "ar-SY", "ar-LB", "ar-PS", "ar-JO", "ar-EG",
+    "ar-SD", "ar-TD", "ar-MA", "ar-DZ", "ar-TN", "ar-IQ", "ar-IR", "hy", "as", "as-IN",
+    "az", "eu", "be", "bn", "brx", "bs", "bg", "ca", "ckb", "zh-CN",
+    "zh-Hans", "zh-TW", "hr", "cs", "cs-CZ", "da", "da-DK", "dv", "nl", "mhr",
+    "en-US", "en-AU", "en-GB", "en-IN", "en-NZ", "et", "fi", "nl-BE", "fr-CA", "gl",
+    "ka", "ka-GE", "de-DE", "de-AT", "de-CH", "el", "gu", "gu-IN", "ha", "he",
+    "hi", "hu", "is", "is-IS", "id", "kbd", "kab", "kln", "kn", "ks",
+    "kk", "kk-KZ", "rw", "kok", "ko-KR", "ky", "lv", "lt", "lg", "luo",
+    "mk", "ms", "ml", "mr", "mn", "ne", "kmr", "no", "or", "ps",
+    "ps-AF", "fa", "pl", "pt-BR", "pt-PT", "pa", "pa-IN", "ro", "ru", "sat",
+    "sr", "sd", "si", "sk", "sl", "nr", "es-419", "sw", "sv", "sv-SE",
+    "tl", "dav", "ta", "te", "th", "th-TH", "tn", "tr", "tr-TR", "uk",
+    "ur", "ug", "uz", "uz-UZ", "ve", "cy", "fy", "yo", "zu"
+  ],
+  "nova2": [
+    "zh", "en", "multi", "zh-Hant", "zh-HK", "ja", "ko", "es", "fr", "de",
+    "it", "pt", "vi", "bg", "ca", "zh-CN", "zh-Hans", "zh-TW", "cs", "da",
+    "da-DK", "nl", "en-US", "en-AU", "en-GB", "en-NZ", "en-IN", "et", "fi", "nl-BE",
+    "fr-CA", "de-CH", "el", "hi", "hu", "id", "ko-KR", "lv", "lt", "ms",
+    "no", "pl", "pt-BR", "pt-PT", "ro", "ru", "sk", "es-419", "sv", "sv-SE",
+    "th", "th-TH", "tr", "uk"
+  ],
+  "nova3Hints": [
+    "zh", "en", "zh-HK", "ja", "ko", "es", "fr", "de", "it", "pt",
+    "vi", "af", "ar", "be", "bn", "bs", "bg", "ca", "hr", "cs",
+    "da", "nl", "et", "fi", "nl-BE", "gl", "el", "gu", "he", "hi",
+    "hu", "id", "kn", "lv", "lt", "mk", "ms", "mr", "no", "fa",
+    "pl", "ro", "ru", "sr", "sk", "sl", "sv", "tl", "ta", "te",
+    "th", "tr", "uk", "xh", "zu"
+  ],
+  "soniox": [
+    "zh", "en", "ja", "ko", "es", "fr", "de", "it", "pt", "vi",
+    "af", "sq", "ar", "az", "eu", "be", "bn", "bs", "bg", "ca",
+    "hr", "cs", "da", "nl", "et", "fi", "gl", "el", "gu", "he",
+    "hi", "hu", "is", "id", "kn", "kk", "lv", "lt", "mk", "ms",
+    "ml", "mr", "no", "fa", "pl", "pa", "ro", "ru", "sr", "sk",
+    "sl", "su", "sw", "sv", "tl", "ta", "te", "th", "tr", "uk",
+    "ur", "uz", "cy"
+  ]
+}

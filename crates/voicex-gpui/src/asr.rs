@@ -20,6 +20,13 @@ pub(crate) fn display_error(provider: AsrProviderType, reason: &str) -> String {
 // Keep the shared classifier and expose only the safe failure category.
 pub(crate) fn failure_text(failure: AsrFailure) -> String {
     crate::connection_check::asr_failure(&failure);
+    if failure.technical_message == "unsupported ASR language or hint" {
+        return tr_format!(
+            "{} 的语言或语言提示与当前模型不匹配，请在语音识别设置中重新选择。",
+            "{} does not support the selected language or hints for this model. Update Speech Recognition settings.",
+            failure.provider.display_name()
+        );
+    }
     if failure.provider == AsrProviderType::Deepgram
         && failure.technical_message.contains("keyterm limit exceeded")
     {

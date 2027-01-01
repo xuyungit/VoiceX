@@ -174,7 +174,7 @@ pub(crate) fn label(a: &Account, services: &Services) -> String {
     }
 }
 
-fn custom_target(a: &Account) -> bool {
+pub(super) fn custom_target(a: &Account) -> bool {
     let slot = a.slot.as_str();
     let target = a.access.target.trim_end_matches('/');
     match slot {

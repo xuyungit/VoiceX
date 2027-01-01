@@ -108,20 +108,6 @@ impl SonioxClient {
             .in_phase(AsrPhase::Handshake));
         }
 
-        // Language hints — comma-separated string → JSON array
-        if !self.config.soniox_language.is_empty() {
-            let hints: Vec<String> = self
-                .config
-                .soniox_language
-                .split(',')
-                .map(|s| s.trim().to_lowercase())
-                .filter(|s| !s.is_empty())
-                .collect();
-            if !hints.is_empty() {
-                config_msg["language_hints"] = json!(hints);
-            }
-        }
-
         // Hotwords as custom terms via context.terms
         // Ref: context.terms is array<string>, max 10,000 chars total
         if !self.config.hotwords.is_empty() {
@@ -565,6 +551,11 @@ fn build_soniox_config_message(config: &AsrConfig, use_opus: bool) -> Result<Val
         config_msg["max_endpoint_delay_ms"] = json!(max_delay_ms);
     }
 
+    let hints =
+        super::models::language_hints(&config.soniox_language, &super::models::LANGUAGES.soniox);
+    if !hints.is_empty() {
+        config_msg["language_hints"] = json!(hints);
+    }
     Ok(config_msg)
 }
 
@@ -590,6 +581,17 @@ mod tests {
             assert!(request.headers().contains_key("sec-websocket-key"));
             assert_eq!(request.uri().to_string(), SONIOX_DEFAULT_WS_URL);
         }
+    }
+
+    #[test]
+    fn soniox_language_hints_remain_optional_and_non_strict() {
+        let mut config = AsrConfig::default();
+        let message = build_soniox_config_message(&config, true).unwrap();
+        assert!(message.get("language_hints").is_none());
+        config.soniox_language = "ZH, en,zh".into();
+        let message = build_soniox_config_message(&config, true).unwrap();
+        assert_eq!(message["language_hints"], json!(["zh", "en"]));
+        assert!(message.get("language_hints_strict").is_none());
     }
 
     #[test]

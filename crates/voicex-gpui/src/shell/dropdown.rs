@@ -4,7 +4,7 @@ use gpui_kit::component::{IconName, Size, ThemeStyled, select::Caret};
 use gpui_kit::{self as gpui, TestSupportExt, base::ElementExt};
 
 mod fixed;
-pub(super) use fixed::{button_picker, fixed, grouped};
+pub(super) use fixed::{button_picker, fixed, grouped, multi};
 
 pub(super) const CHOICE_CONTEXT: &str = "FixedChoiceList";
 const ROW_HEIGHT: f32 = 34.;

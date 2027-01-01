@@ -1,6 +1,57 @@
 use serde::Deserialize;
 use std::{collections::HashMap, sync::OnceLock};
 
+// https://developers.deepgram.com/docs/models-languages-overview
+// https://developers.deepgram.com/docs/nova-3-language-prompting
+// https://docs.soniox.com/stt/concepts/supported-languages
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Languages {
+    nova3: Vec<String>,
+    nova2: Vec<String>,
+    pub nova3_hints: Vec<String>,
+    pub soniox: Vec<String>,
+}
+
+pub static LANGUAGES: std::sync::LazyLock<Languages> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../../assets/config/asr/languages.json"))
+        .expect("ASR language catalog")
+});
+
+impl Languages {
+    pub fn deepgram(&self, model: &str) -> &[String] {
+        match model.trim() {
+            "nova-3" => &self.nova3,
+            "nova-2" => &self.nova2,
+            _ => &[],
+        }
+    }
+}
+
+pub fn deepgram_uses_hints(model: &str, language: &str) -> bool {
+    model.trim() == "nova-3" && language.trim().eq_ignore_ascii_case("multi")
+}
+
+// Soniox profiles already store a comma-separated list. Match codes without
+// case sensitivity, but keep region tags such as zh-HK in their API spelling.
+pub fn language_hints<'a>(raw: &'a str, supported: &'a [String]) -> Vec<&'a str> {
+    let mut hints = Vec::new();
+    for value in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let code = language_code(value, supported);
+        if !hints.contains(&code) {
+            hints.push(code);
+        }
+    }
+    hints
+}
+
+pub fn language_code<'a>(value: &'a str, supported: &'a [String]) -> &'a str {
+    supported
+        .iter()
+        .find(|s| s.eq_ignore_ascii_case(value.trim()))
+        .map_or(value.trim(), String::as_str)
+}
+
 pub const DEEPGRAM_LANGUAGE: &str = "zh";
 pub const VOLCENGINE_ASYNC: &str = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async";
 pub const VOLCENGINE_NOSTREAM: &str =

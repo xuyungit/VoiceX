@@ -48,6 +48,7 @@ const LOCAL_LANGUAGES: &[(&str, &str)] = &[
     ("English", "英文"),
     ("", "自动检测（不推荐，会英文漂移）"),
 ];
+const HINTS_HELP: &str = "可多选。不选时自动识别。勾选后优先识别这些语言，也能识别其他语言。";
 const AUTO: (&str, &str) = ("auto", "自动检测");
 const ZH: (&str, &str) = ("zh", "中文");
 const EN: (&str, &str) = ("en", "英文");
@@ -101,6 +102,8 @@ pub enum Kind {
     MlxRefresh,
     Number(&'static [u8], u8),
     CohereLanguage,
+    DeepgramLanguage,
+    LanguageHints,
 }
 pub struct Field {
     pub id: &'static str,
@@ -439,28 +442,20 @@ impl Engine {
                 field!(
                     deepgram_language,
                     "语言",
-                    List(&[
-                        ZH,
-                        EN,
-                        ("multi", "多语混说"),
-                        ("zh-Hant", "繁体中文"),
-                        ("zh-HK", "粤语"),
-                        ("ja", "日语"),
-                        ("ko", "韩语"),
-                        ("es", "西班牙语"),
-                        ("fr", "法语"),
-                        ("de", "德语"),
-                        ("it", "意大利语"),
-                        ("pt", "葡萄牙语"),
-                        ("vi", "越南语"),
-                    ]),
-                    "选择或输入一种语言代码。中英混说选 Nova-3 和 multi。Nova-2 的 multi 仅支持英语和西班牙语。"
+                    DeepgramLanguage,
+                    "中英混说请选择 Nova-3 和「多语混说」。Nova-2 的多语混说仅支持英语和西班牙语。"
+                ),
+                field!(
+                    deepgram_language_hints,
+                    "语言提示",
+                    LanguageHints,
+                    HINTS_HELP
                 ),
             ],
             Self::Soniox => &[
                 key!(soniox_api_key),
                 model!(soniox_model, "模型", "soniox", "realtime"),
-                language!(soniox_language),
+                field!(soniox_language, "语言提示", LanguageHints, HINTS_HELP),
                 Field {
                     id: "soniox_max_endpoint_delay_ms",
                     title: "端点检测延迟 (ms)",
@@ -753,6 +748,10 @@ impl Profile {
     }
     pub fn visible(&self, field: &Field) -> bool {
         match field.kind {
+            Kind::LanguageHints if self.engine == Engine::Deepgram => models::deepgram_uses_hints(
+                &self.values["deepgram_model"],
+                &self.values["deepgram_language"],
+            ),
             _ if field.id == "assemblyai_preview" => {
                 self.values["assemblyai_model"] == models::DICTATION
             }

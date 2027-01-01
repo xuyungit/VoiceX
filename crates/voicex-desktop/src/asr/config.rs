@@ -207,6 +207,8 @@ pub struct AsrConfig {
     pub deepgram_api_key: String,
     pub deepgram_model: String,
     pub deepgram_language: String,
+    #[serde(default)]
+    pub deepgram_language_hints: String,
 
     // Soniox real-time ASR settings
     pub soniox_api_key: String,
@@ -357,6 +359,7 @@ impl Default for AsrConfig {
             deepgram_api_key: String::new(),
             deepgram_model: crate::asr::models::default_model("deepgram"),
             deepgram_language: crate::asr::models::DEEPGRAM_LANGUAGE.into(),
+            deepgram_language_hints: String::new(),
             soniox_api_key: String::new(),
             soniox_model: crate::asr::models::default_model("soniox"),
             soniox_language: String::new(),
@@ -583,6 +586,7 @@ impl From<&crate::asr::AppSettings> for AsrConfig {
             deepgram_api_key: settings.deepgram_api_key.clone(),
             deepgram_model: settings.deepgram_model.clone(),
             deepgram_language: settings.deepgram_language.clone(),
+            deepgram_language_hints: settings.deepgram_language_hints.clone(),
             soniox_api_key: settings.soniox_api_key.clone(),
             soniox_model: settings.soniox_model.clone(),
             soniox_language: settings.soniox_language.clone(),
@@ -900,6 +904,30 @@ impl AsrConfig {
         self.pipeline_mode().is_batch()
     }
 
+    fn valid_languages(&self) -> bool {
+        use super::models::{LANGUAGES, deepgram_uses_hints, language_hints};
+        let (raw, supported) = match self.provider_type {
+            AsrProviderType::Deepgram => {
+                let languages = LANGUAGES.deepgram(&self.deepgram_model);
+                if !languages
+                    .iter()
+                    .any(|s| s.eq_ignore_ascii_case(self.deepgram_language.trim()))
+                {
+                    return false;
+                }
+                if !deepgram_uses_hints(&self.deepgram_model, &self.deepgram_language) {
+                    return true;
+                }
+                (&self.deepgram_language_hints, &LANGUAGES.nova3_hints)
+            }
+            AsrProviderType::Soniox => (&self.soniox_language, &LANGUAGES.soniox),
+            _ => return true,
+        };
+        language_hints(raw, supported)
+            .iter()
+            .all(|code| supported.iter().any(|s| s == code))
+    }
+
     /// Validate required fields and the selected model, retaining separate diagnostics
     /// and user-facing explanations. Neither includes credential values.
     pub fn validate_for_recognition(
@@ -978,6 +1006,18 @@ impl AsrConfig {
             );
             return Err(failure);
         }
+        if !self.valid_languages() {
+            let mut failure = super::AsrFailure::configuration(
+                self.provider_type,
+                phase,
+                "unsupported ASR language or hint",
+            );
+            failure.display_message = format!(
+                "{} 的语言或语言提示与当前模型不匹配，请在语音识别设置中重新选择。",
+                self.provider_type.display_name()
+            );
+            return Err(failure);
+        }
         if self.provider_type == AsrProviderType::Tencent
             && !self
                 .tencent_asr_app_id
@@ -1008,9 +1048,9 @@ impl AsrConfig {
         })
     }
 
-    /// Check required fields for the selected provider; catalogue checks are separate.
+    /// Check required fields and language options. Model validation is separate.
     pub fn is_valid(&self) -> bool {
-        self.missing_configuration_fields().is_empty()
+        self.missing_configuration_fields().is_empty() && self.valid_languages()
     }
 
     /// Returns field names for logs and labels for UI, never the configured values.

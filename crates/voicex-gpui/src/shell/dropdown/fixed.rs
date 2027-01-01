@@ -51,6 +51,7 @@ pub(in crate::shell) fn grouped<T: Clone + 'static>(
         disabled,
         rows,
         divider,
+        multi: None,
         selected,
         choose: Box::new(move |ix, w, cx| change(values[ix].clone(), w, cx)),
         button: None,
@@ -81,11 +82,50 @@ pub(in crate::shell) fn button_picker(
         disabled: disabled || rows.is_empty(),
         rows,
         divider: None,
+        multi: None,
         selected,
         choose: Box::new(choose),
         button: Some(button),
     }
     .into_any_element()
+}
+
+// Multi-select keeps the menu and keyboard cursor in place across edits.
+// The form owns the checked values, just like a regular single selection.
+pub(in crate::shell) fn multi(
+    id: &'static str,
+    width: f32,
+    disabled: bool,
+    summary: String,
+    options: impl IntoIterator<Item = (String, bool)>,
+    toggle: impl Fn(usize, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    let (rows, checked): (Vec<_>, Vec<_>) = options
+        .into_iter()
+        .map(|(title, checked)| {
+            (
+                Row {
+                    title,
+                    enabled: true,
+                    icon: None,
+                },
+                checked,
+            )
+        })
+        .unzip();
+    let disabled = disabled || rows.is_empty();
+    frame(cx, width, disabled).child(Fixed {
+        id: id.into(),
+        width,
+        disabled,
+        rows,
+        divider: None,
+        selected: None,
+        multi: Some((summary, checked)),
+        choose: Box::new(toggle),
+        button: None,
+    })
 }
 
 type Choose = dyn Fn(usize, &mut Window, &mut App);
@@ -102,6 +142,7 @@ struct Fixed {
     width: f32,
     disabled: bool,
     rows: Vec<Row>,
+    multi: Option<(String, Vec<bool>)>,
     divider: Option<usize>,
     selected: Option<usize>,
     choose: Box<Choose>,
@@ -230,6 +271,10 @@ impl Fixed {
         if !self.rows.get(ix).is_some_and(|row| row.enabled) {
             return;
         }
+        if self.multi.is_some() {
+            (self.choose)(ix, w, cx);
+            return;
+        }
         state.update(cx, |s, cx| {
             s.close(cx);
             s.trigger.focus(w, cx);
@@ -262,7 +307,10 @@ impl Fixed {
             .track_scroll(&scroll);
         for (ix, row) in self.rows.iter().enumerate() {
             let active = cursor == Some(ix) && row.enabled;
-            let checked = self.selected == Some(ix);
+            let checked = self
+                .multi
+                .as_ref()
+                .map_or(self.selected == Some(ix), |(_, values)| values[ix]);
             let picker = self.clone();
             let handle = state.clone();
             items = items.child(
@@ -288,10 +336,29 @@ impl Fixed {
                             .min_w_0()
                             .items_center()
                             .gap_2()
+                            .when(self.multi.is_some(), |d| {
+                                d.child(
+                                    div()
+                                        .size(px(15.))
+                                        .rounded(px(3.))
+                                        .border_1()
+                                        .border_color(if active {
+                                            cx.theme().primary_foreground
+                                        } else {
+                                            cx.theme().muted_foreground
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .when(checked, |d| {
+                                            d.child(Icon::new(IconName::Check).small())
+                                        }),
+                                )
+                            })
                             .children(row.icon.clone())
                             .child(label(row.title.clone())),
                         active,
-                        checked,
+                        checked && self.multi.is_none(),
                         cx,
                     ))
                     .when(row.enabled, |d| {
@@ -372,8 +439,11 @@ impl gpui::RenderOnce for Fixed {
                 Popup::new((self.id.clone(), "menu"), trigger).anchor(gpui::Anchor::TopRight),
             )
         } else {
-            let current = selected
-                .map(|ix| self.rows[ix].title.clone())
+            let current = self
+                .multi
+                .as_ref()
+                .map(|(summary, _)| summary.clone())
+                .or_else(|| selected.map(|ix| self.rows[ix].title.clone()))
                 .unwrap_or_else(|| tr_format!("请选择", "Select…"));
             let root = Select::new(self.id.clone())
                 .size_full()

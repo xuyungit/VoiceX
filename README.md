@@ -301,8 +301,8 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save
 | AssemblyAI | 云端实时 | Dictation 松键后返回整段终稿，最长 20 分钟。[实时预览](https://www.assemblyai.com/docs/dictation/live-preview)额外计费，默认关闭。也可选 STT 3.7 的两个实时模型 |
 | Google Gemini | 云端实时 / 录完识别（默认） | 两个专用实时转写模型单次最长 10 分钟。`gemini-3.8-live` 和 `gemini-4-live` 可能在录音结束后才出字，也可能产生语音输出费用。4 Live 实测可能漏掉句尾 |
 | Cohere | 录完识别 | 14 种语言可选，Transcribe 2 / Nano 支持自动检测 |
-| [Deepgram](https://developers.deepgram.com/reference/speech-to-text/listen-streaming) | 云端实时 | 默认识别中文（`zh`），可选语言或填写语言代码。Nova-3 支持多语混说（`multi`），Nova-2 的 `multi` 仅支持英语和西班牙语。VoiceX 请求[不保留音频和转写内容](https://developers.deepgram.com/trust-security/your-data) |
-| Soniox | 云端实时 | 实时听写和历史重新转录均使用 Ogg Opus 上传，支持热词和语言提示。保留已有的 V4、V5 配置 |
+| [Deepgram](https://developers.deepgram.com/reference/speech-to-text/listen-streaming) | 云端实时 | 默认识别中文。Nova-3 选「多语混说」后，可勾选[语言提示](https://developers.deepgram.com/docs/nova-3-language-prompting)，不选则自动识别。Nova-2 多语混说仅支持英语和西班牙语。VoiceX 请求[不保留音频和转写内容](https://developers.deepgram.com/trust-security/your-data) |
+| Soniox | 云端实时 | 实时听写和历史重新转录均使用 Ogg Opus 上传，支持热词。可勾选[语言提示](https://docs.soniox.com/stt/concepts/language-hints)，不选则自动识别。保留已有的 V4、V5 配置 |
 | StepAudio（阶跃星辰） | 录完识别 | 单次录音最长 30 分钟 |
 | 小米 MiMo | 录完识别 | 默认自动检测语言，可指定中文或英文 |
 | DeepSeek | 录完识别 | 自动检测语言；单次最长 120 秒、8 MiB，不支持热词 |

@@ -22,6 +22,12 @@ pub(super) async fn stream(
     cancel: CancellationToken,
     emit: impl Fn(AsrEvent),
 ) -> Result<(), AsrError> {
+    if !config.is_valid() {
+        return Err(
+            AsrError::ConnectionFailed("Invalid Deepgram ASR configuration".into())
+                .in_phase(AsrPhase::Connect),
+        );
+    }
     let audio = StreamAudio::new(rx, rate, channels, RATE, false)?;
     tokio::select! {
         biased;
@@ -41,10 +47,15 @@ const KEYTERM_BYTES: usize = 500;
 const KEYWORD_BYTES: usize = 2000;
 
 fn listen_url(config: &AsrConfig) -> reqwest::Url {
+    use super::models::{LANGUAGES, deepgram_uses_hints, language_code, language_hints};
+    let language = language_code(
+        &config.deepgram_language,
+        LANGUAGES.deepgram(&config.deepgram_model),
+    );
     let mut url = reqwest::Url::parse("wss://api.deepgram.com/v1/listen").unwrap();
     url.query_pairs_mut()
         .append_pair("model", config.deepgram_model.trim())
-        .append_pair("language", config.deepgram_language.trim())
+        .append_pair("language", language)
         .append_pair("encoding", "linear16")
         .append_pair("sample_rate", &RATE.to_string())
         .append_pair("channels", "1")
@@ -52,6 +63,12 @@ fn listen_url(config: &AsrConfig) -> reqwest::Url {
         .append_pair("endpointing", "100")
         .append_pair("smart_format", "true")
         .append_pair("mip_opt_out", "true");
+    if deepgram_uses_hints(&config.deepgram_model, language) {
+        let mut query = url.query_pairs_mut();
+        for hint in language_hints(&config.deepgram_language_hints, &LANGUAGES.nova3_hints) {
+            query.append_pair("language_hint", hint);
+        }
+    }
     append_dictionary(&mut url, config);
     url
 }
@@ -230,6 +247,54 @@ async fn session(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn nova3_multi_repeats_hints_and_omits_inactive_or_empty_hints() {
+        let mut s = AsrConfig {
+            provider_type: super::super::AsrProviderType::Deepgram,
+            deepgram_api_key: "fixture".into(),
+            deepgram_language: "multi".into(),
+            deepgram_language_hints: "zh, EN, zh".into(),
+            hotwords: vec!["VoiceX".into()],
+            ..Default::default()
+        };
+        let url = listen_url(&s);
+        let hints = url
+            .query_pairs()
+            .filter(|(k, _)| k == "language_hint")
+            .map(|(_, v)| v)
+            .collect::<Vec<_>>();
+        assert_eq!(hints, ["zh", "en"]);
+        assert!(
+            url.query_pairs()
+                .any(|(k, v)| k == "keyterm" && v == "VoiceX")
+        );
+        assert!(
+            url.query_pairs()
+                .any(|(k, v)| k == "mip_opt_out" && v == "true")
+        );
+        for (model, language, hints, valid) in [
+            ("nova-3", "multi", "", true),
+            ("nova-3", "en-GB", "zh,en", true),
+            ("nova-2", "multi", "zh,en", true),
+            ("nova-3", "zh,en", "", false),
+            ("nova-2", "unknown", "", false),
+        ] {
+            s.deepgram_model = model.into();
+            s.deepgram_language = language.into();
+            s.deepgram_language_hints = hints.into();
+            assert_eq!(s.is_valid(), valid);
+            assert!(
+                !listen_url(&s)
+                    .query_pairs()
+                    .any(|(k, _)| k == "language_hint")
+            );
+        }
+        s.deepgram_model = "nova-3".into();
+        s.deepgram_language = "multi".into();
+        s.deepgram_language_hints = "zh,unknown".into();
+        assert!(s.validate_for_recognition(AsrPhase::Connect).is_err());
+    }
 
     #[test]
     fn dictionary_uses_individual_parameters_and_only_nova_3_preserves_phrases() {

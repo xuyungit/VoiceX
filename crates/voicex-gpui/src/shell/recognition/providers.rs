@@ -18,7 +18,7 @@ pub(super) fn profile(p: &Preferences, e: Engine) -> &Profile {
         .expect("known ASR service")
 }
 fn editable(engine: Engine, id: &str, kind: Kind) -> bool {
-    matches!(id, "google_stt_location" | "deepgram_language")
+    id == "google_stt_location"
         || (matches!(kind, Kind::Model(..))
             && !engine.local()
             && !matches!(
@@ -91,9 +91,7 @@ impl Fields {
                             "cohere_language" => state.placeholder("zh"),
                             "assemblyai_language" => state.placeholder(tr("留空自动检测")),
                             "funasr_language" => state.placeholder(tr("留空自动检测")),
-                            "openai_asr_language" | "soniox_language" => {
-                                state.placeholder("zh, en")
-                            }
+                            "openai_asr_language" => state.placeholder("zh, en"),
                             _ => state,
                         }
                     })
@@ -290,6 +288,7 @@ impl Fields {
             };
             let row = setting(cx, title, help, index > 0 || p.engine.managed_streaming());
             let row = match f.kind {
+                Kind::LanguageHints => row.child(languages::hints(p, id, locked, cx)),
                 Kind::Prompt => row.flex_col().items_start().gap_2().child(
                     Textarea::new(self.prompt.as_ref().unwrap())
                         .text_size(px(FONT))
@@ -336,25 +335,29 @@ impl Fields {
                         })),
                 ),
                 _ => {
-                    let current = &p.values[id];
-                    let mut options = p.choices(f.kind);
-                    if !options.iter().any(|(_, v)| v == current) {
-                        let label = if f.kind == Kind::CohereLanguage {
-                            tr_format!(
-                                "{}（当前模型不支持）",
-                                "{} (unsupported by this model)",
-                                current
-                            )
-                        } else {
-                            current.clone()
-                        };
+                    let (current, mut options) = if f.kind == Kind::DeepgramLanguage {
+                        languages::deepgram(p)
+                    } else {
+                        (p.values[id].clone(), p.choices(f.kind))
+                    };
+                    if !options.iter().any(|(_, v)| *v == current) {
+                        let label =
+                            if matches!(f.kind, Kind::CohereLanguage | Kind::DeepgramLanguage) {
+                                tr_format!(
+                                    "{}（当前模型不支持）",
+                                    "{} (unsupported by this model)",
+                                    current
+                                )
+                            } else {
+                                current.clone()
+                            };
                         options.push((label, current.clone()));
                     }
                     row.child(selection(
                         id,
                         locked,
                         options.into_iter().map(|(name, v)| (name, (id, v))),
-                        (id, current.clone()),
+                        (id, current),
                         |s, (key, value), w, cx| {
                             if let Some(form) = &mut s.asr_form {
                                 form.invalidate();

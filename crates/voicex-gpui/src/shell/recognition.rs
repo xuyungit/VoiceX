@@ -5,6 +5,7 @@ use super::{
 use crate::asr::{self, Mode, Preferences, Region, Service};
 use crate::i18n::tr;
 mod coli;
+mod languages;
 pub(super) mod local_models;
 mod providers;
 mod volcengine;
@@ -28,7 +29,7 @@ pub(super) use asr::connection_slot;
 type AsrItem = (Service, Option<String>);
 type AsrMenu = Vec<(String, AsrItem, bool)>;
 // The adapter is selected by the model, not by a second provider row.
-fn bailian_menu(
+fn asr_menu(
     choices: AsrMenu,
     selected: AsrItem,
     registry: &voicex_core::settings::services::Services,
@@ -75,6 +76,23 @@ fn bailian_menu(
             menu.push((label, (service, None), available));
         }
     }
+    // Sort only the displayed ASR menu, after grouping Bailian's two adapters.
+    // Stable sorting keeps a provider's accounts together in their saved order.
+    menu.sort_by_cached_key(|(_, (service, id), _)| {
+        let account = id.as_ref().and_then(|id| registry.get(id));
+        let custom = account.is_some_and(services::custom_target);
+        let label = if matches!(service, Service::Qwen | Service::Provider(Engine::Fun))
+            && (account.is_none() || account.is_some_and(|a| a.slot == BAILIAN))
+        {
+            "阿里云百炼"
+        } else {
+            service.label()
+        };
+        (
+            custom,
+            crate::i18n::english_text(label).to_ascii_lowercase(),
+        )
+    });
     (menu, value)
 }
 
@@ -765,7 +783,7 @@ impl Shell {
         let bound = connection_slot(service)
             .and_then(|key| settings.services.bound(&key))
             .filter(|a| a.slot == BAILIAN);
-        let (choices, selected) = bailian_menu(choices, selected, &settings.services);
+        let (choices, selected) = asr_menu(choices, selected, &settings.services);
         let provider = Self::service_picker(
             "asr-provider",
             locked,
@@ -937,6 +955,38 @@ mod tests {
     use crate::inputs::{Action, Edit, Settings};
     use gpui_kit::{AppContext, TestAppContext, size, test::TestWindowExt};
     use voicex_core::settings::AppSettings;
+
+    #[test]
+    fn asr_menu_sorts_by_provider_and_keeps_custom_endpoints_last() {
+        use voicex_core::settings::services::Services;
+        let mut registry = Services::default();
+        let mut custom = Account::new("asr:openai");
+        custom.access.target = "https://example.invalid/v1".into();
+        let selected = (Service::Provider(Engine::OpenAI), Some(custom.id.clone()));
+        registry.accounts.push(custom);
+        let item = |engine, name: &str| (name.to_owned(), (Service::Provider(engine), None), true);
+        let rows = vec![
+            ("Custom".into(), selected.clone(), true),
+            item(Engine::Soniox, "Soniox"),
+            item(Engine::Deepgram, "Deepgram B"),
+            item(Engine::Baidu, "Baidu"),
+            item(Engine::Deepgram, "Deepgram A"),
+            ("Qwen".into(), (Service::Qwen, None), true),
+        ];
+        let (menu, active) = asr_menu(rows, selected.clone(), &registry);
+        assert_eq!(active, selected);
+        assert_eq!(
+            menu.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
+            [
+                tr("阿里云百炼"),
+                "Baidu",
+                "Deepgram B",
+                "Deepgram A",
+                "Soniox",
+                "Custom"
+            ]
+        );
+    }
 
     #[gpui_kit::test]
     async fn volcengine_only_offers_larger_uploads_when_they_apply(cx: &mut TestAppContext) {
@@ -1128,9 +1178,13 @@ mod tests {
     async fn mlx_picker_only_activates_an_installed_local_engine(cx: &mut TestAppContext) {
         use super::super::settings_tests::mount;
         let choice = Service::Provider(Engine::QwenMlx);
-        let pos = Service::all().position(|item| item == choice);
-        assert_eq!(pos.is_some(), asr::qwen_mlx::supported());
-        let Some(pos) = pos else { return };
+        assert_eq!(
+            Service::all().any(|item| item == choice),
+            asr::qwen_mlx::supported()
+        );
+        if !asr::qwen_mlx::supported() {
+            return;
+        }
         let mut settings = AppSettings {
             asr_provider_type: "qwen".into(),
             qwen_asr_api_key: "saved-key".into(),
@@ -1141,10 +1195,19 @@ mod tests {
         cx.update_window(handle.into(), |_, w, cx| {
             w.render_frame(cx);
             w.click("asr-provider", cx);
-            let from = Service::all()
-                .position(|item| item == Service::Qwen)
-                .unwrap();
-            for _ in from..pos {
+            let (menu, _) = asr_menu(
+                Service::all()
+                    .map(|s| (s.label().into(), (s, None), true))
+                    .collect(),
+                (Service::Qwen, None),
+                &settings.services,
+            );
+            let pos = |service| {
+                menu.iter()
+                    .position(|(_, (s, _), _)| *s == service)
+                    .unwrap()
+            };
+            for _ in pos(Service::Qwen)..pos(choice) {
                 w.press("down", cx);
                 w.render_frame(cx);
             }
