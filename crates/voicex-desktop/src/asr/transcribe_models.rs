@@ -47,7 +47,7 @@ pub fn default_model() -> String {
 pub fn supported() -> bool {
     cfg!(any(
         all(target_os = "windows", target_arch = "x86_64"),
-        all(target_os = "macos", target_arch = "aarch64"),
+        target_os = "macos",
     ))
 }
 
@@ -61,12 +61,8 @@ pub fn main_library_name() -> &'static str {
 
 pub(crate) const VAD_MODEL_FILENAME: &str = "silero-vad-v6.2-F32.gguf";
 
-pub fn dev_vendor_subdir() -> &'static str {
-    if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
-        "windows-x86_64"
-    } else {
-        "macos-aarch64"
-    }
+pub fn dev_vendor_subdir() -> String {
+    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
 pub fn recognition_error_message(error: &str) -> String {

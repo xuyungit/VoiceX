@@ -37,7 +37,8 @@ fn check_payload(bin: &Path) -> Result<()> {
 fn macos(root: &Path, dir: &Path, file: &Path, version: &Version) -> Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::symlink("/Applications", root.join("Applications"))?;
-    let dmg = dir.join(format!("VoiceX_{version}_aarch64.dmg"));
+    let arch = env::consts::ARCH;
+    let dmg = dir.join(format!("VoiceX_{version}_{arch}.dmg"));
     run(Command::new("hdiutil")
         .args([
             "create",
@@ -189,8 +190,8 @@ impl Project {
 
     pub fn publish(&self, tag: &str, notes_file: Option<&str>, publish: bool) -> Result<()> {
         ensure!(
-            cfg!(windows) == notes_file.is_none(),
-            "publish on Mac, upload-windows on Windows"
+            !MAC_INTEL && cfg!(windows) == notes_file.is_none(),
+            "publish on Apple Silicon, upload-windows on Windows"
         );
         self.check_tag(tag)?;
         let notes = notes_file

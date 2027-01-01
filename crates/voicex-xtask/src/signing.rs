@@ -46,6 +46,11 @@ pub(super) fn names(v: &Version, windows: bool) -> ([&'static str; 2], String) {
             ["windows-x86_64", "windows-x86_64-nsis"],
             format!("VoiceX_{v}_x64-setup.exe"),
         )
+    } else if MAC_INTEL {
+        (
+            ["darwin-x86_64", "darwin-x86_64-app"],
+            format!("VoiceX_{v}_x86_64.app.tar.gz"),
+        )
     } else {
         (
             ["darwin-aarch64", "darwin-aarch64-app"],

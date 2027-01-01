@@ -12,6 +12,8 @@ use std::{
     process::Command,
 };
 
+const MAC_INTEL: bool = cfg!(all(target_os = "macos", target_arch = "x86_64"));
+
 const HELP: &str = "\
 Run from the repository root:
   cargo xtask dev [--no-watch | --build-only]
