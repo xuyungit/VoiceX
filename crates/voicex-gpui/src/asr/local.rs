@@ -176,6 +176,21 @@ pub fn request(bus: Bus, engine: Engine, id: String, action: Action) {
         }
     });
 }
+pub fn installed(engine: Engine) -> bool {
+    fn any<M: LocalModel>(manager: &ModelManager<M>) -> bool {
+        manager
+            .cached_status()
+            .is_ok_and(|s| s.engine_available && s.models.iter().any(|m| m.installed))
+    }
+    match engine {
+        Engine::Transcribe => TranscribeModels::global().is_ok_and(any),
+        Engine::QwenLocal => ManagedModels::global().is_ok_and(any),
+        Engine::QwenMlx => qwen_mlx::Models::global().is_ok_and(any),
+        Engine::XAsr => x_asr::Models::global().is_ok_and(any),
+        _ => false,
+    }
+}
+
 pub fn bundled(id: &str) -> bool {
     TranscribeModels::global().is_ok_and(|s| s.bundled(id))
 }

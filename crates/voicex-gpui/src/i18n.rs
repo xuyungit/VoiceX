@@ -726,6 +726,7 @@ pub(crate) fn english_text(text: &str) -> &str {
         "翻译模型" => "Translation model",
         "概要模型" => "Summary model",
         "整理模型" => "Preprocessing model",
+        "管理本地模型…" => "Manage local models…",
         "添加连接…" => "Add connection…",
         "管理连接…" => "Manage connection…",
         "测试模型" => "Test model",

@@ -48,20 +48,10 @@ impl Detection {
             });
         }));
     }
-    pub(super) fn item(&self, service: Service, current: Service) -> (String, Service, bool) {
-        let mut label = service.label().to_owned();
-        if service == Service::Provider(Engine::Coli)
-            && !self.status.as_ref().is_some_and(|s| s.available)
-        {
-            label.push_str(" - ");
-            label.push_str(if self.status.is_none() {
-                tr("检查中…")
-            } else {
-                tr("不可用")
-            });
-            return (label, service, current == service);
-        }
-        (label, service, true)
+    pub(super) fn installed(&self) -> bool {
+        self.status
+            .as_ref()
+            .is_some_and(|s| s.available && (s.sensevoice_installed || s.whisper_installed))
     }
     pub(super) fn panel(&self, cx: &Context<Shell>) -> Div {
         let body = panel(cx).child(

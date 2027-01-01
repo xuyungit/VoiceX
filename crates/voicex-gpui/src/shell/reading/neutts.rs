@@ -236,7 +236,7 @@ mod tests {
             assert!(w.find("library-install").visible());
             assert!(w.find("library-source").visible());
             while let Ok(event) = rx.try_recv() {
-                assert!(matches!(event, Event::LocalTtsChanged(None)));
+                assert!(matches!(event, Event::LocalTtsChanged(Ok(_))));
             }
         })
         .unwrap();

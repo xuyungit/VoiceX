@@ -57,7 +57,7 @@ pub(super) fn task(
         if let Err(e) = job.await
             && e != "cancelled"
         {
-            let _ = bus.try_send(Event::LocalTtsChanged(Some(message(&e).to_string())));
+            let _ = bus.try_send(Event::LocalTtsChanged(Err(message(&e).to_string())));
         }
     });
 }
@@ -265,13 +265,11 @@ impl Shell {
             // Re-read disk usage once on entry, including caches created by synthesis.
             let bus = self.bus.clone();
             task(bus.clone(), async move {
-                crate::runtime::blocking(move || match engine {
-                    Engine::NeuTts => neutts::models()?.status().map(|_| ()),
-                    Engine::QwenMlx => qwen_mlx::models()?.status().map(|_| ()),
-                    _ => unreachable!(),
-                })
-                .await?;
-                let _ = bus.try_send(Event::LocalTtsChanged(None));
+                let models = crate::runtime::blocking(move || engine.local_inventory(true)).await?;
+                let _ = bus.try_send(Event::LocalTtsChanged(Ok((
+                    engine,
+                    engine.voice_installed(&models),
+                ))));
                 Ok(())
             });
         }

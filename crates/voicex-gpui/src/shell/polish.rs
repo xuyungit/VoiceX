@@ -761,9 +761,10 @@ impl Shell {
             .profiles
             .iter()
             .enumerate()
-            .map(|(i, profile)| (profile.endpoint.label().to_owned(), i, true))
+            .filter(|(_, profile)| profile.has_key)
+            .map(|(i, profile)| (profile.endpoint.label().to_owned(), i))
             .collect::<Vec<_>>();
-        choices.sort_by_cached_key(|(_, i, _)| {
+        choices.sort_by_cached_key(|(_, i)| {
             let endpoint = &p.profiles[*i].endpoint;
             let account = endpoint.account.as_deref().and_then(|id| registry.get(id));
             services::ProviderOrder::slot(&slot_for(endpoint), account)
@@ -775,6 +776,7 @@ impl Shell {
             form.selected,
             Some(slot.clone()),
             f.endpoint.account.clone(),
+            None,
             |s, index, w, cx| {
                 let Some(form) = s.models.current_mut() else {
                     return;
@@ -825,7 +827,7 @@ impl Shell {
             .when_some(f.report.as_ref().and_then(|r| r.as_ref().err()), |d, e| {
                 d.child(probe::error(e, cx))
             });
-        if f.endpoint.account.is_none() && !selected.has_key {
+        if !selected.has_key {
             group = group.children(self.connection_row(slot, busy, cx));
         }
         let models = dropdown::arrow_button("show-models", cx)

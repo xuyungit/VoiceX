@@ -27,7 +27,7 @@ pub(super) enum AsrSwitch {
 pub(super) use asr::connection_slot;
 
 type AsrItem = (Service, Option<String>);
-type AsrMenu = Vec<(String, AsrItem, bool)>;
+type AsrMenu = Vec<(String, AsrItem)>;
 // The adapter is selected by the model, not by a second provider row.
 fn asr_menu(
     choices: AsrMenu,
@@ -38,9 +38,9 @@ fn asr_menu(
     let mut seen = std::collections::BTreeSet::new();
     let mut value = selected.clone();
     let fun = Service::Provider(Engine::Fun);
-    for (title, (service, id), available) in choices {
+    for (title, (service, id)) in choices {
         if !matches!(service, Service::Qwen | Service::Provider(Engine::Fun)) {
-            menu.push((title, (service, id), available));
+            menu.push((title, (service, id)));
             continue;
         }
         if let Some(account) = id
@@ -61,22 +61,12 @@ fn asr_menu(
             if entry.1 == selected.1 {
                 value = entry.clone()
             }
-            menu.push((services::label(account, registry), entry, available));
-        } else if id.is_some() {
-            menu.push((title, (service, id), available))
-        } else if service == Service::Qwen || selected.0 == fun && selected.1.is_none() {
-            if service == Service::Qwen && selected.0 == fun && selected.1.is_none() {
-                continue;
-            }
-            let label = if registry.accounts.iter().any(|a| a.slot == BAILIAN) {
-                format!("{} · {}", tr("阿里云百炼"), tr("未连接"))
-            } else {
-                tr("阿里云百炼").to_owned()
-            };
-            menu.push((label, (service, None), available));
+            menu.push((services::label(account, registry), entry));
+        } else {
+            menu.push((title, (service, id)))
         }
     }
-    menu.sort_by_cached_key(|(_, (service, id), _)| {
+    menu.sort_by_cached_key(|(_, (service, id))| {
         services::ProviderOrder::speech(
             connection_slot(*service),
             service.label(),
@@ -767,7 +757,18 @@ impl Shell {
             .get_or_insert_with(|| Form::new(prefs, service, w, cx));
         let (choices, selected) = services::speech_choices(
             &settings.services,
-            Service::all().map(|service| form.coli.item(service, form.service)),
+            Service::all().map(|service| {
+                let available = match service {
+                    Service::Provider(Engine::Coli) => form.coli.installed(),
+                    Service::Provider(e) if e.managed() => {
+                        let engine = services::LocalEngine::Recognition(e);
+                        self.services.probe(engine, cx);
+                        self.services.installed(engine)
+                    }
+                    _ => true,
+                };
+                (service.label().to_owned(), service, available)
+            }),
             form.service,
             connection_slot,
         );
@@ -782,6 +783,10 @@ impl Shell {
             selected.clone(),
             connection_slot(service),
             selected.1,
+            Some(services::LocalEngine::Recognition(match service {
+                Service::Provider(e) if e.local() => e,
+                _ => Engine::Transcribe,
+            })),
             |s, (service, id), w, cx| {
                 let target = match (connection_slot(service), id) {
                     (Some(slot), Some(id)) => AsrSwitch::Connection(slot, id),
@@ -955,14 +960,17 @@ mod tests {
         custom.access.target = "https://example.invalid/v1".into();
         let selected = (Service::Provider(Engine::OpenAI), Some(custom.id.clone()));
         registry.accounts.push(custom);
-        let item = |engine, name: &str| (name.to_owned(), (Service::Provider(engine), None), true);
+        let account = Account::new(BAILIAN);
+        let id = account.id.clone();
+        registry.accounts.push(account);
+        let item = |engine, name: &str| (name.to_owned(), (Service::Provider(engine), None));
         let rows = vec![
-            ("Custom".into(), selected.clone(), true),
+            ("Custom".into(), selected.clone()),
             item(Engine::Soniox, "Soniox"),
             item(Engine::Deepgram, "Deepgram B"),
             item(Engine::Baidu, "Baidu"),
             item(Engine::Deepgram, "Deepgram A"),
-            ("Qwen".into(), (Service::Qwen, None), true),
+            ("Qwen".into(), (Service::Qwen, Some(id))),
         ];
         let (menu, active) = asr_menu(rows, selected.clone(), &registry);
         assert_eq!(active, selected);
@@ -1185,26 +1193,6 @@ mod tests {
         cx.simulate_window_resize(handle.into(), size(px(940.), px(1600.)));
         cx.update_window(handle.into(), |_, w, cx| {
             w.render_frame(cx);
-            w.click("asr-provider", cx);
-            let (menu, _) = asr_menu(
-                Service::all()
-                    .map(|s| (s.label().into(), (s, None), true))
-                    .collect(),
-                (Service::Qwen, None),
-                &settings.services,
-            );
-            let pos = |service| {
-                menu.iter()
-                    .position(|(_, (s, _), _)| *s == service)
-                    .unwrap()
-            };
-            for _ in pos(Service::Qwen)..pos(choice) {
-                w.press("down", cx);
-                w.render_frame(cx);
-            }
-            w.press("enter", cx);
-            w.render_frame(cx);
-            assert_eq!(w.find("asr-provider").label(), Some(choice.label()));
             use asr::local::{Catalog, DownloadSource, ModelStatus, Phase, Update};
             let snapshot = |phase| Update {
                 engine: Engine::QwenMlx,
@@ -1226,6 +1214,11 @@ mod tests {
                     }],
                 }),
             };
+            shell.update(cx, |s, cx| s.models_updated(snapshot(Phase::Ready), cx));
+            w.render_frame(cx);
+            super::super::settings_tests::choose_provider(w, cx, "asr-provider", choice.label());
+            w.render_frame(cx);
+            assert_eq!(w.find("asr-provider").label(), Some(choice.label()));
             shell.update(cx, |s, cx| s.models_updated(snapshot(Phase::Missing), cx));
             w.render_frame(cx);
             assert!(w.try_find("model-download").is_none());

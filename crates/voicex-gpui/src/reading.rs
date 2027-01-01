@@ -94,6 +94,48 @@ impl Engine {
     pub fn local_model(self) -> bool {
         matches!(self, Self::NeuTts | Self::QwenMlx)
     }
+    // The saved voice/size may be absent while another complete one can be selected.
+    pub fn has_voice(self, installed: impl Fn(&str) -> bool) -> bool {
+        use tts::{neutts, qwen_mlx};
+        match self {
+            Self::NeuTts => neutts::packages()
+                .iter()
+                .filter(|p| !p.voices.is_empty())
+                .any(|p| {
+                    neutts::required_for_language(&p.id)
+                        .into_iter()
+                        .all(&installed)
+                }),
+            Self::QwenMlx => qwen_mlx::SIZES.iter().any(|size| {
+                qwen_mlx::required(size).is_ok_and(|ids| ids.into_iter().all(&installed))
+            }),
+            _ => false,
+        }
+    }
+    pub fn voice_installed(self, models: &[crate::asr::local::ModelStatus]) -> bool {
+        self.has_voice(|id| models.iter().any(|m| m.id == id && m.installed))
+    }
+    pub fn local_inventory(
+        self,
+        refresh: bool,
+    ) -> Result<Vec<crate::asr::local::ModelStatus>, String> {
+        fn inventory<M: crate::asr::model_manager::LocalModel>(
+            m: &crate::asr::model_manager::ModelManager<M>,
+            refresh: bool,
+        ) -> Result<Vec<crate::asr::local::ModelStatus>, String> {
+            Ok(if refresh {
+                m.status()?
+            } else {
+                m.cached_status()?
+            }
+            .models)
+        }
+        match self {
+            Self::NeuTts => inventory(tts::neutts::models()?, refresh),
+            Self::QwenMlx => inventory(tts::qwen_mlx::models()?, refresh),
+            _ => unreachable!(),
+        }
+    }
     pub fn available(self) -> bool {
         self != Self::QwenMlx || tts::qwen_mlx::supported()
     }
@@ -1051,6 +1093,23 @@ impl Lab {
 mod tests {
     use super::*;
     use crate::tts::read_session::{StagedText, test_support::Speech};
+
+    #[test]
+    fn local_reading_needs_one_complete_voice_or_size() {
+        use tts::{neutts as neu, qwen_mlx as qwen};
+        let available = |engine: Engine, files: &[&str]| engine.has_voice(|id| files.contains(&id));
+        assert!(!available(Engine::NeuTts, &[neu::RUNTIME, neu::BASE, "ja"]));
+        assert!(available(
+            Engine::NeuTts,
+            &[neu::RUNTIME, neu::BASE, "ja", neu::DICTIONARY]
+        ));
+        assert!(available(Engine::NeuTts, &[neu::RUNTIME, neu::BASE, "en"]));
+        assert!(!available(Engine::QwenMlx, &[qwen::RUNTIME, qwen::LARGE]));
+        assert!(available(
+            Engine::QwenMlx,
+            &[qwen::RUNTIME, qwen::DECODER, qwen::LARGE]
+        ));
+    }
 
     #[test]
     fn qwen_uses_the_output_language_without_overwriting_the_reading_preference() {

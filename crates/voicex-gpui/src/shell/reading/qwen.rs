@@ -339,7 +339,7 @@ mod tests {
             assert!(w.find("qwen-restart-1.7b").visible());
             assert!(w.find("qwen-clear-1.7b").visible());
             while let Ok(event) = rx.try_recv() {
-                assert!(matches!(event, Event::LocalTtsChanged(None)));
+                assert!(matches!(event, Event::LocalTtsChanged(Ok(_))));
             }
             shell.update(cx, |s, _| s.leave_form(Page::Services));
             assert!(shell.read(cx).services.library.voice_packages.is_none());

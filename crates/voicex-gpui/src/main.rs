@@ -135,7 +135,7 @@ enum Event {
     ConnectionIssue(connection_check::Scope, connection_check::Issue),
     AsrSample(asr::Sample),
     Models(asr::local::Update),
-    LocalTtsChanged(Option<String>),
+    LocalTtsChanged(Result<(reading::Engine, bool), String>),
     View(shell::View),
     Delete(String),
     Copy(String),
@@ -1088,11 +1088,16 @@ impl Lab {
             {
                 self.publish(seq, row, result, cx)?;
             }
-            Event::LocalTtsChanged(error) => {
-                if let Some(error) = error {
-                    self.status(error, cx);
+            Event::LocalTtsChanged(result) => {
+                if let Err(error) = &result {
+                    self.status(error.clone(), cx);
                 }
-                self.shell.update(cx, |_, cx| cx.notify());
+                self.shell.update(cx, |s, cx| {
+                    if let Ok((engine, ready)) = result {
+                        s.voice_models_updated(engine, ready);
+                    }
+                    cx.notify();
+                });
                 self.main.update(cx, |_, w, _| w.refresh())?;
             }
             Event::Models(update) => self.main.update(cx, |_, w, cx| {
@@ -1576,8 +1581,12 @@ fn init_local_models(models: &std::path::Path, resources: PathBuf, bus: Bus) -> 
         neu,
         updates::GATE.clone(),
         None,
-        move |_| {
-            let _ = events.try_send(Event::LocalTtsChanged(None));
+        move |status| {
+            let engine = reading::Engine::NeuTts;
+            let _ = events.try_send(Event::LocalTtsChanged(Ok((
+                engine,
+                engine.voice_installed(&status.models),
+            ))));
         },
     ))?;
     if tts::qwen_mlx::supported() {
@@ -1588,8 +1597,12 @@ fn init_local_models(models: &std::path::Path, resources: PathBuf, bus: Bus) -> 
             qwen,
             updates::GATE.clone(),
             None,
-            move |_| {
-                let _ = events.try_send(Event::LocalTtsChanged(None));
+            move |status| {
+                let engine = reading::Engine::QwenMlx;
+                let _ = events.try_send(Event::LocalTtsChanged(Ok((
+                    engine,
+                    engine.voice_installed(&status.models),
+                ))));
             },
         ))?;
     }

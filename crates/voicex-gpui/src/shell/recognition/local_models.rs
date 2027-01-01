@@ -36,6 +36,14 @@ impl Shell {
     }
 
     pub(crate) fn models_updated(&mut self, update: local::Update, cx: &mut Context<Self>) {
+        if let Ok(catalog) = &update.result {
+            let engine = LocalEngine::Recognition(update.engine);
+            let installed = catalog.engine_available && catalog.models.iter().any(|m| m.installed);
+            if installed != self.services.installed(engine) {
+                cx.notify();
+            }
+            self.services.set_installed(engine, installed);
+        }
         if self.inputs.page == Page::Services {
             if let Some(session) = session(self, update.engine) {
                 session.update(update.result);

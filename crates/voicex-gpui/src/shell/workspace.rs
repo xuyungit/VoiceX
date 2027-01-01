@@ -484,6 +484,12 @@ impl Shell {
                 .child(self.microphone_section(locked, cx))
                 .child(self.injection_section(locked, cx)),
             Page::Reading => {
+                for &engine in crate::reading::Engine::ALL {
+                    if engine.local_model() && engine.available() {
+                        self.services
+                            .probe(super::services::LocalEngine::Reading(engine), cx);
+                    }
+                }
                 let read = &self.inputs.settings.as_ref().unwrap().read;
                 let resume = self.services.resume_voice.take();
                 self.speech_form

@@ -27,6 +27,7 @@ enum ServiceChoice<T> {
     Select(T),
     Add,
     Manage,
+    Local(LocalEngine),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,6 +52,7 @@ pub(super) struct Panel {
     pub tab: Tab,
     pub local_engine: Option<LocalEngine>,
     pub library: LocalLibrary,
+    inventory: Vec<(LocalEngine, LocalStatus)>,
     pub coli: Option<[Entity<InputState>; 2]>,
     pub access: std::collections::BTreeMap<(String, u64), std::collections::BTreeMap<String, bool>>,
     pub neu_source: Option<crate::tts::neutts::Source>,
@@ -336,57 +338,93 @@ fn detail_row(cx: &App, title: &'static str, uses: Vec<&'static str>) -> Div {
         .child(div().min_w_0().flex_1().text_size(px(13.)).child(value))
 }
 
-// A service with multiple usable accounts has one menu entry per account.
-// Keep a setup entry for an unconfigured service, including the one currently
-// being edited. Merely adding an account must never reroute existing requests.
+// Opening a model store may recover interrupted downloads. Keep that work off
+// the render thread. A newer installation event supersedes a pending probe.
+enum LocalStatus {
+    Checking { _task: gpui_kit::Task<()> },
+    Installed(bool),
+}
+
+impl Panel {
+    pub(super) fn probe(&mut self, engine: LocalEngine, cx: &mut Context<Shell>) {
+        if self.inventory.iter().any(|(e, _)| *e == engine) {
+            return;
+        }
+        let bg = cx.background_executor().clone();
+        let task = cx.spawn(async move |shell, cx| {
+            let ready = bg
+                .spawn(async move {
+                    match engine {
+                        LocalEngine::Recognition(e) => crate::asr::local::installed(e),
+                        LocalEngine::Reading(e) => e
+                            .local_inventory(false)
+                            .is_ok_and(|models| e.voice_installed(&models)),
+                    }
+                })
+                .await;
+            let _ = shell.update(cx, |s, cx| {
+                s.services.set_installed(engine, ready);
+                cx.notify();
+            });
+        });
+        self.inventory
+            .push((engine, LocalStatus::Checking { _task: task }));
+    }
+
+    pub(super) fn installed(&self, engine: LocalEngine) -> bool {
+        self.inventory
+            .iter()
+            .any(|(e, state)| *e == engine && matches!(state, LocalStatus::Installed(true)))
+    }
+
+    pub(super) fn set_installed(&mut self, engine: LocalEngine, installed: bool) {
+        self.inventory.retain(|(e, _)| *e != engine);
+        self.inventory
+            .push((engine, LocalStatus::Installed(installed)));
+    }
+}
+impl Shell {
+    pub(crate) fn voice_models_updated(&mut self, engine: crate::reading::Engine, ready: bool) {
+        self.services
+            .set_installed(LocalEngine::Reading(engine), ready);
+    }
+}
+
+// Only an explicit binding gets a checkmark, even for a single usable account.
 pub(super) fn speech_choices<T: Copy + Eq>(
     registry: &Services,
     entries: impl Iterator<Item = (String, T, bool)>,
     selected: T,
     slot: fn(T) -> Option<String>,
-) -> (
-    Vec<(String, (T, Option<String>), bool)>,
-    (T, Option<String>),
-) {
+) -> (Vec<(String, (T, Option<String>))>, (T, Option<String>)) {
     let mut items = Vec::new();
     let mut value = (selected, None);
     for (name, engine, available) in entries {
+        if !available {
+            continue;
+        }
         let Some(key) = slot(engine) else {
-            items.push((name, (engine, None), available));
+            items.push((name, (engine, None)));
             continue;
         };
         let bound = registry.bound(&key);
-        let accounts = registry
+        for a in registry
             .accounts
             .iter()
-            .filter(|a| a.supports(&key) && (a.complete() || Some(*a) == bound))
-            .collect::<Vec<_>>();
-        if accounts.is_empty() || (engine == selected && bound.is_none()) {
-            let title = if accounts.is_empty() {
-                name.clone()
-            } else {
-                format!("{name} · {}", tr("未连接"))
-            };
-            items.push((title, (engine, None), available));
-        }
-        for a in accounts {
+            .filter(|a| a.complete() && a.supports(&key))
+        {
             let item = (engine, Some(a.id.clone()));
             if engine == selected && Some(a) == bound {
                 value = item.clone();
             }
             let title = label(a, registry);
             let suffix = title.strip_prefix(provider(&a.slot)).unwrap_or(&title);
-            let missing = if a.complete() {
-                String::new()
-            } else {
-                format!(" · {}", tr("缺少凭据"))
-            };
             let title = if VOLC_PRODUCTS.contains(&a.slot.as_str()) {
                 title
             } else {
                 format!("{name}{suffix}")
             };
-            items.push((format!("{title}{missing}"), item, available));
+            items.push((title, item));
         }
     }
     (items, value)
@@ -681,22 +719,30 @@ impl Shell {
     pub(super) fn service_picker<T: Clone + PartialEq + 'static>(
         id: &'static str,
         locked: bool,
-        choices: Vec<(String, T, bool)>,
+        choices: Vec<(String, T)>,
         value: T,
         slot: Option<String>,
         account: Option<String>,
+        local: Option<LocalEngine>,
         change: fn(&mut Self, T, &mut Window, &mut Context<Self>),
         cx: &Context<Self>,
     ) -> Div {
-        let selected = choices.iter().position(|(_, v, _)| *v == value);
+        let selected = choices.iter().position(|(_, v)| *v == value);
         let divider = choices.len();
         let mut options = choices
             .into_iter()
-            .map(|(name, v, enabled)| (name, ServiceChoice::Select(v), enabled))
+            .map(|(name, v)| (name, ServiceChoice::Select(v), true))
             .collect::<Vec<_>>();
         options.push((tr("添加连接…").into(), ServiceChoice::Add, true));
         if account.is_some() {
             options.push((tr("管理连接…").into(), ServiceChoice::Manage, true));
+        }
+        if let Some(engine) = local {
+            options.push((
+                tr("管理本地模型…").into(),
+                ServiceChoice::Local(engine),
+                true,
+            ));
         }
         let shell = cx.entity().downgrade();
         dropdown::grouped(
@@ -705,10 +751,11 @@ impl Shell {
             locked,
             options,
             selected,
-            Some(divider),
+            (divider > 0).then_some(divider),
             move |picked, w, cx| {
                 let _ = shell.update(cx, |s, cx| {
                     match picked {
+                        ServiceChoice::Local(engine) => s.open_local_files(engine, cx),
                         ServiceChoice::Select(v) => change(s, v, w, cx),
                         ServiceChoice::Add => s.open_connection(slot.as_deref(), None, w, cx),
                         ServiceChoice::Manage => {

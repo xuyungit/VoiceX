@@ -247,6 +247,14 @@ impl LocalModel for Package {
     }
 }
 
+pub fn required_for_language(lang: &str) -> Vec<&str> {
+    let mut packages = vec![RUNTIME, BASE, lang];
+    if lang == "ja" {
+        packages.push(DICTIONARY)
+    }
+    packages
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selection {
     pub main: String,
@@ -268,11 +276,7 @@ impl Selection {
         self.dual && self.language().is_ok_and(bilingual)
     }
     pub fn required(&self) -> Result<Vec<&'static str>, String> {
-        let lang = self.language()?;
-        let mut packages = vec![RUNTIME, BASE, lang];
-        if lang == "ja" {
-            packages.push(DICTIONARY)
-        }
+        let mut packages = required_for_language(self.language()?);
         if self.dual_active() {
             if voice(&self.english)?.0 != "en" {
                 return Err("Select an English voice".into());

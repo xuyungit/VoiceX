@@ -98,18 +98,24 @@ fn restore_models(
     }
 }
 
-fn choose_provider(w: &mut gpui::Window, cx: &mut gpui::App, picker: &'static str, label: &str) {
+pub(super) fn choose_provider(
+    w: &mut gpui::Window,
+    cx: &mut gpui::App,
+    picker: &'static str,
+    label: &str,
+) {
     w.click(picker, cx);
     w.render_frame(cx);
     let menu = w.within("popup-menu");
     let mut rows = (0usize..).map_while(|i| menu.try_find(i));
-    let selected = rows
-        .clone()
-        .position(|row| row.selected() == Some(true))
-        .unwrap();
+    let selected = rows.clone().position(|row| row.selected() == Some(true));
     let target = rows.position(|row| row.label() == Some(label)).unwrap();
-    let direction = if target < selected { "up" } else { "down" };
-    for _ in 0..selected.abs_diff(target) {
+    let direction = if selected.is_some_and(|i| target < i) {
+        "up"
+    } else {
+        "down"
+    };
+    for _ in 0..selected.map_or(target + 1, |i| i.abs_diff(target)) {
         w.press(direction, cx);
     }
     w.press("enter", cx);
@@ -117,12 +123,17 @@ fn choose_provider(w: &mut gpui::Window, cx: &mut gpui::App, picker: &'static st
 
 #[gpui_kit::test]
 async fn browse_incomplete_models_and_return_to_qwen(cx: &mut TestAppContext) {
-    let settings = AppSettings {
+    let mut settings = AppSettings {
         enable_llm_correction: true,
         llm_provider_type: "qwen".into(),
         llm_qwen_api_key: "saved".into(),
         ..Default::default()
     };
+    settings.llm_openai_api_key = "saved-openai".into();
+    settings.llm_deepseek_api_key = "saved-deepseek".into();
+    settings.llm_openai_model.clear();
+    settings.llm_deepseek_model.clear();
+    settings.import_services();
     let (handle, shell, rx) = mount(cx, Page::Services, &settings);
     restore_models(cx, handle, &rx, false);
     cx.update_window(handle.into(), |_, w, cx| {
@@ -162,6 +173,167 @@ fn change_tab(shell: &gpui::Entity<Shell>, page: Page, w: &mut gpui::Window, cx:
         cx.notify();
     });
     w.render_frame(cx);
+}
+
+fn provider_rows(w: &mut gpui::Window, cx: &mut gpui::App, picker: &'static str) -> Vec<String> {
+    w.render_frame(cx);
+    w.click(picker, cx);
+    w.render_frame(cx);
+    let menu = w.within("popup-menu");
+    let labels = (0usize..)
+        .map_while(|i| menu.try_find(i))
+        .map(|row| row.label().unwrap().to_owned())
+        .collect();
+    w.press("escape", cx);
+    w.render_frame(cx);
+    labels
+}
+
+#[gpui_kit::test]
+async fn provider_menus_track_credentials_and_capabilities(cx: &mut TestAppContext) {
+    use crate::i18n::tr;
+    use voicex_core::settings::services::Account;
+    let mut settings = AppSettings {
+        tts_provider_type: "edge".into(),
+        llm_provider_type: "openai".into(),
+        asr_provider_type: "openai".into(),
+        ..Default::default()
+    };
+    settings.import_services();
+    let (handle, shell, rx) = mount(cx, Page::Recognition, &settings);
+    cx.simulate_window_resize(handle.into(), size(px(940.), px(1700.)));
+    let mut menus = |settings: &AppSettings| {
+        cx.update_window(handle.into(), |_, w, cx| {
+            shell.update(cx, |s, cx| {
+                s.services_saved();
+                s.install_settings(Settings::try_from(settings).unwrap());
+                cx.notify();
+            });
+            change_tab(&shell, Page::Recognition, w, cx);
+            let asr = provider_rows(w, cx, "asr-provider");
+            change_tab(&shell, Page::Reading, w, cx);
+            let tts = provider_rows(w, cx, "read-engine");
+            assert_eq!(
+                w.find("read-engine").label(),
+                Some(crate::reading::Engine::Edge.label())
+            );
+            change_tab(&shell, Page::Services, w, cx);
+            if w.try_find("llm-provider").is_none() {
+                w.click(("service-tab", 2usize), cx);
+            }
+            let llm = provider_rows(w, cx, "llm-provider");
+            [asr, llm, tts]
+        })
+        .unwrap()
+    };
+    let empty = menus(&settings);
+    assert_eq!(empty[0], [tr("添加连接…"), tr("管理本地模型…")]);
+    assert_eq!(empty[1], [tr("添加连接…")]);
+    assert!(
+        empty[2]
+            .iter()
+            .any(|s| s == crate::reading::Engine::Edge.label())
+    );
+    assert_eq!(empty[2].len(), 3 + usize::from(cfg!(target_os = "macos")));
+
+    let mut ids = Vec::new();
+    for (slot, name) in [
+        ("llm:openai", "shared"),
+        ("asr:soniox", "dictation"),
+        ("llm:anthropic", "text"),
+        ("tts:azure", "voice"),
+    ] {
+        let mut a = Account::new(slot);
+        a.name = name.into();
+        a.access.key = "test".into();
+        ids.push(a.id.clone());
+        settings.save_account(a).unwrap();
+    }
+    let all = menus(&settings);
+    for (i, name) in ["dictation", "text", "voice"].into_iter().enumerate() {
+        assert_eq!(all[i].len(), empty[i].len() + 2, "{:?}", all[i]);
+        for suffix in ["shared", name] {
+            assert!(
+                all[i].iter().any(|row| row.ends_with(suffix)),
+                "{:?}",
+                all[i]
+            );
+        }
+    }
+    settings.bind("asr:openai", &ids[0]).unwrap();
+    settings.bind("llm:openai", &ids[0]).unwrap();
+    settings.remove_account(&ids[0], false).unwrap();
+    for id in &ids[1..] {
+        settings.remove_account(id, true).unwrap();
+    }
+    let cleared = menus(&settings);
+    assert!(cleared.iter().flatten().all(|row| !row.ends_with("shared")));
+    assert_eq!(cleared[2], empty[2]);
+    assert!(
+        cleared[0]
+            .iter()
+            .all(|row| empty[0].contains(row) || row == tr("管理连接…"))
+    );
+    assert_eq!(cleared[1], [tr("添加连接…"), tr("管理连接…")]);
+    assert!(
+        !std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|e| matches!(e, Event::Inputs(Action::Save(_) | Action::SaveForm(..))))
+    );
+}
+
+#[gpui_kit::test]
+async fn speech_menus_follow_local_installs_without_switching(cx: &mut TestAppContext) {
+    use crate::{
+        asr::{local::Phase, providers::Engine},
+        reading::Engine as Voice,
+    };
+    let mut settings = AppSettings {
+        asr_provider_type: "openai".into(),
+        tts_provider_type: Voice::Edge.id().into(),
+        ..Default::default()
+    };
+    settings.import_services();
+    let (handle, shell, rx) = mount(cx, Page::Recognition, &settings);
+    cx.update_window(handle.into(), |_, w, cx| {
+        for installed in [true, false] {
+            let phase = if installed {
+                Phase::Ready
+            } else {
+                Phase::Missing
+            };
+            shell.update(cx, |s, cx| {
+                s.models_updated(transcribe_snapshot(Phase::Missing, phase), cx);
+                s.voice_models_updated(Voice::NeuTts, installed);
+                cx.notify();
+            });
+            change_tab(&shell, Page::Recognition, w, cx);
+            assert_eq!(
+                provider_rows(w, cx, "asr-provider")
+                    .iter()
+                    .any(|s| s == Engine::Transcribe.label()),
+                installed
+            );
+            change_tab(&shell, Page::Reading, w, cx);
+            assert_eq!(
+                provider_rows(w, cx, "read-engine")
+                    .iter()
+                    .any(|s| s == Voice::NeuTts.label()),
+                installed
+            );
+            assert_eq!(w.find("read-engine").label(), Some(Voice::Edge.label()));
+        }
+        choose_provider(w, cx, "read-engine", crate::i18n::tr("管理本地模型…"));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Event::Inputs(Action::Navigate(Page::Services)))
+        ));
+        assert!(matches!(
+            shell.read(cx).services.local_engine,
+            Some(super::services::LocalEngine::Reading(Voice::NeuTts))
+        ));
+        assert!(rx.is_empty());
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -443,14 +615,8 @@ async fn reading_setup_keeps_edge_until_azure_credentials_are_saved(cx: &mut Tes
     let (handle, shell, rx) = mount(cx, Page::Reading, &settings);
     cx.simulate_window_resize(handle.into(), size(px(940.), px(1800.)));
     cx.update_window(handle.into(), |_, w, cx| {
-        for engine in [Engine::Azure, Engine::DeepSeek, Engine::Azure] {
-            w.render_frame(cx);
-            choose_provider(w, cx, "read-engine", engine.label());
-            assert!(rx.is_empty());
-        }
         w.render_frame(cx);
-        assert!(w.try_find("read-preview").is_none());
-        w.click("manage-connection", cx);
+        choose_provider(w, cx, "read-engine", crate::i18n::tr("添加连接…"));
     })
     .unwrap();
     assert!(matches!(
@@ -459,6 +625,8 @@ async fn reading_setup_keeps_edge_until_azure_credentials_are_saved(cx: &mut Tes
     ));
     cx.update_window(handle.into(), |_, w, cx| {
         change_tab(&shell, Page::Services, w, cx);
+        w.render_frame(cx);
+        choose_provider(w, cx, "account-type", "Azure Speech");
         w.render_frame(cx);
         w.click("account-key-input", cx);
         w.input("azure-test", cx);
@@ -473,10 +641,26 @@ async fn reading_setup_keeps_edge_until_azure_credentials_are_saved(cx: &mut Tes
     };
     edit.apply(&mut settings).unwrap();
     assert_eq!(settings.tts_provider_type, "edge");
-    let id = settings.services.accounts.last().unwrap().id.clone();
-    Edit::Bind("tts:azure".into(), id)
-        .apply(&mut settings)
-        .unwrap();
+    cx.update_window(handle.into(), |_, w, cx| {
+        shell.update(cx, |s, cx| {
+            s.services_saved();
+            s.install_settings(Settings::try_from(&settings).unwrap());
+            cx.notify();
+        });
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Event::Inputs(Action::Navigate(Page::Reading)))
+        ));
+        change_tab(&shell, Page::Reading, w, cx);
+        assert_eq!(w.find("read-engine").label(), Some(Engine::Edge.label()));
+        choose_provider(w, cx, "read-engine", Engine::Azure.label());
+    })
+    .unwrap();
+    let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
+        panic!("expected explicit provider switch");
+    };
+    edit.apply(&mut settings).unwrap();
+    assert_eq!(settings.tts_provider_type, Engine::Azure.id());
     assert_eq!(settings.azure_tts_region, "westus");
     assert_eq!(settings.azure_tts_api_key, "azure-test");
 }
@@ -2119,6 +2303,11 @@ async fn reading_llm_selects_a_saved_node_without_changing_dictation(cx: &mut Te
     settings.llm_provider_type = "openai".into();
     settings.llm_openai_api_key = "dictation".into();
     settings.import_services();
+    let mut missing = voicex_core::settings::services::Account::new("llm:anthropic");
+    missing.access.key = "removed".into();
+    let missing_id = missing.id.clone();
+    settings.save_account(missing).unwrap();
+    settings.remove_account(&missing_id, false).unwrap();
     let (handle, shell, rx) = mount(cx, Page::Reading, &settings);
     click(cx, handle, "tab-translate");
     cx.simulate_window_resize(handle.into(), size(px(940.), px(1800.)));
@@ -2127,6 +2316,11 @@ async fn reading_llm_selects_a_saved_node_without_changing_dictation(cx: &mut Te
     cx.update_window(handle.into(), |_, w, cx| {
         w.render_frame(cx);
         assert_eq!(shell.read(cx).inputs.page, Page::Reading);
+        assert!(
+            !provider_rows(w, cx, "llm-provider")
+                .iter()
+                .any(|s| s.contains("Anthropic"))
+        );
         w.click("llm-provider", cx);
         w.press("down", cx);
         w.press("enter", cx);

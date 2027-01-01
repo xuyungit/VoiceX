@@ -693,14 +693,17 @@ impl Shell {
         let registry = &pane.settings.as_ref().unwrap().services;
         let (mut choices, value) = services::speech_choices(
             registry,
-            Engine::ALL
-                .iter()
-                .filter(|e| e.available())
-                .map(|&engine| (engine.label().to_owned(), Some(engine), true)),
+            Engine::ALL.iter().filter(|e| e.available()).map(|&engine| {
+                let ready = !engine.local_model()
+                    || self
+                        .services
+                        .installed(services::LocalEngine::Reading(engine));
+                (engine.label().to_owned(), Some(engine), ready)
+            }),
             selected,
             slot,
         );
-        choices.sort_by_cached_key(|(name, (engine, id), _)| {
+        choices.sort_by_cached_key(|(name, (engine, id))| {
             services::ProviderOrder::speech(slot(*engine), name, id.as_deref(), registry)
         });
         let engines = Self::service_picker(
@@ -710,6 +713,11 @@ impl Shell {
             value.clone(),
             slot(selected),
             value.1,
+            Some(services::LocalEngine::Reading(
+                selected
+                    .filter(|e| e.local_model() && e.available())
+                    .unwrap_or(Engine::NeuTts),
+            )),
             |s, (engine, id), w, cx| {
                 if let Some(engine) = engine {
                     s.hide_keys(w, cx);
