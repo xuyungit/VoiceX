@@ -414,6 +414,7 @@ async fn cloud_reading() {
     let mut failed = 0;
     let mut attempted = 0;
     let cases = [
+        ("deepgram:flux", Speech::Deepgram),
         ("seed-tts-2.0", Speech::Volcengine),
         ("doubao-seed-tts-3.0", Speech::Volcengine),
     ]
@@ -448,6 +449,14 @@ async fn cloud_reading() {
         }
         s.tts_provider_type = engine.id().into();
         match engine {
+            Speech::Deepgram => {
+                use voicex_core::settings::DeepgramTtsModel;
+                s.deepgram_tts_model = if label == "deepgram:flux" {
+                    DeepgramTtsModel::Flux
+                } else {
+                    DeepgramTtsModel::Aura2
+                };
+            }
             Speech::Volcengine => s.volc_tts_model = label.parse::<SeedTtsModel>().unwrap(),
             Speech::Aliyun => s.aliyun_tts_model = label.into(),
             Speech::OpenAi => s.openai_tts_model = label.into(),

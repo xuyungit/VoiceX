@@ -17,7 +17,7 @@ use gpui_kit::{
     component::IconName,
     component::input::{InputEvent, InputState, TextareaState},
 };
-use voicex_core::settings::services::Task as ModelTask;
+use voicex_core::settings::{DeepgramTtsModel, services::Task as ModelTask};
 use voicex_core::settings::{SeedTtsModel, SummaryLanguage};
 
 // Reading choices dispatch a distinct settings edit. They must not also
@@ -214,6 +214,24 @@ impl Form {
                     crate::reading::seed_models(read.seed_legacy),
                     read.seed,
                     |s, v, w, cx| s.switch_speech(Edit::Seed(v), w, cx),
+                    cx,
+                )),
+            );
+        }
+        if self.setup.is_none() && engine == Engine::Deepgram {
+            body = body.child(
+                setting(cx, tr("朗读模型"), tr("不同版本的音色单独保存。"), true).child(selection(
+                    "deepgram-tts-model",
+                    locked,
+                    DeepgramTtsModel::ALL.map(|m| {
+                        let label = match m {
+                            DeepgramTtsModel::Aura2 => "Aura-2",
+                            DeepgramTtsModel::Flux => "Flux TTS",
+                        };
+                        (label.into(), m)
+                    }),
+                    read.deepgram,
+                    |s, v, w, cx| s.switch_speech(Edit::DeepgramTtsModel(v), w, cx),
                     cx,
                 )),
             );
@@ -779,7 +797,10 @@ impl Shell {
             if engine == Engine::Deepgram {
                 body = body.child(hint(
                     cx,
-                    tr("请根据朗读文本的语言选择音色。Aura-2 暂不支持中文。语速由本机调整。"),
+                    match read.deepgram {
+                        DeepgramTtsModel::Aura2 => tr("Aura-2 的语速由本机调整。朗读普通话或粤语，请切换到 Flux TTS。"),
+                        DeepgramTtsModel::Flux => tr("Flux 支持普通话和粤语。中文目前处于早期试用阶段，建议将数字、日期和缩写写成希望听到的读法。"),
+                    },
                 ));
             }
             if engine == Engine::OpenAi {

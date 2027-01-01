@@ -12,23 +12,56 @@ use std::{
     sync::{Arc, mpsc},
     time::Duration,
 };
-use voicex_core::settings::{DEEPGRAM_VOICES, SpeechVoice};
+use voicex_core::settings::{DeepgramTtsModel, SpeechVoice};
+mod flux;
 
-pub(super) fn voice(id: &str) -> Result<&'static SpeechVoice, String> {
-    DEEPGRAM_VOICES
+fn voice(model: DeepgramTtsModel, id: &str) -> Result<&'static SpeechVoice, String> {
+    model
+        .voices()
         .iter()
         .find(|v| v.id == id)
-        .ok_or_else(|| "Unknown Deepgram Aura-2 voice".into())
+        .ok_or_else(|| format!("Unknown Deepgram {} voice", model.id()))
 }
 
 pub fn preview(s: &AppSettings) -> Result<&'static str, String> {
-    Ok(super::voice::preview_sample(
-        &voice(&s.deepgram_tts_voice)?.language,
-    ))
+    let selected = voice(s.deepgram_tts_model, super::voice::provider_voice(s))?;
+    if selected.locale == "zh-TW" {
+        return Ok("你好，這是一段語音合成測試。");
+    }
+    Ok(super::voice::preview_sample(&selected.language))
+}
+
+// The CLI also accepts a complete voice ID as --tts-model for existing scripts.
+pub(super) fn select_model(
+    s: &mut AppSettings,
+    model: Option<&str>,
+    requested: Option<&str>,
+) -> Result<(), String> {
+    let family = |id: &str| {
+        DeepgramTtsModel::ALL
+            .into_iter()
+            .find(|m| m.voices().iter().any(|v| v.id == id))
+            .ok_or_else(|| "Unknown Deepgram voice or model".to_owned())
+    };
+    if let Some(id) = model {
+        if let Some(m) = DeepgramTtsModel::ALL.into_iter().find(|m| m.id() == id) {
+            s.deepgram_tts_model = m;
+        } else {
+            s.deepgram_tts_model = family(id)?;
+            *super::voice::provider_voice_slot(s) = id.into();
+        }
+    } else if let Some(id) = requested {
+        s.deepgram_tts_model = family(id)?;
+    }
+    if let Some(id) = requested {
+        voice(s.deepgram_tts_model, id)?;
+    }
+    Ok(())
 }
 
 pub(super) struct Backend {
     reads: ReadSlot,
+    family: DeepgramTtsModel,
     key: String,
 }
 
@@ -36,15 +69,23 @@ impl Backend {
     pub(super) fn new(s: &AppSettings) -> Self {
         Self {
             reads: ReadSlot::default(),
+            family: s.deepgram_tts_model,
             key: s.speech_key("tts:deepgram").trim().into(),
         }
     }
     pub(super) fn prepare(&self, req: &TtsRequest) -> Result<Speech, String> {
         require_api_key(&self.key)?;
+        let selected = match &req.voice {
+            Some(id) => voice(self.family, id)?,
+            None => &self.family.voices()[0],
+        };
+        let speed = req.rate.unwrap_or(0.5) * 2.;
         Ok(Speech {
             key: self.key.clone(),
-            model: &voice(req.voice.as_ref().unwrap_or(&DEEPGRAM_VOICES[0].id))?.id,
-            speed: req.rate.unwrap_or(0.5) * 2.,
+            model: &selected.id,
+            speed,
+            flux: (self.family == DeepgramTtsModel::Flux)
+                .then(|| flux::Session::new(selected, speed)),
         })
     }
 }
@@ -55,7 +96,9 @@ impl CloudProvider for Backend {
         &self.reads
     }
     fn voices(&self) -> Result<Vec<TtsVoice>, TtsError> {
-        Ok(DEEPGRAM_VOICES
+        Ok(self
+            .family
+            .voices()
             .iter()
             .map(|v| TtsVoice {
                 id: v.id.clone(),
@@ -80,11 +123,25 @@ pub(super) struct Speech {
     key: String,
     model: &'static str,
     speed: f32,
+    flux: Option<flux::Session>,
 }
 
 impl PcmSpeech for Speech {
     const MAX_CHARS: usize = 2000;
     const THREAD: &'static str = "voicex-tts-deepgram";
+    fn max_chars(&self) -> usize {
+        if self.flux.is_some() {
+            // Keep long turns within the streaming timeout even without captions.
+            400
+        } else {
+            Self::MAX_CHARS
+        }
+    }
+    async fn finish(&mut self) {
+        if let Some(session) = &mut self.flux {
+            session.close().await;
+        }
+    }
     async fn stream(
         &mut self,
         client: &reqwest::Client,
@@ -93,6 +150,9 @@ impl PcmSpeech for Speech {
         token: &CancelToken,
         _captions: Option<(&CloudRead, usize)>,
     ) -> Result<bool, String> {
+        if let Some(session) = &mut self.flux {
+            return session.stream(&self.key, text, tx, token).await;
+        }
         retry_cloud_stream(PROVIDER_DEEPGRAM, token, || async {
             let response = client
                 .post("https://api.deepgram.com/v1/speak")
@@ -141,6 +201,50 @@ mod tests {
         render::{RenderOptions, build_render_request},
         voice::voice_request,
     };
+
+    #[test]
+    fn flux_export_selects_the_voice_family_and_rejects_a_mismatch() {
+        let s = AppSettings {
+            tts_provider_type: PROVIDER_DEEPGRAM.into(),
+            ..Default::default()
+        };
+        let export = |model: Option<&str>, voice: Option<&str>| {
+            build_render_request(
+                &s,
+                &RenderOptions {
+                    tts_model: model.map(str::to_owned),
+                    voice: voice.map(str::to_owned),
+                    ..Default::default()
+                },
+                "你好".into(),
+            )
+        };
+        let (_, req) = export(Some("flux"), None).unwrap();
+        assert_eq!(req.voice.as_deref(), Some("flux-haoran-zh"));
+        let (selected, req) = export(None, Some("flux-manlok-zh")).unwrap();
+        assert_eq!(selected.deepgram_tts_model, DeepgramTtsModel::Flux);
+        assert_eq!(req.voice.as_deref(), Some("flux-manlok-zh"));
+        assert!(preview(&selected).unwrap().contains("聽日"));
+        assert!(export(Some("aura-2"), Some("flux-haoran-zh")).is_err());
+        assert!(export(Some("flux"), Some("unknown")).is_err());
+        assert_eq!(s.deepgram_tts_model, DeepgramTtsModel::Aura2);
+    }
+
+    #[test]
+    fn preview_matches_each_voice_language() {
+        use crate::tts::voice::preview_sample;
+        for voice in DeepgramTtsModel::ALL
+            .into_iter()
+            .flat_map(DeepgramTtsModel::voices)
+        {
+            assert_eq!(
+                preview_sample(&voice.language) == preview_sample("en"),
+                voice.language == "en",
+                "{}",
+                voice.id
+            );
+        }
+    }
 
     #[test]
     fn export_uses_the_reading_connection_and_keeps_voice_overrides_local() {

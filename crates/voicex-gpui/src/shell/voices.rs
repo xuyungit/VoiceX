@@ -158,7 +158,8 @@ fn options(
         if v.id == override_id {
             explicit = Some(choice.clone());
         }
-        if seed3 || code.is_empty() || code == target {
+        let cantonese = engine == Engine::Deepgram && code == "yue" && target == "zh";
+        if seed3 || code.is_empty() || code == target || cantonese {
             translated.push(choice.clone());
         } else if v.id == effective {
             warning = Some(tr_format!(
@@ -579,6 +580,27 @@ mod tests {
         })
         .collect()
     }
+    #[test]
+    fn deepgram_cantonese_is_searchable_and_available_for_chinese_translation() {
+        let voice = TtsVoice {
+            id: "flux-manlok-zh".into(),
+            name: "Manlok".into(),
+            language: "yue-HK".into(),
+        };
+        let o = options(
+            &[voice],
+            Engine::Deepgram,
+            false,
+            "yue",
+            "zh-TW",
+            "flux-manlok-zh",
+            "",
+        );
+        assert!(o.normal[0].matches("粤语 Manlok"));
+        assert_eq!(o.translated[1].id, "flux-manlok-zh");
+        assert!(o.warning.is_none());
+    }
+
     #[test]
     fn edge_search_matches_all_words_in_localized_names_and_ids() {
         let voices = voices();

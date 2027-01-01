@@ -540,6 +540,7 @@ pub enum Edit {
     Seed(voicex_core::settings::SeedTtsModel),
     AliyunModel(String),
     AssemblyLanguage(String),
+    DeepgramTtsModel(voicex_core::settings::DeepgramTtsModel),
     OpenAiTtsModel(String),
     GeminiTtsModel(String),
     SeedPitch(i32),
@@ -821,6 +822,7 @@ impl Edit {
             #[cfg(target_os = "macos")]
             Self::SystemPitch(pitch) => settings.system_tts_pitch = pitch,
             Self::AssemblyLanguage(language) => settings.assemblyai_tts_language = language,
+            Self::DeepgramTtsModel(model) => settings.deepgram_tts_model = model,
             Self::OpenAiTtsModel(model) => settings.openai_tts_model = model,
             Self::GeminiTtsModel(model) => settings.gemini_tts_model = model,
             Self::AliyunModel(model) => settings.aliyun_tts_model = model,

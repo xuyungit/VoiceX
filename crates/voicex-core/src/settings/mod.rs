@@ -123,6 +123,41 @@ pub static DEEPGRAM_VOICES: LazyLock<Vec<SpeechVoice>> = LazyLock::new(|| {
     .expect("Deepgram voices")
 });
 
+// https://developers.deepgram.com/docs/flux-tts/voices (not listed by /v1/models).
+static DEEPGRAM_FLUX_VOICES: LazyLock<Vec<SpeechVoice>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../../assets/config/reading/deepgram_flux.json"
+    ))
+    .expect("Deepgram Flux voices")
+});
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub enum DeepgramTtsModel {
+    #[default]
+    #[serde(rename = "aura-2")]
+    Aura2,
+    #[serde(rename = "flux")]
+    Flux,
+}
+
+impl DeepgramTtsModel {
+    pub const ALL: [Self; 2] = [Self::Aura2, Self::Flux];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Aura2 => "aura-2",
+            Self::Flux => "flux",
+        }
+    }
+
+    pub fn voices(self) -> &'static [SpeechVoice] {
+        match self {
+            Self::Aura2 => &DEEPGRAM_VOICES,
+            Self::Flux => &DEEPGRAM_FLUX_VOICES,
+        }
+    }
+}
+
 // Both models use the same voice IDs. The first entries are the defaults.
 pub static GEMINI_TTS: LazyLock<SpeechCatalog> = LazyLock::new(|| {
     serde_json::from_str(include_str!(
@@ -277,11 +312,13 @@ pub struct AppSettings {
     pub assemblyai_tts_rate: f32,
     pub assemblyai_tts_volume: f32,
 
-    // Deepgram streaming ASR and Aura-2
+    // Deepgram streaming ASR and TTS
     pub deepgram_api_key: String,
     pub deepgram_model: String,
     pub deepgram_language: String,
+    pub deepgram_tts_model: DeepgramTtsModel,
     pub deepgram_tts_voice: String,
+    pub deepgram_tts_flux_voice: String,
     pub deepgram_tts_rate: f32,
     pub deepgram_tts_volume: f32,
 
@@ -736,7 +773,9 @@ impl Default for AppSettings {
             deepgram_api_key: String::new(),
             deepgram_model: asr::default_model("deepgram"),
             deepgram_language: asr::DEEPGRAM_LANGUAGE.into(),
+            deepgram_tts_model: DeepgramTtsModel::default(),
             deepgram_tts_voice: DEEPGRAM_VOICES[0].id.clone(),
+            deepgram_tts_flux_voice: "flux-haoran-zh".into(),
             deepgram_tts_rate: 0.5,
             deepgram_tts_volume: 1.,
             soniox_api_key: String::new(),

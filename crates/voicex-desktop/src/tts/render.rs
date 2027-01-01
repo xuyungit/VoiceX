@@ -202,18 +202,21 @@ pub fn build_render_request(
     let mut effective = settings.clone();
     effective.tts_provider_type = provider;
 
-    if let Some(model) = options
+    let model = options
         .tts_model
         .as_deref()
         .map(str::trim)
-        .filter(|m| !m.is_empty())
-    {
+        .filter(|m| !m.is_empty());
+    let voice = options
+        .voice
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    if effective.tts_provider_type == PROVIDER_DEEPGRAM {
+        super::deepgram::select_model(&mut effective, model, voice)?;
+    } else if let Some(model) = model {
         match effective.tts_provider_type.as_str() {
             PROVIDER_VOLCENGINE => effective.volc_tts_model = model.parse()?,
-            PROVIDER_DEEPGRAM if model != "aura-2" => {
-                super::deepgram::voice(model)?;
-                effective.deepgram_tts_voice = model.into();
-            }
             PROVIDER_ASSEMBLYAI if model != super::assemblyai::MODEL => {
                 return Err(format!("Unknown AssemblyAI TTS model: {model}"));
             }
@@ -230,12 +233,7 @@ pub fn build_render_request(
         }
     }
 
-    if let Some(voice) = options
-        .voice
-        .as_deref()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-    {
+    if let Some(voice) = voice {
         *provider_voice_slot(&mut effective) = voice.to_string();
     }
 

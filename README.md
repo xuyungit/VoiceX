@@ -213,7 +213,9 @@ Windows 不需要额外授权。只有当系统关闭了麦克风权限时才会
   - 在「本地模型」也可单独下载或删除各档模型。若要保留另一档，请保留共享的推理引擎和语音解码器。
 - **Microsoft Edge 在线朗读**：无需账号和密钥，Windows 上的默认引擎。
 - **AssemblyAI TTS 1.1** 可与语音识别共用「模型与服务」中的连接。内置 46 个音色，默认选用普通话 Hongbin。朗读语言默认跟随音色，也可单独指定。播放音量可调，语速在本机调整，支持 0.5–2 倍速，导出 MP3 时同样生效。开启字幕后，按[词级时间戳](https://www.assemblyai.com/docs/tts/word-boundaries)显示当前句，长句按短语分段显示。没有可用时间戳时显示当前合成段。
-- **[Deepgram Aura-2](https://developers.deepgram.com/docs/tts-models)** 在「朗读」中可选择已有的 Deepgram 识别连接，也可单独绑定。内置 [92 个音色](assets/config/reading/deepgram.json)，默认使用美式英语 Thalia。请按文本语言选择英语、西班牙语、德语、法语、意大利语、荷兰语或日语音色，暂不支持中文。试听使用所选音色的语言。字幕显示当前合成段。可调播放音量，播放和 MP3 导出均支持本机 0.5–2 倍变速。VoiceX 请求 Deepgram [不保留合成文本和音频](https://developers.deepgram.com/trust-security/your-data)。
+- **Deepgram** 在「朗读」中可复用 Deepgram 识别连接，也可单独绑定。两个模型分别保存朗读和翻译朗读音色。试听使用所选音色的语言，字幕显示当前合成段。可调播放音量，播放和 MP3 导出均支持 0.5–2 倍速。VoiceX 请求 Deepgram [不保留合成文本和音频](https://developers.deepgram.com/trust-security/your-data)。
+  - **[Aura-2](https://developers.deepgram.com/docs/tts-models)** 是默认模型，提供 [92 个音色](assets/config/reading/deepgram.json)，默认选用美式英语 Thalia。支持英语、西班牙语、德语、法语、意大利语、荷兰语和日语。语速由本机调整。
+  - **[Flux TTS](https://developers.deepgram.com/docs/flux-tts/voices)** 提供 [356 个音色](assets/config/reading/deepgram_flux.json)。首次切换时使用普通话 Haoran，也可选台湾普通话 Yawen、粤语 Manlok 等。中文处于早期试用阶段，建议将数字、日期和缩写写成希望听到的读法。优先使用服务端调速，超出范围或步长的部分由本机调整。
 - **OpenAI** 使用 [Realtime API](https://developers.openai.com/api/docs/guides/text-to-speech) 生成 AI 合成语音。在「朗读」选择已有的 OpenAI 官方连接，或在「模型与服务」中添加连接。朗读、语音识别和大模型可以共用连接，也可分别绑定。默认使用 `gpt-realtime-2.1-mini` 和 `marin`，可切换到 `gpt-realtime-2.1`。支持 10 个音色、朗读风格、音量和本机 0.5–2 倍速。字幕显示当前播放的合成段。
 - **Google Gemini** 支持 [Gemini 3.8 Flash-Lite TTS 和 Flash TTS](https://aistudio.google.com/docs/speech-generation)，默认使用 Flash-Lite 和 Kore 音色。两款模型共用 30 个预置音色，可在「朗读风格」填写「语气平静，稍慢」等指令。朗读与语音识别可以共用「模型与服务」中的同一个 Gemini 连接，也可以分别选择不同的连接。只有共用连接时，修改或清除该连接的 API Key 才会同时影响两者。
 - **火山引擎豆包 Seed-TTS**（默认 3.0，可选 2.0。API Key 所在项目需开通所选模型，两代分别保存音色）、**阿里云百炼**（Qwen-Audio、Qwen3-TTS 方言音色、CosyVoice）、**小米 MiMo**、**DeepSeek**、**Microsoft Azure Speech**。
@@ -256,6 +258,9 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts assemblyai --voice a
 
 # 使用 Deepgram 的美式英语音色 Thalia 导出英文原文
 cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts deepgram --voice aura-2-thalia-en --no-llm -o notes.deepgram.mp3
+
+# 用 Deepgram Flux 的普通话音色 Haoran 导出中文原文
+cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts deepgram --tts-model flux --voice flux-haoran-zh --no-llm -o notes.flux.mp3
 
 # 使用已在「朗读」中绑定的 OpenAI 连接，以 1.25 倍速导出原文
 cargo run -p voicex-gpui --bin voicex-tts -- notes.md --tts openai --tts-model gpt-realtime-2.1-mini --voice marin --speed 1.25 --no-llm -o notes.openai.mp3

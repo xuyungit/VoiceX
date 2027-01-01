@@ -292,6 +292,56 @@ async fn assemblyai_reading_language_and_connection_are_independent_of_dictation
 }
 
 #[gpui_kit::test]
+async fn deepgram_model_switch_loads_flux_and_keeps_aura_voices(cx: &mut TestAppContext) {
+    use crate::reading::{Engine, Preferences};
+    let mut s = AppSettings {
+        tts_provider_type: "deepgram".into(),
+        deepgram_api_key: "fixture".into(),
+        deepgram_tts_voice: "aura-2-ama-ja".into(),
+        ..Default::default()
+    };
+    s.import_services();
+    s.tts_translate_voice_overrides
+        .insert("deepgram".into(), "aura-2-thalia-en".into());
+    let (handle, _, rx) = mount(cx, Page::Reading, &s);
+    cx.simulate_window_resize(handle.into(), size(px(940.), px(1800.)));
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        assert_eq!(w.find("deepgram-tts-model").label(), Some("Aura-2"));
+        w.click("deepgram-tts-model", cx);
+        w.press("down", cx);
+        w.press("enter", cx);
+    })
+    .unwrap();
+    let Event::Inputs(Action::Save(edit)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    edit.apply(&mut s).unwrap();
+    let read = Preferences::from_settings(&s).unwrap();
+    assert_eq!(read.voice_key, "deepgram:flux");
+    assert!(read.voice_override.is_none());
+    assert_eq!(read.plan.request.voice.as_deref(), Some("flux-haoran-zh"));
+    let voices = read.catalog(Engine::Deepgram).list_voices().unwrap();
+    assert!(
+        voices
+            .iter()
+            .any(|v| v.id == "flux-manlok-zh" && v.language == "yue-HK")
+    );
+    Edit::TranslateVoice("flux-sienna-en".into())
+        .apply(&mut s)
+        .unwrap();
+    let mut translated = s.clone();
+    crate::tts::voice::apply_translate_voice_override(&mut translated);
+    assert_eq!(translated.deepgram_tts_flux_voice, "flux-sienna-en");
+    assert_eq!(s.deepgram_tts_flux_voice, "flux-haoran-zh");
+    assert_eq!(s.deepgram_tts_voice, "aura-2-ama-ja");
+    assert_eq!(
+        s.tts_translate_voice_overrides["deepgram"],
+        "aura-2-thalia-en"
+    );
+}
+
+#[gpui_kit::test]
 async fn openai_reading_model_switch_keeps_voice_speed_and_region(cx: &mut TestAppContext) {
     let mut s = AppSettings {
         tts_provider_type: "openai".into(),

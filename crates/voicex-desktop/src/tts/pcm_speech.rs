@@ -13,6 +13,12 @@ use std::sync::{Arc, mpsc};
 pub(super) trait PcmSpeech: Send + Sized + 'static {
     const MAX_CHARS: usize;
     const THREAD: &'static str;
+    fn max_chars(&self) -> usize {
+        Self::MAX_CHARS
+    }
+    fn finish(&mut self) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
+    }
     fn stream(
         &mut self,
         client: &reqwest::Client,
@@ -31,7 +37,7 @@ pub(super) trait PcmSpeech: Send + Sized + 'static {
         let client = cloud_http_client().map_err(TtsError::Backend)?;
         let pieces = read.split(
             &request.text,
-            piece_limit_for(request.piece_limit, Self::MAX_CHARS),
+            piece_limit_for(request.piece_limit, self.max_chars()),
         );
         let gain = request.volume.unwrap_or(1.);
         let tx = read.spawn(
@@ -53,6 +59,10 @@ pub(super) trait PcmSpeech: Send + Sized + 'static {
                     break;
                 }
             }
+            drop(tx);
+            if !token.is_cancelled() {
+                self.finish().await;
+            }
         });
         Ok(())
     }
@@ -66,7 +76,7 @@ pub(super) trait PcmSpeech: Send + Sized + 'static {
         let client = cloud_http_client()?;
         let pieces = split_for_backend(
             &request.text,
-            piece_limit_for(request.piece_limit, Self::MAX_CHARS),
+            piece_limit_for(request.piece_limit, self.max_chars()),
         );
         for (index, piece) in pieces.iter().enumerate() {
             let (tx, rx) = mpsc::channel();
@@ -77,6 +87,7 @@ pub(super) trait PcmSpeech: Send + Sized + 'static {
                 crate::audio::mp3::encode_mono(&pcm, PCM_RATE, mp3lame_encoder::Bitrate::Kbps96)?;
             sink(index, pieces.len(), piece, mp3)?;
         }
+        self.finish().await;
         Ok(())
     }
 }
@@ -114,35 +125,54 @@ pub(super) async fn stream_raw_pcm(
             false,
         ));
     }
-    let mut tempo = (speed != 1.).then(|| Tempo::new(speed));
-    let mut total = 0;
+    let mut pcm = RawPcm::new(speed, tx);
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|e| CloudStreamError::stream(e, total > 0))?
+        .map_err(|e| CloudStreamError::stream(e, pcm.bytes > 0))?
     {
-        if token.is_cancelled() {
-            return Ok(false);
-        }
-        total += chunk.len();
-        let sent = match tempo.as_mut() {
-            Some(t) => t.process(Some(&chunk), tx)?,
-            None => tx.send(chunk.to_vec()).is_ok(),
-        };
-        if !sent {
+        if token.is_cancelled() || !pcm.push(&chunk)? {
             return Ok(false);
         }
     }
-    if total == 0 || total % 2 != 0 {
-        return Err(CloudStreamError::response(
-            "Empty or incomplete speech PCM".into(),
-            total > 0,
-        ));
+    pcm.finish()
+}
+
+pub(super) struct RawPcm<'a> {
+    tx: &'a mpsc::Sender<Vec<u8>>,
+    tempo: Option<Tempo>,
+    bytes: usize,
+}
+
+impl<'a> RawPcm<'a> {
+    pub(super) fn new(speed: f32, tx: &'a mpsc::Sender<Vec<u8>>) -> Self {
+        Self {
+            tx,
+            tempo: (speed != 1.).then(|| Tempo::new(speed)),
+            bytes: 0,
+        }
     }
-    if let Some(mut t) = tempo {
-        return t.process(None, tx);
+
+    pub(super) fn push(&mut self, chunk: &[u8]) -> Result<bool, CloudStreamError> {
+        self.bytes += chunk.len();
+        match &mut self.tempo {
+            Some(t) => t.process(Some(chunk), self.tx),
+            None => Ok(self.tx.send(chunk.to_vec()).is_ok()),
+        }
     }
-    Ok(true)
+
+    pub(super) fn finish(self) -> Result<bool, CloudStreamError> {
+        if self.bytes == 0 || self.bytes % 2 != 0 {
+            return Err(CloudStreamError::response(
+                "Empty or incomplete speech PCM".into(),
+                self.bytes > 0,
+            ));
+        }
+        match self.tempo {
+            Some(mut t) => t.process(None, self.tx),
+            None => Ok(true),
+        }
+    }
 }
 
 /// Both streaming providers put one JSON payload on each SSE data line.

@@ -107,7 +107,7 @@ impl Engine {
             Self::Volcengine => tr("火山引擎"),
             Self::Aliyun => tr("阿里云百炼（通义千问 TTS）"),
             Self::AssemblyAi => "AssemblyAI TTS 1.1",
-            Self::Deepgram => "Deepgram Aura-2",
+            Self::Deepgram => "Deepgram",
             Self::OpenAi => "OpenAI",
             Self::Gemini => "Google Gemini",
             Self::Mimo => tr("小米 MiMo"),
@@ -338,6 +338,7 @@ pub struct Preferences {
     pub voice_key: String,
     pub seed: voicex_core::settings::SeedTtsModel,
     pub seed_legacy: bool,
+    pub deepgram: voicex_core::settings::DeepgramTtsModel,
     pub aliyun: String,
     pub assemblyai_language: String,
     pub openai: String,
@@ -388,6 +389,7 @@ impl Preferences {
         engine.backend(
             &AppSettings {
                 volc_tts_model: self.seed,
+                deepgram_tts_model: self.deepgram,
                 aliyun_tts_model: self.aliyun.clone(),
                 ..AppSettings::default()
             },
@@ -417,6 +419,7 @@ impl Preferences {
             catalog_scope: tts::catalog::Query::from_settings(s).map(|q| q.scope()),
             region: s.azure_tts_region.clone(),
             seed: s.volc_tts_model,
+            deepgram: s.deepgram_tts_model,
             seed_legacy: s.services.volc_tts_legacy().is_some(),
             aliyun: s.aliyun_tts_model.clone(),
             assemblyai_language: s.assemblyai_tts_language.clone(),

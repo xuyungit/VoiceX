@@ -255,10 +255,11 @@ pub async fn probe_pcm(
         .await?;
     } else if s.tts_provider_type == voice::PROVIDER_DEEPGRAM {
         use pcm_speech::PcmSpeech;
-        deepgram::Backend::new(s)
-            .prepare(request)?
+        let mut speech = deepgram::Backend::new(s).prepare(request)?;
+        speech
             .stream(&cloud_http_client()?, &request.text, &tx, token, None)
             .await?;
+        speech.finish().await;
     } else if s.tts_provider_type == voice::PROVIDER_ASSEMBLYAI {
         use pcm_speech::PcmSpeech;
         assemblyai::Backend::new(s)

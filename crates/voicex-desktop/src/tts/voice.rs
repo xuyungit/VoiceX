@@ -8,10 +8,44 @@ use crate::tts::mimo::{MimoBackend, MimoConfig};
 use crate::tts::volcengine::{VolcengineBackend, VolcengineConfig};
 use crate::tts::{AppSettings, TtsBackend, TtsRequest, aliyun, volcengine::SeedTtsModel};
 use std::sync::Arc;
+use voicex_core::settings::DeepgramTtsModel;
 
 pub(super) fn preview_sample(language: &str) -> &'static str {
     match language {
         "zh" => "你好，这是一段语音合成测试。",
+        "yue" => "你好，聽日下晝三點開會，記得準時到。",
+        "bg" => "Здравейте. Срещата е утре в три следобед.",
+        "bn" => "নমস্কার। আগামীকাল বিকেল তিনটায় সভা হবে।",
+        "ca" => "Bon dia. La reunió és demà a les tres de la tarda.",
+        "cs" => "Dobrý den. Schůzka je zítra ve tři odpoledne.",
+        "da" => "Godmorgen. Mødet er i morgen klokken tre om eftermiddagen.",
+        "el" => "Καλημέρα. Η συνάντηση είναι αύριο στις τρεις το απόγευμα.",
+        "et" => "Tere. Koosolek on homme kell kolm pärastlõunal.",
+        "fi" => "Hei. Kokous on huomenna kolmelta iltapäivällä.",
+        "gu" => "નમસ્તે. કાલે બપોરે ત્રણ વાગ્યે બેઠક છે.",
+        "hi" => "नमस्ते। बैठक कल दोपहर तीन बजे है।",
+        "hr" => "Dobar dan. Sastanak je sutra u tri popodne.",
+        "hu" => "Jó napot! Az értekezlet holnap délután háromkor lesz.",
+        "id" => "Selamat pagi. Rapat akan dimulai besok pukul tiga sore.",
+        "kn" => "ನಮಸ್ಕಾರ. ನಾಳೆ ಮಧ್ಯಾಹ್ನ ಮೂರು ಗಂಟೆಗೆ ಸಭೆ ಇದೆ.",
+        "lt" => "Sveiki. Susitikimas vyks rytoj trečią valandą po pietų.",
+        "lv" => "Labdien! Sanāksme notiks rīt trijos pēcpusdienā.",
+        "mr" => "नमस्कार. उद्या दुपारी तीन वाजता बैठक आहे.",
+        "ms" => "Selamat pagi. Mesyuarat akan diadakan esok pada pukul tiga petang.",
+        "no" => "Hei. Møtet er i morgen klokken tre på ettermiddagen.",
+        "pl" => "Dzień dobry. Spotkanie odbędzie się jutro o piętnastej.",
+        "ro" => "Bună ziua. Ședința este mâine la trei după-amiază.",
+        "ru" => "Здравствуйте. Встреча состоится завтра в три часа дня.",
+        "sk" => "Dobrý deň. Stretnutie je zajtra o tretej popoludní.",
+        "sl" => "Dober dan. Sestanek je jutri ob treh popoldne.",
+        "sv" => "Hej. Mötet är i morgon klockan tre på eftermiddagen.",
+        "ta" => "வணக்கம். நாளை பிற்பகல் மூன்று மணிக்குக் கூட்டம் நடைபெறும்.",
+        "te" => "నమస్కారం. రేపు మధ్యాహ్నం మూడు గంటలకు సమావేశం ఉంది.",
+        "tl" => "Magandang umaga. Bukas ang pulong natin sa alas tres ng hapon.",
+        "tr" => "Merhaba. Toplantı yarın öğleden sonra saat üçte.",
+        "uk" => "Добрий день. Зустріч відбудеться завтра о третій годині дня.",
+        "ur" => "السلام علیکم۔ کل سہ پہر تین بجے اجلاس ہوگا۔",
+        "vi" => "Xin chào. Cuộc họp bắt đầu lúc ba giờ chiều mai.",
         "ja" => "こんにちは。会議は明日の午後三時です。",
         "ko" => "안녕하세요. 내일 오후 세 시에 회의가 있습니다.",
         "fr" => "Bonjour. La réunion est prévue demain à quinze heures.",
@@ -81,7 +115,7 @@ pub fn is_cloud_provider(provider: &str) -> bool {
 }
 
 // Use the same field for a shared borrow (reading) and a mutable one (overrides).
-// Seed and Aliyun voice IDs are specific to their model family.
+// Seed, Deepgram and Aliyun voice IDs are specific to their model family.
 macro_rules! selected_voice {
     ($s:ident, $($borrow:tt)+) => {
         match $s.tts_provider_type.as_str() {
@@ -98,7 +132,10 @@ macro_rules! selected_voice {
                 _ => $($borrow)+ $s.aliyun_tts_voice_qwen3,
             },
             PROVIDER_ASSEMBLYAI => $($borrow)+ $s.assemblyai_tts_voice,
-            PROVIDER_DEEPGRAM => $($borrow)+ $s.deepgram_tts_voice,
+            PROVIDER_DEEPGRAM => match $s.deepgram_tts_model {
+                DeepgramTtsModel::Aura2 => $($borrow)+ $s.deepgram_tts_voice,
+                DeepgramTtsModel::Flux => $($borrow)+ $s.deepgram_tts_flux_voice,
+            },
             PROVIDER_OPENAI => $($borrow)+ $s.openai_tts_voice,
             PROVIDER_GEMINI => $($borrow)+ $s.gemini_tts_voice,
             PROVIDER_MIMO => $($borrow)+ $s.mimo_tts_voice,
@@ -112,18 +149,26 @@ macro_rules! selected_voice {
     };
 }
 
+/// Reading and preview use the same active voice.
+pub(super) fn provider_voice(settings: &AppSettings) -> &str {
+    selected_voice!(settings, &)
+}
+
 /// Translation and file rendering apply their overrides to a settings snapshot.
 pub fn provider_voice_slot(settings: &mut AppSettings) -> &mut String {
     selected_voice!(settings, &mut)
 }
 
-/// Incompatible voice families have separate keys. Seed 2.0 keeps the original
-/// Volcengine key for previously saved overrides.
+/// Seed 2.0 and Aura-2 retain the original provider keys for saved overrides.
 pub fn translate_voice_key(settings: &AppSettings) -> String {
     if settings.tts_provider_type == PROVIDER_VOLCENGINE
         && settings.volc_tts_model == SeedTtsModel::V3
     {
         "volcengine:doubao-seed-tts-3.0".to_string()
+    } else if settings.tts_provider_type == PROVIDER_DEEPGRAM
+        && settings.deepgram_tts_model == DeepgramTtsModel::Flux
+    {
+        format!("{PROVIDER_DEEPGRAM}:{}", settings.deepgram_tts_model.id())
     } else if settings.tts_provider_type == PROVIDER_ALIYUN {
         format!("{}:{}", PROVIDER_ALIYUN, settings.aliyun_tts_model)
     } else {
@@ -143,7 +188,7 @@ pub fn apply_translate_voice_override(settings: &mut AppSettings) -> Option<Stri
 /// Each provider stores its own normalized rate and volume. Compact system
 /// voices use a pitch multiplier, while Edge uses a separate Hz offset.
 pub fn voice_request(settings: &AppSettings, text: String) -> TtsRequest {
-    let voice = selected_voice!(settings, &);
+    let voice = provider_voice(settings);
     let (rate, volume, pitch) = match settings.tts_provider_type.as_str() {
         PROVIDER_VOLCENGINE => (
             Some(settings.volc_tts_rate),
@@ -190,7 +235,7 @@ pub fn voice_request(settings: &AppSettings, text: String) -> TtsRequest {
 
     TtsRequest {
         text,
-        voice: (!voice.trim().is_empty()).then(|| voice.clone()),
+        voice: (!voice.trim().is_empty()).then(|| voice.to_owned()),
         rate,
         volume,
         pitch,
