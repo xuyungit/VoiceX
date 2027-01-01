@@ -29,7 +29,7 @@ impl Page {
         matches!(self, Self::Input | Self::Reading)
     }
 
-    fn title(self) -> &'static str {
+    pub(super) fn title(self) -> &'static str {
         match self {
             Self::Overview => tr("概览"),
             Self::Dictionary => tr("热词"),
@@ -140,7 +140,7 @@ impl Shell {
     ) -> impl IntoElement + use<> {
         let selected = page == Some(self.inputs.page);
         let theme = cx.theme();
-        let tx = self.bus.clone();
+        let sidebar = cx.entity().downgrade();
         let on_history_reclick = (selected && page == Some(Page::History)).then(|| {
             cx.listener(|s, _, w, cx| {
                 s.scroll_history_to_top(w, cx);
@@ -174,7 +174,16 @@ impl Shell {
                         if let Some(reclick) = &on_history_reclick {
                             reclick(event, w, cx);
                         } else {
-                            let _ = tx.try_send(Event::Inputs(Action::Navigate(page)));
+                            let _ = sidebar.update(cx, |s, cx| {
+                                if page != s.inputs.page && !s.inputs.saving() {
+                                    s.after_draft(w, cx, move |s, _, cx| {
+                                        s.reset_navigation();
+                                        let _ =
+                                            s.bus.try_send(Event::Inputs(Action::Navigate(page)));
+                                        cx.notify();
+                                    });
+                                }
+                            });
                         }
                     })
             })
@@ -469,7 +478,22 @@ impl Shell {
             form.restore(&settings.polish, &self.bus, w, cx);
         }
         match page {
-            Page::Overview => self.overview(cx),
+            Page::Overview => {
+                if self
+                    .inputs
+                    .settings
+                    .as_ref()
+                    .is_some_and(|p| p.asr.route == crate::asr::Route::Local)
+                {
+                    self.services.probe(
+                        super::services::LocalEngine::Recognition(
+                            crate::asr::providers::Engine::Transcribe,
+                        ),
+                        cx,
+                    );
+                }
+                self.overview(cx)
+            }
             Page::History => self.history_panel(w, cx),
             Page::General => self.general(cx),
             Page::Sync => self.sync_page(locked, w, cx),
@@ -484,17 +508,21 @@ impl Shell {
                 .child(self.microphone_section(locked, cx))
                 .child(self.injection_section(locked, cx)),
             Page::Reading => {
-                for &engine in crate::reading::Engine::ALL {
-                    if engine.local_model() && engine.available() {
-                        self.services
-                            .probe(super::services::LocalEngine::Reading(engine), cx);
+                if self.services.reading_tab == super::reading::ReadingTab::Voice {
+                    for &engine in crate::reading::Engine::ALL {
+                        if engine.local_model() && engine.available() {
+                            self.services
+                                .probe(super::services::LocalEngine::Reading(engine), cx);
+                        }
                     }
                 }
                 let read = &self.inputs.settings.as_ref().unwrap().read;
                 let resume = self.services.resume_voice.take();
                 self.speech_form
                     .get_or_insert_with(|| super::reading::Form::for_engine(read, resume, w, cx));
-                if let Some(engine) = read.engine {
+                if self.services.reading_tab.needs_voices()
+                    && let Some(engine) = read.engine
+                {
                     self.voice_pickers.get_or_insert_with(|| {
                         super::voices::Pickers::new(
                             engine,
@@ -518,6 +546,7 @@ impl Shell {
 
     pub(super) fn workspace(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let body = self.body(w, cx);
+        let links = self.route_bar(self.stage != Stage::Idle || self.inputs.blocked(), w, cx);
         let header = self.header(cx);
         let page = self.inputs.page;
         let max_width = match page {
@@ -555,13 +584,21 @@ impl Shell {
             div()
                 .flex_1()
                 .min_h_0()
-                .child(div().px(px(32.)).pt(px(36.)).pb(px(32.)).child(content))
-                .overflow_y_scrollbar()
+                .child(
+                    div()
+                        .px(px(32.))
+                        .pt(px(if links.is_some() { 12. } else { 36. }))
+                        .pb(px(32.))
+                        .child(content),
+                )
                 .id((
                     "page-content",
                     page as usize
                         + usize::from(page == Page::Overview && self.overview_view.open) * 100,
                 ))
+                .overflow_y_scroll()
+                .track_scroll(&self.services.nav.scroll)
+                .vertical_scrollbar(&self.services.nav.scroll)
                 .into_any_element()
         };
         let sidebar = self.sidebar(cx);
@@ -580,6 +617,9 @@ impl Shell {
                     .min_w_0()
                     .flex()
                     .flex_col()
+                    .children(
+                        links.map(|v| div().px(px(32.)).pt(px(14.)).child(v.max_w(px(max_width)))),
+                    )
                     .child(main_area)
                     .when_some(self.save_error(page), |d, error| {
                         d.child(

@@ -15,6 +15,10 @@ fn preset((lang, v): (&str, &local::Voice)) -> (String, String) {
     )
 }
 
+pub(super) fn compatible(read: &Preferences, id: &str) -> bool {
+    let target = read.target.split(['-', '_']).next().unwrap_or_default();
+    local::voices().any(|(l, v)| l == target && v.id == id)
+}
 pub(super) fn translation(body: Div, read: &Preferences, locked: bool, cx: &Context<Shell>) -> Div {
     let target = read.target.split(['-', '_']).next().unwrap_or_default();
     let options = local::voices()
@@ -29,10 +33,15 @@ pub(super) fn translation(body: Div, read: &Preferences, locked: bool, cx: &Cont
         .clone()
         .filter(|id| options.iter().any(|(_, v)| v == id))
         .unwrap_or_default();
-    body.child(
+    body.when(current.is_empty() && read.voice_override.is_some(), |d| {
+        d.child(
+            hint(cx, tr("原音色不适用于当前目标语言，请重新选择。")).text_color(cx.theme().danger),
+        )
+    })
+    .child(
         setting(
             cx,
-            tr("翻译朗读音色"),
+            tr("译文音色"),
             tr("请先在「模型与服务」下载目标语言所需的文件。"),
             true,
         )

@@ -26,14 +26,14 @@ pub(super) fn translation(body: Div, read: &Preferences, locked: bool, cx: &Cont
     body.child(
         setting(
             cx,
-            tr("翻译朗读音色"),
+            tr("译文音色"),
             tr("可为目标语言单独选音色，留空沿用普通朗读音色。"),
             true,
         )
         .child(selection(
             "qwen-translate",
             locked,
-            std::iter::once((tr("跟随朗读音色").into(), String::new())).chain(voices()),
+            std::iter::once((tr("沿用普通朗读音色").into(), String::new())).chain(voices()),
             read.voice_override.clone().unwrap_or_default(),
             |s, id, _, cx| s.speech_change(Edit::TranslateVoice(id), cx),
             cx,

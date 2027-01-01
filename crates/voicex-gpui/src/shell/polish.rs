@@ -430,7 +430,8 @@ pub(crate) struct Form {
     pub(super) save: super::autosave::Draft,
     switch_after_save: Option<(&'static str, Option<String>, Option<String>)>,
     selected: usize,
-    task: Option<ModelTask>,
+    pub(super) task: Option<ModelTask>,
+    missing_account: bool,
     fields: Fields,
 }
 
@@ -441,6 +442,7 @@ impl Form {
             switch_after_save: None,
             selected: p.selected,
             task: None,
+            missing_account: false,
             fields: Fields::new(&p.profiles[p.selected], w, cx),
         }
     }
@@ -476,7 +478,11 @@ impl Form {
         cx: &mut Context<Shell>,
     ) {
         let f = &mut self.fields;
-        if self.save.clean() && f.pending.is_none() && std::mem::take(&mut f.restore) {
+        if !self.missing_account
+            && self.save.clean()
+            && f.pending.is_none()
+            && std::mem::take(&mut f.restore)
+        {
             let profile = &p.profiles[self.selected];
             if profile.has_key
                 && !f.endpoint.forget_key
@@ -543,6 +549,7 @@ impl Shell {
             if !form.save.clean() {
                 *form = Form::new(prefs, w, cx);
             }
+            form.missing_account = false;
             form.fields = Fields::new(profile, w, cx);
             if let Some(id) = profile.endpoint.account.as_ref()
                 && form.task.is_some()
@@ -694,7 +701,7 @@ impl Shell {
         let f = &form.fields;
         let c = f.config(cx);
         let selected = &p.profiles[form.selected];
-        let model_locked = busy || !selected.has_key;
+        let model_locked = busy || !selected.has_key || form.missing_account;
         let custom = f.endpoint.provider == "custom";
         let pending = f.pending.as_ref().map(|(op, _)| *op);
         let action = |id: &'static str, title: &'static str, op: Operation| {
@@ -772,16 +779,20 @@ impl Shell {
         let provider = Self::service_picker(
             "llm-provider",
             busy,
-            choices,
-            form.selected,
+            choices
+                .into_iter()
+                .map(|(title, i)| (title, Some(i)))
+                .collect(),
+            (!form.missing_account).then_some(form.selected),
             Some(slot.clone()),
-            f.endpoint.account.clone(),
+            f.endpoint.account.clone().filter(|_| !form.missing_account),
             None,
             |s, index, w, cx| {
                 let Some(form) = s.models.current_mut() else {
                     return;
                 };
-                if index == form.selected {
+                let Some(index) = index else { return };
+                if index == form.selected && !form.missing_account {
                     form.switch_after_save = None;
                     return;
                 }
@@ -827,8 +838,18 @@ impl Shell {
             .when_some(f.report.as_ref().and_then(|r| r.as_ref().err()), |d, e| {
                 d.child(probe::error(e, cx))
             });
-        if !selected.has_key {
+        if form.missing_account {
+            group =
+                group.child(hint(cx, tr("连接不可用，请重新选择。")).text_color(cx.theme().danger));
+        } else if !selected.has_key {
             group = group.children(self.connection_row(slot, busy, cx));
+        } else if let Some(a) = f
+            .endpoint
+            .account
+            .as_deref()
+            .and_then(|id| registry.get(id))
+        {
+            group = group.children(self.auth_repair(a, busy, cx));
         }
         let models = dropdown::arrow_button("show-models", cx)
             .accessibility_label(if f.menu.is_some() {
@@ -1081,7 +1102,7 @@ impl Shell {
             .child(toggle(
                 "enable-polish",
                 tr("启用 AI 润色"),
-                tr("对识别结果整理标点并修正错字。关闭后仍可单独使用翻译。"),
+                tr("识别完成后，由语言模型整理标点并修正错字。关闭后仍可单独使用翻译。"),
                 form.enabled,
                 |f, v| f.enabled = v,
             ))
@@ -1123,12 +1144,21 @@ impl Shell {
             .child(inputs::group(tr("听写翻译"), translation))
     }
 
-    fn model_description(&self, model: &Model) -> String {
-        let services = &self.inputs.settings.as_ref().unwrap().services;
-        let Some(account) = services.get(&model.account) else {
-            return tr("未连接").into();
+    pub(super) fn model_description(&self, task: Option<ModelTask>) -> String {
+        let p = self.inputs.settings.as_ref().unwrap();
+        let services = &p.services;
+        let pinned = task.and_then(|t| services.tasks.get(&t));
+        let model = pinned.unwrap_or(&p.default_model);
+        if pinned.is_none() && model.account.is_empty() {
+            return tr("未设置").into();
+        }
+        let Some(account) = services.get(&model.account).filter(|a| a.complete()) else {
+            return tr("连接不可用").into();
         };
         let name = services::label(account, services);
+        if self.services.checks.auth_failed(account) {
+            return format!("{name} · {}", tr("上次认证失败"));
+        }
         if model.model.is_empty() {
             name
         } else {
@@ -1150,50 +1180,112 @@ impl Shell {
             .get_or_insert_with(|| Form::new(p, w, cx));
         form.access_scope(settings, &self.services);
         form.restore(p, &self.bus, w, cx);
-        let fields = self.provider_section(self.models.default.as_ref().unwrap(), p, busy, cx);
-        let usage = panel(cx).children(ModelTask::ALL.into_iter().enumerate().map(|(i, task)| {
-            let description = settings
-                .services
-                .tasks
-                .get(&task)
-                .map(|model| self.model_description(model))
-                .unwrap_or_else(|| tr("跟随默认").into());
-            let name = services::task_name(task);
-            inputs::row_base(cx, i > 0)
-                .id(("task-usage", task as usize))
-                .test_support()
-                .role(gpui_kit::Role::Button)
-                .aria_label(name)
-                .cursor_pointer()
-                .hover(|d| d.text_color(cx.theme().primary))
-                .child(
-                    div()
-                        .text_size(px(inputs::FONT))
-                        .flex_shrink_0()
-                        .child(name),
-                )
-                .child(
-                    inputs::line()
-                        .min_w_0()
-                        .child(hint(cx, description).truncate())
-                        .child(Icon::new(gpui_kit::assets::IconName::ChevronRight).small()),
-                )
-                .on_click(cx.listener(move |s, _, _, _| {
-                    let page = if let Some(i) = ModelTask::READING.iter().position(|&t| t == task) {
-                        s.services.reading_tab = i + 1;
-                        Page::Reading
+        let fields = self
+            .provider_section(self.models.default.as_ref().unwrap(), p, busy, cx)
+            .when(!p.profiles[p.selected].configured(), |d| {
+                d.child(hint(cx, tr("需要润色、翻译、整理或概要时再配置语言模型。")))
+            });
+        let independent = settings.services.tasks.len();
+        let followers = ModelTask::ALL.len() - independent;
+        let counts = tr_format!(
+            "跟随默认 {followers} · 单独设置 {independent}",
+            "Following default {followers} · Independent {independent}"
+        );
+        let usage =
+            panel(cx)
+                .child(hint(cx, counts).py_2())
+                .children(ModelTask::ALL.into_iter().map(|task| {
+                    let mode = if settings.services.tasks.contains_key(&task) {
+                        tr("单独设置")
                     } else {
-                        Page::Polish
+                        tr("跟随默认")
                     };
-                    let _ = s.bus.try_send(Event::Inputs(Action::Navigate(page)));
-                }))
-        }));
+                    let description = format!("{} · {}", mode, self.model_description(Some(task)));
+                    let enabled = match task {
+                        ModelTask::Polish => p.enabled,
+                        ModelTask::Translate => p.translation,
+                        ModelTask::ReadTranslate => settings
+                            .read
+                            .modes
+                            .enabled(crate::tts::reading::ReadKind::Translate),
+                        ModelTask::Summary => settings
+                            .read
+                            .modes
+                            .enabled(crate::tts::reading::ReadKind::Summary),
+                        ModelTask::Preprocess => {
+                            settings.read.preprocess
+                                && settings
+                                    .read
+                                    .modes
+                                    .enabled(crate::tts::reading::ReadKind::Read)
+                        }
+                    };
+                    let name = services::task_name(task);
+                    inputs::row_base(cx, true)
+                        .id(("task-usage", task as usize))
+                        .test_support()
+                        .role(gpui_kit::Role::Button)
+                        .aria_label(name)
+                        .cursor_pointer()
+                        .hover(|d| d.text_color(cx.theme().primary))
+                        .child(
+                            div()
+                                .text_size(px(inputs::FONT))
+                                .flex_shrink_0()
+                                .child(name),
+                        )
+                        .child(
+                            inputs::line()
+                                .min_w_0()
+                                .flex_1()
+                                .justify_end()
+                                .child(hint(cx, description).min_w_0())
+                                .child(
+                                    hint(cx, if enabled { tr("开") } else { tr("关") })
+                                        .flex_shrink_0(),
+                                )
+                                .child(Icon::new(gpui_kit::assets::IconName::ChevronRight).small()),
+                        )
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.follow(super::routes::Target::Task(task), w, cx);
+                        }))
+                }));
         div()
             .flex()
             .flex_col()
             .gap_4()
             .child(panel(cx).child(fields))
             .child(inputs::group(tr("使用情况"), usage))
+    }
+
+    pub(super) fn select_connection_model(
+        &mut self,
+        target: super::routes::Target,
+        id: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let super::routes::Target::Task(task) = target {
+            self.edit_task(task, w, cx);
+        }
+        let p = &self.inputs.settings.as_ref().unwrap().polish;
+        let Some(profile) = p
+            .profiles
+            .iter()
+            .find(|p| p.endpoint.account.as_deref() == Some(id))
+        else {
+            return;
+        };
+        let endpoint = &profile.endpoint;
+        if let Some(form) = self.models.current_mut() {
+            form.switch_after_save = Some((
+                endpoint.provider,
+                endpoint.id.clone(),
+                endpoint.account.clone(),
+            ));
+            self.flush_form(cx);
+            self.resume_polish_switch(w, cx);
+        }
     }
 
     fn edit_task(&mut self, task: ModelTask, w: &mut Window, cx: &mut Context<Self>) {
@@ -1206,10 +1298,13 @@ impl Shell {
                 .profiles
                 .iter()
                 .enumerate()
-                .find(|(_, v)| v.endpoint.account.as_ref() == Some(&model.account))
+                .find(|(_, v)| v.has_key && v.endpoint.account.as_ref() == Some(&model.account))
         {
             form.selected = i;
             form.fields = Fields::new(profile, w, cx);
+            form.fields.restore_model(model, w, cx);
+        } else if let Some(model) = settings.services.tasks.get(&task) {
+            form.missing_account = true;
             form.fields.restore_model(model, w, cx);
         }
         self.models.task = Some(form);
@@ -1231,7 +1326,10 @@ impl Shell {
             inputs::FIELD_WIDTH,
             busy || self.models.task.is_some() && editor.is_none(),
             [
-                (tr("跟随默认").into(), false),
+                (
+                    format!("{} · {}", tr("跟随默认"), self.model_description(None)),
+                    false,
+                ),
                 (tr("单独设置").into(), true),
             ],
             fixed.is_some() || editor.is_some(),
@@ -1261,32 +1359,52 @@ impl Shell {
         let row = div().flex().flex_col().child(
             inputs::row_base(cx, true)
                 .child(
-                    div()
+                    inputs::line()
+                        .justify_start()
+                        .flex_wrap()
+                        .gap_1()
                         .text_size(px(inputs::FONT))
                         .font_weight(inputs::BODY_WEIGHT)
-                        .child(title),
+                        .child(title)
+                        .when(fixed.is_none() && editor.is_none(), |d| {
+                            d.child(
+                                Button::new(("task-default", task as usize))
+                                    .small()
+                                    .ghost()
+                                    .label(if p.default_model.account.is_empty() {
+                                        tr("设置默认")
+                                    } else {
+                                        tr("更改默认")
+                                    })
+                                    .text_color(cx.theme().primary)
+                                    .disabled(busy || self.models.task.is_some())
+                                    .on_click(cx.listener(|s, _, w, cx| {
+                                        s.follow(super::routes::Target::DefaultModel, w, cx)
+                                    })),
+                            )
+                        }),
                 )
                 .child(mode),
         );
         if let Some(form) = editor {
             return row.child(self.provider_section(form, &p.polish, busy, cx));
         }
-        let desc = self.model_description(fixed.unwrap_or(&p.default_model));
+        if fixed.is_none() {
+            return row;
+        }
         row.child(
             inputs::line()
                 .justify_end()
                 .pb_2()
-                .child(hint(cx, desc).truncate())
-                .when(fixed.is_some(), |d| {
-                    d.child(
-                        Button::new(("task-edit", task as usize))
-                            .small()
-                            .ghost()
-                            .disabled(busy || self.models.task.is_some())
-                            .label(tr("编辑"))
-                            .on_click(cx.listener(move |s, _, w, cx| s.edit_task(task, w, cx))),
-                    )
-                }),
+                .child(hint(cx, self.model_description(Some(task))).min_w_0())
+                .child(
+                    Button::new(("task-edit", task as usize))
+                        .small()
+                        .ghost()
+                        .disabled(busy || self.models.task.is_some())
+                        .label(tr("编辑"))
+                        .on_click(cx.listener(move |s, _, w, cx| s.edit_task(task, w, cx))),
+                ),
         )
     }
 }

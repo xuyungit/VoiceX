@@ -101,7 +101,7 @@ Under **General → Overlay**, choose **Classic** or **Enhanced** and optionally
 
 ### 2. Choose a speech recognition engine
 
-In **Models & Services**, choose **Cloud services → Add connection** or download an offline model under **Local model**. Then select an [engine](#speech-recognition-engines) in **Speech recognition**. The cloud service list shows what each connection supports and which features use it.
+In **Models & Services**, choose **Cloud services → Add connection** or download an offline model under **Local models**. Then select an [engine](#speech-recognition-engines) in **Speech recognition**. Click a feature under **Selected for** to open its settings. For an unused connection, choose **Assign to…** and confirm the change on the feature page.
 
 <p align="center">
   <picture>
@@ -184,11 +184,22 @@ Under **Reading → Voice**, choose a speech engine and voice and turn on **Capt
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en/reading-settings-dark.png" />
-    <img src="assets/screenshots/en/reading-settings.png" alt="Voice tab with the reading shortcut, speech engine, voice and caption switch" width="900" />
+    <img src="assets/screenshots/en/reading-settings.png" alt="Voice tab with speech engine, voice, speed, pitch, volume, preview and captions" width="900" />
   </picture>
 </p>
 
-Under **Reading → Read translation**, choose the target language and voice, and decide whether to copy the translation or save it in history. Translation, summaries and cleanup can each use the default language model or a separate model.
+All three modes share a voice configuration. VoiceX remembers speed and volume for each engine. If existing connections have different speeds, VoiceX keeps them until you choose **Use current speed for all**. You can restore the original speeds later.
+
+Under **Reading → Read**, set the shortcut and text limit. Optional cleanup applies only to plain reading. Turning it off keeps your model and prompt. Use **Voice settings** to adjust the shared voice, then return to this tab.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en/plain-reading-settings-dark.png" />
+    <img src="assets/screenshots/en/plain-reading-settings.png" alt="Read tab with voice summary, shortcut, text limit and optional cleanup" width="900" />
+  </picture>
+</p>
+
+Under **Reading → Translate**, choose the target language and voice, and decide whether to copy the translation or save it in history. Translation, summaries and cleanup can each use the default language model or a separate model.
 
 <p align="center">
   <picture>
@@ -209,10 +220,10 @@ Under **Reading → Read translation**, choose the target language and voice, an
 **Speech engines:**
 
 - **System voice** (macOS only): offline with no setup; by default the voice from System Settings → Accessibility → Spoken Content.
-- **NeuTTS Mini 1 (local)** runs on Apple silicon Macs and Windows x64 PCs with AVX2, FMA and F16C. Download the runtime, base model and language packs under **Models & Services → Local model**, then select a primary voice in **Reading** for offline use. Its 22 voices cover Chinese, English, Japanese, Korean, German, French, Spanish, Portuguese and Italian. Chinese, Japanese and Korean can use a separate voice for English passages. Japanese also requires the Open JTalk dictionary.
-- **Qwen3-TTS (local MLX)** runs on Apple silicon with macOS 15 or later. For first-time setup, select Qwen3-TTS under **Models & Services → Local model** and click **Download required files**. Once the download finishes, select Qwen3-TTS and the installed model size in **Reading**. Both sizes share the [runtime and preset voices](https://github.com/xuyungit/VoiceX/releases/tag/mlx-tts-runtime-0.2.4-local.language) and the speech decoder. VoiceX downloads model weights from Hugging Face. The first download is about 2.54 GB or 4.57 GB. Speech synthesis works offline after installation.
+- **NeuTTS Mini 1 (local)** runs on Apple silicon Macs and Windows x64 PCs with AVX2, FMA and F16C. Download the runtime, base model and language packs under **Models & Services → Local models**, then select a primary voice in **Reading** for offline use. Its 22 voices cover Chinese, English, Japanese, Korean, German, French, Spanish, Portuguese and Italian. Chinese, Japanese and Korean can use a separate voice for English passages. Japanese also requires the Open JTalk dictionary.
+- **Qwen3-TTS (local MLX)** runs on Apple silicon with macOS 15 or later. For first-time setup, select Qwen3-TTS under **Models & Services → Local models** and click **Download required files**. Once the download finishes, select Qwen3-TTS and the installed model size in **Reading**. Both sizes share the [runtime and preset voices](https://github.com/xuyungit/VoiceX/releases/tag/mlx-tts-runtime-0.2.4-local.language) and the speech decoder. VoiceX downloads model weights from Hugging Face. The first download is about 2.54 GB or 4.57 GB. Speech synthesis works offline after installation.
   - Choose from [nine voices](assets/config/reading/qwen_mlx_voices.json) covering Mandarin, Beijing and Sichuan dialects, English, Japanese and Korean. You can let the model detect the language or choose it yourself. Both sizes offer Technical (default) and Natural styles at 0.8× to 1.5× speed, with 1.2× as the default. Select Custom on 1.7B to enter voice instructions.
-  - You can also download or remove each model separately under **Local model**. Keep the shared runtime and decoder if you use either model.
+  - You can also download or remove each model separately under **Local models**. Keep the shared runtime and decoder if you use either model.
 - **Microsoft Edge online speech**: no account or key; the default on Windows.
 - **AssemblyAI TTS 1.1** can share a connection with speech recognition. Choose from 46 voices, with Hongbin (Mandarin) selected by default. The language follows the voice unless you select one explicitly. Adjust playback volume and set the speed from 0.5× to 2×. Local speed adjustments also apply to MP3 exports. Captions use [word timings](https://www.assemblyai.com/docs/tts/word-boundaries) to show the current sentence or part of a long sentence. If timings are unavailable, captions show the full passage being synthesized.
 - **Deepgram** can use your speech recognition connection or a separate one. In **Reading**, each model remembers its own reading and translation voices. Previews use the selected voice’s language. Captions show the current audio segment. You can adjust playback volume and set speed from 0.5× to 2× for playback and MP3 export. VoiceX asks Deepgram [to discard the text and audio](https://developers.deepgram.com/trust-security/your-data).
@@ -350,7 +361,7 @@ Doubao, Qwen, ElevenLabs, Soniox, and Coli are currently recommended, but result
 - Models a provider retires are removed from the presets. Saved settings move to the provider's corresponding model automatically; those that cannot be moved safely are kept and flagged on the settings page so you can choose another.
 - **AssemblyAI** supports US (default) and EU connections in **Models & Services**. Recognition and TTS 1.1 can share a connection or use separate ones. Dictation is the default. For live text, enable Dictation live preview or choose `assemblyai-stt-3-7-realtime` or `assemblyai-stt-3-7-realtime-agent`. All three accept language hints such as `zh,en` and dictionary terms.
 - **Deepgram** receives dictionary terms during dictation and history retranscription when enabled. **Test recognition** omits the dictionary. [Nova-3](https://developers.deepgram.com/docs/keyterm) preserves each line as a term or phrase and [costs extra](https://deepgram.com/pricing). To stay within the 500-token limit, VoiceX considers the first 100 unique entries in order and budgets 500 UTF-8 bytes, counting one extra byte per entry. Entries that do not fit are skipped. [Nova-2](https://developers.deepgram.com/docs/keywords) splits on whitespace, skips words containing a colon and sends up to 100 unique words within 2,000 bytes. Put important terms first.
-- Coli accepts an absolute SenseVoice model directory or ONNX file path in **Models & Services → Local model**, with its matching `tokens.txt` alongside the model. Leave it empty to keep coli's default. Custom models and language selection require coli **0.0.20 or later** and apply to realtime, Batch, and SenseVoice final refinement; Whisper is unaffected. Download custom models yourself. The `2025-09-09` model focuses on Cantonese and does not support punctuation.
+- Coli accepts an absolute SenseVoice model directory or ONNX file path in **Models & Services → Local models**, with its matching `tokens.txt` alongside the model. Leave it empty to keep coli's default. Custom models and language selection require coli **0.0.20 or later** and apply to realtime, Batch, and SenseVoice final refinement; Whisper is unaffected. Download custom models yourself. The `2025-09-09` model focuses on Cantonese and does not support punctuation.
 
 ### Local offline recognition (Windows & macOS)
 
@@ -360,12 +371,12 @@ X-ASR and Qwen3-ASR (MLX) stream text as you speak. The transcribe.cpp and qwen-
 
 Cross-platform offline recognition for **Windows x64 and Intel Macs (CPU)** and **Apple Silicon Macs (Metal)**. VoiceX bundles the `transcribe.cpp` shared libraries and Silero VAD speech detector (and the required Visual C++ runtime DLLs on Windows); no path, CLI tool, or GPU driver setup is needed.
 
-Under **Models & Services → Local model**, select **ASR · Local ASR (transcribe.cpp)**, then choose a model and download source. After downloading, select the installed model in **Speech recognition**.
+Under **Models & Services → Local models**, select **ASR · Local ASR (transcribe.cpp)**, then choose a model and download source. After downloading, click **Go to speech recognition** and select the installed model. Downloading alone keeps your current service.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/en/local-models-dark.png" />
-    <img src="assets/screenshots/en/local-models.png" alt="Local model tab showing the transcribe.cpp model, download source and Download model button" width="900" />
+    <img src="assets/screenshots/en/local-models.png" alt="Local models tab showing an installed transcribe.cpp model, download source and link to speech recognition" width="900" />
   </picture>
 </p>
 

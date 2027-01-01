@@ -155,6 +155,11 @@ impl Checks {
             self.save();
         }
     }
+    pub(in crate::shell) fn auth_failed(&self, a: &Account) -> bool {
+        self.entries
+            .get(&scope(a))
+            .is_some_and(|entry| entry.state.result == Some(Err(Failure::Authentication)))
+    }
     pub(super) fn status(&self, a: &Account, cx: &App) -> Div {
         let e = self.entries.get(&scope(a));
         let theme = cx.theme();
@@ -170,7 +175,7 @@ impl Checks {
                 err.message(),
             )
         } else if e.is_some_and(|e| e.state.result == Some(Ok(()))) {
-            (theme.success, tr("验证通过"))
+            (theme.success, tr("上次验证通过"))
         } else {
             (theme.muted_foreground.opacity(0.55), tr("连接尚未验证"))
         };
@@ -195,10 +200,7 @@ impl Checks {
                         gpui_kit::component::tooltip::Tooltip::new(text).build(w, cx)
                     }),
             )
-            .when(
-                e.is_some_and(|e| e.pending.is_some() || matches!(e.state.result, Some(Err(_)))),
-                |row| row.child(text),
-            )
+            .child(text)
     }
     pub(super) fn check_button(&self, a: &Account, locked: bool, cx: &Context<Shell>) -> Button {
         let key = scope(a);

@@ -3,6 +3,7 @@
 use super::inputs::hint;
 use super::*;
 use crate::i18n::tr;
+use gpui_kit::TestSupportExt;
 use voicex_core::storage::UsageStats;
 
 pub(super) fn count(n: i64) -> String {
@@ -149,7 +150,8 @@ pub(super) fn pill(
     div()
         .flex()
         .items_center()
-        .h(px(24.))
+        .min_h(px(24.))
+        .max_w_full()
         .gap(px(6.))
         .px(px(10.))
         .rounded_full()
@@ -165,7 +167,28 @@ pub(super) fn pill(
 }
 
 impl Shell {
-    pub(super) fn overview(&self, cx: &App) -> Div {
+    pub(super) fn needs_recognition_setup(&self) -> bool {
+        let prefs = &self.inputs.settings.as_ref().unwrap().asr;
+        prefs.config_error.is_some()
+            || (prefs.route == crate::asr::Route::Local
+                && !self
+                    .services
+                    .installed(super::services::LocalEngine::Recognition(
+                        crate::asr::providers::Engine::Transcribe,
+                    )))
+    }
+    pub(super) fn recognition_description(&self) -> String {
+        let p = self.inputs.settings.as_ref().unwrap();
+        let service = p.asr.selected_service();
+        if self.needs_recognition_setup() {
+            return tr("设置语音识别").into();
+        }
+        crate::asr::connection_slot(service)
+            .and_then(|slot| p.services.bound(&slot))
+            .map(|a| super::services::label(a, &p.services))
+            .unwrap_or_else(|| p.asr.route.title().to_owned())
+    }
+    pub(super) fn overview(&self, cx: &Context<Self>) -> Div {
         let mut page = div()
             .flex()
             .flex_col()
@@ -175,10 +198,8 @@ impl Shell {
             let synced = self.history.as_ref().is_some_and(|h| h.synced);
             let correction = settings.polish.enabled;
             let llm = if correction {
-                settings.polish.profiles[settings.polish.selected]
-                    .endpoint
-                    .label()
-                    .to_owned()
+                let task = voicex_core::settings::services::Task::Polish;
+                self.model_description(Some(task))
             } else {
                 tr("关").to_owned()
             };
@@ -188,8 +209,36 @@ impl Shell {
                     .flex_wrap()
                     .gap(px(8.))
                     .child(pill(cx, tr("热键"), self.inputs.label(), !self.hotkey))
-                    .child(pill(cx, tr("ASR 服务"), settings.asr.route.title(), false))
-                    .child(pill(cx, tr("AI 纠错"), llm, !correction))
+                    .child(
+                        pill(cx, tr("ASR 服务"), self.recognition_description(), false)
+                            .id("overview-asr")
+                            .test_support()
+                            .role(gpui_kit::Role::Button)
+                            .aria_label(tr("语音识别"))
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                s.follow(super::routes::Target::Recognition, w, cx)
+                            })),
+                    )
+                    .child(
+                        pill(cx, tr("AI 纠错"), llm, !correction)
+                            .id("overview-polish")
+                            .test_support()
+                            .role(gpui_kit::Role::Button)
+                            .aria_label(tr("听写润色"))
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                s.follow(
+                                    super::routes::Target::Task(
+                                        voicex_core::settings::services::Task::Polish,
+                                    ),
+                                    w,
+                                    cx,
+                                )
+                            })),
+                    )
                     .child(pill(
                         cx,
                         tr("同步"),

@@ -101,7 +101,7 @@ Windows 不需要额外授权。只有当系统关闭了麦克风权限时才会
 
 ### 2. 选择语音识别引擎
 
-在 **模型与服务 → 云服务** 点击「添加连接」，或在 **本地模型** 下载离线模型。然后到 **语音识别** 选择[识别引擎](#语音识别引擎)。云服务列表会显示每个连接支持的功能和当前用途。
+在 **模型与服务 → 云服务** 点击「添加连接」，或在 **本地模型** 下载离线模型。然后到 **语音识别** 选择[识别引擎](#语音识别引擎)。云服务列表会显示连接支持的功能。点击「当前用途」中的功能名可直接前往设置。未使用的连接可点「设置用途」，到功能页确认后才会切换。
 
 <p align="center">
   <picture>
@@ -184,7 +184,18 @@ Windows 不需要额外授权。只有当系统关闭了麦克风权限时才会
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/zh/reading-settings-dark.png" />
-    <img src="assets/screenshots/zh/reading-settings.png" alt="朗读的声音选项卡，显示普通朗读热键、引擎、音色和字幕开关" width="900" />
+    <img src="assets/screenshots/zh/reading-settings.png" alt="朗读声音页的引擎、主音色、语速、音调、音量、试听和字幕开关" width="900" />
+  </picture>
+</p>
+
+三种朗读共用声音设置。语速和音量按引擎记忆，换回原引擎就能恢复。旧连接保存了不同语速时，VoiceX 会保留各自的值。可以选择「统一为当前语速」，也可以恢复各连接原来的语速。
+
+在 **朗读 → 普通朗读** 设置快捷键、原文上限和朗读前整理。整理只用于普通朗读，关闭后仍保留模型和提示词。点「声音设置」可以调整共用声音，再返回当前页签。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/zh/plain-reading-settings-dark.png" />
+    <img src="assets/screenshots/zh/plain-reading-settings.png" alt="普通朗读的声音摘要、快捷键、原文上限与可选的朗读前整理" width="900" />
   </picture>
 </p>
 
@@ -360,12 +371,12 @@ X-ASR 和 Qwen3-ASR（MLX）边说边出字。transcribe.cpp 和原有的 Qwen3-
 
 跨平台离线识别方案，支持 **Windows x64 和 Intel Mac（CPU）** 与 **Apple Silicon Mac（Metal 加速）**。VoiceX 安装包自带 `transcribe.cpp` 动态库与 Silero VAD 语音检测模型（Windows 安装包同时随附所需 VC++ 运行库），无需额外配置路径、命令行工具或显卡驱动。
 
-在 **模型与服务 → 本地模型** 选择 **ASR · 本地模型（transcribe.cpp）**，再选择模型和下载源。下载完成后，回到 **语音识别** 选择已安装的模型。
+在 **模型与服务 → 本地模型** 选择 **ASR · 本地模型（transcribe.cpp）**，再选择模型和下载源。下载完成后，点击「前往语音识别」选择已安装的模型。下载本身不会切换服务。
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/zh/local-models-dark.png" />
-    <img src="assets/screenshots/zh/local-models.png" alt="本地模型页中 transcribe.cpp 的模型选择、下载源和下载按钮" width="900" />
+    <img src="assets/screenshots/zh/local-models.png" alt="本地模型页中 transcribe.cpp 的安装状态、下载源和前往语音识别按钮" width="900" />
   </picture>
 </p>
 

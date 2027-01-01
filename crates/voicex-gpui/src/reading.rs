@@ -390,6 +390,7 @@ pub struct Preferences {
     credentials: Vec<(Engine, bool)>,
     pub region: String,
     pub plan: ReadPlan,
+    pub saved_rates: Option<voicex_core::settings::services::SavedRates>,
     pub preprocess: bool,
     pub source: String,
     pub target: String,
@@ -400,6 +401,7 @@ pub struct Preferences {
     pub prompts: Prompts<String>,
     pub save_translation: bool,
     pub copy_translation: bool,
+    pub system_volume: f32,
     pub voice_override: Option<String>,
 }
 impl Preferences {
@@ -445,6 +447,7 @@ impl Preferences {
         let voice_key = tts::voice::translate_voice_key(s);
         Ok(Self {
             modes: s.into(),
+            saved_rates: s.saved_rates(&s.tts_provider_type),
             binding: stored_binding(
                 &s.tts_hotkey_config,
                 Shortcut::Reading(ReadKind::Read).default_binding(),
@@ -502,6 +505,7 @@ impl Preferences {
             prompts: Prompts::from_settings(s),
             save_translation: s.tts_translate_save_history,
             copy_translation: s.tts_translate_copy_to_clipboard,
+            system_volume: s.system_tts_volume,
             voice_override: translation_voice(s, &voice_key).map(str::to_owned),
             voice_key,
         })

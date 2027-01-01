@@ -1,5 +1,6 @@
 pub(super) mod checks;
 use super::inputs::{hint, input, line, picker, section};
+use super::routes::{self, Target};
 use super::*;
 use crate::connection_check::checkable;
 use crate::inputs::{Action, Edit, Settings};
@@ -14,7 +15,7 @@ use voicex_core::settings::services::{Account, ROUTES, Services, Task, defaults}
 use voicex_core::settings::services::{AuthKind, BAILIAN, BAILIAN_ROUTES, provider_id};
 use voicex_core::settings::services::{VOLC_ARK, VOLC_ASR, VOLC_PRODUCTS, VOLC_TTS, volc_official};
 
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tab {
     #[default]
     Cloud,
@@ -57,9 +58,9 @@ pub(super) struct Panel {
     pub access: std::collections::BTreeMap<(String, u64), std::collections::BTreeMap<String, bool>>,
     pub neu_source: Option<crate::tts::neutts::Source>,
     pub(super) editor: Option<Editor>,
-    pub reading_tab: usize,
-
-    pub return_page: Option<Page>,
+    pub reading_tab: super::reading::ReadingTab,
+    pub(super) nav: super::routes::Navigation,
+    return_target: Option<Target>,
     pub resume_asr: Option<crate::asr::Service>,
     pub resume_voice: Option<crate::reading::Engine>,
 }
@@ -292,7 +293,7 @@ pub(super) fn task_name(task: Task) -> &'static str {
         Task::Preprocess => "朗读前整理",
     })
 }
-fn usage(p: &Settings, a: &Account, details: bool) -> Vec<&'static str> {
+fn usage(p: &Settings, a: &Account, details: bool) -> Vec<(&'static str, Target)> {
     let mut links = Vec::new();
     let recognition = super::recognition::connection_slot(p.asr.selected_service());
     let reading = p.read.engine.map(|e| format!("tts:{}", e.id()));
@@ -301,17 +302,20 @@ fn usage(p: &Settings, a: &Account, details: bool) -> Vec<&'static str> {
             continue;
         }
         if slot.starts_with("asr:") && (details || recognition.as_ref() == Some(slot)) {
-            links.push(match slot.as_str() {
-                "asr:qwen" if details => "Qwen ASR",
-                "asr:funasr" if details => "Fun-ASR",
-                _ => tr("语音识别"),
-            });
+            links.push((
+                match slot.as_str() {
+                    "asr:qwen" if details => "Qwen ASR",
+                    "asr:funasr" if details => "Fun-ASR",
+                    _ => tr("语音识别"),
+                },
+                Target::Recognition,
+            ));
         } else if slot.starts_with("tts:") && (details || reading.as_ref() == Some(slot)) {
-            links.push(tr("朗读"));
+            links.push((tr("朗读声音"), Target::Voice));
         }
     }
     if p.default_model.account == a.id {
-        links.push(tr("默认模型"));
+        links.push((tr("默认语言模型"), Target::DefaultModel));
     }
     // Summarize followers once under the default, expand them before editing.
     for t in Task::ALL {
@@ -321,16 +325,19 @@ fn usage(p: &Settings, a: &Account, details: bool) -> Vec<&'static str> {
             .get(&t)
             .or_else(|| details.then_some(&p.default_model));
         if model.is_some_and(|m| m.account == a.id) {
-            links.push(task_name(t));
+            links.push((task_name(t), Target::Task(t)));
         }
     }
     links
 }
-fn detail_row(cx: &App, title: &'static str, uses: Vec<&'static str>) -> Div {
+fn detail_row(cx: &App, title: &'static str, uses: Vec<(&'static str, Target)>) -> Div {
     let value = if uses.is_empty() {
         tr("尚未使用").to_string()
     } else {
-        uses.join("  ·  ")
+        uses.into_iter()
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>()
+            .join("  ·  ")
     };
     line()
         .justify_start()
@@ -617,25 +624,47 @@ impl Shell {
         }
     }
     pub(crate) fn services_saved(&mut self) {
+        let added = self
+            .services
+            .editor
+            .as_ref()
+            .filter(|e| !e.saved)
+            .and_then(|e| {
+                self.services
+                    .return_target
+                    .map(|target| (target, e.account.id.clone()))
+            });
         self.services.editor = None;
         self.services.coli = None;
         self.services.library = LocalLibrary::default();
         self.return_from_connection();
+        if let Some((target, id)) = added
+            && let Some(p) = &self.inputs.settings
+            && let Some(a) = p.services.get(&id)
+        {
+            self.services.nav.candidate = routes::candidates(p, a)
+                .into_iter()
+                .map(|(_, c)| c)
+                .find(|c| c.target() == target);
+        }
         self.models.task = None;
         self.language_changed();
         self.voice_pickers = None;
     }
     fn return_from_connection(&mut self) {
-        if let Some(page) = self.services.return_page.take() {
-            if page == Page::Services {
-                self.services.tab = Tab::Model;
-            } else {
-                let _ = self.bus.try_send(Event::Inputs(Action::Navigate(page)));
-            }
+        if self.services.return_target.take().is_some() {
+            self.back();
         }
     }
 
-    fn open_connection(
+    pub(super) fn reset_navigation(&mut self) {
+        self.services.return_target = None;
+        self.services.resume_asr = None;
+        self.services.resume_voice = None;
+        self.services.nav = Default::default();
+    }
+
+    pub(super) fn open_connection(
         &mut self,
         slot: Option<&str>,
         account: Option<&str>,
@@ -661,6 +690,15 @@ impl Shell {
             }),
         };
         let saved = account.is_some();
+        let origin = if let Some(task) = self.models.task.as_ref().and_then(|f| f.task) {
+            Target::Task(task)
+        } else {
+            match self.inputs.page {
+                Page::Recognition => Target::Recognition,
+                Page::Reading => Target::Voice,
+                _ => Target::DefaultModel,
+            }
+        };
         if let Some(editor) = &self.services.editor
             && editor.account.id != target.id
             && editor.draft(cx) != editor.account
@@ -675,22 +713,26 @@ impl Shell {
                         .as_ref()
                         .is_some_and(|e| e.account.id == id)
                 {
-                    s.show_connection(target.clone(), saved, w, cx);
+                    s.show_connection(target.clone(), saved, origin, w, cx);
                 }
             });
             return;
         }
-        self.show_connection(target, saved, w, cx);
+        self.after_draft(w, cx, move |s, w, cx| {
+            s.show_connection(target.clone(), saved, origin, w, cx)
+        });
     }
 
     fn show_connection(
         &mut self,
         target: Account,
         saved: bool,
+        origin: Target,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.services.return_page = Some(self.inputs.page);
+        self.remember(w, cx);
+        self.services.return_target = Some(origin);
         match self.inputs.page {
             Page::Recognition => {
                 self.services.resume_asr = self.asr_form.as_ref().map(|f| f.service)
@@ -755,8 +797,13 @@ impl Shell {
             move |picked, w, cx| {
                 let _ = shell.update(cx, |s, cx| {
                     match picked {
-                        ServiceChoice::Local(engine) => s.open_local_files(engine, cx),
-                        ServiceChoice::Select(v) => change(s, v, w, cx),
+                        ServiceChoice::Local(engine) => {
+                            s.after_draft(w, cx, move |s, w, cx| s.open_local_files(engine, w, cx))
+                        }
+                        ServiceChoice::Select(v) => {
+                            s.services.nav.candidate = None;
+                            change(s, v, w, cx)
+                        }
                         ServiceChoice::Add => s.open_connection(slot.as_deref(), None, w, cx),
                         ServiceChoice::Manage => {
                             s.open_connection(slot.as_deref(), account.as_deref(), w, cx)
@@ -769,6 +816,28 @@ impl Shell {
         )
     }
 
+    pub(super) fn auth_repair(&self, a: &Account, locked: bool, cx: &Context<Self>) -> Option<Div> {
+        if !self.services.checks.auth_failed(a) {
+            return None;
+        }
+        let (id, slot) = (a.id.clone(), a.slot.clone());
+        Some(
+            line()
+                .flex_wrap()
+                .child(hint(cx, tr("认证失败，请检查凭据和地域")).text_color(cx.theme().danger))
+                .child(
+                    Button::new("repair-connection")
+                        .small()
+                        .ghost()
+                        .label(tr("更新凭据"))
+                        .disabled(locked)
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.open_connection(Some(&slot), Some(&id), w, cx)
+                        })),
+                ),
+        )
+    }
+
     pub(super) fn connection_row(
         &self,
         slot: String,
@@ -776,8 +845,8 @@ impl Shell {
         cx: &Context<Self>,
     ) -> Option<Div> {
         let a = self.inputs.settings.as_ref()?.services.bound(&slot);
-        if a.is_some_and(|a| a.complete()) {
-            return None;
+        if let Some(a) = a.filter(|a| a.complete()) {
+            return self.auth_repair(a, locked, cx);
         }
         let id = a.map(|a| a.id.clone());
         Some(
@@ -798,7 +867,13 @@ impl Shell {
         )
     }
 
-    pub(super) fn open_local_files(&mut self, engine: LocalEngine, cx: &mut Context<Self>) {
+    pub(super) fn open_local_files(
+        &mut self,
+        engine: LocalEngine,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.remember(w, cx);
         self.services.tab = Tab::Local;
         self.services.local_engine = Some(engine);
         self.services.library = LocalLibrary::default();
@@ -807,6 +882,88 @@ impl Shell {
             .try_send(Event::Inputs(Action::Navigate(Page::Services)));
         cx.notify();
     }
+    fn account_links(
+        &self,
+        p: &Settings,
+        a: &Account,
+        i: usize,
+        uses: Vec<(&'static str, Target)>,
+        locked: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let mut row = line()
+            .justify_start()
+            .flex_wrap()
+            .gap_1()
+            .child(
+                Icon::new(IconName::CornerDownRight)
+                    .with_size(px(14.))
+                    .text_color(cx.theme().muted_foreground),
+            )
+            .child(hint(
+                cx,
+                if uses.is_empty() {
+                    tr("尚未使用")
+                } else {
+                    tr("当前用途")
+                },
+            ));
+        let unused = uses.is_empty();
+        for (j, (name, target)) in uses.into_iter().enumerate() {
+            let title = match target {
+                Target::Task(_) => format!("{name} · {}", tr("语言模型")),
+                _ => name.to_owned(),
+            };
+            row = row.child(
+                Button::new(format!("use-{i}-{j}"))
+                    .ghost()
+                    .small()
+                    .disabled(locked)
+                    .label(title)
+                    .text_color(cx.theme().primary)
+                    .on_click(cx.listener(move |s, _, w, cx| s.follow(target, w, cx))),
+            );
+        }
+        if !unused || !a.complete() {
+            return row;
+        }
+        let expanded = self.services.nav.assigning.as_ref() == Some(&a.id);
+        let id = a.id.clone();
+        let toggle = Button::new(format!("assign-{i}"))
+            .small()
+            .ghost()
+            .disabled(locked)
+            .label(if expanded {
+                tr("取消")
+            } else {
+                tr("设置用途")
+            })
+            .on_click(cx.listener(move |s, _, _, cx| {
+                s.services.nav.assigning = (!expanded).then(|| id.clone());
+                cx.notify();
+            }));
+        if expanded {
+            let choices = routes::candidates(p, a);
+            return div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(row.child(toggle))
+                .child(line().justify_start().flex_wrap().gap_1().children(
+                    choices.into_iter().enumerate().map(|(j, (title, choice))| {
+                        Button::new(format!("assign-{i}-{j}"))
+                            .small()
+                            .label(title)
+                            .disabled(locked)
+                            .on_click(
+                                cx.listener(move |s, _, w, cx| s.suggest(choice.clone(), w, cx)),
+                            )
+                    }),
+                ));
+        }
+        row.child(toggle)
+    }
+
     pub(super) fn service_page(
         &mut self,
         locked: bool,
@@ -834,10 +991,15 @@ impl Shell {
                         .icon(icon)
                         .label(title)
                         .when(tab != target, |b| b.ghost())
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.flush_form(cx);
-                            s.services.tab = target;
-                            cx.notify();
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            if s.services.tab != target {
+                                s.after_draft(w, cx, move |s, _, cx| {
+                                    s.services.nav.scroll = ScrollHandle::new();
+                                    s.services.nav.candidate = None;
+                                    s.services.tab = target;
+                                    cx.notify();
+                                });
+                            }
                         }))
                 }),
             );
@@ -1265,10 +1427,14 @@ impl Shell {
             let account = a.clone();
             let name = label(a, &p.services);
             let title = line()
+                .min_w_0()
+                .max_w_full()
                 .justify_start()
                 .flex_wrap()
                 .child(
                     div()
+                        .min_w_0()
+                        .max_w_full()
                         .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(if in_group {
@@ -1349,19 +1515,7 @@ impl Shell {
             .py_3()
             .gap_3()
             .child(header)
-            .when(!uses.is_empty(), |body| {
-                body.child(
-                    line()
-                        .justify_start()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(Icon::new(IconName::CornerDownRight).with_size(px(14.)))
-                        .child(
-                            detail_row(cx, tr("当前用途"), uses)
-                                .flex_1()
-                                .text_color(cx.theme().foreground),
-                        ),
-                )
-            });
+            .child(self.account_links(p, a, i, uses, locked, cx));
             if in_group {
                 let root = group.take().unwrap_or_else(|| {
                     section(cx).py_0().gap_0().child(
@@ -1504,9 +1658,13 @@ mod tests {
         let a = p.services.bound("asr:qwen").unwrap();
         assert_eq!(
             usage(&p, a, false),
-            [tr("语音识别"), tr("默认模型"), task_name(Task::Translate)]
+            [
+                (tr("语音识别"), Target::Recognition),
+                (tr("默认语言模型"), Target::DefaultModel),
+                (task_name(Task::Translate), Target::Task(Task::Translate))
+            ]
         );
-        assert!(usage(&p, a, true).contains(&tr("朗读")));
+        assert!(usage(&p, a, true).contains(&(tr("朗读声音"), Target::Voice)));
         let mut old = Account::new("custom:one");
         old.name = "https://example.invalid/v1".into();
         assert_eq!(label(&old, &p.services), tr("自定义接口"));

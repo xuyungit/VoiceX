@@ -21,6 +21,7 @@ use voicex_core::settings::services::{Account, BAILIAN};
 #[derive(Clone)]
 pub(super) enum AsrSwitch {
     Service(Service),
+    Installed(Engine, &'static str, String),
     Connection(String, String),
     Bailian(String, BailianChoice),
 }
@@ -669,7 +670,7 @@ impl Shell {
         }
         self.commit_choice(cx);
     }
-    fn switch_asr(&mut self, target: AsrSwitch, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn switch_asr(&mut self, target: AsrSwitch, w: &mut Window, cx: &mut Context<Self>) {
         self.flush_form(cx);
         if let Some(f) = &mut self.asr_form {
             f.switch_after_save = Some(target);
@@ -689,6 +690,32 @@ impl Shell {
             let f = s.asr_form.as_mut().unwrap();
             let service = match &target {
                 AsrSwitch::Service(service) => *service,
+                AsrSwitch::Installed(engine, key, id) => {
+                    let service = Service::Provider(*engine);
+                    if f.service != service {
+                        *f = Form::new(p, service, w, cx);
+                    }
+                    if let Some(other) = &mut f.other {
+                        other.profile.choose(key, id.clone());
+                        if f.model_ready() {
+                            s.commit_choice(cx);
+                        } else if let Some(session) =
+                            f.other.as_mut().and_then(|o| o.managed.as_mut())
+                        {
+                            session.activate_on_refresh = true;
+                            asr::local::request(
+                                s.bus.clone(),
+                                *engine,
+                                String::new(),
+                                asr::local::Action::Refresh,
+                            );
+                        }
+                        // A newly opened engine commits only after its inventory
+                        // confirms that the requested model is still available.
+                        cx.notify();
+                    }
+                    return;
+                }
                 AsrSwitch::Bailian(id, choice) => {
                     s.asr_form = None;
                     let _ = s.bus.try_send(Event::Inputs(crate::inputs::Action::Save(
@@ -733,25 +760,31 @@ impl Shell {
             .map(|f| f.service)
             .or(resume)
             .unwrap_or_else(|| prefs.selected_service());
-        let connection =
-            if let Service::Provider(engine) = service
-                && engine.local()
-            {
-                Some(
-                    inputs::row_base(cx, true)
-                        .child(div().text_size(px(inputs::FONT)).child(tr("本地文件")))
-                        .child(
-                            Button::new("manage-local-asr")
-                                .small()
-                                .label(tr("管理文件"))
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    s.open_recognition_files(engine, cx)
-                                })),
-                        ),
-                )
-            } else {
-                connection_slot(service).and_then(|slot| self.connection_row(slot, locked, cx))
-            };
+        let first_use = service == prefs.selected_service()
+            && self.needs_recognition_setup()
+            && connection_slot(service).is_none_or(|slot| settings.services.bound(&slot).is_none());
+        let connection = if first_use {
+            None
+        } else if let Service::Provider(engine) = service
+            && engine.local()
+        {
+            Some(
+                inputs::row_base(cx, true)
+                    .child(div().text_size(px(inputs::FONT)).child(tr("本地文件")))
+                    .child(
+                        Button::new("manage-local-asr")
+                            .small()
+                            .label(tr("管理文件"))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.after_draft(w, cx, move |s, w, cx| {
+                                    s.open_recognition_files(engine, w, cx)
+                                })
+                            })),
+                    ),
+            )
+        } else {
+            connection_slot(service).and_then(|slot| self.connection_row(slot, locked, cx))
+        };
         let form = self
             .asr_form
             .get_or_insert_with(|| Form::new(prefs, service, w, cx));
@@ -807,6 +840,43 @@ impl Shell {
                 .child(provider),
             )
             .children(connection)
+            .when(first_use, |d| {
+                d.child(
+                    line()
+                        .justify_start()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            Button::new("manage-connection")
+                                .small()
+                                .label(tr("添加连接"))
+                                .disabled(locked)
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    s.open_connection(
+                                        connection_slot(service).as_deref(),
+                                        None,
+                                        w,
+                                        cx,
+                                    )
+                                })),
+                        )
+                        .child(
+                            Button::new("get-local-asr")
+                                .small()
+                                .label(tr("下载本地模型"))
+                                .disabled(locked)
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    s.after_draft(w, cx, move |s, w, cx| {
+                                        s.open_local_files(
+                                            services::LocalEngine::Recognition(Engine::Transcribe),
+                                            w,
+                                            cx,
+                                        )
+                                    })
+                                })),
+                        ),
+                )
+            })
             .when(
                 !form.save.saving()
                     && (form.service != prefs.selected_service()

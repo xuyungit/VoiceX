@@ -14,15 +14,21 @@ use gpui_kit::component::{WindowExt, button::ButtonVariant};
 pub(in crate::shell) struct Session {
     library: bool,
     inspected: Option<String>,
+    pub(super) activate_on_refresh: bool,
     source: DownloadSource,
     catalog: Option<Catalog>,
     error: Option<String>,
 }
 
 impl Shell {
-    pub(super) fn open_recognition_files(&mut self, engine: Engine, cx: &mut Context<Self>) {
+    pub(super) fn open_recognition_files(
+        &mut self,
+        engine: Engine,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let inspected = session(self, engine).and_then(|state| state.inspected.clone());
-        self.open_local_files(LocalEngine::Recognition(engine), cx);
+        self.open_local_files(LocalEngine::Recognition(engine), w, cx);
         if engine.managed() {
             self.services.library.asr = Some((
                 engine,
@@ -63,6 +69,7 @@ impl Shell {
             return;
         };
         session.update(update.result);
+        let activate = std::mem::take(&mut session.activate_on_refresh);
         cx.notify();
         if session.error.is_some() {
             return;
@@ -76,7 +83,7 @@ impl Shell {
             .selected_service();
         if self.inputs.page == Page::Recognition
             && !form.save.saving()
-            && form.service != active
+            && (activate || form.service != active)
             && form.model_ready()
             && self.save_error(Page::Recognition).is_none()
         {
@@ -128,6 +135,16 @@ fn session(shell: &mut Shell, engine: Engine) -> Option<&mut Session> {
 }
 
 impl Session {
+    pub(in crate::shell) fn inspected(&self) -> Option<String> {
+        self.inspected.clone()
+    }
+    pub(in crate::shell) fn resume(id: String) -> Self {
+        Self {
+            library: true,
+            inspected: Some(id),
+            ..Default::default()
+        }
+    }
     fn update(&mut self, result: Result<Catalog, String>) {
         match result {
             Ok(catalog) => {
@@ -529,7 +546,7 @@ fn more(
                 let handle = handle.clone();
                 let id = model.id.clone();
                 let prompt = tr_format!(
-                    "删除 {} 及其缓存和未完成下载，释放约 {}？删除后可重新下载。", "Delete {} and its cache and partial downloads to free about {}? You can download it again.",
+                    "删除 {} 及其缓存和未完成下载，释放约 {}？使用该模型的语音识别需重新下载后才能继续。", "Delete {} and its cache and partial downloads to free about {}? Recognition using this model will require a new download.",
                     model.label,
                     bytes(model.disk_bytes)
                 );
@@ -585,6 +602,44 @@ fn more(
 }
 
 impl Shell {
+    fn local_candidate(&self, selected: LocalEngine) -> Option<crate::shell::routes::Candidate> {
+        use crate::shell::routes::Candidate;
+        if !self.services.installed(selected) {
+            return None;
+        }
+        if let LocalEngine::Recognition(engine) = selected
+            && engine.managed()
+            && !engine.managed_streaming()
+        {
+            let (source, session) = self.services.library.asr.as_ref()?;
+            if *source != engine {
+                return None;
+            }
+            let field = engine
+                .fields()
+                .iter()
+                .find(|f| matches!(f.kind, asr::providers::Kind::Model(..)))?;
+            let profile = providers::profile(&self.inputs.settings.as_ref()?.asr, engine);
+            let id = session
+                .inspected
+                .as_ref()
+                .unwrap_or(&profile.values[field.id]);
+            let model = session
+                .catalog
+                .as_ref()?
+                .models
+                .iter()
+                .find(|m| m.id == *id && m.installed)?;
+            return Some(Candidate::InstalledModel(
+                engine,
+                field.id,
+                model.id.clone(),
+                model.label.clone(),
+            ));
+        }
+        Some(Candidate::Local(selected))
+    }
+
     pub(in crate::shell) fn local_library(
         &mut self,
         locked: bool,
@@ -640,6 +695,21 @@ impl Shell {
                 cx,
                 tr("下载不会切换当前服务。请在「语音识别」或「朗读」中选择已安装的模型。"),
             ));
+        self.services.probe(selected, cx);
+        let page = page.when_some(self.local_candidate(selected), |d, choice| {
+            d.child(
+                line().child(hint(cx, tr("已安装"))).child(
+                    Button::new("local-use")
+                        .small()
+                        .label(match selected {
+                            LocalEngine::Recognition(_) => tr("前往语音识别"),
+                            LocalEngine::Reading(_) => tr("前往朗读"),
+                        })
+                        .disabled(locked)
+                        .on_click(cx.listener(move |s, _, w, cx| s.suggest(choice.clone(), w, cx))),
+                ),
+            )
+        });
         match selected {
             LocalEngine::Recognition(engine) => {
                 if engine == Engine::Coli {

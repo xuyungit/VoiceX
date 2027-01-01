@@ -93,7 +93,7 @@ impl Shell {
         self.services.checks.retain_current(&settings.services);
         if self.inputs.replace_settings(settings) {
             self.voice_pickers = None;
-            if self.inputs.page == Page::Reading {
+            if self.inputs.page == Page::Reading && self.needs_voice_list() {
                 let _ = self.bus.try_send(Event::Inputs(Action::LoadVoices));
             }
         }
@@ -169,7 +169,7 @@ impl Shell {
         self.install_settings(settings);
     }
 
-    fn draft_mut(&mut self, page: Page) -> Option<&mut Draft> {
+    pub(super) fn draft_mut(&mut self, page: Page) -> Option<&mut Draft> {
         match page {
             Page::Dictionary => self.dictionary.as_mut().map(|f| &mut f.save),
             Page::Rules => self.rules.as_mut().map(|f| &mut f.save),
@@ -387,6 +387,9 @@ impl Shell {
             .draft_mut(page)
             .is_some_and(|state| state.finish(error));
         let failed = self.save_error(page).is_some();
+        if failed {
+            self.services.nav.pending = None;
+        }
         if failed
             && page == Page::Services
             && let Some(form) = &mut self.models.default
@@ -427,6 +430,12 @@ impl Shell {
                 Page::Services => self.resume_polish_switch(w, cx),
                 _ => {}
             }
+        }
+        if settled
+            && self.inputs.page == page
+            && let Some(go) = self.services.nav.pending.take()
+        {
+            go(self, w, cx);
         }
         cx.notify();
     }

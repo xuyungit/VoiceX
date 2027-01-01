@@ -47,6 +47,7 @@ mod model_status;
 mod probe;
 mod reading;
 mod recognition;
+mod routes;
 mod voices;
 mod workspace;
 pub use workspace::Page;

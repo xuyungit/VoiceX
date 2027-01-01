@@ -25,8 +25,15 @@ pub(super) enum Prompt {
 pub(super) struct Expanded {
     kind: Prompt,
     draft: Entity<TextareaState>,
+    source: Entity<TextareaState>,
     preview: bool,
     undo: Option<String>,
+}
+
+impl Expanded {
+    pub(super) fn changed(&self, cx: &App) -> bool {
+        self.draft.read(cx).value() != self.source.read(cx).value()
+    }
 }
 
 impl Prompt {
@@ -103,6 +110,7 @@ impl Shell {
                         Some(p) if p.kind == kind => None,
                         _ => Some(Expanded {
                             kind,
+                            source: initial.clone(),
                             draft: {
                                 let value = initial.read(cx).value().to_string();
                                 let draft = cx.new(|cx| {

@@ -94,8 +94,7 @@ impl Choice {
             .unwrap_or_default();
         let (area, english, region_order) = self::region(&region);
         let label = if edge {
-            let name = v.name.strip_prefix("Microsoft ").unwrap_or(&v.name);
-            let name = name.split(" Online (Natural)").next().unwrap_or(name);
+            let name = short_name(v, Engine::Edge);
             let locale = if crate::i18n::english() {
                 if english.is_empty() {
                     en.to_owned()
@@ -125,6 +124,14 @@ impl Choice {
             .split_whitespace()
             .all(|word| self.search.contains(word))
     }
+}
+
+pub(super) fn short_name(v: &TtsVoice, engine: Engine) -> &str {
+    if engine != Engine::Edge {
+        return &v.name;
+    }
+    let name = v.name.strip_prefix("Microsoft ").unwrap_or(&v.name);
+    name.split(" Online (Natural)").next().unwrap_or(name)
 }
 
 struct Options {
@@ -206,12 +213,18 @@ fn options(
         normal.insert(0, Choice::new(ordinary, ordinary, ""));
     }
     if !override_id.is_empty() && !translated.iter().any(|v| v.id == override_id) {
+        if explicit.is_none()
+            && !voices.is_empty()
+            && !matches!(engine, Engine::Azure | Engine::Aliyun)
+        {
+            warning = Some(tr("已保存的译文音色不在当前列表中，请重新选择。").into());
+        }
         translated.insert(
             0,
             explicit.unwrap_or_else(|| Choice::new(override_id, override_id, "")),
         );
     }
-    translated.insert(0, Choice::new("", tr("沿用朗读音色"), ""));
+    translated.insert(0, Choice::new("", tr("沿用普通朗读音色"), ""));
     Options {
         languages,
         normal,
@@ -544,7 +557,7 @@ impl Pickers {
     }
     pub fn voice(&self, translate: bool, locked: bool, cx: &App) -> impl IntoElement + use<> {
         let (state, id, label) = if translate {
-            (&self.translated, "translated-voice", tr("翻译朗读音色"))
+            (&self.translated, "translated-voice", tr("译文音色"))
         } else {
             (&self.normal, "reading-voice", tr("音色"))
         };
@@ -659,7 +672,7 @@ mod tests {
             assert_eq!(o.translated.len(), 4);
             assert!(o.translated[0].id.is_empty());
             assert_eq!(o.translated[1].id, id);
-            assert_eq!(o.warning.is_some(), id != "missing");
+            assert!(o.warning.is_some());
         }
         let o = options(
             &voices,

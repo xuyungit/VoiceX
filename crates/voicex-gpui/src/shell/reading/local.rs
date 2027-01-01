@@ -80,7 +80,11 @@ pub(super) fn remove_button(
         .disabled(locked)
         .on_click(cx.listener(move |s, _, w, cx| {
             let bus = s.bus.clone();
-            let prompt = prompt.clone();
+            let prompt = format!(
+                "{} {}",
+                prompt,
+                tr("依赖这些文件的朗读需重新下载后才能继续。")
+            );
             w.open_alert_dialog(cx, move |d, _, _| {
                 let bus = bus.clone();
                 d.entrance(gpui_kit::component::dialog::DialogEntrance::None)
@@ -243,9 +247,12 @@ impl Shell {
         let manage = Button::new(id)
             .small()
             .label(tr("管理文件"))
-            .on_click(cx.listener(move |s, _, _, cx| {
-                s.open_local_files(crate::shell::services::LocalEngine::Reading(engine), cx);
-                s.services.library.voice_packages = Some(required.clone());
+            .on_click(cx.listener(move |s, _, w, cx| {
+                let required = required.clone();
+                s.after_draft(w, cx, move |s, w, cx| {
+                    s.open_local_files(crate::shell::services::LocalEngine::Reading(engine), w, cx);
+                    s.services.library.voice_packages = Some(required.clone());
+                });
             }));
         (
             line()

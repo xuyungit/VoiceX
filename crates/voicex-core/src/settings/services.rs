@@ -248,6 +248,12 @@ impl Account {
             }
     }
 }
+#[derive(Debug, Clone, PartialEq)]
+pub enum SavedRates {
+    Different(Vec<(String, f32)>),
+    Backup(Vec<(String, f32)>),
+}
+
 impl Services {
     pub fn get(&self, id: &str) -> Option<&Account> {
         self.accounts.iter().find(|a| a.id == id)
@@ -524,6 +530,9 @@ impl AppSettings {
     // Only provider-specific model settings move between accounts. Never
     // serialize prompts, dictionary, connection secrets or feature switches here.
     fn switch_preferences(&mut self, slot: &str, next: &str) -> Result<(), String> {
+        let shared_rate = slot
+            .strip_prefix("tts:")
+            .and_then(|provider| self.shared_rate_field(provider));
         let prefix = match slot {
             "asr:qwen" => "qwenAsr",
             "asr:openai" => "openaiAsr",
@@ -573,8 +582,7 @@ impl AppSettings {
                 || suffix.ends_with("SecretId")
                 || suffix == "Location"
                 || suffix == "Volume"
-                // Local playback speed follows the engine across connections.
-                || matches!(field.as_str(), "geminiTtsRate" | "mimoTtsRate" | "deepseekTtsRate")
+                || shared_rate == Some(field.as_str())
             {
                 continue;
             }
@@ -611,6 +619,126 @@ impl AppSettings {
         }
         Ok(())
     }
+    // Only these fields describe playback speed. Don't sweep unrelated
+    // provider parameters such as sample rates into the same policy.
+    fn speech_rate(&self, provider: &str) -> Option<(&'static str, f32)> {
+        Some(match provider {
+            "volcengine" => ("volcTtsRate", self.volc_tts_rate),
+            "aliyun" => ("aliyunTtsRate", self.aliyun_tts_rate),
+            "openai" => ("openaiTtsRate", self.openai_tts_rate),
+            "assemblyai" => ("assemblyaiTtsRate", self.assemblyai_tts_rate),
+            "deepgram" => ("deepgramTtsRate", self.deepgram_tts_rate),
+            "azure" => ("azureTtsRate", self.azure_tts_rate),
+            "gemini" => ("geminiTtsRate", self.gemini_tts_rate),
+            "deepseek" => ("deepseekTtsRate", self.deepseek_tts_rate),
+            "mimo" => ("mimoTtsRate", self.mimo_tts_rate),
+            _ => return None,
+        })
+    }
+
+    fn shared_rate_field(&self, provider: &str) -> Option<&'static str> {
+        let (field, _) = self.speech_rate(provider)?;
+        (!matches!(self.saved_rates(provider), Some(SavedRates::Different(_)))).then_some(field)
+    }
+
+    /// Expose only account IDs and multipliers, never the other private settings.
+    pub fn saved_rates(&self, provider: &str) -> Option<SavedRates> {
+        let (field, current) = self.speech_rate(provider)?;
+        let slot = format!("tts:{provider}");
+        let bound = self.services.bindings.get(&slot);
+        let mut earlier = Vec::new();
+        let mut rates = Vec::new();
+        for account in &self.services.accounts {
+            let id = &account.id;
+            let read = |key: String| {
+                self.services
+                    .preferences
+                    .get(&key)?
+                    .get(field)?
+                    .as_f64()
+                    .map(|x| x as f32)
+            };
+            if let Some(old) = read(format!("rate-backup:{provider}/{id}")) {
+                earlier.push((id.clone(), old));
+            }
+            // A saved copy for the active account may predate the last edit.
+            let rate = if Some(id) == bound {
+                Some(current)
+            } else {
+                read(format!("{slot}/{id}"))
+            };
+            if let Some(rate) = rate {
+                rates.push((id.clone(), rate));
+            }
+        }
+        if rates.iter().any(|(_, rate)| *rate != current) {
+            Some(SavedRates::Different(rates))
+        } else if !earlier.is_empty() {
+            Some(SavedRates::Backup(earlier))
+        } else {
+            None
+        }
+    }
+
+    pub fn prepare_rate_edit(&mut self, provider: &str) {
+        // Equal legacy copies must not look like a conflict after a speed edit.
+        if let Some(field) = self.shared_rate_field(provider) {
+            let prefix = format!("tts:{provider}/");
+            for (key, values) in &mut self.services.preferences {
+                if key.starts_with(&prefix) {
+                    values.remove(field);
+                }
+            }
+        }
+    }
+
+    pub fn change_rate_policy(
+        &mut self,
+        provider: &str,
+        expected: &SavedRates,
+    ) -> Result<(), String> {
+        if self.tts_provider_type != provider
+            || self.saved_rates(provider).as_ref() != Some(expected)
+        {
+            return Err("Playback settings changed".into());
+        }
+        let (field, _) = self.speech_rate(provider).unwrap();
+        let slot = format!("tts:{provider}");
+        match expected {
+            SavedRates::Different(values) => {
+                for (id, rate) in values {
+                    self.services
+                        .preferences
+                        .entry(format!("rate-backup:{provider}/{id}"))
+                        .or_default()
+                        .insert(field.into(), (*rate).into());
+                    if let Some(p) = self.services.preferences.get_mut(&format!("{slot}/{id}")) {
+                        p.remove(field);
+                    }
+                }
+            }
+            SavedRates::Backup(values) => {
+                for (id, rate) in values {
+                    self.services
+                        .preferences
+                        .remove(&format!("rate-backup:{provider}/{id}"));
+                    self.services
+                        .preferences
+                        .entry(format!("{slot}/{id}"))
+                        .or_default()
+                        .insert(field.into(), (*rate).into());
+                    if self.services.bindings.get(&slot) == Some(id) {
+                        let mut value = serde_json::to_value(&*self).map_err(|e| e.to_string())?;
+                        value[field] = (*rate).into();
+                        *self = serde_json::from_value(value).map_err(|e| e.to_string())?;
+                    }
+                }
+            }
+        }
+        self.services.revision += 1;
+        Ok(())
+    }
+
     pub fn bind(&mut self, slot: &str, id: &str) -> Result<(), String> {
         if self.services.bindings.get(slot).map(String::as_str) == Some(id) {
             return Ok(());
@@ -943,6 +1071,54 @@ mod tests {
         a.access.key = "new".into();
         s.save_account(a.clone()).unwrap();
         assert_eq!(s.access(&a.slot), a.access);
+    }
+
+    #[test]
+    fn legacy_rates_are_opt_in_reversible_and_do_not_merge_voices() {
+        let mut s = AppSettings {
+            tts_provider_type: "openai".into(),
+            openai_tts_rate: 0.65,
+            openai_tts_volume: 0.7,
+            ..Default::default()
+        };
+        let mut ids = vec![];
+        for key in ["a", "b"] {
+            let mut account = Account::new("llm:openai");
+            account.access.key = key.into();
+            ids.push(account.id.clone());
+            s.save_account(account).unwrap();
+        }
+        let switch = |s: &mut AppSettings, i: usize| s.bind("tts:openai", &ids[i]).unwrap();
+        switch(&mut s, 0);
+        s.openai_tts_voice = "cedar".into();
+        switch(&mut s, 1);
+        assert_eq!(s.openai_tts_rate, 0.65);
+        s.openai_tts_voice = "echo".into();
+        switch(&mut s, 0);
+        s.services
+            .preferences
+            .get_mut(&format!("tts:openai/{}", ids[1]))
+            .unwrap()
+            .insert("openaiTtsRate".into(), 0.55.into());
+        let original = s.saved_rates("openai").unwrap();
+        switch(&mut s, 1);
+        assert_eq!(s.openai_tts_rate, 0.55);
+        assert_eq!(s.openai_tts_voice, "echo");
+        switch(&mut s, 0);
+        assert_eq!(s.openai_tts_rate, 0.65);
+        s.change_rate_policy("openai", &original).unwrap();
+        assert!(s.change_rate_policy("openai", &original).is_err());
+        switch(&mut s, 1);
+        assert_eq!(s.openai_tts_rate, 0.65);
+        assert_eq!(s.openai_tts_voice, "echo");
+        let backup = s.saved_rates("openai").unwrap();
+        assert!(matches!(backup, SavedRates::Backup(_)));
+        s.change_rate_policy("openai", &backup).unwrap();
+        assert_eq!(s.openai_tts_rate, 0.55);
+        switch(&mut s, 0);
+        assert_eq!(s.openai_tts_rate, 0.65);
+        assert_eq!(s.openai_tts_voice, "cedar");
+        assert_eq!(s.openai_tts_volume, 0.7);
     }
 
     #[test]

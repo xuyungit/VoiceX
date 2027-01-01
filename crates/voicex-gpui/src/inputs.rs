@@ -536,6 +536,7 @@ pub enum Edit {
     QwenTts(crate::tts::qwen_mlx::Selection),
     Voice(Engine, String),
     Rate(Engine, f32),
+    RatePolicy(Engine, u64, voicex_core::settings::services::SavedRates),
     Volume(Engine, f32),
     Seed(voicex_core::settings::SeedTtsModel),
     AliyunModel(String),
@@ -842,22 +843,36 @@ impl Edit {
                 Engine::DeepSeek => settings.deepseek_tts_volume = volume,
                 Engine::Azure => settings.azure_tts_volume = volume,
             },
-            Self::Rate(engine, rate) => match engine {
-                #[cfg(target_os = "macos")]
-                Engine::System => settings.system_tts_rate = rate,
-                Engine::Edge => settings.edge_tts_rate = rate,
-                Engine::Volcengine => settings.volc_tts_rate = rate,
-                Engine::Aliyun => settings.aliyun_tts_rate = rate,
-                Engine::OpenAi => settings.openai_tts_rate = rate,
-                Engine::AssemblyAi => settings.assemblyai_tts_rate = rate,
-                Engine::Deepgram => settings.deepgram_tts_rate = rate,
-                Engine::Azure => settings.azure_tts_rate = rate,
-                Engine::QwenMlx => settings.qwen_tts_speed_percent = (rate * 200.).round() as u16,
-                Engine::NeuTts => settings.neutts_rate = rate,
-                Engine::Gemini => settings.gemini_tts_rate = rate,
-                Engine::Mimo => settings.mimo_tts_rate = rate,
-                Engine::DeepSeek => settings.deepseek_tts_rate = rate,
-            },
+            Self::RatePolicy(engine, revision, rates) => {
+                let changed = tr("语速设置已更改，请重新确认。");
+                if revision != settings.services.revision {
+                    return Err(changed.into());
+                }
+                settings
+                    .change_rate_policy(engine.id(), &rates)
+                    .map_err(|_| changed)?;
+            }
+            Self::Rate(engine, rate) => {
+                settings.prepare_rate_edit(engine.id());
+                match engine {
+                    #[cfg(target_os = "macos")]
+                    Engine::System => settings.system_tts_rate = rate,
+                    Engine::Edge => settings.edge_tts_rate = rate,
+                    Engine::Volcengine => settings.volc_tts_rate = rate,
+                    Engine::Aliyun => settings.aliyun_tts_rate = rate,
+                    Engine::OpenAi => settings.openai_tts_rate = rate,
+                    Engine::AssemblyAi => settings.assemblyai_tts_rate = rate,
+                    Engine::Deepgram => settings.deepgram_tts_rate = rate,
+                    Engine::Azure => settings.azure_tts_rate = rate,
+                    Engine::QwenMlx => {
+                        settings.qwen_tts_speed_percent = (rate * 200.).round() as u16
+                    }
+                    Engine::NeuTts => settings.neutts_rate = rate,
+                    Engine::Gemini => settings.gemini_tts_rate = rate,
+                    Engine::Mimo => settings.mimo_tts_rate = rate,
+                    Engine::DeepSeek => settings.deepseek_tts_rate = rate,
+                }
+            }
             Self::ReadySound(on) => settings.play_recording_ready_sound = on,
             Self::HudTransparent(on) => settings.hud_transparent = on,
             Self::MuteOutput(on) => settings.mute_output_while_recording = on,
@@ -1124,8 +1139,8 @@ impl Lab {
         }
         if saving == Some(Write::Services) {
             self.shell.update(cx, |s, cx| {
-                s.services_saved();
                 s.install_settings(settings);
+                s.services_saved();
                 s.refresh_saved_connection(cx);
                 cx.notify();
             });
@@ -1332,7 +1347,10 @@ impl Lab {
 
     fn load_voices(&self, force: bool, cx: &mut App) {
         let pane = &self.shell.read(cx).inputs;
-        if pane.page != Page::Reading || pane.loading.is_some() {
+        if pane.page != Page::Reading
+            || pane.loading.is_some()
+            || !self.shell.read(cx).needs_voice_list()
+        {
             return;
         }
         let Some(read) = pane.settings.as_ref().map(|p| &p.read) else {
