@@ -5,7 +5,7 @@ pub use super::model_manager::{ModelStatus, Phase};
 use super::{
     managed_models::{ManagedModels, Source},
     providers::Engine,
-    qwen_mlx,
+    qwen_mlx, tiny_asr,
     transcribe_models::{TranscribeModels, TranscribeSource},
     x_asr,
 };
@@ -43,6 +43,13 @@ pub struct Catalog {
     pub engine_version: String,
     pub engine_available: bool,
     pub source: DownloadSource,
+}
+
+impl Catalog {
+    pub fn model(&self, engine: Engine, choice: &str) -> Option<&ModelStatus> {
+        let id = engine.package_id(choice)?;
+        self.models.iter().find(|m| m.id == id)
+    }
 }
 
 pub struct Update {
@@ -83,6 +90,14 @@ pub fn init(models: &Path, resources: PathBuf, bus: Bus) -> Result<(), String> {
         let root = models.join("qwen-mlx");
         qwen_mlx::Models::with_events(root.clone(), root, gate.clone(), None, move |status| {
             report(&tx, Engine::QwenMlx, status)
+        })
+        .install_global()?;
+    }
+    {
+        let tx = bus.clone();
+        let root = models.join("tinyasr");
+        tiny_asr::Models::with_events(root.clone(), root, gate.clone(), None, move |status| {
+            report(&tx, Engine::TinyAsr, status)
         })
         .install_global()?;
     }
@@ -160,6 +175,9 @@ pub fn request(bus: Bus, engine: Engine, id: String, action: Action) {
                 Engine::QwenMlx => {
                     apply(&bus, engine, qwen_mlx::Models::global()?, &id, action).await
                 }
+                Engine::TinyAsr => {
+                    apply(&bus, engine, tiny_asr::Models::global()?, &id, action).await
+                }
                 Engine::XAsr => apply(&bus, engine, x_asr::Models::global()?, &id, action).await,
                 Engine::QwenLocal => {
                     apply(&bus, engine, ManagedModels::global()?, &id, action).await
@@ -186,6 +204,7 @@ pub fn installed(engine: Engine) -> bool {
         Engine::Transcribe => TranscribeModels::global().is_ok_and(any),
         Engine::QwenLocal => ManagedModels::global().is_ok_and(any),
         Engine::QwenMlx => qwen_mlx::Models::global().is_ok_and(any),
+        Engine::TinyAsr => tiny_asr::Models::global().is_ok_and(any),
         Engine::XAsr => x_asr::Models::global().is_ok_and(any),
         _ => false,
     }

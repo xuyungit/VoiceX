@@ -226,13 +226,7 @@ pub fn message(error: &str) -> String {
     }
 }
 
-// Reuse weights across consecutive dictations, never a hypothesis or audio state.
-struct Cache<T> {
-    // None when the user switches away. Zero keeps weights until eviction.
-    minutes: Option<u16>,
-    idle: Option<(Instant, T)>,
-    timer: Option<tokio_util::sync::DropGuard>,
-}
+use super::IdleCache as Cache;
 static CACHE: Mutex<Cache<native::Recognizer>> = Mutex::new(Cache {
     minutes: None,
     idle: None,
@@ -244,31 +238,6 @@ static UNLOAD: Mutex<()> = Mutex::new(());
 // Serialize whole sessions, including the interval between taking the idle
 // recognizer and putting it back. Waiters don't occupy blocking threads.
 static SESSION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-impl<T> Cache<T> {
-    fn deadline(&self) -> Option<Instant> {
-        let (since, _) = self.idle.as_ref()?;
-        super::idle_deadline(*since, self.minutes)
-    }
-
-    fn take(&mut self) -> Option<T> {
-        self.timer = None;
-        self.idle.take().map(|(_, recognizer)| recognizer)
-    }
-
-    fn expire(&mut self, now: Instant) -> Option<T> {
-        if now >= self.deadline()? {
-            return self.take();
-        }
-        None
-    }
-
-    fn reschedule(&mut self) {
-        self.timer = self
-            .deadline()
-            .map(|at| super::idle_timer(at, try_unload_idle));
-    }
-}
 
 fn try_unload_idle() {
     let _unload = UNLOAD.lock().unwrap();
@@ -282,7 +251,7 @@ pub fn set_retention(minutes: Option<u16>) {
     let mut cache = CACHE.lock().unwrap();
     if cache.minutes != minutes {
         cache.minutes = minutes;
-        cache.reschedule();
+        cache.reschedule(try_unload_idle);
     }
 }
 
@@ -383,7 +352,7 @@ pub(super) async fn stream(
         let mut cache = CACHE.lock().unwrap();
         if cache.minutes.is_some() {
             cache.idle = Some((Instant::now(), recognizer));
-            cache.reschedule();
+            cache.reschedule(try_unload_idle);
         }
         Ok(())
     })

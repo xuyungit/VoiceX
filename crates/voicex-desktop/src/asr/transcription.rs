@@ -237,6 +237,7 @@ async fn run_streaming_asr(
     let pacing_ms = match client {
         // Tencent paces the stream after repacketizing, including file input.
         StreamClient::QwenMlx
+        | StreamClient::TinyAsr
         | StreamClient::XAsr
         | StreamClient::Google
         | StreamClient::Tencent => 0,

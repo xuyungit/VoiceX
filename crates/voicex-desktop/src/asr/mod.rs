@@ -32,6 +32,36 @@ fn idle_timer(at: Instant, unload: fn()) -> tokio_util::sync::DropGuard {
     guard
 }
 
+// Reuse weights across consecutive dictations, never a hypothesis or audio state.
+struct IdleCache<T> {
+    // None when the user switches away. Zero keeps weights until eviction.
+    minutes: Option<u16>,
+    idle: Option<(Instant, T)>,
+    timer: Option<tokio_util::sync::DropGuard>,
+}
+impl<T> IdleCache<T> {
+    fn deadline(&self) -> Option<Instant> {
+        let (since, _) = self.idle.as_ref()?;
+        idle_deadline(*since, self.minutes)
+    }
+
+    fn take(&mut self) -> Option<T> {
+        self.timer = None;
+        self.idle.take().map(|(_, recognizer)| recognizer)
+    }
+
+    fn expire(&mut self, now: Instant) -> Option<T> {
+        if now >= self.deadline()? {
+            return self.take();
+        }
+        None
+    }
+
+    fn reschedule(&mut self, unload: fn()) {
+        self.timer = self.deadline().map(|at| idle_timer(at, unload));
+    }
+}
+
 /// Reuse connections for uploads. Never follow redirects with provider credentials.
 pub fn upload_client() -> reqwest::Client {
     try_upload_client().expect("ASR HTTP client")
@@ -74,6 +104,7 @@ pub mod model_manager;
 pub mod model_name;
 mod model_state;
 mod model_storage;
+pub mod tiny_asr;
 pub mod x_asr;
 #[cfg(feature = "test-support")]
 pub use model_storage::stage_files;

@@ -16,12 +16,13 @@ default-members = [
     "crates/voicex-xtask",
     "sync-protocol",
 ]
-exclude = ["tools/llm-bench", "crates/voicex-desktop/vendor/rdev"]
+exclude = ["tools/llm-bench", "crates/voicex-desktop/vendor/rdev", "vendor/tinyasr"]
 
 [workspace.package]
 edition = "2024"
 
 [patch.crates-io]
+tinyasr = { path = "vendor/tinyasr" }
 rdev = { path = "crates/voicex-desktop/vendor/rdev" }
 
 [profile.dev]
@@ -32,3 +33,7 @@ lto = "thin"
 codegen-units = 1
 # Keep function names in Lab panic reports.
 strip = "debuginfo"
+
+# TinyASR runs its neural network in Rust, even in debug builds.
+[profile.dev.package.tinyasr]
+opt-level = 3

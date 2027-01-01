@@ -20,7 +20,8 @@ impl Realtime {
         let config = super::AsrConfig::from(s);
         let skip_history = matches!(
             config.provider_type,
-            AsrProviderType::XAsr
+            AsrProviderType::TinyAsr
+                | AsrProviderType::XAsr
                 | AsrProviderType::QwenMlx
                 | AsrProviderType::AssemblyAi
                 | AsrProviderType::Deepgram

@@ -327,6 +327,7 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save
 | ElevenLabs | 云端实时（默认） / 录完识别 | 可在录音结束后整段精修；词典只在录完识别时传入 |
 | [Coli](https://www.npmjs.com/package/@marswave/coli) | 本地离线，实时（默认） / 录完识别 | 基于 SenseVoice / Whisper，需单独安装 |
 | Qwen3-ASR（MLX 本地流式） | 本地离线，实时出字 | 仅 Apple Silicon Mac，macOS 15 及以上。0.6B 4-bit，模型和引擎按需下载。 |
+| [TinyASR（本地流式）](https://github.com/dkaraush/tinyasr) | 本地离线，实时识别 | 按语言下载模型，支持普通话、粤语、英语、德语、法语等 |
 | [X-ASR（本地流式）](https://k2-fsa.github.io/sherpa/onnx/x-asr/index.html) | 本地离线，实时识别 | Windows x64 和 Apple Silicon Mac，支持中英双语和标点，模型和引擎按需下载 |
 | 本地模型（transcribe.cpp） | 本地离线，录完识别 | Windows 和 Intel Mac 使用 CPU，Apple Silicon Mac 使用 Metal，内置 Silero VAD，完全离线；见下文 |
 | Qwen3-ASR（本地） | 本地离线，录完识别 | 仅 Apple Silicon Mac，阿里开源模型，完全离线；见下文 |
@@ -365,7 +366,7 @@ cargo run -p voicex-gpui --bin voicex-tts -- notes.md --translate --to en --save
 
 ### 本地离线识别（Windows 与 macOS）
 
-X-ASR 和 Qwen3-ASR（MLX）边说边出字。transcribe.cpp 和原有的 Qwen3-ASR（本地）在松开热键后整段识别。四种方式都在本机处理音频。
+TinyASR、X-ASR 和 Qwen3-ASR（MLX）边说边出字。transcribe.cpp 和原有的 Qwen3-ASR（本地）在松开热键后整段识别。这些方式都在本机处理音频。
 
 #### 1. 本地模型（transcribe.cpp，支持 Windows 与 macOS）
 
@@ -422,6 +423,14 @@ X-ASR 默认使用现有用户词典，在本机给热词加权。词条可以�
 适合以中文为主、夹杂英文的听写。灰字仍可修订，默认每 500 毫秒刷新。希望更快看到变化可选 200 毫秒，希望减少计算可选 1000 毫秒。长录音约每分钟优先在停顿处确认并转为黑字，停录时确认剩余文字。这些确认位置不会自动插入换行。
 
 词典默认关闭。开启后，预览时会从前 30 个词条中按读音或拼写匹配。「高级设置」可调预览回退的 token 数，也可让定稿只使用本段预览匹配过的词。识别在本机完成。若启用了云端纠错或翻译，识别文本仍会进入相应的处理流程。
+
+#### 5. TinyASR（本地流式）
+
+进入 **模型与服务 → 本地模型 → TinyASR（本地流式）**，选择识别语言并下载。下载完成后在 **语音识别** 选择 TinyASR 和对应语言。每次录音使用一种语言。简体与繁体中文共用一个模型包，德语与法语也共用一个包。删除模型包会同时移除其中的所有语言。
+
+TinyASR 在录音时更新预览并自动确认片段，松开热键后完成剩余识别。连续长时间说话可能显著增加内存占用。默认空闲 5 分钟后释放模型，可在设置中调整。
+
+TinyASR 的「此服务使用热词 / 词典」默认关闭。开启后，实时听写和历史重转都会使用原生热词功能，增强强度为 1.3。模型按顺序检查用户词典去重后的前 64 条，仅增强能编码为 2 至 12 个词元的词条。设置页的测试识别不使用词典。
 
 ## 大模型（LLM）
 

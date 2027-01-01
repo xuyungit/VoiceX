@@ -3722,3 +3722,69 @@ async fn connection_shortcut_lists_each_shared_provider_once(cx: &mut TestAppCon
         .unwrap();
     }
 }
+
+#[gpui_kit::test]
+async fn tinyasr_switches_language_without_a_second_download(cx: &mut TestAppContext) {
+    use crate::asr::{
+        local::{Catalog, DownloadSource, ModelStatus, Phase, Update},
+        providers::Engine,
+    };
+    let mut settings = AppSettings {
+        asr_provider_type: "tinyasr".into(),
+        tinyasr_language: "zh-Hans".into(),
+        ..Default::default()
+    };
+    let (handle, shell, rx) = mount(cx, Page::Recognition, &settings);
+    cx.run_until_parked();
+    shell.update(cx, |s, cx| {
+        s.models_updated(
+            Update {
+                engine: Engine::TinyAsr,
+                result: Ok(Catalog {
+                    engine_available: true,
+                    engine_version: "10".into(),
+                    source: DownloadSource::HuggingFace,
+                    models: vec![ModelStatus {
+                        id: "zh".into(),
+                        label: "TinyASR · zh".into(),
+                        phase: Phase::Ready,
+                        installed: true,
+                        download_bytes: 1,
+                        downloaded_bytes: 0,
+                        disk_bytes: 1,
+                        speed_bytes_per_second: 0,
+                        in_use: false,
+                        error: None,
+                    }],
+                }),
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    click(cx, handle, "tinyasr_language");
+    cx.update_window(handle.into(), |_, w, cx| {
+        w.render_frame(cx);
+        w.press("down", cx);
+        w.render_frame(cx);
+        w.press("enter", cx);
+        w.render_frame(cx);
+        assert!(
+            w.find("tinyasr_language")
+                .label()
+                .unwrap()
+                .contains("zh-Hant")
+        );
+    })
+    .unwrap();
+    let edits = || {
+        std::iter::from_fn(|| rx.try_recv().ok()).filter_map(|e| match e {
+            Event::Inputs(Action::SaveForm(edit, ..)) => Some(edit),
+            _ => None,
+        })
+    };
+    assert!(edits().next().is_none());
+    click(cx, handle, "model-use");
+    edits().next().unwrap().apply(&mut settings).unwrap();
+    assert_eq!(settings.tinyasr_language, "zh-Hant");
+}

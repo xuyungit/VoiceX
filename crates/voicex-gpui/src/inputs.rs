@@ -204,6 +204,10 @@ impl Settings {
     pub fn load(value: &AppSettings, db: &voicex_core::storage::Database) -> Result<Self, String> {
         let mut settings = Self::try_from(value)?;
         settings.recordings = crate::audio::archive::selected(db).map_err(|e| e.to_string())?;
+        crate::asr::tiny_asr::set_retention(
+            (value.asr_provider_type == crate::asr::providers::Engine::TinyAsr.id())
+                .then_some((&value.tinyasr_language, value.tinyasr_idle_minutes)),
+        );
         let active = value.asr_provider_type == crate::asr::providers::Engine::XAsr.id();
         crate::asr::x_asr::set_retention(active.then_some(value.x_asr_idle_minutes));
         crate::asr::transcribe_local_client::set_retention(

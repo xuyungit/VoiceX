@@ -5,7 +5,8 @@ use std::{future::Future, time::Duration};
 // Local inference does not wait on a network service and can be slower than realtime.
 pub fn file_asr_timeout(provider: AsrProviderType, duration_ms: Option<u64>) -> Option<Duration> {
     let base_secs = match provider {
-        AsrProviderType::XAsr
+        AsrProviderType::TinyAsr
+        | AsrProviderType::XAsr
         | AsrProviderType::Coli
         | AsrProviderType::QwenMlx
         | AsrProviderType::QwenLocal

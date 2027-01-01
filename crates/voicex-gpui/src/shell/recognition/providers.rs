@@ -286,7 +286,7 @@ impl Fields {
             } else {
                 tr(f.help)
             };
-            let row = setting(cx, title, help, index > 0 || p.engine.managed_streaming());
+            let row = setting(cx, title, help, index > 0 || p.engine.single_local_model());
             let row = match f.kind {
                 Kind::LanguageHints => row.child(languages::hints(p, id, locked, cx)),
                 Kind::Prompt => row.flex_col().items_start().gap_2().child(

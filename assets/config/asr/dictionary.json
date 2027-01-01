@@ -10,6 +10,7 @@
   "deepgram": { "defaultEnabled": false, "channel": "native" },
   "soniox": { "defaultEnabled": true, "channel": "native" },
   "stepaudio": { "defaultEnabled": true, "channel": "native" },
+  "tinyasr": { "defaultEnabled": false, "channel": "native" },
   "x-asr": { "defaultEnabled": true, "channel": "native" },
   "qwen-local": { "defaultEnabled": true, "channel": "prompt" },
   "qwen-mlx": { "defaultEnabled": false, "channel": "prompt" },

@@ -25,6 +25,7 @@ pub enum StreamClient {
     Baidu,
     Tencent,
     QwenMlx,
+    TinyAsr,
     XAsr,
     Coli,
 }
@@ -55,6 +56,7 @@ impl StreamClient {
             Provider::Baidu => Self::Baidu,
             Provider::Tencent => Self::Tencent,
             Provider::QwenMlx => Self::QwenMlx,
+            Provider::TinyAsr => Self::TinyAsr,
             Provider::XAsr => Self::XAsr,
             Provider::Coli => Self::Coli,
             Provider::Gemini
@@ -145,6 +147,18 @@ impl StreamClient {
             }
             Self::QwenMlx => {
                 super::qwen_mlx::stream(&config, sample_rate, channels, rx, cancel, on_event).await
+            }
+            Self::TinyAsr => {
+                super::tiny_asr::stream(
+                    config.tinyasr_language,
+                    config.hotwords,
+                    sample_rate,
+                    channels,
+                    rx,
+                    cancel,
+                    on_event,
+                )
+                .await
             }
             Self::XAsr => {
                 super::x_asr::stream(config, sample_rate, channels, rx, cancel, on_event).await

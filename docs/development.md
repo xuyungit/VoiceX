@@ -121,8 +121,8 @@ the archive and executable. Users download speech models separately.
 
 On an Intel Mac, use the same native commands. Run `cargo xtask package` and
 `cargo xtask verify target/package/test` to build and verify the local
-`*_x86_64.dmg` and update archive. Intel builds use the transcribe.cpp CPU
-backend, the only local speech engine bundled for Intel. The Qwen CLI, X-ASR,
+`*_x86_64.dmg` and update archive. Intel builds include the transcribe.cpp CPU
+backend and TinyASR for local recognition. The Qwen CLI, X-ASR,
 NeuTTS and MLX engines are unavailable. Both Mac releases are signed on Apple Silicon.
 Official updates select the architecture of the installed binary.
 

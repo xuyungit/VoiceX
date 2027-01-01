@@ -101,6 +101,7 @@ impl Form {
             Engine::Transcribe => fields.profile.values["transcribe_local_model"].as_str(),
             Engine::QwenLocal => fields.profile.values["qwen_local_model"].as_str(),
             Engine::QwenMlx => asr::qwen_mlx::ID,
+            Engine::TinyAsr => fields.profile.values["tinyasr_language"].as_str(),
             Engine::XAsr => asr::x_asr::ID,
             _ => return false,
         };
@@ -109,7 +110,10 @@ impl Form {
             .as_ref()
             .and_then(|session| session.catalog.as_ref())
             .is_some_and(|catalog| {
-                catalog.engine_available && catalog.models.iter().any(|m| m.id == id && m.installed)
+                catalog.engine_available
+                    && catalog
+                        .model(fields.profile.engine, id)
+                        .is_some_and(|m| m.installed)
             })
     }
 }
@@ -174,7 +178,15 @@ impl Session {
         let engine = p.engine;
         let selected = self.inspected.as_ref().unwrap_or(&p.values[key]);
         let mut options = p.choices(field.kind);
-        if let Some((label, _)) = options.first_mut() {
+        if engine == Engine::TinyAsr {
+            if let Some(catalog) = &self.catalog {
+                for (label, code) in &mut options {
+                    if catalog.model(engine, code).is_some_and(|m| m.installed) {
+                        label.push_str(tr(" · 已安装"));
+                    }
+                }
+            }
+        } else if let Some((label, _)) = options.first_mut() {
             label.push_str(tr(" · 推荐"));
         }
         let picker = inputs::picker(
@@ -194,7 +206,9 @@ impl Session {
             setting(
                 cx,
                 tr(field.title),
-                if self.library {
+                if engine == Engine::TinyAsr {
+                    tr("每次录音识别一种语言。同一模型包内的语言共用下载。")
+                } else if self.library {
                     tr("选择模型")
                 } else {
                     tr("选择已安装的模型，点击“使用此模型”切换。")
@@ -213,7 +227,7 @@ impl Session {
                 cx,
             );
         }
-        let mirror = if engine == Engine::Transcribe {
+        let mirror = if matches!(engine, Engine::Transcribe | Engine::TinyAsr) {
             tr("HF Mirror（国内镜像）")
         } else {
             tr("ModelScope（魔搭）")
@@ -265,7 +279,7 @@ impl Session {
                     .child(hint(cx, tr("正在读取模型状态…"))),
             );
         };
-        let model = catalog.models.iter().find(|m| m.id == selected);
+        let model = catalog.model(engine, selected);
         let text = match model {
             _ if !catalog.engine_available => message("bundled_engine_missing"),
             Some(m) => crate::shell::model_status::phase_label(m, false),
@@ -320,10 +334,13 @@ impl Session {
         let mut controls = div();
         let mut stacked = false;
         if let Some(catalog) = &self.catalog {
-            if let Some(m) = catalog.models.iter().find(|m| m.id == selected) {
+            if let Some(m) = catalog.model(engine, selected) {
                 let bundled = engine == Engine::Transcribe && local::bundled(&m.id);
                 stacked = active(m);
                 details = model_details(m, bundled, cx);
+                if engine == Engine::TinyAsr {
+                    details = details.child(m.label.clone());
+                }
                 controls = ModelActions {
                     engine,
                     source: self.source,
@@ -402,7 +419,7 @@ impl Session {
 
     pub(super) fn section(&self, mut body: Div, engine: Engine, cx: &Context<Shell>) -> Div {
         if self.library
-            && !engine.managed_streaming()
+            && !engine.single_local_model()
             && let Some(catalog) = &self.catalog
         {
             let prefix = if engine == Engine::Transcribe {
@@ -442,7 +459,9 @@ impl Session {
         let title = div().gap(px(6.)).child(engine.title()).child(inputs::help(
             cx,
             "local-configuration",
-            if engine.managed_streaming() {
+            if engine == Engine::TinyAsr {
+                tr("使用内置引擎离线流式识别。长时间连续说话可能占用较多内存。")
+            } else if engine.single_local_model() {
                 tr("在本机实时识别。首次使用需下载模型和引擎，之后可离线识别。")
             } else {
                 tr("录音结束后在本机识别，音频不会发送到云端。首次使用时请选择并下载模型。")
@@ -609,7 +628,7 @@ impl Shell {
         }
         if let LocalEngine::Recognition(engine) = selected
             && engine.managed()
-            && !engine.managed_streaming()
+            && !engine.single_local_model()
         {
             let (source, session) = self.services.library.asr.as_ref()?;
             if *source != engine {
@@ -627,14 +646,17 @@ impl Shell {
             let model = session
                 .catalog
                 .as_ref()?
-                .models
-                .iter()
-                .find(|m| m.id == *id && m.installed)?;
+                .model(engine, id)
+                .filter(|m| m.installed)?;
             return Some(Candidate::InstalledModel(
                 engine,
                 field.id,
-                model.id.clone(),
-                model.label.clone(),
+                id.clone(),
+                if engine == Engine::TinyAsr {
+                    format!("TinyASR · {id}")
+                } else {
+                    model.label.clone()
+                },
             ));
         }
         Some(Candidate::Local(selected))
@@ -770,7 +792,7 @@ impl Shell {
                 }
                 let p = providers::profile(&self.inputs.settings.as_ref().unwrap().asr, engine);
                 let mut body = panel(cx);
-                if engine.managed_streaming() {
+                if engine.single_local_model() {
                     body = session.streaming_rows(body, engine, locked, cx);
                 } else if let Some(f) = engine
                     .fields()

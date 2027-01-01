@@ -241,6 +241,7 @@ pub struct AsrConfig {
     pub mimo_base_url: String,
     pub mimo_language: String,
 
+    pub tinyasr_language: String,
     pub x_asr_threads: u8,
     pub x_asr_paths: u8,
     pub x_asr_hotword_score: f32,
@@ -378,6 +379,7 @@ impl Default for AsrConfig {
             mimo_model: crate::asr::models::default_model("mimo"),
             mimo_base_url: "https://api.xiaomimimo.com/v1".to_string(),
             mimo_language: "auto".to_string(),
+            tinyasr_language: voicex_core::settings::DEFAULT_TINYASR_LANGUAGE.into(),
             x_asr_threads: voicex_core::settings::DEFAULT_X_ASR_THREADS,
             x_asr_paths: voicex_core::settings::DEFAULT_X_ASR_PATHS,
             x_asr_hotword_score: voicex_core::settings::DEFAULT_X_ASR_HOTWORD_SCORE,
@@ -492,6 +494,7 @@ impl AsrProviderType {
             "baidu" => AsrProviderType::Baidu,
             "tencent" => AsrProviderType::Tencent,
             "coli" => AsrProviderType::Coli,
+            "tinyasr" => AsrProviderType::TinyAsr,
             "x-asr" => AsrProviderType::XAsr,
             "qwen-mlx" => AsrProviderType::QwenMlx,
             "qwen-local" => AsrProviderType::QwenLocal,
@@ -605,6 +608,7 @@ impl From<&crate::asr::AppSettings> for AsrConfig {
             mimo_model: settings.mimo_model.clone(),
             mimo_base_url: settings.mimo_base_url.clone(),
             mimo_language: settings.mimo_language.clone(),
+            tinyasr_language: settings.tinyasr_language.clone(),
             x_asr_threads: settings.x_asr_threads,
             x_asr_paths: settings.x_asr_paths,
             x_asr_hotword_score: settings.x_asr_hotword_score,
@@ -745,7 +749,8 @@ impl AsrConfig {
                 supports_batch: true,
                 supports_post_recording_batch_refine: true,
             },
-            AsrProviderType::XAsr
+            AsrProviderType::TinyAsr
+            | AsrProviderType::XAsr
             | AsrProviderType::QwenMlx
             | AsrProviderType::AssemblyAi
             | AsrProviderType::Deepgram
@@ -839,7 +844,8 @@ impl AsrConfig {
                 AsrPipelineMode::RealtimeWithFinalPass
             }
             AsrProviderType::ElevenLabs => AsrPipelineMode::Realtime,
-            AsrProviderType::XAsr
+            AsrProviderType::TinyAsr
+            | AsrProviderType::XAsr
             | AsrProviderType::QwenMlx
             | AsrProviderType::AssemblyAi
             | AsrProviderType::Deepgram
@@ -943,6 +949,14 @@ impl AsrConfig {
         {
             let mut failure = super::AsrFailure::configuration(self.provider_type, phase, field);
             failure.display_message = format!("请检查 X-ASR 的{field}设置。");
+            return Err(failure);
+        }
+        if self.provider_type == AsrProviderType::TinyAsr
+            && let Err(error) = super::tiny_asr::check_ready(&self.tinyasr_language)
+        {
+            let mut failure =
+                super::AsrFailure::configuration(self.provider_type, phase, error.clone());
+            failure.display_message = super::tiny_asr::message(&error).into();
             return Err(failure);
         }
         if self.provider_type == AsrProviderType::XAsr
@@ -1169,7 +1183,7 @@ impl AsrConfig {
                 require("mimo_model", "识别模型", &self.mimo_model);
                 require("mimo_base_url", "服务地址", &self.mimo_base_url);
             }
-            XAsr | QwenMlx => {}
+            TinyAsr | XAsr | QwenMlx => {}
             QwenLocal => {
                 require("qwen_local_model", "本地模型", &self.qwen_local_model);
             }

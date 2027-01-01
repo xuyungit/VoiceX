@@ -327,6 +327,7 @@ Choose an engine and model under **Speech recognition**. Use the help icons to c
 | ElevenLabs | Cloud realtime (default) / after recording | Optional full-recording refinement after realtime. Sends the dictionary only after recording |
 | [Coli](https://www.npmjs.com/package/@marswave/coli) | Local, offline, realtime (default) / after recording | SenseVoice / Whisper based. Install separately |
 | Qwen3-ASR (local MLX streaming) | Local, offline, streaming | 0.6B 4-bit on Apple silicon with macOS 15 or later. Model and runtime downloaded on demand. |
+| [TinyASR (local streaming)](https://github.com/dkaraush/tinyasr) | Local, offline, streaming | Download by language, including Mandarin, Cantonese, English, German and French |
 | [X-ASR (local streaming)](https://k2-fsa.github.io/sherpa/onnx/x-asr/index.html) | Local, offline, streaming | Chinese and English with punctuation on Windows x64 and Apple Silicon Macs. Model and runtime download on demand. |
 | Local ASR (transcribe.cpp) | Local, offline, after recording | Windows and Intel Macs (CPU) and Apple Silicon Macs (Metal), with bundled Silero VAD; see below |
 | Qwen3-ASR (Local) | Local, offline, after recording | Apple Silicon Macs only; Alibaba's open-weight model, fully offline; see below |
@@ -365,7 +366,7 @@ Doubao, Qwen, ElevenLabs, Soniox, and Coli are currently recommended, but result
 
 ### Local offline recognition (Windows & macOS)
 
-X-ASR and Qwen3-ASR (MLX) stream text as you speak. The transcribe.cpp and qwen-asr CLI options transcribe the recording after you release the hotkey. All four process audio on your device.
+TinyASR, X-ASR and Qwen3-ASR (MLX) stream text as you speak. The transcribe.cpp and qwen-asr CLI options transcribe the recording after you release the hotkey. All of these options process audio on your device.
 
 #### 1. Local ASR (transcribe.cpp — Windows & macOS)
 
@@ -422,6 +423,14 @@ On Apple silicon with macOS 15 or later, select **Models & Services → Local mo
 This option targets Chinese speech with some English. Gray text can change. The preview interval defaults to 500 ms. Choose 200 ms for quicker updates or 1000 ms to reduce processing. Long dictations confirm text near pauses about once a minute. Stopping confirms the remaining text. These boundaries do not insert paragraph breaks.
 
 Dictionary hints are off by default. When enabled, previews match the first 30 terms by pronunciation or spelling. **Advanced settings** controls how many preview tokens can be revised and whether to use only matched terms at confirmation. Recognition runs offline. Optional cloud correction and translation still receive the transcript.
+
+#### 5. TinyASR (local streaming)
+
+Open **Models & Services → Local model → TinyASR (local streaming)**, choose a language and download its pack. In **Speech Recognition**, select TinyASR and the language you want to use. Choose one language per recording. Simplified and Traditional Chinese share a pack, as do German and French. Deleting a pack removes every language it contains.
+
+TinyASR updates the preview and confirms segments as you speak. It finishes the remaining audio when you release the hotkey. Long stretches of uninterrupted speech can increase memory use considerably. The model unloads after five idle minutes by default. You can adjust this in settings.
+
+TinyASR's dictionary is off by default. Enable it in recognition settings to use native hotword boosting with a score of 1.3 for live dictation and history re-transcription. TinyASR checks the first 64 unique dictionary entries in order and boosts only those it can encode in 2 to 12 tokens. The recognition test in settings skips the dictionary.
 
 ## LLM
 

@@ -197,6 +197,7 @@ fn first_local_model(catalog: &str) -> String {
         .expect("local model ID")
         .to_owned()
 }
+pub const DEFAULT_TINYASR_LANGUAGE: &str = "zh-Hans";
 pub const DEFAULT_X_ASR_IDLE_MINUTES: u16 = 30;
 pub const DEFAULT_X_ASR_THREADS: u8 = 1;
 pub const DEFAULT_X_ASR_PATHS: u8 = 4;
@@ -349,6 +350,8 @@ pub struct AppSettings {
     pub mimo_base_url: String,
     pub mimo_language: String,
 
+    pub tinyasr_language: String,
+    pub tinyasr_idle_minutes: u16,
     // X-ASR retains weights after a dictation. Zero keeps them until switching away.
     pub x_asr_idle_minutes: u16,
     pub x_asr_threads: u8,
@@ -800,6 +803,8 @@ impl Default for AppSettings {
             mimo_model: asr::default_model("mimo"),
             mimo_base_url: "https://api.xiaomimimo.com/v1".to_string(),
             mimo_language: "auto".to_string(),
+            tinyasr_language: DEFAULT_TINYASR_LANGUAGE.into(),
+            tinyasr_idle_minutes: 5,
             x_asr_idle_minutes: DEFAULT_X_ASR_IDLE_MINUTES,
             x_asr_threads: DEFAULT_X_ASR_THREADS,
             x_asr_paths: DEFAULT_X_ASR_PATHS,

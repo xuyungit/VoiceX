@@ -242,6 +242,7 @@ fn engine_choices(
                 let ready = match engine {
                     Engine::Transcribe => transcribe_models::TranscribeModels::global()
                         .is_ok_and(|m| m.check_ready(&id).is_ok()),
+                    Engine::TinyAsr => tiny_asr::check_ready(&id).is_ok(),
                     Engine::QwenLocal => managed_models::ManagedModels::global()
                         .is_ok_and(|m| m.check_ready(&id).is_ok()),
                     Engine::Cohere => providers::cohere_languages(&id)

@@ -32,6 +32,9 @@ pub(crate) fn failure_text(failure: AsrFailure) -> String {
     {
         return tr("Deepgram 热词超限，请精简词典或关闭此服务的词典开关后重试。").into();
     }
+    if failure.provider == AsrProviderType::TinyAsr {
+        return tr(tiny_asr::message(&failure.technical_message)).into();
+    }
     if failure.provider == AsrProviderType::QwenMlx {
         return if !qwen_mlx::ready() {
             tr(qwen_mlx::UNAVAILABLE).into()
@@ -482,6 +485,11 @@ impl Preferences {
         if matches!(self.route, Route::Provider(Engine::QwenMlx, _)) {
             return (!qwen_mlx::ready()).then(|| tr(qwen_mlx::UNAVAILABLE).into());
         }
+        if matches!(self.route, Route::Provider(Engine::TinyAsr, _)) {
+            return tiny_asr::check_ready(self.local_model.as_deref()?)
+                .err()
+                .map(|e| tr(tiny_asr::message(&e)).to_owned());
+        }
         if matches!(self.route, Route::Provider(Engine::XAsr, _)) {
             return x_asr::check_ready().err().map(|error| {
                 if error == "model_corrupt" {
@@ -548,6 +556,7 @@ impl From<&AppSettings> for Preferences {
                 Route::Local | Route::Provider(Engine::Transcribe, _) => {
                     Some(s.transcribe_local_model.clone())
                 }
+                Route::Provider(Engine::TinyAsr, _) => Some(s.tinyasr_language.clone()),
                 Route::Provider(Engine::QwenLocal, _) => Some(s.qwen_local_model.clone()),
                 _ => None,
             },
@@ -821,6 +830,10 @@ impl Start {
         // A cold local stream loads the model before reading PCM.
         // Bound unconsumed audio only, independent of total recording length.
         let (seconds, overflow) = match self.route {
+            Route::Provider(Engine::TinyAsr, _) => (
+                LOCAL_BUFFER_SECONDS,
+                "TinyASR 本地识别积压过多，已停止录音，请重试",
+            ),
             Route::Provider(Engine::XAsr, _) => (
                 LOCAL_BUFFER_SECONDS,
                 "X-ASR 本地识别积压过多，已停止录音，请重试",
@@ -898,7 +911,11 @@ impl Feed {
 
 impl Route {
     pub fn final_wait_ms(self, pending_ms: usize, recorded_ms: i64) -> u64 {
-        if !matches!(self, Route::Provider(Engine::XAsr | Engine::QwenMlx, _)) || pending_ms == 0 {
+        if !matches!(
+            self,
+            Route::Provider(Engine::TinyAsr | Engine::XAsr | Engine::QwenMlx, _)
+        ) || pending_ms == 0
+        {
             return 15_000;
         }
         // A full recording still queued at key-up may be waiting for cold
@@ -1022,6 +1039,10 @@ mod tests {
     #[test]
     fn cold_local_asr_buffers_more_than_cloud_and_reports_a_full_queue_on_key_up() {
         for (route, seconds) in [
+            (
+                Route::Provider(Engine::TinyAsr, AsrPipelineMode::Realtime),
+                30,
+            ),
             (Route::Provider(Engine::XAsr, AsrPipelineMode::Realtime), 30),
             (
                 Route::Provider(Engine::QwenMlx, AsrPipelineMode::Realtime),
@@ -1042,7 +1063,7 @@ mod tests {
             let (bus, _events) = async_channel::unbounded();
             let error = feed.finish(1, &bus, None).unwrap_err().to_string();
             assert_eq!(
-                error.contains("X-ASR") || error.contains("MLX"),
+                error.contains("X-ASR") || error.contains("TinyASR") || error.contains("MLX"),
                 seconds == 30
             );
         }

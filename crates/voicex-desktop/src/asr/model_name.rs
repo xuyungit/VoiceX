@@ -100,6 +100,9 @@ impl ModelName {
                 config.provider_type.display_name(),
                 &config.tencent_asr_model,
             ),
+            AsrProviderType::TinyAsr => {
+                Self::format_provider_model("Local / TinyASR", &config.tinyasr_language)
+            }
             AsrProviderType::XAsr => Some(format!("Local / {}", super::x_asr::LABEL)),
             AsrProviderType::QwenMlx => Some(format!("Local / {}", super::qwen_mlx::MODEL)),
             AsrProviderType::QwenLocal => {

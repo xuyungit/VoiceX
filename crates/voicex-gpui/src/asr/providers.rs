@@ -36,6 +36,7 @@ engines! {
     DeepSeek => ("deepseek", "DeepSeek 语音识别", "DeepSeek Batch 配置"),
     Baidu => ("baidu", "百度语音识别", "百度语音识别配置"),
     Tencent => ("tencent", "腾讯云语音识别", "腾讯云实时语音识别设置"),
+    TinyAsr => ("tinyasr", "TinyASR（本地流式）", "TinyASR 本地流式识别"),
     XAsr => ("x-asr", "X-ASR（本地流式）", "X-ASR 本地流式识别"),
     QwenMlx => ("qwen-mlx", "Qwen3-ASR（MLX 本地流式）", "Qwen3-ASR · MLX"),
     QwenLocal => ("qwen-local", "Qwen3-ASR（本地）", "Qwen3-ASR 本地配置"),
@@ -268,10 +269,20 @@ impl Engine {
         self.managed() || self == Self::Coli
     }
     pub fn managed(self) -> bool {
-        matches!(self, Self::QwenLocal | Self::Transcribe) || self.managed_streaming()
+        matches!(self, Self::QwenLocal | Self::Transcribe | Self::TinyAsr)
+            || self.single_local_model()
     }
-    pub fn managed_streaming(self) -> bool {
+    pub fn single_local_model(self) -> bool {
         matches!(self, Self::XAsr | Self::QwenMlx)
+    }
+    // A TinyASR language is a recognition choice. Several choices can share
+    // the same installation, receipt and download job.
+    pub fn package_id(self, choice: &str) -> Option<&str> {
+        if self == Self::TinyAsr {
+            super::tiny_asr::package(choice)
+        } else {
+            Some(choice)
+        }
     }
     pub fn dictionary_hint(self) -> &'static str {
         if self == Self::Deepgram {
@@ -283,6 +294,9 @@ impl Engine {
             return tr(
                 "取前 30 个词条，预览时按读音或拼写提示。定稿命中词条时在本机复核，减少误抄。",
             );
+        }
+        if self == Self::TinyAsr {
+            return tr("按词典顺序取前 64 条。仅增强当前模型能拆成 2 至 12 个词元的词条。");
         }
         if self == Self::XAsr {
             return tr("在本机增强中英文词条。含词表外字符、数字或特殊符号的词条会整条跳过。");
@@ -541,6 +555,10 @@ impl Engine {
                 Secret,
                 "与大语言模型设置中的 DeepSeek 共用密钥，修改会同时生效。"
             )],
+            Self::TinyAsr => &[
+                model!(tinyasr_language, "识别语言", "tinyasr", "realtime"),
+                idle_minutes!(tinyasr_idle_minutes),
+            ],
             Self::XAsr => &[
                 idle_minutes!(x_asr_idle_minutes),
                 field!(
@@ -795,6 +813,15 @@ impl Profile {
                 return numeric_choices(x_asr::HOTWORD_SCORES, DEFAULT_X_ASR_HOTWORD_SCORE, 1);
             }
             Kind::CohereLanguage => cohere_languages(&self.values["cohere_model"]).unwrap_or(&[]),
+            Kind::Model("tinyasr", _) => {
+                let english = crate::i18n::english();
+                return super::tiny_asr::languages()
+                    .map(|lang| {
+                        let label = if english { &lang.en } else { &lang.zh };
+                        (format!("{label} · {}", lang.code), lang.code.clone())
+                    })
+                    .collect();
+            }
             Kind::Model("transcribe-local", _) => {
                 return transcribe_models::catalog()
                     .models
@@ -891,6 +918,9 @@ impl Profile {
         }
         match self.engine {
             Engine::QwenMlx => validate_mlx(&next)?,
+            Engine::TinyAsr if super::tiny_asr::package(&next.tinyasr_language).is_none() => {
+                return Err(tr(super::tiny_asr::message("unknown_model")).into());
+            }
             Engine::XAsr => validate_x_asr(&next)?,
             Engine::Cohere
                 if cohere_languages(&next.cohere_model).is_some_and(|languages| {
@@ -1106,6 +1136,35 @@ mod tests {
         assert_eq!(settings.openai_asr_api_key, "fixture-openai");
         assert!(settings.llm_openai_api_key.is_empty());
         assert_eq!(settings.llm_deepseek_api_key, "fixture-deepseek");
+    }
+
+    #[test]
+    fn tinyasr_keeps_the_recognition_language_when_switching_within_a_pack() {
+        let mut settings = AppSettings::default();
+        settings.dictionary_text = " Rust\ncode review\nRust".into();
+        let mut p = Profile::read(Engine::TinyAsr, &settings);
+        assert_eq!(p.dictionary, Some(false));
+        p.dictionary = Some(true);
+        p.choose("tinyasr_language", "de".into());
+        p.apply(&mut settings).unwrap();
+        let mut config = AsrConfig::from(&settings);
+        assert_eq!(StreamClient::select(&config), Some(StreamClient::TinyAsr));
+        assert_eq!(config.pipeline_mode(), AsrPipelineMode::Realtime);
+        assert_eq!(config.tinyasr_language, "de");
+        assert_eq!(config.hotwords, ["Rust", "code review"]);
+        let field = Engine::TinyAsr
+            .fields()
+            .iter()
+            .find(|f| f.retry_model().is_some())
+            .unwrap();
+        field.apply_retry(&mut settings, "realtime", "fr").unwrap();
+        config = AsrConfig::from(&settings).into_history_retry();
+        assert_eq!(config.tinyasr_language, "fr");
+        assert_eq!(config.hotwords, ["Rust", "code review"]);
+        assert_eq!(
+            Engine::TinyAsr.package_id(&config.tinyasr_language),
+            Some("fr-de")
+        );
     }
 
     #[test]
