@@ -247,5 +247,5 @@ a rebuild and does not edit a user's saved settings.
 | [mac_hotkey_names.json](../assets/config/mac_hotkey_names.json) | macOS key labels |
 
 Keep test data in its owning crate, for example [GPUI fixtures](../crates/voicex-gpui/fixtures/).
-Downloaded recognition weights belong under `models/` in the selected profile.
+Use [profile::models_dir](../crates/voicex-gpui/src/profile.rs) for downloaded models and runtimes. Daily macOS builds keep them in `~/Library/Application Support/com.voicex.models/`, outside the `.app` data directory. Windows and Lab builds use `models/` in their profile.
 For an isolated test, pass the existing file to the [Lab probes](../crates/voicex-gpui/scripts/README.md).

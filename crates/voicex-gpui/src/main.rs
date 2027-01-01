@@ -1567,6 +1567,35 @@ fn main_options(interactive: bool, cx: &App) -> WindowOptions {
         ..Default::default()
     }
 }
+
+fn init_local_models(models: &std::path::Path, resources: PathBuf, bus: Bus) -> Result<(), String> {
+    let events = bus.clone();
+    let neu = models.join("neutts");
+    tts::neutts::register(tts::neutts::Models::with_events(
+        neu.clone(),
+        neu,
+        updates::GATE.clone(),
+        None,
+        move |_| {
+            let _ = events.try_send(Event::LocalTtsChanged(None));
+        },
+    ))?;
+    if tts::qwen_mlx::supported() {
+        let events = bus.clone();
+        let qwen = models.join("qwen-tts");
+        tts::qwen_mlx::register(tts::qwen_mlx::Models::with_events(
+            qwen.clone(),
+            qwen,
+            updates::GATE.clone(),
+            None,
+            move |_| {
+                let _ = events.try_send(Event::LocalTtsChanged(None));
+            },
+        ))?;
+    }
+    asr::local::init(models, resources, bus)
+}
+
 fn main() -> anyhow::Result<()> {
     let _ = voicex_desktop::input_host::INJECTION_STAGE.set(output::injection_stage);
     let args = std::env::args().skip(1).collect::<Vec<_>>();
@@ -1886,28 +1915,17 @@ fn main() -> anyhow::Result<()> {
                     })
                 });
                 if interactive {
-                    let events = bus.clone();
-                    let models = storage::private_dir(&root, "models")?.join("neutts");
-                    tts::neutts::register(tts::neutts::Models::with_events(
-                        models.clone(),
-                        models,
-                        updates::GATE.clone(),
-                        None,
-                        move |_| {
-                            let _ = events.try_send(Event::LocalTtsChanged(None));
-                        },
-                    )).map_err(anyhow::Error::msg)?;
-                    if tts::qwen_mlx::supported(){
-                        let events=bus.clone();
-                        let models=storage::private_dir(&root,"models")?.join("qwen-tts");
-                        tts::qwen_mlx::register(tts::qwen_mlx::Models::with_events(
-                            models.clone(),models,updates::GATE.clone(),None,move |_| {
-                                let _=events.try_send(Event::LocalTtsChanged(None));
-                            }
-                        )).map_err(anyhow::Error::msg)?;
+                    match profile::models_dir(&root) {
+                        Ok(models) => init_local_models(&models, resources.clone(), bus.clone())
+                            .map_err(anyhow::Error::msg)?,
+                        Err(error) => {
+                            log::error!("Cannot open local model directory: {error:#}");
+                            let _ = bus.try_send(Event::StorageError(tr_format!(
+                                "无法打开本地模型目录 · {error}",
+                                "Cannot open local model directory · {error}"
+                            )));
+                        }
                     }
-                    asr::local::init(&root, resources.clone(), bus.clone())
-                        .map_err(anyhow::Error::msg)?;
                 }
                 let (worker, audio_thread) = audio::worker(bus.clone());
                 let mut workers = vec![audio_thread];

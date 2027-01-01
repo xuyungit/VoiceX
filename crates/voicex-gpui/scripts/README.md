@@ -27,7 +27,7 @@ at an existing installation. Only the temporary copy is managed by the test.
 On macOS, after building Lab, run
 
 ```sh
-export LAB_MODEL="$HOME/Library/Application Support/com.voicex.app/models/transcribe-cpp/qwen3-asr-0.6b-q4_k_m/Qwen3-ASR-0.6B-Q4_K_M.gguf"
+export LAB_MODEL="$HOME/Library/Application Support/com.voicex.models/transcribe-cpp/qwen3-asr-0.6b-q4_k_m/Qwen3-ASR-0.6B-Q4_K_M.gguf"
 cargo test --locked -p voicex-gpui --bin voicex-gpui --features settings-ui-tests bundled_q4_or_managed_install_recognizes_the_probe_in_an_isolated_lab -- --ignored
 ```
 

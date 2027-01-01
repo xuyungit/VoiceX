@@ -382,7 +382,7 @@ Choose **Models & Services → Local model → Qwen3-ASR (Local)**, select a mod
 - **0.6B (recommended)**: about 1.88 GB; **1.7B**: about 4.70 GB. First recognition creates additional cache files. Settings show total space used by the model, cache and partial download.
 - **ModelScope and Hugging Face** provide identical models. Pause and resume across app restarts, or pause to switch sources and continue. Completed files are verified with SHA-256.
 - Use “More” to download again, clear a partial download, or delete a model and its cache. A working model is kept until its replacement is fully downloaded.
-- Engine updates ship with VoiceX. Models stay in the app data directory across app updates; there is no separate model update check.
+- Engine updates ship with VoiceX. VoiceX keeps downloaded models across app updates and does not check for model updates separately.
 
 Previously configured model directories are not imported automatically; download the model you need in Settings.
 

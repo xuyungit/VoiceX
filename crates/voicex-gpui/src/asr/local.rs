@@ -67,8 +67,7 @@ fn report<S: Sources>(bus: &Bus, engine: Engine, status: Status<S>) {
     let _ = bus.try_send(Event::Models(Update { engine, result }));
 }
 
-pub fn init(root: &Path, resources: PathBuf, bus: Bus) -> Result<(), String> {
-    let models = crate::storage::private_dir(root, "models").map_err(|e| e.to_string())?;
+pub fn init(models: &Path, resources: PathBuf, bus: Bus) -> Result<(), String> {
     let gate = crate::updates::GATE.clone();
     let tx = bus.clone();
     TranscribeModels::with_events(
